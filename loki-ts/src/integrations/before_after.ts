@@ -1,11 +1,11 @@
-// T8: Before / After proof. Boot the app on the base tree (a temp git worktree) and on the changed tree, screenshot the changed
+// T8: Before / After proof. Boot the app of the base and of the change, each in a copy of its own (openCopy), screenshot the changed
 // route(s) with the existing visual-evidence capture, and render a "Before / After" PR section. The dev command comes from the
 // Project Model (or the dev/preview/start script the capture already resolves); the harness executes it, no repo-shape regex.
 // Never throws and never fails a run: every cause of a missing picture is one plain sentence (plainWhy). LOKI_BEFORE_AFTER=0 renders nothing.
 // A change that touched no page gets the web answers of both trees instead. Every run writes before_after/seen.json, which the Hub reads; no label reads it.
 // The look at both versions is taken once, by verify (pageCheck below), and kept in before_after/look.json; the seal and the pull request show those pictures.
 // R2: when the capture also saved a page's video (LOKI_VISUAL_VIDEO, on by default), its cell lists the video under the screenshot.
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
 import type { RunContext, StageResult } from "../engine10/types.ts";
@@ -13,7 +13,7 @@ import { resultTree, safeGit } from "../util/safe_git.ts";
 import { findBrowser, NO_BROWSER, type PageReading } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { changedPages } from "../features/page_routes.ts";
-import { captureVisualEvidence, checkScreens, hasPickableScript, LOOK_FILE, notOpened, readLook, sameFiles, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageSide } from "../features/visual_evidence.ts";
+import { captureInCopy, captureVisualEvidence, checkScreens, hasPickableScript, LOOK_FILE, NO_COPY, notOpened, openCopy, readLook, sameFiles, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageSide } from "../features/visual_evidence.ts";
 
 export const beforeAfterEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_BEFORE_AFTER"] !== "0";
 export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[] }
@@ -23,15 +23,9 @@ export interface SeenRecord { schema: "loki.seen/1"; run_id: string; base_sha: s
 type Row = { method: string; path: string; status: number; body: string };
 export interface BeforeAfterDeps {
   capture: (tree: string, runDir: string, changed: string[], o: CaptureOpts) => Promise<EvidenceResult>;
-  worktreeAdd: (repoDir: string, path: string, ref: string, tree: string | null) => void; // tree: the files put in place of the commit's own
-  worktreeRemove: (repoDir: string, path: string) => void;
+  copy: typeof openCopy;
 }
-const git = (cwd: string, args: string[]): void => { safeGit(cwd, args, { stdio: "ignore", timeout: 60_000 }); };
-export const realDeps: BeforeAfterDeps = {
-  capture: captureVisualEvidence,
-  worktreeAdd: (repo, path, ref, tree) => { git(repo, ["worktree", "add", "--detach", path, ref]); if (tree) git(path, ["read-tree", "--reset", "-u", tree]); },
-  worktreeRemove: (repo, path) => git(repo, ["worktree", "remove", "--force", path]),
-};
+export const realDeps: BeforeAfterDeps = { capture: captureVisualEvidence, copy: openCopy };
 const alive = (pgid: number): boolean => { try { process.kill(-pgid, 0); return true; } catch { return false; } };
 const DEFAULT_BOOT_MS = 30_000;
 
@@ -51,7 +45,7 @@ export function plainWhy(reason: string): string {
   if (/no dev or start command|no dev, preview or start script|no (root )?package\.json/.test(reason)) return "No picture: Loki found no command that starts this app. Name one in the manifest (dev, preview or start).";
   if (reason.includes(NO_BROWSER)) return "No picture: no browser on this computer. Name one with LOKI_BROWSER, or install one that is built on Chromium.";
   if (reason.includes("did not answer")) return "No picture: the app did not answer after it was started.";
-  if (reason.startsWith("base worktree failed")) return "No picture of before: the earlier version could not be checked out.";
+  if (reason.startsWith(`base tree: ${NO_COPY}`)) return "No picture of before: the earlier version could not be checked out.";
   return `No picture: ${maskOutbound(reason)}`;
 }
 /** Rows of the two sides paired by method and path. A side that has no such row is null. Bodies are masked. */
@@ -109,22 +103,17 @@ export async function captureBeforeAfter(repoDir: string, runDir: string, change
 export interface CaptureBothOpts { env?: NodeJS.ProcessEnv; deps?: BeforeAfterDeps; bootMs?: number; signal?: AbortSignal; onServer?: (pgid: number) => void; routes?: readonly string[] }
 const appEnv = (env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => ({ ...(env ?? process.env), LOKI_NO_BROWSER: "1", BROWSER: "none" });
 
-/** One capture of one version, from a checkout of its own next to the pictures, so the app writes nothing into the change. The checkout and the app are gone when it returns. */
+/** One capture of one version, in a copy of its own next to the pictures. The copy and the app are gone when it returns. */
 async function captureSide(repoDir: string, runDir: string, changed: string[], side: "before" | "after", at: { ref: string; tree: string | null }, o: CaptureBothOpts, more: Pick<CaptureOpts, "readings" | "env"> = {}): Promise<EvidenceResult> {
-  const deps = o.deps ?? realDeps, base = join(runDir, "before_after"), sub = join(base, side), wt = join(base, side === "before" ? "base-tree" : "head-tree"), pgids: number[] = [];
-  const skip = (why: string): EvidenceResult => ({ screens: [], http: false, skipped: why });
-  let added = false;
+  const deps = o.deps ?? realDeps, base = join(runDir, "before_after"), sub = join(base, side), pgids: number[] = [];
   try {
     mkdirSync(sub, { recursive: true });
-    try { added = true; deps.worktreeAdd(repoDir, wt, at.ref, at.tree); } catch (e) { return skip(`${side === "before" ? "base" : "head"} worktree failed: ${String((e as Error)?.message ?? e).slice(0, 100)}`); }
-    const api = loadProjectApi(repoDir), cwd = isMultiRoot(api) ? api.uiBoot()?.boot.cwd ?? "." : ".";
-    for (const d of new Set([".", cwd])) { try { const nm = join(repoDir, d, "node_modules"); if (existsSync(nm) && !existsSync(join(wt, d, "node_modules"))) symlinkSync(nm, join(wt, d, "node_modules")); } catch { /* best effort */ } }
-    return await deps.capture(wt, sub, changed, { env: appEnv(o.env), budgetMs: o.bootMs ?? DEFAULT_BOOT_MS, signal: o.signal, modelDir: repoDir, ...(o.routes ? { routes: o.routes } : {}), onServer: (p) => { pgids.push(p); o.onServer?.(p); }, ...more });
+    return await captureInCopy(repoDir, join(base, side === "before" ? "base-tree" : "head-tree"), at.ref, at.tree, o.signal,
+      (dir, linked) => deps.capture(dir, sub, changed, { env: appEnv(o.env), budgetMs: o.bootMs ?? DEFAULT_BOOT_MS, signal: o.signal, modelDir: repoDir, linked, ...(o.routes ? { routes: o.routes } : {}), onServer: (p) => { pgids.push(p); o.onServer?.(p); }, ...more }), deps.copy);
   } catch (e) {
-    return skip(`capture failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
+    return { screens: [], http: false, skipped: `capture failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` };
   } finally {
     for (const p of pgids) { if (alive(p)) { try { process.kill(-p, "SIGKILL"); } catch { /* gone */ } } } // only the recorded groups
-    if (added) { try { deps.worktreeRemove(repoDir, wt); } catch { /* already gone */ } }
   }
 }
 const sideOf = (side: "before" | "after", r: EvidenceResult): PageSide => ({
@@ -163,14 +152,13 @@ async function captureSides(repoDir: string, runDir: string, changed: string[], 
     const tree = resultTree(repoDir);
     if (!tree) return none("git could not list the files of the change");
     const b = await rows("before", null);
-    if (b.why?.startsWith("base worktree failed")) return none(b.why);
     const a = await rows("after", tree), answers = pairAnswers(b.rows, a.rows);
     return { before: [], after: [], reason: answers.length > 0 ? null : (a.why ?? b.why ?? "no answer recorded"), routes, answers };
   }
   const look = await lookAtBoth(repoDir, runDir, changed, baseRef, o);
   if (typeof look === "string") return none(look, routes);
   const of = (s: PageSide, ext: RegExp): EvidenceScreen[] => s.screens.filter((x) => ext.test(x.path)), png = /\.png$/, webm = /\.webm$/;
-  if (of(look.before, png).length === 0) return none(look.before.why?.startsWith("base worktree failed") ? look.before.why : `base tree: ${look.before.why ?? "no screenshot produced"}`, routes);
+  if (of(look.before, png).length === 0) return none(`base tree: ${look.before.why ?? "no screenshot produced"}`, routes);
   if (of(look.after, png).length === 0) return none(`changed tree: ${look.after.why ?? "no screenshot produced"}`, routes);
   return { before: of(look.before, png), after: of(look.after, png), reason: null, routes, beforeVideos: of(look.before, webm), afterVideos: of(look.after, webm) };
 }
