@@ -29,7 +29,7 @@ import { loadSpecFile, specBriefBlock, type LoadedSpec } from "../../util/spec_f
 import { isTestFile, isTestSidePath } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
-import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { outsideGaps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, noteProverScript, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
+import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runNeighbourAsk, runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { neighboursAlike, outsideGaps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, noteProverScript, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
 import { CHECK_RECORDS_FILE, holdsCode } from "../../util/check_result.ts";
 import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
@@ -494,6 +494,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     d.rounds?.turn({ raised: again, declined: declinedLines(d.reply()).size, paths, kept: true, recorded: (f) => revRounds.push(f) }); fix = { undone: false, paths: [...new Set([...fix.paths, ...paths])] };
     if (prN) { pr2 = prN; pb2 = pbN; }
   }
+  let last7: ProofRerun | null = pr2 ?? pr1, undecided: string[] = [];
   // T7: at most one resume of the prover session (never a new one), with what changed and what Loki found
   if (pr1 && !fix?.undone && !signal.aborted) {
     const last = pr2 ?? pr1, lastBase = pr2 ? pb2 : pb1, asks = itemsOf();
@@ -519,13 +520,22 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
         if (!signal.aborted && keepProofScript(sd.dir, ctx.runDir)) {
           // the same script on the same tree, with a check that gave two results: a third run could pass by luck, so the kept result stands
           if (flicker.size && cachedRerun(ctx.repoDir, ctx.runDir)) ctx.emit("proof.kept", "implement", { round: d.proofRounds.length, reason: "same tree" });
-          else await measure();
-        }
+          else last7 = (await measure()).pr;
+        } else last7 = null;
       }
     }
   }
+  // T8: one new session for one value, only when every check also passes on a near neighbour of the change
+  if (last7 && !fix?.undone && !flicker.size && !signal.aborted && !last7.refused && last7.exit === 0 && last7.failed === 0) {
+    const alike = await neighboursAlike(ctx.repoDir, ctx.runDir, ownBase(ctx), last7, d.issue, signal);
+    if (alike.length > 0 && !signal.aborted) {
+      copyFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT));
+      const pa3 = await runNeighbourAsk(ctx, { ...base, extra: "" }, alike); note(pa3); rounds++; undecided = pa3.undecided;
+      if (!signal.aborted && readFileSync(join(sd.dir, PROOF_SCRIPT), "utf8") !== readFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), "utf8") && keepProofScript(sd.dir, ctx.runDir)) await measure();
+    }
+  }
   if (reused ? reused.outside : pa1?.script) noteProverScript(ctx.runDir);
-  return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from, ...(reused.outside ? { outside: true as const } : {}) } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
+  return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from, ...(reused.outside ? { outside: true as const } : {}) } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds, ...(undecided.length ? { undecided } : {}) }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
   } finally {
     if (early) await early;
     if (existsSync(sd.dir)) cleanupSessionScratch(sd);

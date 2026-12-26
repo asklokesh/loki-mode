@@ -546,6 +546,19 @@ export function putBackTree(repoDir: string, baseSha: string, pre: ReturnType<ty
     const restored = paths.filter((p) => existsSync(join(repoDir, p))); return { restored, created: paths.filter((p) => !restored.includes(p)) };
   } catch { return { restored: [], created: [] }; }
 }
+export const UNDECIDED_FILE = "loki-undecided.txt";
+/** THE ONE ASK for a value that tells the change from a near neighbour of it. A new session, in an empty directory: it gets the request, what the neighbour does instead and the checks another session
+ *  wrote, and never the change. A check it takes out is put back. `undecided`: the neighbours it says the request does not rule out. */
+export async function runNeighbourAsk(ctx: RunContext, o: ProofAuthorOpts, names: readonly string[]): Promise<ProofAuthorRun & { undecided: string[] }> {
+  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), script = join(o.scratch.dir, PROOF_SCRIPT), was = readFileSync(script, "utf8"), said = join(o.scratch.dir, UNDECIDED_FILE), cwd = join(o.scratch.dir, "ask"); rmSync(said, { force: true }); mkdirSync(cwd, { recursive: true, mode: 0o700 });
+  const w = (l: string): string => (ctx.outputs().intake?.source === "text" ? taskWording(l) : l), brief = [w("Another session changed a program for the issue below, and a third wrote checks of it. You see neither the change nor the program: do not open the repository and do not read git. Work from the issue's words alone."), w(taskBlock(o.issue).join("\n\n")),
+    `The checks are in $LOKI_SCRATCH/${PROOF_SCRIPT}. They pass alike for the program and for each of these variants of it, so nobody knows which of the two is right:\n${names.map((n, i) => `${i + 1}. a variant that ${n}`).join("\n")}`,
+    w(`For each number, find one input for which the program and that variant give different results, work out from the issue what the right result is (it may be the variant's), and add one check of it to the script. Call the program the way the checks there call it, and keep every check that is there. Where the issue does not say which of the two is right, add no check and write that number on a line of its own in $LOKI_SCRATCH/${UNDECIDED_FILE}. Do not run the script: Loki runs it.`), PROOF_WRITE_LINE].filter(Boolean).join("\n\n");
+  const opts: SessionRunOptions = { stage: "prove", brief, tier: "development", iterationId: `${ctx.runId}-prv-value`, limitS: o.limitS, signal: o.signal, cwd, ...checkerPin("proof-session", ctx.provider, ctx.model), ...(o.pathAppend?.length ? { pathAppend: o.pathAppend } : {}), sessionEnv: scratchSessionEnv(o.scratch) }, session = await ctx.sessions.run(opts), back = putBackTree(ctx.repoDir, ctx.baseSha, pre);
+  let now = ""; try { now = readFileSync(script, "utf8"); } catch { /* it took the script away */ } const lines = new Set(now.split("\n")); if (!was.split("\n").every((l) => lines.has(l))) writeFileSync(script, was, { mode: 0o700 });
+  let free: string[] = []; try { free = readFileSync(said, "utf8").split("\n").flatMap((l) => { const n = names[Number(/^\s*(\d+)/.exec(l)?.[1] ?? 0) - 1]; return n ? [n] : []; }); } catch { /* the issue decides each */ }
+  return { iterationId: opts.iterationId, ran: true, script: scriptLeft(o.scratch.dir), ...back, seconds: Math.round((Date.now() - t0) / 100) / 10, opts, session, undecided: free };
+}
 const scriptLeft = (dir: string): boolean => { try { const st = statSync(join(dir, PROOF_SCRIPT)); return st.isFile() && st.size > 0; } catch { return false; } };
 /** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the prover's own scratch as LOKI_SCRATCH and TMPDIR, or, with
  *  o.prior, one resume of that session. Afterwards every repository path it changed is put back. `script`: the scratch holds a non-empty loki-proof.sh. */

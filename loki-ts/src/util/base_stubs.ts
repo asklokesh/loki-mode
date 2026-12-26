@@ -406,6 +406,52 @@ export interface Branch { n: number; path: string; line: number; text: string; /
  *  program runs from what a build wrote, so a file in such a folder is the program's too. */
 export type NearKind = "fraction more" | "fraction less" | "one more" | "one less" | "as a number" | "other case" | "more spaces" | "cut short" | "without its spaces" | "as the request writes it" | "the opposite" | "other values" | "one more element" | "something" | "another error" | "not done" | "not done n" | "not done i" | "not done b" | "not done a" | "not done T";
 export interface Near { kinds: ReadonlyMap<number, NearKind> | null; product: readonly string[]; said: readonly string[]; built?: boolean }
+const HALF = /\+\s*0?\.5\s*\)$/;
+/** A program one step away from the change: one operation it brings in is another of its kind. `name` says how, and nothing of the change. */
+export interface Neighbour { path: string; line: number; name: string; text: string }
+/** NEAR NEIGHBOURS of what the change itself does, on its changed lines: a rounding that truncates, a truncation (or a rounding down or up) that rounds, a limit that takes the limit itself the other way,
+ *  and, for a whole number, one that lies one further. A line the changed files had before is moved and not the change's own; the bound of a loop is no limit a request states; `a > b ? a : b` gives the same
+ *  either way. JavaScript, Python, Go and Rust, as the marks. */
+export function neighboursOf(files: readonly { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }[]): Neighbour[] {
+  const out: Neighbour[] = [], was = new Set(files.flatMap((f) => (f.base ?? "").split("\n").map((l) => l.trim()))); // a line moved from another file of the change is no new one either
+  for (const f of files) {
+    const lang = /\.[cm]?[jt]sx?$/.test(f.path) ? "js" : f.path.endsWith(".py") ? "py" : f.path.endsWith(".go") ? "go" : f.path.endsWith(".rs") ? "rs" : ""; if (!lang) continue;
+    const code = codeText(f.head, f.path), rows = f.head.split("\n"); let at = 0;
+    const close = (i: number): number => { for (let k = i, depth = 0; k < code.length; k++) { if ("([{".includes(code[k]!)) depth++; else if (")]}".includes(code[k]!) && --depth === 0) return k; } return -1; };
+    const open = (i: number): number => { for (let k = i, depth = 0; k >= 0; k--) { if (")]}".includes(code[k]!)) depth++; else if ("([{".includes(code[k]!) && --depth === 0) return k; } return -1; };
+    const put = (line: number, a: number, b: number, by: string, name: string): void => { out.push({ path: f.path, line, name, text: f.head.slice(0, a) + by + f.head.slice(b) }); };
+    for (const [i, row] of rows.entries()) {
+      const start = at, l = code.slice(at, at + row.length); at += row.length + 1; if (!f.changed.has(i + 1) || was.has(row.trim())) continue;
+      const CUT = "truncates instead of rounding", back: Record<string, string> = { trunc: "rounds instead of truncating", floor: "rounds instead of rounding down", ceil: "rounds instead of rounding up" };
+      for (const m of l.matchAll(lang === "rs" ? /\.(round|trunc|floor|ceil)(?=\(\))/g : lang === "go" ? /\bmath\.(Round|Trunc|Floor|Ceil)(?=\()/g : lang === "js" ? /\bMath\.(round|trunc|floor|ceil)(?=\()/g : /\bmath\.(trunc|floor|ceil)(?=\()/g)) {
+        const a = start + m.index, b = a + m[0].length, kind = m[1]!.toLowerCase(), inner = code.slice(b, close(b) + 1), to = kind === "round" ? "trunc" : "round"; if (kind === "floor" && (HALF.test(inner) || HALF.test(code.slice(start, a)))) continue; // a rounding written by hand, read below
+        put(i + 1, a, b, lang === "rs" ? `.${to}` : lang === "go" ? `math.${to === "trunc" ? "Trunc" : "Round"}` : lang === "js" ? `Math.${to}` : "round", kind === "round" ? CUT : back[kind]!);
+      }
+      // a conversion to a whole number that cuts what a calculation gives, and a rounding written as one with a half added
+      if (/\b(?:int(?:\d+)?|floor|parseInt|trunc)\(|\bas\s+[iu]\d+|\.floor\(|~~\(/i.test(l)) for (const m of l.matchAll(/\s*\+\s*0?\.5(?=\s*\))/g)) put(i + 1, start + m.index, start + m.index + m[0].length, "", CUT);
+      for (const m of l.matchAll(lang === "py" ? /(?<![\w.])int(?=\()/g : lang === "go" ? /(?<![\w.])int(?:32|64)?(?=\()/g : lang === "js" ? /(?<![\w.])parseInt(?=\()|~~(?=\()/g : /$^/g)) {
+        const a = start + m.index, b = a + m[0].length, e = close(b), x = code.slice(b, e + 1); if (e < 0 || HALF.test(x) || !/[\w)\]]\s*[*/]\s*[\w(]/.test(x)) continue;
+        if (lang === "go") put(i + 1, e, e, " + 0.5", back["trunc"]!); else put(i + 1, a, b, lang === "py" ? "round" : "Math.round", back["trunc"]!);
+      }
+      if (lang === "rs") for (const m of l.matchAll(/\)(?=\s+as\s+[iu](?:\d+|size)\b)/g)) { const e = start + m.index, x = code.slice(open(e), e + 1); if (/\d\.\d/.test(x) && !HALF.test(x)) put(i + 1, e + 1, e + 1, ".round()", back["trunc"]!); }
+      if (lang === "py") for (const m of l.matchAll(/(?<![\w.])round(?=\()/g)) {
+        const a = start + m.index, b = a + 5, e = close(b); if (e < 0) continue; let comma = -1; for (let k = b + 1; k < e; k++) { if ("([{".includes(code[k]!)) k = close(k); else if (code[k] === ",") { comma = k; break; } }
+        const x = f.head.slice(b + 1, comma < 0 ? e : comma), n = comma < 0 ? "" : f.head.slice(comma + 1, e).replace(/^\s*ndigits\s*=/, "").trim(); put(i + 1, a, e + 1, n ? `(int((${x}) * 10 ** (${n})) / 10 ** (${n}))` : `int(${x})`, CUT);
+      }
+      if (lang === "js") for (const m of l.matchAll(/\.toFixed(?=\()/g)) {
+        const b = start + m.index, e = close(b + 8); let a = b; for (;;) { if (code[a - 1] === ")" || code[a - 1] === "]") { const o = open(a - 1); if (o < 0) break; a = o; } else if (/[\w$.]/.test(code[a - 1] ?? " ")) a--; else break; }
+        const n = f.head.slice(b + 9, e).trim() || "0"; if (e > 0 && a < b) put(i + 1, a, b, `(Math.trunc((${f.head.slice(a, b)}) * 10 ** (${n})) / 10 ** (${n}))`, CUT);
+      }
+      if (/^\s*(?:\}\s*)?(?:async\s+)?(?:for|while)\b/.test(l)) continue;
+      for (const m of l.matchAll(/(?<=\S\s+)([<>])(=?)(?=\s+\S)/g)) {
+        const a = start + m.index, b = a + m[0].length, rest = l.slice(m.index + m[0].length), pick = /^\s*([^?:]+?)\s*\?\s*([^:]+?)\s*:\s*([^;,)]+)/.exec(rest), left = (/([^\s(,=&|?:]+)\s*$/.exec(l.slice(0, m.index))?.[1] ?? ""); if (pick && [pick[2]!.trim(), pick[3]!.trim()].sort().join() === [left, pick[1]!.trim()].sort().join()) continue;
+        put(i + 1, a, b, m[2] ? m[1]! : `${m[1]}=`, "takes the limit itself the other way");
+        const n = /^(\s*)(-?\d+)(?![\w.])/.exec(rest); if (n) put(i + 1, b + n[1]!.length, b + n[0].length, String(Number(n[2]) + ((m[1] === ">") === (m[2] === "") ? 1 : -1)), "puts the limit one further");
+      }
+    }
+  }
+  return out;
+}
 /** `code` with each closing bracket that closes nothing blanked: what is left of a Python f-string holds such ones. */
 function paired(code: string): string {
   const open: string[] = [], out = [...code.split("")];

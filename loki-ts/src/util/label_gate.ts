@@ -39,6 +39,10 @@ export interface Candidate {
   unentered?: string[] | null;
   /** The functions the request asks for by name that the change leaves as they were and no outside check calls. Absent where nobody looked. */
   unasked?: string[];
+  /** The near neighbours of the change (util/base_stubs.ts neighboursOf) under which every step of its script passes too, each as what it does instead. Absent where nobody looked. */
+  alike?: string[];
+  /** Those of them the request does not decide. */
+  undecided?: string[];
   /** true: on the change it passes only when its JavaScript compares loosely. null: that run gave no answer. Absent when it passes strictly or holds no such comparison. */
   loose?: true | null;
   /** Set when it asks none of the functions of the change it runs: what each could give, or leave undone, without this check failing (engine10/proof_rerun.ts nearMiss). null: those runs could not be
@@ -125,6 +129,8 @@ export function proofStands(cs: readonly Candidate[]): { ok: boolean; by: string
   const by = read.find((r) => r.why === ""), standing = cs.filter((c) => whyNot(c) === ""), measured = standing.flatMap((c) => (Array.isArray(c.unentered) ? [[...c.unentered, ...(Array.isArray(c.left) ? c.left.map((x) => x.fn) : [])]] : [])), open = [...new Set(measured[0] ?? [])].filter((b) => measured.every((l) => l.includes(b))), named = standing.flatMap((c) => (Array.isArray(c.unasked) ? [c.unasked] : [])), skipped = [...new Set(named[0] ?? [])].filter((n) => named.every((l) => l.includes(n))); // a branch one outside check enters is entered, and a function one of them calls is asked
   if (by && open.length > 0) return { ok: false, by: null, why: openWhy(open, standing) };
   if (by && skipped.length > 0) return { ok: false, by: null, why: `the request asks for ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ""}, which the change leaves as before, and no check from outside the session that wrote the change calls ${skipped.length > 1 ? "them" : "it"}` };
+  const besides = standing.flatMap((c) => (Array.isArray(c.alike) ? [c.alike] : [])), alike = [...new Set(besides[0] ?? [])].filter((n) => besides.every((l) => l.includes(n)));
+  if (by && alike.length > 0) { const free = alike.filter((n) => standing.some((c) => Array.isArray(c.undecided) && c.undecided.includes(n))), not = alike.filter((n) => !free.includes(n)); return { ok: false, by: null, why: not.length > 0 ? `No check tells this change from one that ${not.join(", or from one that ")}. Add a value where they differ.` : `The request does not say whether this change is right or one that ${free.join(", or one that ")}, and no check tells them apart.` }; }
   if (by && measured.length === 0 && standing.some((c) => c.unentered === null)) return { ok: false, by: null, why: `${by.id} fails without the change and passes with it, but Loki could not measure whether it enters every branch the change adds` };
   if (by) return { ok: true, by: by.id, why: `${by.id} fails without the change on what it checks and passes with it` };
   const more = read.length > 3 ? `; and ${read.length - 3} more` : "";

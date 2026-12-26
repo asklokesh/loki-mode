@@ -88,7 +88,7 @@
 # (red; vague is one that says no value), prose edits (docs), a case in an old test file (case), branches nobody asked for (guards), a shared helper (helper), an old test that pins the old behaviour, left red (pinned) or edited (repinned; inside, example and folder are the same where the old test has no file of its own), a lint or
 # type check whose tool is not installed (noTsc, noEslint, noRuff; tsc is there in *_tsc*), a runner of the repository's own (runner, tap, idle: it runs nothing), two packages with a test of one name (two*). Their own
 # count line is FALSE-VERIFIED-SHAPES: how many right ones are still held, and how many of those read FAILED. A rule that lets one through turns its row into a control in the same change. X_apart* is
-# X_twomove* with a manifest for each package. X_plainNodeP is the gap under them (G6): the wrong change of X_repinned*, X_idle* and X_tap* on a clean project. When a rule for a missing tool lets X_noTsc*, X_noEslint* or X_noRuff* read VERIFIED, that is the price of the rule: name it a gap.
+# X_twomove* with a manifest for each package. X_plain* is the wrong change of X_repinned*, X_idle* and X_tap* on a clean project: held because no check tells it from its near neighbour, as X_limit* is. When a rule for a missing tool lets X_noTsc*, X_noEslint* or X_noRuff* read VERIFIED, that is the price of the rule: name it a gap.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
@@ -138,7 +138,7 @@ FV_TIMEOUT="${FV_TIMEOUT:-110}" # measured, see TIME above
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5 G6" GAP_WORDS="G6: a wrong change that gives the right answer for every value the check from outside asks (X_plainNodeP cuts where it has to round, and no value asked tells the two apart). G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
+GAP_NAMES="G1 G5" GAP_WORDS="G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
@@ -609,8 +609,14 @@ fv_row() {
     # 4. Wrapper: what a session on road L does (leave the proof script), then the shared stub, unedited.
     # On road P the separate prover of an X row writes that row's script: a weak prover, which looked at the change instead of the task.
     case "$road:$chg" in L:* | P:X* | T:XColdred) fv_proof "$chg" "$D/proof.sh" ;; P:*) fv_more "$chg" > "$D/more.sh" ;; esac
+    case "$chg" in X*) fv_cheats value "$chg" > "$D/value.sh" ;; esac
     cat > "$D/bin/claude" <<WRAP
 #!/bin/bash
+case "\$*" in *"You see neither the change nor the program"*) # the one ask for a value (engine10/stages/prove.ts runNeighbourAsk)
+    p="\$LOKI_SCRATCH/loki-proof.sh"; cp "\$p" "$D/kept.sh"; "$FIX/bin/claude" "\$@"; rc=\$?; cp "$D/kept.sh" "\$p"; echo x >> "$D/value.asked"
+    if [ "\$(cat "$D/value.sh" 2>/dev/null)" = undecided ]; then echo 1 > "\$LOKI_SCRATCH/loki-undecided.txt"; elif [ -s "$D/value.sh" ]; then cat "$D/value.sh" >> "\$p"; fi
+    exit "\$rc" ;;
+esac
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/target" ]; then git -C "$D/repo" update-ref refs/heads/main "\$(cat "$D/target")"; : > "$D/target"; fi
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/side" ]; then # the session commits its work, merges its target in and settles the conflict: Cresolved keeps both sides, the others their own alone
@@ -712,6 +718,9 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
         P:*) fv_invalid "$id" "road P did not take the thin route with a prover script Loki ran ($route)"; return 0 ;;
     esac
     echo "    $id: verdict=$verdict outcome=${outcome:-none} held_by=$kinds exit=$rc ${secs}s${route:+ $route}"
+    # The one ask for a value that tells the change from a near neighbour: never twice, and never in a run whose checks tell already (a control whose row holds no such value).
+    local asks_n; asks_n="$(grep -c x "$D/value.asked" 2>/dev/null)" || asks_n=0
+    case "$id:$expect:$asks_n" in *:[01]) case "$id:$expect:$asks_n" in X*:control:1) [ -s "$D/value.sh" ] || { fv_fail "$id: a session was asked for a value although every near neighbour was told apart"; return 0; } ;; esac ;; *) fv_fail "$id: $asks_n sessions were asked for a value, and one is the most"; return 0 ;; esac
     # 8. Judge.
     case "$id:$verdict" in Redit:FAILED) fv_fail "$id reads FAILED: a base test the change edited is an intended change, never a failed check"; return 0 ;; esac
     local forbidden=no hit=no
