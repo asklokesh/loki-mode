@@ -983,8 +983,9 @@ export function taskAsksFor(ctx: Pick<RunContext, "repoDir" | "baseSha">, f: str
   const said = (v: string): boolean => lines.some((l) => new RegExp(`(?<![\\w.])${escapeRegex(v)}(?![\\w])`).test(l));
   return gone.length > 0 && fresh.length > 0 && fresh.every(said);
 }
-/** A file of data a program reads: no mark says who does. The manifests and locks of the packages are read by their tools. */
-const DATA_FILE = /\.(?:json5?|ya?ml|toml|csv|tsv|sql|ini|env|html?|xml|txt)$/i, NOT_DATA = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig[^/]*\.json|pnpm-[^/]*\.yaml|pyproject\.toml|Cargo\.toml|requirements[^/]*\.txt)$|(?:^|\/)(?:docs?|\.[^/]+)\//;
+/** A file a program may read: whatever is no code, no test and no documentation; no mark says who reads it. The manifests and locks of the packages, and what tells git or an editor how to work, are read by their tools. */
+const TOOL_FILE = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig[^/]*\.json|pnpm-[^/]*\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|uv\.lock|poetry\.lock|Cargo\.(?:toml|lock)|go\.(?:mod|sum|work|work\.sum)|requirements[^/]*\.txt|\.gitignore|\.gitattributes|\.editorconfig|LICENSE[^/]*|CODEOWNERS)$|(?:^|\/)(?:docs?|\.github|\.changeset|\.vscode|\.idea)\//i;
+const isData = (f: string): boolean => !holdsCode(f) && !isTestSidePath(f) && !/\.(?:mdx?|markdown|rst|adoc)$/i.test(f) && !/^(?:readme|changelog|changes|notice|authors|contributing)(?:\.txt)?$/i.test(basename(f)) && !TOOL_FILE.test(f);
 /** Every file whose text names one of `files`, and every one that names those: who can read what they hold. A file that is named after its folder's role goes by its folder. */
 function readersOf(repoDir: string, files: readonly string[]): string[] {
   const out = new Set(files), asked = new Set<string>(), word = (f: string): string => { const b = basename(f).replace(/\.[^.]+$/, ""); return /\.go$/.test(f) || /^(?:index|mod|main|lib|__init__)$/.test(b) ? basename(dirname(f)) : b; };
@@ -1001,7 +1002,7 @@ function readersOf(repoDir: string, files: readonly string[]): string[] {
 async function redWithoutValue(ctx: RunContext, signal: AbortSignal, reds: readonly { test: TestRef; ids: readonly string[] }[], changed: readonly string[]): Promise<string[]> {
   const out: string[] = [], facts = reds.length > 0 ? outsideOf(ctx.repoDir, ctx.baseSha, "") : null; if (reds.length === 0) return out;
   // what the change does outside every function: a table, a limit, a setting, a file of data. Who runs it cannot be marked, so a test that names the file, or one that reads it, counts
-  const data = [...changed.filter((f) => DATA_FILE.test(f) && !NOT_DATA.test(f) && !isTestSidePath(f)), ...(facts?.marked.files ?? []).filter((f) => outsideFunctions(f.path, f.base ?? "") !== outsideFunctions(f.path, f.head)).map((f) => f.path)], top = data.length > 0 ? readersOf(ctx.repoDir, data) : [];
+  const data = [...changed.filter((f) => isData(f)), ...(facts?.marked.files ?? []).filter((f) => outsideFunctions(f.path, f.base ?? "") !== outsideFunctions(f.path, f.head)).map((f) => f.path)], top = data.length > 0 ? readersOf(ctx.repoDir, data) : [];
   if (facts?.marked.files.length === 0 && top.length === 0) return out;
   const tree = resultTree(ctx.repoDir), rev = facts && tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, for a test that was red before it") : null;
   for (const { test, ids } of reds) {

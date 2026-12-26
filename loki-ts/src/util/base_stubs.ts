@@ -442,6 +442,10 @@ export function neighboursOf(files: readonly { path: string; head: string; chang
         if (lang === "py") { const to = operandAfter(code, e, close); if (to > e) put(i + 1, a, to, `round((${x}) / (${f.head.slice(e, to)}))`, back["floor"]!); }
         else { const n = Number(/^\d+/.exec(code.slice(e))![0]), half = Math.floor(n / 2); if (half > 0 && !/\bmath\.|\bfloat|\d\.\d|\bf(?:32|64)\b/.test(x)) put(i + 1, a, b, `(${x} + ${half})`, back["trunc"]!); }
       }
+      if (lang === "go") for (const m of l.matchAll(/\s*(?<![/*])\/(?![/*=])\s*(?=[A-Za-z_(])/g)) { // by a name or a call: rounded in whole numbers; with values that are no whole numbers it does not build, and is no neighbour
+        const b = start + m.index, e = b + m[0].length, a = factorsBefore(code, b, open), to = operandAfter(code, e, close), x = f.head.slice(a, b), y = f.head.slice(e, to); if (a >= b || to <= e || /\bmath\.|\bfloat|\d\.\d/.test(`${x} ${y}`)) continue;
+        put(i + 1, a, to, `((${x} + (${y})/2 + 0*((${y})%2)) / (${y}))`, back["trunc"]!);
+      }
       if (lang === "rs") for (const m of l.matchAll(/\)(?=\s+as\s+[iu](?:\d+|size)\b)/g)) { const e = start + m.index, x = code.slice(open(e), e + 1); if (/\d\.\d/.test(x) && !HALF.test(x)) put(i + 1, e + 1, e + 1, ".round()", back["trunc"]!); }
       if (lang === "py") for (const m of l.matchAll(/(?<![\w.])round(?=\()/g)) {
         const a = start + m.index, b = a + 5, e = close(b); if (e < 0) continue; let comma = -1; for (let k = b + 1; k < e; k++) { if ("([{".includes(code[k]!)) k = close(k); else if (code[k] === ",") { comma = k; break; } }
@@ -495,39 +499,58 @@ function bracketsOfTypes(l: string): Set<number> {
   return out;
 }
 /** True when a comparison gives the same whether or not it takes its limit: what follows when it holds and what follows when it does not are one text once one side is written for the other. So it is
- *  for a value cut to its limit, the greater of two, and a sign taken off. `from` to `to`: the comparison sign in line `l`, which begins at `start`. Anything it cannot read is not the same. */
+ *  for a value cut to its limit, the greater of two, and a sign taken off. `from` to `to`: the comparison sign in line `l`, which begins at `start`. Both sides and both arms are read whole, to where the
+ *  expression or statement ends (operandEnd); one that is cut off, or is only a part, is not the same. */
 function sameAtLimit(head: string, code: string, lang: string, start: number, l: string, from: number, to: number, close: (i: number) => number): boolean {
-  const one = String.raw`-?[\w$][\w$.]*(?:\[[\w$.]*\])?`, A = new RegExp(`(?:^|[^\\w$.\\s*/%+\\])-]|[^\\w$.*/%+\\])-]\\s+|\\b(?:if|and|or|not|return|elif)\\s+)(${one})\\s*$`).exec(l.slice(0, from))?.[1], B = new RegExp(`^\\s*(${one})(?!\\s*[\\w$.*/%+(\\[-])(?=\\s|\\W|$)`).exec(l.slice(to).replace(/\s+(?:else|and|or)\b/g, " ; "))?.[1]; if (!A || !B) return false;
+  const one = String.raw`-?[\w$][\w$.]*(?:\[[\w$.]*\])?`, at = start + to, left = l.slice(0, from), skip = (k: number): number => { while (/\s/.test(code[k] ?? "")) k++; return k; };
+  const A = new RegExp(`(?:[^\\w$.\\s*/%+\\])-]|[^\\w$.*/%+\\])-]\\s+|\\b(?:if|and|or|not|return|elif)\\s+)(${one})\\s*$`).exec(left)?.[1], B = code.slice(at, operandEnd(code, at, lang, false, true)).trim(); if (!A || !new RegExp(`^${one}$`).test(B)) return false;
+  if (lang !== "js" && /(?:(?<!&)&|(?<!\|)\||\^|<<|>>)\s*$/.test(left.slice(0, left.lastIndexOf(A)))) return false;
   const text = (a: number, b: number): string => (/["'`]/.test(code.slice(a, b)) ? head : code).slice(a, b), line = (k: number): number => { const e = code.indexOf("\n", k); return e < 0 ? code.length : e; };
-  const told = (yes: string, no: string): boolean => [[A, B], [B, A]].some(([x, y]) => {
-    const norm = (t: string): string => { const u = t.replace(new RegExp(`(?<![\\w$.])${escapeRegex(x!)}(?![\\w$])`, "g"), y!).replace(/^\s*return\b/, "").replace(/[\s;()]+/g, "").replace(/-0(?:\.0*)?(?![\w.])/g, "0").replace(/(?<![\w.])0\.0*(?![\w.])/g, "0"), m = /^([^=]+)=([^=].*)$/.exec(u); return m && m[1] === m[2] ? "" : u; };
-    return norm(yes) === norm(no);
-  });
-  const unopened = (t: string): boolean => { let d = 0; for (const c of t) if (c === "(") d++; else if (c === ")" && --d < 0) return true; return false; }; // the brackets of an "if" end before the "?": it is no part of it
-  const head0 = l.slice(0, from), at = start + to, kw = [...head0.matchAll(/\bif\b/g)].at(-1);
-  if (lang === "js") { const pick = /^\s*[^?:]+?\s*\?(?![.?])\s*([^:?]+?)\s*:\s*([^;,?}]+)/.exec(l.slice(to)); if (pick && !(kw && unopened(l.slice(to).split("?")[0]!))) return told(pick[1]!, pick[2]!); }
-  if (lang === "py" && !/^\s*(?:el)?if\b/.test(l)) { const yes = /(?:^|[=(,:[]|\breturn\b)\s*([^=,:[]*?)\s+if\s+[^:]*$/.exec(head0)?.[1], no = /\belse\s+([^,\]:]+)/.exec(l.slice(to))?.[1]; return yes !== undefined && no !== undefined && told(yes, no); }
-  if (!kw) return false;
-  /** What one arm holds, and where it ends. */
-  const arm = (k: number): { yes: string; next: number } | null => {
-    while (/\s/.test(code[k] ?? "")) k++;
-    if (code[k] === "{") { const e = close(k); return e < 0 ? null : { yes: text(k + 1, e), next: e + 1 }; }
-    let e = k; while (e < code.length && !/[;\n]/.test(code[e]!)) { if ("([{".includes(code[e]!)) { const c = close(e); if (c < 0) return null; e = c; } e++; }
-    return { yes: text(k, e), next: e + 1 };
+  const norm = (t: string, x: string, y: string): string => {
+    let u = t.replace(new RegExp(`(?<![\\w$.])${escapeRegex(x)}(?![\\w$])`, "g"), () => y).replace(/^\s*return\b/, "").replace(/(?<=\W)\s+|\s+(?=\W)/g, "").replace(/;+$/, "").trim().replace(/(?<![\w)\].])-0(?:\.0*)?(?![\w.])/g, "0").replace(/(?<![\w.])0\.0*(?![\w.])/g, "0");
+    for (;;) { let d = 0, e = -1; if (u[0] === "(") for (let k = 0; k < u.length; k++) if (u[k] === "(") d++; else if (u[k] === ")" && --d === 0) { e = k; break; } if (e < 1 || e !== u.length - 1) break; u = u.slice(1, -1); }
+    const m = /^([^=]+)=([^=].*)$/.exec(u); return m && m[1] === m[2] ? "" : u;
   };
-  if (lang === "py") {
-    const deep = /^\s*/.exec(l)![0].length, block = (k: number): { yes: string; next: number } => { const rest = text(k, line(k)); if (rest.trim()) return { yes: rest, next: line(k) + 1 }; let n = line(k) + 1, out = ""; while (n < code.length) { const t = text(n, line(n)); if (t.trim() && /^\s*/.exec(t)![0].length <= deep) break; out += `${t.trim()};`; n = line(n) + 1; } return { yes: out.replace(/;+$/, ""), next: n }; };
-    let k = at; for (; k < code.length && code[k] !== ":" && code[k] !== "\n"; k++) if ("([{".includes(code[k]!)) { const c = close(k); if (c < 0) return false; k = c; } if (code[k] !== ":") return false;
-    const a = block(k + 1), next = text(a.next, line(a.next)); if (/^\s*elif\b/.test(next) && /^\s*/.exec(next)![0].length === deep) return false;
-    if (/^\s*else\s*:/.test(next) && /^\s*/.exec(next)![0].length === deep) return told(a.yes, block(a.next + next.indexOf(":") + 1).yes);
-    return told(a.yes, /^\s*return\b/.test(a.yes) ? (/^\s*return\b/.test(next) ? next : "?") : "");
+  const told = (yes: string, no: string): boolean => [[A, B], [B, A]].some(([x, y]) => !x!.startsWith("-") && norm(yes, x!, y!) === norm(no, x!, y!));
+  if (lang === "js") { // c ? yes : no
+    let k = at; for (;;) { k = skip(operandEnd(code, k, lang, false, true)); if (code[k] === ")") k = skip(k + 1); if (/^(?:&&|\|\|)/.test(code.slice(k, k + 2))) k += 2; else if (code[k] !== ")") break; }
+    if (code[k] === "?") { const e = operandEnd(code, k + 1, lang, false, true), z = code[e] === ":" ? operandEnd(code, e + 1, lang) : -1; return z >= 0 && /^[;,)\]}\n]?$/.test(code[z] ?? "") && !goesOn(code, z) && told(text(k + 1, e), text(e + 1, z)); }
   }
-  let k: number; if (lang === "js") { const p = code.indexOf("(", start + kw.index!), c = p < 0 ? -1 : close(p); if (c < at) return false; k = c + 1; } else { k = at; while (k < code.length && code[k] !== "{") { if ("([".includes(code[k]!)) { const c = close(k); if (c < 0) return false; k = c; } k++; } }
+  if (lang === "py") { // yes if c else no
+    const word = [...left.matchAll(/\bif\b/g)].at(-1)?.index, own = word !== undefined && left.slice(0, word).trim() === "";
+    if (word !== undefined && !own) {
+      let a = start + word, depth = 0, inside = false; for (let k = a - 1, d = 0; k >= 0; k--) if (")]}".includes(code[k]!)) d++; else if ("([{".includes(code[k]!) && d-- === 0) { inside = true; break; }
+      for (; a > 0; a--) { const c = code[a - 1]!; if (")]}".includes(c)) depth++; else if ("([{".includes(c)) { if (depth-- === 0) break; } else if (depth === 0 && (",:;".includes(c) || (c === "\n" && !inside && code[a - 2] !== "\\") || (c === "=" && !/[=!<>]/.test(code[a - 2] ?? "") && code[a] !== "=") || /\b(?:return|yield|else)$/.test(code.slice(Math.max(0, a - 7), a)))) break; }
+      if (/\belse$/.test(code.slice(Math.max(0, a - 5), a))) return false;
+      const e = operandEnd(code, at, lang, true, inside); if (!/^else\b/.test(code.slice(e, e + 5))) return false;
+      const z = operandEnd(code, e + 4, lang, true, inside); return !/^if\b/.test(code.slice(z, z + 3)) && told(text(a, start + word), text(e + 4, z));
+    }
+    if (!/^\s*(?:el)?if\b/.test(l)) return false;
+    const deep = /^\s*/.exec(l)![0].length, even = (t: string): boolean => [...t].reduce((d, c) => d + ("([{".includes(c) ? 1 : ")]}".includes(c) ? -1 : 0), 0) === 0 && !/\\\s*(?:;|$)/.test(t);
+    const block = (k: number): { yes: string; next: number } | null => { if (code.slice(k, line(k)).trim()) { const e = operandEnd(code, k, lang, true); return /^\n?$/.test(code[e] ?? "") ? { yes: text(k, e), next: e + 1 } : null; } let n = line(k) + 1, out = ""; while (n < code.length) { const t = text(n, line(n)); if (t.trim()) { if (/^\s*/.exec(t)![0].length <= deep) break; out += `${t.trim()};`; } n = line(n) + 1; } return even(out) ? { yes: out, next: n } : null; };
+    let k = at; for (; k < code.length && code[k] !== ":" && code[k] !== "\n"; k++) if ("([{".includes(code[k]!)) { const c = close(k); if (c < 0) return false; k = c; } if (code[k] !== ":" || /:/.test(left.replace(/[([{][^)\]}]*[)\]}]/g, ""))) return false;
+    const a = block(k + 1); if (!a) return false;
+    while (a.next < code.length && !code.slice(a.next, line(a.next)).trim()) a.next = line(a.next) + 1;
+    const next = text(a.next, line(a.next)), level = /^\s*/.exec(next)![0].length === deep; if (level && /^\s*elif\b/.test(next)) return false;
+    if (level && /^\s*else\s*:/.test(next)) { const b = block(a.next + next.indexOf(":") + 1); return b !== null && told(a.yes, b.yes); }
+    if (!/^\s*return\b/.test(a.yes)) return told(a.yes, "");
+    const z = operandEnd(code, a.next, lang, true); return level && /^\s*return\b/.test(next) && /^\n?$/.test(code[z] ?? "") && told(a.yes, text(a.next, z));
+  }
+  const kw = [...left.matchAll(/\bif\b/g)].at(-1)?.index; if (kw === undefined) return false;
+  /** What one arm holds, and where it ends; null when its end was not found. */
+  const arm = (k: number): { yes: string; next: number; tail: boolean } | null => {
+    k = skip(k); if (code[k] === "{") { const e = close(k); return e < 0 ? null : { yes: text(k + 1, e), next: e + 1, tail: false }; }
+    const e = operandEnd(code, k, lang, true), z = code[e] ?? "}"; return k >= code.length || e <= k || !";\n}".includes(z) || goesOn(code, e) ? null : { yes: text(k, e), next: z === "}" ? e : e + 1, tail: code[skip(e)] === "}" };
+  };
+  let k: number; if (lang === "js") { const p = code.indexOf("(", start + kw), c = p < 0 ? -1 : close(p); if (c < at) return false; k = c + 1; } else { if (left.slice(kw).includes("{")) return false; k = at; while (k < code.length && code[k] !== "{") { if ("([".includes(code[k]!)) { const c = close(k); if (c < 0) return false; k = c; } k++; } }
   const a = arm(k); if (!a) return false;
   const other = /^\s*else\b\s*(if\b)?/.exec(code.slice(a.next)); if (other?.[1]) return false;
   if (other) { const b = arm(a.next + other[0].length); return b !== null && told(a.yes, b.yes); }
-  return told(a.yes, /^\s*return\b/.test(a.yes) ? (/^\s*([^;\n}]*)/.exec(text(a.next, code.length))?.[1] || "?") : "");
+  if (!/^\s*return\b/.test(a.yes)) return told(a.yes, "");
+  const b = code[skip(a.next)] === "{" ? null : arm(a.next); return b !== null && (/^\s*return\b/.test(b.yes) || (lang === "rs" && b.tail)) && told(a.yes, b.yes);
 }
+/** True when a statement that seems to end at a line end goes on: JavaScript takes a bracket or a text in the next line as part of it. */
+const goesOn = (code: string, e: number): boolean => code[e] === "\n" && /^\s*(?:[([`]|(?:in|instanceof|as|satisfies)\b)/.test(code.slice(e, e + 200));
 /** `code` with each closing bracket that closes nothing blanked: what is left of a Python f-string holds such ones. */
 function paired(code: string): string {
   const open: string[] = [], out = [...code.split("")];

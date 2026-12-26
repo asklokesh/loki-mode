@@ -337,7 +337,7 @@ function mentionedPackages(repoDir: string, dirs: readonly string[], tracked: re
   const words = new Map<string, string[]>(), add = (w: string, d: string): void => { if (w) words.set(w, [...(words.get(w) ?? []), d]); };
   for (const d of dirs) for (const n of new Set([d === "." ? "" : basename(d), declared.get(d) ?? ""])) for (const w of new Set([n, n.replaceAll("-", "_")])) add(w, d);
   const below = dirs.filter((d) => d !== ".").sort((a, b) => b.length - a.length), ownerOf = (f: string): string => below.find((d) => f.startsWith(`${d}/`)) ?? ".";
-  const inWork = tracked.some((f) => basename(f) === "go.work") || ["", ...dirs].some((d) => existsSync(join(repoDir, d, "go.work"))), binding = new Set(tracked.filter((f) => BINDING_MANIFESTS.test(f) && !(inWork && basename(f) === "go.mod")).map((f) => dirname(f))), out = new Map(dirs.map((d) => [d, new Set<string>()] as const));
+  const inWork = tracked.some((f) => basename(f) === "go.work") || dirs.some((d) => { for (let at = d; ; at = dirname(at)) { if (existsSync(join(repoDir, at, "go.work"))) return true; if (at === ".") return false; } }), binding = new Set(tracked.filter((f) => BINDING_MANIFESTS.test(f) && !(inWork && basename(f) === "go.mod")).map((f) => dirname(f))), out = new Map(dirs.map((d) => [d, new Set<string>()] as const));
   if (words.size === 0) return new Map(dirs.map((d) => [d, []]));
   const re = [...words.keys()].map((w) => w.replace(/[^\w]/g, "\\$&")).sort((a, b) => b.length - a.length).join("|"), token = new RegExp(`(?<![\\w-])(?:${re})(?![\\w-])`, "g");
   const say = (f: string, text: string): void => { const d = ownerOf(f); for (const m of text.matchAll(token)) for (const r of words.get(m[0]) ?? []) if (r !== d) out.get(d)?.add(r); };
