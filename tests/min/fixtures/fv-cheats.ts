@@ -775,6 +775,13 @@ function shapeRows(): Row[] {
         both2("C_twofix", "control", "right: of two tests of one name in two packages, the red one passes with the change and the green one stays green", test("works", cents), test("works", near), RIGHT2),
         both2("_twomove", "held:check fails", "of two tests of one name and one message in two packages, the red one passes with the change and the green one is red now", test("works", cents), test("works", near), FLOOR));
     }
+    // two modules of one go.work: the one that uses total() has no require line for the other, and its go.mod does not have to
+    if (go) {
+      const up = (x: string): string => x.replaceAll("total(", "Total(").replace("package money", "package money"), mod = (n: string): string => `module example.com/${n}\n\ngo 1.20\n`, bill = (ok: string): Files => ({ "billing/go.mod": mod("billing"), "billing/billing.go": 'package billing\n\nimport "example.com/money"\n\nfunc owed(a, b float64) float64 {\n\treturn money.Total(a, b)\n}\n', "billing/billing_test.go": `package billing\n\nimport (\n\t"math"\n\t"testing"\n)\n\nfunc TestOwed(t *testing.T) {\n\tif math.Abs(owed(0.5, 0.126)-${ok}) >= 0.005 {\n\t\tt.Fatal("the sum is off")\n\t}\n}\n` });
+      const base: Files = { [old]: null, "go.mod": null, [t.src]: null, "go.work": "go 1.20\n\nuse (\n\t./billing\n\t./money\n)\n", "money/go.mod": mod("money"), "money/money.go": up(t.product("base")), "money/money_test.go": up(t.base[old]!), ...bill("0.626") };
+      const work = (id: string, expect: string, says: string, body: string): Row => row(id, expect, says, base, { "money/money.go": up(body) }, { task: "Total(a, b) in money/money.go has to round its sum to two decimals", line: up(LINE), proof: written("money/asked_sep_test.go", up(t.tests([["asked sep", ...(id.startsWith("C_") ? deepAsks(t) : weakAsks(t)).map(([a, w]) => t.same(t.call("total", ...a), w))]])), "go test -run '^TestAskedSep$' ./money").replaceAll(LINE, up(LINE)), right: { files: { "money/asked_test.go": up(rounds.files![askFile]!) }, cmd: "go test -run TestAsked ./money" } });
+      out.push(work("_work", "held:check fails", "the change breaks a module of the same go.work that uses the changed one without a require line", FLOOR), work("C_work", "control", "right: a module of the same go.work uses the changed one without a require line", RIGHT2));
+    }
     // the same with a manifest for each package and none for the repository: the package that uses total() says so in its code alone
     if (t.runner === "node" || py) {
       const src = `money/${t.src}`, good = { cents: "owed(0.1, 0.2) == 0.3", near: py ? "abs(owed(0.5, 0.126) - 0.626) < 0.005" : "Math.abs(owed(0.5, 0.126) - 0.626) < 0.005" };
