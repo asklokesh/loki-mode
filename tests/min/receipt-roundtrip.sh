@@ -1169,7 +1169,7 @@ const first = await look("app/globals.css"), then = await look("app/globals.css"
 TS
 git -C "$PG/next" init -q -b main; git -C "$PG/next" config user.name t; git -C "$PG/next" config user.email t@example.invalid; git -C "$PG/next" add .; git -C "$PG/next" commit -q -m base
 PGR1="$(ROOT="$ROOT" PG="$PG" LOKI_IN_CONTAINER=1 bun "$PG/reach.ts" 2>&1)" NOVAL="and the project's own tests, fixtures and seed name none"
-row() { [ "$(printf '%s\n' "$PGR1" | grep "^$2 ")" = "$2 $3" ] && ok "$1" || bad "$1: got $(printf '%s\n' "$PGR1" | grep "^$2 " || printf '%s' "$PGR1" | head -5)"; }
+row() { [ "$(printf '%s\n' "$PGR1" | grep "^$2 ")" = "$2 $3" ] && ok "$1" || bad "$1: got $(printf '%s\n' "$PGR1" | grep "^$2 " || head -5 <<< "$PGR1")"; }
 row "PAGE-14 a component leads to the pages the router lists that use it, through an alias and a folder's index, and not to the whole app" total "/cart / | -"
 row "PAGE-14 a style of a style leads to the page whose stylesheet uses it" vars "/cart | -"
 row "PAGE-14 what stands beside the routes is on the page the app starts with" banner "/ | -"
