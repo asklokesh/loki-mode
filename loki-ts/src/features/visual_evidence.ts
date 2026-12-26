@@ -11,12 +11,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { resultTree, safeGit } from "../util/safe_git.ts";
+import { safeGit } from "../util/safe_git.ts";
 
 export interface EvidenceScreen { path: string; sha256: string } // path is relative to the run dir
 export interface EvidenceResult { screens: EvidenceScreen[]; http: boolean; skipped: string | null; e2eSkipped?: string | null; pages?: PageLook[] }
 /** What one address showed. null: the browser gave no reading in the time a page gets. */
-export interface PageLook { route: string; reading: PageReading | null }
+export interface PageLook { route: string; reading: PageReading | null; again?: PageReading | null } // again: the same address opened a second time, after all the others, in the same start; absent when the first reading of the change shows nothing to confirm
 
 export const visualEvidenceEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_VISUAL_EVIDENCE"] !== "0"; // D70: on unless set to 0
 /** LOKI_VISUAL_GATE=1 (opt-in): a visual evidence capture failure is recorded in the receipt and fails `loki verify`. */
@@ -26,7 +26,7 @@ export const visualVideoEnabled = (env: NodeJS.ProcessEnv = process.env): boolea
 /** What an evidence file is, by extension, so a verify message names it right. */
 export const evidenceKind = (p: string): "video" | "trace" | "screenshot" => (/\.webm$/.test(p) ? "video" : /\.zip$/.test(p) ? "trace" : "screenshot");
 const PAGE_RE = /^(?:.*\/)?(?:app|pages|src|public)\/.*\.(?:html|jsx|tsx|vue|svelte)$/;
-export const isPageFile = (p: string): boolean => PAGE_RE.test(p);
+export const isPageFile = (p: string): boolean => PAGE_RE.test(p) && !/\.(?:tests?|spec|stories)\.\w+$/i.test(p); // a test or a story of a page is no page of the app
 /** Best-effort route for a changed page file (Next, Nuxt, SvelteKit and plain html layouts). */
 export function routeFor(file: string): string {
   let r = file.replace(/^(?:.*?\/)?(?:app|pages|src|public)\//, "").replace(/^(?:routes|pages)\//, "");
@@ -157,7 +157,7 @@ async function recordE2eMedia(dirs: string[], runDir: string, relDir: string, ba
     return e2eRels(video, saved, outFiles);
   } catch (e) { return { rels: [], skipped: e2eSkipNote(video, String((e as Error)?.message ?? e).slice(0, 120)) }; }
 }
-export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; modelDir?: string; linked?: boolean; routes?: readonly string[]; readings?: "with pictures" | "only" } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. linked: the copy's packages are links into that folder (openCopy). routes: the pages to open, when the caller knows them. readings: every changed page is read (the front page too, when one does not open), each with the whole wait to itself
+export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; modelDir?: string; linked?: boolean; routes?: readonly string[]; also?: string[]; confirm?: boolean } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. linked: the copy's packages are links into that folder (openCopy). routes: the pages to open, when the caller knows them. also: addresses that are read without a picture. confirm: only a page that shows something wrong is read a second time
 /** Copies a folder so that the two share nothing a write can reach: blocks shared until one side writes, or a plain copy where macOS cannot share them. False where this disk cannot. */
 const cloneDir = (from: string, to: string, signal?: AbortSignal): Promise<boolean> => new Promise((res) => {
   execFile("cp", process.platform === "darwin" ? ["-cR", from, to] : ["-a", "--reflink=always", from, to], { signal }, (e) => { if (e) rmSync(to, { recursive: true, force: true }); res(!e); });
@@ -258,7 +258,7 @@ function noRootReason(subs: string[], lacking: string[]): string {
 export const notOpened = (r: PageReading): boolean => !r.opened || r.status === 404 || (r.status ?? 0) >= 500;
 /** What one look at both versions left (integrations/before_after.ts writes it), for every later step that shows the same pages. */
 export interface PageSide { screens: EvidenceScreen[]; pages: PageLook[]; why: string | null; e2e: string | null }
-export interface KeptLook { schema: "loki.look/1"; base: string; tree: string; routes: string[]; before: PageSide; after: PageSide; found?: { route: string; keys: string[]; text: string }[]; not_looked_at?: string[]; line?: string }
+export interface KeptLook { schema: "loki.look/1"; base: string; tree: string; routes: string[]; before: PageSide; after: PageSide; found?: { route: string; keys: string[]; text: string }[]; not_looked_at?: string[]; line?: string; answers?: { method: string; path: string; before: { status: number; body: string } | null; after: { status: number; body: string } | null }[] }
 export const LOOK_FILE = join("before_after", "look.json");
 export function readLook(runDir: string): KeptLook | null {
   try { const k = JSON.parse(readFileSync(join(runDir, LOOK_FILE), "utf8")) as KeptLook; return k.schema === "loki.look/1" ? k : null; } catch { return null; }
@@ -310,28 +310,30 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
     child = spawn(bc, [...ba], { cwd: appDir, detached: true, env: { ...copyEnv(opts.env ?? process.env, appDir), PORT: String(port), HOST: "127.0.0.1", BROWSER: "none" }, stdio: "ignore" });
     child.on("error", () => undefined);
     if (child.pid) { try { opts.onServer?.(child.pid); } catch { /* registration is best effort */ } }
-    const base = await waitUp(given, child, left(), signal, opts.readings !== undefined);
+    const base = await waitUp(given, child, left(), signal, pages.length > 0);
     if (!base) return skip(aborted() ? "aborted" : left() > 0 ? `the start command (${script ?? boot!.cmd}) ended and the app did not answer` : `${script} server did not answer within ${Math.round(budget / 1000)}s`);
     const evRoot = join(runDir, "evidence");
     if (isSymlink(evRoot)) return skip("evidence dir is a symlink");
     mkdirSync(evRoot, { recursive: true });
     if (pages.length > 0) {
-      const rel0 = join("evidence", randomBytes(6).toString("hex")), pictures = opts.readings !== "only", every = opts.readings !== undefined;
-      if (pictures) mkdirSync(join(runDir, rel0)); // non-recursive: refuses an existing path
+      const rel0 = join("evidence", randomBytes(6).toString("hex")), home = join(runDir, BROWSER_DIR);
+      mkdirSync(join(runDir, rel0)); // non-recursive: refuses an existing path
+      mkdirSync(home, { recursive: true });
       const rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = pages, most = opts.maxRoutes ?? MAX_ROUTES;
-      for (const [n, route] of (every ? routes : routes.slice(0, most)).entries()) {
-        if (aborted() || (!every && left() <= 0)) break;
-        const rel = pictures && n < most ? join(rel0, `${screenName(route)}.png`) : null;
-        const reading = await visit(browser!, `${base}${route}`, rel && join(runDir, rel), every ? budget : left(), signal);
+      const open = (route: string, file: string | null): Promise<PageReading | null> => visit(browser!, `${base}${route}`, file, budget, signal, home); // each page has the whole wait to itself
+      for (const [n, route] of [...new Set([...routes, ...(opts.also ?? [])])].entries()) {
+        if (aborted()) break;
+        const rel = n < Math.min(most, routes.length) ? join(rel0, `${screenName(route)}.png`) : null, reading = await open(route, rel && join(runDir, rel));
         read.push({ route, reading });
         if (rel && reading && !aborted() && !isSymlink(join(runDir, rel)) && existsSync(join(runDir, rel))) { rels.push(rel); shotRoutes.push(route); }
       }
-      if (every && !routes.includes("/") && read.some((p) => p.reading && notOpened(p.reading))) read.push({ route: "/", reading: await visit(browser!, `${base}/`, null, budget, signal) });
+      if (!read.some((p) => p.route === "/") && read.some((p) => p.reading && notOpened(p.reading))) read.push({ route: "/", reading: await open("/", null) });
+      const clean = (x: PageReading): boolean => x.opened && (x.status ?? 200) < 400 && x.errors.length + x.failed.length + (x.absent?.length ?? 0) === 0 && [x.desktop, x.phone].every((w) => w !== null && !w.wide && !w.empty && w.cut.length === 0);
+      for (const p of read) if (p.reading && !aborted() && !(opts.confirm && clean(p.reading))) p.again = await open(p.route, null);
       if (aborted()) return skip("aborted");
-      const media = rels.length > 0 && (every || left() > 0) ? await recordE2eMedia([appDir, repoDir], runDir, rel0, base, shotRoutes, every ? budget : left(), signal, visualVideoEnabled(opts.env)) : { rels: [] as string[], skipped: null }; // R2: only the pages that were screenshotted get a video
+      const media = rels.length > 0 ? await recordE2eMedia([appDir, repoDir], runDir, rel0, base, shotRoutes, budget, signal, visualVideoEnabled(opts.env)) : { rels: [] as string[], skipped: null }; // R2: only the pages that were screenshotted get a video
       if (aborted()) return skip("aborted");
-      const screens = hashScreens(runDir, [...rels, ...media.rels]); // video and trace are hashed like screenshots so `loki verify` rechecks them
-      return screens.length > 0 || every ? { screens, http: false, skipped: null, e2eSkipped: media.skipped, pages: read } : skip(left() <= 0 ? `screenshots did not finish within ${Math.round(budget / 1000)}s` : "screenshots failed");
+      return { screens: hashScreens(runDir, [...rels, ...media.rels]), http: false, skipped: null, e2eSkipped: media.skipped, pages: read }; // video and trace are hashed like screenshots so `loki verify` rechecks them
     }
     const rows: unknown[] = [];
     for (const p of apiPaths) {
@@ -349,6 +351,10 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
     await stopServer(child, Math.min(SHUTDOWN_GRACE_MS, Math.max(250, startedAt + budgetMs - Date.now())), signal);
   }
 }
+/** Where a browser keeps its own files while it looks at one version, under that version's evidence. */
+const BROWSER_DIR = "browser";
+/** What a look puts on disk only while it runs: the two copies and the browser's own files. For a process that ends in the middle of one, and for the next start after one was killed. */
+export const dropLook = (runDir: string): void => { for (const d of ["base-tree", "head-tree", join("before", BROWSER_DIR), join("after", BROWSER_DIR)]) dropCopy(join(runDir, "before_after", d)); };
 /** One capture of one version, in a copy that is gone when it returns. */
 export async function captureInCopy(repoDir: string, dir: string, ref: string, tree: string | null, signal: AbortSignal | undefined, capture: (dir: string, linked: boolean) => Promise<EvidenceResult>, open: typeof openCopy = openCopy): Promise<EvidenceResult> {
   try {
@@ -357,37 +363,46 @@ export async function captureInCopy(repoDir: string, dir: string, ref: string, t
     return signal?.aborted ? { screens: [], http: false, skipped: "aborted" } : await capture(dir, linked);
   } finally { dropCopy(dir); }
 }
-/** Seal hook: returns `{ evidence_screens }` to spread into the receipt body, or `{}`. Records a skip in notProven. Throws only if the stage was aborted, so nothing is written after a limit kill. */
-export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "app.started", stage: "seal", data: Record<string, unknown>) => void): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string; pages_looked_at?: string }> {
+/** Seal hook: returns `{ evidence_screens }` to spread into the receipt body, or `{}`: the pictures of the one look at both versions (before_after.ts lookAtBoth), which is read back when verify took it of
+ *  these same files. pages_seen: what a changed page shows and did not before, for the receipt and the pull request; it holds nothing. Records a skip in notProven. Throws only if the stage was aborted, so nothing is written after a limit kill. */
+export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "app.started", stage: "seal", data: Record<string, unknown>) => void, baseSha = "HEAD"): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string; pages_seen?: string[]; pages_looked_at?: string }> {
   const line = (o.verify?.["page_check"] as { line?: unknown } | undefined)?.line, said = typeof line === "string" && line ? { pages_looked_at: line } : {}; // verify's own sentence (before_after.ts pagesLine); the pull request reads it back from the receipt
   if (!visualEvidenceEnabled()) return said;
   const cf = Array.isArray(o.verify?.["changed_files"]) ? (o.verify["changed_files"] as unknown[]).map(String) : [];
-  const kept = readLook(runDir); // the look verify took of these same files, so the app is not started again for the same pictures
-  let routes: readonly string[] = [];
-  const why = (() => { try { const h = startOf(repoDir, cf, {}); if (typeof h === "string") return h; routes = h.pages; return null; } catch (e) { return `capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}`; } })();
-  const ev: EvidenceResult = kept && kept.after.screens.length > 0 && sameFiles(repoDir, kept.tree, resultTree(repoDir)) ? { screens: kept.after.screens, http: false, skipped: null, e2eSkipped: kept.after.e2e } : why !== null ? { screens: [], http: false, skipped: why } : await captureInCopy(repoDir, join(runDir, "seal-tree"), "HEAD", resultTree(repoDir), signal, (dir, linked) => captureVisualEvidence(dir, runDir, cf, { signal, modelDir: repoDir, linked, routes, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) })); // the supervisor reaps announced groups on a hard kill
+  const found = (o.verify?.["page_check"] as { found?: { route: string; text: string }[] } | undefined)?.found ?? [], seen = found.length ? { pages_seen: found.map((f) => `${f.route}: ${f.text}`) } : {};
+  const look = async (): Promise<EvidenceResult> => {
+    const why = startOf(repoDir, cf, {});
+    if (typeof why === "string") return { screens: [], http: false, skipped: why };
+    const { lookAtBoth } = await import("../integrations/before_after.ts"), k = await lookAtBoth(repoDir, runDir, cf, baseSha, { routes: why.pages, signal, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) }); // the supervisor reaps announced groups on a hard kill
+    if (typeof k === "string") return { screens: [], http: false, skipped: k };
+    return { screens: k.after.screens, http: false, skipped: k.after.why ?? (why.pages.length > 0 && k.after.screens.length === 0 ? "screenshots failed" : null), e2eSkipped: k.after.e2e };
+  };
+  const ev = await look().catch((e): EvidenceResult => ({ screens: [], http: false, skipped: `capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}` }));
   if (signal?.aborted) throw new Error("seal aborted: visual evidence discarded");
   const noUi = ev.skipped !== null && ev.skipped !== undefined && /^no package\.json$|^no dev, preview or start script$/.test(ev.skipped) && process.env["LOKI_VISUAL_EVIDENCE"] !== "1" && !cf.some(isPageFile); // FC-VISUAL-EVIDENCE-NA-READ-AS-NOT-PROVEN: nothing to boot and no changed page file means there is nothing to show, which is not a gap
   if (ev.skipped && !noUi) notProven.add(`visual evidence skipped: ${ev.skipped}`);
   if (ev.e2eSkipped) notProven.add(ev.e2eSkipped);
-  if (visualGateEnabled() && ev.skipped && !noUi && !/^no changed page files/.test(ev.skipped)) return { ...said, evidence_failed: ev.skipped }; // a repo with no pages has nothing to fail
-  return ev.screens.length > 0 ? { ...said, evidence_screens: ev.screens } : said;
+  if (visualGateEnabled() && ev.skipped && !noUi && !/^no changed page files/.test(ev.skipped)) return { ...said, ...seen, evidence_failed: ev.skipped }; // a repo with no pages has nothing to fail
+  return ev.screens.length > 0 ? { ...said, ...seen, evidence_screens: ev.screens } : { ...said, ...seen };
 }
 /** Verify hook: null when the receipt has no evidence_screens or all still match, else a message. */
 export function receiptScreensProblem(receiptPath: string, receipt: Record<string, unknown>): string | null {
   if (visualGateEnabled() && typeof receipt["evidence_failed"] === "string") return `visual evidence failed (LOKI_VISUAL_GATE=1): ${receipt["evidence_failed"]}`;
   return receipt["evidence_screens"] === undefined ? null : checkScreens(dirname(receiptPath), receipt["evidence_screens"]);
 }
-/** PR hook: an "Evidence" markdown section read from the sealed receipt, or "" when there are no screens and no sentence about the pages. */
+/** Over what a changed page showed: the reader is told what it is worth. */
+export const SEEN_NOT_PROVEN = "Seen in Loki's browser on this change and not on the version before, not proven. It can come from the copy Loki ran (no ignored files, no data, no sign-in):";
+/** PR hook: an "Evidence" markdown section read from the sealed receipt, or "" when there are no screens, no sentence about the pages and nothing was seen on one. */
 export function evidenceSection(receiptPath: string | undefined | null): string {
   try {
-    const r = JSON.parse(readFileSync(receiptPath ?? "", "utf8")) as { evidence_screens?: EvidenceScreen[]; pages_looked_at?: unknown };
-    const said = typeof r.pages_looked_at === "string" ? `${quoteSafe(r.pages_looked_at)}\n` : "";
-    if (!Array.isArray(r.evidence_screens) || r.evidence_screens.length === 0) return said && `\n## Evidence\n${said}`;
+    const r = JSON.parse(readFileSync(receiptPath ?? "", "utf8")) as { evidence_screens?: EvidenceScreen[]; pages_seen?: unknown; pages_looked_at?: unknown };
+    const seen = Array.isArray(r.pages_seen) && r.pages_seen.length > 0 ? `\n${SEEN_NOT_PROVEN}\n${r.pages_seen.map((x) => `- ${quoteSafe(String(x))}`).join("\n")}\n` : "";
+    const said = typeof r.pages_looked_at === "string" ? `\n${quoteSafe(r.pages_looked_at)}\n` : "";
+    if (!Array.isArray(r.evidence_screens) || r.evidence_screens.length === 0) return (said || seen) && `\n## Evidence${said}${seen}`;
     const stem = (p: string): string => p.replace(/\.[^./]+$/, ""), line = (s: EvidenceScreen): string => `${evidenceKind(s.path) === "video" ? "video: " : evidenceKind(s.path) === "trace" ? "trace: " : ""}${s.path} (sha256:${s.sha256})`;
     const shots = new Set(r.evidence_screens.filter((s) => evidenceKind(s.path) === "screenshot").map((s) => stem(s.path)));
     const nested = (s: EvidenceScreen): boolean => evidenceKind(s.path) === "video" && shots.has(stem(s.path)); // R2: a page's video sits under its screenshot
     const out = r.evidence_screens.filter((s) => !nested(s)).flatMap((s) => [`- ${line(s)}`, ...r.evidence_screens!.filter((v) => nested(v) && evidenceKind(s.path) === "screenshot" && stem(v.path) === stem(s.path)).map((v) => `  - ${line(v)}`)]);
-    return `\n## Evidence\n${said && `${said}\n`}${out.join("\n")}\n`;
+    return `\n## Evidence\n${said && `${said.slice(1)}\n`}${out.join("\n")}\n${seen}`;
   } catch { return ""; }
 }
