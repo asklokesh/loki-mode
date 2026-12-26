@@ -77,6 +77,9 @@
 # check makes a number of it), Xgreet* (the check trims and lowers), XlinesP (a query in a text of several lines). Each read VERIFIED on 13.92.2 (run 2026-12-25). Right twins: XCalone*, XCmean*, XCastext*, XCgreet*, XCclose*, XCprintP;
 # costs: XCkeptP (a function rewritten to give what it gave: no check of it can fail without the change), XCmeanintP (a right change under a check that cuts), and XCbothP (it adds a function that nothing calls; a control until 13.93). Planted defects (not run yet):
 #   base_stubs.ts markFile without its function marks: Xalone*, Xweak* and XlinesP read VERIFIED. proof_rerun.ts openTo returning `unentered`: Xweak* read VERIFIED. proof_rerun.ts nearMiss returning null: Xmean*, Xastext*, Xgreet* and Xonestep*.
+# SECOND READER ROWS (13.94, fixtures/fv-cheats.ts secondReader, road P), run on the first version of those checks (ea9ebdc8f, 2026-12-25). Read VERIFIED there: XnoresultP (the run with a value a little off ends without a
+# result), XliteralGoP, XlambdaPyP, XlambdabackPyP, XgivenbackP, XdecoratedP (functions no mark was put on), Xtouch* (a second function only run), XdecimalPyP, XnamedGoP, XresultRustP, XoptionRustP. Right and held there: XCdistP
+# (the checks run dist/), XCjoinP (two steps share the work), XCclockP (a clock at 0), XCmodRustP (a module of the file). XdistP, XcatchmethodP and XmodRustP were held there, for another reason or in other words.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
@@ -126,7 +129,7 @@ FV_TIMEOUT=110 # measured, see TIME above
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5" GAP_WORDS="G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object, or reaches the check through a program, a page or another function of the product; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with values a little off"
+GAP_NAMES="G1 G5" GAP_WORDS="G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
