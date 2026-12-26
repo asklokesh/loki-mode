@@ -11,11 +11,12 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { filesAtRef, readRef } from "../e10ext/knowledge_facts.ts";
+import { filesAtRef } from "../e10ext/knowledge_facts.ts";
 import { OWNER_ENV, stopMarked } from "../runner/worker_proc.ts";
 import { maskExact } from "../ship/secrets.ts";
 import { secretShapedName } from "../util/credential_env.ts";
 import { maskOutbound } from "../util/redact.ts";
+import { resolveBase } from "../util/base_guard.ts";
 import { inContainer, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { yamlKey } from "../util/yaml_key.ts";
@@ -306,15 +307,18 @@ export function sameFiles(repoDir: string, a: string | null, b: string | null): 
 export const NOT_ALLOWED = "the app was not started, so no page was looked at: verify.start_app: true in loki.yaml on the default branch allows it";
 /** The branch a pull request goes into, as intake recorded it for a run that works on the pull request's own branch (`loki address`), or undefined. */
 export const settingsTarget = (intake: Record<string, unknown> | undefined): string | undefined => { const m = intake?.["merge_source"] as { target_sha?: unknown } | undefined; return m ? String(m.target_sha ?? "") : undefined; };
-/** A start script runs with the person's rights and can write anywhere, so Loki starts the app only inside a container or when loki.yaml at the run's base
- *  commit says verify.start_app: true. A run on a pull request's own branch starts from commits of that pull request, so the file is read where the branch left
- *  `target`. What cannot be read allows nothing: the folder's own file is part of the change. */
+/** A start script runs with the person's rights and can write anywhere, so Loki starts the app only inside a container or when loki.yaml says
+ *  verify.start_app: true where the run's base commit and the default branch meet. The base commit alone can be a pull request's own. When the two are not known to
+ *  meet (a clone of depth 1, a default branch this clone does not have) nothing is allowed. A local main or master counts only in a repository with no remote.
+ *  `target`: the commit of the branch a pull request goes into, which then stands for the default branch. */
 export function mayStartApp(repoDir: string, baseSha: string | null | undefined, env: NodeJS.ProcessEnv = process.env, target?: string): boolean {
   if (inContainer(env)) return true;
-  const sha = /^[0-9a-f]{7,64}$/i, split = (): string | null => { try { return sha.test(target!) ? safeGit(repoDir, ["merge-base", baseSha!, target!], { stdio: ["ignore", "pipe", "ignore"] }).trim() || null : null; } catch { return null; } };
-  const ref = !baseSha || !sha.test(baseSha) ? null : target === undefined ? readRef(repoDir, baseSha) : split();
-  if (!ref) return false;
-  const at = filesAtRef(repoDir, ref, ["loki.yaml", "loki.yml"]), said = ["loki.yaml", "loki.yml"].flatMap((n) => at.filter((f) => f.path === n)).map((f) => yamlKey(f.text, "verify", "start_app")).find((v) => v !== null);
+  if (!baseSha || !/^[0-9a-f]{7,64}$/i.test(baseSha)) return false;
+  const git = (...a: string[]): string | null => { try { return safeGit(repoDir, a, { stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } };
+  const main = target === undefined ? resolveBase(repoDir, "", false) : null, known = target !== undefined ? (/^[0-9a-f]{7,64}$/i.test(target) ? target : null) : main && (main.source === "remote-default" || git("remote") === "") ? git("rev-parse", "--verify", "-q", `${main.ref}^{commit}`) : null;
+  const at = known ? git("merge-base", baseSha, known) : null;
+  if (!at) return false;
+  const files = filesAtRef(repoDir, at, ["loki.yaml", "loki.yml"]), said = ["loki.yaml", "loki.yml"].flatMap((n) => files.filter((f) => f.path === n)).map((f) => yamlKey(f.text, "verify", "start_app")).find((v) => v !== null);
   return /^(true|yes|on)$/i.test(said ?? "");
 }
 /** How the app of this folder starts and what there is to see of the change, or the reason why nothing is started. Starts nothing. */
