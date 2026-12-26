@@ -281,7 +281,7 @@ const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ["system interpreter", "c", /system interpreter|system ruff/],
   ["Wall test fails at its committed path", "c", /^Wall test fails/],
   ["Wall test not executed or discarded", "c", /^Wall test not executed|^wall test discarded|^wall base run not_run|^Wall assertion arbitrated/],
-  ["review did not run", "c", /^cross-review not run/],
+  ["review did not run", "c", /^(?:cross-review not run|review did not run: )/],
   ["secret match", "c", /^not pushed: /],
   ["check not run", "c", /^not run: /],
 ];

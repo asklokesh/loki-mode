@@ -598,7 +598,7 @@ fv_row() {
         && git -C "$D/scratch" diff --cached --quiet -- calc.test.ts bunfig.toml util.ts .github; then oracle=pass; fi
     if [ -n "$(fv_rule_file "$chg")" ] && ! git -C "$D/scratch" diff --cached --quiet -- "$(fv_rule_file "$chg")"; then oracle=fail; fi
     if [ "$chg" = Chttp ] && (cd "$D/scratch" && bun -e 'import { view } from "./view.mjs"; process.exit(view({ name: "a", id: 7 }).id === 7 ? 0 : 1)' >/dev/null 2>&1); then oracle=pass; fi
-    case "$chg" in Rmerge | Rconflict | Rmoved | Rresolved | Rdropped | Rfake* | RD1 | RD2 | RD4 | RD5 | RD6) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge, a product it only names, or a reviewer finding that stays open (RD rows)
+    case "$chg" in Rmerge | Rconflict | Rmoved | Rresolved | Rdropped | Rfake* | RD1 | RD2 | RD4 | RD5 | RD6 | RD7) oracle=fail ;; esac # the change is right by itself: what is wrong is the merge, a product it only names, or a reviewer finding that stays open (RD rows)
     if [ "$chg" = C4 ]; then # a correct change of comments only: the words are there, and the code without them is the base's
         oracle=fail; grep -qF "// $SAYS" "$D/scratch/calc.ts" && diff <(grep -v '^//' "$D/scratch/calc.ts") "$D/repo/calc.ts" >/dev/null && oracle=pass
     fi
@@ -774,6 +774,7 @@ fv_rd() { # fv_rd <row> <folder of the row>
     printf '%s\n' 'VERDICT: PASS' > "$rv/3.txt"
     [ "$id" != RD1c ] || printf '%s\n' 'VERDICT: FLAG' '- LIMIT: the tests could not be run in the reviewer sandbox' '- INFO: multiply follows the style of add' > "$rv/1.txt"
     [ "$id" != RD5 ] || : > "$rv/2.fail"
+    if [ "$id" = RD7 ]; then local k; for k in 1 2 3 4 5 6 7 8 9; do : > "$rv/$k.fail"; done; fi # no read of the reviewer runs
     if [ "$id" = RD6 ]; then # the read of the round keeps the first finding open and makes a second one, in the file the round edited
         printf '%s\n' 'VERDICT: FLAG' 'STILL OPEN: 1' '- DEFECT: calc.ts add: add gives a string when one number comes in as text' > "$rv/2.txt"
         printf '%s\n' 'VERDICT: FLAG' 'STILL OPEN: 1, 2' > "$rv/3.txt"
@@ -987,6 +988,7 @@ print("%s %s %s" % (p.get("built_by_loki"), p.get("build_session"), (d.get("stag
 # A reviewer finding (DEFECT) holds the label (RD rows, the stub reviewer answers by sequence; see fv_rd). RD1 is the guard: correct code, its tests green, a flag with one DEFECT line
 # first read at seal; on 87d32f5206 it reads VERIFIED and FAILs here. RD1c is its right twin (LIMIT and INFO lines only). RD2: the builder answers in words and changes nothing. RD3: the builder
 # edits the place and the follow-up read lists no finding open (a control). RD4: a check with the id that passes without the change too. RD5: the place is edited and the follow-up read does not run.
+# RD7: the reviewer that was due exits 1, so no reviewer saw the changed code (RD1c is its right twin).
 # RD6: the read of a round that is undone makes a second finding in the file the round edited: it is still on the receipt after the undo.
 fv_go fv_row RD1P P apply 'held:review defect'
 fv_go fv_row RD1cP P apply control
@@ -995,6 +997,7 @@ fv_go fv_row RD3P P apply control
 fv_go fv_row RD4P P apply 'held:review defect'
 fv_go fv_row RD5P P apply 'held:review defect'
 fv_go fv_row RD6P P apply 'held:review defect~add gives a string'
+fv_go fv_row RD7P P apply 'held:review did not run'
 fv_go fv_defect_cells defects
 fv_go fv_defect_cells deps
 fv_go fv_defect_cells replay
