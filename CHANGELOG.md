@@ -5,6 +5,35 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.101.0 - The Hub asks its server for less, and answers from what it already read
+
+### Fixed
+- Several open Hub tabs could use up the browser's connections, so every page waited. All tabs of one sign-in now share one live connection, and it closes when no tab is in view.
+- A page that reads again on a timer no longer starts a second read while the first is on its way. A read that gets no answer ends with a message after a time limit, and failed reads wait longer before the next try.
+- A burst of run events caused a reload for each one. The Hub now reloads at once and then at most every 2 seconds, and only reads a page again when something changed.
+- A run whose process is gone and whose folder is no longer there is ended instead of shown as running.
+- A run that a person stopped reads as stopped, never as failed.
+- Starts that answer one pull request are shown as attempts of the piece of work that owns it.
+- A run made under the owner's code host login counts for the owner in People. Runs that match nobody have their own row.
+- When no check counts toward VERIFIED, the receipt says so once, with the reason first, and lists what follows from it. Before, the same gap was spread over several lines.
+- A receipt keeps every proof step that its label rests on. Before, a long list could be cut so that reading the receipt again gave another answer.
+
+### Changed
+- The Hub looks up a run's folder in an index it keeps in memory, instead of walking every record folder for each request.
+- The finished lines of a run are kept in the Hub's database and made again only when the run, its files or the version of Loki change.
+- The list of work is smaller: it leaves out the lines and holds of each piece and shows at most 3 attempts a row. `GET /v1/work?full=1` gives the whole rows as before.
+- Answers are compressed, and a page that already holds an answer gets a short "not changed" reply.
+- The Work list reads 50 rows at a time. Repositories and a repository's page read counts from the server instead of every piece of work.
+- One piece of work shows the copy this browser kept, with its age, while the new one loads, and offers Try again when a read fails.
+- Every `/v1` answer carries a `Server-Timing` header.
+
+### Removed
+- The Hub pages' own counting over the whole list of work, and the separate live connection each tab opened.
+
+### On upgrade
+- The Hub adds one table, `run_lines`, to its database the first time it starts. The first look at the work list after that can be slow, because the lines are made once.
+- A script that reads `GET /v1/work` and needs the lines or every attempt has to add `?full=1`.
+
 ## v13.100.0 - A wrong change that repeats the request's own example no longer reads VERIFIED, and Loki follows the pull request it opens
 
 ### Fixed
