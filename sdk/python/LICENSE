@@ -2,13 +2,13 @@ Business Source License 1.1
 
 Parameters
 
-Licensor:             Autonomi, Inc. (autonomi.dev)
+Licensor:             Lokesh Mure (autonomi.dev)
 Licensed Work:        Loki Mode and all associated components, including but not
                       limited to its multi-agent orchestration engine, agent
                       coordination protocols, review and verification systems,
                       documentation, research, architectural patterns, and any
                       rebranded or successor versions of this software.
-                      The Licensed Work is (c) 2024-2026 Autonomi, Inc.
+                      The Licensed Work is (c) 2024-2026 Lokesh Mure
                       All rights reserved.
 Additional Use Grant: You may make production use of the Licensed Work, provided
                       that such use does not include offering the Licensed Work,
@@ -50,17 +50,6 @@ Change License:       Apache License, Version 2.0
 
 For information about alternative licensing arrangements for the Licensed Work,
 please contact: founder@autonomi.dev
-
-Intellectual Property Notice
-
-The Licensed Work embodies proprietary methodologies, architectural patterns,
-and research developed by the Licensor. These include, without limitation, the
-RARV execution cycle, the Completion Council consensus-based review system,
-context persistence mechanisms for long-running autonomous sessions, multi-
-provider orchestration protocols, and swarm-based agent coordination models.
-Use of these methodologies, whether through the Licensed Work's code or through
-independent reimplementation based on the Licensed Work's documentation or
-published research, is subject to the terms of this License.
 
 Contributions
 

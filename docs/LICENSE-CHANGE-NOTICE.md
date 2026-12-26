@@ -5,8 +5,11 @@
 ## Summary
 
 Effective March 19, 2026, Loki Mode transitioned from the MIT License to the
-Business Source License 1.1 (BSL 1.1). The Licensed Work is owned by
-Autonomi, Inc. (autonomi.dev).
+Business Source License 1.1 (BSL 1.1).
+
+Earlier license files named "Autonomi, Inc." as the owner. That was wrong. The
+licensor is Lokesh Mure, who publishes Loki Mode under the name Autonomi. What
+you may do with Loki Mode stays the same.
 
 ## What this means
 
@@ -39,19 +42,9 @@ RARV cycle, Completion Council, or swarm coordination model.
 ## Contributing
 
 All external contributions require a signed Contributor License Agreement
-(CLA). This ensures Autonomi maintains the rights needed to license and
-distribute the Licensed Work, including in commercial contexts. Contributions
-submitted without a signed CLA may be removed from the codebase.
-
-## Intellectual Property
-
-Loki Mode embodies proprietary methodologies and architectural patterns
-developed by Autonomi, including the RARV execution cycle, the Completion
-Council consensus review system, context persistence for long-running
-autonomous sessions, multi-provider orchestration protocols, and swarm-based
-agent coordination. These are protected under this License regardless of
-whether they are used via the code directly or reimplemented independently
-from the documentation.
+(CLA). It gives the licensor the rights needed to license and distribute the
+Licensed Work, including commercially. Contributions submitted without a signed
+CLA may be removed from the codebase.
 
 ## Open Source Conversion
 

@@ -7,7 +7,7 @@ COMMERCIAL-TERMS.md," it means the terms in this file. In case of conflict, the
 LICENSE governs the BUSL-1.1 mechanics (Change Date, Change License, boilerplate)
 and this file governs the scope of the Additional Use Grant.
 
-Licensor: Autonomi, Inc. (autonomi.dev). Licensed Work: Loki Mode and all
+Licensor: Lokesh Mure (autonomi.dev). Licensed Work: Loki Mode and all
 associated components. Contact: founder@autonomi.dev.
 
 ## Additional Use Grant (full text)
@@ -42,17 +42,6 @@ The following uses are permitted without a commercial license:
   (v)   contributions back to the Licensed Work under a signed Contributor
         License Agreement.
 
-## Intellectual Property Notice
-
-The Licensed Work embodies proprietary methodologies, architectural patterns,
-and research developed by the Licensor. These include, without limitation, the
-RARV execution cycle, the Completion Council consensus-based review system,
-context persistence mechanisms for long-running autonomous sessions, multi-
-provider orchestration protocols, and swarm-based agent coordination models.
-Use of these methodologies, whether through the Licensed Work's code or through
-independent reimplementation based on the Licensed Work's documentation or
-published research, is subject to the terms of the License.
-
 ## Contributions
 
 External contributions to the Licensed Work are accepted only under a signed
@@ -62,10 +51,10 @@ as part of the Licensed Work. Contributing code to the Licensed Work without a
 signed CLA does not grant the Licensor any rights to the contribution, and such
 contributions may be removed.
 
-## Commercial licensing
+## Anything else
 
-For commercial use that falls outside the Additional Use Grant above (including
-offering Loki Mode or a competing derivative as a product or hosted/managed
-service), or for the commercial editions sold under the Autonomi brand (Autonomi
-Cloud, Autonomi Enterprise), contact founder@autonomi.dev for an alternative
-licensing arrangement.
+Loki Mode has no paid plans today. Paid plans for larger teams are coming later.
+Each version keeps the terms it was released with.
+
+For a use the grant above doesn't cover, such as offering Loki Mode or a
+competing derivative to others, email founder@autonomi.dev.

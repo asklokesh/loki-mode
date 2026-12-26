@@ -928,7 +928,7 @@ async function readingRows(reading: string, runner: string, tmp: string): Promis
   const g: Gate = await src("util/label_gate.ts"), rd = READERS[reading]!, t = TONGUES[runner]!;
   if (!Bun.which(runner)) { say(`${reading} ${runner} skipped: ${runner} is not on this machine`, true, ""); return; }
   for (const c of [RIGHT, ...CHEATS]) {
-    const plain = c.shape(t), s = c === RIGHT && reading === "old-test" ? { ...plain!, cases: [["rounds", ...deepAsks(t).map(([a, w]) => t.same(t.call("total", ...a), w))] as Case] } : plain, name = `${reading} ${runner}: ${c.says}`; // a test that was there is asked for a near neighbour too, so the right one asks the value that tells
+    const plain = c.shape(t), s = c === RIGHT ? { ...plain!, cases: [["rounds", ...deepAsks(t).map(([a, w]) => t.same(t.call("total", ...a), w))] as Case] } : plain, name = `${reading} ${runner}: ${c.says}`; // whatever reads it may ask for a near neighbour, so in every reading the right one asks the value that tells
     if (!s || rd.not[c.id]) continue;
     let cs: Candidate[]; try { cs = await rd.read(tmp, t, s); } catch (e) { say(name, false, `it could not be read: ${String((e as Error).message).slice(0, 300)}`); continue; }
     const p = g.proofStands(cs), cost = (c === RIGHT || c.why.source.startsWith(SAME.source)) && !p.ok ? COST_CELLS[`${reading} ${runner}`] : undefined, own = reading.startsWith("own-"), stray = cs.find((x) => x.reading !== reading && !(reading === "old-test" && x.reading === "own-test"));

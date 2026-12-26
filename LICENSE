@@ -2,21 +2,21 @@ Business Source License 1.1
 
 Parameters
 
-Licensor:             Autonomi, Inc. (autonomi.dev)
+Licensor:             Lokesh Mure (autonomi.dev)
 Licensed Work:        Loki Mode and all associated components, including but not
                       limited to its multi-agent orchestration engine, agent
                       coordination protocols, review and verification systems,
                       documentation, research, architectural patterns, and any
                       rebranded or successor versions of this software.
-                      The Licensed Work is (c) 2024-2026 Autonomi, Inc.
+                      The Licensed Work is (c) 2024-2026 Lokesh Mure
                       All rights reserved.
 Additional Use Grant: You may make production use of the Licensed Work for
                       individual, non-commercial, internal-business (as a tool,
                       not as a product offered to third parties), academic, and
                       evaluation purposes, subject to the full scope, the
-                      definition of "compete," and the Intellectual Property and
-                      Contributions terms set out in COMMERCIAL-TERMS.md, which is
-                      incorporated into this Additional Use Grant by reference.
+                      definition of "compete" and the Contributions terms set
+                      out in COMMERCIAL-TERMS.md, which is incorporated into
+                      this Additional Use Grant by reference.
 
 Change Date:          March 19, 2030
 Change License:       Apache License, Version 2.0
@@ -24,8 +24,8 @@ Change License:       Apache License, Version 2.0
 For information about alternative licensing arrangements for the Licensed Work,
 please contact: founder@autonomi.dev
 
-The Intellectual Property Notice and Contributions (CLA) terms that supplement
-this License are set out in COMMERCIAL-TERMS.md.
+The Contributions (CLA) terms that supplement this License are set out in
+COMMERCIAL-TERMS.md.
 
 Notice
 
