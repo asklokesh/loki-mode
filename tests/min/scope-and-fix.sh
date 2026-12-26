@@ -1647,6 +1647,26 @@ const c = (author: string) => ({ id: "t", reading: "wall", author, before: "miss
 console.log(said.map((t) => cr.failureClassOf(t) + ":" + pf.missingNames(t)).join(" ") + " | " + [whyNot(c("separate") as never) === "", whyNot(c("change") as never) === ""]);
 ' 2>&1)"
 [ "$CNF" = "missing name:add missing name:add missing name:Add missing name:new missing name:Calc missing name:Add crash: | true,false" ] && ok "CALL-DOES-NOT-FIT unit: a call with a parameter the code does not take yet is a missing parameter of a known name, for a check the change did not write" || bad "CALL-DOES-NOT-FIT unit gave: $CNF"
+# HELD-COVER (proof_facts.ts heldFirst, read again by label_gate.ts readVerdict): the receipt keeps fewer checks than Loki ran, and judging the kept ones says what judging all says.
+# A wrong change whose only gap is a function no step enters reads the same from the receipt as at seal; what one late step alone enters, asks or tells apart is kept. Plant: keep the first 8.
+HCV="$(cd "$ROOT/loki-ts" && bun --no-env-file --config=/dev/null -e '
+const { heldFirst } = await import("./src/util/proof_facts.ts"), g = await import("./src/util/label_gate.ts");
+const step = (i: number, more: object = {}) => ({ id: "s" + i, reading: "separate-step", author: "separate", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: { kept: ["f"], invented: [] }, kept_lines_ran: null, unentered: [], unasked: [], alike: [], ...more }) as never;
+const gap = "units/wrap.py:1 function wrap_text", all = Array.from({ length: 21 }, (_, i) => i), others = (i: number) => all.filter((j) => j !== i).map((j) => "b" + j);
+const cell = (cs: never[]) => { const kept = heldFirst(cs, (c) => g.whyNot(c) === ""), full = g.proofStands(cs), r = g.readVerdict({ verdict: "VERIFIED", proof: g.proofBlock(kept) });
+  return [full.ok, (r.verdict === "VERIFIED") === full.ok, full.ok || r.why === full.why, kept.length].join(","); };
+console.log([
+  all.map((i) => step(i, { unentered: [gap, ...others(i)] })),
+  all.map((i) => step(i, { unentered: others(i) })),
+  all.map((i) => step(i, i === 15 ? {} : { unentered: [gap] })),
+  all.map((i) => step(i, { left: i === 15 ? [] : [{ fn: gap, why: "it could return anything" }] })),
+  all.map((i) => step(i, { unasked: i === 15 ? [] : ["wrap_text"] })),
+  all.map((i) => step(i, { alike: i === 15 ? [] : ["puts the limit one further"] })),
+  all.map((i) => step(i, { alike: ["puts the limit one further"] })),
+  all.map((i) => step(i, { author: "change" })),
+].map((cs) => cell(cs as never[])).join(" "));' 2>&1)"
+[ "$HCV" = 'false,true,true,21 true,true,true,21 true,true,true,8 true,true,true,8 true,true,true,8 true,true,true,8 false,true,true,8 false,true,false,8' ] \
+    && ok "HELD-COVER unit: the kept checks judge like all of them, a function no step enters holds in both, and what one late step alone enters, asks or tells apart is kept" || bad "HELD-COVER unit gave: $HCV"
 # OTHER-CODE (seal.ts otherCode; check_result.ts OTHER_CODE_EXT): in a language with no declaration reader of its own the last rule knows the names of the change too, so a separate
 # session's check of a changed Rust or Java function counts and one of a function the change made up does not. No toolchain: the runner's output is stored text. Plant: otherCode
 # returns no names (the first and third cells read false); leave out the words a file did not have before (the last cell, a proof step, reads true).
@@ -2600,6 +2620,10 @@ wo_legs() {
     wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newfail"
     own_held "$tf" && ok "$label fail-then-pass: a fix with a new test that fails on the base and passes on the change is held for its author alone" || { bad "$label fail-then-pass: outcome is '$(outcome)' ($notes)"; dump; }
     case "$mp" in *"fails without the fix: yes"*"$tf"*) ok "$label fail-then-pass: the receipt carries the harness-run proof line ($mp)" ;; *) bad "$label fail-then-pass: no proof line naming $tf: '$mp'" ;; esac
+    # WHY NO CHECK COUNTS (seal.ts): the reason comes first, in the hold the judge and the fix round read too, and the own tests' result after it as a fact. Plant: the own tests' line as the hold's detail.
+    python3 -I -c 'import json,sys
+r=json.load(open(sys.argv[1])); d=[h["detail"] for h in r.get("held_by") or [] if h["kind"]=="no fail-then-pass test"]; n=[x for x in r.get("not_proven") or [] if x.startswith("no test shown to fail")]
+sys.exit(0 if len(d)==1 and len(n)==1 and d[0].startswith("no check shows the change: ") and "the session that wrote the change wrote it" in d[0].split("The change\x27s own tests: test fails without the fix: yes")[0] and n[0]=="no test shown to fail on the base commit and pass on the change, by a check that counts: "+d[0] else 1)' "$RUNDIR/receipt.json" 2>/dev/null && ok "$label fail-then-pass: the hold gives the reason first and the own tests' result after it" || bad "$label fail-then-pass: the hold does not give the reason first: $notes"
     case "$ck" in *"$tf=pass"*) ok "$label fail-then-pass: the real runner ran the edited file and passed ($ck)" ;; *) bad "$label fail-then-pass: no passing $tf check: '$ck'" ;; esac
     wo E2E_STUB_SNIPPET="$good" E2E_STUB_TEST_APPEND="$newpass"
     own_not "$tf" && ok "$label passes-on-base: a new test that also passes on the base commit is NOT PROVEN" || { bad "$label passes-on-base: outcome is '$(outcome)'"; dump; }

@@ -656,5 +656,25 @@ export function stepCandidate(o: { cmd: string; args: string; what: string; outc
   return { id: `proof step: ${o.what.slice(0, 120)}`, reading: o.author === "separate" ? "separate-step" : "own-step", author: o.author, before, standin: looked, after: o.there === false ? "not there" : "pass",
     statement: r.statement !== null ? { ...r.statement, text: held(r.statement.text) } : { text: held(o.cmd), line: 1 }, rests_on: { kept: [...kept].filter((k) => !invented.has(lastPart(k))), invented: [...invented], ...(aside.size > 0 ? { beside: [...aside] } : {}) }, kept_lines_ran: null };
 }
-/** The checks a receipt holds: those that stand first, at most HELD_CASES of them. */
-export const heldFirst = (cs: readonly Candidate[], stands: (c: Candidate) => boolean): Candidate[] => [...cs.filter(stands), ...cs.filter((c) => !stands(c))].slice(0, HELD_CASES);
+/** The checks a receipt holds: those that stand first, at most HELD_CASES of them, more when judging fewer would read differently from judging all (label_gate.ts proofStands):
+ *  what some step that stands enters, asks or tells apart stays so among the kept ones, and what none does stays open. Each kept step keeps its lists whole. */
+export const heldFirst = (cs: readonly Candidate[], stands: (c: Candidate) => boolean): Candidate[] => {
+  const good = cs.filter(stands), keep = new Set<Candidate>(good.filter((c, i) => i === 0 || /D-[0-9a-f]{12}/.test(c.id))); // the second kind settles a reviewer's finding
+  const cover = (list: (c: Candidate) => string[] | null): string[] => {
+    const has = good.filter((c) => list(c) !== null);
+    if (has.length === 0) return [];
+    const full = has.map((c) => list(c)!).reduce((a, b) => a.filter((x) => b.includes(x)));
+    let open = list(has[0]!)!; keep.add(has[0]!);
+    for (let x = open.find((n) => !full.includes(n)); x !== undefined; x = open.find((n) => !full.includes(n))) { const c = has.find((h) => !list(h)!.includes(x!))!; keep.add(c); open = open.filter((n) => list(c)!.includes(n)); }
+    return full;
+  };
+  const open = cover((c) => (Array.isArray(c.unentered) ? [...c.unentered, ...(c.left ?? []).map((x) => x.fn)] : null));
+  cover((c) => c.unasked ?? null);
+  const alike = cover((c) => c.alike ?? null);
+  const first = (...tests: ((c: Candidate) => boolean)[]): void => { for (const t of tests) { const c = good.find(t); if (c) { keep.add(c); return; } } };
+  first((c) => c.unentered === null);
+  for (const fn of open) first((c) => !!c.left?.some((x) => x.fn === fn && x.why !== ""), (c) => !!c.left?.some((x) => x.fn === fn));
+  for (const n of alike) first((c) => !!c.undecided?.includes(n));
+  let room = HELD_CASES - keep.size;
+  return [...good, ...cs.filter((c) => !stands(c))].filter((c) => keep.has(c) || room-- > 0);
+};
