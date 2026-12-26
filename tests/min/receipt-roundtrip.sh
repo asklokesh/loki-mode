@@ -819,7 +819,7 @@ has "R2-7 Before / After cells carry each side video; with no video the table by
 
 # ---- PAGE: a changed page is opened after the build and before the fix stage (loki-ts/src/integrations/before_after.ts withPageCheck) ----
 # Defects planted to prove the rows (each reverted): newProblems keeps a problem the version before has too (PAGE-1 same); pageProblems drops the phone width
-# (PAGE-1 wide); lookForProblems skips the second start (PAGE-2 once); withPageCheck writes no reason for a missing browser (PAGE-3).
+# (PAGE-1 wide); pagesLine drops the reasons (PAGE-11); sealEvidence leaves the line out (PAGE-12); lookForProblems skips the second start (PAGE-2 once); withPageCheck writes no reason for a missing browser (PAGE-3).
 PG="$T/page"; mkdir -p "$PG/app/public" "$PG/stub/public" "$PG/runs"
 cat > "$PG/app/server.cjs" <<'JS'
 const http = require("node:http"), fs = require("node:fs");
@@ -848,7 +848,7 @@ echo b > "$PG/stub/public/index.html"
     echo "<p>host</p><script src='https://cdn.invalid/x.js'></script><script>chart()</script>" > host.html
 )
 cat > "$PG/rows.ts" <<'TS'
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const root = process.env.ROOT!, pg = process.env.PG!, src = `${root}/loki-ts/src`;
 const m = await import(`${src}/integrations/before_after.ts`), fx = await import(`${src}/engine10/stages/fix.ts`), vis = await import(`${src}/features/visual_evidence.ts`), own = await import(`${src}/util/own_browser.ts`);
 const verify = (files: string[]) => ({ status: "completed", data: { changed_files: files, failures_grouped: [], not_proven: [], checks: [] } });
@@ -871,6 +871,12 @@ if (process.argv[2] === "stub") {
   console.log("PAGE-4", first.d.failures_grouped.length, after.d.failures_grouped.length, after.d.not_proven.join(), "|", left.failures_grouped.length, left.not_proven.length, m.pagesLeftOpen({ failures_grouped: [...first.d.failures_grouped, { signature: "bun:a.test.ts x" }] }));
   const plain = verify(["src/a.ts"]), shut = await run([page()], [page({ refused: [{ host: "cdn.invalid", type: "Script" }], errors: ["x is not defined"] })]);
   console.log("PAGE-5", (await m.withPageCheck(ctxOf("stub", "p"), plain, never)) === plain, "|", texts(shut), shut.d.not_applicable.join());
+  const at = (route: string, over: Record<string, unknown> = {}) => ({ route, reading: page({ at: route, ...over }) }), rows = (n: number) => ({ desktop: { ...width, width: 1280, rows: n } }), side = (pages: unknown[]) => ({ screens: [], pages, why: null, e2e: null });
+  const said = m.pagesLine({ routes: ["/", "/orders", "/account", "/team", "/new", "/none"], before: side([at("/"), at("/orders"), at("/account"), at("/team"), at("/new", { status: 404 }), at("/none", { status: 404 })]),
+    after: side([at("/", rows(3)), at("/orders", rows(0)), at("/account", { status: 401 }), at("/team", { at: "/login" }), at("/new"), at("/none", { status: 404 })]) }, [{ route: "/map", why: "it needs cdn.invalid" }]);
+  console.log("PAGE-11", said);
+  const seal = async (d: Record<string, unknown>, run: string) => { const s = await vis.sealEvidence(`${pg}/stub`, `${pg}/runs/${run}`, { verify: d }, new Set<string>(), never); writeFileSync(`${pg}/runs/${run}/sealed.json`, JSON.stringify(s)); return vis.evidenceSection(`${pg}/runs/${run}/sealed.json`); };
+  process.env.LOKI_VISUAL_EVIDENCE = "0"; const off = await run([page()], [page()]); console.log("PAGE-12", JSON.stringify(await seal(off.d, `s${n}`)), "|", JSON.stringify(await seal(plain.data, `s${n}`))); delete process.env.LOKI_VISUAL_EVIDENCE;
 } else if (process.argv[2] === "nobrowser") {
   delete process.env.LOKI_BROWSER; for (const k of ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"]) delete process.env[k];
   Object.defineProperty(process, "platform", { value: "win32" }); // the places of another system: none of them is on this computer
@@ -882,6 +888,7 @@ if (process.argv[2] === "stub") {
   const ctx = { ...ctxOf("app", "real"), emit: (_t: string, _s: string, d: { pgid: number }) => { groups.push(d.pgid); } }, r = (await m.withPageCheck(ctx, verify(names.map((x) => `public/${x}.html`)), never)).data;
   for (const f of r.page_check.found) console.log("REAL", f.route, f.text);
   for (const l of r.not_applicable) console.log("NOT", l);
+  console.log("LINE", r.page_check.line);
   console.log("BRIEF", fx.buildFixBrief("t", r.failures_grouped, null).includes("the browser console shows an error: cart total is missing"));
   const alive = groups.filter((g) => { try { process.kill(-g, 0); return true; } catch { return false; } }).length, started = groups.length;
   const notProven = new Set<string>(), sealed = await vis.sealEvidence(ctx.repoDir, ctx.runDir, { verify: { changed_files: r.changed_files } }, notProven, never, ctx.emit), both = await m.captureBeforeAfter(ctx.repoDir, ctx.runDir, r.changed_files, "HEAD", { onServer: (g: number) => groups.push(g) });
@@ -894,6 +901,8 @@ has "PAGE-1 a new console error is found, the same one on the version before is 
 has "PAGE-2 a problem seen once does not count and holds nothing, nor does one the version before shows on its second start; a page with nothing wrong starts each version once" "$PG1" "PAGE-2 none 1 0 | none 0 | before+after"
 has "PAGE-4 the builder gets a problem once; one that stays is open on the record, never a stall, and never hides another failure" "$PG1" "PAGE-4 1 0 changed page /: the browser console shows an error: cart 7 is missing | 0 1 null"
 has "PAGE-5 a change with no page gets its result back untouched, and a page that needs code of another host is not judged by its errors" "$PG1" "PAGE-5 true | none page / not looked at before the fix stage: it needs cdn.invalid, which Loki's browser does not open"
+has "PAGE-11 one line says which pages were opened and in which state (sign-in, data, windows), and which were not, with the reason" "$PG1" "PAGE-11 Pages Loki opened in the version before and in the change, not signed in, with no data added by Loki, in windows 1280 and 390 pixels wide: / (3 rows or list items of data in sight); /orders (no rows or list items of data in sight); /account (answered 401, so it wants a sign-in); /team (led to /login); /new (not in the version before). Not looked at: /map (it needs cdn.invalid); /none (it opened in neither version (answered 404))."
+has "PAGE-12 the receipt carries that line and the pull request reads it back, also when no picture was taken; a change with no page says nothing" "$PG1" 'PAGE-12 "\n## Evidence\nNot looked at: / (LOKI_VISUAL_EVIDENCE is 0).\n" | ""'
 has "PAGE-3 with no browser the page reads not looked at, with the reason, and nothing is held" "$(pgrow nobrowser)" "PAGE-3 page / not looked at before the fix stage: no browser on this computer 0 0 0"
 PG2="$(pgrow real)"
 case "$PG2" in NOBROWSER) echo "  not run: PAGE-6 to PAGE-10, no browser on this computer" ;; *)
@@ -906,6 +915,7 @@ REAL /broken the page did not load: the app answered 500
 REAL /call a request of the page failed: GET /api/none answered 404"
     [ "$(printf '%s\n' "$PG2" | grep '^REAL')" = "$want" ] && ok "PAGE-6 a real browser finds each kind of problem on the changed pages, and none on the page whose error is old" || bad "PAGE-6 gave: $PG2"
     [ "$(printf '%s\n' "$PG2" | grep -c '^NOT')" = 2 ] && has "PAGE-7 the page that needs another host and the one that failed once are named, not held" "$PG2" "seen once and not again, so it does not count: the browser console shows an error: late once" || bad "PAGE-7 gave: $PG2"
+    has "PAGE-13 the line of a real look: each page with what it showed, the page of another host left out with its reason" "$(printf '%s\n' "$PG2" | grep '^LINE')" "LINE Pages Loki opened in the version before and in the change, not signed in, with no data added by Loki, in windows 1280 and 390 pixels wide: / (no rows or list items of data in sight); /same (no rows or list items of data in sight); /wide (1 row or list item of data in sight); /cut (no rows or list items of data in sight); /empty (no rows or list items of data in sight); /broken (did not load, answered 500); /call (no rows or list items of data in sight); /once (no rows or list items of data in sight). Not looked at: /host (it needs cdn.invalid, which Loki's browser does not open)."
     has "PAGE-8 the fix stage's brief carries the finding" "$PG2" "BRIEF true"
     has "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 4 0 0 5 5 5 null 5"
     # A whole run on the stub provider: the page breaks in the build, the fix stage is told and mends it, and nothing stays open.
@@ -921,10 +931,10 @@ ev = [json.loads(l) for l in open(glob.glob(d + "/repo/.loki/runs/*/events.jsonl
 r = json.load(open(glob.glob(d + "/repo/.loki/runs/*/receipt.json")[0]))
 looks = [len(e["data"].get("page_check", {}).get("found", ["none"])) for e in ev if e["type"] == "stage.completed" and e["stage"] == "verify"]
 told = any("the browser console shows an error: cart total is missing" in open(f).read() for f in glob.glob(d + "/prompt.*"))
-print(looks[0], looks[-1], sum(e["type"] == "fix.round" for e in ev), "told" if told else "not told", sum(n.startswith("changed page") for n in r["not_proven"]), len(r.get("evidence_screens", [])))
+print(looks[0], looks[-1], sum(e["type"] == "fix.round" for e in ev), "told" if told else "not told", sum(n.startswith("changed page") for n in r["not_proven"]), len(r.get("evidence_screens", [])), r.get("pages_looked_at", "none").split(":")[0][:17])
 PY
 )"
-    [ "$r" = "1 0 1 told 0 1" ] && ok "PAGE-10 a whole run: the new console error is handed to one fix round, and once mended nothing of it is open" || bad "PAGE-10 gave: $r" ;;
+    [ "$r" = "1 0 1 told 0 1 Pages Loki opened" ] && ok "PAGE-10 a whole run: the new console error is handed to one fix round, once mended nothing of it is open, and the receipt says which page was opened" || bad "PAGE-10 gave: $r" ;;
 esac
 
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----

@@ -223,17 +223,17 @@ export function newProblems(before: PageSide, after: PageSide, routes: readonly 
 
 export const PAGE_LEAD = "changed page ";
 /** Looks at the changed pages of both versions. A problem counts when two starts of the change show it and neither of two starts of the version before does. */
-export async function lookForProblems(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts = {}): Promise<{ found: PageFinding[]; not: string[] }> {
+export async function lookForProblems(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts = {}): Promise<{ found: PageFinding[]; not: string[]; line: string }> {
   const line = (x: { route: string; why: string }): string => `page ${x.route} not looked at before the fix stage: ${x.why}`;
   const routes = pageRoutes(changed.filter((f) => existsSync(join(repoDir, f)))); // a page the change takes away has nothing to look at
-  const all = (why: string): { found: PageFinding[]; not: string[] } => ({ found: [], not: routes.map((route) => line({ route, why })) });
+  const all = (why: string): { found: PageFinding[]; not: string[]; line: string } => ({ found: [], not: routes.map((route) => line({ route, why })), line: pagesLine(null, routes.map((route) => ({ route, why }))) });
   if (!visualEvidenceEnabled(o.env)) return all("LOKI_VISUAL_EVIDENCE is 0");
   if (!hasDevCommand(repoDir)) return all("no dev or start command in the Project Model");
   if (!findBrowser(o.env).browser) return all(NO_BROWSER);
   const look = await lookAtBoth(repoDir, runDir, changed, baseRef, o);
   if (typeof look === "string") return all(look);
-  if (look.found && look.not_looked_at) return { found: look.found, not: look.not_looked_at };
-  const once = newProblems(look.before, look.after, routes), not = once.not.map(line);
+  if (look.found && look.not_looked_at && look.line) return { found: look.found, not: look.not_looked_at, line: look.line };
+  const once = newProblems(look.before, look.after, routes), not = once.not.map(line), said = pagesLine({ before: look.before, after: look.after, routes }, once.not);
   let found = once.found;
   for (const side of ["after", "before"] as const) {
     if (found.length === 0) break;
@@ -244,8 +244,28 @@ export async function lookForProblems(repoDir: string, runDir: string, changed: 
     for (const f of found.filter((x) => !holds(x))) not.push(`page ${f.route}: seen once and not again, so it does not count: ${f.text}`);
     found = found.filter(holds);
   }
-  saveLook(runDir, { ...look, found, not_looked_at: not });
-  return { found, not };
+  saveLook(runDir, { ...look, found, not_looked_at: not, line: said });
+  return { found, not, line: said };
+}
+
+/** The one plain line of the receipt and the pull request: the pages opened and in which state, and those that were not, with the reason. Every word of the state
+ *  is read, not assumed: Loki's browser starts with an empty profile, so nobody is signed in; rows, widths and where the browser ended come from the page. Pure. */
+export function pagesLine(look: { before: PageSide; after: PageSide; routes: readonly string[] } | null, not: readonly { route: string; why: string }[]): string {
+  const plain = (t: string): string => maskOutbound(t).replace(/[`\u0000-\u001f\u007f]+/g, " ").trim(), left = [...not], opened: string[] = [], widths = new Set<number>();
+  const of = (s: PageSide, r: string): PageReading | null => s.pages.find((p) => p.route === r)?.reading ?? null;
+  for (const route of look?.routes ?? []) {
+    const now = of(look!.after, route), was = of(look!.before, route);
+    if (!now || !was || left.some((x) => x.route === route)) continue;
+    if (notOpened(now) && notOpened(was)) { left.push({ route, why: `it opened in neither version (${now.status ? `answered ${now.status}` : now.said})` }); continue; }
+    for (const w of [now.desktop, now.phone]) if (w) widths.add(w.width);
+    const rows = now.desktop?.rows, at = now.at && now.at.replace(/(?<=.)\/$/, "") !== route.replace(/(?<=.)\/$/, "") && /^\/[\w.~/-]*$/.test(now.at) ? now.at : null;
+    const state = [notOpened(now) ? `did not load${now.status ? `, answered ${now.status}` : ""}` : now.status === 401 || now.status === 403 ? `answered ${now.status}, so it wants a sign-in` : at ? `led to ${at}` : "", notOpened(was) ? "not in the version before" : "",
+      notOpened(now) || rows === undefined ? "" : rows > 0 ? `${rows} row${rows === 1 ? "" : "s"} or list item${rows === 1 ? "" : "s"} of data in sight` : "no rows or list items of data in sight"].filter(Boolean);
+    opened.push(`${route}${state.length ? ` (${state.join(", ")})` : ""}`);
+  }
+  const whys = [...new Set(left.map((x) => x.why))].map((why) => `${left.filter((x) => x.why === why).map((x) => x.route).join(", ")} (${why})`);
+  const at = widths.size ? `, in windows ${[...widths].sort((a, b) => b - a).join(" and ")} pixels wide` : "";
+  return plain([opened.length ? `Pages Loki opened in the version before and in the change, not signed in, with no data added by Loki${at}: ${opened.join("; ")}.` : "", whys.length ? `Not looked at: ${whys.join("; ")}.` : ""].filter(Boolean).join(" "));
 }
 
 const strs = (x: unknown): string[] => (Array.isArray(x) ? x.map(String) : []);
@@ -259,7 +279,7 @@ export async function withPageCheck(ctx: Pick<RunContext, "repoDir" | "runDir" |
   signal.addEventListener("abort", onStop);
   const timer = Number.isFinite(deadline) ? setTimeout(onStop, Math.min(2 ** 31 - 1, Math.max(0, deadline - 5000 - t0))) : null; // a limit a person set: the checks that ran are worth more than the look
   try {
-    const { found, not } = await lookForProblems(ctx.repoDir, ctx.runDir, changed, ctx.baseSha, { signal: stop.signal, ...(deps ? { deps } : {}), onServer: (pgid) => ctx.emit("app.started", "verify", { pgid }) });
+    const { found, not, line } = await lookForProblems(ctx.repoDir, ctx.runDir, changed, ctx.baseSha, { signal: stop.signal, ...(deps ? { deps } : {}), onServer: (pgid) => ctx.emit("app.started", "verify", { pgid }) });
     if (signal.aborted) return r;
     const last = ctx.outputs().verify?.["page_check"] as { found?: PageFinding[]; handed?: string[] } | undefined, fix = ctx.outputs().fix as { round?: unknown; full_pass_after?: unknown } | undefined;
     const id = (f: PageFinding): string => `${f.route} ${f.keys[0]}`, handed = [...new Set([...strs(last?.handed), ...(Number(fix?.round ?? fix?.full_pass_after ?? 0) > 0 ? (last?.found ?? []).map(id) : [])])];
@@ -270,7 +290,7 @@ export async function withPageCheck(ctx: Pick<RunContext, "repoDir" | "runDir" |
     });
     const data = r.data;
     return { ...r, data: { ...data,
-      page_check: { found: masked, handed, not_looked_at: not, seconds: Math.round((Date.now() - t0) / 100) / 10 },
+      page_check: { found: masked, handed, not_looked_at: not, line, seconds: Math.round((Date.now() - t0) / 100) / 10 },
       ...(masked.length ? { not_proven: [...strs(data["not_proven"]), ...masked.map((f) => `${PAGE_LEAD}${f.route}: ${f.text}`)] } : {}),
       ...(groups.length ? { failures_grouped: [...((data["failures_grouped"] as unknown[] | undefined) ?? []), ...groups], independent_fail: true, independent_reds: [...strs(data["independent_reds"]), ...groups.map((g) => g.signature)], fix_gate: "open: a changed page shows a new problem" } : {}),
       ...(not.length ? { not_applicable: [...strs(data["not_applicable"]), ...not] } : {}),

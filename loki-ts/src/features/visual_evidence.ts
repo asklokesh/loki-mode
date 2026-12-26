@@ -6,6 +6,7 @@ import { execFile, spawn } from "node:child_process";
 import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
 import { findBrowser, NO_BROWSER, visit, type PageReading } from "../util/own_browser.ts";
 import { resultTree, safeGit } from "../util/safe_git.ts";
+import { quoteSafe } from "../engine10/hold_labels.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -198,7 +199,7 @@ function noRootReason(subs: string[], lacking: string[]): string {
 export const notOpened = (r: PageReading): boolean => !r.opened || r.status === 404 || (r.status ?? 0) >= 500;
 /** What one look at both versions left (integrations/before_after.ts writes it), for every later step that shows the same pages. */
 export interface PageSide { screens: EvidenceScreen[]; pages: PageLook[]; why: string | null; e2e: string | null }
-export interface KeptLook { schema: "loki.look/1"; base: string; tree: string; routes: string[]; before: PageSide; after: PageSide; found?: { route: string; keys: string[]; text: string }[]; not_looked_at?: string[] }
+export interface KeptLook { schema: "loki.look/1"; base: string; tree: string; routes: string[]; before: PageSide; after: PageSide; found?: { route: string; keys: string[]; text: string }[]; not_looked_at?: string[]; line?: string }
 export const LOOK_FILE = join("before_after", "look.json");
 export function readLook(runDir: string): KeptLook | null {
   try { const k = JSON.parse(readFileSync(join(runDir, LOOK_FILE), "utf8")) as KeptLook; return k.schema === "loki.look/1" ? k : null; } catch { return null; }
@@ -283,8 +284,9 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
   }
 }
 /** Seal hook: returns `{ evidence_screens }` to spread into the receipt body, or `{}`. Records a skip in notProven. Throws only if the stage was aborted, so nothing is written after a limit kill. */
-export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "app.started", stage: "seal", data: Record<string, unknown>) => void): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string }> {
-  if (!visualEvidenceEnabled()) return {};
+export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "app.started", stage: "seal", data: Record<string, unknown>) => void): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string; pages_looked_at?: string }> {
+  const line = (o.verify?.["page_check"] as { line?: unknown } | undefined)?.line, said = typeof line === "string" && line ? { pages_looked_at: line } : {}; // verify's own sentence (before_after.ts pagesLine); the pull request reads it back from the receipt
+  if (!visualEvidenceEnabled()) return said;
   const cf = Array.isArray(o.verify?.["changed_files"]) ? (o.verify["changed_files"] as unknown[]).map(String) : [];
   const kept = cf.some(isPageFile) ? readLook(runDir) : null; // the look verify took of these same files, so the app is not started again for the same pictures
   const ev: EvidenceResult = kept && kept.after.screens.length > 0 && sameFiles(repoDir, kept.tree, resultTree(repoDir)) ? { screens: kept.after.screens, http: false, skipped: null, e2eSkipped: kept.after.e2e } : await captureVisualEvidence(repoDir, runDir, cf, { signal, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) }); // the supervisor reaps announced groups on a hard kill
@@ -292,23 +294,24 @@ export async function sealEvidence(repoDir: string, runDir: string, o: { verify?
   const noUi = ev.skipped !== null && ev.skipped !== undefined && /^no package\.json$|^no dev, preview or start script$/.test(ev.skipped) && process.env["LOKI_VISUAL_EVIDENCE"] !== "1" && !cf.some(isPageFile); // FC-VISUAL-EVIDENCE-NA-READ-AS-NOT-PROVEN: nothing to boot and no changed page file means there is nothing to show, which is not a gap
   if (ev.skipped && !noUi) notProven.add(`visual evidence skipped: ${ev.skipped}`);
   if (ev.e2eSkipped) notProven.add(ev.e2eSkipped);
-  if (visualGateEnabled() && ev.skipped && !noUi && !/^no changed page files/.test(ev.skipped)) return { evidence_failed: ev.skipped }; // a repo with no pages has nothing to fail
-  return ev.screens.length > 0 ? { evidence_screens: ev.screens } : {};
+  if (visualGateEnabled() && ev.skipped && !noUi && !/^no changed page files/.test(ev.skipped)) return { ...said, evidence_failed: ev.skipped }; // a repo with no pages has nothing to fail
+  return ev.screens.length > 0 ? { ...said, evidence_screens: ev.screens } : said;
 }
 /** Verify hook: null when the receipt has no evidence_screens or all still match, else a message. */
 export function receiptScreensProblem(receiptPath: string, receipt: Record<string, unknown>): string | null {
   if (visualGateEnabled() && typeof receipt["evidence_failed"] === "string") return `visual evidence failed (LOKI_VISUAL_GATE=1): ${receipt["evidence_failed"]}`;
   return receipt["evidence_screens"] === undefined ? null : checkScreens(dirname(receiptPath), receipt["evidence_screens"]);
 }
-/** PR hook: an "Evidence" markdown section read from the sealed receipt, or "" when there are no screens. */
+/** PR hook: an "Evidence" markdown section read from the sealed receipt, or "" when there are no screens and no sentence about the pages. */
 export function evidenceSection(receiptPath: string | undefined | null): string {
   try {
-    const r = JSON.parse(readFileSync(receiptPath ?? "", "utf8")) as { evidence_screens?: EvidenceScreen[] };
-    if (!Array.isArray(r.evidence_screens) || r.evidence_screens.length === 0) return "";
+    const r = JSON.parse(readFileSync(receiptPath ?? "", "utf8")) as { evidence_screens?: EvidenceScreen[]; pages_looked_at?: unknown };
+    const said = typeof r.pages_looked_at === "string" ? `${quoteSafe(r.pages_looked_at)}\n` : "";
+    if (!Array.isArray(r.evidence_screens) || r.evidence_screens.length === 0) return said && `\n## Evidence\n${said}`;
     const stem = (p: string): string => p.replace(/\.[^./]+$/, ""), line = (s: EvidenceScreen): string => `${evidenceKind(s.path) === "video" ? "video: " : evidenceKind(s.path) === "trace" ? "trace: " : ""}${s.path} (sha256:${s.sha256})`;
     const shots = new Set(r.evidence_screens.filter((s) => evidenceKind(s.path) === "screenshot").map((s) => stem(s.path)));
     const nested = (s: EvidenceScreen): boolean => evidenceKind(s.path) === "video" && shots.has(stem(s.path)); // R2: a page's video sits under its screenshot
     const out = r.evidence_screens.filter((s) => !nested(s)).flatMap((s) => [`- ${line(s)}`, ...r.evidence_screens!.filter((v) => nested(v) && evidenceKind(s.path) === "screenshot" && stem(v.path) === stem(s.path)).map((v) => `  - ${line(v)}`)]);
-    return `\n## Evidence\n${out.join("\n")}\n`;
+    return `\n## Evidence\n${said && `${said}\n`}${out.join("\n")}\n`;
   } catch { return ""; }
 }

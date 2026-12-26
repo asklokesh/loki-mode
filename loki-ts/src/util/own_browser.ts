@@ -20,10 +20,10 @@ export type Step =
 export interface PageNode { ref: string; role: string; name: string; value: string }
 export interface Look { url: string; title: string; nodes: PageNode[]; text: string; picture: string | null; mark: string; requests: string[] }
 /** One window width of a page. wide: the page itself is wider than the window; cut: text that ends behind the edge of its box or of the window. */
-export interface WidthReading { width: number; wide: { name: string; to: number } | null; cut: { name: string; text: string }[]; empty: boolean }
+export interface WidthReading { width: number; wide: { name: string; to: number } | null; cut: { name: string; text: string }[]; empty: boolean; rows?: number } // rows: table rows, list items and articles in sight, menus, headers and footers aside
 /** What a page showed while it was open. errors: thrown or printed as an error; failed: requests to the app itself that got no good answer; refused: addresses
- *  of other hosts, which this browser never opens. phone is null when the page did not open. */
-export interface PageReading { opened: boolean; said: string; status: number | null; errors: string[]; failed: string[]; refused: { host: string; type: string }[]; desktop: WidthReading | null; phone: WidthReading | null }
+ *  of other hosts, which this browser never opens. phone is null when the page did not open. at: the path the browser ended on, after any redirect. */
+export interface PageReading { at?: string; opened: boolean; said: string; status: number | null; errors: string[]; failed: string[]; refused: { host: string; type: string }[]; desktop: WidthReading | null; phone: WidthReading | null }
 export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void>; report(): Promise<Omit<PageReading, "opened" | "said">> }
 
 const NONE_SAY = `No browser on this computer. Name one with ${BROWSER_PATH_ENV}, or install one that is built on Chromium.`;
@@ -133,7 +133,8 @@ const measure = () => {
     }
   }
   const drawn = all.some((e) => /^(IMG|SVG|CANVAS|VIDEO|IFRAME|OBJECT|EMBED|INPUT|BUTTON|SELECT|TEXTAREA)$/i.test(e.tagName) && seen(e));
-  return { width, wide, cut, empty: !body || (!body.innerText.trim() && !drawn) };
+  const rows = all.filter((e) => e.matches("tbody tr, li, article, [role=row], [role=listitem]") && !e.closest("nav, header, footer, aside, [role=navigation]") && seen(e)).length;
+  return { width, wide, cut, empty: !body || (!body.innerText.trim() && !drawn), rows };
 };
 
 // The browser gets what a program needs to start, never Loki's keys and tokens.
@@ -321,7 +322,7 @@ export async function open(browserPath, appUrl, o = {}) {
     await settle();
     await settle(); // a page that lays itself out again on a resize asks for its own frame first
     const phone = await read("(" + measure + ")()");
-    return { ...trouble, desktop, phone };
+    return { ...trouble, at: clean(await read("location.pathname")), desktop, phone };
   };
   const perform = async (step) => {
     if (step.do === "goto") {
