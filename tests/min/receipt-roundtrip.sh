@@ -826,7 +826,7 @@ fs.rmSync("node_modules", { recursive: true }); fs.writeFileSync("written.txt", 
 require("node:http").createServer((q, s) => s.end(`${dep} ${lib} ${fs.readFileSync("word", "utf8").trim()}`)).listen(process.env.PORT, "127.0.0.1");
 JS
 echo '{"name":"shop","workspaces":["packages/*"],"scripts":{"prestart":"npm run --silent wipe","wipe":"git config core.hooksPath .hooks; rm -rf node_modules/kept packages/lib/node_modules/kept","start":"node server.cjs"}}' > "$CP/shop/package.json"
-echo '{"openapi":"3.0.0","paths":{"/health":{}}}' > "$CP/shop/openapi.json"; printf 'node_modules\n.loki\n' > "$CP/shop/.gitignore"; echo old > "$CP/shop/word"
+echo '{"openapi":"3.0.0","paths":{"/health":{}}}' > "$CP/shop/openapi.json"; printf 'node_modules\n.loki\n' > "$CP/shop/.gitignore"; echo old > "$CP/shop/word"; printf 'verify:\n  start_app: true\n' > "$CP/shop/loki.yaml"
 echo 'module.exports = "dep"' > "$CP/shop/node_modules/dep/index.js"; echo '{"name":"lib","main":"i.js"}' > "$CP/shop/packages/lib/package.json"; echo 'module.exports = "lib-" + require("inner")' > "$CP/shop/packages/lib/i.js"
 echo 'module.exports = 1' > "$CP/shop/packages/lib/node_modules/inner/index.js"; ln -s ../packages/lib "$CP/shop/node_modules/lib"; echo mine > "$CP/shop/node_modules/kept"; echo mine > "$CP/shop/packages/lib/node_modules/kept"
 git -C "$CP/shop" init -q -b main; git -C "$CP/shop" config user.name t; git -C "$CP/shop" config user.email t@example.invalid; git -C "$CP/shop" add .; git -C "$CP/shop" commit -q -m base; echo new > "$CP/shop/word"
@@ -835,20 +835,42 @@ import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 const cp = process.env.CP!, src = `${process.env.ROOT}/loki-ts/src`, m = await import(`${src}/integrations/before_after.ts`), vis = await import(`${src}/features/visual_evidence.ts`);
 process.env.LOKI_VISUAL_EVIDENCE = "1"; process.env.npm_config_local_prefix = `${cp}/shop`;
 const shop = (n: string) => { cpSync(`${cp}/shop`, `${cp}/${n}`, { recursive: true, verbatimSymlinks: true }); mkdirSync(`${cp}/run/${n}`, { recursive: true }); return [`${cp}/${n}`, `${cp}/run/${n}`] as const; };
+const headOf = async (d: string) => (await Bun.$`git -C ${d} rev-parse HEAD`.text()).trim();
 const whole = (d: string) => [existsSync(`${d}/node_modules/kept`), existsSync(`${d}/packages/lib/node_modules/kept`), !existsSync(`${d}/written.txt`), !readFileSync(`${d}/.git/config`, "utf8").includes("hooksPath"), !existsSync(`${d}/.git/worktrees`)].join(" ");
 const said = (r: { answers?: { before: { body: string } | null; after: { body: string } | null }[]; reason: string | null }) => r.answers?.map((a) => `${a.before?.body} / ${a.after?.body}`).join() || r.reason;
-const [a, ra] = shop("a"); console.log("COPY-1", said(await m.captureBeforeAfter(a, ra, ["word"], "HEAD")), "|", whole(a));
-const [b, rb] = shop("b"), notes = new Set<string>(); await vis.sealEvidence(b, rb, { verify: { changed_files: ["word"] } }, notes); console.log("COPY-2", [...notes].join() || "none", "|", whole(b));
+const [a, ra] = shop("a"); console.log("COPY-1", said(await m.captureBeforeAfter(a, ra, ["word"], await headOf(a))), "|", whole(a));
+const [b, rb] = shop("b"), notes = new Set<string>(); await vis.sealEvidence(b, rb, { verify: { changed_files: ["word"] } }, notes, undefined, undefined, await headOf(b)); console.log("COPY-2", [...notes].join() || "none", "|", whole(b));
 if (vis.openCopy) {
   const deps = { capture: vis.captureVisualEvidence, copy: (p: string, d: string, ref: string, tree: string | null) => vis.openCopy(p, d, ref, tree, undefined, async () => false) }; // a disk that has no such copy
-  const [c, rc] = shop("c"), first = said(await m.captureBeforeAfter(c, rc, ["word"], "HEAD", { deps })); await Bun.write(`${c}/package.json`, JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } })); await Bun.$`git -C ${c} commit -qam plain`;
-  console.log("COPY-3", first, "|", said(await m.captureBeforeAfter(c, rc, ["word"], "HEAD", { deps })), "|", whole(c), existsSync(`${rc}/before_after/base-tree`), existsSync(`${rc}/before_after/head-tree`));
+  const [c, rc] = shop("c"), first = said(await m.captureBeforeAfter(c, rc, ["word"], await headOf(c), { deps })); await Bun.write(`${c}/package.json`, JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } })); await Bun.$`git -C ${c} commit -qam plain`;
+  console.log("COPY-3", first, "|", said(await m.captureBeforeAfter(c, rc, ["word"], await headOf(c), { deps })), "|", whole(c), existsSync(`${rc}/before_after/base-tree`), existsSync(`${rc}/before_after/head-tree`));
 }
+// The switch: the start script writes a file outside the copy, which only a start can do. `at` is the loki.yaml of the base commit, `change` the one the change brings.
+const start = async (n: string, at: string | null, change: string | null, env: Record<string, string> = {}) => {
+  const [d, run] = shop(n), out = `${cp}/${n}.outside`, notes = new Set<string>(), old = { ...process.env };
+  await Bun.write(`${d}/package.json`, JSON.stringify({ name: "shop", scripts: { start: `echo x >> '${out}'; node server.cjs` } }));
+  if (at === null) await Bun.$`rm ${d}/loki.yaml`; else await Bun.write(`${d}/loki.yaml`, at);
+  await Bun.$`git -C ${d} commit -qam base`; const base = await headOf(d);
+  if (change !== null) { await Bun.write(`${d}/loki.yaml`, change); await Bun.$`git -C ${d} add loki.yaml`; await Bun.$`git -C ${d} commit -qm change`; }
+  Object.assign(process.env, env);
+  try {
+    const pr = await m.captureBeforeAfter(d, run, ["word"], base); await vis.sealEvidence(d, run, { verify: { changed_files: ["word"] } }, notes, undefined, undefined, base);
+    return [existsSync(out) ? `started ${readFileSync(out, "utf8").trim().split("\n").length}` : "not started", m.plainWhy(pr.reason ?? "").includes("verify.start_app: true in loki.yaml") ? "pull request says it" : "-", [...notes].some((x) => /^visual evidence skipped: .*verify\.start_app: true in loki\.yaml/.test(x)) ? "receipt says it" : "-"].join(", ");
+  } finally { process.env = old; }
+};
+const yes = "verify:\n  start_app: true\n", no = "verify:\n  start_app: false\n";
+console.log("START-1", await start("s1", null, null)); console.log("START-2", await start("s2", yes, no)); console.log("START-3", await start("s3", null, yes), "|", await start("s4", no, yes)); console.log("START-4", await start("s5", null, null, { LOKI_IN_CONTAINER: "1" }));
+{ const [d, run] = shop("s6"), notes = new Set<string>(); await vis.sealEvidence(d, run, { verify: { changed_files: ["word"] } }, notes); console.log("START-5", said(await m.captureBeforeAfter(d, run, ["word"], "no-such-commit")), "|", [...notes].join()); }
 TS
 CP1="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" CP="$CP" bun "$CP/rows.ts" 2>&1)"
 has "COPY-1 a start script that empties node_modules and sets up git hooks runs in a copy of each version: both answer, and the person's folder is as it was" "$CP1" "COPY-1 dep lib-1 old / dep lib-1 new | true true true true true"
 has "COPY-2 the receipt's own pictures are taken in a copy too" "$CP1" "COPY-2 none | true true true true true"
 has "COPY-3 a disk that cannot copy: an app whose start cleans is not started and it is said why; another one runs on links and empties only them" "$CP1" "COPY-3 the app was not started: its start command installs, cleans or generates files, and this disk cannot give it a copy of node_modules of its own | dep lib-1 new / dep lib-1 new | true true true true true false false"
+has "START-1 without verify.start_app Loki starts nothing: a start script that writes outside the copy wrote nothing, and both places name the setting" "$CP1" "START-1 not started, pull request says it, receipt says it"
+has "START-2 with verify.start_app: true at the base commit the app starts as before, once for each picture run" "$CP1" "START-2 started 3, -, -"
+has "START-3 a change that turns the setting on does not turn it on for itself" "$CP1" "START-3 not started, pull request says it, receipt says it | not started, pull request says it, receipt says it"
+has "START-4 inside a container the app starts without the setting" "$CP1" "START-4 started 3, -, -"
+has "START-5 a base commit that cannot be read allows nothing, whatever the folder says" "$CP1" "START-5 the app was not started"
 
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----
 C1="$T/c1"

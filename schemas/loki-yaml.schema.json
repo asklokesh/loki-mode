@@ -219,7 +219,8 @@
       "additionalProperties": false,
       "properties": {
         "test_command": { "description": "Replaces the detected test command of a maven, gradle, dotnet or javac repository.", "type": "string", "minLength": 1, "maxLength": 500 },
-        "scope": { "description": "touched (default): the packages the change is in and the ones that depend on them; the receipt lists the rest. all: every package, whatever the change touched.", "type": "string", "enum": ["touched", "all"] }
+        "scope": { "description": "touched (default): the packages the change is in and the ones that depend on them; the receipt lists the rest. all: every package, whatever the change touched.", "type": "string", "enum": ["touched", "all"] },
+        "start_app": { "description": "true: Loki may start this repository's app (its dev, preview or start script) to take pictures of changed pages. Off by default, because a start script can write anywhere on the computer. Read at the run's base commit, so a change cannot turn it on for itself. Inside a container Loki starts the app without it.", "type": "boolean", "default": false }
       }
     },
     "notifications": {

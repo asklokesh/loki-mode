@@ -9,7 +9,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { readRef } from "../e10ext/knowledge_facts.ts";
+import { lokiYamlTextsAt } from "../util/receipt_record.ts";
+import { inContainer } from "../util/run_pid.ts";
 import { resultTree, safeGit } from "../util/safe_git.ts";
+import { yamlKey } from "../util/yaml_key.ts";
 
 export interface EvidenceScreen { path: string; sha256: string } // path is relative to the run dir
 export interface EvidenceResult { screens: EvidenceScreen[]; http: boolean; skipped: string | null; e2eSkipped?: string | null }
@@ -237,6 +241,16 @@ function noRootReason(subs: string[], lacking: string[]): string {
   if (lacking.length === 0) return `no root package.json (${list(subs)} have a dev, preview or start script but no UI boot was resolved)`;
   return `no root package.json; no dev, preview or start script in ${list(lacking)} (${list(subs.filter((d) => !lacking.includes(d)))} has one)`;
 }
+/** Why the app was not started for pictures: one line, with the one setting that allows it. */
+export const NOT_ALLOWED = "the app was not started, so no page was looked at: verify.start_app: true in loki.yaml on the default branch allows it";
+/** A start script runs with the person's rights and can write anywhere, so Loki starts the app only inside a container or when loki.yaml at the run's base
+ *  commit says verify.start_app: true. A base that cannot be read allows nothing: the folder's own file is part of the change. */
+export function mayStartApp(repoDir: string, baseSha: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (inContainer(env)) return true;
+  if (!baseSha || !readRef(repoDir, baseSha)) return false;
+  const said = lokiYamlTextsAt(repoDir, baseSha).map((t) => yamlKey(t, "verify", "start_app")).find((v) => v !== null);
+  return /^(true|yes|on)$/i.test(said ?? "");
+}
 /** How the app of this folder starts and what there is to see of the change, or the reason why nothing is started. Starts nothing. */
 function startOf(repoDir: string, changed: string[], opts: Pick<CaptureOpts, "env" | "modelDir">): string | { boot: { cwd: string; cmd: string } | null; appDir: string; script: string | null; pages: string[]; apiPaths: string[]; browser: OwnBrowser | null } {
   if (!visualEvidenceEnabled(opts.env)) return "LOKI_VISUAL_EVIDENCE is 0";
@@ -324,10 +338,10 @@ export async function captureInCopy(repoDir: string, dir: string, ref: string, t
   } finally { dropCopy(dir); }
 }
 /** Seal hook: returns `{ evidence_screens }` to spread into the receipt body, or `{}`. Records a skip in notProven. Throws only if the stage was aborted, so nothing is written after a limit kill. */
-export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "session.started", stage: "seal", data: Record<string, unknown>) => void): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string }> {
+export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "session.started", stage: "seal", data: Record<string, unknown>) => void, baseSha?: string): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string }> {
   if (!visualEvidenceEnabled()) return {};
   const cf = Array.isArray(o.verify?.["changed_files"]) ? (o.verify["changed_files"] as unknown[]).map(String) : [];
-  const why = (() => { try { const h = startOf(repoDir, cf, {}); return typeof h === "string" ? h : null; } catch (e) { return `capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}`; } })();
+  const why = (() => { try { const h = startOf(repoDir, cf, {}); return (typeof h !== "string" || h === NO_BROWSER) && !mayStartApp(repoDir, baseSha) ? NOT_ALLOWED : typeof h === "string" ? h : null; } catch (e) { return `capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}`; } })();
   const ev: EvidenceResult = why !== null ? { screens: [], http: false, skipped: why } : await captureInCopy(repoDir, join(runDir, "seal-tree"), "HEAD", resultTree(repoDir), signal, (dir, linked) => captureVisualEvidence(dir, runDir, cf, { signal, modelDir: repoDir, linked, onServer: (pgid) => emit?.("session.started", "seal", { session_id: "visual-evidence", provider: "visual-evidence", model: null, pgid }) })); // the supervisor reaps announced groups on a hard kill
   if (signal?.aborted) throw new Error("seal aborted: visual evidence discarded");
   const noUi = ev.skipped !== null && ev.skipped !== undefined && /^no package\.json$|^no dev, preview or start script$/.test(ev.skipped) && process.env["LOKI_VISUAL_EVIDENCE"] !== "1" && !cf.some(isPageFile); // FC-VISUAL-EVIDENCE-NA-READ-AS-NOT-PROVEN: nothing to boot and no changed page file means there is nothing to show, which is not a gap
