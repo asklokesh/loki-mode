@@ -7,9 +7,11 @@
 // Safe by default: the checkout lives in a directory this command created and marked, and only a marked directory is ever reset; credentials come from
 // the environment (GH_TOKEN, ANTHROPIC_API_KEY or a Claude sign-in) and are never placed in a command line; a failed pass is logged and the loop goes on.
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { credArgs } from "../util/code_host.ts";
 import { safeGit, treeSnapshot } from "../util/safe_git.ts"; import { rawHostId } from "../util/outbox.ts"; import { processStartTime } from "../util/run_pid.ts";
@@ -268,7 +270,7 @@ export async function noteEnded(slug: string, answered: Map<number, string>, ope
 /** FOLLOW-UP pass: one `loki address` per pull request in `work` whose state changed since it was last answered, each in a fresh clone at the
  *  pull request head (never the user's checkout). Shared by the repository service (`loki issues watch`, posting) and the one-PR watch
  *  (`loki address <ref> --watch`, posting only with --post). `lastPrint` and `tries` live with the caller, so a print is answered once. */
-export interface FollowState { lastPrint: Map<number, string>; tries: Map<number, number>; say: (s: string) => void; ctl: { stopping: boolean; child: ReturnType<typeof spawn> | null; wake?: (() => void) | undefined }; out?: 1 | 2 /* where the address run prints (default stdout) */; follows?: boolean /* the start goes on with the check of the whole pull request */; update?: boolean /* only bring the branch up to date with its target */; ran?: boolean /* set by the pass: an address run was started */ }
+export interface FollowState { lastPrint: Map<number, string>; tries: Map<number, number>; say: (s: string) => void; ctl: { stopping: boolean; child: ReturnType<typeof spawn> | null; wake?: (() => void) | undefined }; out?: 1 | 2 /* where the address run prints (default stdout) */; follows?: boolean /* the start goes on with the check of the whole pull request */; update?: boolean /* only bring the branch up to date with its target */; ran?: boolean /* set by the pass: an address run was started */; env?: NodeJS.ProcessEnv /* what the address run is given (default: this process's) */ }
 /** Stops an address run now, with the Loki run it waits for: it leads a process group of its own, so nothing of it goes on working (and spending) alone. */
 export const stopPass = (c: ReturnType<typeof spawn> | null): void => { if (!c?.pid) return; try { process.kill(-c.pid, "SIGTERM"); } catch { c.kill("SIGTERM"); } };
 /** cli.ts ends the process at once on a signal unless the command says that it ends itself; returns what was set before. */
@@ -298,7 +300,7 @@ export async function followUpPass(a: Pick<WatchArgs, "slug" | "dir">, work: rea
     let at = ""; try { at = c.code === 0 ? safeGit(clone, ["rev-parse", "HEAD"]).trim() : ""; } catch { at = ""; }
     if (at !== p.oid) { say(`follow-up #${p.number} skipped: ${c.code !== 0 ? `could not clone ${p.head}: ${c.out.slice(-200)}` : "the pull request head moved"}`); rmSync(clone, { recursive: true, force: true }); worst ||= 1; continue; }
     const code = await new Promise<number>((done) => {
-      const child = ctl.child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, ...addressArgv(a, p.number, seenFileIn(root, p.number), post, st.update), ...(st.follows ? ["--check-follows"] : [])], { cwd: clone, detached: true, stdio: ["ignore", st.out ?? 1, 2], env: { ...process.env, LOKI_NONINTERACTIVE: "1", LOKI_CHANGE_ID: owningChange(a.dir, p.head) } });
+      const child = ctl.child = spawn(process.argv[0]!, [...SAFE_BUN_FLAGS, process.argv[1]!, ...addressArgv(a, p.number, seenFileIn(root, p.number), post, st.update), ...(st.follows ? ["--check-follows"] : [])], { cwd: clone, detached: true, stdio: ["ignore", st.out ?? 1, 2], env: { ...(st.env ?? process.env), LOKI_NONINTERACTIVE: "1", LOKI_CHANGE_ID: owningChange(a.dir, p.head) } });
       st.ran = true;
       if (child.pid) try { writeFileSync(markOf(clone), JSON.stringify({ host: rawHostId(), pid: child.pid, start: processStartTime(child.pid) ?? "", at: Date.now(), oid: p.oid } satisfies CloneMark), { mode: 0o600 }); } catch { /* the clone then counts as left */ }
       child.on("error", () => done(1)); child.on("exit", (x) => { const end = (): void => done(x ?? 1); if (ctl.stopping && child.pid) void groupGone(child.pid).then(end); else end(); });
@@ -326,6 +328,8 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
   const ctl: FollowState["ctl"] = { stopping: false, child: null };
   const stop = (sig: NodeJS.Signals): void => { if (ctl.stopping) return; ctl.stopping = true; say(`${sig} received, finishing`); child ? child.kill("SIGINT") : stopPass(ctl.child); wake?.(); };
   ownStop(true); process.on("SIGTERM", () => stop("SIGTERM")); process.on("SIGINT", () => stop("SIGINT"));
+  const mark = a.followUp && !a.once ? serviceMark(a.slug) : null; // a start on this machine then leaves this repository's pull requests to this watch
+  if (mark) try { mkdirSync(dirname(mark), { recursive: true, mode: 0o700 }); writeFileSync(mark, `${process.pid}\n`, { mode: 0o600 }); } catch { /* a start may then follow too: one address run per clone still holds */ }
   // In a container the only credential is GH_TOKEN: LOKI_WATCH_SETUP_GIT=1 (set by the deploy manifests, never by default, since it writes the user's
   // git configuration) makes git use gh for https pushes, so the pull request branch can be pushed.
   if (process.env["LOKI_WATCH_SETUP_GIT"] === "1") { const g = sh("gh", ["auth", "setup-git"]); if (g.code !== 0) say(`gh auth setup-git failed: ${g.out.slice(-200)}`); }
@@ -364,6 +368,7 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
     await new Promise<void>((res) => { const t = setTimeout(res, a.intervalS * 1000); wake = () => { clearTimeout(t); res(); }; });
     wake = null;
   }
+  if (mark) rmSync(mark, { force: true });
   say("stopped");
   return 0;
 }
@@ -409,7 +414,7 @@ export function prWatchView(a: Pick<PrWatchArgs, "slug" | "number">, run: Sh = s
   return pr ? { kind: "work", pr } : { kind: "refused", why: `${a.slug}#${a.number} is not a pull request Loki opened from this repository (head branch loki/<run id>, not a fork); loki address answers only those` };
 }
 /** What the one-PR watch loop touches, injected in tests: the pull request read, the follow-up pass, the wait, the clock. */
-export interface PrWatchDeps { view: typeof prWatchView; pass: typeof followUpPass; sleep: (ms: number, ctl: FollowState["ctl"]) => Promise<void>; note: typeof noteFate; now: () => number; say: (s: string) => void; err: (s: string) => void; out?: 1 | 2; follows?: boolean }
+export interface PrWatchDeps { view: typeof prWatchView; pass: typeof followUpPass; sleep: (ms: number, ctl: FollowState["ctl"]) => Promise<void>; note: typeof noteFate; now: () => number; say: (s: string) => void; err: (s: string) => void; out?: 1 | 2; follows?: boolean; env?: NodeJS.ProcessEnv; intro?: string /* a start follows its own pull request: said once it was read and can be followed, in place of the watch's first line */ }
 /** --once was stopped before its pass ended: what the start of an issue says and ends with. */
 export const PASS_STOPPED = EXIT.CANCELLED;
 /** The one-PR watch's own clone root, apart from the service's (`<slug>.address`), so neither ever deletes a clone the other is running in. */
@@ -427,7 +432,7 @@ export function lockPrWatch(root: string, n: number, pid: number = process.pid):
  *  live watch on it; 1 when the pull request was never readable (a wrong number, repository or gh sign-in fails at once instead of for 7 days), and
  *  with --once when its one pass could not read the pull request or an address run failed. */
 export async function runPrWatch(args: readonly string[], inject: Partial<PrWatchDeps> = {}): Promise<number> {
-  const a = parsePrWatchArgs(args);
+  const a = parsePrWatchArgs(args, inject.env ?? process.env);
   const errOut = inject.err ?? ((s: string) => void process.stderr.write(s));
   if (typeof a === "string") { errOut(`loki address --watch: ${a}\n`); return 2; }
   const ref = `${a.slug}#${a.number}`;
@@ -437,33 +442,91 @@ export async function runPrWatch(args: readonly string[], inject: Partial<PrWatc
   const ctl: FollowState["ctl"] = { stopping: false, child: null }, root = prWatchRoot(a);
   const lock = lockPrWatch(root, a.number);
   if (typeof lock === "number") { d.err(`loki address --watch: another watch (pid ${lock}) already follows ${ref}\n`); return 2; }
-  const stop = (sig: NodeJS.Signals): void => { if (ctl.stopping) return; ctl.stopping = true; d.say(`${sig} received, finishing`); stopPass(ctl.child); ctl.wake?.(); };
-  const onTerm = (): void => stop("SIGTERM"), onInt = (): void => stop("SIGINT");
+  const stop = (sig: NodeJS.Signals): void => { if (ctl.stopping) return; ctl.stopping = true; stopPass(ctl.child); ctl.wake?.(); d.say(`${sig} received, finishing`); }; // the run first: on a closed terminal the line itself can fail
+  const onTerm = (): void => stop("SIGTERM"), onInt = (): void => stop("SIGINT"), onHup = (): void => stop("SIGHUP");
   const was = ownStop(true); process.on("SIGTERM", onTerm); process.on("SIGINT", onInt);
+  if (d.intro) process.on("SIGHUP", onHup); // following a start: the terminal was closed, and a fix run (a process group of its own) would go on and spend with nobody there. Never for `--watch`, which nohup may keep
   const until = d.now() + PR_WATCH_DAYS * 86_400_000, lastPrint = new Map<number, string>(), tries = new Map<number, number>();
-  if (!a.once) d.say(`watching every ${a.intervalS}s for up to ${PR_WATCH_DAYS} days, ${a.post ? "pushing verified fixes and posting replies" : "nothing pushed or posted (add --post to publish)"}; clones under ${root}`);
+  if (!a.once && !d.intro) d.say(`watching every ${a.intervalS}s for up to ${PR_WATCH_DAYS} days, ${a.post ? "pushing verified fixes and posting replies" : "nothing pushed or posted (add --post to publish)"}; clones under ${root}`);
   let code = 0, readOnce = false;
   try {
     for (let pass = 1; !ctl.stopping; pass++) {
       const v = d.view(a);
       if (v.kind === "ended") { await d.note(a.slug, a.number); d.say(`the pull request is ${v.state}; the watch ends`); break; }
-      if (v.kind === "refused") { d.err(`loki address --watch: ${v.why}\n`); code = 2; break; }
+      if (v.kind === "refused") { d.err(`${d.intro ? "loki: not followed" : "loki address --watch"}: ${v.why}\n`); code = 2; break; }
       if (v.kind === "unreadable") {
-        if (!readOnce) { d.err(`loki address --watch: could not read ${ref}: ${v.why}\n`); code = 1; break; }
+        if (!readOnce) { d.err(`${d.intro ? "loki: not followed" : "loki address --watch"}: could not read ${ref}: ${v.why}\n`); code = 1; break; }
         d.say(`pass ${pass}: could not read the pull request (${v.why}); trying again next pass`); if (a.once) code = 1;
       } else {
+        if (d.intro && !readOnce) process.stdout.write(`${d.intro}\n`);
         readOnce = true;
         if (v.kind === "steward") d.say(`carries the label ${STEWARD_LABEL}; PR Steward owns the fixes there, Loki steps aside`);
         else if (lastPrint.get(a.number) === v.pr.print) d.say(`pass ${pass}: nothing changed since Loki last looked`);
-        else { const r = await d.pass(a, [v.pr], { lastPrint, tries, say: d.say, ctl, ...(d.out ? { out: d.out } : {}), ...(d.follows ? { follows: true } : {}), ...(a.update ? { update: true } : {}) }, a.post, root); if (a.once && r !== null && r !== 0 && r !== ADDRESS_AGAIN) code = 1; }
+        else { const r = await d.pass(a, [v.pr], { lastPrint, tries, say: d.say, ctl, ...(d.out ? { out: d.out } : {}), ...(d.follows ? { follows: true } : {}), ...(a.update ? { update: true } : {}), ...(d.env ? { env: d.env } : {}) }, a.post, root); if (a.once && r !== null && r !== 0 && r !== ADDRESS_AGAIN) code = 1; }
       }
       if (a.once || ctl.stopping) break;
       if (d.now() >= until) { d.say(`${PR_WATCH_DAYS} days passed; the watch ends (run it again to keep watching)`); break; }
       await d.sleep(Math.min(a.intervalS * 1000, Math.max(0, until - d.now())), ctl);
       ctl.wake = undefined;
     }
-  } finally { lock(); process.off("SIGTERM", onTerm); process.off("SIGINT", onInt); ownStop(was); }
+  } finally { lock(); process.off("SIGTERM", onTerm); process.off("SIGINT", onInt); process.off("SIGHUP", onHup); ownStop(was); }
   if (a.once) return ctl.stopping ? PASS_STOPPED : code;
   d.say("stopped");
   return code;
+}
+
+// ---------- FOLLOW AFTER START: a pull request `loki start` opened at a person's terminal goes on being watched by the one-PR watch above ----------
+/** Set by the start that decides about following, and inherited by the runs it starts: a file each writes its pull request into, or NOBODY. */
+export const OPENED_PRS_ENV = "LOKI_OPENED_PRS_FILE";
+const NOBODY = "/dev/null";
+export const followsAfter = (env: NodeJS.ProcessEnv = process.env): boolean => (env[OPENED_PRS_ENV] || NOBODY) !== NOBODY;
+export function noteOpenedPr(url: string | null, env: NodeJS.ProcessEnv = process.env): void {
+  if (url && followsAfter(env)) try { appendFileSync(env[OPENED_PRS_ENV]!, `${url}\n`, { mode: 0o600 }); } catch { /* not followed; the hand-off names the command */ }
+}
+const serviceMark = (slug: string, env: NodeJS.ProcessEnv = process.env): string => join(watchDir(env), `${slug.toLowerCase().replace("/", "__")}.watch.pid`);
+const liveMark = (file: string): boolean => { try { const pid = Number(readFileSync(file, "utf8").trim()); if (!Number.isInteger(pid) || pid <= 0) return false; process.kill(pid, 0); return true; } catch { return false; } };
+/** Whether a person typed this very command and waits for it: this process leads the group that holds the terminal. A command a script, make, npm or a git hook
+ *  runs is in its caller's group, and one started with & does not hold the terminal, so neither is kept for days. When it cannot be read, the answer is no. */
+export function typedHere(pid: number = process.pid): boolean {
+  let at: string[] = [];
+  try { at = readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /s, "").split(" "); at = [at[2]!, at[5]!]; } catch { at = (spawnSync("ps", ["-o", "pgid=,tpgid=", "-p", String(pid)], { encoding: "utf8", timeout: 5000 }).stdout ?? "").trim().split(/\s+/); }
+  return at.length === 2 && at.every((x) => x === String(pid));
+}
+export interface StartFollow { args: string[] /* without --no-follow */; after: (code: number) => Promise<void> /* once the start has said and recorded everything; never changes its exit code */ }
+export interface StartFollowDeps { tty?: boolean; cwd?: string; watch?: typeof runPrWatch; say?: (s: string) => void }
+const delivers = (dir: string, env: NodeJS.ProcessEnv): boolean => { try { return deliverState(dir, env).on; } catch { return false; } };
+/** Decided before the start runs, from the person's own environment: the run's later settings never reach the watch. */
+export function followStart(args: readonly string[], env: NodeJS.ProcessEnv = process.env, inject: StartFollowDeps = {}): StartFollow {
+  const end = args.indexOf("--"), opts = end < 0 ? args : args.slice(0, end);
+  const none: StartFollow = { args: args.filter((a, i) => a !== "--no-follow" || (end >= 0 && i > end)), after: async () => {} };
+  const tty = inject.tty ?? (process.stdin.isTTY === true && process.stdout.isTTY === true && typedHere());
+  if (env[OPENED_PRS_ENV] || !tty || ["CI", "LOKI_NONINTERACTIVE", "LOKI_STARTED_BY", "LOKI_E10_STAGE", "LOKI_UNIT_ID"].some((k) => env[k])) return none;
+  const value = (...names: string[]): string | undefined => { for (const [i, a] of opts.entries()) for (const n of names) { if (a === n) return opts[i + 1]; if (a.startsWith(`${n}=`)) return a.slice(n.length + 1); } return undefined; };
+  let top = inject.cwd ?? process.cwd(); try { top = safeGit(top, ["rev-parse", "--show-toplevel"]).trim(); } catch { /* not a checkout */ }
+  const off = opts.some((a) => ["--no-follow", "--no-pr", "--json", "--detach", "-d", "--dry-run", "--help", "-h", "--deploy", "--workspace", "--spec-first"].includes(a.split("=")[0]!))
+    || lokiYamlTexts(top).some((t) => /^(false|no|off)$/i.test(yamlKey(t, "pr", "follow") ?? "")) || delivers(top, env);
+  if (off) { env[OPENED_PRS_ENV] = NOBODY; return none; }
+  const mine: NodeJS.ProcessEnv = { ...env }; delete mine["LOKI_ISOLATED_WORKTREE"]; delete mine["LOKI_KEEP_RUN_BRANCH"]; delete mine["LOKI_DIR"]; delete mine["LOKI_FOLLOWED_FROM"]; // a fix run works and records in a clone of its own
+  for (const [key, v] of [["LOKI_BUDGET_LIMIT", value("--max-cost", "--budget-limit", "--budget")], ["LOKI_PROVIDER", value("--provider")], ["LOKI_ISOLATION", value("--isolation")]] as const) if (v) mine[key] = v;
+  const file = join(tmpdir(), `loki-opened-prs-${process.pid}-${randomBytes(4).toString("hex")}`), say = inject.say ?? ((s: string) => void process.stdout.write(`${s}\n`));
+  env[OPENED_PRS_ENV] = file;
+  return { args: none.args, after: async (code) => {
+    let urls: string[] = []; try { urls = [...new Set(readFileSync(file, "utf8").split("\n"))]; } catch { /* no pull request was opened */ }
+    rmSync(file, { force: true }); delete env[OPENED_PRS_ENV];
+    if (code === 130 || code === 143 || code === EXIT.BUDGET_STOP) return; // stopped by the person or by their spend line: nothing more is started
+    const prs = urls.flatMap((u) => { const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/([1-9][0-9]*)\/?$/.exec(u); return m ? [{ url: u, slug: m[1]!, number: Number(m[2]) }] : []; });
+    if (!prs.length) return;
+    const cap = (await import("../e10ext/budget_cap.ts")).parseCapUsd(mine["LOKI_BUDGET_LIMIT"]), money = `which costs money${cap ? ` (each run has its own limit of $${cap})` : ""}`;
+    let turn: Promise<unknown> = Promise.resolve(); // one fix run at a time, however many pull requests this start opened
+    const pass: typeof followUpPass = (...x) => { const next = turn.then(() => followUpPass(...x)); turn = next.catch(() => {}); return next; };
+    const was = ownStop(true); // Ctrl-C ends the watch, and the process then ends with the start's own exit code
+    try {
+      await Promise.all(prs.map(async ({ url, slug, number }) => { try {
+        const root = prWatchRoot({ slug, dir: watchDir(mine) }), free = lockPrWatch(root, number);
+        if (typeof free === "number" || liveMark(serviceMark(slug, mine))) { if (typeof free !== "number") free(); return say(`loki: a watch on this machine already covers ${url}`); }
+        free();
+        await (inject.watch ?? runPrWatch)([`${slug}#${number}`, "--post"], { env: mine, pass, intro: `loki: following ${url} for up to ${PR_WATCH_DAYS} days; a failed check, a review comment or a conflict can start another Loki run, ${money}. Ctrl-C stops it; --no-follow or pr.follow: false in loki.yaml turns it off.` });
+      } catch (e) { say(`loki: stopped following ${url}: ${e instanceof Error ? e.message : String(e)}`); } }));
+    } finally { ownStop(was); }
+  } };
 }

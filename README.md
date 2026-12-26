@@ -97,7 +97,7 @@ This opens the Hub in your browser. Start work, answer a question, read a change
 </p>
 
 1. **Ask.** Loki turns your words into a short list of things that must be true.
-2. **Plan.** It reads your code and writes the checks before the change.
+2. **Plan.** It reads your code and plans the change. After the build, a separate Claude Code session writes a proof of it.
 3. **Build.** A coding agent makes the change on a separate branch. Your own files are not touched.
 4. **Prove.** Loki runs the checks itself. What fails goes back to be fixed.
 5. **Review.** You get a pull request and the receipt. When only you can decide something, Loki asks one question instead of guessing.

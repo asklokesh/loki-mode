@@ -1096,7 +1096,8 @@ else
 fi
 # High tier through the BUNDLE (LOKI_TS_ENTRY is dist/loki.js): the security scan must find its script from the package
 # root. A path relative to the bundle file points outside the package and reads "secret-scan.sh not found" (NOT PROVEN).
-LOKI_RISK_TIER=high LOKI_SESSION_MODEL=haiku E2E_STUB_ARGV_LOG="$T/high-argv.log" run_engine done
+# The stand-in reviewer answers here: a due review with no answer reads NOT PROVEN (false-verified.sh RD7P).
+LOKI_RISK_TIER=high LOKI_SESSION_MODEL=haiku E2E_STUB_REVIEW=PASS E2E_STUB_ARGV_LOG="$T/high-argv.log" run_engine done
 rv="$(grep '^review ' "$T/high-argv.log" 2>/dev/null | grep -o -- '--model [^ ]*' | sort -u | tr '\n' ' ')"
 # #1052: the reviewer decides a label, so an alias named for it runs on the catalog's pinned id of that family (label_models.haiku), not the alias.
 HAIKU_LABEL="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["providers"]["claude"]["label_models"]["haiku"])' "$ROOT/providers/model_catalog.json")"

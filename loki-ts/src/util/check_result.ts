@@ -1978,7 +1978,7 @@ interface PatchFile { path: string; status: NonNullable<DiffFile["status"]>; add
 /** A name git put in quotes, as it is on disk: \303\251 is one byte each, and \" \\ \t \n stand for the character. */
 const unquoted = (q: string): string => Buffer.concat([...q.matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/gs)].map((m) => (m[1] ? Buffer.from([parseInt(m[1], 8)]) : Buffer.from(m[2] ? ({ t: "\t", n: "\n", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" } as Record<string, string>)[m[2]] ?? m[2] : m[3]!)))).toString("utf8");
 /** The two names of a "diff --git" line, either of which git may have quoted; null when they cannot be told apart. */
-function namesOf(l: string): [string, string] | null {
+export function namesOf(l: string): [string, string] | null {
   const plain = /^a\/(.+?) b\/(.+)$/.exec(l), m = /^(?:"a\/((?:[^"\\]|\\.)+)"|a\/(.+?)) (?:"b\/((?:[^"\\]|\\.)+)"|b\/(.+))$/.exec(l);
   return !l.includes('"') && plain ? [plain[1]!, plain[2]!] : m ? [m[1] !== undefined ? unquoted(m[1]) : m[2]!, m[3] !== undefined ? unquoted(m[3]) : m[4]!] : null;
 }

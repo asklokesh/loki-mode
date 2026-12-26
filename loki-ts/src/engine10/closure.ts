@@ -281,7 +281,7 @@ const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ["system interpreter", "c", /system interpreter|system ruff/],
   ["Wall test fails at its committed path", "c", /^Wall test fails/],
   ["Wall test not executed or discarded", "c", /^Wall test not executed|^wall test discarded|^wall base run not_run|^Wall assertion arbitrated/],
-  ["review did not run", "c", /^cross-review not run/],
+  ["review did not run", "c", /^(?:cross-review not run|review did not run: )/],
   ["secret match", "c", /^not pushed: /],
   ["check not run", "c", /^not run: /],
 ];
@@ -327,4 +327,26 @@ export function closurePlan(reasons: readonly Pick<CapReason, "kind" | "detail">
     seen.add(id); items.push({ kind, class: cls, tried: null, why: r.detail });
   }
   return { items, blocked };
+}
+
+/** The rules a change to the code can close: a failing check, a reviewer's finding, and what a rule on the diff itself raised. */
+const BUILDER_RULES: ReadonlySet<string> = new Set(["a check fails", "check fails", "commit hook refused", "review defect", "review block", "review block or UNMET", "merge result fails",
+  "conflict resolution leaves something out", "weakened test", "weakened or changed tests", "unrelated edit", "ignore rules changed", "hidden or ignored files changed during the run", "unfinished session",
+  "test settings changed", "named site unchanged without a reason", "old red test that shows no value"]);
+const REVIEW_HOLD = /^(?:reviewer finding still open|review block open|changed after the last review: a review of that change found)/;
+/** Whether a builder can close this open item, decided by the rule that raised it and never by a model. A line of the request that is not met counts only when
+ *  a check of it ran and failed (`lineRan`), the proof script's own hold only when some check of it did (`proofRan`); a line with no check or no measurement, and
+ *  everything not named above, waits for a check or a person. Pure. */
+export function builderCanClose(item: { kind: string; detail: string }, lineRan: (line: string) => boolean, proofRan: () => boolean): boolean {
+  const rule = ruleOf(item.detail) ?? item.kind;
+  if (rule === "acceptance line not addressed") return lineRan(item.detail.replace(/^not addressed: /, ""));
+  if (rule === "proof re-run did not pass") return proofRan();
+  return REVIEW_HOLD.test(item.detail) || BUILDER_RULES.has(rule) || item.kind === "check fails";
+}
+/** A line's check ran and failed in Loki's own run of the proof (`ranAndFailed`: a step that could not run on this machine is not among them). With no such run,
+ *  the line was read from the diff, which is a finding like a reviewer's. Pure. */
+export function lineCheckFailed(line: string, asks: readonly string[], run: { ranAndFailed: readonly { item: string }[]; gauges?: readonly { n: number; verdict: string }[] } | null): boolean {
+  const n = asks.indexOf(line) + 1;
+  if (!run || n === 0) return true;
+  return run.ranAndFailed.some((c) => c.item === String(n)) || (run.gauges ?? []).some((g) => g.n === n && (g.verdict === "not_met" || g.verdict === "within_spread"));
 }

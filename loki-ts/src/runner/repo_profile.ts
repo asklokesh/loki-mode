@@ -337,7 +337,9 @@ function mentionedPackages(repoDir: string, dirs: readonly string[], tracked: re
   const words = new Map<string, string[]>(), add = (w: string, d: string): void => { if (w) words.set(w, [...(words.get(w) ?? []), d]); };
   for (const d of dirs) for (const n of new Set([d === "." ? "" : basename(d), declared.get(d) ?? ""])) for (const w of new Set([n, n.replaceAll("-", "_")])) add(w, d);
   const below = dirs.filter((d) => d !== ".").sort((a, b) => b.length - a.length), ownerOf = (f: string): string => below.find((d) => f.startsWith(`${d}/`)) ?? ".";
-  const inWork = tracked.some((f) => basename(f) === "go.work") || dirs.some((d) => { for (let at = d; ; at = dirname(at)) { if (existsSync(join(repoDir, at, "go.work"))) return true; if (at === ".") return false; } }), binding = new Set(tracked.filter((f) => BINDING_MANIFESTS.test(f) && !(inWork && basename(f) === "go.mod")).map((f) => dirname(f))), out = new Map(dirs.map((d) => [d, new Set<string>()] as const));
+  // go looks for a go.work from the package upwards; one that stands elsewhere is used where the environment, or a file of the repository (a Makefile, a script, a CI file), names it in GOWORK
+  const named = (): boolean => { let said = process.env["GOWORK"] ? `GOWORK=${process.env["GOWORK"]}` : ""; try { said += `\n${safeGit(repoDir, ["grep", "-h", "-I", "-w", "GOWORK"], { maxBuffer: 64 * 1024 * 1024 })}`; } catch { /* no file names one */ } return /\bGOWORK["']?\s*[:?]?[=:]\s*["']?(?!off\b|auto\b)[^\s"']/.test(said); };
+  const inWork = tracked.some((f) => basename(f) === "go.work") || (tracked.some((f) => basename(f) === "go.mod") && named()) || dirs.some((d) => { for (let at = d; ; at = dirname(at)) { if (existsSync(join(repoDir, at, "go.work"))) return true; if (at === ".") return false; } }), binding = new Set(tracked.filter((f) => BINDING_MANIFESTS.test(f) && !(inWork && basename(f) === "go.mod")).map((f) => dirname(f))), out = new Map(dirs.map((d) => [d, new Set<string>()] as const));
   if (words.size === 0) return new Map(dirs.map((d) => [d, []]));
   const re = [...words.keys()].map((w) => w.replace(/[^\w]/g, "\\$&")).sort((a, b) => b.length - a.length).join("|"), token = new RegExp(`(?<![\\w-])(?:${re})(?![\\w-])`, "g");
   const say = (f: string, text: string): void => { const d = ownerOf(f); for (const m of text.matchAll(token)) for (const r of words.get(m[0]) ?? []) if (r !== d) out.get(d)?.add(r); };
@@ -891,10 +893,10 @@ export function sameUnattributableRed(repoDir: string, baseSha: string, full: Fu
  *  closed-set-2 (11.158.0 to 11.164.0): pw43305 unattributable (six of six seeds), hm155462 and oc63960 not started or not comparable; takes over BASE-UNATTRIBUTED. */
 export const exogenousRedOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_EXOGENOUS_RED"] ?? "").trim());
 export type BaseState = "compared" | "cut" | "not started" | "unattributable" | "not comparable";
-export interface ExogenousAttribution { state: BaseState; fresh: number; names_changed: boolean; evidence: string; nothing_new?: true; exit?: number | null; base_exit?: number | null; fresh_ids?: string[] } // fresh_ids: the failing ids not red on base (seal measuredConflictOf reads them)
+export interface ExogenousAttribution { state: BaseState; fresh: number; names_changed: boolean; evidence: string; nothing_new?: true; same_as_base?: true; exit?: number | null; base_exit?: number | null; fresh_ids?: string[] } // fresh_ids: the failing ids not red on base (seal measuredConflictOf reads them); same_as_base: every failure repeats its id and whole text from the base run (machine.ts sameAsBaseRed)
 /** The half-count test: a base run that executed fewer than half of what head executed did not run the same suite. */
 export const baseRanTooFew = (base: number | undefined, head: number | null | undefined): boolean => typeof base === "number" && typeof head === "number" && head > 0 && base * 2 < head;
-export function exogenousState(repoDir: string, baseSha: string, c: FullCheck, testsChanged = false, near?: { changed: string[]; blocked: readonly string[]; shown: ReadonlySet<string> }): Pick<ExogenousAttribution, "state" | "fresh" | "evidence" | "nothing_new" | "exit" | "base_exit" | "fresh_ids"> {
+export function exogenousState(repoDir: string, baseSha: string, c: FullCheck, testsChanged = false, near?: { changed: string[]; blocked: readonly string[]; shown: ReadonlySet<string> }): Pick<ExogenousAttribution, "state" | "fresh" | "evidence" | "nothing_new" | "same_as_base" | "exit" | "base_exit" | "fresh_ids"> {
   const p = loadProfile(repoDir), b0 = p && p.revision === baseSha ? baseFor(repoDir, p, c.cmd, false) : undefined;
   const quiet = !!near && wholeTextQuiet(c.fail_list, lineNamesChange(near.changed));
   const st = (state: BaseState, fresh: number, evidence: string, freshIds?: string[]) => ({ state, fresh, evidence, ...(quiet && state !== "compared" ? { nothing_new: true as const } : {}), exit: c.exit ?? null, base_exit: b0?.exit_code ?? null, ...(freshIds ? { fresh_ids: freshIds } : {}) });
@@ -917,14 +919,14 @@ export function exogenousState(repoDir: string, baseSha: string, c: FullCheck, t
   if (!ids.length) return st("unattributable", 0, "no failing id parsed on head");
   const known = new Set([...b0.failing_ids, ...(b0.flaky_ids ?? [])]), fresh = ids.filter((i) => !known.has(i));
   const open = fresh.length || !near ? null : nothingNew(repoDir, baseSha, c, b0, near);
-  if (open) return { ...st("not comparable", 0, `every failing id is red on base and nothing new was shown, but ${open.why}`, fresh), ...(open.quiet ? { nothing_new: true as const } : {}) };
+  if (open) return { ...st("not comparable", 0, `every failing id is red on base and nothing new was shown, but ${open.why}`, fresh), ...(open.quiet ? { nothing_new: true as const } : {}), ...(open.same ? { same_as_base: true as const } : {}) };
   return st("compared", fresh.length, fresh.length ? `${fresh.length} failing id(s) not red on base (first: ${fresh[0]})` : "every failing id is red on base", fresh);
 }
 /** FAILED-NEEDS-FINDING: for a red whose every id is red on base, what could not be compared, or null when something counts against the change or nothing was open.
  *  Against it: an id a targeted check failed too, an id or an error that names a changed file, a test program or a second failure base did not have, another
  *  unhandled error, a line outside the tests that reads as a failure, and a text that says something new (newInText). A line that only names a changed file as the
  *  program being run is no failure. It moves FAILED to NOT PROVEN and excuses nothing. */
-function nothingNew(repoDir: string, baseSha: string, c: FullCheck, b: CommandProfile["baseline"], near: { changed: string[]; blocked: readonly string[]; shown: ReadonlySet<string> }): { why: string; quiet: boolean } | null {
+function nothingNew(repoDir: string, baseSha: string, c: FullCheck, b: CommandProfile["baseline"], near: { changed: string[]; blocked: readonly string[]; shown: ReadonlySet<string> }): { why: string; quiet: boolean; same?: boolean } | null {
   const ids = c.ids ?? [], { changed } = near, held = new Set(near.blocked), names = lineNamesChange(changed), hu = c.unhandled ?? [], bu = b.failing_unhandled ?? [];
   if (ids.some((i) => held.has(i) || (!near.shown.has(i) && changed.some((f) => idNamesFile(i, f))) || goIdTouched(repoDir, i, changed))) return null;
   if (hu.length !== bu.length || hu.some((x, n) => x !== bu[n]) || (typeof c.failed === "number" && typeof b.failed === "number" && c.failed > b.failed)) return null;
@@ -936,18 +938,20 @@ function nothingNew(repoDir: string, baseSha: string, c: FullCheck, b: CommandPr
     return crate && linesCovered(c.change_lines, was) ? { why: `${read}, and ${crate}`, quiet: true } : null;
   }
   const key = (t: { at: string; id: string }): string => `${t.at}\n${t.id}`, live = new Set(comparableIds(ids)), mine = h.texts.filter((t) => live.has(t.id)), of = (l: FailList | null, k: string) => l?.texts.filter((t) => key(t) === k) ?? [];
-  let moves: string | null = null;
+  let moves: string | null = null, same = unnumbered(h.rest) === unnumbered(one.rest);
   for (const k of new Set(mine.map(key))) {
     const now = mine.filter((t) => key(t) === k), a = of(one, k), z = of(two, k), first = a.length ? a : z;
     if (!first.length || now.length > Math.max(a.length, z.length) || now.some((t) => t.lines.some(names))) return null;
     const flat = (l: typeof a): string[] => l.flatMap((t) => t.lines);
     if (newInText(flat(now), flat(first), a.length && z.length ? flat(z) : null) !== null) return null;
-    if (now.map((t) => t.sum).sort().join() !== first.map((t) => t.sum).sort().join()) moves ??= now[0]!.id;
+    if (now.map((t) => t.sum).sort().join() !== first.map((t) => t.sum).sort().join()) { moves ??= now[0]!.id; if (unnumbered(flat(now)) !== unnumbered(flat(first)) || flat(now).some((l) => l.includes("REDACTED"))) same = false; } // a hidden value may be another one
   }
   if (newInText(h.rest, one.rest, two?.rest ?? null) !== null) return null;
   const why = moves ? `the error text of ${moves} holds a part that changes from run to run, so it cannot be shown to be the same failure${crate ? `, and ${crate}` : ""}` : crate;
-  return why === null ? null : { why, quiet: wholeTextQuiet(h, names) };
+  return why === null ? null : { why, quiet: wholeTextQuiet(h, names), same };
 }
+/** Lines without the number an operating system gives a thread, which a test program prints before each failure and which is another one in every run. */
+const unnumbered = (lines: readonly string[]): string => lines.map((l) => l.replace(/^(thread '.*') \(\d+\) (?=panicked at )/, "$1 ")).join("\n");
 /** True when the list holds each failure's whole text (a run that prints it under its own heading) and no failure, and no failure line outside the tests, names the change. */
 const wholeTextQuiet = (l: FailList | undefined, names: (line: string) => boolean): boolean => !!l && l.texts.every((t) => t.at !== "" && !t.lines.some(names)) && !l.rest.some(names);
 /** HEAD-RERUN (LOKI_E10_HEAD_RERUN, default on; =0/off/false/no opts out): the ids a suite's usable base record shows red (failing or flaky), or null when
@@ -1315,10 +1319,19 @@ export function readinessNotice(repoDir: string, r: Readiness): string | null {
   if (shown === String(r.score)) return null;
   try { mkdirSync(join(marker, ".."), { recursive: true }); atomicWriteFileSync(marker, `${r.score}\n`); } catch { /* an unwritable marker only repeats the line */ }
   const n = r.findings.length;
-  return n === 0 ? null : `loki: ${n === 1 ? "one thing" : `${n} things`} in this repository's own setup can keep a run from VERIFIED; loki doctor --repo lists ${n === 1 ? "it" : "them"}`;
+  const start = readinessStart(r);
+  return n === 0 ? null : `loki: ${n === 1 ? "one thing" : `${n} things`} in this repository's own setup can keep a run from VERIFIED; loki doctor --repo lists ${n === 1 ? "it" : "them"}${start ? `\nloki: to have Loki fix it: ${start}` : ""}`;
 }
 
-export const readinessLines = (r: Readiness): string[] => [`  Repository readiness: ${r.score}/100 (${r.grade})`, ...(r.findings.length ? ["  Fix:", ...r.findings.map((f) => `    - ${f.fix}`)] : [])];
+/** The start whose brief is the fix sentences of the high findings, quoted for a shell. Null with no high finding, or when this machine cannot run a first task at all. */
+export function readinessStart(r: Readiness): string | null {
+  const high = r.findings.filter((f) => f.severity === "high");
+  if (!high.length || high.some((f) => f.id === "host-not-ready")) return null;
+  const brief = high.map((f) => f.fix).join(" ").replace(/[\x00-\x1f\x7f]+/g, " ");
+  return `loki start --brief '${brief.replaceAll("'", "'\\''")}'`;
+}
+
+export const readinessLines = (r: Readiness): string[] => { const start = readinessStart(r); return [`  Repository readiness: ${r.score}/100 (${r.grade})`, ...(r.findings.length ? ["  Fix:", ...r.findings.map((f) => `    - ${f.fix}`)] : []), ...(start ? [`  Run: ${start}`] : [])]; };
 
 export function renderProfile(p: CommandProfile | null, host?: ReadinessHost, verify: readonly ProfileCommand[] = []): string {
   if (!p) return "repo profile: none yet (run `loki doctor --repo` to build it; LOKI_REPO_BASELINE=0 disables building)\n";

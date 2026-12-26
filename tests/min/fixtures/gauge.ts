@@ -66,6 +66,20 @@ expect("gauge: worse means beyond the larger spread", g.worseThan("at_most", sid
 const hostile: string[] = card.understandCard(understood([["stated", "page \x1b[31m loads under 2 s"]]));
 expect("gauge: a card line carries no control character", hostile.some((l) => l.startsWith("Number:")) && !hostile.some((l) => l.startsWith("Number:") && l.includes("\x1b")), hostile);
 
+// What a number bounds. Plant: numberClass returning 1 or 2 for a counted thing or a unit; a query count is then never measured.
+const PARAMS = ["page", "per_page", "parts", "total", "retries", "timeout", "rate", "limit"];
+const classes = (line: string, params: readonly string[] = PARAMS): number[] => g.numberAsks([line]).map((a) => g.numberClass(line, a, params));
+const all = (row: string, want: 1 | 2 | 3, lines: string[], params?: readonly string[]): void => {
+  const got = lines.map((l) => [l, classes(l, params)] as const);
+  expect(row, got.every(([, c]) => c.length > 0 && c.every((x) => x === want)), got);
+};
+all("gauge: class 1, a bound on an argument with the outcome said", 1, ["per_page below 1 raises ValueError", "An out-of-range page (below 1 or above the page count) returns an empty list", "page < 1 returns []", "a page that is below 1 returns nothing", "per page under 1, it must raise ValueError"]);
+all("gauge: class 2, how far results are from each other", 2, ["split_cents(100, 3) == [34, 33, 33]; shares sum to total, differ by at most 1, larger first", "the shares differ from each other by no more than 2.", "all shares are within 1 of each other", "the shares are at most 1 apart"], []);
+all("gauge: class 3, a counted thing is measured", 3, ["at most 3 queries per page", "a page takes at most 3 queries", "retries at most 3 requests and then raises", "at most 1 retry", "the shares differ by at most 1 cent"]);
+all("gauge: class 3, a unit, a time, a size, a rate and a percentage are measured", 3, ["timeout under 2 s returns None", "limit below 1 MB raises", "rate above 50% returns 429", "limit above 100 rows returns an error", "the runs differ by at most 5 ms", "rate at most 5 per second"]);
+all("gauge: class 3, anything unclear is measured", 3, ["page below 1", "a price below 1 returns nothing", "answers with at most 3 returns", "page below 1 shows nothing and page below 1 returns []"]);
+expect("gauge: class 1 needs a declared parameter", JSON.stringify(classes("per_page below 1 raises ValueError", [])) === "[3]", classes("per_page below 1 raises ValueError", []));
+
 // The receipt (run_outputs.ts gaugesBlock, receiptNumbers; seal.ts renderReceiptMd).
 const ro = await src("util/run_outputs.ts"), seal = await src("engine10/stages/seal.ts"), same = (s: string): string => s;
 const LINE = "answers in under 500 ms", measured = (over: Partial<Gauge> = {}): Gauge => ({ n: 1, name: "answer time", unit: "ms", command: "bench.sh", asked: one(LINE), before: side(640, 20), after: side(410, 35), verdict: "met", missing: "", ...over });

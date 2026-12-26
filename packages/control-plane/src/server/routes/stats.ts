@@ -96,6 +96,23 @@ export function labelVersions<R extends { sourceId: string; runId: string }>(db:
 /** The rows a number about labels is read from: those of the newest label definition among them. A number is never carried from one version to another. */
 const oneLabelVersion = <R extends { labelVersion?: number | null }>(rows: readonly R[]): readonly R[] => byLabelVersion(rows, (r) => r.labelVersion ?? 0)[0]?.rows ?? [];
 
+const labelled = (rows: readonly VerdictFields[]) => rows.map(outcomeClass).filter((c) => c === "verified" || c === "unchecked" || c === "failed");
+const rateOf = (rows: readonly VerdictFields[]): number | null => {
+  const k = labelled(rows);
+  return k.length ? k.filter((c) => c === "verified").length / k.length : null;
+};
+/** Label rate and median wall seconds of the finished runs of each Loki version, newest first, each with its own n; no rate where n is 0 and a run with no version
+ *  recorded keeps its own row. The rate is verified_rate's, over the newest label definition among a version's runs (#939). */
+export interface VersionRow { version: string | null; label_n: number; verified: number; /** of label_n: VERIFIED with a signature this Hub could not check, so not counted as verified */ unchecked: number; label_rate: number | null; seconds_n: number; median_s: number | null }
+export function byLokiVersion(rows: readonly (VerdictFields & Pick<Run, "lokiVersion" | "endedAt" | "wallS" | "labelVersion">)[]): VersionRow[] {
+  const of = new Map<string | null, (typeof rows)[number][]>();
+  for (const r of rows) if (r.endedAt) (of.get(r.lokiVersion) ?? of.set(r.lokiVersion, []).get(r.lokiVersion)!).push(r);
+  return [...of].sort(([a], [b]) => (b ?? "").localeCompare(a ?? "", "en", { numeric: true })).map(([version, own]) => {
+    const one = oneLabelVersion(own), k = labelled(one), seconds = own.flatMap((r) => (r.wallS === null ? [] : [r.wallS]));
+    return { version, label_n: k.length, verified: k.filter((c) => c === "verified").length, unchecked: k.filter((c) => c === "unchecked").length, label_rate: rateOf(one), seconds_n: seconds.length, median_s: median(seconds) };
+  });
+}
+
 export function computeStats(db: Db, since: string | null, keep: (r: { sourceId: string; runId: string; originRepo: string | null; orgId: string | null }) => boolean = () => true, goals: readonly GoalView[] = []): Stats {
   const all = db.select().from(runs).all().filter((r) => (!since || (r.startedAt !== null && r.startedAt >= since)) && keep(r)); // HUB FILTERS R2: keep is the view's repository, runner, person and model filter
   const by: Record<string, number> = {};
@@ -120,10 +137,6 @@ export function computeStats(db: Db, since: string | null, keep: (r: { sourceId:
   const mine = new Set(all.map((r) => `${r.sourceId}/${r.runId}`)), facts = factsOf(db, undefined, undefined, goals), always = { from: "1970-01-01T00:00:00.000Z", to: new Date(Date.parse(facts.now) + 1).toISOString() };
   const live = (id: "running" | "waiting"): number => rowsOf(id, facts, {}, always).filter((r) => r.source_id === null || r.run_id === null || mine.has(`${r.source_id}/${r.run_id}`)).length;
   const running = live("running"), blocked = live("waiting");
-  const rateOf = (rows: readonly Run[]): number | null => {
-    const k = rows.map(outcomeClass).filter((c) => c === "verified" || c === "unchecked" || c === "failed");
-    return k.length ? k.filter((c) => c === "verified").length / k.length : null;
-  };
   const versions = byLabelVersion(labelVersions(db, all.filter((r) => r.endedAt)), (r) => r.labelVersion);
   const keys = new Set(all.map((r) => `${r.sourceId}/${r.runId}`));
   let total = 0, signed = 0;

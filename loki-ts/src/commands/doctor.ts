@@ -1907,7 +1907,10 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
     }
   }
   const traces = await (await import("../trace/send.ts")).doctorTraceLine(join(process.cwd(), ".loki")); // sends what earlier runs kept, then says so
-  on(traces.on, traces.text);
+  if (traces.warn) {
+    process.stdout.write(`  ${badge("warn")}  ${traces.text}\n`);
+    bump(tally, "warn");
+  } else on(traces.on, traces.text);
   // Receipt signing: Ed25519, auto-generated on first run. Byte-mirrors the
   // bash-route lines in cmd_doctor. WARN only, and only when something needs
   // the user's attention.

@@ -30,7 +30,7 @@ import { isTestFile, isTestSidePath } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
 import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runNeighbourAsk, runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { neighboursAlike, outsideGaps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, noteProverScript, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
-import { CHECK_RECORDS_FILE, holdsCode } from "../../util/check_result.ts";
+import { CHECK_RECORDS_FILE, holdsCode } from "../../util/check_result.ts"; import { bytecodeRemovals, sweepRunBytecode } from "../../features/runner_config.ts";
 import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
  *  A title stand-in (proof_rerun.ts fallbackLines source "title") is not a line, so a request with nothing stated keeps the full route. */
@@ -343,8 +343,11 @@ async function measureProof(ctx: RunContext, signal: AbortSignal, rounds: ThinPr
     const e = entryChecks(pr.checks ?? []); let none = false; try { none = /^\s*# ENTRY none:/m.test(readFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), "utf8")); } catch { /* no kept script */ }
     return { entry: e.n, entry_failed: e.failed, ...(none ? { entry_none: true } : {}) };
   };
+  sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha);
+  const tidy = (): unknown => sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha, true); // what this run of the script wrote itself: gone, and its result stands
   const round = rounds.length, pr = await rerunProof(ctx.repoDir, ctx.runDir, signal), unseen = (s: { reason?: string }): string => proofWords(s.reason ?? ""); if (!pr) return { pr: null, pb: null };
   await gaugeProof(ctx.repoDir, ctx.runDir, ownBase(ctx), pr, labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks, signal); // sets pr.gauges, which ruleStatus reads
+  tidy();
   if (over && !(pr.failed > over.failed && !pr.not_run && !pr.refused && cachedRerun(ctx.repoDir, ctx.runDir)?.failed === pr.failed)) return { pr, pb: null }; // a run that was cut is not kept, so it is no result here either
   const pb = pr.exit === 0 && pr.failed === 0 ? await proofOnBase(ctx.repoDir, ctx.runDir, ownBase(ctx), pr, signal) : null;
   if (pb) ctx.emit("proof.base", "implement", { round: round + 1, available: pb.available, ...(pb.why ? { why: pb.why } : {}), seconds: pb.seconds, ...(pb.cached ? { cached: true } : {}), base_checks: pb.base_checks, base_proved: pb.base_proved, passing: pb.head_proved, also_pass_on_base: pb.same_total });
@@ -384,6 +387,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   const twice = new Set<string>(), flicker = new Map<string, ProofCheck>(); // the trees run a second time (never a third), and each check that did not say the same thing both times
   const handed = new Set<string>(); // each check that misread its own runner and was given to the prover: never given to anyone again in this run
   const keptProof = async (paths: readonly string[], before: string | null, last: ProofRerun | null): Promise<boolean> => { // true: the earlier result of this same tree stands, and no second run is made
+    if (sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha).length) return false;
     const after = await worktreeTree(ctx.repoDir);
     if (!sameTreeAsMeasured(paths, before, after) || !last || !(passedWhole(last) || twice.has(after!))) return false;
     ctx.emit("proof.kept", "implement", { round: d.proofRounds.length, reason: "same tree", tree: after!.slice(0, 12) });
@@ -402,6 +406,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   const base = { issue: d.issue, cardLine: d.cardLine, knownText: d.knownText, hasAuthor: d.author !== null, scratch: sd, ...(d.pathAppend?.length ? { pathAppend: d.pathAppend } : {}), limitS: d.limitS, signal };
   const ids: string[] = [], restored: string[] = [], created: string[] = [], note = (r: ProofAuthorRun): void => { ids.push(r.iterationId); provers.push(r.iterationId); restored.push(...r.restored); created.push(...r.created); };
   // REVIEW-BESIDE-PROOF: the first review's model call starts now, on the tree the implementer left; it is always settled before this function returns
+  sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha);
   const tree0 = d.early && !signal.aborted ? await worktreeTree(ctx.repoDir) : null, early = tree0 ? d.early!.read(tree0).catch(() => null) : null;
   let discarded = 0;
   try {
@@ -423,8 +428,8 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   // T2c: a failed check is measured once more on the same tree, and the worse of the two runs is the tree's result
   // cachedRerun: the first run finished and is this tree's kept result. A run that was cut has none to put back, and a second run that passes would stand alone.
   const measured = pr1 && !pr1.refused && !pr1.not_run && !signal.aborted && (pr1.checks ?? []).some((c) => !c.ok) && cachedRerun(ctx.repoDir, ctx.runDir) ? await worktreeTree(ctx.repoDir) : null;
-  let bothRan = false, standing: string | null = null; // standing: the kept record of a tree that was run twice
-  const touched: string[] = [], putBack = (): void => { if (standing !== null) writeFileSync(withheldPath(ctx.runDir, "proof-rerun.json"), standing, { mode: 0o600 }); }; // an undone turn leaves the tree that was run twice: its result stands, seal makes no third run
+  let bothRan = false, standingAt = 0, standing: string | null = null; // standing: the kept record of a tree that was run twice
+  const touched: string[] = [], putBack = (): void => { if (standing !== null && standingAt === bytecodeRemovals(ctx.runDir) /* never a run made before a removal */) writeFileSync(withheldPath(ctx.runDir, "proof-rerun.json"), standing, { mode: 0o600 }); }; // an undone turn leaves the tree that was run twice: its result stands, seal makes no third run
   if (pr1 && measured && !twice.has(measured)) {
     twice.add(measured);
     const kept = withheldPath(ctx.runDir, "proof-rerun.json"), records = join(ctx.runDir, CHECK_RECORDS_FILE);
@@ -447,11 +452,12 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     if (worse) pr1 = result!;
     // "failed both times" is said only when it is true of every line the builder hears: a run that stopped early may not have reached one
     bothRan = !!other && (pr1.checks ?? []).every((c) => c.ok || flicker.has(`${c.item}: ${c.what}`) || (other.checks ?? []).some((x) => !x.ok && x.item === c.item && x.what === c.what));
-    standing = read(kept);
+    standing = read(kept); standingAt = bytecodeRemovals(ctx.runDir);
   }
   const steady = (checks: ProofCheck[]): ProofCheck[] => steadyChecks(checks, flicker);
   // T3: the first review, whether or not the proof passed. Beside the proof: the early read is recorded here, so review.early still follows proof.rerun round 1;
   // when the prover or Loki's run touched the repository, or the tree moved, it is thrown away (its cost kept) and the review runs again in today's order.
+  sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha);
   const tree = await worktreeTree(ctx.repoDir); let found: string[];
   if (early) {
     const xr = await early;
@@ -501,6 +507,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     const noCheck = asks.flatMap((l, i) => { const e = last.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
     const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok);
     const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !lastFailing.length ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
+    sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha);
     const misread = selfSaidText(lastFailing, flicker, handed), left = !last.refused && last.exit === 0 && last.failed === 0 ? await outsideGaps(ctx.repoDir, ctx.runDir, ownBase(ctx), last, d.issue, signal) : "";
     if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault || flicker.size || misread || left) { // a turn that changed nothing and left nothing open gives the prover nothing new
       const extra = [
@@ -527,6 +534,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   }
   // T8: one new session for one value, only when every check also passes on a near neighbour of the change
   if (last7 && !fix?.undone && !flicker.size && !signal.aborted && !last7.refused && last7.exit === 0 && last7.failed === 0) {
+    sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha);
     const alike = await neighboursAlike(ctx.repoDir, ctx.runDir, ownBase(ctx), last7, d.issue, signal);
     if (alike.length > 0 && !signal.aborted) {
       copyFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT));

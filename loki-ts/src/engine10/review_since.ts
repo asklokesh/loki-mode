@@ -8,7 +8,7 @@ import { safeGit } from "../util/safe_git.ts";
 import { classifyRisk, criticalRules, diffFilesFromPatch, globToRegExp, type RiskTier } from "../util/check_result.ts";
 import { protectedChanges } from "../features/runner_config.ts";
 import { storedDefects, type Defect } from "../util/label_gate.ts";
-import { checkedChange, configuredReviewer, realEdits, reviewOfChange, type CheckedChange, type CrossReview } from "./stages/xreview.ts";
+import { checkedChange, configuredReviewer, realEdits, reviewOfChange, sawAllCode, type CheckedChange, type CrossReview } from "./stages/xreview.ts";
 import { readReceiptJson } from "./hold_labels.ts";
 import { labelAsks } from "./proof_rerun.ts";
 import { faultOf } from "./receipt_story.ts";
@@ -130,7 +130,7 @@ export async function movedFacts(ctx: RunContext, tree: string): Promise<Moved |
   const file = dir ? join(dir, "receipt.json") : null;
   const receipt = readReceiptJson(file);
   const change = checkedChange(receipt);
-  const reviewed = change?.review ? change : null;
+  const reviewed = change?.review && sawAllCode(change.review.coverage) ? change : null; // a review that does not say it saw every code file is not gone on from
   const from = reviewed?.head_sha ?? null;
   const head = gitOr(ctx.repoDir, ["rev-parse", "HEAD"])?.trim() ?? null;
   const under = from && head ? gitOr(ctx.repoDir, ["merge-base", "--is-ancestor", from, head]) !== null : null;

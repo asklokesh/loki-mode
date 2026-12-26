@@ -218,11 +218,12 @@ function tick(line: string, p: ReceiptProof): string {
   return need.length > 0 && need.every(Boolean) ? `${m[1]}[x]${m[2]}` : off; // unknown or unproven items stay unticked
 }
 function sections(text: string): { head: string | null; lines: string[] }[] {
-  const out: { head: string | null; lines: string[] }[] = [{ head: null, lines: [] }]; let fence = false, cmt = false;
+  const out: { head: string | null; lines: string[] }[] = [{ head: null, lines: [] }]; let fence = "", cmt = false; // the marks that opened a block: a line inside it that begins with fewer closes nothing
   for (const l of text.split("\n")) {
     const wasCmt = cmt;
     if (!fence) { if (!cmt && l.includes("<!--") && !l.includes("-->", l.indexOf("<!--"))) cmt = true; else if (cmt && l.includes("-->")) cmt = false; }
-    if (!cmt && !wasCmt && /^\s*(```|~~~)/.test(l)) fence = !fence;
+    const mark = !cmt && !wasCmt ? /^\s*(`{3,}|~{3,})/.exec(l)?.[1] : undefined;
+    if (mark && !fence) fence = mark; else if (mark && mark[0] === fence[0] && mark.length >= fence.length) fence = "";
     if (!fence && !cmt && !wasCmt && /^#{1,3}\s+\S/.test(l)) out.push({ head: l, lines: [] }); else out[out.length - 1]?.lines.push(l);
   }
   return out;

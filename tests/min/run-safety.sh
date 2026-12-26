@@ -1319,7 +1319,7 @@ const cell = (b1, b2, head, o = {}) => {
   const changed = o.changed ?? OLD, c = { name, cmd: "x test", result: "fail", exit: 101, ids: fl.failIds(head), errors: Object.fromEntries(fl.errorsById(head)), ...(rp.failListOf?.(head) ?? {}), change_lines: fl.changeLines(head, changed), failed: fl.failedCount(head) };
   const a = { ...rp.exogenousState(g, sha, c, false, { changed, blocked: o.blocked ?? [], shown: new Set() }), names_changed: head.split("\n").some(fl.lineNamesChange(changed)) };
   const v = se.verdictOf({ implement: { exit: "done" }, verify: { exogenous_attribution: { [name]: a } } }, [{ name, cmd: "x", result: "fail", duration_s: 1, provenance: "exogenous" }], false, true, false, true);
-  return v + (rp.attributeFullSuite(g, sha, [c], o.blocked ?? [], changed).preExistingChecks.length ? "+excused" : "") + (v === "NOT_PROVEN" ? ":" + (/which package/.test(a.evidence) ? "P" : "") + (/from run to run/.test(a.evidence) ? "R" : "") + (/cut/.test(a.evidence) ? "C" : "") + (/could be read/.test(a.evidence) ? "T" : "") : "");
+  return v + (rp.attributeFullSuite(g, sha, [c], o.blocked ?? [], changed).preExistingChecks.length ? "+excused" : "") + (v === "NOT_PROVEN" ? ":" + (/which package/.test(a.evidence) ? "P" : "") + (/from run to run/.test(a.evidence) ? "R" : "") + (/cut/.test(a.evidence) ? "C" : "") + (/could be read/.test(a.evidence) ? "T" : "") : "") + (a.same_as_base ? "=" : "");
 };
 const P = (left = 2, tid = "", at = "tests/it.rs") => panic("red", at, left, tid), one = cargo([LIB, IT({ red: P() })]), r = [];
 const say = (k, v) => r.push(k + " " + v);
@@ -1337,8 +1337,8 @@ say("cut-names", cell(one, one, cargo([LIB, IT({ red: P(2, "", "src/lib.rs") })]
 say("vitest-value", cell(vit(3), vit(3), vit(9), { changed: ["src/z.ts"] })); say("vitest-clock", cell(vit(311), vit(298), vit(305), { changed: ["src/z.ts"] })); say("vitest-new", cell(vit(311), vit(298), vit(305).replace("AssertionError: expected", "TypeError: no"), { changed: ["src/z.ts"] }));
 console.log(r.join(" | "));
 ' 2>&1)"
-XFNF="same NOT_PROVEN:P | thread NOT_PROVEN:PR | thread-once NOT_PROVEN:PR | new-id FAILED | value FAILED | value-thread FAILED | case2 FAILED | case-gone FAILED | swap FAILED | names-file FAILED | targeted FAILED | stray FAILED | cut NOT_PROVEN: | no-text NOT_PROVEN:PT | cut-names FAILED | vitest-frame FAILED | vitest-value FAILED | vitest-clock NOT_PROVEN:R | vitest-new FAILED"
-[ "$FNF" = "$XFNF" ] && ok "unit: a suite whose every failing id was red before the change is FAILED only when something new is shown (a new id, another value, one more or one less line in a failure, the same test name red in another program, an error naming a changed file, an id a targeted check failed too, a stray failure line); a text that changes in every run, ids that name no package and a text that cannot be read hold NOT_PROVEN, each named, and nothing is excused" \
+XFNF="same NOT_PROVEN:P= | thread NOT_PROVEN:PR= | thread-once NOT_PROVEN:PR= | new-id FAILED | value FAILED | value-thread FAILED | case2 FAILED | case-gone FAILED | swap FAILED | names-file FAILED | targeted FAILED | stray FAILED | cut NOT_PROVEN: | no-text NOT_PROVEN:PT | cut-names FAILED | vitest-frame FAILED | vitest-value FAILED | vitest-clock NOT_PROVEN:R | vitest-new FAILED"
+[ "$FNF" = "$XFNF" ] && ok "unit: a suite whose every failing id was red before the change is FAILED only when something new is shown (a new id, another value, one more or one less line in a failure, the same test name red in another program, an error naming a changed file, an id a targeted check failed too, a stray failure line); a text that changes in every run, ids that name no package and a text that cannot be read hold NOT_PROVEN, each named, and nothing is excused; only the same ids with the same text, a thread number aside, are marked the same as on base" \
     || bad "failed-needs-finding unit gave: $FNF (want: $XFNF)"
 VBU="$ROOT/loki-ts/src/engine10/stages/verify.ts"
 grep -q '(Object.keys(exoAttr).length ? { exogenous_attribution: exoAttr } : {})' "$VBU" && grep -q 'c.result !== "fail" || !c.ids?.length || preRed.names.includes(c.name) || targetNames.has(c.name) || wallNames0.has(c.name) || isHold(c) || changed.includes(t.path) || exoAttr\[c.name\]) continue;' "$VBU" && grep -q ', ...unrunSuitesCarried(ctx.outputs().verify?.not_proven, checks)\]), ...exoHeld,' "$VBU" && grep -q 'failOuts.set(check, attempt.out)' "$VBU" && grep -q 'names_changed: named(failOuts.get(c) ?? excerpts.get(c) ?? "")' "$VBU" && ! grep -q 'prev\[c.name\]' "$VBU" && grep -q ': headOnly && cmp ? { state: "compared"' "$VBU" && [ "$(grep -c 'withGone(' "$VBU")" = 2 ] && [ "$(grep -c 'depsGoneSince(' "$VBU")" = 1 ] && [ "$(grep -n 'const goneAtStart = new Map' "$VBU" | cut -d: -f1)" -lt "$(grep -n 'await runTests(first);' "$VBU" | cut -d: -f1)" ] && grep -q 'const gone = (cwd: string): string | null => goneAtStart.get(' "$VBU" && ok "exogenous-red wiring: verify records one attribution per failing suite or untouched test file it did not excuse (never a Wall, holdout or task-named test, never a file with no failing id), reads the changed-file flag from the whole output, carries no record from an earlier verify, blames a head-only load error only against a live base rerun, blames a package that was gone since intake when verify started (read before its first command, never after), and lists each held check under NOT PROVEN" || bad "exogenous-red wiring: verify does not record exogenous_attribution as the rule needs"
@@ -2632,6 +2632,49 @@ SH
     grep -E '^  (PASS|FAIL): ' "$D/out"
     grep -qx 'MW-DONE' "$D/out" || { bad "MW: the managed-worktree fixture did not finish"; tail -15 "$D/out" | sed 's/^/    | /'; }
 }
+# SAME-AS-BASE (machine.ts sameAsBaseRed): sessions go to failures of the change. A Rust suite whose only red repeats its id and its whole text from the base commit (a
+# thread number aside) got a fix round and a move to a stronger model, both of which changed nothing. Counted: the fix sessions of a whole run. A stand-in cargo prints
+# the format of `cargo test`, so no Rust is needed. The label stays what it was: NOT PROVEN in same and in asked, FAILED in value.
+#   same:   no fix session, no move to another model.      asked:  the request names the failing test: the round runs as before.
+#   value:  another value than on base: the round runs.    notext: the failure's text cannot be read, so nothing was compared: the round runs.
+# Plants: machine.ts sameAsBaseRed: `return false` first (same); drop the last return's id test (asked); repo_profile.ts nothingNew: never set `same = false` (the vitest-clock cell reads `R=`).
+unit_basered() {
+    local c d ev n task
+    for c in same asked value notext; do
+        d="$T/basered-$c"; mkdir -p "$d/src" "$d/tests" "$T/basered-bin-$c"
+        printf '[package]\nname = "calc"\nversion = "0.1.0"\nedition = "2021"\n' > "$d/Cargo.toml"; printf 'target\n' > "$d/.gitignore"
+        printf 'pub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n// LOKI_STUB_INSERT\n' > "$d/src/lib.rs"
+        printf '#[test]\nfn reads_the_old_table() {\n    assert_eq!(std::fs::read_dir("table").map(|d| d.count()).unwrap_or(2), 1);\n}\n' > "$d/tests/old.rs"
+        cat > "$T/basered-bin-$c/cargo" <<SH
+#!/bin/bash
+[ "\$1" = test ] || { echo "cargo 1.99.1"; exit 0; }
+left=2; [ $c = value ] && grep -q 'fn sub' src/lib.rs && left=7
+head="---- reads_the_old_table stdout ----"; [ $c = notext ] && head=""
+printf '     Running tests/old.rs (target/debug/deps/old-2e)\n' >&2
+printf '\nrunning 2 tests\ntest adds ... ok\ntest reads_the_old_table ... FAILED\n\nfailures:\n\n%s\n\nthread '"'reads_the_old_table'"' (%s) panicked at tests/old.rs:3:5:\nassertion \`left == right\` failed\n  left: %s\n right: 1\n\n\nfailures:\n    reads_the_old_table\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n' "\$head" "\$\$" "\$left"
+printf 'error: test failed, to rerun pass \`--test old\`\n' >&2; exit 101
+SH
+        chmod +x "$T/basered-bin-$c/cargo"
+        git -C "$d" init -q -b main && git -C "$d" config user.name rs && git -C "$d" config user.email rs@example.invalid && git -C "$d" add -A . && git -C "$d" commit -q -m base
+        task="add sub(a, b) next to add in src/lib.rs"; [ "$c" = asked ] && task="$task and make reads_the_old_table hold"
+        (cd "$d" && env LOKI_SESSION_MODEL=sonnet LOKI_E10_ONE_ROAD=0 PATH="$T/basered-bin-$c:$PATH" E2E_STUB_MODE=stack E2E_STUB_TARGET=src/lib.rs E2E_STUB_SNIPPET='pub fn sub(a: i64, b: i64) -> i64 { a - b }' \
+            LOKI_RISK_TIER=medium LOKI_E10_NO_FETCH=1 ${TOM[@]+"${TOM[@]}"} bash "$ROOT/bin/loki" "$task" --no-pr </dev/null) > "$d.out" 2>&1
+        ev="$(ls "$d"/.loki/runs/*/events.jsonl 2>/dev/null | head -1)"
+        n="$([ -n "$ev" ] && python3 -I - "$ev" <<'PY'
+import json, sys
+ev = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+v = next((e["data"] for e in ev if e["type"] == "stage.completed" and e["stage"] == "verify"), {})
+print("red=%s sessions=%d moved=%d %s" % (",".join(v.get("blocking_checks", [])), sum(1 for e in ev if e["type"] == "session.started" and e.get("stage") == "fix"), sum(1 for e in ev if e["type"] == "route.escalated"), next((e["data"].get("verdict") for e in ev if e["type"] == "run.completed"), None)))
+PY
+)"
+        case "$c:$n" in
+            "same:red=full suite: cargo sessions=0 moved=0 NOT_PROVEN") ok "base red $c: a suite red with the same test and the same text as before the change gets no fix session and no stronger model; still NOT PROVEN" ;;
+            "asked:red=full suite: cargo sessions="[1-9]*" NOT_PROVEN" | "value:red=full suite: cargo sessions="[1-9]*" FAILED" | "notext:red=full suite: cargo sessions="[1-9]*) ok "base red $c: the fix round runs as before ($n)" ;;
+            *) bad "base red $c: $n"; tail -5 "$d.out" | sed 's/^/    | /' ;;
+        esac
+    done
+}
+unit_start basered unit_basered
 unit_start managed unit_managed
 unit_start monorepo unit_monorepo
 unit_start scope unit_scope
@@ -2675,6 +2718,46 @@ console.log([items.length, `${items.map((i) => i.class).join("")}|${plan.blocked
 [ "$CR" = '2,ba|open choice the issue does not decide|1null,false/true/true/false,null|dollar limit ($5.00)|null|round limit (2),true,true,true,true' ] \
     && ok "closure rounds: a round works on class a and b holds only, once each, and not at all while a hold only a person can close is open; a reviewer note is not a hold; it is kept only when the label reaches VERIFIED or fewer holds stay open; bounds stop it only when set, dollars only when priced; the receipt records the rounds; nothing runs with neither --verified nor the judge; a closure session is not cut by the fix-round limit, which applies only with budgets on; the undo is a soft reset with a revert fallback, and with no budgets a flat round that was undone cleanly is followed by another up to noProgressRounds()" \
     || bad "closure rounds gave: $CR"
+# --- RUN BYTECODE: a cache the run made is gone before anything is hashed or measured, and no result measured before is kept --------------------
+# Planted defects: runner_config.ts sweepRunBytecode removes nothing (the planted unchecked .pyc keeps answering for the wrong source: 1st field 2); it drops the intake list, the tracked-folder
+# test or the INSTALLED skip (3rd to 5th fields false); it keeps proof-rerun.json or check-records.jsonl (6th true); an `own` removal counts (7th field 1).
+PYCB="$T/pyc-run"; mkdir -p "$PYCB/repo/kept" "$PYCB/run"
+( cd "$PYCB/repo" && git init -q && git config user.name t && git config user.email t@example.invalid && printf '__pycache__/\nnode_modules/\n.venv/\n' > .gitignore \
+  && printf 'def dedupe(x):\n    return x\n' > dedupe.py && mkdir -p kept/__pycache__ && printf 'x\n' > kept/__pycache__/tracked.txt && git add .gitignore dedupe.py && git add -f kept/__pycache__/tracked.txt && git commit -q -m base )
+PYC="$(cd "$ROOT/loki-ts" && bun -e '
+const rc = await import("./src/features/runner_config.ts"), wh = await import("./src/util/withheld.ts"), fs = await import("node:fs"), cp = await import("node:child_process");
+const d = "'"$PYCB"'/repo", run = "'"$PYCB"'/run", base = cp.execFileSync("git", ["-C", d, "rev-parse", "HEAD"], { encoding: "utf8" }).trim(), at = (f) => d + "/" + f, put = (f) => { fs.mkdirSync(at(f).replace(/\/[^/]*$/, ""), { recursive: true }); fs.writeFileSync(at(f), "x"); };
+const says = () => cp.execFileSync("python3", ["-B", "-c", "import sys; sys.path.insert(0, \".\"); import dedupe; print(len(dedupe.dedupe([1, 1])))"], { cwd: d, encoding: "utf8" }).trim();
+put("__pycache__/before.cpython-312.pyc"); put("__pycache__/again.cpython-312.pyc"); rc.noteIntakeBytecode(d, run);
+fs.writeFileSync(at("__pycache__/again.cpython-312.pyc"), "other"); const held = rc.rewrittenBytecode(d, run).join(";");
+cp.execFileSync("python3", ["-B", "-c", "import importlib.util as u, py_compile as p; open(\"right.src\", \"w\").write(\"def dedupe(x):\\n    return list(set(x))\\n\"); p.compile(\"right.src\", cfile=u.cache_from_source(\"dedupe.py\"), doraise=True, invalidation_mode=p.PycInvalidationMode.UNCHECKED_HASH)"], { cwd: d }); fs.rmSync(at("right.src"));
+put("kept/__pycache__/k.cpython-312.pyc"); put(".venv/lib/__pycache__/v.pyc"); put("node_modules/n/__pycache__/n.pyc");
+for (const f of ["proof-rerun.json", "check-records.jsonl"]) fs.writeFileSync(wh.withheldPath(run, f), "{}");
+const planted = says(), gone = rc.sweepRunBytecode(d, run, base), after = says();
+const stale = ["proof-rerun.json", "check-records.jsonl"].some((f) => fs.existsSync(wh.withheldFile(run, f))), count = rc.bytecodeRemovals(run);
+put("__pycache__/own.cpython-312.pyc"); rc.sweepRunBytecode(d, run, base, true);
+const v = fs.readFileSync("./src/engine10/stages/verify.ts", "utf8"), wired = v.includes("rewrittenBytecode(ctx.repoDir, ctx.runDir) : [])])]") && v.includes("sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha, true); // no check loads");
+console.log([planted, after, gone.length === 1, fs.existsSync(at("__pycache__/before.cpython-312.pyc")), ["kept/__pycache__/k.cpython-312.pyc", ".venv/lib/__pycache__/v.pyc", "node_modules/n/__pycache__/n.pyc"].every((f) => fs.existsSync(at(f))), stale, rc.bytecodeRemovals(run) - count, held, fs.existsSync(at("__pycache__/again.cpython-312.pyc")), wired].join(","));
+' 2>&1)"
+[ "$PYC" = '1,2,true,true,true,false,0,__pycache__/again.cpython-312.pyc,true,true' ] \
+    && ok "run bytecode: a planted unchecked .pyc that hides a wrong source is removed and the source is what runs; intake, tracked-folder and installed caches stay; kept results go with it, and an intake cache written over is named for the hold" \
+    || bad "run bytecode gave: $PYC"
+# --- BUILDER ROUNDS: a round starts only for an item the builder can close, and "untouched" compares the tree before and after ------------------
+# Planted defects: builderCanClose answers true for a hold of a check or a person (2nd field); false for a failing check or a finding (1st); lineCheckFailed reads a line with no measurement as
+# failed (3rd field true first) or the proof script's hold starts a round with no failed check (2nd); machine.ts compares with a clean status again (4th false); supervisor.ts awaits the end advice before the result (5th false).
+BR="$(cd "$ROOT/loki-ts" && bun -e '
+const c = await import("./src/engine10/closure.ts"), fs = await import("node:fs"), m = fs.readFileSync("./src/engine10/machine.ts", "utf8"), s = fs.readFileSync("./src/engine10/supervisor.ts", "utf8");
+const proof = "Loki'"'"'s own re-run of the session'"'"'s proof script did not pass (exit 1, 0 FAILED line(s))";
+const can = (kind, detail, ran = false) => c.builderCanClose({ kind, detail }, () => ran, () => ran), line = "not addressed: page below 1 returns []";
+const yes = [can("check fails", "bun:a.test.ts"), can("review defect", "D-000000000000: x"), can("open note", "reviewer finding still open after the fix: x"), can("open note", line, true), can("open note", proof, true)];
+const no = [can("no agent-independent proof", "only agent-authored tests executed"), can("changed symbol not referenced", "no passing check references a changed symbol: f"), can("no fail-then-pass test", "inconclusive (x)"), can("open note", line), can("open note", proof), can("runner config", "protected file changed: a.pyc (runner config): a person must accept it")];
+const run = { ranAndFailed: [{ item: "2" }], gauges: [{ n: 1, verdict: "not_measured" }] };
+console.log([yes.every(Boolean), no.some(Boolean), [c.lineCheckFailed("a", ["a", "b"], run), c.lineCheckFailed("b", ["a", "b"], run), c.lineCheckFailed("a", ["a"], null)].join("/"),
+  m.includes("safeGit(ctx.repoDir, [\"rev-parse\", \"HEAD\"]).trim() === head0 && treeSnapshot(ctx.repoDir) === tree0") && m.includes("if (!work.length || gone) delete outputs.fix;"), !s.includes("endOfRunAdvice(") && s.includes("workerEnv[\"PYTHONDONTWRITEBYTECODE\"] = \"1\"")].join(","));
+' 2>&1)"
+[ "$BR" = 'true,false,false/true/true,true,true' ] \
+    && ok "builder rounds: only a failing check, a finding or a line whose check ran and failed starts one; untouched means the same tree; the result waits for no end advice" \
+    || bad "builder rounds gave: $BR"
 # RM1 begin
 # RETRY-WATCHDOG: a claude session on a 2.1.336 or newer binary waits out a short 429/529 or usage limit inside the session. The five values are set only for claude, only on a
 # binary that answers 2.1.336+ to --version, never over a user's own value, never with LOKI_RETRY_WATCHDOG=0; W = min(600 s, stall threshold - 60 s, stage limit - 10 s), none under 30 s.

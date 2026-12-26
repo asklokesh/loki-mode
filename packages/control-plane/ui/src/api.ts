@@ -1100,6 +1100,7 @@ export interface MontricsPage {
   check: { checked_at: string | null; differences: number | null; say: string };
   filters: { orgs: string[]; teams: string[]; repos: string[]; models: string[] }; /** id to the name people gave it */ names?: { orgs: Record<string, string>; teams: Record<string, string> }; people_names: boolean;
   definitions: { id: MeasureId; name: string; say: string; rule: string; unmeasured: string }[];
+  /** absent on an older server */ versions?: { version: string | null; label_n: number; verified: number; unchecked: number; label_rate: number | null; seconds_n: number; median_s: number | null }[];
 }
 export interface MontricsRows { measure: MeasureId; name: string; say: string; total: number; rows: Row[]; next_cursor: string | null }
 export interface RunTrace {

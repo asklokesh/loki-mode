@@ -42,14 +42,14 @@ request gives; and the checks from outside, together, enter every branch the cha
 
 | Rule | A case where it is wrong |
 | --- | --- |
-| check fails; a check fails | A test that fails now and then fails on this run only. A suite that was red before the change reads FAILED only when the comparison shows something new: a new failing id, the same id in another test program, another error, an error or id that names a changed file, or an id a targeted check failed too (`runner/repo_profile.ts` `nothingNew`). Otherwise it holds NOT PROVEN and the line names what could not be compared. |
+| check fails; a check fails | A test that fails now and then fails on this run only. A suite that was red before the change reads FAILED only when the comparison shows something new: a new failing id, the same id in another test program, another error, an error or id that names a changed file, or an id a targeted check failed too (`runner/repo_profile.ts` `nothingNew`). Otherwise it holds NOT PROVEN and the line names what could not be compared. A suite whose failures repeat their ids and their whole text from the base commit gets no fix round, unless the request speaks of a failure or names the test; the label is the same either way (`engine10/machine.ts` `sameAsBaseRed`). |
 | no fail-then-pass test | The proof needs a service that is up in one of the two runs only. |
 | no fail-then-pass test, when only the session that wrote the change wrote the check | The change and its test are both right, and nobody else asked. |
 | no fail-then-pass test, when the check from outside asks only the request's example | The change is right for every input, and the separate session wrote too narrow a check. |
 | no fail-then-pass test, when no check from outside enters a branch of the change | The branch guards against something the request never asks for, and it is right. |
 | no fail-then-pass test, when the check from outside passes only when it compares loosely | The value is a text by right (what a program prints, a query value) and the check compares it with a number. |
 | no fail-then-pass test, when no check from outside calls a function the request names | The request mentions the function in a way Loki does not read as a mention, or a check reaches it through another function or a program, and it is right as it is. |
-| no fail-then-pass test, when Loki could not measure the branches | The changed file is in a language Loki puts no mark in (Ruby, Java, a shell script, also as the new program of a `loki modernize` slice), and the change is right under a good check. |
+| no fail-then-pass test, when Loki could not measure the branches | The changed file is in a language Loki puts no mark in (Ruby, Java, a shell script, also as the new program of a `loki modernize` slice), or a JavaScript or TypeScript line in a function of the change that its grammar cannot read (a call of a function named `using`), or a place in the file the grammar takes for a type and Bun does not, or this install has lost a grammar file; the line names the file and the reason. The change is right under a good check. |
 | no tests executed | A documentation change has nothing to run. |
 | Wall green on base | The task asks for a guard on behaviour that is right today. |
 | Wall test fails at its committed path | The test reads a file next to the folder it was written in. |

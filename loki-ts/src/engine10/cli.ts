@@ -84,8 +84,10 @@ export async function runEngine10(args: string[], load: Loader = defaultLoader):
     return 2;
   }
   const startedMs = Date.now();
-  const code = await (fn as (a: string[]) => unknown)(r.args);
+  const follow = r.module === "supervisor.ts" && !asksHelp(r.args) ? (await import("../commands/issues_watch.ts")).followStart(r.args) : null; // a person's start goes on following the pull request it opens
+  const code = await (fn as (a: string[]) => unknown)(follow?.args ?? r.args);
   const rc = typeof code === "number" ? code : 0;
   if (r.module === "supervisor.ts" && !asksHelp(r.args)) await (await import("../util/funnel.ts")).funnelAfterRun(rc, process.cwd(), startedMs, optsOf(r.args)); // TEN-UX-03, AN-05
+  await follow?.after(rc);
   return rc;
 }

@@ -92,6 +92,12 @@ res="$(env HOME="$T/drift/home" bun "$ROOT/tests/min/fixtures/drift.ts" "$ROOT" 
 while IFS= read -r l; do case "$l" in PASS\ *) ok "drift: ${l#PASS }" ;; FAIL\ *) bad "drift: ${l#FAIL }" ;; esac; done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "drift printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
+echo "TEST: what is sent, and what loki doctor says of each answer (fixtures/safe-trace.ts, stand-in on 127.0.0.1)"
+mkdir -p "$T/send/home"
+res="$(env HOME="$T/send/home" LOKI_CONTROL=0 bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/safe-trace.ts" "$ROOT" 2>&1)"; rc=$?
+while IFS= read -r l; do case "$l" in ok\ *) ok "send: ${l#ok }" ;; bad\ *) bad "send: ${l#bad }" ;; esac; done <<< "$res"
+[ "$rc" = 0 ] || bad "send: the fixture ended $rc: $(tail -5 <<< "$res" | tr '\n' ' ')"
+
 echo "TEST: every way a model is called leaves a span (fixtures/span-gates.ts)"
 if [ -f "$ROOT/loki-ts/node_modules/typescript/lib/typescript.js" ]; then
     res="$(bun "$ROOT/tests/min/fixtures/span-gates.ts" "$ROOT" 2>&1)"

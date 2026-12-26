@@ -139,7 +139,7 @@ writes one result for each. With no N, as many as fit in an hour. Needs Docker a
 `;
 
 /** Runs in the background process: every pull request of the job in `dir`, with the real judge. */
-export async function runHistoryJob(dir: string, judge: (ref: PrRef) => VerifyPrResult, out: (s: string) => void): Promise<number> {
+export async function runHistoryJob(dir: string, judge: (ref: PrRef) => VerifyPrResult | Promise<VerifyPrResult>, out: (s: string) => void): Promise<number> {
   const job = readJson<HistoryJob>(join(dir, "job.json"));
   if (!job) return 2;
   const mine = { ...job, pid: process.pid };

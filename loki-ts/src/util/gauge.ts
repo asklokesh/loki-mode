@@ -35,10 +35,13 @@ function isCondition(before: string, after: string, atLeast: boolean, bare: bool
   return when !== null && (atLeast || bare) && (when[0].startsWith(" ") || /^[^.;]*,/.test(after));
 }
 
+/** A request line without its list mark, label and check command: the text a NumberAsk's words are cut from. */
+const bare = (raw: string): string => raw.replace(/[\x00-\x1f\x7f-\x9f`]+/g, " ").replace(/^\s*acceptance(?:\s+criteria)?(?:\s+\d+)?\s*:\s*/i, "").replace(/^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?/, "").replace(/\s*\(check:[^)]*\)\s*\.?\s*$/i, "").replace(/\s+/g, " ").trim();
+
 export function numberAsks(lines: readonly string[]): NumberAsk[] {
   const out: NumberAsk[] = [];
   lines.forEach((raw, i) => {
-    const line = raw.replace(/[\x00-\x1f\x7f-\x9f`]+/g, " ").replace(/^\s*acceptance(?:\s+criteria)?(?:\s+\d+)?\s*:\s*/i, "").replace(/^\s*(?:(?:[-*+]|\d+[.)])\s+)?(?:\[[ xX]\]\s*)?/, "").replace(/\s*\(check:[^)]*\)\s*\.?\s*$/i, "").replace(/\s+/g, " ").trim();
+    const line = bare(raw);
     for (const m of line.matchAll(SENSE)) {
       const [all, word, symbol, whole, fraction = "", gap = "", tail = ""] = m;
       const sense = (word ?? symbol!).toLowerCase().replace(/\s+/g, " "), before = line.slice(0, m.index);
@@ -62,6 +65,27 @@ export function numberAsks(lines: readonly string[]): NumberAsk[] {
     }
   });
   return out;
+}
+
+/** What a number bounds. 1: an argument of a function the repository declares, and the line says what happens then. 2: how far results are from each other.
+ *  3: everything else and anything unclear (a unit, a time, a size, a rate, a percentage, a counted thing); it is measured. */
+export type NumberClass = 1 | 2 | 3;
+/** What happens then, right after the number. A noun after the number names a counted thing, so nothing may stand between but the other side of a range. */
+const OUTCOME = /^(?:\s+or\s+(?:above|over|below|under|more\s+than|less\s+than)\s+[\w -]{1,40}?)?\s*\)?\s*,?\s*(?:then\s+)?(?:it\s+)?(?:(?:must|should|shall|will|does|has\s+to|is\s+to)\s+)?(?:not\s+)?(?:returns?|raises?|throws?|exits?|gives?|yields?|errors|fails)\b/i;
+const DIFFER = /\bdiffer(?:s|ing)?(?:\s+from\s+(?:each\s+other|one\s+another))?\s+by$/i;
+const APART = /^\s*(?:apart|of\s+each\s+other|of\s+one\s+another)\b/i;
+const NOTHING_COUNTED = /^\s*(?:[.,;:)]|$)/;
+
+/** The class of one number of a line. `params`: the parameter names of the functions the repository declares. */
+export function numberClass(raw: string, ask: NumberAsk, params: readonly string[]): NumberClass {
+  const line = bare(raw), at = line.indexOf(ask.words);
+  if (ask.unit !== "" || at < 0 || line.indexOf(ask.words, at + 1) >= 0) return 3;
+  const before = line.slice(0, at).trim(), rest = line.slice(at + ask.words.length);
+  if (APART.test(rest) || (DIFFER.test(before) && NOTHING_COUNTED.test(rest))) return 2;
+  const said = before.replace(/[\s("']+$/, "").replace(/(?:\s+(?:that|which))?(?:\s+(?:is|of))$/i, "").split(/[\s("']+/);
+  const name = (s: string): string => s.toLowerCase().replace(/_/g, ""), declared = new Set(params.map(name).filter(Boolean));
+  const named = declared.has(name(said.at(-1) ?? "")) || (said.length > 1 && declared.has(name(said.slice(-2).join(""))));
+  return named && OUTCOME.test(rest) ? 1 : 3;
 }
 
 export function sideOf(values: readonly number[]): GaugeSide | null {

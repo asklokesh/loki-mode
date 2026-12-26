@@ -92,7 +92,20 @@ The finished work is on the run's branch either way: `loki start --resume <run>`
 
 ## After the pull request opens
 
-A Loki pull request keeps moving with one command, from any folder:
+When you type `loki start` at a terminal and it opens a GitHub pull request, the same command goes on following
+it until it is merged or closed, for up to 7 days. It prints one line saying so. A fix starts another Loki run,
+which costs money: `--max-cost` holds each of those runs, not their sum, and only one works at a time. Ctrl-C or
+closing the terminal stops it, with the fix it was working on. After Ctrl-C the command ends with the exit code of the
+run itself. `--no-follow`, or `pr: { follow: false }` in `loki.yaml`, turns it off.
+
+It follows only a command you typed yourself and wait for. It does not follow from a script, make, npm or npx, a git
+hook, a pipe, the background (`&`) or CI, with `LOKI_NONINTERACTIVE`, `--json`, `--detach` or `--no-pr`,
+from a start made by the Hub, a queue, a watch or another Loki run, after a run you cancelled or your spend limit
+stopped, after `loki resume` or `loki answer`, while Loki delivers the repository, or where a watch on this machine
+already covers it. A pull request of `--attempts` 2 or more, one of a split goal that is opened for the whole, and one
+from your fork are not followed.
+
+For any other Loki pull request, from any folder:
 
     loki address owner/repo#N --watch --post
 
@@ -102,7 +115,7 @@ comment from someone with write access and a conflict with the base each get one
 only when that run's own receipt is VERIFIED. Without `--post` nothing is pushed or posted. It never merges and
 never force-pushes, stops a check after 2 verified fixes, and never changes a rule file or a secret-named file on
 its own (`LOKI_ADDRESS_RULE_FILES` in [environment-variables.md](environment-variables.md)). It ends when the pull
-request is merged or closed, or after 7 days. The hand-off (`.loki/review/HANDOFF.md`) prints this line for every
+request is merged or closed, or after 7 days. The hand-off (`.loki/review/HANDOFF.md`) names this command for every
 GitHub pull request Loki opens. `loki issues watch owner/repo` does the same for every Loki pull request of a
 repository, as a service.
 

@@ -126,6 +126,48 @@ try {
   check(r9.sent === total("run-9") && arrived.length === total("run-9") && st9.kept === 0 && st9.dropped === 0 && JSON.stringify(st9.by) === "{}", "the collector gets them all when it is back, and nothing is left over");
   delete process.env["LOKI_TRACE_FILE"]; await flaky.stop();
 
+  // What loki doctor says of each answer: the status and what to do, and "sent" only when the receiver took it.
+  const said = await startStandIn("200");
+  process.env["LOKI_TRACE_ENDPOINT"] = said.url;
+  const answered = async (mode: string, id: string) => {
+    const root = join(base, `doc-${id}`, ".loki"), dir = newRun(root, id);
+    said.mode = mode as never;
+    await play(dir, id);
+    return { root, dir, st: state(dir), line: await send.doctorTraceLine(root) };
+  };
+  const took200 = await answered("200", "run-200");
+  check(!took200.line.warn && /^Traces: sent to otlp-http \(last taken [^)]+Z\)$/.test(took200.line.text) && took200.st.last["otlp-http"].why === null, `200: doctor says sent (${took200.line.text})`);
+  for (const [mode, todo] of [["401", "Check the key in LOKI_TRACE_HEADERS"], ["415", "does not take OTLP as JSON"], ["422", "could not read the request"], ["500", "collector's own log"], ["page", "sign-in page"]] as const) {
+    const a = await answered(mode, `run-${mode}`);
+    check(a.line.warn === true && a.line.text.includes(`answered ${mode === "page" ? "200 with a web page" : mode}`) && a.line.text.includes(todo) && !a.line.text.includes("sent to") && a.line.text.includes(`${total(`run-${mode}`)} spans were refused`) && a.st.sent.length === 0 && a.st.last["otlp-http"].status === (mode === "page" ? 200 : Number(mode)) && !a.line.text.includes(said.url), `${mode}: doctor says the status and what to do, never sent (${a.line.text})`);
+  }
+  // one batch of every span of a run (kept while the stand-in was busy, then sent): it takes all but two of them
+  const part = await answered("503", "run-part");
+  said.mode = "partial";
+  const sentPart = await send.sendPending(part.root, process.env, 5000, true), after503 = state(part.dir);
+  const partLine = await send.doctorTraceLine(part.root), all = total("run-part");
+  check(sentPart.sent === all - 2 && after503.dropped === 2 && after503.sent.length === all - 2 && after503.kept === 0 && partLine.warn === true && partLine.text.includes(`answered 200 and rejected 2 of ${all} spans`) && !partLine.text.includes("sent to"), `partial success: the rejected spans are not counted as sent, and doctor says so (${sentPart.sent} sent; ${partLine.text})`);
+  const lostBefore = 2;
+  await new Promise((r) => setTimeout(r, 5));
+  said.mode = "200";
+  await play(newRun(part.root, "run-after"), "run-after");
+  const after = await send.doctorTraceLine(part.root);
+  check(!after.warn && after.text.replace(/ \(last taken [^)]+\)/, "") === `Traces: sent to otlp-http. ${lostBefore} spans were refused and will not be sent again`, `a later send that is taken reads sent, and the lost spans stay said (${after.text})`);
+  // a folder that took the spans says nothing of a collector set afterwards
+  delete process.env["LOKI_TRACE_ENDPOINT"]; process.env["LOKI_TRACE_FILE"] = join(base, "doc-folder");
+  const otherRoot = join(base, "doc-other", ".loki");
+  await play(newRun(otherRoot, "run-other"), "run-other");
+  const folderLine = await send.doctorTraceLine(otherRoot);
+  delete process.env["LOKI_TRACE_FILE"]; process.env["LOKI_TRACE_ENDPOINT"] = said.url;
+  const newSink = await send.doctorTraceLine(otherRoot);
+  check(folderLine.text.startsWith("Traces: sent to file (last taken ") && newSink.text === "Traces: set to go to otlp-http, no send on record yet", `a sink nothing was sent to is not read as sent (${newSink.text})`);
+  const silentRoot = join(base, "doc-none", ".loki");
+  process.env["LOKI_TRACE_ENDPOINT"] = "http://127.0.0.1:1";
+  await play(newRun(silentRoot, "run-none"), "run-none");
+  const silent = await send.doctorTraceLine(silentRoot);
+  check(silent.warn === true && silent.text.includes("could not be reached") && silent.text.includes("running and reachable") && silent.text.includes(`${total("run-none")} spans kept`) && !silent.text.includes("sent to"), `no answer: doctor says so and keeps the spans (${silent.text})`);
+  delete process.env["LOKI_TRACE_ENDPOINT"]; await said.stop();
+
   // Slow collector: the run's end waits no more than five seconds, spans kept.
   const rootE = join(base, "e"), dirE = newRun(rootE, "run-5");
   const slow = await startStandIn("slow");
@@ -135,6 +177,7 @@ try {
   const took = Date.now() - t0;
   check(took < 5800, `slow collector: the end waited ${took} ms, five seconds at most`);
   check(state(dirE).sent.length === 0 && state(dirE).kept === total("run-5"), "slow collector: spans kept, none marked sent");
+  check(state(dirE).last?.["otlp-http"]?.status === null && !!state(dirE).last["otlp-http"].why, "slow collector: the send with no answer is on record for loki doctor");
   await slow.stop();
 
   // The older name still sends, and one line says the new one; the new name wins when both are set.
