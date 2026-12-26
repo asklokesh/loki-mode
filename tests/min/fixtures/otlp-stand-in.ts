@@ -3,10 +3,10 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 
-export type StandInMode = "200" | "500" | "503" | "400" | "slow";
+export type StandInMode = "200" | "500" | "503" | "400" | "401" | "415" | "422" | "partial" | "slow";
 export interface StandIn { url: string; got: { url: string; headers: Record<string, string | string[] | undefined>; body: string }[]; mode: StandInMode; spanIds(): string[]; stop(): Promise<void> }
 
-/** mode "503" answers with Retry-After: 1; "slow" answers after 6 seconds. */
+/** mode "503" answers with Retry-After: 1; "partial" answers 200 and says it rejected 2 spans; "slow" answers after 6 seconds. */
 export async function startStandIn(mode: StandInMode = "200"): Promise<StandIn> {
   const got: StandIn["got"] = [];
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -15,7 +15,7 @@ export async function startStandIn(mode: StandInMode = "200"): Promise<StandIn> 
     req.on("data", (c) => (b += c));
     req.on("end", () => {
       got.push({ url: req.url ?? "", headers: req.headers, body: b });
-      const answer = () => { try { res.statusCode = self.mode === "500" ? 500 : self.mode === "503" ? 503 : self.mode === "400" ? 400 : 200; if (self.mode === "503") res.setHeader("retry-after", "1"); res.end("{}"); } catch { /* the sender gave up */ } };
+      const answer = () => { try { res.statusCode = /^\d+$/.test(self.mode) ? Number(self.mode) : 200; if (self.mode === "503") res.setHeader("retry-after", "1"); res.end(self.mode === "partial" ? '{"partialSuccess":{"rejectedSpans":"2","errorMessage":"stand-in"}}' : "{}"); } catch { /* the sender gave up */ } };
       if (self.mode === "slow") { const t = setTimeout(answer, 6000); timers.add(t); } else answer();
     });
   });
