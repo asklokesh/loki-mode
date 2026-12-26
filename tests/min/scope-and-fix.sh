@@ -6548,7 +6548,7 @@ console.log([await run(road({ NEEDED: "1" })), await run(undefined), await ask({
 ' 2>&1 | tail -1)"
 [ "$r" = 'pass|fail|fails:fail|same:fail|:not_run|:not_run' ] && ok "base with services: the base copy runs on the road the check took, a base pass fails the check, the same failure reads same, and one with no parsed test, or with the rule off, stays open" || bad "base with services gave: $r"
 [ "$(grep -c 'prepare, served });\|deps: "guarded", served }) ?? ' "$ROOT/loki-ts/src/engine10/stages/verify.ts")" = 2 ] && ok "base with services: both runs of the base commit copy take the served road" || bad "base with services: a run of the base commit copy lost the served road"
-[ "$(grep -c 'servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal)' "$ROOT/loki-ts/src/engine10/stages/verify.ts")" = 2 ] && ok "base with services: a stop ends the base copy's run too" || bad "base with services: a run of the base copy does not hear a stop"
+[ "$(grep -o 'servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal)' "$ROOT/loki-ts/src/engine10/stages/verify.ts" | wc -l)" -ge 2 ] && [ "$(grep -o 'servedLikeCheck(ctx' "$ROOT/loki-ts/src/engine10/stages/verify.ts" | wc -l)" -eq "$(grep -o 'servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal)' "$ROOT/loki-ts/src/engine10/stages/verify.ts" | wc -l)" ] && ok "base with services: a stop ends the base copy's run too" || bad "base with services: a run of the base copy does not hear a stop"
 
 # MISREAD (implement.ts): a failed check whose own runner printed all passed goes to the prover, once, never to the builder.
 # Red when: `&& selfSaid(c) === null` leaves steadyChecks (the first field); `&& !handed.has(key)` leaves selfSaidText (the fifth).
