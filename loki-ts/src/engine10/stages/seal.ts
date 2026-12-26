@@ -265,7 +265,7 @@ async function measuredOutside(ctx: RunContext, vraw: Obj[], head: string, task:
     const on = (overlay: { path: string; text: string }[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: head, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), served: servedLikeCheck(ctx.repoDir, ctx.runDir), overlay });
     const r = m.branches.length === 0 ? null : await on(m.texts), left = r === null ? [] : r.outcome === "no" ? unenteredOf(m.branches, log) : null;
     // a near neighbour of the change (base_stubs.ts neighboursOf) under which they pass too is one they do not tell from it, and so is one whose run gave no answer; Go or Rust that does not build is no program they could take for the change
-    const alike: string[] = []; if (left !== null) for (const n of neighboursOf(facts.marked.files)) { const x = await on([{ path: n.path, text: n.text }]); if (x.outcome !== "yes" && !(/\.(?:go|rs)$/.test(n.path) && x.line.includes(NO_RESULT))) alike.push(n.name); }
+    const alike: string[] = []; if (left !== null) for (const n of await neighboursOf(facts.marked.files)) { const x = await on([{ path: n.path, text: n.text }]); if (x.outcome !== "yes" && !(/\.(?:go|rs)$/.test(n.path) && x.line.includes(NO_RESULT))) alike.push(n.name); }
     return read.map((c) => ({ ...c, unentered: left, ...(left === null ? {} : { alike: [...new Set(alike)] }) }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }

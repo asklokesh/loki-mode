@@ -1467,7 +1467,7 @@ export async function outsideGaps(repoDir: string, runDir: string, baseSha: stri
 }
 /** What the kept script cannot tell the change from: each near neighbour of it (base_stubs.ts neighboursOf) under which every step still passes, by name. [] when there is none or it could not be told. */
 export async function neighboursAlike(repoDir: string, runDir: string, baseSha: string, head: ProofRerun, task: string, signal?: AbortSignal): Promise<string[]> {
-  const outside = outsideOf(repoDir, baseSha, task); if (!outside || neighboursOf(outside.marked.files).length === 0) return [];
+  const outside = outsideOf(repoDir, baseSha, task); if (!outside || (await neighboursOf(outside.marked.files)).length === 0) return [];
   return (await proofWithoutChange(repoDir, runDir, baseSha, head, outside.marked.files.map((f) => ({ path: f.path, added: f.base === null })), (loadProfile(repoDir)?.commands ?? []).filter((c) => c.kind === "build").slice(0, 1).map((c) => ({ cmd: c.cmd, cwd: "." })), signal, process.env, { judge: (() => { throw new Error("not read"); }) as StepJudge, outside, alikeOnly: true }))?.alike ?? [];
 }
 /** Runs the kept proof script in a copy of the checkout without the change (see the block comment above). `revert`: the change's non-test files, each with
@@ -1526,7 +1526,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
   };
   // NEAR NEIGHBOURS: the script runs once with each in place of the change. One is told apart when a step that passes on the change does not pass there. The answer is kept for this script and this text of the files, so seal does not ask again.
   const alikeTo = async (steps: readonly ProofCheck[]): Promise<string[]> => { // built each time: a step may run what a build wrote
-    const list = out ? neighboursOf(out.marked.files) : [], file = withheldPath(runDir, "neighbours.json"), id = createHash("sha256").update(JSON.stringify([text, out?.marked.files.map((f) => [f.path, f.head])])).digest("hex"); if (list.length === 0) return [];
+    const list = out ? await neighboursOf(out.marked.files) : [], file = withheldPath(runDir, "neighbours.json"), id = createHash("sha256").update(JSON.stringify([text, out?.marked.files.map((f) => [f.path, f.head])])).digest("hex"); if (list.length === 0) return [];
     try { const kept = JSON.parse(readFileSync(file, "utf8")) as { id: string; alike: string[] }; if (kept.id === id) return kept.alike; } catch { /* not asked yet */ }
     const alike: string[] = [], like = (a: ProofCheck, b: ProofCheck): boolean => a.item === b.item && a.what === b.what;
     for (const [i, n] of list.entries()) { if (signal?.aborted) return alike; const cs = await once("near", builds.length > 0, text, [n], `${log}-beside-${i}`); if (typeof cs !== "string" && steps.length > 0 && steps.every((c) => { const same = cs.filter((x) => like(x, c)); return same.length > 0 && same.every((x) => x.ok); })) alike.push(n.name); } // two steps of one line may have one name; one that does not build or does not end is no program a check could take for the change
