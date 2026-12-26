@@ -133,7 +133,7 @@ export function passArgv(a: WatchArgs): string[] {
 
 /** FOLLOW-UP: the label PR Steward puts on a pull request it watches. Loki steps aside there: two agents never push to one branch. */
 export const STEWARD_LABEL = "claude-pr-steward-watching";
-export interface FollowPr { number: number; head: string; oid: string; print: string }
+export interface FollowPr { number: number; head: string; oid: string; print: string; base?: string /* the branch it goes into, as gh gave it */ }
 /** The open Loki pull requests of the repository (head branch loki/<run id>, not from a fork), split into the ones to answer and the ones PR Steward
  *  watches. `print` changes when the head, the conversation, the mergeable state or any check changes. Null when gh could not list them. */
 export function followUpTargets(a: Pick<WatchArgs, "slug">, run: Sh = sh): { work: FollowPr[]; steward: number[] } | null {
@@ -142,7 +142,7 @@ export function followUpTargets(a: Pick<WatchArgs, "slug">, run: Sh = sh): { wor
   let rows: unknown; try { rows = JSON.parse(r.out); } catch { return null; }
   return Array.isArray(rows) ? followUpRows(rows) : null;
 }
-const FOLLOW_FIELDS = "number,headRefName,headRefOid,labels,isCrossRepository,updatedAt,mergeable,statusCheckRollup";
+const FOLLOW_FIELDS = "number,headRefName,baseRefName,headRefOid,labels,isCrossRepository,updatedAt,mergeable,statusCheckRollup";
 /** followUpTargets' split of pull request rows (gh's JSON), shared with the one-PR watch, which reads its row with gh pr view. */
 export function followUpRows(rows: readonly unknown[]): { work: FollowPr[]; steward: number[] } {
   const work: FollowPr[] = [], steward: number[] = [];
@@ -152,9 +152,42 @@ export function followUpRows(rows: readonly unknown[]): { work: FollowPr[]; stew
     const labels = Array.isArray(x["labels"]) ? (x["labels"] as { name?: unknown }[]).map((l) => String(l?.name ?? "")) : [];
     if (labels.includes(STEWARD_LABEL)) { steward.push(n as number); continue; }
     const checks = Array.isArray(x["statusCheckRollup"]) ? (x["statusCheckRollup"] as Record<string, unknown>[]).map((c) => `${String(c["name"] ?? c["context"] ?? "")}=${String(c["conclusion"] ?? c["state"] ?? c["status"] ?? "")}`).sort().join(";") : "";
-    work.push({ number: n as number, head, oid, print: createHash("sha256").update(`${oid}|${String(x["updatedAt"] ?? "")}|${String(x["mergeable"] ?? "")}|${checks}`).digest("hex") });
+    work.push({ number: n as number, head, oid, ...(typeof x["baseRefName"] === "string" ? { base: x["baseRefName"] } : {}), print: createHash("sha256").update(`${oid}|${String(x["updatedAt"] ?? "")}|${String(x["mergeable"] ?? "")}|${checks}`).digest("hex") });
   }
   return { work, steward };
+}
+/** STACK-BASE: a stacked pull request whose parent has merged goes into what the parent went into. GitHub does that itself only when the parent's branch is deleted. Only for a
+ *  pull request whose body still holds Loki's own result mark and the base Loki opened it on, with that base unchanged; one whose base was ever changed, or whose
+ *  branch was ever force-pushed, is a person's now. It changes the base and nothing else: no branch is pushed. Anything gh does not answer leaves it as it is. */
+export function retargetStacked(slug: string, work: readonly FollowPr[], say: (s: string) => void, run: Sh = sh): void {
+  const ask = (argv: string[]): unknown => { const r = run("gh", argv); if (r.code !== 0) return null; try { return JSON.parse(r.out); } catch { return null; } };
+  for (const p of work) {
+    if (!p.base?.startsWith("loki/")) continue;
+    const to = landedIn(slug, p.base, ask);
+    if (to === null) continue;
+    const events = run("gh", ["api", "--paginate", `repos/${slug}/issues/${p.number}/timeline?per_page=100`, "--jq", ".[].event"]);
+    if (events.code !== 0 || /^(?:base_ref_changed|automatic_base_change_succeeded|head_ref_force_pushed)$/m.test(events.out)) continue;
+    const now = ask(["pr", "view", String(p.number), "--repo", slug, "--json", "state,baseRefName,body"]) as { state?: unknown; baseRefName?: unknown; body?: unknown } | null; // read last: GitHub or a person may have changed it since the list
+    const body = String(now?.body ?? "");
+    if (now?.state !== "OPEN" || now.baseRefName !== p.base || !/^<!-- loki-result e10-/m.test(body) || !body.includes(`\nStacked on \`${p.base}\`: `)) continue; // run_outputs.ts stackSection writes the line
+    const r = run("gh", ["pr", "edit", String(p.number), "--repo", slug, "--base", to]);
+    say(r.code === 0 ? `#${p.number} now goes into ${to}: ${p.base}, which it was stacked on, has merged` : `#${p.number} still goes into ${p.base}, which has merged: gh could not change its base to ${to}: ${r.out.slice(-200)}`);
+  }
+}
+/** The branch outside loki/* that the work of a loki/* branch has reached. Null while a pull request on the way is not merged, so a base is changed once, never step by step. */
+function landedIn(slug: string, from: string, ask: (argv: string[]) => unknown): string | null {
+  const seen = new Set<string>();
+  let at = from;
+  while (at.startsWith("loki/")) {
+    if (seen.has(at)) return null;
+    seen.add(at);
+    const rows = ask(["pr", "list", "--repo", slug, "--head", at, "--state", "all", "--limit", "20", "--json", "state,headRefName,baseRefName,isCrossRepository"]);
+    const own = (Array.isArray(rows) ? rows as Record<string, unknown>[] : []).filter((x) => x["headRefName"] === at && x["isCrossRepository"] === false);
+    const into = [...new Set(own.map((x) => String(x["baseRefName"] ?? "")))];
+    if (into.length !== 1 || !into[0] || own.some((x) => x["state"] !== "MERGED")) return null;
+    at = into[0];
+  }
+  return at;
 }
 /** The address command for one pull request: the same `loki address` a person types, posting unless `post` is false, with the list of comments already judged to ask for
  *  nothing kept outside the clone. */
@@ -313,6 +346,7 @@ export async function runIssuesWatch(args: readonly string[]): Promise<number> {
       else {
         if (t.steward.length) say(`follow-up: ${t.steward.map((n) => `#${n}`).join(", ")} carry the label ${STEWARD_LABEL}; PR Steward owns the fixes there, Loki steps aside`);
         for (const n of await noteEnded(a.slug, lastPrint, [...t.work.map((p) => p.number), ...t.steward])) tries.delete(n);
+        retargetStacked(a.slug, t.work, say);
         await followUpPass(a, t.work, { lastPrint, tries, say, ctl }, true);
       }
     }
