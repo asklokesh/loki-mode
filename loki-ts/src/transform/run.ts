@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { excludeLokiDir } from "../engine10/stages/intake.ts";
+import { namesAndMore, quoteSafe } from "../engine10/hold_labels.ts";
 import { labelWords } from "../engine10/output.ts";
 import { runPrReady, runScannedPushPr } from "../engine10/stages/pr.ts";
 import { maskOutbound } from "../util/redact.ts";
@@ -226,13 +227,41 @@ async function buildOne(w: Work, tree: string, slice: Slice): Promise<string | n
   }
 }
 
+/** What the signed statement of each proven slice says was not compared, by slice. A statement that cannot be read says so in its place. */
+function notCompared(slices: readonly SliceStatus[]): Record<string, string[]> {
+  return Object.fromEntries(slices.flatMap((s) => {
+    if (s.proven === null) return [];
+    try {
+      const list = (JSON.parse(readFileSync(s.proven.statement, "utf8")) as { not_compared?: unknown }).not_compared;
+      if (Array.isArray(list)) return [[s.slice, list.map(String)]];
+    } catch { /* said below */ }
+    return [[s.slice, ["not known: its signed statement could not be read"]]];
+  }));
+}
+
+/** What the pull request leaves for a person: the parts of the old system no slice holds, each with its reason, and what no recorded test compared. */
+function leftText(left: Plan["left"], uncompared: Readonly<Record<string, readonly string[]>>): string[] {
+  const why = new Map<string, string[]>();
+  for (const l of left) why.set(l.why, [...(why.get(l.why) ?? []), ...l.files]);
+  const names = Object.keys(uncompared), lines = [...new Set(Object.values(uncompared).flat())];
+  const files = [...why.values()].reduce((n, f) => n + f.length, 0);
+  return [
+    ...(files > 0 ? [`**Not moved:** ${files} code file(s) are in no slice and stay as they are.`, ...[...why].map(([w, f]) => quoteSafe(`- ${namesAndMore(f, 10)}: ${w}`)), ""] : []),
+    ...(lines.length > 0 ? ["**Not compared**, so look at these yourself before you switch a slice over:", ...lines.map((l) => {
+      const of = names.filter((n) => uncompared[n]!.includes(l));
+      return quoteSafe(`- ${l}${of.length === names.length ? "" : ` (${of.join(", ")})`}`);
+    }), ""] : []),
+  ];
+}
+
 /** Masked as a whole (#741): a reason can quote what the old system or a test printed. */
-export function pullRequestText(status: Pick<TransformStatus, "to" | "old_commit" | "slices">, id: string): string {
+export function pullRequestText(status: Pick<TransformStatus, "to" | "old_commit" | "slices">, id: string, left: Plan["left"] = [], uncompared: Readonly<Record<string, readonly string[]>> = {}): string {
   const proven = status.slices.filter((s) => s.step === "proven");
   return maskOutbound([
     `Moves ${proven.length} of ${status.slices.length} slices to ${status.to}. The old code stays and still runs until a slice is switched over.`, "",
     "| Slice | Result | Tests recorded from the old code |", "| --- | --- | --- |",
     ...status.slices.map((s) => `| ${s.slice} | ${s.step === "proven" ? "proven equal" : `not proven: ${s.held?.reasons[0] ?? s.step}`.replace(/\|/g, "\\|") } | ${s.captured?.tests ?? 0} |`), "",
+    ...leftText(left, uncompared),
     `Old system: ${status.old_commit}. Transformation: ${id}.`,
   ].join("\n"));
 }
@@ -250,7 +279,7 @@ async function publish(w: Work): Promise<void> {
     return;
   }
   const body = join(transformDir(w.o.repoDir, w.id), "pull-request.md");
-  writeFileSync(body, pullRequestText(status, w.id));
+  writeFileSync(body, pullRequestText(status, w.id, w.plan.left, notCompared(status.slices)));
   const r = await runScannedPushPr({
     repoDir: treeDir(w.o.repoDir, w.id), branch: status.branch, title: `Move ${proven.length} slice(s) to ${status.to}`.slice(0, 120), bodyFile: body, draft: proven.length < status.slices.length, pinnedOrigin: origin, scanBase: status.old_commit,
   });
