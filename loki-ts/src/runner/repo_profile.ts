@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, isAbsolute } from "node:path";
-import { changeLines, comparableIds, errorsById, failedCount, failIds, idNamesFile, lineNamesChange, noiseOnlyErrors, sameErrors, sameFailures, SILENT_IDS_NOTE, unhandledBlock, unstartedSignature } from "../engine10/failures.ts"; import { redactSecrets } from "../util/redact.ts"; import { isTestFile } from "../util/test_file_text.ts";
+import { changeLines, comparableIds, errorsById, failedCount, failIds, failList, newInText, type FailList, idNamesFile, lineNamesChange, linesCovered, noiseOnlyErrors, sameErrors, sameFailures, SILENT_IDS_NOTE, unhandledBlock, unstartedSignature } from "../engine10/failures.ts"; import { redactSecrets } from "../util/redact.ts"; import { isTestFile } from "../util/test_file_text.ts";
 import { baseRedShapeOn, suiteFacts, type StartFacts, loadErrorModule, classifyCheck, emptyDiscovery, exitCodedId, failureShape, goRunner, isExitCodedScript, plainTestEnv, resolveTool, spawnGroupSync, stripAnsi, toolFallbacks, type Classified } from "../util/check_result.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { lokiDir } from "../util/paths.ts";
@@ -155,7 +155,7 @@ export interface CommandProfile {
   manifest_hash: string;
   created_at: string;
   commands: ProfileCommand[];
-  baseline: { ran: boolean; command: string | null; exit_code: number | null; duration_s: number | null; timed_out: boolean; failing_ids: string[]; attributable: boolean; reason?: string; zero_tests?: boolean; given?: string /* the names of the test values the run had, never a value; absent for none */; failing_unhandled?: string[]; failing_errors?: Record<string, string[]> /* FireLater#21: errorsById of the run, so a full suite is excused only for the same errors */; failing_shape?: string /* BASE-RED-SHAPE: failureShape of a red run whose ids were not parseable */; flaky_ids?: string[] /* ids that failed on exactly one of two base passes */; out_file?: string /* SILENT-IDS: the red run's whole output (secrets redacted), a file name under .loki/state/base-out */; out_sha256?: string /* of that file, checked on read: a later record of the same command writes the same name */; failed?: number /* SILENT-IDS: the failed count that run printed */; flaky_probe?: string /* "done", or why the second pass was skipped; absent on an entry written before the probe */; executed?: number /* EXOGENOUS-RED: tests the base run executed */; load_errors?: string[] /* EXOGENOUS-RED: its module-resolution lines, one per module */;
+  baseline: { ran: boolean; command: string | null; exit_code: number | null; duration_s: number | null; timed_out: boolean; failing_ids: string[]; attributable: boolean; reason?: string; zero_tests?: boolean; given?: string /* the names of the test values the run had, never a value; absent for none */; failing_unhandled?: string[]; fail_list?: FailList; fail_list_again?: FailList /* FAILED-NEEDS-FINDING: the first and the second base run's failures as a counted list */; failing_errors?: Record<string, string[]> /* FireLater#21: errorsById of the run, so a full suite is excused only for the same errors */; failing_shape?: string /* BASE-RED-SHAPE: failureShape of a red run whose ids were not parseable */; flaky_ids?: string[] /* ids that failed on exactly one of two base passes */; out_file?: string /* SILENT-IDS: the red run's whole output (secrets redacted), a file name under .loki/state/base-out */; out_sha256?: string /* of that file, checked on read: a later record of the same command writes the same name */; failed?: number /* SILENT-IDS: the failed count that run printed */; flaky_probe?: string /* "done", or why the second pass was skipped; absent on an entry written before the probe */; executed?: number /* EXOGENOUS-RED: tests the base run executed */; load_errors?: string[] /* EXOGENOUS-RED: its module-resolution lines, one per module */;
     start?: StartFacts /* UNRUNNABLE-CHECK: the error lines of a red, finished run and whether any is a start failure; absent on an entry written before the field */
     tried_run?: string /* #823: the run that measured this entry; a timed-out entry is not rerun by the same run */ };
   suites?: (CommandProfile["baseline"] & { name: string })[]; // FC-BASELINE-PER-PACKAGE: one per full-suite command verify runs; `command` is the check's cmd
@@ -539,11 +539,12 @@ export function baseSideFacts(repoDir: string, b: { out_file?: string; out_sha25
   try { if (b?.out_file && /^[0-9a-f]{16}\.txt$/.test(b.out_file)) { const text = readFileSync(baseOutPath(repoDir, b.out_file), "utf8"); if (b.out_sha256 && createHash("sha256").update(text).digest("hex") === b.out_sha256) lines = changeLines(text, changed, symbols); } } catch { lines = null; }
   return { lines, failed: b?.failed ?? null };
 }
+export const failListOf = (out: string): { fail_list?: FailList } => { const l = failList(out); return l ? { fail_list: l } : {}; };
 function measured(repoDir: string, cmd: string, r: BaselineRun, dur: number): { b: CommandProfile["baseline"]; missing: boolean } {
   const ids = r.code !== 0 && !r.timedOut ? (failIds(r.out).length ? failIds(r.out) : isExitCodedScript(cmd) && r.code !== null ? [exitCodedId(cmd, r.out, repoDir) ?? []].flat() as string[] : []) : [], missing = r.missing === true;
   const attributable = !r.timedOut && !missing && r.code !== null && (r.code === 0 || ids.length > 0);
   const reason = attributable ? undefined : r.timedOut ? "timed out" : missing ? "command not found" : "failing test ids not parseable, failures cannot be attributed";
-  return { b: { ran: true, command: cmd, exit_code: r.code, duration_s: dur, timed_out: r.timedOut, failing_ids: ids, attributable, ...(reason ? { reason } : {}), ...(ids.length ? { failing_errors: Object.fromEntries(errorsById(r.out)) } : {}), ...(!attributable && !r.timedOut && r.code !== 0 && baseRedShapeOn() ? { failing_shape: failureShape(r.out) } : {}), ...(unhandledBlock(r.out).length ? { failing_unhandled: unhandledBlock(r.out) } : {}), ...baseFacts(r.out), ...baseOutFacts(repoDir, cmd, r.out, ids.length > 0), zero_tests: r.code === 0 && emptyDiscovery(classifyCheck({ kind: "test", ok: true, out: r.out, ...goRunner(cmd) }), r.out) }, missing };
+  return { b: { ran: true, command: cmd, exit_code: r.code, duration_s: dur, timed_out: r.timedOut, failing_ids: ids, attributable, ...(reason ? { reason } : {}), ...(ids.length ? { failing_errors: Object.fromEntries(errorsById(r.out)), ...failListOf(r.out) } : {}), ...(!attributable && !r.timedOut && r.code !== 0 && baseRedShapeOn() ? { failing_shape: failureShape(r.out) } : {}), ...(unhandledBlock(r.out).length ? { failing_unhandled: unhandledBlock(r.out) } : {}), ...baseFacts(r.out), ...baseOutFacts(repoDir, cmd, r.out, ids.length > 0), zero_tests: r.code === 0 && emptyDiscovery(classifyCheck({ kind: "test", ok: true, out: r.out, ...goRunner(cmd) }), r.out) }, missing };
 }
 /** A suite red at base is run a second time (only when the first pass fit FLAKE_PROBE_MAX_S and did not time out): an id that fails on one pass and not the other is flaky,
  *  recorded as flaky_ids, so a head run is not blamed for an id that flips without any change (tanstack-query: 2054 to 2183 red ids, up to 14 new flaky ids per pass). */
@@ -561,7 +562,7 @@ function probeMerge(b: CommandProfile["baseline"], second: CommandProfile["basel
   if (second.timed_out || second.exit_code === null) return { ...b, flaky_probe: "skipped: second pass did not finish" };
   const one = new Set(b.failing_ids), two = new Set(second.failing_ids), flaky = [...one].filter((i) => !two.has(i)).concat([...two].filter((i) => !one.has(i)));
   // the second pass of the same command wrote the same base-out file name: the record names the text now on disk, or every reader's hash check fails (SILENT-IDS, UNSTARTED)
-  return { ...b, flaky_probe: "done", ...(second.out_file ? { out_file: second.out_file, out_sha256: second.out_sha256 } : {}), ...(flaky.length ? { flaky_ids: flaky, failing_errors: { ...(second.failing_errors ?? {}), ...(b.failing_errors ?? {}) } } : {}) };
+  return { ...b, flaky_probe: "done", ...(second.fail_list ? { fail_list_again: second.fail_list } : {}), ...(second.out_file ? { out_file: second.out_file, out_sha256: second.out_sha256 } : {}), ...(flaky.length ? { flaky_ids: flaky, failing_errors: { ...(second.failing_errors ?? {}), ...(b.failing_errors ?? {}) } } : {}) };
 }
 /** Runs the first test command once and records it on the command. */
 export function runBaseline(repoDir: string, commands: ProfileCommand[], opts: BuildOpts = {}): CommandProfile["baseline"] {
@@ -833,7 +834,7 @@ function cargoTouched(changed: string[]): boolean {
  *  already failed (`blocked`) or one naming a changed file is never excused. */
 /** FireLater#21 (review): ids alone never excuse a full suite. Each failing id must fail on base with the same error lines (sameErrors against the baseline's
  *  failing_errors); a suite whose output or baseline has no error lines for an id (a baseline recorded before failing_errors, go, cargo) is not excused. */
-type FullCheck = { name: string; cmd: string; result: string; ids?: string[]; errors?: Record<string, string[]>; unhandled?: string[]; exit?: number | null; shape?: string; executed?: number; load_errors?: string[]; change_lines?: string[] | null; failed?: number | null; start?: StartFacts };
+type FullCheck = { name: string; cmd: string; result: string; ids?: string[]; errors?: Record<string, string[]>; unhandled?: string[]; exit?: number | null; shape?: string; executed?: number; load_errors?: string[]; change_lines?: string[] | null; failed?: number | null; start?: StartFacts; fail_list?: FailList };
 /** BASE-RED-SHAPE: the failing full-suite checks whose base run, on exactly this base commit and the same command, was red and unattributable (no
  *  parseable ids; not cut off) and failed in the identical kind on head: the same exit code, no parseable ids on head either, and the same output
  *  shape (failureShape). A new failing test, a different message or count, or a changed exit code gives a different kind, so nothing the change broke
@@ -857,17 +858,19 @@ export function sameUnattributableRed(repoDir: string, baseSha: string, full: Fu
  *                     or, only when the change edits no test file, it executed fewer than half the tests the head run executed
  *    compared         the base run was compared and did not excuse the check, so it blames the change. `fresh` >= 1 when: the base run passed and head fails; head could not load a module that base loaded; base printed
  *                     failing ids and head prints none; or a head failing id is not red on base (flaky base ids count as red). `fresh` 0: every id is red on base
+ *                     FAILED-NEEDS-FINDING: with `fresh` 0 and nothing new shown (nothingNew), the state is "not comparable", and the evidence names what could not be compared
  *    unattributable   the base run was red and printed no failing id that can be read, or head printed none against such a base
  *  The half-count test is off when the change edits a test file: added tests raise head's count by themselves, and a new failure among them must be compared.
  *  closed-set-2 (11.158.0 to 11.164.0): pw43305 unattributable (six of six seeds), hm155462 and oc63960 not started or not comparable; takes over BASE-UNATTRIBUTED. */
 export const exogenousRedOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_EXOGENOUS_RED"] ?? "").trim());
 export type BaseState = "compared" | "cut" | "not started" | "unattributable" | "not comparable";
-export interface ExogenousAttribution { state: BaseState; fresh: number; names_changed: boolean; evidence: string; exit?: number | null; base_exit?: number | null; fresh_ids?: string[] } // fresh_ids: the failing ids not red on base (seal measuredConflictOf reads them)
+export interface ExogenousAttribution { state: BaseState; fresh: number; names_changed: boolean; evidence: string; nothing_new?: true; exit?: number | null; base_exit?: number | null; fresh_ids?: string[] } // fresh_ids: the failing ids not red on base (seal measuredConflictOf reads them)
 /** The half-count test: a base run that executed fewer than half of what head executed did not run the same suite. */
 export const baseRanTooFew = (base: number | undefined, head: number | null | undefined): boolean => typeof base === "number" && typeof head === "number" && head > 0 && base * 2 < head;
-export function exogenousState(repoDir: string, baseSha: string, c: FullCheck, testsChanged = false): Pick<ExogenousAttribution, "state" | "fresh" | "evidence" | "exit" | "base_exit" | "fresh_ids"> {
+export function exogenousState(repoDir: string, baseSha: string, c: FullCheck, testsChanged = false, near?: { changed: string[]; blocked: readonly string[]; shown: ReadonlySet<string> }): Pick<ExogenousAttribution, "state" | "fresh" | "evidence" | "nothing_new" | "exit" | "base_exit" | "fresh_ids"> {
   const p = loadProfile(repoDir), b0 = p && p.revision === baseSha ? baseFor(repoDir, p, c.cmd, false) : undefined;
-  const st = (state: BaseState, fresh: number, evidence: string, freshIds?: string[]) => ({ state, fresh, evidence, exit: c.exit ?? null, base_exit: b0?.exit_code ?? null, ...(freshIds ? { fresh_ids: freshIds } : {}) });
+  const quiet = !!near && wholeTextQuiet(c.fail_list, lineNamesChange(near.changed));
+  const st = (state: BaseState, fresh: number, evidence: string, freshIds?: string[]) => ({ state, fresh, evidence, ...(quiet && state !== "compared" ? { nothing_new: true as const } : {}), exit: c.exit ?? null, base_exit: b0?.exit_code ?? null, ...(freshIds ? { fresh_ids: freshIds } : {}) });
   if (!p || p.revision !== baseSha) return st("not started", 0, "no base record for this commit");
   if (!b0 || !b0.ran) return st("not started", 0, b0?.reason ?? "the base run of this command did not start");
   if (b0.timed_out || b0.reason === "baseline budget used up") return st("cut", 0, b0.timed_out ? "the base run timed out" : "the baseline budget ran out");
@@ -886,8 +889,40 @@ export function exogenousState(repoDir: string, baseSha: string, c: FullCheck, t
   if (!b0.attributable) return st("unattributable", 0, b0.reason ?? "no failing id parsed on base");
   if (!ids.length) return st("unattributable", 0, "no failing id parsed on head");
   const known = new Set([...b0.failing_ids, ...(b0.flaky_ids ?? [])]), fresh = ids.filter((i) => !known.has(i));
+  const open = fresh.length || !near ? null : nothingNew(repoDir, baseSha, c, b0, near);
+  if (open) return { ...st("not comparable", 0, `every failing id is red on base and nothing new was shown, but ${open.why}`, fresh), ...(open.quiet ? { nothing_new: true as const } : {}) };
   return st("compared", fresh.length, fresh.length ? `${fresh.length} failing id(s) not red on base (first: ${fresh[0]})` : "every failing id is red on base", fresh);
 }
+/** FAILED-NEEDS-FINDING: for a red whose every id is red on base, what could not be compared, or null when something counts against the change or nothing was open.
+ *  Against it: an id a targeted check failed too, an id or an error that names a changed file, a test program or a second failure base did not have, another
+ *  unhandled error, a line outside the tests that reads as a failure, and a text that says something new (newInText). A line that only names a changed file as the
+ *  program being run is no failure. It moves FAILED to NOT PROVEN and excuses nothing. */
+function nothingNew(repoDir: string, baseSha: string, c: FullCheck, b: CommandProfile["baseline"], near: { changed: string[]; blocked: readonly string[]; shown: ReadonlySet<string> }): { why: string; quiet: boolean } | null {
+  const ids = c.ids ?? [], { changed } = near, held = new Set(near.blocked), names = lineNamesChange(changed), hu = c.unhandled ?? [], bu = b.failing_unhandled ?? [];
+  if (ids.some((i) => held.has(i) || (!near.shown.has(i) && changed.some((f) => idNamesFile(i, f))) || goIdTouched(repoDir, i, changed))) return null;
+  if (hu.length !== bu.length || hu.some((x, n) => x !== bu[n]) || (typeof c.failed === "number" && typeof b.failed === "number" && c.failed > b.failed)) return null;
+  const h = c.fail_list, one = b.fail_list, two = b.fail_list_again ?? null, crate = cargoTouched(changed) ? "the failing ids do not say which package a test is in, and the change edits one" : null;
+  if (!h || !one) { // no text on one side at least: only the lines that name the change can be read
+    if (Object.keys(c.errors ?? {}).length || Object.keys(b.failing_errors ?? {}).length) return null;
+    const was = baseSideFacts(repoDir, b, changedForLines(repoDir, baseSha, changed), []).lines, read = "the runner's output gives no error text for each failing test that could be read";
+    if (!c.change_lines || !was) return { why: `${read}, and it may have been cut`, quiet: false };
+    return crate && linesCovered(c.change_lines, was) ? { why: `${read}, and ${crate}`, quiet: true } : null;
+  }
+  const key = (t: { at: string; id: string }): string => `${t.at}\n${t.id}`, live = new Set(comparableIds(ids)), mine = h.texts.filter((t) => live.has(t.id)), of = (l: FailList | null, k: string) => l?.texts.filter((t) => key(t) === k) ?? [];
+  let moves: string | null = null;
+  for (const k of new Set(mine.map(key))) {
+    const now = mine.filter((t) => key(t) === k), a = of(one, k), z = of(two, k), first = a.length ? a : z;
+    if (!first.length || now.length > Math.max(a.length, z.length) || now.some((t) => t.lines.some(names))) return null;
+    const flat = (l: typeof a): string[] => l.flatMap((t) => t.lines);
+    if (newInText(flat(now), flat(first), a.length && z.length ? flat(z) : null) !== null) return null;
+    if (now.map((t) => t.sum).sort().join() !== first.map((t) => t.sum).sort().join()) moves ??= now[0]!.id;
+  }
+  if (newInText(h.rest, one.rest, two?.rest ?? null) !== null) return null;
+  const why = moves ? `the error text of ${moves} holds a part that changes from run to run, so it cannot be shown to be the same failure${crate ? `, and ${crate}` : ""}` : crate;
+  return why === null ? null : { why, quiet: wholeTextQuiet(h, names) };
+}
+/** True when the list holds each failure's whole text (a run that prints it under its own heading) and no failure, and no failure line outside the tests, names the change. */
+const wholeTextQuiet = (l: FailList | undefined, names: (line: string) => boolean): boolean => !!l && l.texts.every((t) => t.at !== "" && !t.lines.some(names)) && !l.rest.some(names);
 /** HEAD-RERUN (LOKI_E10_HEAD_RERUN, default on; =0/off/false/no opts out): the ids a suite's usable base record shows red (failing or flaky), or null when
  *  there is no such record for this commit and command (not run, cut, or not attributable): then nothing is rerun and nothing is dropped. */
 export const headRerunOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_HEAD_RERUN"] ?? "").trim());
@@ -914,12 +949,13 @@ export function baseRedIds(repoDir: string, baseSha: string, cmd: string): Set<s
 /** True when the attribution blames the change: only then may an exogenous red make the run FAILED. A compared check that is still failing was not
  *  excused by the base comparison, so the comparison itself found against the change: a failing id not red on base (`fresh`), or, with every id red on
  *  base (`fresh` 0), an error that differs from base, an id that names a changed file, or an id that also fails in a targeted check that was not excused
- *  (whyFullSuiteNotExcused prints which). Only a base run that could not be compared holds NOT PROVEN. */
-export const attributedToChange = (a: Pick<ExogenousAttribution, "state" | "fresh" | "names_changed"> | undefined): boolean => !!a && (a.state === "compared" || a.names_changed);
+ *  (whyFullSuiteNotExcused prints which). Only a base run that could not be compared holds NOT PROVEN. `nothing_new`: the failures' whole texts were read for a
+ *  changed file, so a line elsewhere in the output that names one (the test program being started) is no finding. */
+export const attributedToChange = (a: Pick<ExogenousAttribution, "state" | "fresh" | "names_changed" | "nothing_new"> | undefined): boolean => !!a && (a.state === "compared" || (a.names_changed && !a.nothing_new));
 /** LOKI_E10_BASE_UNATTRIBUTED=0 (the opt-out 11.163.0 documented) keeps its meaning: it turns off the "unattributable" state alone, so such a check is FAILED again. */
 export const baseUnattributedOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_BASE_UNATTRIBUTED"] ?? "").trim());
 /** True when the record holds the label at NOT PROVEN: not attributed to the change, and not an unattributable check with that state turned off. The one predicate verify (the receipt line) and seal (the verdict) both read. */
-export const holdsPartial = (a: Pick<ExogenousAttribution, "state" | "fresh" | "names_changed">): boolean => !attributedToChange(a) && !(a.state === "unattributable" && !baseUnattributedOn());
+export const holdsPartial = (a: Pick<ExogenousAttribution, "state" | "fresh" | "names_changed" | "nothing_new">): boolean => !attributedToChange(a) && !(a.state === "unattributable" && !baseUnattributedOn());
 /** UNRUNNABLE-CHECK (LOKI_E10_UNRUNNABLE_CHECK, default on; =0/off/false/no opts out). Founder decision 2026-11-20: a check that cannot run on the base commit
  *  or on the change, for the same reason, gives no evidence either way and does not block VERIFIED, when the change's own test fails before the change and
  *  passes after it (seal.ts unrunnableLifted decides that part). This file decides which checks could not run. `sameStartFailure`: both runs printed the same
