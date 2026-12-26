@@ -1,6 +1,6 @@
 // Worker process control for the Loki 10 supervisor (extracted verbatim from engine10/supervisor.ts, CAP-1131):
 // spawn the worker in its own process group, drain its stdout, and kill the group on a backstop or stop.
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
 import { StringDecoder } from "node:string_decoder";
 import { join, resolve } from "node:path";
@@ -527,8 +527,12 @@ const inside = (p: string, dir: string): boolean => { let r = p; try { r = realp
 interface Cand { pid: number; ppid: number; start: number; command: string }
 /** This user's processes that started at or after `since`, never this process or its parent. */
 function candidates(since: number): Cand[] {
+  return rowsOf(psOut(PS_ALL, 8000), since);
+}
+const PS_ALL = ["-A", "-o", "pid=,ppid=,uid=,lstart=,command="];
+function rowsOf(text: string, since: number): Cand[] {
   const uid = process.getuid?.() ?? -1, out: Cand[] = [];
-  for (const l of psOut(["-A", "-o", "pid=,ppid=,uid=,lstart=,command="], 8000).split("\n")) {
+  for (const l of text.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/.exec(l); if (!m) continue;
     const pid = Number(m[1]), start = lstartEpoch(m[4]!);
     if (pid > 1 && pid !== process.pid && pid !== process.ppid && Number(m[3]) === uid && start !== null && start >= since) out.push({ pid, ppid: Number(m[2]), start, command: m[5]!.slice(0, 400) });
@@ -613,21 +617,58 @@ export function ownedProcesses(s: SessionScratch): (Cand & { why: string; outsid
   for (let grew = true; grew;) { grew = false; for (const x of c) if (!owned.has(x.pid) && owned.has(x.ppid)) { owned.set(x.pid, { ...x, why: "child of an owned process" }); grew = true; } }
   return [...owned.values()];
 }
-/** Ends every process that carries `mark` in its environment, and what those started, wherever they went (a server that left its process group, a daemon). The start
- *  time is read again before each signal, so a number the system gave to another process is never hit. Nothing is found by a name or a port. Returns the pids it ended. */
-export function stopMarked(mark: string, since: number, termWaitMs = 1000): number[] {
-  const done = new Set<number>(), pause = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+/** The working folders of these processes (linux /proc, else one lsof). One that cannot be read is not in it. */
+function cwdsOf(pids: number[]): Map<number, string> {
+  const out = new Map<number, string>(); let pid = 0;
+  if (existsSync("/proc/self/cwd")) { for (const p of pids) { try { out.set(p, readlinkSync(`/proc/${p}/cwd`).replace(/ \(deleted\)$/, "")); } catch { /* gone, or not ours */ } } return out; }
+  if (pids.length) for (const l of (spawnSync("lsof", ["-nPw", "-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 8000 }).stdout ?? "").split("\n")) { if (l.startsWith("p")) pid = Number(l.slice(1)); else if (l.startsWith("n")) out.set(pid, l.slice(1)); }
+  return out;
+}
+export interface Started { pid: number; start: number; name: string }
+/** Keeps a list of what `root` starts, while it runs: every process whose parent is on the list, by number and start time. One whose parent ended before Loki read the
+ *  processes is not seen. `found` gets the list when it grows. The returned function reads it a last time and ends the watch. */
+export function watchStarted(root: number, found: (seen: Started[]) => void, everyMs = 500): () => void {
+  const since = Math.floor(Date.now() / 1000) - 2, seen = new Map<number, Started>(); let busy = false, over = false;
+  const take = (text: string): void => {
+    const rows = rowsOf(text, since), was = seen.size, live = new Set(rows.filter((x) => x.pid === root || seen.get(x.pid)?.start === x.start).map((x) => x.pid));
+    for (let grew = true; grew;) { grew = false; for (const x of rows) if (!live.has(x.pid) && live.has(x.ppid)) { live.add(x.pid); seen.set(x.pid, { pid: x.pid, start: x.start, name: procName(x.command) }); grew = true; } }
+    if (seen.size !== was) found([...seen.values()]);
+  };
+  const timer = setInterval(() => {
+    if (busy) return; busy = true;
+    execFile("ps", PS_ALL, { encoding: "utf8", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", LC_ALL: "C", TZ: "UTC" }, timeout: 8000, maxBuffer: 1 << 26 }, (_e, text) => { busy = false; if (!over) take(text); });
+  }, everyMs);
+  timer.unref();
+  return () => { if (over) return; over = true; clearInterval(timer); take(psOut(PS_ALL, 8000)); };
+}
+/** Those of `seen` that are still running, after up to a second for the ones that are on their way out. */
+export function stillRunning(seen: readonly Started[]): Started[] {
+  let left = [...seen];
+  for (let i = 0; i < 20 && (left = left.filter((x) => alive(x.pid) && processStartEpoch(x.pid) === x.start && !psOut(["-o", "stat=", "-p", String(x.pid)]).trim().startsWith("Z"))).length > 0; i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  return left;
+}
+/** Ends every process that carries `mark` in its environment or stands in one of `dirs` (folders only the marked work uses), and what those started, wherever they went (a
+ *  server that left its process group, a daemon). Start time and mark or folder are read again before each signal, so a number the system gave to another process, or
+ *  one that has gone elsewhere since, is not hit. Nothing is found by a name or a port. Returns what it found, ended or not. */
+export function stopMarked(mark: string, since: number, dirs: readonly string[] = [], termWaitMs = 1000): Started[] {
+  const found = new Map<number, Started>(), pause = (ms: number): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
   if (!/^\w{12,}$/.test(mark)) return [];
+  const real = dirs.map((d) => { try { return realpathSync(d); } catch { return d; } }), stands = (cwd: string | undefined): boolean => !!cwd && real.some((d) => inside(cwd, d));
   for (let round = 0; round < 4; round++) {
-    const c = candidates(since), own = new Set(carriesNonce(c.map((x) => x.pid), mark));
+    const c = candidates(since), pids = c.map((x) => x.pid), marked = carriesNonce(pids, mark), own = new Set(marked);
+    if (real.length) for (const [pid, cwd] of cwdsOf(pids)) if (stands(cwd)) own.add(pid);
+    const direct = new Set(own);
     for (let grew = true; grew;) { grew = false; for (const x of c) if (!own.has(x.pid) && own.has(x.ppid)) { own.add(x.pid); grew = true; } }
-    const mine = c.filter((x) => own.has(x.pid) && alive(x.pid)), send = (sig: NodeJS.Signals): void => { for (const x of mine) if (alive(x.pid) && processStartEpoch(x.pid) === x.start) { try { process.kill(x.pid, sig); done.add(x.pid); } catch { /* gone */ } } };
+    const mine = c.filter((x) => own.has(x.pid) && alive(x.pid));
+    const still = (x: Cand): boolean => alive(x.pid) && (!direct.has(x.pid) || carriesNonce([x.pid], mark).has(x.pid) || (real.length > 0 && stands(cwdsOf([x.pid]).get(x.pid)))) && processStartEpoch(x.pid) === x.start;
+    const send = (sig: NodeJS.Signals): void => { for (const x of mine) if (still(x)) { try { process.kill(x.pid, sig); } catch { /* gone */ } } };
     if (mine.length === 0) break;
+    for (const x of mine) found.set(x.pid, { pid: x.pid, start: x.start, name: procName(x.command) });
     send("SIGTERM");
     for (let i = 0; i < Math.ceil(termWaitMs / 50) && mine.some((x) => alive(x.pid)); i++) pause(50);
     send("SIGKILL"); pause(50);
   }
-  return [...done];
+  return [...found.values()];
 }
 /** One process in a cleanup record: the base name of its executable only, never its arguments (a command line can carry a password or a token). */
 export interface ScratchProc { pid: number; name: string; port: number | null; why: string }

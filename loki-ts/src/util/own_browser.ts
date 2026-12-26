@@ -25,7 +25,7 @@ export interface WidthReading { width: number; wide: { name: string; to: number 
  *  absent: paths of the page's own files (script, style, picture, font) the app does not have; refused: other hosts, which this browser never opens, and sockets
  *  nobody answered. waiting: a request was still open when the page was read. phone is null when the page did not open. at: the path the browser ended on, after any redirect. */
 export interface PageReading { at?: string; absent?: string[]; waiting?: boolean; opened: boolean; said: string; status: number | null; errors: string[]; failed: string[]; refused: { host: string; type: string }[]; desktop: WidthReading | null; phone: WidthReading | null }
-export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void>; report(): Promise<Omit<PageReading, "opened" | "said">> }
+export interface Page { look(pictureFile?: string): Promise<Look>; act(step: Step): Promise<{ ok: boolean; said: string }>; close(): Promise<void>; report(): Promise<Omit<PageReading, "opened" | "said">>; words(): Promise<string> }
 
 const NONE_SAY = `No browser on this computer. Name one with ${BROWSER_PATH_ENV}, or install one that is built on Chromium.`;
 export const browserHome = (env: NodeJS.ProcessEnv = process.env): string => join(env["HOME"] || homedir(), ".loki", "browser");
@@ -143,7 +143,7 @@ export async function open(browserPath, appUrl, o = {}) {
   const child = spawn(browserPath, [
     "--headless=new", "--remote-debugging-pipe", "--user-data-dir=" + profile, "--no-first-run", "--no-default-browser-check",
     "--disable-extensions", "--disable-background-networking", "--disable-component-update", "--disable-sync", "--hide-scrollbars",
-    "--window-size=1280,800", "--password-store=basic", "--use-mock-keychain", "--no-proxy-server",
+    "--window-size=1280,800", "--disable-features=IsolateSandboxedIframes", "--password-store=basic", "--use-mock-keychain", "--no-proxy-server",
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE " + host, "about:blank",
   ], { detached: true, env: browserEnv(process.env), stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   child.on("error", () => undefined);
@@ -335,6 +335,17 @@ export async function open(browserPath, appUrl, o = {}) {
       requests,
     };
   };
+  // Every text the page has laid out, in every frame and shadow root: as it is written, as it is drawn, and as a reader copies it.
+  const words = async () => {
+    const shot = await send("DOMSnapshot.captureSnapshot", { computedStyles: [] });
+    const out = [await read("document.title"), await read("document.body ? document.body.innerText : ''")];
+    for (const d of shot.documents) {
+      const field = new Map((d.nodes.inputValue?.index ?? []).map((n, i) => [n, d.nodes.inputValue.value[i]]));
+      const area = new Map((d.nodes.textValue?.index ?? []).map((n, i) => [n, d.nodes.textValue.value[i]]));
+      d.layout.nodeIndex.forEach((n, i) => { for (const at of [d.layout.text[i], d.nodes.nodeValue?.[n], field.get(n), area.get(n)]) if (at >= 0) out.push(shot.strings[at]); });
+    }
+    return out.join("\n");
+  };
   const report = async () => {
     await settle();
     const desktop = await read("(" + measure + ")()");
@@ -413,7 +424,7 @@ export async function open(browserPath, appUrl, o = {}) {
     await close();
     throw e;
   }
-  return { look, act, close, report, alive: () => !dead };
+  return { look, act, close, report, words, alive: () => !dead };
 }
 
 export const look = (page, pictureFile) => page.look(pictureFile);
@@ -471,8 +482,9 @@ export async function openPage(browser: OwnBrowser, appUrl: string, o: { signal?
 }
 
 /** One address opened once: its picture when a file is named, and what it showed. home: the folder the browser keeps its own files in while it is open. A browser that closes by itself (a busy
- *  computer) has read nothing, so another one is opened once, in the same wait. Null on any error of the browser, on abort, and when `ms` runs out, and `tell` gets the reason. */
-export async function visit(browser: OwnBrowser, url: string, file: string | null, ms: number, signal?: AbortSignal, home?: string, tell?: (why: string) => void): Promise<PageReading | null> {
+ *  computer) has read nothing, so another one is opened once, in the same wait. Null on any error of the browser, on abort, and when `ms` runs out, and `tell` gets the reason.
+ *  `saw` gets every text the page held, before and after its picture and at both widths; it is no part of the reading. */
+export async function visit(browser: OwnBrowser, url: string, file: string | null, ms: number, signal?: AbortSignal, home?: string, tell?: (why: string) => void, saw?: (text: string) => void): Promise<PageReading | null> {
   const stop = new AbortController(), onAbort = (): void => stop.abort(), timer = setTimeout(onAbort, Math.max(0, ms));
   signal?.addEventListener("abort", onAbort);
   const ended = (): boolean => signal?.aborted === true || stop.signal.aborted || ms <= 0;
@@ -483,8 +495,11 @@ export async function visit(browser: OwnBrowser, url: string, file: string | nul
       try {
         page = await (await driver()).open(browser.path, url, { signal: stop.signal, blank: true, watch: true, ...(home ? { home } : {}) });
         const went = await page.act({ do: "goto", path: url });
-        if (went.ok && file) await page.look(file);
+        const text = async (): Promise<void> => { if (went.ok && saw) saw(await page!.words()); };
+        if (went.ok && file) { await text(); await page.look(file); }
+        await text();
         const seen = await page.report();
+        await text();
         if (!ended()) return { opened: went.ok, said: went.said, ...seen, ...(went.ok ? {} : { desktop: null, phone: null }) };
       } catch (e) { why = String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 120); } finally { await page?.close(); }
     }

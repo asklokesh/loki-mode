@@ -5,7 +5,7 @@
 // A change that touched no page gets the web answers of both trees instead. Every run writes before_after/seen.json, which the Hub reads; no label reads it.
 // The look at both versions is taken once, by verify (withPageCheck below), and kept in before_after/look.json; the seal and the pull request show those pictures.
 // R2: when the capture also saved a page's video (LOKI_VISUAL_VIDEO, on by default), its cell lists the video under the screenshot.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
 import type { RunContext, StageResult } from "../engine10/types.ts";
@@ -13,10 +13,10 @@ import { ignoredPaths, resultTree, safeGit } from "../util/safe_git.ts";
 import { findBrowser, NO_BROWSER, type PageReading } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { changedPages } from "../features/page_routes.ts";
-import { captureInCopy, captureVisualEvidence, checkScreens, endLook, hasPickableScript, LOOK_FILE, markLook, maskPage, mayStartApp, NO_COPY, NOT_ALLOWED, notOpened, openCopy, readLook, sameFiles, screenName, settingsTarget, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageLook, type PageSide } from "../features/visual_evidence.ts";
+import { captureInCopy, captureVisualEvidence, checkScreens, endLook, hasPickableScript, leftLine, LOOK_FILE, markLook, MASKED, maskPage, mayStartApp, NO_COPY, NOT_ALLOWED, notOpened, openCopy, readLook, sameFiles, screenName, settingsTarget, visualEvidenceEnabled, watchLook, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageLook, type PageSide } from "../features/visual_evidence.ts";
 
 export const beforeAfterEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_BEFORE_AFTER"] !== "0";
-export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[] }
+export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[]; masked?: string[] /* pages without a picture, because they showed something Loki masks */ }
 export interface SeenBody { status: number; body: string }
 export interface SeenAnswer { method: string; path: string; before: SeenBody | null; after: SeenBody | null }
 export interface SeenRecord { schema: "loki.seen/1"; run_id: string; base_sha: string; head_sha: string; made_at: string; pictures: { route: string; before: EvidenceScreen | null; after: EvidenceScreen | null }[]; answers: SeenAnswer[]; why: string | null }
@@ -105,14 +105,14 @@ const appEnv = (env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => ({ ...
 
 /** One capture of one version, in a copy of its own next to the pictures. The copy and the app are gone when it returns, and when the process ends in the middle of it. */
 async function captureSide(repoDir: string, runDir: string, changed: string[], side: "before" | "after", at: { ref: string; tree: string | null }, o: CaptureBothOpts, more: Pick<CaptureOpts, "also" | "confirm" | "env"> = {}): Promise<EvidenceResult> {
-  const deps = o.deps ?? realDeps, base = join(runDir, "before_after"), sub = join(base, side), pgids: number[] = [];
-  const stop = (): void => { for (const p of pgids) { if (alive(p)) { try { process.kill(-p, "SIGKILL"); } catch { /* gone */ } } } endLook(runDir); }; // only the recorded groups, and what carries this look's mark
+  const deps = o.deps ?? realDeps, base = join(runDir, "before_after"), sub = join(base, side), pgids: number[] = []; let last = (): void => {};
+  const stop = (): void => { for (const p of pgids) { if (alive(p)) { try { process.kill(-p, "SIGKILL"); } catch { /* gone */ } } } pgids.length = 0; endLook(runDir); }; // only the recorded groups, and what is this look's by its mark or its folder
   process.once("exit", stop);
   try {
     mkdirSync(sub, { recursive: true });
     const mark = markLook(runDir);
     return await captureInCopy(repoDir, join(base, side === "before" ? "base-tree" : "head-tree"), at.ref, at.tree, o.signal,
-      (dir, linked) => deps.capture(dir, sub, changed, { budgetMs: o.bootMs ?? DEFAULT_BOOT_MS, signal: o.signal, modelDir: repoDir, linked, ...(o.routes ? { routes: o.routes } : {}), onServer: (p) => { pgids.push(p); o.onServer?.(p); }, ...more, env: { ...(more.env ?? appEnv(o.env)), ...mark } }), deps.copy);
+      async (dir, linked) => { try { return await deps.capture(dir, sub, changed, { budgetMs: o.bootMs ?? DEFAULT_BOOT_MS, signal: o.signal, modelDir: repoDir, linked, ...(o.routes ? { routes: o.routes } : {}), onServer: (p) => { pgids.push(p); last = watchLook(runDir, p); o.onServer?.(p); }, beforeStop: () => last(), ...more, env: { ...(more.env ?? appEnv(o.env)), ...mark } }); } finally { last(); stop(); } }, deps.copy); // ended before the copy goes: the folder is what tells them
   } catch (e) {
     return { screens: [], http: false, skipped: `capture failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` };
   } finally {
@@ -140,7 +140,8 @@ export async function lookAtBoth(repoDir: string, runDir: string, changed: strin
   if (kept && kept.base === baseRef && names(kept.routes) === names(routes) && sameFiles(repoDir, kept.tree, tree)) return kept;
   const none: PageSide = { screens: [], pages: [], why: null, e2e: null }, fresh = { schema: "loki.look/1" as const, base: baseRef, tree, routes };
   if (kept && (!o.again || kept.before.why)) return { ...fresh, before: kept.base === baseRef ? kept.before : { ...none, why: NOT_AGAIN }, after: { ...none, why: kept.before.why ? kept.after.why : CHANGED } };
-  const outcome = (before: PageSide, after: PageSide, rows: Row[], late: Row[]): KeptLook => { const k = { ...fresh, before, after, answers: pairAnswers(rows, late) }; saveLook(runDir, k); return k; };
+  const outcome = (was: PageSide, now: PageSide, rows: Row[], late: Row[]): KeptLook => {
+    const left = readLook(runDir)?.left, [before, after] = withoutMasked(runDir, was, now), k = { ...fresh, before, after, answers: pairAnswers(rows, late), ...(left ? { left } : {}) }; saveLook(runDir, k); return k; };
   if (!kept) outcome({ ...none, why: STOPPED }, { ...none, why: STOPPED }, [], []);
   if (o.signal?.aborted) return STOPPED;
   const gone = pagesGone(repoDir, baseRef, tree).filter((r) => !routes.includes(r));
@@ -159,6 +160,15 @@ export async function lookAtBoth(repoDir: string, runDir: string, changed: strin
   if (o.signal?.aborted) return STOPPED;
   return outcome(before.side, after.side, before.rows, after.rows);
 }
+/** Both versions without the pictures of a page that showed something Loki masks on either of them. The files go too, and with them a trace, which holds every page of its version. */
+function withoutMasked(runDir: string, ...sides: [PageSide, PageSide]): [PageSide, PageSide] {
+  const hid = new Set(sides.flatMap((s) => s.pages.filter((p) => p.masked).map((p) => p.route))), names = new Set([...hid].map(screenName));
+  return hid.size === 0 ? sides : sides.map((s) => {
+    const out = s.screens.filter((x) => names.has(basename(x.path).replace(/\.(?:png|webm)$/, ""))), gone = out.length ? [...out, ...s.screens.filter((x) => x.path.endsWith(".zip"))] : [];
+    for (const x of gone) rmSync(join(runDir, x.path), { force: true });
+    return { ...s, screens: s.screens.filter((x) => !gone.includes(x)), pages: s.pages.map((p) => (hid.has(p.route) ? { ...p, masked: true as const } : p)) };
+  }) as [PageSide, PageSide];
+}
 const STOPPED = "the run was stopped or its time limit came before the look was over";
 const CHANGED = "the files changed after Loki looked at the pages, and it looks once in a run";
 const NOT_AGAIN = "it ran before the change did, without this page, and is not started again";
@@ -174,9 +184,11 @@ async function captureSides(repoDir: string, runDir: string, changed: string[], 
   if (typeof look === "string") return none(look, routes);
   if (routes.length === 0) { const answers = look.answers ?? []; return { before: [], after: [], reason: answers.length > 0 ? null : (look.after.why ?? look.before.why ?? "no answer recorded"), routes, answers }; }
   const of = (s: PageSide, ext: RegExp): EvidenceScreen[] => s.screens.filter((x) => ext.test(x.path)), png = /\.png$/, webm = /\.webm$/;
+  const masked = [...new Set([...look.before.pages, ...look.after.pages].filter((p) => p.masked && routes.includes(p.route)).map((p) => p.route))];
+  if (masked.length > 0 && (of(look.before, png).length === 0 || of(look.after, png).length === 0)) return none(MASKED, routes);
   if (of(look.before, png).length === 0) return none(`base tree: ${look.before.why ?? "no screenshot produced"}`, routes);
   if (of(look.after, png).length === 0) return none(`changed tree: ${look.after.why ?? "no screenshot produced"}`, routes);
-  return { before: of(look.before, png), after: of(look.after, png), reason: null, routes, beforeVideos: of(look.before, webm), afterVideos: of(look.after, webm) };
+  return { before: of(look.before, png), after: of(look.after, png), reason: null, routes, ...(masked.length ? { masked } : {}), beforeVideos: of(look.before, webm), afterVideos: of(look.after, webm) };
 }
 
 /** One thing a changed page shows. keys: what makes it the same thing on the other version; numbers, addresses and hashes are left out of them. */
@@ -272,7 +284,7 @@ const notLine = (x: { route: string; why: string }): string => `${x.route.starts
 /** Looks at the changed pages of both versions. A problem counts when both readings of the change show it and neither reading of the version before does. */
 export async function lookForProblems(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts = {}): Promise<{ found: PageFinding[]; not: string[]; line: string }> {
   const pages = changedPages(repoDir, changed), routes = pages.now, left = pages.left; // a page the change takes away has nothing to look at
-  const all = (why: string): { found: PageFinding[]; not: string[]; line: string } => { const none = [...routes.map((route) => ({ route, why })), ...left]; return { found: [], not: none.map(notLine), line: pagesLine(null, none) }; };
+  const all = (why: string): { found: PageFinding[]; not: string[]; line: string } => { const none = [...routes.map((route) => ({ route, why })), ...left]; return { found: [], not: none.map(notLine), line: pagesLine(null, none, readLook(runDir)?.left) }; };
   if (routes.length === 0) return all("");
   if (!visualEvidenceEnabled(o.env)) return all("LOKI_VISUAL_EVIDENCE is 0");
   if (!hasDevCommand(repoDir)) return all("no dev or start command in the Project Model");
@@ -283,7 +295,7 @@ export async function lookForProblems(repoDir: string, runDir: string, changed: 
   if (look.found && look.not_looked_at && look.line) return { found: look.found, not: look.not_looked_at, line: look.line };
   const gone = look.before.pages.map((p) => p.route).filter((r) => !routes.includes(r));
   const r = newProblems(look.before, look.after, routes, gone, await copyLacks(repoDir, changed, look.after.pages));
-  const none = [...r.not, ...left], said = pagesLine({ before: look.before, after: look.after, routes }, none);
+  const none = [...r.not, ...left], said = pagesLine({ before: look.before, after: look.after, routes }, none, look.left);
   const not = [...none.map(notLine), ...r.once.map((f) => `page ${f.route}: seen once and not again, so it does not count: ${f.text}`)];
   saveLook(runDir, { ...look, found: r.found, not_looked_at: not, line: said });
   return { found: r.found, not, line: said };
@@ -291,7 +303,7 @@ export async function lookForProblems(repoDir: string, runDir: string, changed: 
 
 /** The one plain line of the receipt and the pull request: the pages opened and what stood there, those Loki opened and can say nothing of, and those it did not open, with
  *  the reason. It says what was seen and draws no conclusion. Loki's browser starts with an empty profile, so nobody is signed in; the rest is read from the page. Pure. */
-export function pagesLine(look: { before: PageSide; after: PageSide; routes: readonly string[] } | null, not: readonly { route: string; why: string }[]): string {
+export function pagesLine(look: { before: PageSide; after: PageSide; routes: readonly string[] } | null, not: readonly { route: string; why: string }[], running?: readonly string[]): string {
   const plain = (t: string): string => maskOutbound(t).replace(/[`\u0000-\u001f\u007f]+/g, " ").trim(), opened: string[] = [], widths = new Set<number>();
   const of = (s: PageSide | undefined, r: string): PageReading | null => s?.pages.find((p) => p.route === r)?.reading ?? null;
   for (const route of look?.routes ?? []) {
@@ -303,10 +315,11 @@ export function pagesLine(look: { before: PageSide; after: PageSide; routes: rea
       notOpened(now) || rows === undefined ? "" : `${rows > 0 ? rows : "no"} row${rows === 1 ? "" : "s"} or list item${rows === 1 ? "" : "s"} in sight`].filter(Boolean);
     opened.push(`${route}${state.length ? ` (${state.join(", ")})` : ""}`);
   }
+  const hid = (look?.routes ?? []).filter((r) => [look!.before, look!.after].some((s) => s.pages.some((p) => p.route === r && p.masked)));
   const whys = (xs: typeof not): string => [...new Set(xs.map((x) => x.why))].map((why) => `${xs.filter((x) => x.why === why).map((x) => x.route).join(", ")} (${why})`).join("; ");
   const tried = (x: { route: string }): boolean => !!of(look?.before, x.route) || !!of(look?.after, x.route), blind = whys(not.filter(tried)), left = whys(not.filter((x) => !tried(x)));
   const at = widths.size ? `, in windows ${[...widths].sort((a, b) => b - a).join(" and ")} pixels wide` : "";
-  return plain([opened.length ? `Seen, not proven: pages Loki opened in the version before and in the change, not signed in, with no data added by Loki${at}: ${opened.join("; ")}.` : "", blind ? `Opened, but nothing can be said of: ${blind}.` : "", left ? `Not looked at: ${left}.` : ""].filter(Boolean).join(" "));
+  return plain([opened.length ? `Seen, not proven: pages Loki opened in the version before and in the change, not signed in, with no data added by Loki${at}: ${opened.join("; ")}.` : "", blind ? `Opened, but nothing can be said of: ${blind}.` : "", left ? `Not looked at: ${left}.` : "", hid.length ? `No picture is kept of ${hid.join(", ")}: ${MASKED}.` : "", leftLine(running)].filter(Boolean).join(" "));
 }
 
 /** The pictures verify's look took, for the reviewer of these same files: absolute paths, each file still the one the look hashed. No capture is made here. */
@@ -380,7 +393,8 @@ export function beforeAfterSection(r: BeforeAfterResult | null): string {
   const after = new Set(r.after.map((x) => name(x.path))), before = new Set(r.before.map((x) => name(x.path)));
   const taken = r.routes.map((x, i) => {
     const route = `\`${maskOutbound(x).replace(/[`\u0000-\u001f\u007f]/g, "")}\``, png = `${screenName(x)}.png`;
-    const said = before.has(png) && after.has(png) ? `Opened ${route} in the change and in the version before it. Took a picture of each.`
+    const said = r.masked?.includes(x) ? `No picture of ${route} is kept: ${MASKED}.`
+      : before.has(png) && after.has(png) ? `Opened ${route} in the change and in the version before it. Took a picture of each.`
       : before.has(png) ? `Opened ${route} in the version before it and took a picture. No picture of the change was made.`
       : after.has(png) ? `Opened ${route} in the change and took a picture. No picture of the version before it was made.`
       : `No picture of ${route} was made.`;

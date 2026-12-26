@@ -8,11 +8,11 @@ import { findBrowser, NO_BROWSER, visit, type OwnBrowser, type PageReading } fro
 import { quoteSafe } from "../engine10/hold_labels.ts";
 import { changedPages } from "./page_routes.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { filesAtRef } from "../e10ext/knowledge_facts.ts";
-import { OWNER_ENV, stopMarked } from "../runner/worker_proc.ts";
+import { OWNER_ENV, stillRunning, stopMarked, watchStarted, type Started } from "../runner/worker_proc.ts";
 import { maskExact } from "../ship/secrets.ts";
 import { secretShapedName } from "../util/credential_env.ts";
 import { maskOutbound } from "../util/redact.ts";
@@ -33,7 +33,14 @@ export function pageSecrets(tree: string, env: NodeJS.ProcessEnv): Record<string
 }
 const PART = 6; // a page can show a value cut short: this many of its characters in a row are taken for a part of it
 /** One text of a page without those values: whole or encoded (maskExact), any part of one, and every token known by its shape, also cut. */
-export function maskText(text: string, secrets: Record<string, string>): string {
+export const maskText = (text: string, secrets: Record<string, string>): string => maskOutbound(maskValues(text, secrets));
+/** Whether a page's text holds anything maskText takes out, also a value that stands in pieces, or in capitals. */
+export function holdsMasked(text: string, secrets: Record<string, string>): boolean {
+  if (maskText(text, secrets) !== text) return true;
+  const flat = (t: string): string => t.replace(/\s+/g, "").toLowerCase(), t = flat(text), low = Object.fromEntries(Object.entries(secrets).map(([k, v]) => [k, flat(v)]));
+  return maskValues(t, low) !== t;
+}
+function maskValues(text: string, secrets: Record<string, string>): string {
   let t = maskExact(text, secrets);
   for (const [name, v] of Object.entries(secrets)) {
     if (v.length < PART) continue;
@@ -43,15 +50,17 @@ export function maskText(text: string, secrets: Record<string, string>): string 
       t = `${t.slice(0, i)}[${name}]${t.slice(i + n)}`; i += name.length + 1;
     }
   }
-  return maskOutbound(t);
+  return t;
 }
 /** Every text of a reading, masked. It runs where a page is read, before anything is kept or compared. */
 export const maskPage = (r: PageReading, secrets: Record<string, string> = {}): PageReading => {
   const all = (x: unknown): unknown => (typeof x === "string" ? maskText(x, secrets) : Array.isArray(x) ? x.map(all) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, all(v)])) : x);
   return all(r) as PageReading;
 };
+/** Why there is no picture of such a page. */
+export const MASKED = "the text of the page held something Loki masks, such as a key or a token";
 /** What one address showed. null: the browser gave no reading in the time a page gets. */
-export interface PageLook { route: string; reading: PageReading | null; again?: PageReading | null; why?: string } // why: the reason a reading is null. again: the same address opened a second time, after all the others, in the same start; absent when the first reading of the change shows nothing to confirm
+export interface PageLook { route: string; reading: PageReading | null; again?: PageReading | null; why?: string; masked?: true /* the page held a text Loki masks, on this version or the other: no picture of it is kept */ } // why: the reason a reading is null. again: the same address opened a second time, after all the others, in the same start; absent when the first reading of the change shows nothing to confirm
 
 export const visualEvidenceEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_VISUAL_EVIDENCE"] !== "0"; // D70: on unless set to 0
 /** LOKI_VISUAL_GATE=1 (opt-in): a visual evidence capture failure is recorded in the receipt and fails `loki verify`. */
@@ -192,7 +201,7 @@ async function recordE2eMedia(dirs: string[], runDir: string, relDir: string, ba
     return e2eRels(video, saved, outFiles);
   } catch (e) { return { rels: [], skipped: e2eSkipNote(video, String((e as Error)?.message ?? e).slice(0, 120)) }; }
 }
-export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; modelDir?: string; linked?: boolean; routes?: readonly string[]; also?: string[]; confirm?: boolean } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. linked: the copy's packages are links into that folder (openCopy). routes: the pages to open, when the caller knows them. also: addresses that are read without a picture. confirm: only a page that shows something wrong is read a second time
+export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; beforeStop?: () => void /* right before the app is stopped, while all it started still has its parent */; modelDir?: string; linked?: boolean; routes?: readonly string[]; also?: string[]; confirm?: boolean } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. linked: the copy's packages are links into that folder (openCopy). routes: the pages to open, when the caller knows them. also: addresses that are read without a picture. confirm: only a page that shows something wrong is read a second time
 /** Copies a folder so that the two share nothing a write can reach: blocks shared until one side writes, or a plain copy where macOS cannot share them. False where this disk cannot. */
 const cloneDir = (from: string, to: string, signal?: AbortSignal): Promise<boolean> => new Promise((res) => {
   execFile("cp", process.platform === "darwin" ? ["-cR", from, to] : ["-a", "--reflink=always", from, to], { signal }, (e) => { if (e) rmSync(to, { recursive: true, force: true }); res(!e); });
@@ -293,7 +302,7 @@ function noRootReason(subs: string[], lacking: string[]): string {
 export const notOpened = (r: PageReading): boolean => !r.opened || r.status === 404 || (r.status ?? 0) >= 500;
 /** What one look at both versions left (integrations/before_after.ts writes it), for every later step that shows the same pages. */
 export interface PageSide { screens: EvidenceScreen[]; pages: PageLook[]; why: string | null; e2e: string | null }
-export interface KeptLook { schema: "loki.look/1"; base: string; tree: string; routes: string[]; before: PageSide; after: PageSide; found?: { route: string; keys: string[]; text: string }[]; not_looked_at?: string[]; line?: string; answers?: { method: string; path: string; before: { status: number; body: string } | null; after: { status: number; body: string } | null }[] }
+export interface KeptLook { schema: "loki.look/1"; base: string; tree: string; routes: string[]; before: PageSide; after: PageSide; found?: { route: string; keys: string[]; text: string }[]; not_looked_at?: string[]; line?: string; left?: string[] /* what the app started and Loki did not end */; answers?: { method: string; path: string; before: { status: number; body: string } | null; after: { status: number; body: string } | null }[] }
 export const LOOK_FILE = join("before_after", "look.json");
 export function readLook(runDir: string): KeptLook | null {
   try { const k = JSON.parse(readFileSync(join(runDir, LOOK_FILE), "utf8")) as KeptLook; return k.schema === "loki.look/1" ? k : null; } catch { return null; }
@@ -372,20 +381,31 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
       const rel0 = join("evidence", randomBytes(6).toString("hex")), home = join(runDir, BROWSER_DIR);
       mkdirSync(join(runDir, rel0)); // non-recursive: refuses an existing path
       mkdirSync(home, { recursive: true });
-      const rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = pages, most = opts.maxRoutes ?? MAX_ROUTES;
-      const whys = new Map<string, string>(), open = async (route: string, file: string | null): Promise<PageReading | null> => { const r = await visit(browser!, `${base}${route}`, file, budget, signal, home, (why) => whys.set(route, maskText(why, secrets))); return r && maskPage(r, secrets); }; // each page has the whole wait to itself
+      const shots: [string, string][] = [], rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = pages, most = opts.maxRoutes ?? MAX_ROUTES;
+      const masked = new Set<string>(), unquiet = new Set<string>(), whys = new Map<string, string>(); // masked: pages whose text held a secret; unquiet: those where anything read did, an address or the console too
+      const open = async (route: string, file: string | null): Promise<PageReading | null> => { // each page has the whole wait to itself
+        const r = await visit(browser!, `${base}${route}`, file, budget, signal, home, (why) => whys.set(route, maskText(why, secrets)), (text) => { if (!masked.has(route) && holdsMasked(text, secrets)) masked.add(route); }), clean = r && maskPage(r, secrets);
+        if (masked.has(route) || JSON.stringify(r) !== JSON.stringify(clean)) unquiet.add(route);
+        return clean;
+      };
       for (const [n, route] of [...new Set([...routes, ...(opts.also ?? [])])].entries()) {
         if (aborted()) break;
-        const rel = n < Math.min(most, routes.length) ? join(rel0, `${screenName(route)}.png`) : null, reading = await open(route, rel && join(runDir, rel));
+        const shot = n < Math.min(most, routes.length) ? join(home, `${screenName(route)}.png`) : null, reading = await open(route, shot); // with the browser's own files until every reading of the page is done
         read.push({ route, reading });
-        if (rel && reading && !aborted() && !isSymlink(join(runDir, rel)) && existsSync(join(runDir, rel))) { rels.push(rel); shotRoutes.push(route); }
+        if (shot && reading && !aborted()) shots.push([route, shot]);
       }
       if (!read.some((p) => p.route === "/") && read.some((p) => p.reading && notOpened(p.reading))) read.push({ route: "/", reading: await open("/", null) });
       const clean = (x: PageReading): boolean => x.opened && (x.status ?? 200) < 400 && x.errors.length + x.failed.length + (x.absent?.length ?? 0) === 0 && [x.desktop, x.phone].every((w) => w !== null && !w.wide && !w.empty && w.cut.length === 0);
       for (const p of read) if (p.reading && !aborted() && !(opts.confirm && clean(p.reading))) p.again = await open(p.route, null);
       for (const p of read) if (whys.has(p.route)) p.why = whys.get(p.route)!;
+      for (const p of read) if (masked.has(p.route)) p.masked = true;
       if (aborted()) return skip("aborted");
-      const media = rels.length > 0 ? await recordE2eMedia([appDir, repoDir], runDir, rel0, base, shotRoutes, budget, signal, visualVideoEnabled(opts.env)) : { rels: [] as string[], skipped: null }; // R2: only the pages that were screenshotted get a video
+      for (const [route, shot] of shots) {
+        const rel = join(rel0, basename(shot));
+        if (masked.has(route) || isSymlink(shot) || !existsSync(shot)) continue;
+        renameSync(shot, join(runDir, rel)); rels.push(rel); if (!unquiet.has(route)) shotRoutes.push(route); // a trace holds the console and the addresses too
+      }
+      const media = shotRoutes.length > 0 ? await recordE2eMedia([appDir, repoDir], runDir, rel0, base, shotRoutes, budget, signal, visualVideoEnabled(opts.env)) : { rels: [] as string[], skipped: null }; // R2: only the pages that were screenshotted get a video
       if (aborted()) return skip("aborted");
       return { screens: hashScreens(runDir, [...rels, ...media.rels]), http: false, skipped: null, e2eSkipped: media.skipped, pages: read }; // video and trace are hashed like screenshots so `loki verify` rechecks them
     }
@@ -402,13 +422,16 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
   } catch (e) {
     return skip(`capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
   } finally {
+    opts.beforeStop?.();
     await stopServer(child, Math.min(SHUTDOWN_GRACE_MS, Math.max(250, startedAt + budgetMs - Date.now())), signal);
   }
 }
 /** Where a browser keeps its own files while it looks at one version, under that version's evidence. */
 const BROWSER_DIR = "browser";
+/** The two copies of a look, under before_after. Only the look works in them. */
+const COPIES = ["base-tree", "head-tree"];
 /** What a look puts on disk only while it runs: the two copies and the browser's own files. For a process that ends in the middle of one, and for the next start after one was killed. */
-export const dropLook = (runDir: string): void => { for (const d of ["base-tree", "head-tree", join("before", BROWSER_DIR), join("after", BROWSER_DIR)]) dropCopy(join(runDir, "before_after", d)); };
+export const dropLook = (runDir: string): void => { for (const d of [...COPIES, join("before", BROWSER_DIR), join("after", BROWSER_DIR)]) dropCopy(join(runDir, "before_after", d)); };
 /** The mark of one look, in the environment of the app and of all it starts, kept in the run while the look goes on: with it the next start finds what a killed run left. */
 const MARK_FILE = join("before_after", "started.json");
 export function markLook(runDir: string): Record<string, string> {
@@ -416,9 +439,21 @@ export function markLook(runDir: string): Record<string, string> {
   writeFileSync(join(runDir, MARK_FILE), JSON.stringify({ mark, since: Math.floor(Date.now() / 1000) - 1 }), { mode: 0o600 });
   return { [OWNER_ENV]: mark };
 }
-/** Ends what a look of this run started and left, by its mark, and then takes its copies away. */
+/** Watches what the app of a look starts, and keeps the list beside the look's mark, for a run that is killed. */
+export const watchLook = (runDir: string, root: number): (() => void) => watchStarted(root, (seen) => {
+  try { const at = join(runDir, MARK_FILE); if (existsSync(at)) writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, "utf8")) as object, seen }), { mode: 0o600 }); } catch { /* the mark and the folder still tell */ }
+});
+/** The plain sentence about what Loki did not end, or "". */
+export const leftLine = (left: readonly string[] | undefined): string => (left?.length ? `Something the app started may still run, outside its copy folder and without Loki's mark, so Loki did not end it: ${left.join(", ")}.` : "");
+/** Ends what a look of this run started and left, by its mark and by the copy folder it stands in, and then takes its copies away. What the app was seen to start and
+ *  is neither is not ended: the look's record names it. */
 export function endLook(runDir: string): void {
-  try { const r = JSON.parse(readFileSync(join(runDir, MARK_FILE), "utf8")) as { mark?: unknown; since?: unknown }; if (typeof r.mark === "string" && typeof r.since === "number") stopMarked(r.mark, r.since); rmSync(join(runDir, MARK_FILE), { force: true }); } catch { /* no look was going on */ }
+  try { const r = JSON.parse(readFileSync(join(runDir, MARK_FILE), "utf8")) as { mark?: unknown; since?: unknown; seen?: Started[] };
+    if (typeof r.mark === "string" && typeof r.since === "number") {
+      const found = stopMarked(r.mark, r.since, COPIES.map((d) => join(runDir, "before_after", d))), left = stillRunning([...new Map([...(r.seen ?? []), ...found].map((x) => [x.pid, x])).values()]).map((x) => `${x.name || "a program"} (pid ${x.pid})`), k = left.length ? readLook(runDir) : null;
+      if (k) writeFileSync(join(runDir, LOOK_FILE), `${JSON.stringify({ ...k, left: [...new Set([...(k.left ?? []), ...left])] }, null, 2)}\n`);
+    }
+    rmSync(join(runDir, MARK_FILE), { force: true }); } catch { /* no look was going on */ }
   dropLook(runDir);
 }
 /** The looks of runs that were killed in the middle of one, at the start of the next run. */
@@ -449,9 +484,12 @@ export async function sealEvidence(repoDir: string, runDir: string, o: { verify?
     if (typeof why === "string") return { screens: [], http: false, skipped: why };
     const { lookAtBoth } = await import("../integrations/before_after.ts"), k = await lookAtBoth(repoDir, runDir, cf, baseSha, { routes: why.pages, signal: over.signal, target, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) }); // the supervisor reaps announced groups on a hard kill
     if (typeof k === "string") return { screens: [], http: false, skipped: k };
-    return { screens: k.after.screens, http: false, skipped: k.after.why ?? (why.pages.length > 0 && k.after.screens.length === 0 ? "screenshots failed" : null), e2eSkipped: k.after.e2e };
+    const hid = k.after.pages.filter((p) => p.masked && why.pages.includes(p.route)).map((p) => p.route);
+    if (hid.length) notProven.add(`No picture is kept of ${hid.map((r) => maskOutbound(r)).join(", ")}: ${MASKED}`);
+    return { screens: k.after.screens, http: false, skipped: k.after.why ?? (why.pages.length > 0 && k.after.screens.length === 0 ? (hid.length ? MASKED : "screenshots failed") : null), e2eSkipped: k.after.e2e };
   };
   const ev = await look().catch((e): EvidenceResult => ({ screens: [], http: false, skipped: `capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}` })).finally(() => { clearTimeout(timer); signal?.removeEventListener("abort", end); });
+  const left = leftLine(readLook(runDir)?.left); if (left && !String(line ?? "").includes(left)) notProven.add(left);
   if (signal?.aborted) throw new Error("seal aborted: visual evidence discarded");
   const noUi = ev.skipped !== null && ev.skipped !== undefined && /^no package\.json$|^no dev, preview or start script$/.test(ev.skipped) && process.env["LOKI_VISUAL_EVIDENCE"] !== "1" && !cf.some(isPageFile); // FC-VISUAL-EVIDENCE-NA-READ-AS-NOT-PROVEN: nothing to boot and no changed page file means there is nothing to show, which is not a gap
   if (ev.skipped && !noUi) notProven.add(`visual evidence skipped: ${ev.skipped}`);
