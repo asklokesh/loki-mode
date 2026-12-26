@@ -139,7 +139,7 @@ export interface StandInsAnswer {
   error: string | null;
   roles: { role: string; name: string; order: { model: string; endpoint: string | null; yes: "said" | "needed" | "not needed" }[] }[];
 }
-const NEXT_AGENT = `the next agent installed on that machine (${PROVIDERS.join(", then ")}) is tried once, with its own model on its own host and no yes asked; LOKI_FAILOVER=0 turns that off.`;
+const NEXT_AGENT = `the next agent installed on that machine (${PROVIDERS.join(", then ")}) takes over with its own model. One on another host waits until a person says yes to that host, on that machine, with loki doctor --model <agent> --yes-stand-in. LOKI_FAILOVER=0 turns that off.`;
 const whenStops = (listed: boolean): string => `When the model that builds stops answering, ${listed ? `the next one in this list takes over. One on another host waits until a person says yes to that host. When no model of the list is left, ${NEXT_AGENT}` : NEXT_AGENT}`;
 
 export function mount(ctx: RouteCtx): void {

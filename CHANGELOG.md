@@ -5,6 +5,32 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.93.0 - The reviewer reads the callers of a change, and nothing is cut without saying so
+
+### Added
+- The second reader looks up the callers of what a change touches, in files the change did not edit, and reports a caller the change breaks. Turn this off with `LOKI_E10_REVIEW_CALLERS=0`.
+- When Loki shortens a long file, search or command result for a session, the result says how much is shown and how to get the rest.
+- The build brief asks for only what the request needs, for helpers the repository already has, and for test values taken from the request.
+- `loki doctor --model <name> --yes-stand-in` records your yes for another agent's host.
+
+### Changed
+- A cheaper model is chosen for you only when its changes are kept at least as often as those of your usual model. With too few settled changes to compare, Loki stays on your usual model and says so.
+- A judge's answer that cites a file or line that does not exist can no longer close a finding.
+- The settings files of ruff, flake8, mypy, biome, golangci-lint and clippy, and ESLint's ignore file, are protected like the other checks. A task that asks for a lint or type-check setting can still change them.
+- When a provider is down, Loki skips it until its reset time. The models you listed are asked first, and your code goes to a new host only after your yes.
+- A failing check whose output Loki does not know shows the lines that name the failure, not only the last ones.
+- A pull request based on another open Loki branch is not listed as ready, and says what to merge first.
+- `loki verify-pr` judges a merged pull request against the commit it was merged onto.
+- Loki's own loop (early, not listed, runs in a container) goes on after a full context window, asks again when a tool call comes back as plain text, and ends a turn that goes in circles with that reason.
+
+### Removed or replaced
+- The wording that called provider failover automatic is gone: a new host waits for your yes.
+- That loop's rule for repeated failing calls is replaced by one that also sees short cycles.
+
+### Limits
+- How much the wider review and the shorter build brief change accuracy or cost has not been measured on real runs. The wider review can make a run cost more.
+- If the model that stands in stops too, the run ends there.
+
 ## v13.92.2 - The README and package text from December 24 are back
 
 ### Changed

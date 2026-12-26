@@ -29,6 +29,12 @@
 //     ponytail: upgrade to a real field the day BashOutput/PostToolUseHookInput
 //     grows one.
 //
+// Every cut says what was left out and how to get the rest. The CLI (bundled
+// 2.1.336) checks updatedToolOutput against the tool's output schema and uses
+// the original when it does not match, so each notice goes into a string the
+// schema already has: Bash stdout, Read file.content (the CLI numbers it like a
+// file line), Grep content, or a last Grep filenames entry.
+//
 // Never returns an identity rewrite: hooks run in parallel on the ORIGINAL
 // output, so an identity updatedToolOutput would last-write-wins clobber a
 // sibling hook's real rewrite (sdk.d.ts:2671). An untrimmed call returns {}.
@@ -90,7 +96,7 @@ function trimBash(resp: Record<string, unknown>, limits: Limits): Record<string,
   if (kept <= 0) return undefined;
   return {
     ...resp,
-    stdout: [...lines.slice(0, head), `[loki trimmed ${kept} lines]`, ...lines.slice(lines.length - tail)].join(
+    stdout: [...lines.slice(0, head), `[loki trimmed ${kept} of ${lines.length} lines; rerun with a narrower filter to see them]`, ...lines.slice(lines.length - tail)].join(
       "\n",
     ),
   };
@@ -105,19 +111,30 @@ function trimRead(resp: Record<string, unknown>, limits: Limits): Record<string,
   if (typeof content !== "string") return undefined;
   const lines = splitLines(content);
   if (lines.length <= limits.readKeep) return undefined;
-  return { ...resp, file: { ...f, content: lines.slice(0, limits.readKeep).join("\n"), numLines: limits.readKeep } };
+  const first = typeof f["startLine"] === "number" ? f["startLine"] : 1;
+  const total = typeof f["totalLines"] === "number" ? f["totalLines"] : first - 1 + lines.length;
+  const note = `[loki: lines ${first}-${first + limits.readKeep - 1} of ${total} shown; Read again with offset and limit]`;
+  return {
+    ...resp,
+    file: { ...f, content: [...lines.slice(0, limits.readKeep), note].join("\n"), numLines: limits.readKeep },
+  };
 }
 
+// Content and count results render `content`; the default mode renders `filenames`.
 function trimGrep(resp: Record<string, unknown>, limits: Limits): Record<string, unknown> | undefined {
+  const note = (shown: number, total: number, what: string): string =>
+    `[loki: ${shown} of ${total} ${what} shown; narrow the pattern, path or glob to see the rest]`;
   const filenames = resp["filenames"];
   if (Array.isArray(filenames) && filenames.length > limits.grepKeep) {
-    return { ...resp, filenames: filenames.slice(0, limits.grepKeep) };
+    const kept = filenames.slice(0, limits.grepKeep);
+    return { ...resp, filenames: [...kept, note(kept.length, filenames.length, "files")] };
   }
   const content = resp["content"];
   if (typeof content === "string") {
-    const lines = content.split("\n");
+    const lines = splitLines(content);
     if (lines.length > limits.grepKeep) {
-      return { ...resp, content: lines.slice(0, limits.grepKeep).join("\n") };
+      const kept = lines.slice(0, limits.grepKeep);
+      return { ...resp, content: [...kept, note(kept.length, lines.length, "lines")].join("\n") };
     }
   }
   return undefined;

@@ -100,6 +100,9 @@ export function sdkAuthCause(text: string): string | null {
   const m = /^\[sdk-loop error: Failed to authenticate(?: \([a-z_]+\))?(?:: ([^\n]*))?\]$/m.exec(text);
   return m ? redactSecrets((m[1] ?? "").trim()) : null; // provider_error lands in events.jsonl unredacted, so redact here
 }
+/** Loki's own loop ended the turn itself (agent_loop.ts): the session was resumed and ran, so it is not a failed resume to pay for again from the start. */
+export const loopEnded = (r: { stderrTail?: string }): boolean => /^(?:stuck: |the model server returns the call of )/m.test(r.stderrTail ?? "");
+
 export const QUOTA_WAIT_BASE_MS = 30_000;
 export const QUOTA_WAIT_MAX_MS = 300_000;
 

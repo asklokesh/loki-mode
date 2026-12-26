@@ -131,7 +131,8 @@ ALREADY_SATISFIED (a review can only lower it).
   the claude provider reviews with its own CLI; a medium-risk run does so only
   with `LOKI_REVIEW_DEFAULT=1`. `LOKI_REVIEW_PROVIDER=off` (or `none`) opts
   out. A low-risk run records the skip, never a pass.
-- **What it reads**: the committed diff, read-only. The reply is
+- **What it reads**: the committed diff and, in the repository, the callers of
+  what it changes, read-only (`LOKI_E10_REVIEW_CALLERS=0`: only the diff). The reply is
   `VERDICT: PASS`, `FLAG` or `BLOCK`, one reason per line.
 - **Effect**: BLOCK caps the label at NOT PROVEN. A FLAG's reasons go on the
   receipt's NOT PROVEN list; with `LOKI_E10_REVIEW_KINDS` on (the default),

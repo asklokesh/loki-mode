@@ -130,6 +130,9 @@ puts it there, with exactly those lines, and its values are then values the issu
 
 What lands is the pull request merged with its target, so a label never holds for the pull request alone:
 
+- A pull request that is already merged is judged against the commit it was merged onto (the first parent of its merge or
+  squash commit), because today's target already holds the change. The result names that commit. When it cannot be shown, as
+  after a rebase merge of several commits, today's target is used and the result says so.
 - Loki merges the head commit with the tip of the target branch as it is now. When the target gained something, the same
   checks and package suites run on that merge too. A test that fails only there makes the result NOT PROVEN, with the test
   named.
@@ -253,7 +256,7 @@ on:
 jobs:
   loki:
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.92.2
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.93.0
 ```
 
 1. Add it as `.github/workflows/loki-verify.yml` on the default branch.

@@ -511,6 +511,88 @@ function withoutOldResults(all: readonly LanguageModelV4Message[]): LanguageMode
   return all.map((m, i) => (m.role === "tool" && i !== last ? { ...m, content: m.content.map((c) => (c.type === "tool-result" ? { ...c, output: { type: "text" as const, value: "[left out to save room]" } } : c)) } : m));
 }
 
+/** What a cut keeps word for word: the latest steps, up to this share of the window and never more than KEEP_MOST tokens. */
+const KEEP = 0.2;
+const KEEP_MOST = 20_000;
+/** A result no longer than this is not shortened further. */
+const SMALLEST = 1000;
+const sizeOf = (all: readonly LanguageModelV4Message[]): number => JSON.stringify(all).length / 4;
+const goesOn = (m: LanguageModelV4Message): boolean => m.role === "user" && m.content[0]?.type === "text" && m.content[0].text.startsWith(GO_ON);
+
+/** The messages with half of their longest tool result left out of its middle, masked first (half a value is not the value); null when none is long. */
+function shrunk(all: readonly LanguageModelV4Message[]): LanguageModelV4Message[] | null {
+  let at = -1, id = "", most = SMALLEST;
+  all.forEach((m, i) => {
+    if (m.role !== "tool") return;
+    for (const c of m.content) if (c.type === "tool-result" && c.output.type === "text" && c.output.value.length > most) [at, id, most] = [i, c.toolCallId, c.output.value.length];
+  });
+  if (at < 0) return null;
+  const m = maskMessage(all[at]!);
+  if (m.role !== "tool") return null;
+  const content = m.content.map((c) => {
+    if (c.type !== "tool-result" || c.toolCallId !== id || c.output.type !== "text") return c;
+    const v = c.output.value, side = Math.floor(v.length / 4);
+    return { ...c, output: { type: "text" as const, value: `${v.slice(0, side)}\n[${v.length - 2 * side} characters left out here to save room]\n${v.slice(-side)}` } };
+  });
+  return all.map((x, i) => (i === at ? { ...m, content } : x));
+}
+
+/** The latest whole steps that fit: each starts at the model's own message, so no call is parted from its result. A last step that is too big on its own has
+ *  its results shortened; one that still does not fit is left to the notes. */
+function recentSteps(all: readonly LanguageModelV4Message[], budget: number): LanguageModelV4Message[] {
+  const rest = all.slice(Math.max(2, all.findLastIndex(goesOn) + 1));
+  let from = rest.length;
+  for (let i = rest.length - 1; i >= 0; i--) {
+    if (rest[i]!.role !== "assistant") continue;
+    if (sizeOf(rest.slice(i)) > budget) break;
+    from = i;
+  }
+  if (from < rest.length) return rest.slice(from);
+  const start = rest.findLastIndex((m) => m.role === "assistant");
+  let last: LanguageModelV4Message[] | null = start < 0 ? null : rest.slice(start);
+  while (last && sizeOf(last) > budget) last = shrunk(last);
+  return last ?? [];
+}
+
+/** A call of an offered tool that the model wrote as words, which a server without a tool-call parser returns: nothing ran. Only a block that ends the reply
+ *  counts, and none that sits in a code fence among other words. */
+export function callAsText(reply: string, names: readonly string[]): string | null {
+  const trimmed = reply.trim();
+  const fenced = /^```[\w-]*\n((?:(?!```)[\s\S])*)\n```$/.exec(trimmed);
+  const t = (fenced ? fenced[1]! : trimmed.replace(/```[\s\S]*?(?:```|$)/g, "")).trim();
+  const lines = t.split("\n").map((l) => l.trim()).filter(Boolean).join("\n"); // a run of blank lines would be read again from each of them
+  const forms = [
+    /(?:^|\n)\s*(?:<tool_call>|<\|python_tag\|>|\[TOOL_REQUEST\])\s*\{\s*"name"\s*:\s*"([\w.-]+)"[\s\S]*\}\s*(?:<\/tool_call>|\[END_TOOL_REQUEST\])?$/,
+    /(?:^|\n)\s*(?:<tool_call>\s*)?<function=([\w.-]+)>[\s\S]*<\/function>\s*(?:<\/tool_call>)?$/,
+    /(?:^|\n)\s*\[([\w.-]+)\]\s*\{[\s\S]*\}\s*\[(?:END_TOOL_REQUEST|\/\1)\]$/,
+    /(?:^|\n)\s*\[TOOL_CALLS\]\s*(?:\[\s*\{\s*"name"\s*:\s*")?([\w.-]+)[\s\S]*[}\]]$/,
+    /^<\|channel\|>[^\n]*?\bto=(?:functions\.)?([\w-]+)[\s\S]*?<\|message\|>\s*\{[\s\S]*\}\s*(?:<\|call\|>)?$/,
+  ];
+  for (const form of forms) {
+    const name = form.exec(form === forms.at(-1) ? lines.slice(Math.max(0, lines.lastIndexOf("<|channel|>"))) : lines)?.[1];
+    if (name && names.includes(name)) return name;
+  }
+  try {
+    const said = [JSON.parse(t) as unknown].flat()[0] as { name?: unknown; arguments?: unknown; parameters?: unknown } | null;
+    return typeof said?.name === "string" && names.includes(said.name) && (said.arguments ?? said.parameters) !== undefined ? said.name : null;
+  } catch {
+    return null;
+  }
+}
+const NOT_A_CALL = "You wrote a tool call as text, so nothing ran. Send it as a tool call. If you meant no call, say in plain sentences that you are done.";
+
+/** Laps of the same calls with the same results before the model is told; one lap more after that ends the turn, unless a command in it that succeeded may be a wait. */
+const LAPS = 3;
+const LONGEST_CYCLE = 4;
+/** The length of the shortest cycle the latest calls have gone round LAPS times; 0 for none. */
+function cycleOf(seen: readonly string[]): number {
+  for (let p = 1; p <= LONGEST_CYCLE; p++) {
+    const tail = seen.slice(-LAPS * p);
+    if (tail.length === LAPS * p && tail.every((x, i) => i < p || x === tail[i - p])) return p;
+  }
+  return 0;
+}
+
 const tokensOf = (u: LanguageModelV4Usage | null): number => (u?.inputTokens.total ?? 0) + (u?.outputTokens.total ?? 0);
 function usageEvent(r: ModelReply): Extract<AdapterEvent, { type: "usage" }> | null {
   const input = r.usage?.inputTokens;
@@ -557,15 +639,6 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     if (used) call.emit?.(used);
     return r;
   };
-  const cut = async (): Promise<void> => {
-    const notesFrom = async (all: readonly LanguageModelV4Message[]): Promise<string> => (await ask([...all, fromUser(NOTES_ASK)], [])).text;
-    const notes = await notesFrom(talk.messages).catch((e: unknown) => {
-      if (!(e instanceof ModelFailure) || !e.overflow) throw e;
-      return notesFrom(withoutOldResults(talk.messages));
-    });
-    const [system, brief] = talk.messages;
-    talk.replace([system!, brief!, { role: "assistant", content: [{ type: "text", text: notes || "No notes." }] }, fromUser(from === undefined ? GO_ON : `${GO_ON}\n\nThe message you are working on:\n${call.prompt}`)]);
-  };
   const servers = call.textOnly ? { tools: [], missing: [], answered: 0, close: async () => { /* none was started */ } } : await toolServers(call.cwd);
   try {
     const tools = call.textOnly ? [] : [...ownTools(), ...servers.tools];
@@ -573,6 +646,28 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     for (const why of servers.missing) process.stderr.write(`tool server left out: ${why}\n`);
     const known = await contextWindow(m);
     const window = known ?? WINDOW_NOT_KNOWN;
+    // The notes are asked for with the same tools as every request, so what the endpoint kept of the start is read again.
+    const notesFrom = async (all: readonly LanguageModelV4Message[]): Promise<string> => {
+      const asking = [...all, fromUser(NOTES_ASK)];
+      const r = await ask(asking, specs);
+      return r.calls.length === 0 && r.text.trim() !== "" ? r.text : (await ask(asking, [])).text;
+    };
+    const cut = async (): Promise<void> => {
+      let view: LanguageModelV4Message[] | null = talk.messages;
+      let notes: string | null = null;
+      while (notes === null) {
+        try {
+          notes = await notesFrom(view);
+        } catch (e) {
+          if (!(e instanceof ModelFailure) || !e.overflow) throw e;
+          view = view === talk.messages ? withoutOldResults(view) : shrunk(view);
+          if (!view) throw e;
+        }
+      }
+      const [system, brief] = talk.messages;
+      const tail = recentSteps(talk.messages, Math.min(KEEP_MOST, window * KEEP));
+      talk.replace([system!, brief!, { role: "assistant", content: [{ type: "text", text: notes || "No notes." }] }, fromUser(from === undefined ? GO_ON : `${GO_ON}\n\nThe message you are working on:\n${call.prompt}`), ...tail]);
+    };
     if (servers.tools.length > 0) {
       const t = Math.round(JSON.stringify(servers.tools.map((x) => x.spec)).length / 4);
       const share = known === null ? 0 : (t / known) * 100;
@@ -582,9 +677,9 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
     const most = Number(process.env["LOKI_E10_MAX_TURNS"]) || Infinity;
     let again = 0;
     let wasTooLong = false;
-    let lastFailed = "";
-    let sameFailed = 0;
-    const failed = (name: string, value: string): boolean => value.startsWith("Error: ") || value.startsWith("The tool failed.\n") || (name === "bash" && !value.startsWith("exit code 0\n"));
+    const seen: string[] = []; // each call with its result, the latest last
+    const waits: boolean[] = []; // beside seen: a call that succeeded and may give something else later, a command or a tool server's tool
+    let told: { period: number; at: number; more: number } | null = null; // the cycle the model was told about, and at which call of the model
     const asked = call.asked ?? { n: 0 };
     for (;;) {
       if (asked.n >= most) return { exitCode: MAX_TURNS_EXIT, output: `${output}\nstopped at the limit of ${most} model calls you set`, sessionId: talk.id };
@@ -593,15 +688,30 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
       try {
         r = await ask(talk.messages, specs);
       } catch (e) {
-        if (!(e instanceof ModelFailure) || !e.overflow || wasTooLong) throw e;
+        if (!(e instanceof ModelFailure) || !e.overflow) throw e;
+        if (!wasTooLong) await cut();
+        else { // still too long after a cut: the largest result is shortened, and with none left the kept steps go
+          const smaller = shrunk(talk.messages);
+          const notesEnd = talk.messages.findLastIndex(goesOn) + 1;
+          if (!smaller && (notesEnd === 0 || notesEnd === talk.messages.length)) throw e;
+          talk.replace(smaller ?? talk.messages.slice(0, notesEnd));
+        }
         wasTooLong = true;
-        await cut();
         continue;
       }
       wasTooLong = false;
       if (r.content.length > 0) talk.add({ role: "assistant", content: r.content });
       say(r.text);
       if (r.calls.length === 0) {
+        const written = callAsText(r.text, specs.map((x) => x.name));
+        if (written !== null) {
+          if (again++ < ASK_AGAIN) {
+            talk.add(fromUser(NOT_A_CALL));
+            continue;
+          }
+          const why = `the model server returns the call of ${written} as text, so nothing runs: enable its tool-call parser`;
+          return { exitCode: 1, output: `${why}\n${output}`, stderr: why, sessionId: talk.id };
+        }
         const unfinished = r.finish === "length" || r.text.trim() === "";
         if (unfinished && again++ < ASK_AGAIN) {
           talk.add(fromUser(r.finish === "length" ? "Your reply was cut at its length limit. Go on where it stopped." : "Your reply was empty. Go on with the task, or say that you are done."));
@@ -625,15 +735,25 @@ export async function loopTurn(call: AdapterTurn): Promise<AdapterTurnResult> {
           value = `Error: ${e instanceof Error ? e.message : String(e)}`;
         }
         if (call.signal?.aborted) return { exitCode: 143, output, sessionId: talk.id };
-        // A note and nothing else: the third failure in a row of one call with one answer says so, once.
-        const key = failed(part.toolName, value) ? `${part.toolName}\n${JSON.stringify(part.input)}\n${value}` : "";
-        sameFailed = key === "" ? 0 : key === lastFailed ? sameFailed + 1 : 1;
-        lastFailed = key;
-        if (sameFailed === 3) value += "\nNote: this same call has now failed the same way 3 times. It will fail again; try another way.";
+        seen.push(JSON.stringify([part.toolName, part.input, value]));
+        waits.push(part.toolName === "bash" ? value.startsWith("exit code 0\n") : part.toolName.startsWith("mcp__") && !value.startsWith("Error: "));
+        if (told && seen.at(-1) !== seen.at(-1 - told.period)) told = null;
+        if (told) { if (asked.n > told.at) told.more++; } // calls sent before the note was read do not count
+        else {
+          const period = cycleOf(seen);
+          if (period > 0) {
+            told = { period, at: asked.n, more: 0 };
+            value += `\nNote: ${period === 1 ? "this same call has given the same result" : `the same ${period} calls have given the same results, in turn,`} ${LAPS} times. ${waits.slice(-period).some(Boolean) ? "If you wait for something, wait for it inside one command; else do something else, or say that you are done." : "Doing it again changes nothing: do something else, or say that you are done. If it goes round once more, this turn ends."}`;
+          }
+        }
         results.push(resultOf(part, value));
         process.stdout.write("\n");
       }
       talk.add({ role: "tool", content: results });
+      if (told && told.more >= told.period && !waits.slice(-told.period).some(Boolean)) {
+        const why = `stuck: ${told.period === 1 ? "one call repeated" : `a cycle of ${told.period} calls repeated`} with the same result${told.period === 1 ? "" : "s"} after the model was told`;
+        return { exitCode: 1, output: `${why}\n${output}`, stderr: why, sessionId: talk.id };
+      }
       const added = results.reduce((n, x) => n + (x.output.type === "text" ? x.output.value.length : 0), 0) / 4;
       if (tokensOf(r.usage) + added > window * CUT_AT) await cut();
     }

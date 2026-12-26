@@ -2031,9 +2031,29 @@ export function recordRisk(repoDir: string, a: RiskAssessment): string | null {
   } catch { return null; }
 }
 
+/** Words that name a failure in any tool's output; not a parser for one of them. */
+const FAILURE_WORD = /panic|assert|error|fail|fatal|exception|expected|traceback|mismatch|abort|segmentation|denied|undefined|not found|cannot/i;
+/** No pattern matched: the last 6 lines, plus every line naming a failure with its neighbours (1 before, 2 after), in output order, while it all fits
+ *  in cap. A line that differs from an earlier one only in its numbers opens no second window. */
+function unknownShape(lines: string[], cap: number): string {
+  const filled = lines.map((_, i) => i).filter((i) => lines[i]!.trim()), pick = new Set(filled.slice(-6)), seen = new Set<string>();
+  const size = (i: number): number => Buffer.byteLength(redactSecrets(lines[i]!), "utf8") + 1;
+  let used = [...pick].reduce((n, i) => n + size(i), 0);
+  for (const i of filled) {
+    if (!FAILURE_WORD.test(lines[i]!)) continue;
+    const key = lines[i]!.replace(/\d+/g, "0");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const add = [i, i - 1, i + 1, i + 2].filter((k) => lines[k]?.trim() && !pick.has(k)), need = add.reduce((n, k) => n + size(k), 0);
+    if (used + need > cap) continue;
+    for (const k of add) pick.add(k);
+    used += need;
+  }
+  return [...pick].sort((a, b) => a - b).map((i) => lines[i]!).join("\n");
+}
 /** TEN-QUALITY-01: the decisive block of a failed check's output for the fix brief. Pure: ANSI stripped, absolute repo paths made
  *  repo-relative, secrets redacted, capped at `cap` bytes. pytest "E " lines + last frame, jest/vitest Expected/Received, node/bun
- *  AssertionError, go "--- FAIL" + next lines, tsc/ruff diagnostics. Unknown shapes fall back to the last few lines. */
+ *  AssertionError, go "--- FAIL" + next lines, tsc/ruff diagnostics. Unknown shapes: unknownShape below. */
 export const EXCERPT_GROUP_CAP = 1500;
 export const EXCERPT_TOTAL_CAP = 6144;
 /** Cut to at most cap UTF-8 bytes without leaving a partial code point (a trailing U+FFFD from the cut is stripped). */
@@ -2059,7 +2079,7 @@ export function failureExcerpt(out: string, repoDir = "", cap = EXCERPT_GROUP_CA
   const lastFrame = lines.map((l, i) => (/^[\w./@-]+\.py:\d+: /.test(l) ? i : -1)).filter((i) => i >= 0).pop();
   if (lastFrame !== undefined && [...pick].some((i) => /^E\s/.test(lines[i]!))) take(lastFrame);
   let body = [...pick].sort((a, b) => a - b).map((i) => lines[i]!).join("\n");
-  if (!body) body = lines.filter((l) => l.trim()).slice(-6).join("\n");
+  if (!body) body = unknownShape(redactSecrets(lines.join("\n")).split("\n"), cap); // masked whole first: a picked line in the middle of a key block no longer shows its first line
   body = redactSecrets(body);
   return truncateBytes(body, cap);
 }

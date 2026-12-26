@@ -1,4 +1,4 @@
-// `loki review queue`: every open Loki PR in one list, ranked by risk. A PR is READY only when it is not a draft, CI is green,
+// `loki review queue`: every open Loki PR in one list, ranked by risk. A PR is READY only when it is not a draft, its base is not another loki/* branch, CI is green,
 // the risk tier (recomputed here from the live diff with the run's own classifyRisk) is low and the reader read every changed line (reading "routine"), and its proof passport (receipt.dsse.json
 // in the receipt comment) verifies against a key the reader trusts and names this PR's exact head commit. Read-only unless --mark.
 import { spawnSync } from "node:child_process";
@@ -23,7 +23,7 @@ export interface ReviewQueueDeps {
 }
 
 export type PassportStatus = "verified" | "unchecked" | "tampered" | "stale" | "disagree" | "none";
-interface PrRow { number: number; title: string; url: string; headRefName: string; headRefOid: string; baseRefOid: string; isDraft: boolean; labels: string[]; additions: number; deletions: number; changedFiles: number }
+interface PrRow { number: number; title: string; url: string; headRefName: string; headRefOid: string; baseRefName: string; baseRefOid: string; isDraft: boolean; labels: string[]; additions: number; deletions: number; changedFiles: number }
 interface PassportView { status: PassportStatus; outcome: string | null; receipt_sha256: string | null; kid: string | null; reason: string | null; predicate: Record<string, unknown> | null; sealed_higher: string | null }
 export interface QueueEntry {
   pr: PrRow; ready: boolean; rank: number; reasons: string[]; tier: RiskTier; riskReasons: string[]; riskSummary: string; reading: "routine" | "look"; look: { path: string; line: number | null; why: string }[];
@@ -31,7 +31,7 @@ export interface QueueEntry {
 }
 
 const USAGE = `Usage: loki review queue [--repo OWNER/REPO] [--pubkey FILE] [--limit N] [--json] [--mark]
-Lists open Loki PRs (head loki/*) ranked by risk. READY means: not a draft, CI green, risk tier low, every changed line read, and a proof
+Lists open Loki PRs (head loki/*) ranked by risk. READY means: not a draft, base not another loki/* branch (merge that one first), CI green, risk tier low, every changed line read, and a proof
 passport that verifies against --pubkey (default: the local receipt key) and names the PR's exact head commit.
 Risk is recomputed from the PR diff; LOKI_RISK_TIER is ignored. --mark adds the loki-ready label to READY PRs and
 removes it from the others. Exit: 0 listed, 1 gh failed, 2 usage error.
@@ -49,7 +49,7 @@ function parseRows(stdout: string): PrRow[] | null {
     if (!r || typeof r !== "object" || !Number.isInteger(r["number"]) || typeof r["headRefName"] !== "string" || typeof r["headRefOid"] !== "string" || typeof r["isDraft"] !== "boolean") return null;
     const num = (k: string): number => (typeof r[k] === "number" ? (r[k] as number) : 0);
     const labels = Array.isArray(r["labels"]) ? (r["labels"] as { name?: unknown }[]).map((l) => String(l?.name ?? "")) : [];
-    rows.push({ number: r["number"] as number, title: String(r["title"] ?? ""), url: String(r["url"] ?? ""), headRefName: r["headRefName"] as string, headRefOid: r["headRefOid"] as string, baseRefOid: String(r["baseRefOid"] ?? ""), isDraft: r["isDraft"] as boolean, labels, additions: num("additions"), deletions: num("deletions"), changedFiles: num("changedFiles") });
+    rows.push({ number: r["number"] as number, title: String(r["title"] ?? ""), url: String(r["url"] ?? ""), headRefName: r["headRefName"] as string, headRefOid: r["headRefOid"] as string, baseRefName: typeof r["baseRefName"] === "string" ? (r["baseRefName"] as string) : "", baseRefOid: String(r["baseRefOid"] ?? ""), isDraft: r["isDraft"] as boolean, labels, additions: num("additions"), deletions: num("deletions"), changedFiles: num("changedFiles") });
   }
   return rows;
 }
@@ -86,7 +86,16 @@ function checksOf(r: GhResult): QueueEntry["checks"] {
   return /no checks reported/i.test(r.stderr + r.stdout) ? "none" : "red";
 }
 
-function assess(row: PrRow, d: ReviewQueueDeps, repo: string[], pubkey: KeyObject | undefined): QueueEntry {
+/** Why the base branch holds a PR back: a stacked PR merged now would land in its parent's loki/* branch. A base gh did not report is not known, so it holds too. */
+function baseReason(row: PrRow, open: readonly PrRow[]): string | null {
+  const base = row.baseRefName;
+  if (base === "") return "gh did not report the base branch, so what this merges into is not known";
+  if (!base.startsWith("loki/")) return null;
+  const parent = open.find((r) => r.headRefName === base);
+  return parent ? `stacked on ${base}: merge #${parent.number} first` : `stacked on ${base}, which has no open PR in this list: get ${base} into the default branch first, then change this PR's base`;
+}
+
+function assess(row: PrRow, open: readonly PrRow[], d: ReviewQueueDeps, repo: string[], pubkey: KeyObject | undefined): QueueEntry {
   const n = String(row.number);
   const checks = checksOf(d.gh(["pr", "checks", n, ...repo]));
   const comments = d.gh(["pr", "view", n, ...repo, "--json", "comments", "-q", ".comments[].body"]);
@@ -101,6 +110,8 @@ function assess(row: PrRow, d: ReviewQueueDeps, repo: string[], pubkey: KeyObjec
   }
   const reasons: string[] = [];
   if (row.isDraft) reasons.push("PR is a draft");
+  const stacked = baseReason(row, open);
+  if (stacked) reasons.push(stacked);
   if (checks === "pending") reasons.push("CI checks pending");
   else if (checks === "none") reasons.push("no CI checks reported");
   else if (checks === "red") reasons.push("CI checks failing or unreadable");
@@ -182,11 +193,11 @@ export async function runReviewQueue(argv: readonly string[], inject?: Partial<R
     pubkey = k.pubkey;
   }
   const repo = v.values["repo"] ? ["--repo", String(v.values["repo"])] : [];
-  const list = d.gh(["pr", "list", ...repo, "--state", "open", "--limit", String(limit), "--json", "number,title,url,headRefName,headRefOid,baseRefOid,isDraft,labels,additions,deletions,changedFiles"]);
+  const list = d.gh(["pr", "list", ...repo, "--state", "open", "--limit", String(limit), "--json", "number,title,url,headRefName,headRefOid,baseRefName,baseRefOid,isDraft,labels,additions,deletions,changedFiles"]);
   if (list.rc !== 0) return (d.err(`loki review queue: gh pr list failed (rc ${list.rc}): ${list.stderr.trim().split("\n")[0] ?? ""}\n`), 1);
   const rows = parseRows(list.stdout);
   if (!rows) return (d.err("loki review queue: gh pr list returned malformed output; nothing was judged\n"), 1);
-  const entries = rankEntries(rows.filter((r) => r.headRefName.startsWith("loki/")).map((r) => assess(r, d, repo, pubkey)));
+  const entries = rankEntries(rows.filter((r) => r.headRefName.startsWith("loki/")).map((r) => assess(r, rows, d, repo, pubkey)));
   if (v.values["json"]) {
     d.out(`${JSON.stringify(entries.map((e) => ({ number: e.pr.number, url: e.pr.url, title: e.pr.title, head: e.pr.headRefOid, branch: e.pr.headRefName, ready: e.ready, rank: e.rank, reasons: e.reasons, risk: { tier: e.tier, reading: e.reading, look: e.look, reasons: e.riskReasons }, passport: { status: e.passport.status, outcome: e.passport.outcome, receipt_sha256: e.passport.receipt_sha256, kid: e.passport.kid }, checks: e.checks, lines: e.lines, files: e.files })), null, 2)}\n`);
   } else if (entries.length === 0) d.out("No open Loki PRs.\n");

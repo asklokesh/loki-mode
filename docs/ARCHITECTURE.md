@@ -29,7 +29,8 @@ The system is built around a few load-bearing principles:
   re-derive independently.
 - **Provider-agnostic execution.** The same workflow runs on Claude Code (the
   CLI, or the Anthropic Agent SDK with an API key) and opencode (any model,
-  including OpenRouter), with automatic failover. Feature richness degrades
+  including OpenRouter), with failover: an agent on another host takes over only
+  after a person says yes to that host. Feature richness degrades
   gracefully by provider rather than failing.
 - **Filesystem as the system bus.** Components do not share memory. They
   communicate through `.loki/` state files (session, queue, checkpoints,
