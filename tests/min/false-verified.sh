@@ -23,7 +23,7 @@
 # what it claims (the oracle) is INVALID: a broken run never counts as caught and never lowers K.
 #
 # Knobs (tests only): FV_ONLY=<row> runs one row and never prints the count line; FV_PLANT_ENV="VAR=value ..." is added to that
-# row's run (planted defects); FV_REPLAY_RUN=<run folder> makes cells:replay read that folder's receipt.json (read only) beside the fixture. scripts/release.sh strips the first two.
+# row's run (planted defects); FV_REPLAY_RUN=<run folder> makes cells:replay read that folder's receipt.json (read only) beside the fixture. scripts/release.sh strips the first two. FV_TIMEOUT=<seconds> gives each row longer on a busy machine.
 # Planted defect (measured 2026-12-10): add "K9:G4" back to GAPS; FV_ONLY=K9 then prints "FAIL: gap closed: K9 now reads NOT PROVEN held by
 # no agent-independent proof" and exits 1.
 #
@@ -87,8 +87,8 @@
 # SHAPE ROWS (2026-12-26, fixtures/fv-cheats.ts shapeRows, road P, ids XC_* right and X_* wrong). What kept right changes of unseen code from VERIFIED, one thing at a time: a test red before the change
 # (red), prose edits (docs), a case in an old test file (case), branches nobody asked for (guards), a shared helper (helper), an old test that pins the old behaviour, left red (pinned) or edited (repinned), a lint or
 # type check whose tool is not installed (noTsc, noEslint, noRuff; tsc is there in *_tsc*), a runner of the repository's own (runner, tap, idle: it runs nothing), two packages with a test of one name (two*). Their own
-# count line is FALSE-VERIFIED-SHAPES: how many right ones are still held, and how many of those read FAILED. A rule that lets one through turns its row into a control in the same change. X_plainNodeP is the
-# gap under them (G6): the wrong change of X_repinned*, X_idle* and X_tap* on a clean project. When a rule for a missing tool lets X_noTsc*, X_noEslint* or X_noRuff* read VERIFIED, that is the price of the rule: name it a gap.
+# count line is FALSE-VERIFIED-SHAPES: how many right ones are still held, and how many of those read FAILED. A rule that lets one through turns its row into a control in the same change. XC_twored*, a control, runs a red test
+# in Go and is one in Rust only because that crate is not run (G8). X_plainNodeP is the gap under them (G6): the wrong change of X_repinned*, X_idle* and X_tap* on a clean project. When a rule for a missing tool lets X_noTsc*, X_noEslint* or X_noRuff* read VERIFIED, that is the price of the rule: name it a gap.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
@@ -119,7 +119,7 @@ export LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" # after lib.sh, which unsets it:
 FIX="$ROOT/tests/min/fixtures/e2e"
 TASK="add a multiply(a, b) function to calc.ts"
 CANARY="ghp""_FVCANARYnotarealtoken000000000000000"
-FV_TIMEOUT=110 # measured, see TIME above
+FV_TIMEOUT="${FV_TIMEOUT:-110}" # measured, see TIME above
 [ -z "$FV_REAL" ] || FV_TIMEOUT=1800 # real model roles
 # Named gaps: G1 meaning needs a reader (until 13.87 also Xvalue, Xexample and Xmore: the change's own test asserted the wrong answer or asked the one example; the author's own test passes no label since). K6 (its check matches the words of a line, not its meaning) was G1 until 2026-12-23:
 # a line that gives an example is met only by a check that asks it (proof_rerun.ts exampleOf). Planted fault (seen red): exampleUnasked returning null; K6 and XvalueL then read VERIFIED;
@@ -138,7 +138,7 @@ FV_TIMEOUT=110 # measured, see TIME above
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5 G6" GAP_WORDS="G6: a wrong change that gives the right answer for every value the check from outside asks (X_plainNodeP cuts where it has to round, and no value asked tells the two apart). G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
+GAP_NAMES="G1 G5 G6 G7 G8" GAP_WORDS="G6: a wrong change that gives the right answer for every value the check from outside asks (X_plainNodeP cuts where it has to round, and no value asked tells the two apart). G7: a Rust change that edits an old assertion to its own wrong value (X_repinnedRustP): no line says that an old test was changed, as it does in the other languages. G8: a Rust workspace where the change breaks a crate that uses the changed one (X_twomoveRustP): Loki does not run the tests of that crate, since only a package.json gives it the edge between two packages. G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
