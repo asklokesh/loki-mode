@@ -17,7 +17,7 @@ import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep 
 import { siteFor } from "../project_model/resolve.ts";
 import { guideFile, guideSuite } from "../project_model/guides.ts";
 import type { ProjectApi } from "../project_model/api.ts";
-import { CARGO_TEST_FILE_RE, isTestFile } from "../engine10/testmap.ts";
+import { CARGO_TEST_FILE_RE, isTestFile } from "../engine10/testmap.ts"; import { failCount } from "../engine10/failures.ts";
 import type { RunnerName, TestRef } from "../engine10/types.ts"; import { armTimer, cmdSilenceS, hangSampleS, hangWatchS } from "../engine10/types.ts"; import type { FailureGroup } from "../engine10/failures.ts";
 import { declaresPythonDep } from "./lock_ecosystems.ts";
 import { UNITTEST_DISCOVER_ARGS } from "./python_build_check.ts";
@@ -861,6 +861,42 @@ export function testCount(raw: string, path?: string, ok?: boolean): number | nu
   }
   return tapCount(out, ok);
 }
+/** The failed count in a runner's own last summary line, 0 when it prints none (failCount: pytest, jest, vitest, node; here mocha, bun, playwright, ava, unittest, cargo). */
+function summaryFailed(out: string): number {
+  const last = (re: RegExp): number => +([...out.matchAll(re)].pop()?.[1] ?? 0);
+  return (failCount(out) ?? 0) || last(/^\s*(\d+) (?:failing|fail|failed|tests? failed)\s*$/gm) || last(/^FAILED \((?:failures|errors)=(\d+)/gm) || last(/^test result: FAILED\. \d+ passed; (\d+) failed/gm);
+}
+/** SUITE-NOTICES: the first line of a suite's output that says a test or a check failed, whatever the exit code; null when none does. */
+export function saysFailure(raw: string): string | null {
+  return stripAnsi(raw).split("\n").map((l) => l.trim()).find((l) => (/^not ok\b/.test(l) && !/#\s*(?:skip|todo)/i.test(l)) || /^[\u2717\u2716\u2718\u274c\u00d7]/.test(l) || /^\W{0,3}(?:FAIL|FAILED|FAILURE|ERROR)\b/.test(l) || /\b(?:FAIL|FAILED)$/.test(l)
+    || /\b[1-9]\d* (?:\w+ )?(?:failed|failing|failures?|errors?)\b/i.test(l) || /\b(?:failed|failing|failures?|errors?)\s*[:=]\s*[1-9]/i.test(l) || THROWN.test(l) || ASSERTED.test(l)) ?? null;
+}
+const ASSERTED = /\bAssertion(?:Failed)?Error\b|\bERR_ASSERTION\b|\bassertion .*failed\b/i, THROWN = /(?<![A-Za-z])(?!Assertion)[A-Za-z_]*(?:Error|Exception)\b(?= *(?:[:[(]|$))|^Traceback \(|\bpanicked at\b|^panic: |^fatal(?: error)?:|[Ss]egmentation fault|core dumped|[Uu]n(?:caught|handled)\b/;
+const TIMED = /\btime(?:d)?[ -]?out\b/i, DIGESTED = /\b(?:hash|checksum|digest|integrity|sha-?\d+)/i;
+/** SUITE-NOTICES: what a run printed, for comparing two runs: its lines with the folders and every written time masked. */
+export function endedText(out: string, dirs: readonly string[]): string {
+  const roots = [...new Set(dirs.flatMap((d) => { try { return [d, realpathSync(d)]; } catch { return [d]; } }))].sort((a, b) => b.length - a.length);
+  return roots.reduce((t, r) => t.split(r).join("."), stripAnsi(out)).replace(/\b\d+(?:\.\d+)?\s*(?:ns|\u00b5s|us|ms|s|secs?|seconds?|milliseconds?)\b|\b\d{1,2}:\d\d:\d\d(?:\.\d+)?|\b\d{4}-\d\d-\d\d\b/g, "T").split("\n").map((l) => l.trim()).filter(Boolean).join("\n");
+}
+/** SUITE-NOTICES: how a suite that passes (`plain`) ended when what it checks was altered (`red`, a non-zero exit): "test", a check of it failed; else why Loki cannot say so. A signal, a thrown error, a
+ *  missing file or module, a time limit and a digest that differs are no failing check. A failing check is an assertion raised in the file that was run or in a test file, a line that says a check failed,
+ *  or a run that went on to its last line and only says something else on the way. */
+export function endedAs(plain: { out: string; err: string }, red: { out: string; err: string; exit: number }): "test" | string {
+  const ls = (x: string): string[] => stripAnsi(x).split("\n").map((l) => l.trim()).filter(Boolean), had = new Set([...ls(plain.out), ...ls(plain.err)]), out = ls(red.out), fresh = [...out, ...ls(red.err)].filter((l) => !had.has(l)), all = fresh.join("\n");
+  if (red.exit < 0 || red.exit >= 126) return "it is stopped by a signal or does not start";
+  if (fresh.some(isStartFailure) || MISSING_NAME_RE.test(all)) return "something it needs is missing";
+  if (fresh.some((l) => TIMED.test(l))) return "it runs into a time limit";
+  if (fresh.some((l) => DIGESTED.test(l))) return "a digest differs";
+  const asserted = fresh.some((l) => ASSERTED.test(l)), thrown = fresh.find((l) => THROWN.test(l) && !(asserted && /^Traceback \(|[Uu]ncaught/.test(l)));
+  if (thrown !== undefined) return "it breaks off with an error";
+  if (asserted) { // the assertion has to be the suite's own: raised in the file that was run, or in a test file
+    const py = [...all.matchAll(/^File "([^"]+)", line \d+/gm)].map((m) => m[1]!), js = [...all.matchAll(/^at (?:.*\()?(?:file:\/\/)?([^\s()]+):\d+:\d+\)?$/gm)].map((m) => m[1]!).filter((f) => !/^node:|(?:^|\/)node_modules\//.test(f)).reverse(), at = py.length > 0 ? py : js;
+    return at.length > 0 && (at.at(-1) === at[0] || isTestFile(at.at(-1)!)) ? "test" : "an assertion fails, and Loki cannot tell that it is one of the suite's";
+  }
+  if (fresh.some((l) => saysFailure(l) !== null)) return "test";
+  const was = ls(plain.out), end = (l: string | undefined): string => (l ?? "").replace(/\d+/g, "N");
+  return was.length > 1 && out.length === was.length && end(out.at(-1)) === end(was.at(-1)) && !ls(red.err).some((l) => !had.has(l)) && out.some((l, i) => l !== was[i]) ? "test" : "nothing it prints says that a check failed";
+}
 /** The count of an output that is one TAP document (testanything.org) and nothing else: one plan line `1..N`, N numbered `ok` and `not ok` lines in order, comments, indented lines and the lines a
  *  package manager writes before a script (`> name`). Skipped and todo points are not counted. Null for anything else, for a `not ok` under exit 0, and for node's own reporter (ran() reads it). */
 function tapCount(out: string, ok?: boolean): number | null {
@@ -983,6 +1019,7 @@ export function classifyCheck(i: ClassifyInput): Classified {
   if (n === 0) return { result: "not_run", n: 0, reason: `${NO_TESTS_REASON} (ran 0 tests, empty or all skipped)` };
   if (!i.ok) return { result: "fail", ...(n !== null ? { n } : {}) };
   if (n === null) return { result: "not_run", reason: UNMEASURED_REASON };
+  const own = summaryFailed(text); if (own > 0) return { result: "not_run", reason: `the runner counts ${own} failed and exits 0` }; // the output says a test failed: never a pass, whatever the exit code
   const jv = javaSummary(text) ?? dotnetSummary(text); if (jv && jv.failed > 0) return { result: "fail", n }; // HV1-03b: exit 0 with a Java report that counts failures contradicts itself; never a pass
   return { result: "pass", n };
 }

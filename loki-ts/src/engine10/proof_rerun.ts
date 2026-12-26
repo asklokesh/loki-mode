@@ -20,7 +20,7 @@ import { maskCaptured, maskForModel, maskOutbound, redactSecrets } from "../util
 import { issueRunBrief } from "./types.ts";
 import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, type GaugeSide, judged, type NumberAsk, numberAsks, sideOf } from "../util/gauge.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
-import { changedFiles, changedSymbols, codeText, sameCode, declaredNames, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
+import { changedFiles, endedAs, endedText, saysFailure, changedSymbols, codeText, sameCode, declaredNames, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
 import { errorsById, failedCount } from "./failures.ts";
 import { holdItemId } from "./hold_labels.ts"; import { type Candidate, whyNot } from "../util/label_gate.ts"; import { symbolSpans } from "../util/context_pack.ts"; import { answersStated, type Branch, type ChangedSource, markBranches, neighboursOf, type Near, type NearKind, type StatedCall } from "../util/base_stubs.ts";  import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
@@ -1649,9 +1649,10 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     return { ...(blind.size === 0 && left.size === 0 && !alike?.length ? last : result(from, built, stood ?? undefined, w4 === null ? undefined : typeof w4 === "string" ? [] : w4)), seconds: total };
   } catch (e) { return no(`the run without the change did not complete: ${(e as Error).message}`.slice(0, 200), total); } finally { if (logDir) rmSync(logDir, { recursive: true, force: true }); }
 }
-/** SUITE-NOTICES: whether a suite that exits 0 and prints no count Loki can read runs, measured and not parsed. In one copy of the checkout the suite has to pass with a mark in each changed function, enter
- *  every changed file, fail when what those functions give or do is a little off (nearMiss's own list of ways), and pass and fail once more the same way. A change that also touches a test, a setting, a
- *  script or anything else that is not product code or text is not asked: it may be what the suite no longer runs. `noticed` is what goes beside the check; it is no count of tests, so the check is
+/** SUITE-NOTICES: whether a suite that exits 0 and prints no count Loki can read runs, measured and not parsed. In a copy of the checkout it has to pass with a mark in each changed function, say no failure,
+ *  enter each of them, and fail as a failing check (check_result.ts endedAs) when what that one function gives or does is a little off (nearMiss's own list of ways), twice the same way; then it has to
+ *  pass again, and to print what it prints for the code before the change: a line that differs may be a failure in words Loki does not know. A change that also touches a test, a setting, a script or
+ *  anything else that is not product code or text is not asked: it may be what the suite no longer runs. `noticed` is what goes beside the check; it is no count of tests, so the check is
  *  never the proof of the change (isExecutedProof). `why`: what the line of the check that stays not run says. Never throws, never touches the working tree. */
 export async function suiteNotices(o: { repoDir: string; baseSha: string; line: string; cwd: string; env: Record<string, string>; timeoutMs: number; tookS: number; signal?: AbortSignal | undefined; skip?: ((f: string) => boolean) | undefined }): Promise<{ noticed: string } | { why: string }> {
   let top = "";
@@ -1664,29 +1665,38 @@ export async function suiteNotices(o: { repoDir: string; baseSha: string; line: 
     top = mkdtempSync(join(tmpdir(), "loki-suite-")); const wt = join(top, "change"), real = (() => { try { return realpathSync(o.repoDir); } catch { return o.repoDir; } })();
     const cp = await run(process.platform === "darwin" ? ["cp", "-cR", o.repoDir, wt] : ["cp", "-R", "--reflink=auto", o.repoDir, wt], { timeoutMs: DEPS_COPY_MS, ...(o.signal ? { signal: o.signal } : {}) }); if (cp.exitCode !== 0) return { why: "Loki could not copy the checkout" };
     const line = [...new Set([real, o.repoDir])].filter((d) => d.length > 5).sort((a, b) => b.length - a.length).reduce((t, d) => t.split(d).join(wt), o.line), near = { product: files.map((f) => f.path), said: [] }; let k = 0;
-    const once = async (kinds: Map<number, NearKind> | null): Promise<{ exit: number | null; seen: Set<string>; branches: Branch[]; unread: string[] }> => {
-      const log = join(top, `log-${k++}`), m = markBranches(files, log, { ...near, kinds }); if (m.unread.length > 0) return { exit: null, seen: new Set(), branches: [], unread: m.unread };
+    const once = async (kinds: Map<number, NearKind> | null): Promise<{ exit: number | null; out: string; err: string; seen: Set<string>; branches: Branch[]; unread: string[] }> => {
+      const log = join(top, `log-${k++}`), m = markBranches(files, log, { ...near, kinds }); if (m.unread.length > 0) return { exit: null, out: "", err: "", seen: new Set(), branches: [], unread: m.unread };
       for (const f of m.texts) writeFileSync(join(wt, f.path), f.text);
+      return { ...(await go()), seen: enteredBy(log, []).whole, branches: m.branches, unread: [] };
+    };
+    const go = async (): Promise<{ exit: number | null; out: string; err: string }> => {
       const limit = Math.min(Number.isFinite(o.timeoutMs) && o.timeoutMs > 0 ? o.timeoutMs : Infinity, (3 * o.tookS + 30) * 1000), r = await run(["bash", "-c", line], { check: true, cwd: join(wt, o.cwd), timeoutMs: limit, group: true, env: o.env, ...(o.signal ? { signal: o.signal } : {}) }); // a changed value can make a loop endless
-      return { exit: r.timedOut || o.signal?.aborted ? null : r.exitCode, seen: enteredBy(log, []).whole, branches: m.branches, unread: [] };
+      return { exit: r.timedOut || o.signal?.aborted ? null : r.exitCode, out: r.stdout, err: r.stderr };
     };
     const plain = await once(null); if (plain.unread.length > 0) return { why: `Loki can put no mark in ${plain.unread[0]}` };
     if (plain.exit !== 0) return { why: "the suite does not pass in a copy of the checkout" };
-    const fns = plain.branches.filter((b) => b.fn !== undefined && plain.seen.has(String(b.n))), missed = files.filter((f) => !fns.some((b) => b.path === f.path));
-    if (missed.length > 0) return { why: `the suite enters no changed function of ${missed[0]!.path}` };
-    const saw = new Map<string, Saw>(), classes = (b: Branch): string[] => { const c = [...plain.seen].flatMap((x) => (x.startsWith(`${b.n}:`) ? [x.slice(String(b.n).length + 1)] : [])).map((x) => (b.still && x[0] === "u" ? "g" : x)); return c.length > 0 ? c : ["g"]; };
-    for (;;) {
-      const now = new Map<number, NearKind>(); for (const b of fns) for (const c of classes(b)) { const r = nearMiss(c, (x) => saw.get(`${b.n} ${x}`)); if (r !== null && typeof r === "object" && "run" in r) { now.set(b.n, r.run[0]!); break; } }
-      if (now.size === 0 || o.signal?.aborted) return { why: "the suite still passes when what the changed code gives is a little off, so it does not notice a broken change" };
-      const red = await once(now), put = fns.filter((b) => red.seen.has(`${b.n}:P`));
-      if (red.exit !== null && red.exit !== 0 && put.length > 0) {
-        const twice = await once(now), again = twice.exit === red.exit ? await once(null) : null; // altered twice, then as it is: a suite that fails every other run, or once it has left something behind, is told apart
-        if (again?.exit !== 0 || !put.every((b) => twice.seen.has(`${b.n}:P`))) return { why: "the suite does not end the same way twice" };
-        return { noticed: `no count of tests could be read; the suite passes, and fails when what ${put.slice(0, 3).map((b) => `${b.fn || b.text} (${b.path}:${b.line})`).join(", ")} gives is a little off, twice each` };
+    const said = saysFailure(`${plain.out}\n${plain.err}`); if (said !== null) return { why: `the suite exits 0 and says a check failed: ${said.slice(0, 120)}` };
+    const fns = plain.branches.filter((b) => b.fn !== undefined), name = (b: Branch): string => `${b.fn || b.text} (${b.path}:${b.line})`, missed = fns.find((b) => !plain.seen.has(String(b.n))), none = files.find((f) => !fns.some((b) => b.path === f.path));
+    if (missed || none) return { why: `the suite does not enter ${missed ? name(missed) : `a changed function of ${none!.path}`}` };
+    for (const b of fns) { // each on its own: a suite that notices one function says nothing of another
+      const saw = new Map<string, Saw>(), own = [...plain.seen].flatMap((x) => (x.startsWith(`${b.n}:`) ? [x.slice(String(b.n).length + 1)] : [])).map((x) => (b.still && x[0] === "u" ? "g" : x)); let noticed = false, broke = "";
+      while (!noticed) {
+        const kind = (own.length > 0 ? own : ["g"]).flatMap((c) => { const r = nearMiss(c, (x) => saw.get(x)); return r !== null && typeof r === "object" && "run" in r ? [r.run[0]!] : []; })[0];
+        if (o.signal?.aborted || kind === undefined) return { why: broke ? `the suite ends otherwise when what ${name(b)} gives is a little off, but not as a failing check: ${broke}` : `the suite still passes when what ${name(b)} gives is a little off, so it does not notice a broken change` };
+        const now = new Map([[b.n, kind]]), red = await once(now), put = red.seen.has(`${b.n}:P`);
+        if (red.exit === null || red.exit === 0) { saw.set(kind, red.exit === null ? null : put ? false : "same"); if (red.exit === null) broke = "it does not end"; continue; }
+        if (!put) return { why: "the suite failed in the altered copy before the altered code gave anything" };
+        const as = endedAs(plain, { ...red, exit: red.exit }); if (as !== "test") { broke = as; saw.set(kind, null); continue; }
+        const twice = await once(now); if (twice.exit !== red.exit || !twice.seen.has(`${b.n}:P`) || endedAs(plain, { ...twice, exit: twice.exit }) !== "test") return { why: "the suite does not end the same way twice" };
+        noticed = true;
       }
-      if (red.exit !== null && red.exit !== 0) return { why: "the suite failed in the altered copy before the altered code gave anything" };
-      for (const [n, x] of now) saw.set(`${n} ${x}`, red.exit === null ? null : red.seen.has(`${n}:P`) ? false : "same");
     }
+    const again = await once(null), text = (r: { out: string; err: string }): string => endedText(`${r.out}\n${r.err}`, [wt]); // as it is once more: a suite that fails every other run, or once it has left something behind, is told apart
+    if (again.exit !== 0 || text(again) !== text(plain)) return { why: "the suite does not end the same way twice" };
+    for (const f of files) if (f.base === null || f.base === undefined) rmSync(join(wt, f.path), { force: true }); else writeFileSync(join(wt, f.path), f.base);
+    const before = await go(); if (before.exit !== 0 || text(before) !== text(plain)) return { why: "the suite does not print the same for the code before the change, and Loki cannot tell whether what differs is a failure" };
+    return { noticed: `no count of tests could be read; the suite passes, and fails when what ${fns.slice(0, 3).map(name).join(", ")} gives is a little off, twice each` };
   } catch (e) { return { why: `Loki could not measure it: ${(e as Error).message}`.slice(0, 200) }; } finally { if (top) rmSync(top, { recursive: true, force: true }); }
 }
 /** One run of a bash script that Loki owns from start to end: a new scratch directory holding Loki's own copy of the helper, an EMPTY directory inside it as
