@@ -13,6 +13,7 @@
 #   TF12 one slice of a GitHub repository, as a trigger server starts it.
 #   TF13 every capability of the code this replaced is in the guide with the leg that covers it, and that code is gone.
 #   TF15 a service recorded at its HTTP edge and replayed on a second one: the difference is shown and no secret is kept.
+#   TF16 the same service asked twice: a field it changes by itself is named and left out, every other change still counts.
 #
 # Planted defects used to prove this test can fail (each reverted afterwards):
 #   1. inventory.ts takeInventory(dir, commit): read o.repoDir instead of the checkout of the commit: TF1 "it reads the commit, not the folder".
@@ -344,6 +345,55 @@ next.stop(true);
 has "TF15 one exchange is recorded and the changed status is the difference" "$out" "1 0 1 GET /orders/7"
 has "TF15 the difference is one plain line" "$out" "status 200 became 500"
 has "TF15 no secret is in the cases file" "$out" "no secret"
+# TF16: the old service is asked twice. Plants: pass() without the second fetch (the first row); sameValue returning true for a field both old answers agree on (the second);
+# the second ask for a POST too (the count); a plain text body left out as a whole (the text row).
+out="$(cd "$ROOT" && bun -e '
+import { readFileSync } from "node:fs";
+import { recordEdge, replayEdge } from "./loki-ts/src/transform/edge.ts";
+let n = 0, posts = 0;
+const row = (o) => Response.json({ id: 7, at: `t${++n}`, items: [{ sku: "a", seen: n }], ...o });
+const old = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (q) => { if (q.method === "POST") { posts++; return row({}); } return new URL(q.url).pathname === "/text" ? new Response(`now ${++n}`) : row({}); } });
+let mode = {}, auth = "";
+const next = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (q) => { auth = q.headers.get("authorization") ?? ""; return new URL(q.url).pathname === "/text" ? new Response(`now ${++n}`) : row(mode); } });
+const serve = async (file, send) => {
+  const free = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") }), port = free.port, stop = new AbortController();
+  free.stop(true);
+  const done = recordEdge({ old: `http://127.0.0.1:${old.port}`, port, out: file, signal: stop.signal });
+  await Bun.sleep(200);
+  await send(`http://127.0.0.1:${port}`);
+  stop.abort();
+  return done;
+};
+const dir = process.argv[1], play = (file, headers) => replayEdge({ cases: file, next: `http://127.0.0.1:${next.port}`, headers });
+await serve(`${dir}/get`, (u) => fetch(`${u}/orders/7`));
+const a = await play(`${dir}/get`, { authorization: "Bearer not-a-real-one" });
+console.log("volatile", a.same, a.differ, (a.varied ?? []).join("; "), auth === "Bearer not-a-real-one" && !readFileSync(`${dir}/get`, "utf8").includes("not-a-real-one"));
+const tries = [];
+for (mode of [{ id: 8 }, { at: undefined }, { at: 5 }, { extra: 1 }, { items: [] }, { items: [{ sku: "b", seen: 1 }] }]) tries.push((await play(`${dir}/get`)).differ);
+console.log("real", tries.join(""));
+mode = {};
+await serve(`${dir}/text`, (u) => fetch(`${u}/text`));
+const t = await play(`${dir}/text`);
+console.log("text", t.differ, t.first_diff);
+await serve(`${dir}/post`, (u) => fetch(`${u}/orders`, { method: "POST", body: "{}" }));
+console.log("posts", posts, (await play(`${dir}/post`)).differ);
+old.stop(true);
+next.stop(true);
+' "$(mktemp -d "$T/edge.XXXXXX")" 2>&1)"
+has "TF16 a field the old service changes by itself is named and not counted as a difference; a header is sent and not kept" "$out" "volatile 1 0 GET /orders/7 at; GET /orders/7 items[].seen true"
+has "TF16 every other change is still a difference: a value, a field gone, another kind, a field added, a shorter list, a value beside a changing one" "$out" "real 111111"
+has "TF16 a text that changes each time is never called the same" "$out" "text 1 GET /text"
+has "TF16 a request that is not a read is sent to the old service once" "$out" "posts 1 1"
+E16="$(cd "$(mktemp -d "$T/edge.XXXXXX")" && pwd -P)"
+edge16() { (cd "$E16" && HOME="$E16" LOKI_DATA_DIR="$E16/data" bash "$ROOT/bin/loki" modernize edge "$@" 2>&1 < /dev/null); }
+out="$(edge16 replay --new http://127.0.0.1:9 --header not-a-real-secret)"
+case "$out" in *not-a-real-secret*) bad "TF16 a header that cannot be read is repeated: $out" ;; *) has "TF16 a header that cannot be read is refused and not repeated on the screen" "$out" '--header must be "Name: value"' ;; esac
+D16="$E16/data/transform/edge/$(printf '%s' "$E16" | python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest()[:16])')"
+mkdir -p "$D16" && printf '%s' '{"old":"http://old.invalid","next":"http://new.invalid","id":"x","at":"now","result":{"cases":1,"same":1,"differ":0,"first_diff":null,"varied":["GET /orders/7 at"]}}' > "$D16/edge.json"
+out="$(edge16 show)"
+has "TF16 the command lists what was not compared, under the count" "$out" "1 of 1 answers the same
+Not compared, because the old service changes them by itself. Look at these yourself:
+  GET /orders/7 at"
 
 rows="$(sed -n '/^## What it did before/,/^## /p' "$G" | grep '^| [A-Z]' | grep -vc '^| Before')"
 [ "$rows" -ge 15 ] && ok "TF13 the guide lists $rows capabilities of the code this replaced" || bad "TF13 only $rows capabilities listed"

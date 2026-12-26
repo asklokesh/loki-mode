@@ -24,8 +24,11 @@ export const USAGE = `Usage:
   loki modernize cutover <slice> --target T [--yes T] [--health-url URL [--health-match STR]] [--env-file FILE] [--deploy-target NAME] [--id <id>]
   loki modernize rollback <slice> --target T [--yes T] [...]     the old code runs again on that target
   loki modernize unit --repo <owner/name> --ref <ref> --unit <slice or file> [--mid <id>] [--target <target>]
-  loki modernize edge record --old <address> --port N             a service in any language: keep what it answers, through 127.0.0.1:N, until Ctrl-C
-  loki modernize edge replay --new <address>                     really send the recorded requests, POST too, to the new service and show what differs; use a test address
+  loki modernize edge record --old <address> --port N             a service in any language: keep what it answers, through 127.0.0.1:N, until Ctrl-C. A GET is asked twice: a field
+                                                                 the old service changes by itself, a time or an id, is then named and not compared
+  loki modernize edge replay --new <address> [--header "Name: value"]
+                                                                 really send the recorded requests, POST too, to the new service and show what differs; use a test address.
+                                                                 --header goes with every request, for a sign-in, and is kept nowhere; give it more than once for more
   loki modernize edge show                                       the recording of this folder and its last replay
 
 <target> is what the new code should be, in your words: "python3", "a Go service", "TypeScript on Node 22".
@@ -37,7 +40,7 @@ const REMOVED: Readonly<Record<string, string>> = {
   "--workers": "slices are built one after another on one branch, so each commit that is deployed has its own receipt",
   "--remote": "it was read and never used. Loki's workers take whole runs: loki queue work",
 };
-const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port"]);
+const VALUES = new Set(["--to", "--budget", "--provider", "--resume", "--cases", "--id", "--from", "--target", "--yes", "--health-url", "--health-match", "--env-file", "--deploy-target", "--repo", "--ref", "--unit", "--mid", "--old", "--new", "--port", "--header"]);
 const SWITCHES = new Set(["--assess", "--dry-run", "--no-pr", "--json"]);
 
 export interface Parsed { words: string[]; values: Record<string, string>; on: Set<string> }
@@ -50,7 +53,7 @@ export function parse(args: readonly string[]): Parsed | string {
     else if (VALUES.has(a)) {
       const v = args[++i];
       if (v === undefined || v === "" || v.startsWith("--")) return `${a} needs a value`;
-      out.values[a] = v;
+      out.values[a] = a === "--header" && out.values[a] !== undefined ? `${out.values[a]}\n${v}` : v;
     } else if (a.startsWith("-")) return `unknown flag: ${a}`;
     else out.words.push(a);
   }
@@ -173,7 +176,7 @@ async function edge(args: readonly string[]): Promise<number> {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(kept, `${JSON.stringify(next)}\n`, { mode: 0o600 });
   };
-  const counted = (r: EdgeResult): string => `${r.same} of ${r.cases} answers the same${r.first_diff ? `\nFirst difference: ${r.first_diff}` : ""}\n`;
+  const counted = (r: EdgeResult): string => `${r.same} of ${r.cases} answers the same${r.first_diff ? `\nFirst difference: ${r.first_diff}` : ""}${r.varied?.length ? `\nNot compared, because the old service changes them by itself. Look at these yourself:\n${r.varied.map((f) => `  ${f}`).join("\n")}` : ""}\n`;
   if (word === "show") {
     if (!was.old) return fail("nothing is recorded from this folder; start with: loki modernize edge record --old <address> --port N", 1);
     process.stdout.write(`Recorded from ${was.old} in ${cases}\n${was.result ? `Replayed on ${was.next} at ${was.at}: ${counted(was.result)}` : "Not replayed yet.\n"}`);
@@ -199,8 +202,14 @@ async function edge(args: readonly string[]): Promise<number> {
   if (word !== "replay") return fail(`edge: record, replay or show\n${USAGE}`);
   const next = address(p.values["--new"]);
   if (next === null) return fail("edge replay: --new must be an http or https address");
+  const headers: Record<string, string> = {};
+  for (const line of (p.values["--header"] ?? "").split("\n").filter(Boolean)) {
+    const m = /^([\w-]+):\s*(.+)$/.exec(line);
+    if (!m) return fail('edge replay: --header must be "Name: value"'); // the value is not repeated: it can be a secret
+    headers[m[1]!.toLowerCase()] = m[2]!;
+  }
   if (!was.old || !existsSync(cases)) return fail("edge replay: nothing is recorded from this folder", 1);
-  const result = await replayEdge({ cases, next });
+  const result = await replayEdge({ cases, next, headers });
   if (result.cases === 0) return fail("edge replay: the recording holds no exchange", 1);
   const id = makeTransformId();
   keep({ old: was.old, next, id, at: new Date().toISOString(), result });
@@ -211,11 +220,12 @@ async function edge(args: readonly string[]): Promise<number> {
     if (!repo) process.stderr.write("Not sent to the Hub: this folder has no origin; name it with --repo owner/name\n");
     else {
       // Counts only: the recorded and new bodies stay on this machine.
-      const first_diff = result.first_diff?.replace(/: body .*$/s, ": the answer body differs") ?? null;
+      const { varied, ...counts } = result;
+      const first_diff = result.first_diff?.replace(/: body .*$/s, ": the answer body differs") ?? (varied.length ? `None in what was compared; ${varied.length} field(s) the old service changes by itself were not` : null);
       const sent = await fetch(`${url}/v1/edge`, {
         method: "PUT",
         headers: { ...hubHeaders(process.env, url), "content-type": "application/json" },
-        body: JSON.stringify({ repo, id, ...result, first_diff, old_address: was.old, new_address: next }),
+        body: JSON.stringify({ repo, id, ...counts, first_diff, old_address: was.old, new_address: next }),
       }).catch(() => null);
       if (!sent?.ok) process.stderr.write(`Not sent to the Hub: ${sent ? `it answered ${sent.status}${connectAgain(process.env, url, sent.status)}` : `nothing answers at ${url}`}\n`);
     }

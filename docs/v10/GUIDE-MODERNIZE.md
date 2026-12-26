@@ -204,6 +204,19 @@ The new code of a Python function is Python.
 Exit codes: 0 when every slice got as far as asked, 1 when one did not, 2 when
 nothing could start.
 
+## A service in any language, at its HTTP edge
+
+`loki modernize edge record --old <address> --port N` passes your requests to the
+old service and keeps its answers. `edge replay --new <address>` sends the same
+requests to the new one and says how many answers are the same.
+
+- A GET is asked twice while it is recorded. A JSON field that differs between
+  the two old answers, a time or an id, is named under the count and not compared;
+  it must still be there with the same kind of value. Record again to get this for
+  a recording made before.
+- A text or page that changes on every request is reported as a difference.
+- `--header "Name: value"` on the replay is sent with every request and kept nowhere.
+
 ## What it did before
 
 The code of 12.1.0 behind this command (`engine10/modernize`) was replaced and
