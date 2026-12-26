@@ -182,6 +182,45 @@ await row("H22 reading the page makes no record of the repository", async () => 
     eq([r.status, r.json.reviewer_scores, existsSync(join(fresh, ".loki", "repos"))], [200, null, false], "read");
   } finally { process.env["HOME"] = held; }
 });
+// a note with a yes: what it replaces, and the yes taken back. The store is the real one, under the home of this run.
+const { lessonsPath, loadLessons, retrieveLessons, textSha } = await import(join(ROOT, "loki-ts/src/util/pr_lessons.ts"));
+const stored = (id: string, n: number, text: string, state: string) => ({ id, text, source: { pr: `acme/api#${n}`, pr_url: `https://github.com/acme/api/pull/${n}`, comment_url: "", kind: "review_comment", author: "c" }, learned_at: "2026-12-01T00:00:00Z", uses: [], approval: { state, text_sha256: textSha(text) } });
+const OLDER = "prl-00000000000a", NEWER = "prl-00000000000b", oldText = "Return the divide error as a value", newText = "Throw the divide error, never return it";
+const seedNotes = (): void => writeFileSync(lessonsPath(repoDir), JSON.stringify({ version: 2, lessons: [stored(OLDER, 51, oldText, "approved"), stored(NEWER, 52, newText, "proposed")] }));
+const learnt = async (): Promise<any> => (await api("GET", "/v1/learning?repo=acme/api", OWNER)).json;
+const yes = (body: Record<string, unknown>, tok = OWNER) => api("POST", `/v1/learning/reviews/${NEWER}/approve`, tok, { repo: "acme/api", ...body });
+const readByRuns = (): string => { process.env["LOKI_PR_LESSONS"] = "1"; try { return retrieveLessons(repoDir, "the divide error", 20).map((l: { id: string }) => l.id.slice(-1)).sort().join(""); } finally { delete process.env["LOKI_PR_LESSONS"]; } };
+await row("H23 a yes names the older note it replaces: that one is listed as replaced and by which words, and no run reads it", async () => { // plant: the approve route calls approveLesson with no `said`
+  seedNotes();
+  eq([(await learnt()).approved.map((n: any) => [n.id, n.read, n.say]), readByRuns()], [[[OLDER, true, "Later runs read it."]], "a"], "before");
+  const unknown = await yes({ shown: textSha(newText), replaces: ["prl-ffffffffffff"] });
+  eq([unknown.status, loadLessons(repoDir)[1].approval.state], [409, "proposed"], "a note that is not listed");
+  const r = await yes({ shown: textSha(newText), replaces: [OLDER] });
+  eq([r.status, r.json.say], [200, "Approved. Later runs here are told this once, at their start. The older note is kept, and no run reads it."], "press");
+  eq((await learnt()).approved.map((n: any) => [n.id, n.read, n.say]), [[OLDER, false, `Replaced by: "${newText}". No run reads this one.`], [NEWER, true, `Later runs read it. It replaces: "${oldText}".`]], "listed");
+  eq(readByRuns(), "b", "read by runs");
+});
+await row("H24 the yes is taken back by a person only: the note waits again and the older one is read again", async () => { // plant: takeBackYes answers with no takeBackApproval
+  const agent = mintAgentToken(SHA, { v: 1, run: "r1", session: "it1", for: "ada", exp: Math.floor(Date.now() / 1000) + 600, role: "builder" });
+  eq([(await yes({ undo: true }, agent)).status, readByRuns()], [403, "b"], "agent");
+  const r = await yes({ undo: true });
+  eq([r.status, r.json.say], [200, "Taken back. The note waits for a yes again, and no run reads it until then. The older note it replaced is not replaced any more."], "press");
+  const now = await learnt();
+  eq([now.approved.map((n: any) => [n.id, n.read]), now.review_notes.map((n: any) => n.id), readByRuns()], [[[OLDER, true]], [NEWER], "a"], "after");
+  eq([rows().at(-1)!.kind, rows().at(-1)!.result, (await yes({ undo: true })).status], ["learning.review.take_back", "ok", 409], "audit row, and a second press");
+});
+await row("H25 a yes may carry an end: the list says when it ends or why no run reads it, and a word that is no end is refused", async () => { // plant: saidWith leaves `until` out
+  seedNotes();
+  const no = await yes({ shown: textSha(newText), until: "soon" });
+  eq([no.status, no.json.error.startsWith("Not approved: an end is a day"), loadLessons(repoDir)[1].approval.state], [409, true, "proposed"], "no end");
+  const r = await yes({ shown: textSha(newText), until: "2999-01-31" });
+  eq([r.status, r.json.say], [200, "Approved. Later runs here are told this once, at their start. Its last day is 2999-01-31."], "press");
+  eq((await learnt()).approved[1].say, "Later runs read it. Its last day is 2999-01-31.", "ahead");
+  const ls = loadLessons(repoDir); ls[1].approval.until = { date: "2026-01-31" }; ls[0].approval.until = { package: "widget", version: "19" };
+  writeFileSync(lessonsPath(repoDir), JSON.stringify({ version: 2, lessons: ls }));
+  eq((await learnt()).approved.map((n: any) => [n.read, n.say]), [[true, "Later runs read it. Its end, widget@19, cannot be read (no manifest at the root of this project names the package), so runs still read it."], [false, "Ended: its last day was 2026-01-31. No run reads it."]], "unread and past");
+  eq(readByRuns(), "a", "read by runs");
+});
 await row("H9 the routes each have a scope row", async () => {
   eq((ROUTE_SCOPES as [string, string, string][]).filter(([, p]) => p.startsWith("/v1/learning")), [
     ["GET", "/v1/learning", "runs:read"],

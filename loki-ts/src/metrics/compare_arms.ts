@@ -1,5 +1,5 @@
 // #773 / #772: does a brief input measurably help? Compares the recorded runs of one repository with and without shared knowledge
-// (.loki-knowledge/, knowledge-read.json) or with and without the earlier-outcomes block (outcomes-brief.json): label, cost, time, fix rounds,
+// (.loki-knowledge/, knowledge-read.json), the earlier-outcomes block (outcomes-brief.json) or lessons in the brief (lessons-injected.json): label, cost, time, fix rounds,
 // and what later happened to the pull request (outcomes.jsonl). New file: no module owns comparing recorded runs by a brief input (improve_loop.ts
 // compares its own candidate trials on its own ledger). Reads only the repository record (runs.jsonl, the run copies under runs/<id>/,
 // outcomes.jsonl); no model call, no network call; it never changes a label, a switch or a default. It states numbers, never that an input helps.
@@ -16,7 +16,12 @@ export const comparisonId = (env: NodeJS.ProcessEnv = process.env): string | nul
  *  plain counts and medians, not a significance test. */
 export const MIN_PER_ARM = 5, MIN_PAIRS = 5;
 
-export type Input = "knowledge" | "outcomes";
+export type Input = "knowledge" | "outcomes" | "lessons";
+export const INPUTS: Record<Input, { file: string; title: string; name: string }> = {
+  knowledge: { file: "knowledge-read.json", title: "Shared knowledge", name: "shared knowledge" },
+  outcomes: { file: "outcomes-brief.json", title: "Earlier-outcomes block", name: "the earlier-outcomes block" },
+  lessons: { file: "lessons-injected.json", title: "Lessons in the brief", name: "lessons in the brief" },
+};
 /** Which arm a run is in: with (the input reached its brief), off (switched off for the run), none (on but nothing to read), unknown (no record). */
 export type Arm = "with" | "off" | "none" | "unknown";
 export interface ArmRun { run_id: string; issue: number | null; arm: Arm; comparison: string | null; label: string | null; finished: boolean; usd: number | null; seconds: number | null; fix_rounds: number; outcome: RunOutcome | null }
@@ -25,12 +30,17 @@ const readJson = (p: string): Record<string, unknown> | null => { try { const j:
 /** The arm of one run copy for an input, from the file the run wrote at implement. A run from before that file (knowledge only) is "with" when its
  *  knowledge.pack event says committed facts were kept, else unknown: an older run cannot tell switched off from nothing to read. */
 export function armOf(input: Input, runCopy: string, events: readonly EventEnvelope[] = []): { arm: Arm; comparison: string | null } {
-  const j = readJson(join(runCopy, input === "knowledge" ? "knowledge-read.json" : "outcomes-brief.json"));
+  const j = readJson(join(runCopy, INPUTS[input].file));
   if (!j) {
     const kept = (events.findLast((e) => e.type === "knowledge.pack")?.data as { committed?: { kept?: unknown } } | undefined)?.committed?.kept;
     return { arm: input === "knowledge" && typeof kept === "number" && kept > 0 ? "with" : "unknown", comparison: null };
   }
   const comparison = typeof j["comparison_id"] === "string" && COMPARE_ID_RE.test(j["comparison_id"]) ? j["comparison_id"] : null;
+  if (input === "lessons") { // a lesson on trial reaches the brief with the switch off, so what was given is read first; a worked example alone is no lesson
+    const given = Array.isArray(j["ids"]) ? j["ids"].length - (typeof j["worked"] === "string" ? 1 : 0) : 0;
+    if (given > 0) return { arm: "with", comparison };
+    if (typeof j["switch"] !== "string") return { arm: "unknown", comparison };
+  }
   if (j["off"] === true || j["switch"] === "off") return { arm: "off", comparison };
   const some = (k: string): boolean => typeof j[k] === "number" && (j[k] as number) > 0;
   return { arm: some("bytes") || some("files") ? "with" : "none", comparison }; // files: what of the folder was in the checkout; bytes: an older run, and the outcomes brief
@@ -84,7 +94,7 @@ export function compare(input: Input, repo: string, all: { runs: ArmRun[]; noCop
     if (a.finished === b.finished) pairs.same++; else if (a.finished) pairs.with_better++; else pairs.without_better++;
   }
   const ws = armStats(w), wos = armStats(wo), enough = ws.n >= MIN_PER_ARM && wos.n >= MIN_PER_ARM, enoughPairs = pairs.n >= MIN_PAIRS;
-  const name = input === "knowledge" ? "shared knowledge" : "the earlier-outcomes block";
+  const { name } = INPUTS[input];
   const verdict = enough || enoughPairs
     ? `Measured over ${ws.n} runs with ${name} and ${wos.n} without; only the ${pairs.n} pair${pairs.n === 1 ? "" : "s"} ran the same issue, the arm totals mix different issues and times. These are counts and medians, not a significance test; read them, do not take them as proof.`
     : `Too few runs to say anything about ${name}: ${ws.n} with and ${wos.n} without (${pairs.n} pair${pairs.n === 1 ? "" : "s"}); at least ${MIN_PER_ARM} in each arm, or ${MIN_PAIRS} pairs, are needed, because with fewer one run moves the finish rate by 20 points or more.`;
@@ -95,18 +105,19 @@ export function compare(input: Input, repo: string, all: { runs: ArmRun[]; noCop
 const pct = (x: number | null): string => (x === null ? "-" : `${Math.round(x * 100)}%`), money = (x: number | null): string => (x === null ? "-" : `$${x.toFixed(2)}`), secs = (x: number | null): string => (x === null ? "-" : `${Math.round(x / 60)} min`), num1 = (x: number | null): string => (x === null ? "-" : x.toFixed(1));
 export function renderComparison(c: Comparison): string {
   const row = (name: string, s: ArmStats): string => `  ${name.padEnd(8)} runs ${String(s.n).padStart(3)}  finished ${pct(s.finish_rate).padStart(4)} (${s.finished})  median cost ${money(s.median_usd)} (${s.priced} priced)  median time ${secs(s.median_seconds)}  fix rounds ${num1(s.mean_fix_rounds)}  merged as delivered ${s.merged_as_delivered} of ${s.outcomes_read} read`;
-  return [`${c.input === "knowledge" ? "Shared knowledge" : "Earlier-outcomes block"} in ${c.repo}:`, row("with", c.with), row("without", c.without),
+  return [`${INPUTS[c.input].title} in ${c.repo}:`, row("with", c.with), row("without", c.without),
     `  without = ${c.without_off} switched off + ${c.without_none} with nothing to read; ${c.unknown} run${c.unknown === 1 ? "" : "s"} recorded nothing about it (older versions); ${c.no_copy} without a run copy`,
     `  pairs (same LOKI_COMPARE_ID): ${c.pairs.n}; with finished and without did not: ${c.pairs.with_better}; the other way: ${c.pairs.without_better}; same: ${c.pairs.same}`,
+    ...(c.input === "lessons" ? ["  the approved notes in .loki-knowledge/reviews/ are there in both arms: this compares only what the brief carried"] : []),
     c.verdict].join("\n") + "\n";
 }
-/** `loki runs --compare knowledge|outcomes [--json]`: the comparison for this folder's repository record. Exit 0 always (information); 1 on a bad input name. */
+/** `loki runs --compare knowledge|outcomes|lessons [--json]`: the comparison for this folder's repository record. Exit 0 always (information); 1 on a bad input name. */
 export function runCompare(input: string, json: boolean, o: { repoDir?: string; env?: NodeJS.ProcessEnv; out?: (s: string) => void } = {}): number {
   const out = o.out ?? ((s: string) => { process.stdout.write(s); }), env = o.env ?? process.env;
-  if (input !== "knowledge" && input !== "outcomes") { process.stderr.write("loki runs: --compare takes knowledge or outcomes\n"); return 1; }
+  if (!Object.hasOwn(INPUTS, input)) { process.stderr.write("loki runs: --compare takes knowledge, outcomes or lessons\n"); return 1; }
   let record: string, repo: string;
   try { const id = repoId(o.repoDir ?? process.cwd()); record = recordDir(id, env); repo = id.key; } catch { out("No comparison: this folder's repository has no record.\n"); return 0; }
-  const c = compare(input, repo, armRuns(record, input));
+  const c = compare(input as Input, repo, armRuns(record, input as Input));
   out(json ? `${JSON.stringify(c)}\n` : renderComparison(c));
   return 0;
 }
