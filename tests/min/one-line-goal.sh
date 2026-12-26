@@ -380,6 +380,37 @@ console.log([on.followUp, off.followUp, t.work.map((w) => w.number).join("+"), t
     && ok "follow-up: on by default and off with --no-follow-up; only a same-repository pull request on a loki/<run> head is answered; one carrying PR Steward's label is set aside; a changed check or mergeable state changes the print; the command is loki address --post with the seen file; a failing answer is tried a bounded number of times and never leaves more than one clone" \
     || bad "follow-up gave: $FU"
 
+# STACK-BASE: a stacked pull request goes into the parent's target once the parent has merged. A stand-in gh holds the pull requests and records every edit. Rows: the
+# parent merged; it is still open; it was closed; a parent that went into a parent that merged too, and into one still open; the base is no loki/* branch (GitHub did it);
+# GitHub did it between the list and the look; a person changed the base before; a person force-pushed; the body without Loki's mark; the body that names another base;
+# the only merged parent is a fork's; gh cannot read the history. Fields: the edits of each row, then every other gh command that writes or pushes (none).
+# Plants: drop the events test (rows 8 and 9 edit); drop the isCrossRepository test (row 12 edits); return into[0] at the first step (rows 4 and 5 edit to loki/a).
+SB="$(cd "$ROOT/loki-ts" && bun -e '
+import { followUpTargets, retargetStacked } from "./src/commands/issues_watch.ts";
+const O = "a".repeat(40), pr = (state, base, o = {}) => ({ state, headRefName: "", baseRefName: base, isCrossRepository: false, ...o });
+const LINE = "<!-- loki-result e10-kid -->\n\nStacked on `loki/e10-b`: review and merge that pull request first.\n", other = [];
+const go = (o) => {
+  const edits = [], base = o.base ?? "loki/e10-b", heads = { "loki/e10-b": [pr("MERGED", "main")], ...o.heads };
+  const gh = (_c, argv) => {
+    const a = argv.join(" "), json = (x) => ({ code: 0, out: JSON.stringify(x) });
+    if (a.startsWith("pr list") && a.includes("--head")) { const h = argv[argv.indexOf("--head") + 1]; return json((heads[h] ?? []).map((x) => ({ ...x, headRefName: h }))); }
+    if (a.startsWith("pr list")) return json([{ number: 7, headRefName: "loki/e10-kid", baseRefName: base, headRefOid: O, labels: [], isCrossRepository: false }]);
+    if (a.startsWith("api") && !/-X|--method|-f |-F /.test(a)) return o.noHistory ? { code: 1, out: "" } : { code: 0, out: ["committed", "labeled", ...(o.events ?? [])].join("\n") };
+    if (a.startsWith("pr view")) return json({ state: "OPEN", baseRefName: o.now ?? base, body: o.body ?? LINE });
+    if (a.startsWith("pr edit")) { edits.push(argv.slice(2).join(" ")); return { code: 0, out: "" }; }
+    other.push(a); return { code: 1, out: "" };
+  };
+  retargetStacked("acme/calc", followUpTargets({ slug: "acme/calc" }, gh).work, () => {}, gh);
+  return edits.join("+") || "-";
+};
+const A = "loki/e10-a", up = [pr("MERGED", A)];
+console.log([go({}), go({ heads: { "loki/e10-b": [pr("OPEN", "main")] } }), go({ heads: { "loki/e10-b": [pr("CLOSED", "main")] } }), go({ heads: { "loki/e10-b": up, [A]: [pr("MERGED", "dev")] } }), go({ heads: { "loki/e10-b": up, [A]: [pr("OPEN", "dev")] } }),
+  go({ base: "main" }), go({ now: "main" }), go({ events: ["base_ref_changed"] }), go({ events: ["head_ref_force_pushed"] }), go({ body: LINE.split("\n").slice(1).join("\n") }), go({ body: LINE.replace("e10-b`", "e10-x`") }),
+  go({ heads: { "loki/e10-b": [pr("MERGED", "main", { isCrossRepository: true })] } }), go({ noHistory: true }), `other:${other.length}`].join(","));' 2>&1)"
+[ "$SB" = "7 --repo acme/calc --base main,-,-,7 --repo acme/calc --base dev,-,-,-,-,-,-,-,-,-,other:0" ] && grep -qF 'retargetStacked(a.slug, t.work, say);' "$ROOT/loki-ts/src/commands/issues_watch.ts" \
+    && ok "stacked base: the watch sends a pull request Loki stacked into the target of its merged parent, once, and leaves one whose parent has not merged, whose base GitHub or a person changed, that a person force-pushed or that is not Loki's own" \
+    || bad "stacked base gave: $SB"
+
 # --- ONE-PR WATCH: `loki address owner/repo#N --watch` follows one pull request from fresh clones until it is merged or closed ------------------
 # Behaviour, through runPrWatch with the pull request read, the pass, the wait and the clock injected. Fields: 1 parse (--watch alone does not post,
 # --post does, --interval 5 is refused, a pull URL parses); 2 prWatchView (merged and closed end, a Loki head is work, a feature head is refused, PR

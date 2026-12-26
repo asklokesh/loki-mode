@@ -114,7 +114,13 @@ has() {
     case "$2" in *"$3"*) ok "$1" ;; *) bad "$1 (missing: $3)" ;; esac
 }
 
+# The tree a run started on: its commit and its build folder (a build puts a new dist/ in the old one's place). A checkout or a build in this worktree while a
+# suite runs takes the program away under it, and its rows then fail for no fault of the code. Said at the end; it changes no result.
+_min_tree() { echo "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null) $(ls -di "$ROOT/loki-ts/dist" 2>/dev/null | awk '{print $1}')"; }
+_min_tree0="$(_min_tree)"
+
 finish() {
+    [ "$(_min_tree)" = "$_min_tree0" ] || printf '  NOTE: the commit or loki-ts/dist of %s changed while this suite ran, so its failures say nothing about the code: run it again on a tree nobody touches\n' "$ROOT"
     printf '%s: %s passed, %s failed\n' "$_min_name" "$_min_pass" "$_min_fail"
     [ "$_min_fail" -eq 0 ] && [ "$_min_pass" -gt 0 ]
 }
