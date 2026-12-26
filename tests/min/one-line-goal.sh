@@ -463,6 +463,43 @@ PW_WANT="false|true|string|9|300,ended|ended|work|refused|steward|unreadable,0|1
     && ok "one-PR watch: --watch alone pushes and posts nothing and --post does; merged or closed ends it, an unreadable first read exits 1, a pull request Loki did not open exits 2, PR Steward's label steps aside, --once reports a failed pass, one state is answered once, 7 days end it, a second live watch is refused in its own root; the hand-off names it for a github.com pull request only" \
     || { bad "one-PR watch gave: $PW"; printf '    want: %s\n' "$PW_WANT"; }
 
+# --- FOLLOW AFTER START: a start at a person's terminal goes on watching the pull request it opened (commands/issues_watch.ts followStart) -----
+# The watch is a stand-in. Fields: 1 a terminal start: --no-follow gone, the PR its run noted is watched with --post, the spend line and provider of
+# the start reach the watch, its one line says it costs money and how to stop, the marker is gone after; 2 no terminal, CI, LOKI_NONINTERACTIVE, a
+# Hub or queue start: nothing set, nothing watched; 3 --no-follow, --no-pr, --json, pr.follow: false: nothing watched; 4 cancelled or stopped at the
+# spend line: nothing watched; 5 no pull request, or one not on github.com: nothing watched; 6 a live watch of the repository covers it; 7 a run of a
+# following start decides nothing and only notes its pull request; 8 the task after -- is not read as a flag; 9 the hand-off says it is followed.
+# Plants: drop the tty test (2); drop the code test (4); drop the liveMark test (6); drop `env[OPENED_PRS_ENV] ||` (7).
+mkdir -p "$T/fol/home" "$T/fol/off" "$T/fol/on" "$T/fol/watch"; printf 'pr:\n  follow: false\n' > "$T/fol/off/loki.yaml"
+FOL="$(cd "$ROOT/loki-ts" && HOME="$T/fol/home" FD="$T/fol" bun -e '
+import { followStart, noteOpenedPr, followsAfter, OPENED_PRS_ENV } from "./src/commands/issues_watch.ts";
+import { renderHandoff, composeHandoff } from "./src/util/run_summary.ts";
+const fs = await import("node:fs"), D = process.env.FD, PR = "https://github.com/acme/calc/pull/7";
+const go = async (args, o = {}) => {
+  const env = { LOKI_WATCH_DIR: `${D}/watch`, ...o.env }, calls = [], said = [];
+  const f = followStart(args, env, { tty: o.tty ?? true, cwd: o.cwd ?? `${D}/on`, say: (s) => said.push(s), watch: async (a, d) => { calls.push({ a, d }); return 0; } });
+  const marked = env[OPENED_PRS_ENV]; noteOpenedPr(o.url === undefined ? PR : o.url, env); await f.after(o.code ?? 0);
+  return { args: f.args, calls, said, env, marked };
+};
+const a = await go(["fix it", "--max-cost", "2", "--provider=opencode"]), c = a.calls[0];
+const f1 = [a.calls.length, c.a.join(" "), c.d.env.LOKI_BUDGET_LIMIT, c.d.env.LOKI_PROVIDER, /costs money\. Ctrl-C stops it; --no-follow/.test(c.d.intro), a.env[OPENED_PRS_ENV] === undefined, fs.existsSync(a.marked)].join("|");
+const q = []; for (const o of [{ tty: false }, { env: { CI: "true" } }, { env: { LOKI_NONINTERACTIVE: "1" } }, { env: { LOKI_STARTED_BY: "queue:1" } }]) { const r = await go(["x"], o); q.push(`${r.calls.length}${r.marked ?? "-"}`); }
+const off = []; for (const [args, o] of [[["x", "--no-follow"]], [["x", "--no-pr"]], [["x", "--json"]], [["x"], { cwd: `${D}/off` }]]) { const r = await go(args, o); off.push(`${r.calls.length}${r.args.includes("--no-follow") ? "F" : ""}`); }
+const f4 = [(await go(["x"], { code: 130 })).calls.length, (await go(["x"], { code: 3 })).calls.length, (await go(["x"], { code: 6 })).calls.length].join("|");
+const f5 = [(await go(["x"], { url: null })).calls.length, (await go(["x"], { url: "https://ghe.example.com/a/b/pull/1" })).calls.length].join("|");
+fs.writeFileSync(`${D}/watch/acme__calc.watch.pid`, `${process.pid}\n`); const s = await go(["x"]); fs.rmSync(`${D}/watch/acme__calc.watch.pid`);
+const f6 = [s.calls.length, s.said.join("").includes("already covers")].join("|");
+const kid = `${D}/kid`, k = await go(["x"], { env: { [OPENED_PRS_ENV]: kid } });
+const f7 = [k.calls.length, fs.readFileSync(kid, "utf8").trim() === PR, followsAfter({ [OPENED_PRS_ENV]: "/dev/null" })].join("|");
+const f8 = followStart(["--no-follow", "--", "--no-follow"], {}, { tty: false }).args.join(" ");
+const hand = (following) => renderHandoff(composeHandoff({ following, repoDir: `${D}/on`, runId: "e10-x", events: [], outcome: "VERIFIED", prUrl: PR, usd: null, elapsedS: null, notProven: [] }));
+const f9 = [hand(true).includes("this loki start follows the pull request"), hand(true).includes("loki address acme/calc#7 --watch --post"), hand(false).includes("until merged): loki address acme/calc#7 --watch --post")].join("|");
+console.log([f1, q.join("|"), off.join("|"), f4, f5, f6, f7, f8, f9].join(","));' 2>&1)"
+FOL_WANT="1|acme/calc#7 --post|2|opencode|true|true|false,0-|0-|0-|0-,0|0|0|0,0|0|1,0|0,0|true,0|true|false,-- --no-follow,true|true|true"
+[ "$FOL" = "$FOL_WANT" ] \
+    && ok "follow after start: only a terminal start follows the github.com pull request its run opened, with the start's spend line; --no-follow, --no-pr, --json, pr.follow: false, a script, CI, the Hub or a queue, a cancelled or spend-stopped run, no pull request and a live watch of the repository follow nothing" \
+    || { bad "follow after start gave: $FOL"; printf '    want: %s\n' "$FOL_WANT"; }
+
 # ---- MW (Builder 2): mirror, base, lock, batch, caps and leases (tests/min/fixtures/managed-worktrees.ts, MW_SET=mirror) ----
 MWD="$T/mw"; mkdir -p "$MWD/shim" "$MWD/home"; mw_git="$(command -v git)"
 cat > "$MWD/shim/git" <<SH

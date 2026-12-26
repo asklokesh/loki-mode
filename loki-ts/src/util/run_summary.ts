@@ -141,7 +141,7 @@ export function assumedSection(assumptions: unknown, understand: Understood, rer
 export interface HandoffCheck { name: string; cmd: string; result: string; reason?: string; pre_red?: boolean }
 export interface HandoffHunk { file: string; line: number; added: number; removed: number; summary: string }
 export interface HandoffInput {
-  task: string; outcome: string; reason?: string | null; runId: string; branch?: string | null; prUrl?: string | null; draft?: boolean;
+  task: string; outcome: string; reason?: string | null; runId: string; branch?: string | null; prUrl?: string | null; draft?: boolean; following?: boolean /* this start goes on following the pull request */;
   checks: HandoffCheck[]; notProven: string[]; failures: string[]; requirements?: { id?: string; text?: string; status?: string }[] | null;
   filesChanged: number | null; insertions?: number | null; deletions?: number | null; hunks: HandoffHunk[];
   riskTier?: string | null; deferred?: string[]; usd: number | null; partialUsd?: number; measuredSessions?: number; totalSessions?: number;
@@ -247,7 +247,7 @@ export function renderHandoff(i: HandoffInput): string {
   if (notChecked.length > 8) L.push(`- +${notChecked.length - 8} more`);
   if (i.standards) L.push(...standardsLines(i.standards)); // D1: its own section, after Not checked; nothing in it is a check of the label
   if (i.filesChanged === 0 && !i.prUrl) L.push("", "## Decide", "Nothing to accept: the run committed no change.", ...(i.branch ? [`Cleanup: git branch -D ${i.branch}`] : [])); // FC-EMPTY-RUN-BRANCH-LEFT-CHECKED-OUT: the branch line shows only while the empty branch still exists
-  else L.push("", "## Decide", `Accept: ${d.accept}`, `Reject: ${d.reject}`, ...(d.follow ? [`Follow up (fixes red checks, review comments and conflicts until merged): ${d.follow}`] : []));
+  else L.push("", "## Decide", `Accept: ${d.accept}`, `Reject: ${d.reject}`, ...(d.follow ? [i.following ? `Follow up: this loki start follows the pull request while it runs in your terminal (red checks, review comments, conflicts). Once it has stopped: ${d.follow}` : `Follow up (fixes red checks, review comments and conflicts until merged): ${d.follow}`] : []));
   if (i.prUrl) L.push(`Merge: ${mergeText(i.merge)}`);
   return `${L.join("\n")}\n`;
 }
@@ -263,7 +263,7 @@ const hunkSummary = (diff: string): HandoffHunk[] => {
 };
 const branchExists = (repoDir: string, b: string): boolean => { try { safeGit(repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${b}`], { stdio: "ignore" }); return true; } catch { return false; } };
 const readJson = (p: string): unknown => { try { return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null; } catch { return null; } };
-export interface HandoffFacts { result?: RunEndResult; requirements?: HandoffInput["requirements"]; sinceMs?: number; repoDir: string; runId: string; events: EventEnvelope[]; outcome: string; reason?: string | null; prUrl?: string | null; draft?: boolean; usd: number | null; partialUsd?: number; retryUsd?: number | null; measuredSessions?: number; totalSessions?: number; elapsedS: number | null; notProven: string[]; task?: string; baseSha?: string | null; stats?: { files: number; ins: number; del: number } | null }
+export interface HandoffFacts { following?: boolean; result?: RunEndResult; requirements?: HandoffInput["requirements"]; sinceMs?: number; repoDir: string; runId: string; events: EventEnvelope[]; outcome: string; reason?: string | null; prUrl?: string | null; draft?: boolean; usd: number | null; partialUsd?: number; retryUsd?: number | null; measuredSessions?: number; totalSessions?: number; elapsedS: number | null; notProven: string[]; task?: string; baseSha?: string | null; stats?: { files: number; ins: number; del: number } | null }
 /** Compose from recorded state; every missing source degrades to "not recorded", never to a fabricated value. */
 export function composeHandoff(f: HandoffFacts): HandoffInput {
   const done = (s: string): Record<string, unknown> => (f.events.findLast((e) => e.type === "stage.completed" && e.stage === s)?.data ?? {}) as Record<string, unknown>;
@@ -301,7 +301,7 @@ export function composeHandoff(f: HandoffFacts): HandoffInput {
   const failed = f.events.filter((e) => e.type === "stage.failed").map((e) => `${e.stage} failed: ${String(e.data.reason ?? "no reason recorded")}`);
   return {
     task: f.task ?? String(done("intake").task ?? "").split("\n").find((l) => l.trim()) ?? "", outcome: f.outcome, reason: f.reason, runId: f.runId, branch: typeof started.branch === "string" && !(f.stats?.files === 0 && !branchExists(f.repoDir, started.branch)) ? started.branch : null,
-    prUrl: f.prUrl, draft: f.draft, checks, notProven: f.notProven, failures: failed, requirements: Array.isArray(rm?.requirements) ? rm.requirements : null,
+    prUrl: f.prUrl, draft: f.draft, ...(f.following ? { following: true } : {}), checks, notProven: f.notProven, failures: failed, requirements: Array.isArray(rm?.requirements) ? rm.requirements : null,
     filesChanged: f.stats?.files ?? null, insertions: f.stats?.ins ?? null, deletions: f.stats?.del ?? null, hunks, riskTier: risk ?? null, deferred,
     usd: f.usd, partialUsd: f.partialUsd, retryUsd: f.retryUsd, oddInputText: sumOddInput(join(f.repoDir, ".loki"), f.runId)?.text ?? null, measuredSessions: f.measuredSessions, totalSessions: f.totalSessions, elapsedS: f.elapsedS, interventions: count, interventionDetail: detail, merge, baseSha: f.baseSha,
     ...(standardsOf(f.events) ? { standards: standardsOf(f.events) } : {}),
