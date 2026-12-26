@@ -983,9 +983,14 @@ export function taskAsksFor(ctx: Pick<RunContext, "repoDir" | "baseSha">, f: str
   const said = (v: string): boolean => lines.some((l) => new RegExp(`(?<![\\w.])${escapeRegex(v)}(?![\\w])`).test(l));
   return gone.length > 0 && fresh.length > 0 && fresh.every(said);
 }
-/** A file a program may read: whatever is no code, no test and no documentation; no mark says who reads it. The manifests and locks of the packages, and what tells git or an editor how to work, are read by their tools. */
+/** A file a program may read: whatever is no code, no test and no documentation; no mark says who reads it. The manifests and locks of the packages, and what tells git or an editor how to work, are read by their tools: these, and a text of documentation, are data only where code or a test names them (namersOf), whatever folder they stand in. */
 const TOOL_FILE = /(?:^|\/)(?:package(?:-lock)?\.json|tsconfig[^/]*\.json|pnpm-[^/]*\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|uv\.lock|poetry\.lock|Cargo\.(?:toml|lock)|go\.(?:mod|sum|work|work\.sum)|requirements[^/]*\.txt|\.gitignore|\.gitattributes|\.editorconfig|LICENSE[^/]*|CODEOWNERS)$|(?:^|\/)(?:docs?|\.github|\.changeset|\.vscode|\.idea)\//i;
 const isData = (f: string): boolean => !holdsCode(f) && !isTestSidePath(f) && !/\.(?:mdx?|markdown|rst|adoc)$/i.test(f) && !/^(?:readme|changelog|changes|notice|authors|contributing)(?:\.txt)?$/i.test(basename(f)) && !TOOL_FILE.test(f);
+/** The files of code, tests too, that name `f` by its full name, or its folder as a text of its own (one that reads every file of it), on the change or on the commit before it. */
+function namersOf(repoDir: string, baseSha: string, f: string): string[] {
+  const dir = basename(dirname(f)), asks = [basename(f), ...(dir && dir !== "." ? [`${dir}"`, `${dir}'`, `${dir}/"`, `${dir}/'`, `${dir}/*`] : [])].flatMap((w) => ["-e", w]), found = (...at: string[]): string[] => { try { return safeGit(repoDir, ["grep", ...(at.length > 0 ? [] : ["--untracked"]), "-l", "-z", "-I", "-F", ...asks, ...at], { maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean); } catch { return []; /* no file names it */ } };
+  return [...new Set([...found(), ...found(baseSha).map((x) => x.slice(baseSha.length + 1))])].filter((x) => x !== f && (holdsCode(x) || isTestFile(x)));
+}
 /** Every file whose text names one of `files`, and every one that names those: who can read what they hold. A file that is named after its folder's role goes by its folder. */
 function readersOf(repoDir: string, files: readonly string[]): string[] {
   const out = new Set(files), asked = new Set<string>(), word = (f: string): string => { const b = basename(f).replace(/\.[^.]+$/, ""); return /\.go$/.test(f) || /^(?:index|mod|main|lib|__init__)$/.test(b) ? basename(dirname(f)) : b; };
@@ -1002,8 +1007,9 @@ function readersOf(repoDir: string, files: readonly string[]): string[] {
 async function redWithoutValue(ctx: RunContext, signal: AbortSignal, reds: readonly { test: TestRef; ids: readonly string[] }[], changed: readonly string[]): Promise<string[]> {
   const out: string[] = [], facts = reds.length > 0 ? outsideOf(ctx.repoDir, ctx.baseSha, "") : null; if (reds.length === 0) return out;
   // what the change does outside every function: a table, a limit, a setting, a file of data. Who runs it cannot be marked, so a test that names the file, or one that reads it, counts
-  const data = [...changed.filter((f) => isData(f)), ...(facts?.marked.files ?? []).filter((f) => outsideFunctions(f.path, f.base ?? "") !== outsideFunctions(f.path, f.head)).map((f) => f.path)], top = data.length > 0 ? readersOf(ctx.repoDir, data) : [];
-  if (facts?.marked.files.length === 0 && top.length === 0) return out;
+  const data = [...changed.filter((f) => isData(f)), ...(facts?.marked.files ?? []).filter((f) => outsideFunctions(f.path, f.base ?? "") !== outsideFunctions(f.path, f.head)).map((f) => f.path)], aside = changed.filter((f) => !holdsCode(f) && !isTestSidePath(f) && !isData(f)).map((f) => ({ f, by: namersOf(ctx.repoDir, ctx.baseSha, f) })).filter((x) => x.by.length > 0);
+  const from = [...data, ...aside.flatMap((x) => x.by.filter((b) => !isTestFile(b)))], top = from.length > 0 ? readersOf(ctx.repoDir, from) : [], direct = new Set(aside.flatMap((x) => x.by));
+  if (facts?.marked.files.length === 0 && top.length === 0 && direct.size === 0) return out;
   const tree = resultTree(ctx.repoDir), rev = facts && tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, for a test that was red before it") : null;
   for (const { test, ids } of reds) {
     const log = join(mkdtempSync(join(tmpdir(), "loki-red-")), "entered"), names = (files: readonly string[]): boolean => { let text = ""; try { text = readFileSync(join(ctx.repoDir, test.path), "utf8"); } catch { return true; } return files.some((f) => /\.rs$/.test(f) || (/\.go$/.test(f) && dirname(f) === dirname(test.path)) || new RegExp(`(?<![\\w-])${escapeRegex(basename(f).replace(/\.[^.]+$/, ""))}(?![\\w-])`).test(text)); };
@@ -1011,7 +1017,7 @@ async function redWithoutValue(ctx: RunContext, signal: AbortSignal, reds: reado
       const m = facts ? markBranches(facts.marked.files, log) : null, whole = m !== null && m.unread.length + facts!.marked.unread.length === 0;
       const r = rev && whole ? (await runOnTree(ctx, signal, { rev, tests: [test], deps: "checkout", prepare: (dir) => { for (const x of m!.texts) writeFileSync(join(dir, x.path), x.text); }, served: servedLikeCheck(ctx.repoDir, ctx.runDir, process.env, signal), only: (t, args) => onlyCases(t.runner, args, t.path, ids) ?? args }))?.[0] : undefined;
       const seen = r?.result === "fail" && ids.every((i) => r.ids.some((x) => x === i || x.endsWith(` > ${i}`) || i.endsWith(` > ${x}`))) ? enteredBy(log, []).whole : null; // another failure than the recorded one (a file git ignores is not in that copy) measured nothing
-      if (facts === null || names(top) || (seen === null ? names(facts.marked.files.map((f) => f.path)) : m!.branches.some((b) => b.fn !== undefined && seen.has(String(b.n))))) out.push(`${test.path}${ids.length > 0 ? ` (${ids.slice(0, 3).map((i) => i.split("::").pop()).join(", ")})` : ""} ${RED_NO_VALUE}`);
+      if (facts === null || names(top) || direct.has(test.path) || (seen === null ? names(facts.marked.files.map((f) => f.path)) : m!.branches.some((b) => b.fn !== undefined && seen.has(String(b.n))))) out.push(`${test.path}${ids.length > 0 ? ` (${ids.slice(0, 3).map((i) => i.split("::").pop()).join(", ")})` : ""} ${RED_NO_VALUE}`);
     } finally { rmSync(dirname(log), { recursive: true, force: true }); }
   }
   return out;
