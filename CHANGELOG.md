@@ -5,6 +5,38 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.99.0 - Fewer ways for a wrong change to read VERIFIED, and Loki looks at the pages a change touches
+
+### Changed
+- When every check from outside also passes on a near miss of the change (cut instead of rounded, before a limit instead of at it), Loki asks the separate checking session once for one value where the two differ. Without one the change reads NOT PROVEN, and the line says which value to add. This can take one more short session in a run.
+- A test that failed before the change, and whose failure shows no value, no longer passes over in silence: when it reaches what the change touches, the change reads NOT PROVEN and the test is named.
+- A lint or type check whose tool did not start holds the label at NOT PROVEN, never FAILED, and the line names how to install the tool. The switch that let a missing style check pass (`LOKI_E10_LINT_MISSING_DISCLOSE`) is gone: a wrong change could read VERIFIED through it.
+- A test run that reports a failure and ends as if it passed is never a pass.
+- Earlier license files named "Autonomi, Inc." as the owner. That was wrong. The licensor is Lokesh Mure, who publishes Loki Mode under the name Autonomi. What you may do with Loki Mode stays the same.
+
+### Fixed
+- An edited old test, a deleted example in the documentation of a function, and a Rust test switched off from the line above are now noticed.
+- Packages that use the changed one are found and tested in every kind of repository, also in a go.work without a require line.
+- A test run that passes and prints no count Loki can read can count: Loki makes what the changed functions give a little wrong in a copy, and the run has to notice each of them. JavaScript projects with a runner of their own gain by this.
+
+
+### Added
+- For a change that touches web pages, Loki starts the version before and the change, each once and from a copy, and opens the pages in a headless browser. A new console error, a failed request to the app, an empty page or a page wider than its window is told to the builder once, and shown to you as seen, not proven. It never holds a change and never earns the label.
+- A changed component or stylesheet leads to the pages that use it. A file that every page uses opens the front page and one page of each layout; the others are named as not looked at.
+- The receipt and the pull request say in one line which pages were looked at and in which state, and why one was not.
+- The reviewer gets the before and after pictures when its model takes images.
+
+### Fixed in the look at pages
+- When the browser closes by itself while a page is read, Loki opens it once more and names the reason if that fails too.
+
+### Limits
+- Loki starts your app for this only when `verify.start_app: true` stands in loki.yaml on your main branch, or inside a container. Otherwise the line says the pages were not looked at.
+- The look has to end 150 seconds before the run's time limit, so short runs skip it and say so.
+- A picture shows what the page shows. Loki keeps no picture of a page whose text held a secret it knows, but it cannot read a secret drawn in an image or on a canvas.
+- When Loki could not follow everything the app started, the line says that something may still run. Another program that lost its parent at that moment can cause the same line.
+- An app that needs a sign-in shows its sign-in page, and the line says so. Loki does not sign in for this look.
+- `loki modernize edge record`, from 13.96.0: a time that is the same in both answers because they came within one second is not seen as changing, and plain text pages with a changing part still count as different.
+
 ## v13.98.3 - A run no longer stands still while it asks git which files are ignored
 
 ### Fixed
