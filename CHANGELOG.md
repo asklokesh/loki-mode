@@ -5,6 +5,52 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.100.0 - A wrong change that repeats the request's own example no longer reads VERIFIED, and Loki follows the pull request it opens
+
+### Fixed
+- A wrong change could read VERIFIED when its proof tried only the values the request gives as examples and took them through a stand-in, such as a list of waits or a number inside the stand-in's own call. A proof step now counts as asking more than the example only when that is shown. Otherwise the change reads NOT PROVEN, and the line says what is missing.
+- A changed code file that the reviewer did not see holds the label at NOT PROVEN, and the receipt names each such file and why.
+- In JavaScript and TypeScript, a wrong limit in the body of a loop written on one line, and a wrong branch behind a comparison that looks like a type, could read VERIFIED. Both hold now.
+- Loki starts no fix round for a check that was red in the same way before the change, or for a hold where no check ran and failed.
+- Python cache files that a run made are removed before Loki measures, so one check does not load what an earlier one wrote. A cache file that was there before the run and was written over holds the label.
+- `loki doctor` said traces were sent when the receiver had refused them. It now names the answer, how many spans were lost, and what to check.
+- The seconds in the stage table could add up to much less than the run took.
+- With a pull request template, a changed file whose name looks like a code fence no longer moves the parts after it.
+
+### Added
+- When you type `loki start` at a terminal and it opens a GitHub pull request, it now stays and follows that pull request until it is merged or closed, for up to 7 days. A failed check, a review comment from someone with write access, or a conflict starts another Loki run to answer it. The fix is pushed only when its own receipt is VERIFIED. Loki never merges.
+- One line says that it follows, that a fix costs money, and how to stop. `--max-cost` holds each of those runs, not their sum. Ctrl-C or closing the terminal stops following.
+- When a repository's own setup can keep a run from VERIFIED, Loki prints one ready `loki start` line that asks for the fixes. `loki doctor --repo` prints it too.
+- The pull request lists every changed file that the drawn shape does not name.
+- `loki practice` keeps the label Loki gave each of its own builds and the Loki version that built it, beside the result of the project's tests.
+- Montrics shows the VERIFIED rate and the median seconds for each Loki version, each with the number of runs behind it.
+- The stage table has a row for time that belongs to no stage.
+
+### Changed
+- The branches and near neighbours of JavaScript and TypeScript are read from a syntax tree. The grammar files come with the package and are checked by their SHA-256 when they are loaded. No network is used.
+- "How this change fits together" in the pull request is now a small call tree and file tree.
+- Stage times in Montrics and in `loki stats stages` come from the run's sealed receipt when there is one.
+- `vendor/autonomi-verify/LICENSE` names Lokesh Mure as the owner. What you may do with it stays the same.
+
+### Removed
+- The patterns that read JavaScript and TypeScript branches, roundings and limits line by line.
+- The sentences a model wrote about how a change fits together. The call tree and file tree replace them.
+- The older trace line in `loki doctor` that said "sent" whatever the receiver answered.
+
+### On upgrade
+- A `loki start` you type stays open after its run when it opened a GitHub pull request. If you want it to end as before, add `--no-follow` or set `pr.follow: false` in `loki.yaml`. Nothing changes for scripts, CI, pipes, background starts, `--json`, `--detach`, `--no-pr`, the Hub or a queue.
+- Not followed: a run you cancelled or your spend limit stopped, `loki resume` and `loki answer`, a pull request from your fork, `--attempts` 2 or more, and the combined pull request of a split goal.
+- Some right changes that read VERIFIED before now read NOT PROVEN, when their proof repeats only the values of the request. Add a check with a value the request does not give to earn the label.
+- `LOKI_E10_EXPLAIN=0` leaves out the trees. The list of changed files stays.
+
+### Known limits
+- Traces of a change across several repositories are sent, but a refusal of those is not recorded, so `loki doctor` does not show it.
+- Stage rows are medians. They add up exactly for one piece of work, not always across several.
+
+### Docs
+- The README says what a run does by default: Loki plans the change, and after the build a separate Claude Code session writes a proof of it.
+- `docs/air-gapped.md` says that Devin has an air-gapped build, offered as a beta.
+
 ## v13.99.0 - Fewer ways for a wrong change to read VERIFIED, and Loki looks at the pages a change touches
 
 ### Changed
