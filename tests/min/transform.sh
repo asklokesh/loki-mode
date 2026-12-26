@@ -129,6 +129,19 @@ case "$by" in "loki_transform/rates/test_behaviour.py > "*) ok "TF10 the run's l
 has "TF10 one pull request is opened for the branch" "$out" "Pull request: local://$T/origin.git#loki/transform-"
 [ "$(git -C "$T/origin.git" for-each-ref --format='%(refname)' 'refs/heads/loki/*' | wc -l | tr -d ' ')" = 1 ] && ok "TF10 and only the transformation's branch was pushed" || bad "TF10 pushed: $(git -C "$T/origin.git" for-each-ref --format='%(refname)')"
 grep -q '| rates | proven equal | 5 |' "$R"/.loki/transform/mod-*/pull-request.md && ok "TF10 its text gives each slice, the result and the number of tests" || bad "TF10 pull request text: $(cat "$R"/.loki/transform/mod-*/pull-request.md)"
+# Plants: run.ts publish without its third and fourth argument (this row); leftText naming only slices that are not proven (the row below).
+grep -q '^\*\*Not compared\*\*' "$R"/.loki/transform/mod-*/pull-request.md && grep -qx -- '- speed and memory use' "$R"/.loki/transform/mod-*/pull-request.md && ok "TF10 its text says what the signed statement did not compare" || bad "TF10 not compared: $(cat "$R"/.loki/transform/mod-*/pull-request.md)"
+left="$(cd "$ROOT" && bun -e '
+const { pullRequestText } = await import("./loki-ts/src/transform/run.ts");
+const s = (slice) => ({ slice, step: "proven", held: null, captured: { tests: 5 } });
+console.log(pullRequestText({ to: "python3", old_commit: "c", slices: [s("a"), s("b")] }, "mod-1", [{ files: ["x.cbl"], why: "no way yet to <address>" }, { files: ["y.cbl"], why: "no way yet to <address>" }, { files: ["z.py"], why: "no public function" }], { a: ["speed", "the methods of K"], b: ["speed"] }));
+console.log(pullRequestText({ to: "python3", old_commit: "c", slices: [s("a")] }, "mod-1", [], {}).includes("**Not") ? "EMPTY PART" : "no empty part");
+' 2>&1)"
+has "TF10 every file that no slice holds is named with its reason" "$left" "**Not moved:** 3 code file(s) are in no slice and stay as they are.
+- x.cbl, y.cbl: no way yet to"
+has "TF10 a point that holds for one slice only names it" "$left" "- speed
+- the methods of K (a)"
+has "TF10 with nothing left there is no such part" "$left" "no empty part"
 TREE="$(ls -d "$R"/.loki/transform/mod-*/tree 2>/dev/null | tail -1)"
 ST="$TREE/.loki/transform/rates.json"
 v="$(loki verify "$ST")"; rc=$?

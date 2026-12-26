@@ -73,7 +73,8 @@ loki modernize ./shop --to "Python 3.12 with type hints"
    change to anything in `loki_transform/` is refused. A difference is
    sent back to a new run until the slice is equal or an attempt gets no closer.
 5. **Publish.** One pull request holds the branch, a draft while a slice is not
-   proven. `--no-pr` leaves it on this machine.
+   proven. Its text names the files no slice holds, with the reason, and what
+   the recorded tests did not compare. `--no-pr` leaves it on this machine.
 
 All slices are recorded before the first new code is written. Your own checkout
 is never changed: the work is in `.loki/transform/<id>/tree`.
