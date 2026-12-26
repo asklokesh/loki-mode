@@ -921,6 +921,14 @@ async function guardRows(): Promise<void> {
       ask("m.total(0.1, 0.2) === 0.3"); writeFileSync(withheldPath(f.ctx.runDir, "loki-proof.sh"), script("node chk.mjs"), { mode: 0o700 });
       for (const l of ["m.total(0.1, 0.2) === 0.3", 'typeof m.total(0.1, 0.2) === "number"']) { ask(l); out.push(/total \(money\.mjs:1\) gives another number/.test(await pr.outsideGaps(r.dir, f.ctx.runDir, r.base, await pr.rerunProof(r.dir, f.ctx.runDir), TASK)) ? "left out" : "asked"); }
       eq("stale: a check in an ignored file is measured again when it is another one", out.join(), "asked,left out");
+      // Third reading (6c2ee7f44): one more than -1 is 0, and countCommas(), which nobody changed, then never ends. The run is cut; a step that ended before keeps what it saw, and a run that was cut is never "noticed".
+      const COUNT = "\nexport function countCommas(s) {\n  let c = 0;\n  for (let at = nextComma(s, 0); at !== -1; at = nextComma(s, Math.floor(at) + 1)) c++;\n  return c;\n}\n", next = (e: string): string => `export function nextComma(s, from) {\n  return ${e};\n}\n${COUNT}`;
+      const e = repo(join(tmp, "endless"), { ...t.base, [t.src]: next('s.indexOf(",")  < from ? -1 : s.indexOf(",")') }, { [t.src]: next('s.indexOf(",", from)') }), g = await factsOf(e), cut: string[] = [], was = process.env["LOKI_E10_PROOF_RERUN_S"]; process.env["LOKI_E10_PROOF_RERUN_S"] = "12";
+      const counts = `node -e 'import("./money.mjs").then((m) => process.exit(m.countCommas("a,b,c") === 2 ? 0 : 1))'`, exact = `node -e 'import("./money.mjs").then((m) => process.exit(m.nextComma("a,b,c", 2) === 3 ? 0 : 1))'`;
+      try { for (const l of [`loki_cmd 1 "counts" ${counts}\n`, `loki_cmd 1 "the next one" ${exact}\nloki_cmd 1 "counts" ${counts}\n`]) {
+        writeFileSync(withheldPath(g.ctx.runDir, "loki-proof.sh"), script("true").replace(/loki_cmd 1 [^\n]*\n/, () => l), { mode: 0o700 }); const said = await pr.outsideGaps(e.dir, g.ctx.runDir, e.base, await pr.rerunProof(e.dir, g.ctx.runDir), "nextComma(s, from) has to give the place of the next comma");
+        cut.push(/nextComma \(money\.mjs:1\)[^\n]*could not tell/.test(said) || /could not tell/.test(said) ? "not known" : /nextComma \(money/.test(said) ? "left out" : "asked"); } } finally { if (was === undefined) delete process.env["LOKI_E10_PROOF_RERUN_S"]; else process.env["LOKI_E10_PROOF_RERUN_S"] = was; }
+      eq("endless: a run a changed value never lets end is cut, and only the step that ended says something", cut.join(), "not known,asked");
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
   const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran", "beyond", "unentered", "unasked", "loose", "near", "left"];

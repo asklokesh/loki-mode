@@ -1479,8 +1479,10 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
   let total = 0;
   const onlyAdds = !revert.some((f) => !f.added); // nothing to put back: without the change its files are not there
   const out = opts.outside ?? null, logDir = out ? mkdtempSync(join(tmpdir(), "loki-branches-")) : "", log = join(logDir, "entered"); let marks = { texts: [] as { path: string; text: string }[], branches: [] as Branch[], unread: [] as string[] };
+  // A changed value can make a loop of the program endless, and a process that works is never stopped as hung: a near run is cut at three times the longest of the other runs and 15 seconds, and what it did not reach says nothing.
+  const slow = { script: 0, build: 0 }; let cut = false;
   const once = async (mode: "control" | "marked" | "near" | "without" | "stand-ins" | "stated" | "bare", build = false, script = text, texts: readonly { path: string; text: string }[] = [], own = log): Promise<ProofCheck[] | string> => {
-    let prepWhy = "", wt = "";
+    let prepWhy = "", wt = "", ended = 0, look: ReturnType<typeof setTimeout> | undefined; const near = mode === "near", within = (s: number): number => (near ? Math.min(proofRerunS(env), 3 * s + 15) : proofRerunS(env));
     const r = await runProofScript(env, signal, runDir, async (scratchDir) => {
       wt = join(scratchDir, "without");
       if (process.platform !== "darwin") { try { const f = statfsSync(scratchDir); if (Number(f.bavail) * Number(f.bsize) < 5 * 2 ** 30) { prepWhy = "less than 5 GiB of disk is free, and off macOS the copy of the checkout may be a full copy"; return null; } } catch { /* unknown free space: the copy's own time limit still holds */ } }
@@ -1498,18 +1500,22 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
         } catch { prepWhy = `Loki could not put ${f.path} back to the base commit in the copy`; return null; }
       }
       if (mode === "stand-ins" || mode === "bare" || mode === "marked" || mode === "near" || mode === "stated") for (const f of (mode === "bare" ? opts.madeUp : mode === "marked" ? marks.texts : mode === "near" ? texts : mode === "stated" ? out?.answers.texts : opts.stubs) ?? []) { try { mkdirSync(dirname(join(wt, f.path)), { recursive: true }); writeFileSync(join(wt, f.path), f.text); } catch { prepWhy = `Loki could not write a stand-in for ${f.path} in the copy`; return null; } }
-      if (build) for (const b of builds) { const br = await run(["bash", "-c", b.cmd], { check: true, cwd: join(wt, b.cwd), timeoutMs: proofRerunS(env) * 1000, group: true, signal }); if (br.exitCode !== 0) { prepWhy = `the build (${b.cmd}) did not finish in the copy without the change`; return null; } }
+      if (build) for (const b of builds) { const b0 = Date.now(), br = await run(["bash", "-c", b.cmd], { check: true, cwd: join(wt, b.cwd), timeoutMs: within(slow.build) * 1000, group: true, signal }); if (!near) slow.build = Math.max(slow.build, (Date.now() - b0) / 1000); if (br.exitCode !== 0) { prepWhy = `the build (${b.cmd}) did not finish in the copy without the change`; return null; } }
       const real = (() => { try { return realpathSync(repoDir); } catch { return repoDir; } })(), names = [...new Set([real, repoDir, real.replace(/^\/private\//, "/")])].filter((d) => d.length > 5).sort((a, b) => b.length - a.length);
       let t = script; for (const d of names) t = t.split(d).join(wt); // a script that names the repository's path as a literal must run the copy, not the changed tree
       const rel = relative(real, (() => { try { return realpathSync(runDir); } catch { return runDir; } })()), dir = rel && !rel.startsWith("..") && !rel.startsWith("/") ? join(wt, rel) : join(scratchDir, "without-proof");
       mkdirSync(dir, { recursive: true }); writeProofKit(dir, null); writeFileSync(join(dir, PROOF_SCRIPT), t, { mode: 0o700 });
       for (const f of HANDED) { try { const su = withheldFile(runDir, f); if (existsSync(su)) copyFileSync(su, join(dir, f)); } catch { /* a script that needs it says so */ } }
-      return { script: join(dir, PROOF_SCRIPT), cwd: wt, extra: { LOKI_REPO: wt, ...(mode === "marked" || mode === "near" ? { LOKI_STEP_LOG: own } : {}) }, limitS: proofRerunS(env) };
+      if (near && Number.isFinite(within(slow.script))) look = setTimeout(() => { try { ended = (readFileSync(own, "utf8").match(/^end /gm) ?? []).length; } catch { /* no step ended */ } }, within(slow.script) * 1000 - 500);
+      return { script: join(dir, PROOF_SCRIPT), cwd: wt, extra: { LOKI_REPO: wt, ...(mode === "marked" || mode === "near" ? { LOKI_STEP_LOG: own } : {}) }, limitS: within(slow.script) };
     });
+    clearTimeout(look); if (!near) slow.script = Math.max(slow.script, r?.seconds ?? 0);
     if (wt) { try { rmSync(wt, { recursive: true, force: true }); } catch { /* the scratch cleanup removes it */ } }
     if (!r) return "Loki could not create a scratch directory for the run without the change";
     total += r.seconds;
     if (!r.ran) return prepWhy || "the run without the change could not be prepared";
+    if (near) cut = r.timedOut;
+    if (near && r.timedOut && ended > 0 && notRunLines(r.results, r.token).length === 0) return proofChecks(r.results, r.token, undefined, undefined, { more: true }).slice(0, ended); // cut: the steps that had ended before it say what they saw, the rest say nothing
     if (r.exit === null || r.timedOut) return mode === "control" || mode === "marked" || mode === "near" ? "the proof script did not finish in a copy of the checkout" : "the run without the change did not finish";
     return proofChecks(r.results, r.token, undefined, undefined, { more: mode !== "control" && mode !== "marked" }); // the wider text of a failed step, for the statement it failed on
   };
@@ -1587,13 +1593,14 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
         const any = (cls.length > 0 ? cls : fns.find((b) => b.n === n)!.fixed ? ["z"] : ["g"]).map((x) => nearMiss(x, saw)); if (any.includes(null)) return null;
         return any.find((r) => r !== null && typeof r === "object" && "run" in r) ?? (any.includes("unknown") ? "unknown" : any[0]!);
       };
-      const asks = (n: number): boolean => steps.some((s) => s.by.has(n) && end(s, n) === null); let again: ProofCheck[] | string | null = null;
+      const asks = (n: number): boolean => steps.some((s) => s.by.has(n) && end(s, n) === null); let again: ProofCheck[] | string | null = null, alone = false;
       const planted = async (kinds: Map<number, NearKind> | null, own: string): Promise<ProofCheck[] | string> => once("near", built0, text, markBranches(out.marked.files, own, { ...near!, kinds }).texts, own);
       for (let round = 0; !signal?.aborted; round++) {
         const now = new Map<number, NearKind>(); // two functions one step runs are planted one at a time
-        for (const { n } of fns) if (!asks(n) && !steps.some((s) => s.by.has(n) && [...now.keys()].some((o) => s.by.has(o)))) for (const s of steps) { const r = s.by.has(n) ? end(s, n) : null; if (r !== null && typeof r === "object" && "run" in r) { now.set(n, r.run[0]!); break; } }
+        for (const { n } of fns) if (!(alone && now.size > 0) && !asks(n) && !steps.some((s) => s.by.has(n) && [...now.keys()].some((o) => s.by.has(o)))) for (const s of steps) { const r = s.by.has(n) ? end(s, n) : null; if (r !== null && typeof r === "object" && "run" in r) { now.set(n, r.run[0]!); break; } }
         if (now.size === 0) break;
-        const own = `${log}-near-${round}`, cs = await planted(now, own), got = enteredBy(own, head.checks!);
+        const own = `${log}-near-${round}`, cs = await planted(now, own); if (now.size > 1 && cut) { alone = true; continue; } // one of them may have made the run endless: each by itself
+        const got = enteredBy(own, head.checks!);
         for (const s of steps) for (const [n, k] of now) if (s.by.has(n)) {
           const x = typeof cs === "string" ? undefined : at(cs, s.c), seen = got.of(s.c), put = seen.has(`${n}:P`); let says: Saw = !x || (!x.ok && !put) ? null : !x.ok ? true : put ? false : seen.has(String(n)) ? "same" : null;
           if (says === true) { again ??= await planted(null, `${log}-near-again`); if (typeof again === "string" || !at(again, s.c)?.ok) says = null; } // the control: a step that fails in one more copy with nothing planted says nothing
