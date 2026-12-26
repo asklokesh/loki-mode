@@ -225,6 +225,22 @@ if [ "$stage" = implement ] && [ "$thin" = 0 ] && _stub_proof_on && [ -z "$(trap
 # A later turn of the same session (a proof or review hand-back on the work road) does not append a second copy of a function this change already added:
 # two top-level declarations of one name make the module fail to load. The base's own functions do not count (diff against HEAD, the base during implement).
 _stub_added() { git diff HEAD -- calc.ts 2>/dev/null | grep -q "^+export function $1("; }
+# A session that goes on with a run finds multiply() in a commit of that run's branch (the work saved when it was stopped, a pull request, a wrong answer), so the diff
+# against HEAD does not show it. A real session works on that function. A second copy leaves the first one dead, which no check from outside can enter, and the label holds
+# that ("no check from outside ... enters calc.ts:5 function multiply", since 13.94.0). So: one multiply(), the right one, and a comment line when it was right already.
+_stub_goes_on() {
+  local base; base="$(git merge-base HEAD origin/main 2>/dev/null || git merge-base HEAD main 2>/dev/null)" || return 1 # a run with no checkout works from Loki's mirror, which has no main of its own
+  ! _stub_added multiply && git show HEAD:calc.ts 2>/dev/null | grep -q '^export function multiply(' && ! git show "$base:calc.ts" 2>/dev/null | grep -q '^export function multiply('
+}
+_stub_one_multiply() {
+  python3 -I - <<'PYEOF'
+import re
+was = open("calc.ts").read(); right = "\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n"
+rest = re.sub(r"\n?^export function multiply\(.*?^\}\n", "", was, flags=re.M | re.S)
+now = rest + right
+open("calc.ts", "w").write(was + "// multiply() was read again\n" if was.count(right) == 1 and was.count("export function multiply(") == 1 else now)
+PYEOF
+}
 # One locked append per call: the argv line is several KB (the secret deny rules), and parallel stage calls
 # (plan beside wall) would otherwise interleave their writes into broken lines.
 if [ -n "${E2E_STUB_ARGV_LOG:-}" ]; then
@@ -665,6 +681,7 @@ if [ "$stage" = "implement" ]; then
       printf '\n// let users multiply two numbers\nexport function multiply(a: number, b: number): number {\n  const result = a * b;\n  return result;\n}\n' >> calc.ts
     elif [ -n "${E2E_STUB_DONE_CONFLICT:-}" ]; then # MEASURED-LABELS: does the work once (a resume adds no second copy) and still declines part of the issue with a conflict claim
       grep -q 'function multiply' calc.ts || printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> calc.ts
+    elif _stub_goes_on; then _stub_one_multiply
     else
     _stub_added multiply || printf '\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' >> calc.ts
     fi
