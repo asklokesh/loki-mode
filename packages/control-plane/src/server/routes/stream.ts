@@ -8,6 +8,7 @@ import { currentActor } from "../actor.ts";
 import { within } from "../../db/company.ts";
 import { standingNow, viewNow, type ScopedActor } from "../../db/tenancy.ts";
 import { browserEnded, runInOrg } from "../auth.ts";
+import { waitingBrowsers } from "./door.ts";
 
 const num = (v: string | undefined, d: number) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : d; };
 
@@ -108,7 +109,9 @@ export function mount(ctx: RouteCtx): void {
       }
       return m;
     };
-    let seen = snapshot();
+    // The asks this caller may list (GET /v1/open/asks): the owner's browser asks. A person's computer ask is found only by its code, so nobody else hears of one.
+    const asks = (): string => (actor?.kind === "owner" ? waitingBrowsers.get(ctx.app)?.() ?? "" : "");
+    let seen = snapshot(), asked = asks();
     const tick = (): string[] | { frames: string[]; end: true } => {
       if (browserEnded(db, actor) || (scoped && viewNow(db, scoped.tokenId) === null)) return { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true };
       const now = snapshot();
@@ -119,8 +122,12 @@ export function mount(ctx: RouteCtx): void {
         out.push(`event: run\ndata: ${JSON.stringify({ source: k.slice(0, i), run: k.slice(i + 1) })}\n\n`);
       }
       seen = now;
+      const waiting = asks();
+      if (waiting !== asked) out.push("event: asks\ndata: {}\n\n");
+      asked = waiting;
       return out;
     };
-    return sse(c.req.raw.signal, "retry: 3000\n: connected\n\n", tick, scoped ? { org: scoped.orgId, token: scoped.tokenId } : undefined);
+    // hello: what this server pushes, so a page polls only what it is not told
+    return sse(c.req.raw.signal, `retry: 3000\n: connected\n\nevent: hello\ndata: ${JSON.stringify({ v: 2, pushes: ["run", "asks"] })}\n\n`, tick, scoped ? { org: scoped.orgId, token: scoped.tokenId } : undefined);
   });
 }

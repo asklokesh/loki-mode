@@ -1,8 +1,9 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { and, desc, eq } from "drizzle-orm";
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { isPgUrl, openDb, storeLabel, type Db } from "../db/migrate.ts";
 import { runs } from "../db/schema.ts";
@@ -42,6 +43,38 @@ const MAX_BODY = 1_000_000;
 /** The built UI: packages/control-plane/ui/dist, found from src/server (source run) or dist (bundled server). */
 const defaultUiDir = () => [join(import.meta.dir, "../../ui/dist"), join(import.meta.dir, "../ui/dist")].find((d) => existsSync(join(d, "index.html")));
 
+/** What a /v1 answer carries on the wire. A GET with a JSON body: an ETag made from this caller's own body (304 when they hold it), gzip over 1 KB, and
+ *  "private, no-cache". A route that said no-store keeps it and gets no ETag, a route's own ETag is left alone, and an event stream or a download is left
+ *  as the route made it. Registered first, so it sees the body every other layer left; Server-Timing is on every answer. */
+const wire: MiddlewareHandler = async (c, next) => {
+  const began = performance.now();
+  await next();
+  const r = c.res;
+  if (c.req.method === "GET" && (r.headers.get("content-type") ?? "").startsWith("application/json") && !r.headers.has("content-disposition") && !r.headers.has("content-encoding")) {
+    let body: Uint8Array<ArrayBuffer> = new Uint8Array(await r.arrayBuffer()), status = r.status;
+    const headers = new Headers(r.headers);
+    headers.delete("content-length");
+    headers.append("vary", "Authorization, Accept-Encoding");
+    let held = false;
+    if (!/\bno-store\b/.test(headers.get("cache-control") ?? "")) {
+      headers.set("cache-control", "private, no-cache");
+      if (status === 200 && !headers.has("etag")) {
+        const tag = `"${createHash("sha256").update(body).digest("hex").slice(0, 16)}"`;
+        headers.set("etag", `W/${tag}`);
+        held = (c.req.header("if-none-match") ?? "").split(",").some((t) => t.trim().replace(/^W\//, "") === tag);
+      }
+    }
+    if (held) { status = 304; headers.delete("content-type"); }
+    else if (body.length > 1024 && /\bgzip\b/.test(c.req.header("accept-encoding") ?? "")) {
+      body = Bun.gzipSync(body);
+      headers.set("content-encoding", "gzip");
+    }
+    c.res = undefined; // Hono would otherwise lay the old answer's headers over the new ones
+    c.res = new Response(held ? null : body, { status, headers });
+  }
+  c.res.headers.set("server-timing", `app;dur=${(performance.now() - began).toFixed(1)}`);
+};
+
 /** dbPath ":memory:" for tests. Migrations run here, so /ready is true as soon as this returns. uiDir overrides the built-UI location. */
 export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: string; /** the owner token; serve.ts always gives one, only an app bound to no port (a test) has none */ token?: string; /** the name the token holder's actions are recorded under */ owner?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store, beside the owner token */ tenancy?: boolean; /** B1 LOKI_QUEUE=control (serve.ts): the work queue routes under /v1/queue; off = not mounted */ queue?: boolean; /** D3 LOKI_CP_ACCURACY=1 (serve.ts): the accuracy ledger refresh pass on the reconcile timer (loopback-bound servers only); off = no GitHub call */ accuracy?: boolean; /** HUB-ACTIONS: where each Hub-spawned start's output goes (0600 logs); default: requests/ beside the database file, none for ":memory:" */ requestsDir?: string | null; /** how long a start click waits for the CLI's first answer (spawn.ts START_WATCH_MS; 0 when spawnImpl is a stub) */ startWatchMs?: number; /** E3: the newest published release, from the update-check cache (serve.ts passes loki-ts latestReader; tests an injected source; absent: null, no registry read) */ latestVersion?: () => string | null; /** the second app of one process, the one other machines reach (serve.ts, when sharing is on): it shares the first app's store, runs no timer and no start-up work, accepts neither the owner token nor the lkb_ of a browser of this machine, and answers only a Host that names this machine, its share names or its public address */ /** the address people open this Hub on (serve.ts LOKI_CONTROL_PUBLIC_URL): what links the Hub makes begin with */ publicUrl?: string | null; /** why the network listener is not up although the switch is on (serve.ts writes it after this app is made) */ shareState?: { problem: string | null }; far?: { names: string[]; public_url: string | null; /** its listener speaks https itself */ secure?: boolean; shared?: { db: Db; sqlite: Database } }; /** where share.json is (routes/door.ts): GET and PUT /v1/share */ shareFile?: string | null; /** the tests' seams for routes/door.ts */ door?: DoorSeams }) {
   const uiDir = opts.uiDir ?? defaultUiDir();
@@ -66,7 +99,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   const keep = (): void => {
     if (!opts.tenancy || Date.now() - keptAt < 3_600_000) return;
     keptAt = Date.now();
-    try { for (const p of applyRetention(sqlite, new Date(), seenHome(requestsDir))) process.stdout.write(`loki-control: retention removed ${Object.entries(p.removed).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ")} of ${p.org} from before ${p.before}\n`); } catch (err) { background("applying retention", err); }
+    try { for (const p of applyRetention(sqlite, new Date(), seenHome(requestsDir))) process.stdout.write(`${new Date().toISOString()} loki-control: retention removed ${Object.entries(p.removed).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(", ")} of ${p.org} from before ${p.before}\n`); } catch (err) { background("applying retention", err); }
   };
   if (!far) keep();
   let following = false; // one pass at a time: a slow forge never holds the timer
@@ -107,6 +140,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   streams.unref();
   const answerDir = opts.answerDir ?? defaultAnswerDir();
   const app = new Hono();
+  app.use("/v1/*", wire);
   // every JSON error leaves with plain, who_fixes, action and raw apart (error_words.ts); the route's own error and code stay as they were
   app.use("*", async (c, next) => {
     await next();

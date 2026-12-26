@@ -222,6 +222,9 @@ const FORWARDED = ["forwarded", "x-forwarded-for", "x-real-ip", "via"];
 /** The person whose sign-in answers a computer's ask. */
 interface Person { orgId: string; userId: string; scopes: Scope[]; expiresAt: string | null }
 
+/** Per app: the browser asks waiting on its owner, for the event stream (routes/stream.ts). */
+export const waitingBrowsers = new WeakMap<object, () => string>();
+
 /** What the tests may replace: the lookup of the process on the other end, and the window of the operating system. */
 export interface DoorSeams { peer?: (c: Context) => Promise<PeerResult>; screen?: { possible: () => Promise<boolean>; ask: (text: string, stop: AbortSignal) => Promise<boolean> | null } }
 
@@ -248,6 +251,7 @@ export function mount(ctx: RouteCtx): void {
     }
     return [...asks.values()].filter((a) => a.kind === kind && a.state === "waiting");
   };
+  waitingBrowsers.set(app, () => live("browser").map((x) => x.id).join());
   const liveBrowser = (): boolean => { try { return !!db.select({ id: hubBrowsers.id }).from(hubBrowsers).where(isNull(hubBrowsers.revokedAt)).limit(1).get(); } catch { return false; } };
   const ownPort = (c: Context): number | undefined => { const p = (c.env as { port?: unknown } | undefined)?.port; return typeof p === "number" ? p : undefined; };
 

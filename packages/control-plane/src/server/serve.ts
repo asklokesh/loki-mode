@@ -109,6 +109,14 @@ try {
   process.exit(3); // PORT_IN_USE_EXIT in loki-ts/src/commands/control.ts
 }
 console.log(`loki-control listening on ${s.url}`);
+// serve.log is read days later: when this server started, and the time on every line it says from now on. The line above keeps its shape, others read it.
+console.log(`loki-control: started ${new Date().toISOString()}, pid ${process.pid}`);
+for (const k of ["log", "warn", "error"] as const) {
+  const say = console[k].bind(console);
+  console[k] = (...a: unknown[]): void => say(new Date().toISOString(), ...a);
+}
+const wrote = process.stderr.write.bind(process.stderr) as (chunk: unknown, ...rest: unknown[]) => boolean; // error_words.ts writes its one line here
+process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => wrote(typeof chunk === "string" && chunk.startsWith("loki") ? `${new Date().toISOString()} ${chunk}` : chunk, ...rest)) as typeof process.stderr.write;
 // Sharing on: a second listener on every address, served by a second app of this process. That app takes neither the owner token nor a browser's
 // sign-in made here (a phone signs in with a link of its own, over https), and answers only a Host that names this machine (routes/door.ts farHosts). The local listener above is as it was.
 const share = loopbackBind ? readShare(shareFile) : null;
