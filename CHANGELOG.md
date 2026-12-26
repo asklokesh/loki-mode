@@ -5,6 +5,21 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.94.0 - VERIFIED needs every function you changed to be checked from outside, on its exact value
+
+### Changed
+- Every function a change edits or adds has to be run by a check from outside that fails without the change. If one is not, the result is NOT PROVEN and names the function and its file.
+- A check from outside that would not notice a slightly wrong value, because it rounds or turns the value into a number or a text first, no longer counts. Loki tries this by running the check again with the value a little off.
+- More kinds of functions are followed: Go function values, Python lambdas, decorated TypeScript methods and Rust functions inside a module. Where one cannot be measured, the reason says so.
+
+### Fixed
+- The receipt could deny that the change's own test failed on the code before the change when a separate check had already passed. It is measured and recorded again. It still does not count toward VERIFIED.
+
+### Limits
+- These checks run your outside check more often, one run at a time, so a run on a project with a slow check takes longer. A run that does not end is cut, and Loki then says it could not tell.
+- More right changes can read NOT PROVEN, for example when the change adds a helper that nothing checks.
+- A wrong change can still read VERIFIED: when a part of the request is written only in words and no check asks for it, when a wrong value sits inside a list or an object beside one that is checked, when a limit is checked from one side only, or when a function that gives nothing back is needed by another one that a check does look at. Read the change before you merge it.
+
 ## v13.93.0 - The reviewer reads the callers of a change, and nothing is cut without saying so
 
 ### Added
