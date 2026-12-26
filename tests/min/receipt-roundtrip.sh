@@ -847,6 +847,10 @@ echo b > "$PG/stub/public/index.html"
     echo "<p>call</p><script>fetch('/api/none')</script>" > call.html
     echo "<p>host</p><script src='https://cdn.invalid/x.js'></script><script>chart()</script>" > host.html
 )
+mkdir -p "$PG/styled"; cp -R "$PG/app/server.cjs" "$PG/app/package.json" "$PG/styled/"; mkdir "$PG/styled/public"
+sed -i.bak 's#^  const f = #  if (q.url === "/shared.css") { s.writeHead(200, { "content-type": "text/css" }); return s.end(fs.readFileSync("public/shared.css")); }\n&#' "$PG/styled/server.cjs"; rm "$PG/styled/server.cjs.bak"
+for p in index cart; do echo "<link rel=stylesheet href='/shared.css'><p>$p</p>" > "$PG/styled/public/$p.html"; done; echo "<p>plain</p>" | tee "$PG/styled/public/plain.html" > "$PG/styled/public/once.html"; echo "p{color:red}" > "$PG/styled/public/shared.css"
+git -C "$PG/styled" init -q -b main; git -C "$PG/styled" config user.name t; git -C "$PG/styled" config user.email t@example.invalid; git -C "$PG/styled" add .; git -C "$PG/styled" commit -q -m base; echo "p{width:900px}" > "$PG/styled/public/shared.css"
 cat > "$PG/rows.ts" <<'TS'
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const root = process.env.ROOT!, pg = process.env.PG!, src = `${root}/loki-ts/src`;
@@ -890,6 +894,7 @@ if (process.argv[2] === "stub") {
   for (const l of r.not_applicable) console.log("NOT", l);
   console.log("LINE", r.page_check.line);
   console.log("BRIEF", fx.buildFixBrief("t", r.failures_grouped, null).includes("the browser console shows an error: cart total is missing"));
+  const css = (await m.withPageCheck({ ...ctxOf("styled", "css"), emit: ctx.emit }, verify(["public/shared.css"]), never)).data; console.log("CSS", css.page_check.found.map((f: { route: string }) => f.route).join(), "|", css.page_check.line.split(": ").pop());
   const alive = groups.filter((g) => { try { process.kill(-g, 0); return true; } catch { return false; } }).length, started = groups.length;
   const notProven = new Set<string>(), sealed = await vis.sealEvidence(ctx.repoDir, ctx.runDir, { verify: { changed_files: r.changed_files } }, notProven, never, ctx.emit), both = await m.captureBeforeAfter(ctx.repoDir, ctx.runDir, r.changed_files, "HEAD", { onServer: (g: number) => groups.push(g) });
   console.log("ONE", started, alive, groups.length - started, sealed.evidence_screens?.length, both.before.length, both.after.length, vis.checkScreens(ctx.runDir, sealed.evidence_screens), JSON.parse(readFileSync(`${ctx.runDir}/before_after/seen.json`, "utf8")).pictures.length);
@@ -904,6 +909,85 @@ has "PAGE-5 a change with no page gets its result back untouched, and a page tha
 has "PAGE-11 one line says which pages were opened and in which state (sign-in, data, windows), and which were not, with the reason" "$PG1" "PAGE-11 Pages Loki opened in the version before and in the change, not signed in, with no data added by Loki, in windows 1280 and 390 pixels wide: / (3 rows or list items of data in sight); /orders (no rows or list items of data in sight); /account (answered 401, so it wants a sign-in); /team (led to /login); /new (not in the version before). Not looked at: /map (it needs cdn.invalid); /none (it opened in neither version (answered 404))."
 has "PAGE-12 the receipt carries that line and the pull request reads it back, also when no picture was taken; a change with no page says nothing" "$PG1" 'PAGE-12 "\n## Evidence\nNot looked at: / (LOKI_VISUAL_EVIDENCE is 0).\n" | ""'
 has "PAGE-3 with no browser the page reads not looked at, with the reason, and nothing is held" "$(pgrow nobrowser)" "PAGE-3 page / not looked at before the fix stage: no browser on this computer 0 0 0"
+# Which pages a change reaches (features/page_routes.ts, no browser). Defects planted to prove the rows (each reverted): the router file's import of a page is
+# followed like any other (PAGE-14 vars); the address search takes any test line (PAGE-15 999); filled gives "1" when nothing is found (PAGE-15 team).
+mkdir -p "$PG/vue/src/views" "$PG/vue/src/parts" "$PG/vue/fixtures" "$PG/spa/src/pages" "$PG/spa/src/ui" "$PG/spa/src/styles" "$PG/spa/tests" "$PG/next/app/(shop)/products/[slug]" "$PG/next/app/about" "$PG/next/app/blog/[id]" "$PG/next/components" "$PG/next/prisma"
+(
+    cd "$PG/spa" || exit 1
+    echo '{"name":"spa","scripts":{"dev":"vite"}}' > package.json; echo '{"compilerOptions":{"baseUrl":".","paths":{"#ui/*":["src/ui/*"]}}}' > tsconfig.json
+    echo '<div id=root></div><script type="module" src="/src/main.tsx"></script>' > index.html
+    printf 'import "./styles/base.css";\nimport { App } from "./App";\n' > src/main.tsx
+    cat > src/App.tsx <<'TSX'
+import { lazy } from "react";
+import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { Frame } from "./ui/Frame";
+import { Cart, Home } from "./pages";
+import Banner from "./ui/Banner";
+const Orders = lazy(() => import("./pages/Orders"));
+import Order from "./pages/Order";
+import Team from "./pages/Team";
+// <Route path="/old" element={<Cart />} />
+export const App = () => <BrowserRouter><Banner /><Routes>
+  <Route path="/" element={<Frame wide={{ a: 1 }} />}>
+    <Route index element={<Home />} />
+    <Route path="cart" element={<Cart />} />
+    <Route path="orders"><Route index element={<Orders />} /><Route path=":orderId" element={<Order />} /></Route>
+    <Route path="team/:member" element={<Team />} />
+    <Route path="*" element={<Home />} />
+  </Route>
+</Routes></BrowserRouter>;
+TSX
+    printf 'export { Home } from "./Home";\nexport { Cart } from "./Cart";\n' > src/pages/index.ts
+    echo 'import { Total } from "#ui/Total"; export const Home = () => null;' > src/pages/Home.tsx; echo 'import { Total } from "#ui/Total"; import "../styles/cart.scss"; export const Cart = () => null;' > src/pages/Cart.tsx
+    echo 'import { Row } from "../ui/Row"; export default () => null;' | tee src/pages/Orders.tsx > src/pages/Order.tsx; echo 'export default () => null;' | tee src/pages/Team.tsx src/ui/Banner.tsx src/ui/Alone.tsx > /dev/null
+    echo 'export const Total = 1;' > src/ui/Total.tsx; echo 'export const Row = 1;' > src/ui/Row.tsx; echo 'export const Frame = 1;' > src/ui/Frame.tsx
+    echo '@use "vars";' > src/styles/cart.scss; echo '$a: 1;' > src/styles/_vars.scss; echo 'a{}' > src/styles/base.css
+    printf 'test("no such order", () => {\n  visit("/orders/999"); // 404\n});\n\n\ntest("an order", () => { visit("http://localhost:5173/orders/A-17?x=1"); });\n' > tests/orders.e2e.ts
+    cd "$PG/vue" || exit 1
+    echo '{"name":"v","scripts":{"dev":"vite"}}' > package.json; echo '<script type="module" src="/src/main.ts"></script>' > index.html; echo 'import { router } from "./router"; import App from "./App.vue";' > src/main.ts; echo '<template><RouterView/></template>' > src/App.vue
+    cat > src/router.ts <<'JS'
+import { createRouter } from "vue-router";
+import Shell from "./views/Shell.vue";
+const About = () => import("./views/About.vue");
+export const router = createRouter({ routes: [
+  { path: "/", component: Shell, meta: { path: "/wrong" }, children: [
+    { path: "", component: () => import("./views/Start.vue") },
+    { path: "users/:userId", name: "user", component: () => import("./views/User.vue"), props: (r) => ({ id: r.params.userId }) },
+    { path: "about", component: About },
+  ] },
+  { path: "/:rest(.*)*", component: Shell },
+] });
+JS
+    for v in Shell About Start; do echo '<template>x</template>' > "src/views/$v.vue"; done; printf '<script setup>\nimport Badge from "@/parts/Badge.vue"\n</script>\n' > src/views/User.vue; echo '<template>b</template>' > src/parts/Badge.vue
+    echo '{"users":[{"name":"Ann","id":41},{"id":42}]}' > fixtures/db.json
+    cd "$PG/next" || exit 1
+    echo '{"name":"n","dependencies":{"next":"15"},"scripts":{"dev":"next dev"}}' > package.json
+    echo 'import "./globals.css"; export default (p) => p.children;' > app/layout.tsx; echo 'a{}' > app/globals.css
+    echo 'import { Card } from "@/components/Card"; export default () => null;' | tee "app/(shop)/products/[slug]/page.tsx" "app/blog/[id]/page.tsx" > app/about/page.tsx; echo 'export const Card = 1;' > components/Card.tsx
+    printf 'await prisma.author.create({ data: { slug: "ann" } });\nawait prisma.product.create({ data: { name: "Blue", slug: "blue-shirt" } });\n' > prisma/seed.ts
+)
+cat > "$PG/reach.ts" <<'TS'
+const { changedPages } = await import(`${process.env.ROOT}/loki-ts/src/features/page_routes.ts`), pg = process.env.PG!;
+const say = (n: string, repo: string, ...files: string[]) => { const r = changedPages(`${pg}/${repo}`, files); console.log(n, r.routes.join(" ") || "-", "|", r.left.map((x: { route: string; why: string }) => `${x.route}: ${x.why}`).join("; ") || "-"); };
+say("total", "spa", "src/ui/Total.tsx"); say("vars", "spa", "src/styles/_vars.scss"); say("row", "spa", "src/ui/Row.tsx"); say("team", "spa", "src/pages/Team.tsx"); say("banner", "spa", "src/ui/Banner.tsx"); say("base", "spa", "src/styles/base.css");
+say("frame", "spa", "src/ui/Frame.tsx"); say("alone", "spa", "src/ui/Alone.tsx", "src/api.ts", "tests/x.test.tsx"); say("card", "next", "components/Card.tsx"); say("globals", "next", "app/globals.css"); say("badge", "vue", "src/parts/Badge.vue"); say("about", "vue", "src/views/About.vue"); say("app", "vue", "src/App.vue"); say("server", "next", "server/db.ts");
+TS
+PGR1="$(ROOT="$ROOT" PG="$PG" bun "$PG/reach.ts" 2>&1)" NOVAL="and the project's own tests, fixtures and seed name none"
+row() { [ "$(printf '%s\n' "$PGR1" | grep "^$2 ")" = "$2 $3" ] && ok "$1" || bad "$1: got $(printf '%s\n' "$PGR1" | grep "^$2 " || printf '%s' "$PGR1" | head -5)"; }
+row "PAGE-14 a component leads to the pages the router lists that use it, through an alias and a folder's index, and not to the whole app" total "/cart / | -"
+row "PAGE-14 a style of a style leads to the page whose stylesheet uses it" vars "/cart | -"
+row "PAGE-14 what stands beside the routes is on the page the app starts with" banner "/ | -"
+row "PAGE-14 so is a stylesheet the entry file loads" base "/ | -"
+row "PAGE-15 a part of an address is filled in with the one a test opens, not with the one a test expects to be missing" row "/orders/A-17 /orders | -"
+row "PAGE-15 with no such value the page is named, not opened" team "- | /team/:member: its address needs a value for member, $NOVAL"
+row "PAGE-15 the frame around the routes reaches all of them" frame "/ /cart /orders /orders/A-17 | /team/:member: its address needs a value for member, $NOVAL"
+row "PAGE-15 a component no page uses is named; code and tests that show nothing are not" alone "- | src/ui/Alone.tsx: no page of the app was found that uses it"
+row "PAGE-16 pages by folder: a group is no part of the address, and a value comes from the seed's row of that name" card "/products/blue-shirt /about | /blog/[id]: its address needs a value for id, $NOVAL"
+row "PAGE-16 a stylesheet of the frame reaches the pages under it" globals "/products/blue-shirt /about | /blog/[id]: its address needs a value for id, $NOVAL"
+row "PAGE-16 routes written as objects: a child stands under the route around it, and a value comes from the fixture's row of that name" badge "/users/41 | -"
+row "PAGE-16 a lazy page of its own name is found, and leads no further" about "/about | -"
+row "PAGE-16 the app's frame is on the page it starts with" app "/ | -"
+row "PAGE-16 a change of server code reaches no page" server "- | -"
 PG2="$(pgrow real)"
 case "$PG2" in NOBROWSER) echo "  not run: PAGE-6 to PAGE-10, no browser on this computer" ;; *)
     want="REAL / the browser console shows an error: cart total is missing
@@ -916,8 +1000,9 @@ REAL /call a request of the page failed: GET /api/none answered 404"
     [ "$(printf '%s\n' "$PG2" | grep '^REAL')" = "$want" ] && ok "PAGE-6 a real browser finds each kind of problem on the changed pages, and none on the page whose error is old" || bad "PAGE-6 gave: $PG2"
     [ "$(printf '%s\n' "$PG2" | grep -c '^NOT')" = 2 ] && has "PAGE-7 the page that needs another host and the one that failed once are named, not held" "$PG2" "seen once and not again, so it does not count: the browser console shows an error: late once" || bad "PAGE-7 gave: $PG2"
     has "PAGE-13 the line of a real look: each page with what it showed, the page of another host left out with its reason" "$(printf '%s\n' "$PG2" | grep '^LINE')" "LINE Pages Loki opened in the version before and in the change, not signed in, with no data added by Loki, in windows 1280 and 390 pixels wide: / (no rows or list items of data in sight); /same (no rows or list items of data in sight); /wide (1 row or list item of data in sight); /cut (no rows or list items of data in sight); /empty (no rows or list items of data in sight); /broken (did not load, answered 500); /call (no rows or list items of data in sight); /once (no rows or list items of data in sight). Not looked at: /host (it needs cdn.invalid, which Loki's browser does not open)."
+    has "PAGE-17 a change of one stylesheet opens the pages that use it and finds what it broke on them, and leaves the page that does not use it" "$PG2" "CSS /cart,/ | /cart (no rows or list items of data in sight); / (no rows or list items of data in sight)."
     has "PAGE-8 the fix stage's brief carries the finding" "$PG2" "BRIEF true"
-    has "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 4 0 0 5 5 5 null 5"
+    has "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 8 0 0 5 5 5 null 5"
     # A whole run on the stub provider: the page breaks in the build, the fix stage is told and mends it, and nothing stays open.
     PGR="$T/page-run"; mkdir -p "$PGR"; cp -R "$FIX/repo" "$PGR/repo"; cp -R "$PG/app/server.cjs" "$PG/app/package.json" "$PGR/repo/"; mkdir "$PGR/repo/public"; echo "<p>home</p>" | tee "$PGR/repo/public/index.html" > "$PGR/repo/public/once.html"
     git -C "$PGR/repo" init -q -b main; git -C "$PGR/repo" config user.name e2e; git -C "$PGR/repo" config user.email e2e@example.invalid; git -C "$PGR/repo" add .; git -C "$PGR/repo" commit -q -m base

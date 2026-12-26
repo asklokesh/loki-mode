@@ -12,8 +12,9 @@ import type { RunContext, StageResult } from "../engine10/types.ts";
 import { resultTree, safeGit } from "../util/safe_git.ts";
 import { findBrowser, NO_BROWSER, type PageReading } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
+import { changedPages } from "../features/page_routes.ts";
 import { reviewKindOf, type CrossReview } from "../engine10/stages/xreview.ts";
-import { captureVisualEvidence, checkScreens, hasPickableScript, isPageFile, LOOK_FILE, notOpened, readLook, routeFor, sameFiles, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageSide } from "../features/visual_evidence.ts";
+import { captureVisualEvidence, checkScreens, hasPickableScript, LOOK_FILE, notOpened, readLook, sameFiles, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageSide } from "../features/visual_evidence.ts";
 
 export const beforeAfterEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_BEFORE_AFTER"] !== "0";
 export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[] }
@@ -106,9 +107,8 @@ export async function captureBeforeAfter(repoDir: string, runDir: string, change
   return result;
 }
 
-export interface CaptureBothOpts { env?: NodeJS.ProcessEnv; deps?: BeforeAfterDeps; bootMs?: number; signal?: AbortSignal; onServer?: (pgid: number) => void }
+export interface CaptureBothOpts { env?: NodeJS.ProcessEnv; deps?: BeforeAfterDeps; bootMs?: number; signal?: AbortSignal; onServer?: (pgid: number) => void; routes?: readonly string[] }
 const appEnv = (env: NodeJS.ProcessEnv | undefined): NodeJS.ProcessEnv => ({ ...(env ?? process.env), LOKI_NO_BROWSER: "1", BROWSER: "none" });
-const pageRoutes = (files: string[]): string[] => [...new Set(files.filter(isPageFile).map(routeFor))];
 
 /** One capture of one version, from a checkout of its own next to the pictures, so the app writes nothing into the change. The checkout and the app are gone when it returns. */
 async function captureSide(repoDir: string, runDir: string, changed: string[], side: "before" | "after", at: { ref: string; tree: string | null }, o: CaptureBothOpts, more: Pick<CaptureOpts, "readings" | "env"> = {}): Promise<EvidenceResult> {
@@ -120,7 +120,7 @@ async function captureSide(repoDir: string, runDir: string, changed: string[], s
     try { added = true; deps.worktreeAdd(repoDir, wt, at.ref, at.tree); } catch (e) { return skip(`${side === "before" ? "base" : "head"} worktree failed: ${String((e as Error)?.message ?? e).slice(0, 100)}`); }
     const api = loadProjectApi(repoDir), cwd = isMultiRoot(api) ? api.uiBoot()?.boot.cwd ?? "." : ".";
     for (const d of new Set([".", cwd])) { try { const nm = join(repoDir, d, "node_modules"); if (existsSync(nm) && !existsSync(join(wt, d, "node_modules"))) symlinkSync(nm, join(wt, d, "node_modules")); } catch { /* best effort */ } }
-    return await deps.capture(wt, sub, changed, { env: appEnv(o.env), budgetMs: o.bootMs ?? DEFAULT_BOOT_MS, signal: o.signal, modelDir: repoDir, onServer: (p) => { pgids.push(p); o.onServer?.(p); }, ...more });
+    return await deps.capture(wt, sub, changed, { env: appEnv(o.env), budgetMs: o.bootMs ?? DEFAULT_BOOT_MS, signal: o.signal, modelDir: repoDir, ...(o.routes ? { routes: o.routes } : {}), onServer: (p) => { pgids.push(p); o.onServer?.(p); }, ...more });
   } catch (e) {
     return skip(`capture failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
   } finally {
@@ -135,7 +135,7 @@ const saveLook = (runDir: string, k: KeptLook): void => { try { writeFileSync(jo
 
 /** The look at the changed pages of both versions. One that was taken of the same files is read back; the version before is opened once for a set of pages. */
 async function lookAtBoth(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts): Promise<KeptLook | string> {
-  const routes = pageRoutes(changed), tree = resultTree(repoDir), kept = readLook(runDir);
+  const routes = [...(o.routes ?? [])], tree = resultTree(repoDir), kept = readLook(runDir);
   if (!tree) return "git could not list the files of the change";
   const known = kept && kept.base === baseRef && kept.routes.join("\n") === routes.join("\n") ? kept : null;
   if (known && sameFiles(repoDir, known.tree, tree)) return known;
@@ -151,7 +151,8 @@ async function lookAtBoth(repoDir: string, runDir: string, changed: string[], ba
 async function captureSides(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts): Promise<BeforeAfterResult> {
   const none = (reason: string, routes: string[] = []): BeforeAfterResult => ({ before: [], after: [], reason, routes });
   if (!visualEvidenceEnabled(o.env)) return none("LOKI_VISUAL_EVIDENCE is 0");
-  const routes = pageRoutes(changed);
+  const routes = changedPages(repoDir, changed).routes;
+  o = { ...o, routes };
   if (routes.length === 0 && !DESCRIPTIONS.some((f) => existsSync(join(repoDir, f)))) return none("no changed UI route identified");
   if (!hasDevCommand(repoDir)) return none("no dev or start command in the Project Model", routes);
   if (routes.length === 0) { // no page changed: the web answers are what there is to see
@@ -225,16 +226,18 @@ export function newProblems(before: PageSide, after: PageSide, routes: readonly 
 export const PAGE_LEAD = "changed page ";
 /** Looks at the changed pages of both versions. A problem counts when two starts of the change show it and neither of two starts of the version before does. */
 export async function lookForProblems(repoDir: string, runDir: string, changed: string[], baseRef: string, o: CaptureBothOpts = {}): Promise<{ found: PageFinding[]; not: string[]; line: string }> {
-  const line = (x: { route: string; why: string }): string => `page ${x.route} not looked at before the fix stage: ${x.why}`;
-  const routes = pageRoutes(changed.filter((f) => existsSync(join(repoDir, f)))); // a page the change takes away has nothing to look at
-  const all = (why: string): { found: PageFinding[]; not: string[]; line: string } => ({ found: [], not: routes.map((route) => line({ route, why })), line: pagesLine(null, routes.map((route) => ({ route, why }))) });
+  const line = (x: { route: string; why: string }): string => `${x.route.startsWith("/") ? "page " : ""}${x.route} not looked at before the fix stage: ${x.why}`;
+  const pages = changedPages(repoDir, changed), routes = pages.now, left = pages.left; // a page the change takes away has nothing to look at
+  const all = (why: string): { found: PageFinding[]; not: string[]; line: string } => { const none = [...routes.map((route) => ({ route, why })), ...left]; return { found: [], not: none.map(line), line: pagesLine(null, none) }; };
+  if (routes.length === 0) return all("");
   if (!visualEvidenceEnabled(o.env)) return all("LOKI_VISUAL_EVIDENCE is 0");
   if (!hasDevCommand(repoDir)) return all("no dev or start command in the Project Model");
   if (!findBrowser(o.env).browser) return all(NO_BROWSER);
+  o = { ...o, routes: pages.routes };
   const look = await lookAtBoth(repoDir, runDir, changed, baseRef, o);
   if (typeof look === "string") return all(look);
   if (look.found && look.not_looked_at && look.line) return { found: look.found, not: look.not_looked_at, line: look.line };
-  const once = newProblems(look.before, look.after, routes), not = once.not.map(line), said = pagesLine({ before: look.before, after: look.after, routes }, once.not);
+  const once = newProblems(look.before, look.after, routes), none = [...once.not, ...left], not = none.map(line), said = pagesLine({ before: look.before, after: look.after, routes }, none);
   let found = once.found;
   for (const side of ["after", "before"] as const) {
     if (found.length === 0) break;
@@ -297,10 +300,12 @@ export function pictureAlone(xr: CrossReview, changed: readonly string[]): Cross
 const strs = (x: unknown): string[] => (Array.isArray(x) ? x.map(String) : []);
 const isPageGroup = (g: unknown): boolean => String((g as { signature?: unknown } | null)?.signature ?? "").startsWith(PAGE_LEAD);
 /** Verify's result with what the changed pages show. New problems go to the fix stage once, as failure groups, and are open on the record for as long as they
- *  show. No check is added, so nothing here can earn a label. A change with no page file gets the same object back. */
+ *  show. No check is added, so nothing here can earn a label. A change that reaches no page gets the same object back. */
 export async function withPageCheck(ctx: Pick<RunContext, "repoDir" | "runDir" | "baseSha" | "emit" | "outputs">, r: StageResult, signal: AbortSignal, deps?: BeforeAfterDeps): Promise<StageResult> {
   const changed = strs(r.data?.["changed_files"]);
-  if (r.status !== "completed" || !ctx.runDir || signal.aborted || !changed.some((f) => isPageFile(f) && existsSync(join(ctx.repoDir, f)))) return r;
+  if (r.status !== "completed" || !ctx.runDir || signal.aborted ) return r;
+  const reach = changedPages(ctx.repoDir, changed);
+  if (reach.now.length === 0 && reach.left.length === 0) return r;
   const t0 = Date.now(), stop = new AbortController(), onStop = (): void => stop.abort(), deadline = (ctx as { verifyDeadlineMs?: number }).verifyDeadlineMs ?? Infinity;
   signal.addEventListener("abort", onStop);
   const timer = Number.isFinite(deadline) ? setTimeout(onStop, Math.min(2 ** 31 - 1, Math.max(0, deadline - 5000 - t0))) : null; // a limit a person set: the checks that ran are worth more than the look

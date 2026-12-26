@@ -7,6 +7,7 @@ import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
 import { findBrowser, NO_BROWSER, visit, type PageReading } from "../util/own_browser.ts";
 import { resultTree, safeGit } from "../util/safe_git.ts";
 import { quoteSafe } from "../engine10/hold_labels.ts";
+import { changedPages } from "./page_routes.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -156,7 +157,7 @@ async function recordE2eMedia(dirs: string[], runDir: string, relDir: string, ba
     return e2eRels(video, saved, outFiles);
   } catch (e) { return { rels: [], skipped: e2eSkipNote(video, String((e as Error)?.message ?? e).slice(0, 120)) }; }
 }
-export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; modelDir?: string; readings?: "with pictures" | "only" } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. readings: every changed page is read (the front page too, when one does not open), each with the whole wait to itself
+export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; modelDir?: string; routes?: readonly string[]; readings?: "with pictures" | "only" } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. routes: the pages to open, when the caller knows them. readings: every changed page is read (the front page too, when one does not open), each with the whole wait to itself
 const DEFAULT_BUDGET_MS = 25_000; // well under the 60s seal stage limit
 const MAX_ROUTES = 5;
 /** Async run of the repository's own tool (the video) with a hard timeout and kill; resolves true on exit 0. Honors the abort signal. */
@@ -231,7 +232,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
       script = pickScript(JSON.parse(readFileSync(pkgPath, "utf8")));
       if (!script) return skip("no dev, preview or start script");
     }
-    const pages = changed.filter(isPageFile);
+    const pages = opts.routes ?? changedPages(repoDir, changed).routes;
     const explicitOn = (opts.env ?? process.env)["LOKI_VISUAL_EVIDENCE"] === "1"; // the API transcript needs an explicit =1; the default only acts on changed pages
     const apiPaths = pages.length === 0 && explicitOn ? openapiPaths(repoDir) : [];
     if (pages.length === 0 && apiPaths.length === 0) return skip(explicitOn ? "no changed page files and no openapi routes" : "no changed page files (set LOKI_VISUAL_EVIDENCE=1 for the API transcript)");
@@ -252,7 +253,7 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
     if (pages.length > 0) {
       const rel0 = join("evidence", randomBytes(6).toString("hex")), pictures = opts.readings !== "only", every = opts.readings !== undefined;
       if (pictures) mkdirSync(join(runDir, rel0)); // non-recursive: refuses an existing path
-      const rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = [...new Set(pages.map(routeFor))], most = opts.maxRoutes ?? MAX_ROUTES;
+      const rels: string[] = [], shotRoutes: string[] = [], read: PageLook[] = [], routes = pages, most = opts.maxRoutes ?? MAX_ROUTES;
       for (const [n, route] of (every ? routes : routes.slice(0, most)).entries()) {
         if (aborted() || (!every && left() <= 0)) break;
         const rel = pictures && n < most ? join(rel0, `${screenName(route)}.png`) : null;
@@ -288,7 +289,7 @@ export async function sealEvidence(repoDir: string, runDir: string, o: { verify?
   const line = (o.verify?.["page_check"] as { line?: unknown } | undefined)?.line, said = typeof line === "string" && line ? { pages_looked_at: line } : {}; // verify's own sentence (before_after.ts pagesLine); the pull request reads it back from the receipt
   if (!visualEvidenceEnabled()) return said;
   const cf = Array.isArray(o.verify?.["changed_files"]) ? (o.verify["changed_files"] as unknown[]).map(String) : [];
-  const kept = cf.some(isPageFile) ? readLook(runDir) : null; // the look verify took of these same files, so the app is not started again for the same pictures
+  const kept = readLook(runDir); // the look verify took of these same files, so the app is not started again for the same pictures
   const ev: EvidenceResult = kept && kept.after.screens.length > 0 && sameFiles(repoDir, kept.tree, resultTree(repoDir)) ? { screens: kept.after.screens, http: false, skipped: null, e2eSkipped: kept.after.e2e } : await captureVisualEvidence(repoDir, runDir, cf, { signal, onServer: (pgid) => emit?.("app.started", "seal", { pgid }) }); // the supervisor reaps announced groups on a hard kill
   if (signal?.aborted) throw new Error("seal aborted: visual evidence discarded");
   const noUi = ev.skipped !== null && ev.skipped !== undefined && /^no package\.json$|^no dev, preview or start script$/.test(ev.skipped) && process.env["LOKI_VISUAL_EVIDENCE"] !== "1" && !cf.some(isPageFile); // FC-VISUAL-EVIDENCE-NA-READ-AS-NOT-PROVEN: nothing to boot and no changed page file means there is nothing to show, which is not a gap
