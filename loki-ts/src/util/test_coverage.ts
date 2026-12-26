@@ -176,6 +176,13 @@ const PREPARE: Readonly<Record<string, Prepare>> = {
     };
   },
 };
+/** The arguments of a test command narrowed to these cases, for the runners that take one by its name; null for the others, and where the ids give no name: then the whole file runs. */
+export function onlyCases(runner: string, args: readonly string[], test: string, cases: readonly string[]): string[] | null {
+  const named = (sep: RegExp): string | null => { const t = cases.map((c) => titleOf(c, sep)); return t.length > 0 && t.every(Boolean) ? anyOf(t) : null; };
+  if (runner === "pytest") { const at = args.findLastIndex((a) => a === test || test.endsWith(`/${a}`)), ids = cases.filter((c) => c.includes("::")); return at < 0 || ids.length < cases.length || ids.length === 0 ? null : [...args.slice(0, at), ...ids.map((c) => `${args[at]}::${c.slice(c.indexOf("::") + 2)}`), ...args.slice(at + 1)]; }
+  const by = runner === "node" || runner === "vitest" ? named(/\s+>\s+/) : runner === "jest" ? named(/\s*\u203a\s*/) : runner === "bun" ? named(/::|\s+>\s+/) : null; if (by === null) return null;
+  return runner === "node" ? [...args.slice(0, 1), `--test-name-pattern=${by}`, ...args.slice(1)] : [...args, "-t", by];
+}
 /** Which changed lines the failing cases of one test file run on the change. `cases`: the ids the runner printed for them on the base commit. The run has to pass,
  *  with at least one test in it; an answer with no line says why. */
 export async function changedLinesRan(o: { repoDir: string; runner: string; test: string; cases: readonly string[]; changed: LineSets; command: { cmd: string; args: string[]; cwd: string }; run: CoverageRun; ms: number }): Promise<LinesRan> {

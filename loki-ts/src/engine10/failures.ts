@@ -276,6 +276,12 @@ export function sameFailures(head: string | Map<string, string[]> | Record<strin
   if (hf.failed !== null && bf.failed !== null && hf.failed > bf.failed) return no; // head fails more tests than base did
   return linesCovered(hf.lines, bf.lines) ? { same: true, silent: silent.length } : no;
 }
+/** G9: true when a failed assertion says no value: nothing, only true and false, or only words of its own. Such a text reads the same whatever the code gave, so "the same failure as on base" says
+ *  nothing about the change. The source of the assertion is no value it saw. An error that is no assertion (a missing name, a refused connection) is left to the other rules. */
+export function saysNoValue(lines: readonly string[] | undefined): boolean {
+  const said = (lines ?? []).map(stripAnsi).filter((l) => !/^\s*(?:\u2139|#)\s/.test(l)).join("\n").replace(/evaluated to a falsy value:?[\s\S]*/i, "falsy").replace(/\b(?:code|name): '[^']*'|\[ERR_\w+\]|\(no diagnostics\)/g, "assertion").trim();
+  return said === "" || (/assert|expect|falsy|truthy|\b(?:true|false)\b/i.test(said) && !/\d|["'`]|\b(?:null|undefined|None|NaN|nil)\b/.test(said));
+}
 export const SILENT_IDS_NOTE = "red before and after; the runner printed no message for them, so they were compared by the lines naming the change";
 /** fl24: half of the second chance when sameErrors says the text differs (noiseOnlyErrors). True when every id has head error lines and none of them
  *  names a changed file (its repo path, or its file name when that has an extension) or a changed symbol (a whole word, 3 characters or more). The

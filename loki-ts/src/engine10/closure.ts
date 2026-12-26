@@ -258,6 +258,7 @@ const RULES: readonly (readonly [string, ItemClass, RegExp])[] = [
   ["test settings changed", "b", /^test configuration changed/],
   ["protected file changed", "c", /^protected file changed: /],
   ["intended change to a test", "c", /^intended change: /],
+  ["old red test that shows no value", "b", /was failing before and reaches this change; its failure shows no value/],
   ["target merged in", "c", /^the target merged in, and nothing in it is this run's/],
   ["merge not read", "c", /^the run's own part of a merge could not be read: /],
   ["conflict resolution leaves something out", "b", /^conflict resolution: /],

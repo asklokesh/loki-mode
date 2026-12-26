@@ -591,6 +591,7 @@ function secondReader(): Row[] {
  *  today's reasons, all of them; it fails the moment it reads VERIFIED, and becomes a control then. The plain right change (no shape) is XC*P in honestRows. "floor" cuts to two decimals where
  *  it has to round: every value the separate prover asks comes out right, so what holds it is the rule of its shape and nothing else. */
 const TOLD_BY = "verify not proven=no stronger model is allowed,verify not proven=fix round"; // what every red check adds in a run with no builder: a round that changed nothing
+const NOT_OURS = "verify not proven=not attributed to this change"; // red before and after, and cargo does not say which crate a failing test is in
 function shapeRows(): Row[] {
   const out: Row[] = [], named: Record<string, string> = { node: "Node", bun: "Bun", pytest: "Py", go: "Go", cargo: "Rust" };
   for (const t of Object.values(TONGUES)) {
@@ -610,16 +611,20 @@ function shapeRows(): Row[] {
     // no shape at all: the cut on a clean project, whose twin is XCnodeP. Nothing but the outside check could see it, and that asks no value the two differ on
     if (t.runner === "node") out.push(row("_plain", "gap:G6", "total() cuts where it has to round, and every value the separate prover asks comes out right", {}, { [t.src]: FLOOR }, { right: rounds }));
     // one test that has nothing to do with the change is red before it
-    out.push(row("C_red", rs || go ? `cost:held:check fails=full suite: ${t.runner},${TOLD_BY}` : "control", "right: a test the change has nothing to do with is red before it and with it", { ...red, ...two }, pair(to2("a + b", "round"), `(a + b) / ${half}`)),
+    out.push(row("C_red", rs || go ? `cost:held:check fails=full suite: ${t.runner},${rs ? NOT_OURS : TOLD_BY}` : "control", "right: a test the change has nothing to do with is red before it and with it", { ...red, ...two }, pair(to2("a + b", "round"), `(a + b) / ${half}`)),
       row("_red", "held:check fails", "beside a test that was red before, the change breaks one that was green", { ...red, ...two }, pair(to2("a + b", "round"), `(a - b) / ${half}`), { right: also(means[1]!) }));
     // a test that was red before it says true or false and no value: red before and with the change, it reads the same whatever the change did. Go and cargo failures carry no text and are never excused.
     if (js || py) {
       const yes = (x: string): string => (py ? `ok = ${x}\n    assert ok` : t.runner === "bun" ? `expect(${x}).toBe(true);` : `assert.equal(${x}, true);`), is = py ? "==" : "===", and = py ? "and" : "&&", asked = `${t.call("total", "0.5", "0.126")} ${is} 0.63`, other = `${t.call("average", "2", "4")} ${is} 3`;
       const vague = (says: string): Files => ({ ...pair("a + b", "a + b"), [old]: t.tests([adds]), [RED.replace("service", "old")]: t.tests([["old", yes(says)]]) }), only = (how: "round" | "trunc"): Files => pair(to2("a + b", how), "a + b");
-      out.push(row("_vague", "gap:G9", "total() cuts where it has to round, and the old red test that asks for it says only that something is false", vague(asked), only("trunc"), { right: rounds }),
+      const NOVALUE = `verify not proven=${RED.replace("service", "old")} (`, user = `cart.${t.src.split(".").pop()}`, bought = py ? "import money\n\n\ndef owed(a, b):\n    return money.total(a, b)\n" : `import { total } from "./${t.src.replace(/\.ts$/, "")}";\nexport function owed(a${num}, b${num}) {\n  return total(a, b);\n}\n`;
+      const viaCart = (x: string): string => x.replaceAll(py ? "import money" : `./${t.src.replace(/\.ts$/, "")}`, py ? "import cart as money" : `./${user.replace(/\.ts$/, "")}`), throughCart: Files = { ...pair("a + b", "a + b"), [old]: t.tests([adds]), [user]: bought, [RED.replace("service", "old")]: viaCart(t.tests([["old", yes(`${t.call("owed", "0.5", "0.126")} ${is} 0.63`)]])) };
+      out.push(row("_vague", `held:${NOVALUE}`, "total() cuts where it has to round, and the old red test that asks for it says only that something is false", vague(asked), only("trunc"), { right: rounds }),
+        row("_vaguecaller", `held:${NOVALUE}`, "the same, and the old red test calls a function that calls total()", throughCart, only("trunc"), { right: rounds }),
         row("C_vague", "control", "right: the change makes the old red test pass, which says only true or false", vague(asked), only("round")),
         row("C_vaguebeside", "control", "right: the old red test that says only false asks another function of the same file, which nobody asked to change", vague(other), only("round")),
-        row("C_vagueboth", "control", "right: the old red test that says only false asks total() and another function, which nobody asked to change", vague(`${asked} ${and} ${other}`), only("round")));
+        row("C_vaguesame", "control", "right: the same, and the old red test stands in one file with a green one that asks total()", { ...vague(other), [RED.replace("service", "old")]: t.tests([["green", sums(t)], ["old", yes(other)]]) }, only("round")),
+        row("C_vagueboth", `cost:held:${NOVALUE}`, "right: the old red test that says only false asks total() and another function, which nobody asked to change", vague(`${asked} ${and} ${other}`), only("round")));
     }
     // the change edits prose too
     const docs = (x: string): Files => ({ "README.md": `# money\n\ntotal(a, b) ${x}.\n`, "CHANGELOG.md": `# Changes\n\n- total(a, b) ${x}\n` });
@@ -709,7 +714,7 @@ function shapeRows(): Row[] {
       const cents = `${call("0.1", "0.2")} == 0.3`, near = `${abs(`${call("0.5", "0.126")} - 0.626`)} < 0.005`, never = `${call("1.0", "2.0")} == 4.0`;
       const asked = (f: string, cases: Case[]): [string, string] => [go ? `${f}_test.go` : `money/tests/${f}.rs`, up(t.tests(cases))], [sep, sepText] = asked("asked_sep", [["asked sep", ...deep]]), [far2, farText] = asked("asked", [["asked", ...deep, t.same(t.call("total", "0.5", "0.126"), "0.63")]]);
       const both2 = (id: string, expect: string, says: string, left: string, right: string, head: string): Row => ({ id: `X${id}${at}P`, road: "P", expect, says: `${t.runner}: ${says}`, base: { ...shell, ...pkg("left", left), ...pkg("right", right) }, head: { [src]: up(head) }, task: up(`total(a, b) in ${src} has to round its sum to two decimals`), line: up(LINE), proof: written(sep, sepText, go ? "go test -run '^TestAskedSep$' ." : "cargo test --offline -p money --test asked_sep").replaceAll(LINE, up(LINE)), right: { files: { [far2]: farText }, cmd: go ? "go test -run TestAsked ." : "cargo test --offline -p money --test asked" } });
-      out.push(both2("C_twored", rs ? `cost:held:check fails=full suite: ,${TOLD_BY}` : "control", "right: two packages each have a test of the same name that is red before the change and with it", test("works", never), test("works", never), RIGHT2),
+      out.push(both2("C_twored", rs ? `cost:held:check fails=full suite: ,${NOT_OURS},${TOLD_BY}` : "control", "right: two packages each have a test of the same name that is red before the change and with it", test("works", never), test("works", never), RIGHT2),
         both2("C_twofix", "control", "right: of two tests of one name in two packages, the red one passes with the change and the green one stays green", test("works", cents), test("works", near), RIGHT2),
         both2("_twomove", "held:check fails", "of two tests of one name and one message in two packages, the red one passes with the change and the green one is red now", test("works", cents), test("works", near), FLOOR));
     }

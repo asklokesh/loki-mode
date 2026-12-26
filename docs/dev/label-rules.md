@@ -89,6 +89,7 @@ request gives; and the checks from outside, together, enter every branch the cha
 | unrelated edit, when a reader holds it | At least two readings quote a removed line of the same file, one the request did not ask to change and that is not simply indented again, and that removal is what the person wanted. The reader holds only through these two existing kinds and can never give VERIFIED. |
 | protected file changed | The task asks for the edit to the protected file. |
 | intended change to a test | The change to the test is what the task asks for, and no line says so. |
+| old red test that shows no value | The red test asks something else of the function too, which was wrong before and which nobody asked to change. |
 | target merged in | The merge is all that was asked, and a person only wants to know that the checks pass on it. |
 | merge not read | The merge is a plain one, and this git is too old to write it again. |
 | conflict resolution leaves something out | Both sides changed the same number or name, and only one of the two could stay. |
