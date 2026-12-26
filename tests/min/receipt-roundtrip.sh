@@ -784,7 +784,7 @@ const got7b = beforeAfterSection(bb);
 const e8 = (v: boolean, sv: string[], of: string[]) => { const r = e2eRels(v, sv, of); return r.rels.join(",") + ">" + String(r.skipped); }, outs = ["e/e2e/out/t/video.webm", "e/e2e/out/t/trace.zip"];
 console.log("R2-8", [e8(true, ["e/a.webm"], outs), e8(true, [], outs), e8(false, [], outs), e8(true, [], ["x.zip"]), e8(true, [], [])].join(" | "));
 console.log("R2-7", got7a === want7a ? "with-video" : "got " + JSON.stringify(got7a), got7b === want7b ? "unchanged" : "got " + JSON.stringify(got7b));
-const whys = ["LOKI_VISUAL_EVIDENCE is 0", "no changed UI route identified", "base tree: no dev, preview or start script", "changed tree: no browser on this computer", "base tree: dev server did not answer within 30s", "base worktree failed: x", "capture failed: y"].map(plainWhy);
+const whys = ["LOKI_VISUAL_EVIDENCE is 0", "no changed UI route identified", "base tree: no dev, preview or start script", "changed tree: no browser on this computer", "base tree: dev server did not answer within 30s", "base tree: no copy of the project could be made: x", "capture failed: y"].map(plainWhy);
 console.log("SEEN-1", new Set(whys).size, whys.some((w) => w.includes("CAPTURED")) ? "captured" : "plain", whys[6]);
 const none = seenRecord({ run_id: "r", base_sha: "b", head_sha: "h", made_at: "t" }, { before: [], after: [], reason: "no changed UI route identified", routes: [] });
 console.log("SEEN-2", none.pictures.length, none.answers.length, none.why === whys[1] ? "why" : "nowhy");
@@ -816,6 +816,39 @@ has "SIGHT-3 a run's picture calls no tool of the repository and no download, an
 has "SIGHT-4 the driver counts another port and another host as foreign, writes a changing part as :id, and is written once" "$R2OUT" "SIGHT-4 true,false,false,true,true"
 has "SIGHT-5 the browser is started without Loki's keys and tokens and may save no file" "$R2OUT" "SIGHT-5 PATH+HOME,true,true"
 has "R2-7 Before / After cells carry each side video; with no video the table bytes are unchanged" "$R2OUT" "R2-7 with-video unchanged"
+
+# ---- COPY: the app runs in a copy, and nothing it does there reaches the person's folder (loki-ts/src/features/visual_evidence.ts openCopy) ----
+# Planted, each reverted: openCopy links the whole node_modules (COPY-1, COPY-3); startOf's folder is the person's in sealEvidence (COPY-2); the check of the start text is left out (COPY-3).
+CP="$T/copy"; mkdir -p "$CP/shop/node_modules/dep" "$CP/shop/node_modules/.cache" "$CP/shop/packages/lib/node_modules/inner" "$CP/run"
+cat > "$CP/shop/server.cjs" <<'JS'
+const fs = require("node:fs"), dep = require("dep"), lib = require("lib");
+fs.rmSync("node_modules", { recursive: true }); fs.writeFileSync("written.txt", "x");
+require("node:http").createServer((q, s) => s.end(`${dep} ${lib} ${fs.readFileSync("word", "utf8").trim()}`)).listen(process.env.PORT, "127.0.0.1");
+JS
+echo '{"name":"shop","workspaces":["packages/*"],"scripts":{"prestart":"npm run --silent wipe","wipe":"git config core.hooksPath .hooks; rm -rf node_modules/kept packages/lib/node_modules/kept","start":"node server.cjs"}}' > "$CP/shop/package.json"
+echo '{"openapi":"3.0.0","paths":{"/health":{}}}' > "$CP/shop/openapi.json"; printf 'node_modules\n.loki\n' > "$CP/shop/.gitignore"; echo old > "$CP/shop/word"
+echo 'module.exports = "dep"' > "$CP/shop/node_modules/dep/index.js"; echo '{"name":"lib","main":"i.js"}' > "$CP/shop/packages/lib/package.json"; echo 'module.exports = "lib-" + require("inner")' > "$CP/shop/packages/lib/i.js"
+echo 'module.exports = 1' > "$CP/shop/packages/lib/node_modules/inner/index.js"; ln -s ../packages/lib "$CP/shop/node_modules/lib"; echo mine > "$CP/shop/node_modules/kept"; echo mine > "$CP/shop/packages/lib/node_modules/kept"
+git -C "$CP/shop" init -q -b main; git -C "$CP/shop" config user.name t; git -C "$CP/shop" config user.email t@example.invalid; git -C "$CP/shop" add .; git -C "$CP/shop" commit -q -m base; echo new > "$CP/shop/word"
+cat > "$CP/rows.ts" <<'TS'
+import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+const cp = process.env.CP!, src = `${process.env.ROOT}/loki-ts/src`, m = await import(`${src}/integrations/before_after.ts`), vis = await import(`${src}/features/visual_evidence.ts`);
+process.env.LOKI_VISUAL_EVIDENCE = "1"; process.env.npm_config_local_prefix = `${cp}/shop`;
+const shop = (n: string) => { cpSync(`${cp}/shop`, `${cp}/${n}`, { recursive: true, verbatimSymlinks: true }); mkdirSync(`${cp}/run/${n}`, { recursive: true }); return [`${cp}/${n}`, `${cp}/run/${n}`] as const; };
+const whole = (d: string) => [existsSync(`${d}/node_modules/kept`), existsSync(`${d}/packages/lib/node_modules/kept`), !existsSync(`${d}/written.txt`), !readFileSync(`${d}/.git/config`, "utf8").includes("hooksPath"), !existsSync(`${d}/.git/worktrees`)].join(" ");
+const said = (r: { answers?: { before: { body: string } | null; after: { body: string } | null }[]; reason: string | null }) => r.answers?.map((a) => `${a.before?.body} / ${a.after?.body}`).join() || r.reason;
+const [a, ra] = shop("a"); console.log("COPY-1", said(await m.captureBeforeAfter(a, ra, ["word"], "HEAD")), "|", whole(a));
+const [b, rb] = shop("b"), notes = new Set<string>(); await vis.sealEvidence(b, rb, { verify: { changed_files: ["word"] } }, notes); console.log("COPY-2", [...notes].join() || "none", "|", whole(b));
+if (vis.openCopy) {
+  const deps = { capture: vis.captureVisualEvidence, copy: (p: string, d: string, ref: string, tree: string | null) => vis.openCopy(p, d, ref, tree, undefined, async () => false) }; // a disk that has no such copy
+  const [c, rc] = shop("c"), first = said(await m.captureBeforeAfter(c, rc, ["word"], "HEAD", { deps })); await Bun.write(`${c}/package.json`, JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } })); await Bun.$`git -C ${c} commit -qam plain`;
+  console.log("COPY-3", first, "|", said(await m.captureBeforeAfter(c, rc, ["word"], "HEAD", { deps })), "|", whole(c), existsSync(`${rc}/before_after/base-tree`), existsSync(`${rc}/before_after/head-tree`));
+}
+TS
+CP1="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" CP="$CP" bun "$CP/rows.ts" 2>&1)"
+has "COPY-1 a start script that empties node_modules and sets up git hooks runs in a copy of each version: both answer, and the person's folder is as it was" "$CP1" "COPY-1 dep lib-1 old / dep lib-1 new | true true true true true"
+has "COPY-2 the receipt's own pictures are taken in a copy too" "$CP1" "COPY-2 none | true true true true true"
+has "COPY-3 a disk that cannot copy: an app whose start cleans is not started and it is said why; another one runs on links and empties only them" "$CP1" "COPY-3 the app was not started: its start command installs, cleans or generates files, and this disk cannot give it a copy of node_modules of its own | dep lib-1 new / dep lib-1 new | true true true true true false false"
 
 # ---- C1: attestation bundle (LOKI_ATTEST=1 at seal, loki proof bundle --attest after the fact) ----
 C1="$T/c1"

@@ -2,13 +2,14 @@
 // or an HTTP transcript for API repos. Capture never throws and never fails a run: a skip is recorded.
 // Each screenshot's sha256 goes into receipt.evidence_screens; `loki verify` rechecks it when present.
 // R2: with @playwright/test installed, each screenshotted page also gets a short video beside its screenshot (LOKI_VISUAL_VIDEO=0 opts out; the trace stays).
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
-import { findBrowser, NO_BROWSER, shot as takeShot } from "../util/own_browser.ts";
+import { findBrowser, NO_BROWSER, shot as takeShot, type OwnBrowser } from "../util/own_browser.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { resultTree, safeGit } from "../util/safe_git.ts";
 
 export interface EvidenceScreen { path: string; sha256: string } // path is relative to the run dir
 export interface EvidenceResult { screens: EvidenceScreen[]; http: boolean; skipped: string | null; e2eSkipped?: string | null }
@@ -139,7 +140,65 @@ async function recordE2eMedia(dirs: string[], runDir: string, relDir: string, ba
     return e2eRels(video, saved, outFiles);
   } catch (e) { return { rels: [], skipped: e2eSkipNote(video, String((e as Error)?.message ?? e).slice(0, 120)) }; }
 }
-export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill
+export interface CaptureOpts { budgetMs?: number; maxRoutes?: number; signal?: AbortSignal; env?: NodeJS.ProcessEnv; onServer?: (pgid: number) => void; modelDir?: string; linked?: boolean } // onServer: the dev server's own process group, so a supervisor can reap it on a hard kill. modelDir: the folder whose Project Model says how the app starts, when repoDir is a copy of it. linked: the copy's packages are links into that folder (openCopy)
+/** Copies a folder so that the two share nothing a write can reach: blocks shared until one side writes, or a plain copy where macOS cannot share them. False where this disk cannot. */
+const cloneDir = (from: string, to: string, signal?: AbortSignal): Promise<boolean> => new Promise((res) => {
+  execFile("cp", process.platform === "darwin" ? ["-cR", from, to] : ["-a", "--reflink=always", from, to], { signal }, (e) => { if (e) rmSync(to, { recursive: true, force: true }); res(!e); });
+});
+/** A packages folder of links, for a disk with no such copy: emptying it takes away links only. Hidden entries (a tool's cache) are left out; a member of the
+ *  workspace keeps its own relative link, so it is the copy's. */
+function linkDir(from: string, to: string): void {
+  mkdirSync(to);
+  for (const n of readdirSync(from)) {
+    const own = join(from, n), at = join(to, n);
+    if (n === ".bin" || n.startsWith("@")) { linkDir(own, at); continue; }
+    if (n.startsWith(".")) continue;
+    const text = isSymlink(own) ? readlinkSync(own) : "", member = text !== "" && !isAbsolute(text) && !resolve(from, text).split(sep).includes("node_modules");
+    symlinkSync(member ? text : own, at);
+  }
+}
+/** One version of the project in a folder of its own, for its app to run in: `ref`, with the files of `tree` when one is given. It is a repository by itself that only reads
+ *  the objects of the person's, and it has its own packages, so nothing the app or its scripts do there (an install, a clean, a hook setup) reaches the person's
+ *  folder. Files git ignores are not in it. Throws when git cannot make it. linked: the packages are links, because this disk cannot copy without the full cost. */
+export async function openCopy(repoDir: string, dir: string, ref: string, tree: string | null = null, signal?: AbortSignal, clone = cloneDir): Promise<{ linked: boolean }> {
+  dropCopy(dir);
+  mkdirSync(dir, { recursive: true });
+  const ask = (a: string[]): string => safeGit(repoDir, a).trim(), sha = ask(["rev-parse", "--verify", `${ref}^{commit}`]);
+  safeGit(dir, ["init", "-q", "--template=", `--object-format=${ask(["rev-parse", "--show-object-format"])}`]);
+  mkdirSync(join(dir, ".git", "objects", "info"), { recursive: true });
+  writeFileSync(join(dir, ".git", "objects", "info", "alternates"), `${resolve(repoDir, ask(["rev-parse", "--git-path", "objects"]))}\n`);
+  safeGit(dir, ["update-ref", "--no-deref", "HEAD", sha]);
+  safeGit(dir, ["read-tree", "--reset", "-u", tree ?? sha]);
+  let linked = false;
+  for (const f of new Set(["package.json", ...safeGit(dir, ["ls-files", "-z", "--", "package.json", "**/package.json"]).split("\0").filter(Boolean)])) {
+    const own = join(repoDir, dirname(f), "node_modules"), at = join(dir, dirname(f), "node_modules");
+    if (signal?.aborted || !existsSync(own) || existsSync(at) || !existsSync(dirname(at))) continue;
+    const from = realpathSync(own); // a run's worktree can have the person's packages linked in; the link itself is never copied
+    if (!(await clone(from, at, signal)) && !signal?.aborted) { linkDir(from, at); linked = true; }
+  }
+  return { linked };
+}
+export const NO_COPY = "no copy of the project could be made";
+export const dropCopy = (dir: string): void => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* the next copy at this place tries again */ } };
+const CHANGES_PACKAGES = /(?:^|[\s;&|()"'`:/])(?:i|ci|install|add|update|upgrade|link|dedupe|prune|clean\w*|rm|rmdir|rimraf|del|unlink|generate|patch[\w-]*)(?=$|[\s;&|()"'`:])/i;
+/** What a start command runs, read from the manifest: the script with its pre and post scripts, every script it names, and the shell files it names. */
+function startText(dir: string, start: { script: string } | { cmd: string }): string {
+  let scripts: Record<string, unknown> = {};
+  try { scripts = (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { scripts?: Record<string, unknown> }).scripts ?? {}; } catch { /* no manifest here */ }
+  const seen = new Set<string>(), out: string[] = [];
+  const read = (text: string): void => {
+    out.push(text);
+    for (const w of text.split(/[\s;&|()"'`]+/)) {
+      if (Object.hasOwn(scripts, w)) follow(w);
+      else if (/\.(?:ba|z)?sh$/.test(w) && !seen.has(w)) { seen.add(w); try { out.push(readFileSync(join(dir, w), "utf8")); } catch { /* not a file of this folder */ } }
+    }
+  };
+  const follow = (name: string): void => { for (const n of [`pre${name}`, name, `post${name}`]) if (typeof scripts[n] === "string" && !seen.has(n)) { seen.add(n); read(scripts[n] as string); } };
+  if ("script" in start) follow(start.script); else read(start.cmd);
+  return out.join("\n");
+}
+/** The environment of an app that runs in a copy: without what a package manager or git left about the folder Loki itself was started from. */
+const copyEnv = (env: NodeJS.ProcessEnv, cwd: string): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(env).filter(([k]) => !/^(?:npm_(?:package|lifecycle|command|config_local_prefix)|INIT_CWD$|PROJECT_CWD$|OLDPWD$|GIT_)/i.test(k))), PWD: cwd });
 const DEFAULT_BUDGET_MS = 25_000; // well under the 60s seal stage limit
 const MAX_ROUTES = 5;
 /** Async run of the repository's own tool (the video) with a hard timeout and kill; resolves true on exit 0. Honors the abort signal. */
@@ -178,39 +237,46 @@ function noRootReason(subs: string[], lacking: string[]): string {
   if (lacking.length === 0) return `no root package.json (${list(subs)} have a dev, preview or start script but no UI boot was resolved)`;
   return `no root package.json; no dev, preview or start script in ${list(lacking)} (${list(subs.filter((d) => !lacking.includes(d)))} has one)`;
 }
-/** Never throws. runDir is the run directory; evidence goes to a fresh dir under it. changed is repo-relative paths. */
+/** How the app of this folder starts and what there is to see of the change, or the reason why nothing is started. Starts nothing. */
+function startOf(repoDir: string, changed: string[], opts: Pick<CaptureOpts, "env" | "modelDir">): string | { boot: { cwd: string; cmd: string } | null; appDir: string; script: string | null; pages: string[]; apiPaths: string[]; browser: OwnBrowser | null } {
+  if (!visualEvidenceEnabled(opts.env)) return "LOKI_VISUAL_EVIDENCE is 0";
+  // FC-01: with a multi-root Project Model the UI boots with the model's own command in the UI package's directory.
+  const api = loadProjectApi(opts.modelDir ?? repoDir), boot = isMultiRoot(api) ? api.uiBoot()?.boot ?? null : null;
+  const appDir = boot ? join(repoDir, boot.cwd) : repoDir;
+  const pkgPath = join(appDir, "package.json");
+  let script: string | null = null;
+  if (!boot) {
+    if (!existsSync(pkgPath)) { // monorepo without a root manifest: name the packages checked
+      const subs = ["backend", "frontend"].filter((d) => existsSync(join(repoDir, d, "package.json")));
+      const has = (d: string): boolean => { try { return pickScript(JSON.parse(readFileSync(join(repoDir, d, "package.json"), "utf8"))) !== null; } catch { return false; } };
+      return noRootReason(subs, subs.filter((d) => !has(d)));
+    }
+    script = pickScript(JSON.parse(readFileSync(pkgPath, "utf8")));
+    if (!script) return "no dev, preview or start script";
+  }
+  const pages = changed.filter(isPageFile);
+  const explicitOn = (opts.env ?? process.env)["LOKI_VISUAL_EVIDENCE"] === "1"; // the API transcript needs an explicit =1; the default only acts on changed pages
+  const apiPaths = pages.length === 0 && explicitOn ? openapiPaths(repoDir) : [];
+  if (pages.length === 0 && apiPaths.length === 0) return explicitOn ? "no changed page files and no openapi routes" : "no changed page files (set LOKI_VISUAL_EVIDENCE=1 for the API transcript)";
+  const browser = pages.length > 0 ? findBrowser(opts.env ?? process.env).browser : null;
+  return pages.length > 0 && !browser ? NO_BROWSER : { boot, appDir, script, pages, apiPaths, browser };
+}
+/** Never throws. repoDir is a copy of the project (openCopy), never the person's folder: the app writes where it runs. runDir is the run directory; evidence goes to a fresh dir under it. changed is repo-relative paths. */
 export async function captureVisualEvidence(repoDir: string, runDir: string, changed: string[], opts: CaptureOpts = {}): Promise<EvidenceResult> {
   const skip = (why: string): EvidenceResult => ({ screens: [], http: false, skipped: why });
   const signal = opts.signal;
   let child: ReturnType<typeof spawn> | null = null;
   const startedAt = Date.now(), budgetMs = opts.budgetMs ?? DEFAULT_BUDGET_MS;
   try {
-    if (!visualEvidenceEnabled(opts.env)) return skip("LOKI_VISUAL_EVIDENCE is 0");
-    // FC-01: with a multi-root Project Model the UI boots with the model's own command in the UI package's directory.
-    const api = loadProjectApi(repoDir), boot = isMultiRoot(api) ? api.uiBoot() : null;
-    const appDir = boot ? join(repoDir, boot.boot.cwd) : repoDir;
-    const pkgPath = join(appDir, "package.json");
-    let script: string | null = null;
-    if (!boot) {
-      if (!existsSync(pkgPath)) { // monorepo without a root manifest: name the packages checked
-        const subs = ["backend", "frontend"].filter((d) => existsSync(join(repoDir, d, "package.json")));
-        const has = (d: string): boolean => { try { return pickScript(JSON.parse(readFileSync(join(repoDir, d, "package.json"), "utf8"))) !== null; } catch { return false; } };
-        return skip(noRootReason(subs, subs.filter((d) => !has(d))));
-      }
-      script = pickScript(JSON.parse(readFileSync(pkgPath, "utf8")));
-      if (!script) return skip("no dev, preview or start script");
-    }
-    const pages = changed.filter(isPageFile);
-    const explicitOn = (opts.env ?? process.env)["LOKI_VISUAL_EVIDENCE"] === "1"; // the API transcript needs an explicit =1; the default only acts on changed pages
-    const apiPaths = pages.length === 0 && explicitOn ? openapiPaths(repoDir) : [];
-    if (pages.length === 0 && apiPaths.length === 0) return skip(explicitOn ? "no changed page files and no openapi routes" : "no changed page files (set LOKI_VISUAL_EVIDENCE=1 for the API transcript)");
-    const browser = pages.length > 0 ? findBrowser(opts.env ?? process.env).browser : null;
-    if (pages.length > 0 && !browser) return skip(NO_BROWSER);
+    const how = startOf(repoDir, changed, opts);
+    if (typeof how === "string") return skip(how);
+    const { boot, appDir, script, pages, apiPaths, browser } = how;
+    if (opts.linked && CHANGES_PACKAGES.test(startText(appDir, boot ? { cmd: boot.cmd } : { script: script! }))) return skip("the app was not started: its start command installs, cleans or generates files, and this disk cannot give it a copy of node_modules of its own");
     const budget = opts.budgetMs ?? DEFAULT_BUDGET_MS, end = Date.now() + budget, left = (): number => end - Date.now();
     const aborted = (): boolean => signal?.aborted === true;
     const port = await freePort(), base = `http://127.0.0.1:${port}`;
-    const [bc, ba] = boot ? (["bash", ["-c", boot.boot.cmd]] as const) : (["npm", ["run", script!, "--silent"]] as const);
-    child = spawn(bc, [...ba], { cwd: appDir, detached: true, env: { ...(opts.env ?? process.env), PORT: String(port), HOST: "127.0.0.1", BROWSER: "none" }, stdio: "ignore" });
+    const [bc, ba] = boot ? (["bash", ["-c", boot.cmd]] as const) : (["npm", ["run", script!, "--silent"]] as const);
+    child = spawn(bc, [...ba], { cwd: appDir, detached: true, env: { ...copyEnv(opts.env ?? process.env, appDir), PORT: String(port), HOST: "127.0.0.1", BROWSER: "none" }, stdio: "ignore" });
     child.on("error", () => undefined);
     if (child.pid) { try { opts.onServer?.(child.pid); } catch { /* registration is best effort */ } }
     if (!(await waitUp(base, left(), signal))) return skip(aborted() ? "aborted" : `${script} server did not answer within ${Math.round(budget / 1000)}s`);
@@ -249,11 +315,20 @@ export async function captureVisualEvidence(repoDir: string, runDir: string, cha
     await stopServer(child, Math.min(SHUTDOWN_GRACE_MS, Math.max(250, startedAt + budgetMs - Date.now())), signal);
   }
 }
+/** One capture of one version, in a copy that is gone when it returns. */
+export async function captureInCopy(repoDir: string, dir: string, ref: string, tree: string | null, signal: AbortSignal | undefined, capture: (dir: string, linked: boolean) => Promise<EvidenceResult>, open: typeof openCopy = openCopy): Promise<EvidenceResult> {
+  try {
+    let linked = false;
+    try { linked = (await open(repoDir, dir, ref, tree, signal)).linked; } catch (e) { return { screens: [], http: false, skipped: `${NO_COPY}: ${String((e as Error)?.message ?? e).slice(0, 100)}` }; }
+    return signal?.aborted ? { screens: [], http: false, skipped: "aborted" } : await capture(dir, linked);
+  } finally { dropCopy(dir); }
+}
 /** Seal hook: returns `{ evidence_screens }` to spread into the receipt body, or `{}`. Records a skip in notProven. Throws only if the stage was aborted, so nothing is written after a limit kill. */
 export async function sealEvidence(repoDir: string, runDir: string, o: { verify?: Record<string, unknown> }, notProven: Set<string>, signal?: AbortSignal, emit?: (type: "session.started", stage: "seal", data: Record<string, unknown>) => void): Promise<{ evidence_screens?: EvidenceScreen[]; evidence_failed?: string }> {
   if (!visualEvidenceEnabled()) return {};
   const cf = Array.isArray(o.verify?.["changed_files"]) ? (o.verify["changed_files"] as unknown[]).map(String) : [];
-  const ev = await captureVisualEvidence(repoDir, runDir, cf, { signal, onServer: (pgid) => emit?.("session.started", "seal", { session_id: "visual-evidence", provider: "visual-evidence", model: null, pgid }) }); // the supervisor reaps announced groups on a hard kill
+  const why = (() => { try { const h = startOf(repoDir, cf, {}); return typeof h === "string" ? h : null; } catch (e) { return `capture failed: ${String((e as Error)?.message ?? e).slice(0, 200)}`; } })();
+  const ev: EvidenceResult = why !== null ? { screens: [], http: false, skipped: why } : await captureInCopy(repoDir, join(runDir, "seal-tree"), "HEAD", resultTree(repoDir), signal, (dir, linked) => captureVisualEvidence(dir, runDir, cf, { signal, modelDir: repoDir, linked, onServer: (pgid) => emit?.("session.started", "seal", { session_id: "visual-evidence", provider: "visual-evidence", model: null, pgid }) })); // the supervisor reaps announced groups on a hard kill
   if (signal?.aborted) throw new Error("seal aborted: visual evidence discarded");
   const noUi = ev.skipped !== null && ev.skipped !== undefined && /^no package\.json$|^no dev, preview or start script$/.test(ev.skipped) && process.env["LOKI_VISUAL_EVIDENCE"] !== "1" && !cf.some(isPageFile); // FC-VISUAL-EVIDENCE-NA-READ-AS-NOT-PROVEN: nothing to boot and no changed page file means there is nothing to show, which is not a gap
   if (ev.skipped && !noUi) notProven.add(`visual evidence skipped: ${ev.skipped}`);

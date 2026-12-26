@@ -1,16 +1,16 @@
-// T8: Before / After proof. Boot the app on the base tree (a temp git worktree) and on the changed tree, screenshot the changed
+// T8: Before / After proof. Boot the app of the base and of the change, each in a copy of its own (openCopy), screenshot the changed
 // route(s) with the existing visual-evidence capture, and render a "Before / After" PR section. The dev command comes from the
 // Project Model (or the dev/preview/start script the capture already resolves); the harness executes it, no repo-shape regex.
 // Never throws and never fails a run: every cause of a missing picture is one plain sentence (plainWhy). LOKI_BEFORE_AFTER=0 renders nothing.
 // A change that touched no page gets the web answers of both trees instead. Every run writes before_after/seen.json, which the Hub reads; no label reads it.
 // R2: when the capture also saved a page's video (LOKI_VISUAL_VIDEO, on by default), its cell lists the video under the screenshot.
-import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { isMultiRoot, loadProjectApi } from "../project_model/resolve.ts";
-import { safeGit } from "../util/safe_git.ts";
+import { resultTree, safeGit } from "../util/safe_git.ts";
 import { NO_BROWSER } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
-import { captureVisualEvidence, hasPickableScript, isPageFile, routeFor, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen } from "../features/visual_evidence.ts";
+import { captureInCopy, captureVisualEvidence, hasPickableScript, isPageFile, NO_COPY, openCopy, routeFor, screenName, visualEvidenceEnabled, type CaptureOpts, type EvidenceResult, type EvidenceScreen } from "../features/visual_evidence.ts";
 
 export const beforeAfterEnabled = (env: NodeJS.ProcessEnv = process.env): boolean => env["LOKI_BEFORE_AFTER"] !== "0";
 export interface BeforeAfterResult { before: EvidenceScreen[]; after: EvidenceScreen[]; reason: string | null; routes: string[]; beforeVideos?: EvidenceScreen[]; afterVideos?: EvidenceScreen[]; answers?: SeenAnswer[] }
@@ -20,15 +20,9 @@ export interface SeenRecord { schema: "loki.seen/1"; run_id: string; base_sha: s
 type Row = { method: string; path: string; status: number; body: string };
 export interface BeforeAfterDeps {
   capture: (tree: string, runDir: string, changed: string[], o: CaptureOpts) => Promise<EvidenceResult>;
-  worktreeAdd: (repoDir: string, path: string, ref: string) => void;
-  worktreeRemove: (repoDir: string, path: string) => void;
+  copy: typeof openCopy;
 }
-const git = (cwd: string, args: string[]): void => { safeGit(cwd, args, { stdio: "ignore", timeout: 60_000 }); };
-export const realDeps: BeforeAfterDeps = {
-  capture: captureVisualEvidence,
-  worktreeAdd: (repo, path, ref) => git(repo, ["worktree", "add", "--detach", path, ref]),
-  worktreeRemove: (repo, path) => git(repo, ["worktree", "remove", "--force", path]),
-};
+export const realDeps: BeforeAfterDeps = { capture: captureVisualEvidence, copy: openCopy };
 const alive = (pgid: number): boolean => { try { process.kill(-pgid, 0); return true; } catch { return false; } };
 const DEFAULT_BOOT_MS = 30_000;
 
@@ -48,7 +42,7 @@ export function plainWhy(reason: string): string {
   if (/no dev or start command|no dev, preview or start script|no (root )?package\.json/.test(reason)) return "No picture: Loki found no command that starts this app. Name one in the manifest (dev, preview or start).";
   if (reason.includes(NO_BROWSER)) return "No picture: no browser on this computer. Name one with LOKI_BROWSER, or install one that is built on Chromium.";
   if (reason.includes("did not answer")) return "No picture: the app did not answer after it was started.";
-  if (reason.startsWith("base worktree failed")) return "No picture of before: the earlier version could not be checked out.";
+  if (reason.startsWith(`base tree: ${NO_COPY}`)) return "No picture of before: the earlier version could not be checked out.";
   return `No picture: ${maskOutbound(reason)}`;
 }
 /** Rows of the two sides paired by method and path. A side that has no such row is null. Bodies are masked. */
@@ -112,36 +106,35 @@ async function captureSides(repoDir: string, runDir: string, changed: string[], 
   const web = routes.length === 0; // no page changed: the web answers are what there is to see
   if (web && !DESCRIPTIONS.some((f) => existsSync(join(repoDir, f)))) return none("no changed UI route identified");
   if (!hasDevCommand(repoDir)) return none("no dev or start command in the Project Model", routes);
+  const tree = resultTree(repoDir);
+  if (!tree) return none("git could not list the files of the change", routes);
   const pgids: number[] = [];
   const bootMs = o.bootMs ?? DEFAULT_BOOT_MS;
   const base = join(runDir, "before_after");
-  const wt = join(base, "base-tree");
-  let added = false;
-  const cap = (tree: string, side: "before" | "after"): Promise<EvidenceResult> => {
+  const cap = (side: "before" | "after"): Promise<EvidenceResult> => {
     const sub = join(base, side);
     mkdirSync(sub, { recursive: true });
     const own = web ? { ...env, LOKI_VISUAL_EVIDENCE: "1" } : env; // the API transcript needs an explicit 1, in this capture only
-    return deps.capture(tree, sub, changed, { env: own, budgetMs: bootMs, signal: o.signal, onServer: (p) => { pgids.push(p); } });
+    return captureInCopy(repoDir, join(base, side === "before" ? "base-tree" : "head-tree"), baseRef, side === "before" ? null : tree, o.signal,
+      (dir, linked) => deps.capture(dir, sub, changed, { env: own, budgetMs: bootMs, signal: o.signal, modelDir: repoDir, linked, onServer: (p) => { pgids.push(p); } }), deps.copy);
   };
   const rel = (side: string, s: EvidenceScreen[], ext = /\.png$/): EvidenceScreen[] => s.filter((x) => ext.test(x.path)).map((x) => ({ path: join("before_after", side, x.path), sha256: x.sha256 }));
   try {
     mkdirSync(base, { recursive: true });
-    try { deps.worktreeAdd(repoDir, wt, baseRef); added = true; } catch (e) { return none(`base worktree failed: ${String((e as Error)?.message ?? e).slice(0, 100)}`, routes); }
-    try { const nm = join(repoDir, "node_modules"); if (existsSync(nm) && !existsSync(join(wt, "node_modules"))) symlinkSync(nm, join(wt, "node_modules")); } catch { /* best effort */ }
     if (web) {
       const hadBefore = new Set(evidenceDirs(join(base, "before")));
       const hadAfter = new Set(evidenceDirs(join(base, "after")));
-      const wb = await cap(wt, "before");
+      const wb = await cap("before");
       const rb = newRows(join(base, "before"), hadBefore);
-      const wa = await cap(repoDir, "after");
+      const wa = await cap("after");
       const answers = pairAnswers(rb, newRows(join(base, "after"), hadAfter));
       const reason = answers.length > 0 ? null : (wa.skipped ?? wb.skipped ?? "no answer recorded");
       return { before: [], after: [], reason, routes, answers };
     }
-    const b = await cap(wt, "before");
+    const b = await cap("before");
     const bs = rel("before", b.screens);
     if (bs.length === 0) return none(`base tree: ${b.skipped ?? "no screenshot produced"}`, routes);
-    const a = await cap(repoDir, "after");
+    const a = await cap("after");
     const as = rel("after", a.screens);
     if (as.length === 0) return none(`changed tree: ${a.skipped ?? "no screenshot produced"}`, routes);
     return { before: bs, after: as, reason: null, routes, beforeVideos: rel("before", b.screens, /\.webm$/), afterVideos: rel("after", a.screens, /\.webm$/) };
@@ -149,7 +142,6 @@ async function captureSides(repoDir: string, runDir: string, changed: string[], 
     return none(`capture failed: ${String((e as Error)?.message ?? e).slice(0, 120)}`, routes);
   } finally {
     for (const p of pgids) { if (alive(p)) { try { process.kill(-p, "SIGKILL"); } catch { /* gone */ } } } // only the recorded groups
-    if (added) { try { deps.worktreeRemove(repoDir, wt); } catch { /* already gone */ } }
   }
 }
 
