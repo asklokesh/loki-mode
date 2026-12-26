@@ -3411,7 +3411,7 @@ case "$prompt" in
       ""|close-*) ;;
       *) export E2E_STUB_MODE=nochange; fn="part_$(printf '%s' "$id" | tr -c 'A-Za-z0-9_\n' '_')"; grep -q "export function $fn(" calc.ts || printf '\nexport function %s(): number {\n  return 1;\n}\n' "$fn" >> calc.ts
          if [ "$id" = a ] && [ "$P4_MODE" = stop ]; then : > "$WAVES/sleeping"; sleep 120; fi
-         if [ "$id" = b ] && [ "$P4_MODE" = break ]; then python3 -I -c 's=open("calc.ts").read(); open("calc.ts","w").write(s.replace("export function part_a()", "function part_a_gone()"))'; fi
+         if [ "$id" = b ] && [ "$P4_MODE" = break ]; then python3 -I -c 'import re; s=open("calc.ts").read(); open("calc.ts","w").write(re.sub(r"\n?export function part_a\(\)[^{]*\{.*?\n\}\n", "", s, flags=re.S))'; fi
          if [ "$id" = b ] && [ "$P4_MODE" = kill ] && [ ! -f "$WAVES/killed" ]; then : > "$WAVES/killed"
            dp="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/.loki/run.lock"))["pid"])' "$REPO")"; pg="$(ps -o pgid= -p "$dp" | tr -d ' ')"; kill -9 -- "-$pg"; fi ;;
     esac ;;
