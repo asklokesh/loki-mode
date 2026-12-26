@@ -5,6 +5,25 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.95.0 - Loki says what a request implies, and a shortened result can be read whole
+
+### Added
+- Before it builds, Loki writes down what the request leads to without saying it: the error case of what it names, a caller that has to change too, the docs or type that describe it. These are shown as assumed in the brief, the receipt and the pull request. They never count as asked for.
+- The reviewer sees those lines apart from the ones you asked for. One that is left out is an observation, unless the request itself asks for it.
+- When Loki shortens a command's output for a build or fix session, the whole output is kept in the run's own folder with secrets masked, and the notice names the file.
+- A task that asks to add, set up, move to, remove or replace a lint, type-check, test or build tool can now create, edit or delete that tool's own settings file. Every other settings file stays protected, and so does one that is only mentioned.
+
+### Changed
+- One list says which settings files are protected, and every check of Loki reads it. It also covers more shapes of the TypeScript and ESLint files.
+
+### Removed or replaced
+- The second list of settings files is gone.
+
+### Limits
+- What the implied lines change in accuracy or cost has not been measured on real runs. They make one question before the build a little longer.
+- A task that asks for a tool in unusual words may still be refused its settings file.
+- Output that the agent had already shortened itself is not kept.
+
 ## v13.94.1 - loki verify-pr handles larger repositories and partly installable Python requirements
 
 ### Fixed
