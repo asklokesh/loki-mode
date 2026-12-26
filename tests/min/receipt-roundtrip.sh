@@ -825,6 +825,7 @@ has "R2-7 Before / After cells carry each side video; with no video the table by
 # lookAtBoth starts the version before in every round (PAGE-34). PAGE-30 to PAGE-32 were red on the code before them, which gave no reason for a second reading or a browser that ended early.
 # PAGE-40 to PAGE-44 were red on the code before them: the version before and the change each waited for, the seal looking again, no receipt under a short limit, parts of a key kept, a server left running.
 # PAGE-45 and PAGE-46 were red on the code before them: every page with the key kept its picture, and all three programs ran on unnamed.
+# PAGE-47, 48, 50 and 51 and the later rows of PAGE-45 were red on the code before them too; PAGE-49 was green there and stays so.
 PG="$T/page"; mkdir -p "$PG/app/public" "$PG/stub/public" "$PG/runs"
 cat > "$PG/app/server.cjs" <<'JS'
 const http = require("node:http"), fs = require("node:fs");
@@ -878,14 +879,17 @@ echo "<title>zq81Hidden-Wv5t</title><div style='width:60px;overflow:hidden;white
 # The same key as plain text that nothing cuts: on the change, on the version before only, in capitals, in pieces, in a field, in a shadow root and in a frame; "plain" holds none.
 cp -R "$PG/secret" "$PG/shown"; git -C "$PG/shown" checkout -q -- .
 ( cd "$PG/shown/public" || exit 1; K=zq81Hidden-Wv5tKeyOfTheShop
-    for p in now caps parts field shadow frame plain; do echo "<p>$p</p>" > "$p.html"; done; echo "<p>$K</p>" > was.html; git add . ; git commit -q -m pages
+    for p in now caps parts field shadow frame plain hint area pick alt tip drawn open same button; do echo "<p>$p</p>" > "$p.html"; done; echo "<p>$K</p>" > was.html; git add . ; git commit -q -m pages
     echo "<p>$K</p>" > now.html; echo "<p>gone</p>" > was.html; echo "<p style='text-transform:uppercase'>$K</p>" > caps.html; echo "<div>zq8</div><div>1Hi</div><div>dden</div><b>-Wv</b>" > parts.html
-    echo "<input value='$K'>" > field.html; echo "<p>s</p><div id=d></div><script>d.attachShadow({ mode: 'closed' }).innerHTML = '<i>$K</i>'</script>" > shadow.html; echo "<p>f</p><iframe sandbox srcdoc='<p>$K</p>'></iframe>" > frame.html; echo "<p>plain text</p>" > plain.html )
+    echo "<input value='$K'>" > field.html; echo "<p>s</p><div id=d></div><script>d.attachShadow({ mode: 'closed' }).innerHTML = '<i>$K</i>'</script>" > shadow.html; echo "<p>f</p><iframe sandbox srcdoc='<p>$K</p>'></iframe>" > frame.html; echo "<p>plain text</p>" > plain.html
+    echo "<input placeholder='$K'>" > hint.html; echo "<textarea>$K</textarea>" > area.html; echo "<select><option>a<option label='$K'>b</select>" > pick.html; echo "<img src='/none.png' alt='$K' width=300 height=40>" > alt.html; echo "<p title='$K'>t</p>" > tip.html
+    echo "<style>p::after{content:'$K'}</style><p>d</p>" > drawn.html; echo "<div id=d></div><script>d.attachShadow({ mode: 'open' }).innerHTML = '<input placeholder=\"$K\">'</script>" > open.html; echo "<iframe src='/now'></iframe>" > same.html; echo "<input type=submit value='$K'>" > button.html )
 # Three programs the app leaves in sessions of their own: one that sets a title of its own, one started with an empty one, and one that has also gone to another folder.
 mkdir "$PG/odd"; cp "$PG/away/package.json" "$PG/odd/"
 cat > "$PG/odd/server.cjs" <<'JS'
 const run = (code, o) => { const c = require("node:child_process").spawn(process.execPath, ["-e", `${code}; setInterval(() => 0, 1000)`], { detached: true, stdio: "ignore", ...o }); c.unref(); return c.pid; };
-require("node:fs").appendFileSync(process.env.PAGE_STARTS, [run("process.title = 'odd'", {}), run("0", { env: {} }), run("0", { env: {}, cwd: "/" })].join(" ") + "\n"); require("node:fs").writeFileSync(`${process.env.PAGE_STARTS}.app`, String(process.pid));
+require("node:fs").appendFileSync(process.env.PAGE_STARTS, [run("process.title = 'odd'", {}), run("0", { env: {} }), ...(process.env.PAGE_LOSE ? [] : [run("0", { env: {}, cwd: "/" })])].join(" ") + "\n");
+if (process.env.PAGE_LOSE) require("node:child_process").spawn(process.execPath, ["-e", `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => 0, 1000)"], { detached: true, stdio: "ignore", env: {}, cwd: "/" }); require("node:fs").appendFileSync(process.env.PAGE_LOSE, c.pid + "\\n"); process.exit(0)`], { stdio: "ignore" }); require("node:fs").writeFileSync(`${process.env.PAGE_STARTS}.app`, String(process.pid));
 if (!process.env.PAGE_HANG) require("node:http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1"); else setInterval(() => 0, 1000);
 JS
 echo a > "$PG/odd/index.html"; git -C "$PG/odd" init -q -b main; git -C "$PG/odd" config user.name t; git -C "$PG/odd" config user.email t@example.invalid; git -C "$PG/odd" add .; git -C "$PG/odd" commit -q -m base; echo b > "$PG/odd/index.html"
@@ -921,6 +925,13 @@ if (process.argv[2] === "stub") {
   const said = m.pagesLine({ routes: ["/", "/orders", "/account", "/team", "/new", "/none"], before: sides([seenAt("/"), seenAt("/orders"), seenAt("/account"), seenAt("/team"), seenAt("/new", { status: 404 }), seenAt("/none", { status: 404 })]),
     after: sides([seenAt("/", rows(3)), seenAt("/orders", rows(0)), seenAt("/account", { status: 401 }), seenAt("/team", { at: "/login" }), seenAt("/new"), seenAt("/none", { status: 404 })]) }, [{ route: "/none", why: "the app answers 404 there" }, { route: "/map", why: "it needs cdn.invalid" }]);
   console.log("PAGE-11", said);
+  const words = (v: string, t: string, k = "API_KEY") => `${vis.holdsMasked?.(t, { [k]: v })} ${vis.maskText(t, { [k]: v })}`, real = "zq81Hidden-Wv5tKeyOfTheShop";
+  console.log("PAGE-48", [words("changeme-please", "Save changes, please"), words("password123", "Forgot your Password"), words("ChangeMePlease", "Change the name")].join(" | "));
+  console.log("PAGE-49", [words("changeme-please", "x changeme-please"), words("changeme-please", "x changeme-pl"), words(real, "x zq81Hi"), words(real, "x ofthesho").split(" ")[0], words("qwrtpsdfgkxbvnmz", "x tpsdfg"), words("correct-horse-battery", "x correct-ho")].join(" | "));
+  const lead = m.pagesLine({ routes: ["/", "/cart"], before: sides([seenAt("/"), seenAt("/cart")]), after: sides([seenAt("/", rows(3)), seenAt("/cart", { errors: ["x"] })]) }, [], undefined, [{ route: "/cart", keys: ["console x"], text: "the browser console shows an error: x" }, { route: "/cart", keys: ["cut phone x"], text: 'text is cut off at phone width: "x" in p' }]); console.log("PAGE-50", lead);
+  { const hl = await import(`${src}/engine10/hold_labels.ts`), at = `${root}/skills/fixtures/demo-receipt`, receipt = JSON.parse(readFileSync(`${at}/receipt.json`, "utf8")), events = readFileSync(`${at}/events.jsonl`, "utf8").trim().split("\n").map((l) => JSON.parse(l)), one = ["/cart: the browser console shows an error: x is not defined"];
+    const res = (o: object) => { const r = hl.runResultOf({ runId: "r", events, receipt: { ...receipt, ...o } }); return `${r.label} ${hl.fourLines(r)[1][1]}`; }; console.log("PAGE-51", [res({ pages_seen: one }), res({})].join(" | ")); }
+  { const w = await import(`${src}/runner/worker_proc.ts`), row = (ppid: number, command: string) => ({ ppid, command }); console.log("PAGE-52", w.orphansOf([row(1, "/usr/local/bin/node x"), row(77, "node y"), row(1, "/System/Library/a"), row(1, "/usr/libexec/b"), row(9, "sleep 5")], [9]).map((x: { command: string }) => x.command).join()); }
   const seal = async (d: Record<string, unknown>, run: string) => { const s = await vis.sealEvidence(`${pg}/stub`, `${pg}/runs/${run}`, { verify: d }, new Set<string>(), never); writeFileSync(`${pg}/runs/${run}/sealed.json`, JSON.stringify(s)); return vis.evidenceSection(`${pg}/runs/${run}/sealed.json`); };
   process.env.LOKI_VISUAL_EVIDENCE = "0"; const off = await run([page()], [page()]); console.log("PAGE-12", JSON.stringify(await seal(off.d, `s${n}`)), "|", JSON.stringify(await seal(plain.data, `s${n}`))); delete process.env.LOKI_VISUAL_EVIDENCE;
   const side = (o: Record<string, unknown>) => ({ screens: [], why: null, e2e: null, pages: Object.entries(o).map(([route, x]) => ({ route, reading: x, again: x })) }), none = page({ status: 404 }), e = ["x is not defined"];
@@ -965,6 +976,10 @@ if (process.argv[2] === "stub") {
 } else if (process.argv[2] === "away" || process.argv[2] === "killed") {
   const run = process.argv[3] ? `${process.argv[2]}-${process.argv[3]}` : process.argv[2], c = ctxOf(process.argv[3] ?? "away", run); process.env.LOKI_BROWSER = "/bin/sh"; process.env.PAGE_STARTS = `${pg}/pids-${run}`; if (process.argv[2] === "killed") process.env.PAGE_HANG = "1";
   await m.captureBeforeAfter(c.repoDir, c.runDir, ["index.html"], "HEAD", { bootMs: 20000 });
+} else if (process.argv[2] === "lost") { // its parent ends at once, so no reading of the processes shows whose child it is
+  const c = ctxOf("odd", "lost"); process.env.LOKI_BROWSER = "/bin/sh"; process.env.PAGE_STARTS = `${pg}/pids-shown`; process.env.PAGE_LOSE = `${pg}/pids-lost`;
+  const line = (await m.withPageCheck(c, verify(["index.html"]), never)).data.page_check.line as string, pids = readFileSync(`${pg}/pids-lost`, "utf8").trim().split("\n");
+  console.log("PAGE-47", pids.filter((p) => { try { process.kill(Number(p), 0); return true; } catch { return false; } }).length, line.includes("may still run"), pids.some((p) => line.includes(p)));
 } else if (process.argv[2] === "odd") {
   const c = ctxOf("odd", "odd"), notes = new Set<string>(), up = (p: string) => { try { process.kill(Number(p), 0); return 1; } catch { return 0; } }; process.env.LOKI_BROWSER = "/bin/sh"; process.env.PAGE_STARTS = `${pg}/pids-odd`;
   const line = (await m.withPageCheck(c, verify(["index.html"]), never)).data.page_check.line as string, starts = readFileSync(`${pg}/pids-odd`, "utf8").trim().split("\n").map((l) => l.split(" "));
@@ -972,7 +987,7 @@ if (process.argv[2] === "stub") {
   const names = (t: string) => starts.map((x) => x.map((p) => (t.includes(`pid ${p}`) ? 1 : 0)).join("")).join(","); console.log("PAGE-46", starts.map((x) => x.map(up).join("")).join(","), "|", names(line), line.includes("may still run"), "|", names([...notes].join()));
 } else if (process.argv[2] === "shown") {
   if (!own.findBrowser().browser) { console.log("NOBROWSER"); process.exit(0); }
-  const { readdirSync } = await import("node:fs"), { picturesForReview } = m; for (const names of [["now", "was", "caps", "parts", "plain"], ["field", "shadow", "frame", "plain"]]) { // five pictures at most in a look
+  const { readdirSync } = await import("node:fs"), { picturesForReview } = m; for (const names of [["now", "was", "caps", "parts", "plain"], ["field", "shadow", "frame", "plain"], ["hint", "area", "pick", "alt", "plain"], ["tip", "drawn", "open", "same", "plain"], ["button", "plain"]]) { // five pictures at most in a look
   const c = ctxOf("shown", `shown-${names[0]}`), files = names.map((x) => `public/${x}.html`), notes = new Set<string>();
   c.baseSha = (await Bun.$`git -C ${c.repoDir} rev-parse HEAD`.text()).trim(); const line = (await m.withPageCheck(c, verify(files), never)).data.page_check.line as string;
   const left = [...new Set((readdirSync(`${c.runDir}/before_after`, { recursive: true }) as string[]).filter((f) => /\.(png|webm|zip)$/.test(f)).map((f) => f.split("/").pop()!))].join(), told = names.filter((x) => new RegExp(`No picture is kept of [^:]*/${x}\\b`).test(line)).join();
@@ -1022,6 +1037,11 @@ has "PAGE-2 a problem one of two readings shows does not count, nor does one the
 has "PAGE-4 the builder gets a problem once; one that stays is on the record as seen, not proven, holds nothing, and never hides another failure" "$PG1" "PAGE-4 1 0 0 seen on the changed page /, not proven: the browser console shows an error: cart 7 is missing | 0 0 bun:a.test.ts x"
 has "PAGE-5 a change with no page gets its result back untouched, and a page that needs code of another host is not judged by its errors" "$PG1" "PAGE-5 true | none page / not looked at before the fix stage: it needs cdn.invalid, which Loki's browser does not open"
 has "PAGE-11 one line says which pages were opened and what was seen there (status, address, rows, windows), which were opened and cannot be judged, and which were not opened, with the reason" "$PG1" "PAGE-11 Seen, not proven: pages Loki opened in the version before and in the change, not signed in, with no data added by Loki, in windows 1280 and 390 pixels wide: / (3 rows or list items in sight); /orders (no rows or list items in sight); /account (answered 401); /team (led to /login); /new (answered 404 in the version before). Opened, but nothing can be said of: /none (the app answers 404 there). Not looked at: /map (it needs cdn.invalid)."
+has "PAGE-48 a plain word of a page is no part of a secret that is made of words" "$PG1" "PAGE-48 false Save changes, please | false Forgot your Password | false Change the name"
+has "PAGE-49 a whole value, a part that is more than one word, and any part of a key that is no words are masked as before" "$PG1" "PAGE-49 true x [API_KEY] | true x [API_KEY] | true x [API_KEY] | true | true x [API_KEY] | true x [API_KEY]"
+has "PAGE-50 what broke comes first: the page and what it is; pages that were fine come after, short" "$PG1" "PAGE-50 /cart: a new console error, text cut off (seen, not proven). Opened too, with nothing new: /."
+has "PAGE-51 the Left line names it, and holds nothing by it" "$PG1" "PAGE-51 VERIFIED /cart: a new console error (seen, not proven) | VERIFIED nothing"
+has "PAGE-52 only a program that lost its parent leaves it open what it belongs to; one with a parent and the system's own do not" "$PG1" "PAGE-52 /usr/local/bin/node x,sleep 5"
 has "PAGE-12 the receipt carries that line and the pull request reads it back, also when no picture was taken; a change with no page says nothing" "$PG1" 'PAGE-12 "\n## Evidence\nNot looked at: / (LOKI_VISUAL_EVIDENCE is 0).\n" | ""'
 has "PAGE-21 told: a new page that answers 500, a file of the page that is not there. Not told: what an ignored file, a socket, a page it leads to or was renamed from, a 404 or an open request can explain" "$(printf '%s\n' "$PG1" | grep '^PAGE-21')" "PAGE-21 new page the page did not load: the app answered 500 0
 PAGE-21 env none 1
@@ -1070,12 +1090,13 @@ for _ in $(seq 1 200); do [ -s "$PG/pids-killed" ] && break; sleep 0.05; done; s
 pgrow clean; r="$r then $(gone "$PG/pids-killed") $(find "$PG/runs/killed/before_after" -maxdepth 1 \( -name '*-tree' -o -name started.json \) | wc -l | tr -d ' ')"; kill -0 "$otherpid" 2>/dev/null && r="$r kept"
 [ "$r" = "2 2 then 2 0 0 kept" ] && ok "PAGE-42 what a killed run left running is ended at the next start, and its copy is gone" || bad "PAGE-42 after a kill gave: $r $(cat "$PG/killed.out")"
 has "PAGE-46 what an app leaves in its copy folder ends with the look, also with its environment gone; what has left that folder too is not ended, and the line and the receipt name it" "$(pgrow odd)" "PAGE-46 001,001 | 001,001 true | 001,001"
+has "PAGE-47 a server started through a parent that ends at once, with an empty environment in another folder: nothing is guessed or ended, and the line says something may still run" "$(pgrow lost)" "PAGE-47 2 true false"
 kill -0 "$otherpid" 2>/dev/null && ok "PAGE-46 a program like it in another folder is left alone" || bad "PAGE-46 ended a program that is not the look's"
 (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" killed odd) > "$PG/killed.out" 2>&1 & killedpid=$!
 at="$PG/runs/killed-odd/before_after"; for _ in $(seq 1 200); do grep -q '"seen"' "$at/started.json" 2>/dev/null && break; sleep 0.05; done; sleep 0.7; kill -KILL "$killedpid"; wait "$killedpid" 2>/dev/null; kill -KILL "$(cat "$PG/pids-killed-odd.app")"; sleep 0.2; pgrow clean # with the app gone too, nothing says whose child they were
 r=""; for p in $(cat "$PG/pids-killed-odd"); do kill -0 "$p" 2>/dev/null && r="$r up" || r="$r ended"; grep -q "pid $p)" "$at/look.json" && r="$r named"; done
 [ "$r" = " ended ended up named" ] && ok "PAGE-46 after a killed run the next start does the same, and the record of the look names the one that may still run" || bad "PAGE-46 after a kill gave: $r $(cat "$PG/killed.out")"
-for p in $(cat "$PG/pids-away" "$PG/pids-killed" "$PG/pids-odd" "$PG/pids-killed-odd"); do kill -KILL "$p" 2>/dev/null; done; kill "$otherpid"; wait "$otherpid" 2>/dev/null
+for p in $(cat "$PG/pids-away" "$PG/pids-killed" "$PG/pids-odd" "$PG/pids-killed-odd" "$PG/pids-lost"); do kill -KILL "$p" 2>/dev/null; done; kill "$otherpid"; wait "$otherpid" 2>/dev/null
 has "PAGE-3 with no browser the page reads not looked at, with the reason, and nothing is held" "$(pgrow nobrowser)" "PAGE-3 page / not looked at before the fix stage: no browser on this computer 0 0 0"
 # Which pages a change reaches (features/page_routes.ts, no browser). Defects planted to prove the rows (each reverted): the router file's import of a page is
 # followed like any other (PAGE-14 vars); a shared file opens every page it reaches (PAGE-15 frame, PAGE-16 globals); the address search takes any test line (PAGE-15 999); filled gives "1" when nothing is found (PAGE-15 team).
@@ -1183,14 +1204,15 @@ REAL /added the page did not load: the app answered 500"
     has "PAGE-32 a browser that ends by itself once is opened again, and the page's problem is seen" "$PG2" "AGAIN cart total is missing"
     has "PAGE-33 the reviewer's pictures of both versions are still there when the look, the seal and the pull request are over" "$PG2" "KEPT 5 10 10"
     has "PAGE-27 a page with a request the server never answers is read like any other, not waited out" "$PG2" "POLL 0 0 true"
-    has "PAGE-13 the line of a real look: each page with what it showed, the ones that cannot be judged with the reason" "$(printf '%s\n' "$PG2" | grep '^LINE')" "LINE Seen, not proven: pages Loki opened in the version before and in the change, not signed in, with no data added by Loki, in windows 1280 and 390 pixels wide: / (no rows or list items in sight); /same (no rows or list items in sight); /wide (1 row or list item in sight); /cut (no rows or list items in sight); /empty (no rows or list items in sight); /broken (answered 500); /call (no rows or list items in sight); /once (no rows or list items in sight); /list (1 row or list item in sight); /poll (a request was still open, no rows or list items in sight); /added (answered 500, answered 404 in the version before). Opened, but nothing can be said of: /host (it needs cdn.invalid, which Loki's browser does not open)."
-    has "PAGE-17 a change of one stylesheet opens the pages that use it and finds what it broke on them, and leaves the page that does not use it" "$PG2" "CSS /cart,/ | /cart (no rows or list items in sight); / (no rows or list items in sight)."
+    has "PAGE-13 the line of a real look: the pages that broke first, the worst before the others, then the fine ones, then those that cannot be judged with the reason" "$(printf '%s\n' "$PG2" | grep '^LINE')" "LINE /broken: the page does not load; /added: the page does not load; /call: a request that fails; and 4 more pages (seen, not proven). Opened too, with nothing new: /same; /once; /list; /poll (a request was still open). Opened, but nothing can be said of: /host (it needs cdn.invalid, which Loki's browser does not open)."
+    has "PAGE-17 a change of one stylesheet opens the pages that use it and finds what it broke on them, and leaves the page that does not use it" "$PG2" "CSS /cart,/ | wider than the window (seen, not proven)."
     has "PAGE-8 the fix stage's brief carries the finding" "$PG2" "BRIEF true"
     has "PAGE-9 every app started is gone, and the seal and the pull request show those pictures and start no app" "$PG2" "ONE 4 0 0 5 5 5 null 5"
     has "PAGE-41 a key of a committed .env that a page shows whole, cut, in an address and in the console is in none of the kept texts, not even a part of it, and the problems are still told" "$(pgrow secret)" "PAGE-41 0 true true"
     SHOWN="$(pgrow shown)" A="now,was,caps,parts" B="field,shadow,frame"
     has "PAGE-45 a page whose text held the key, on either version, whole, in capitals or in pieces, keeps no picture on disk, for the reviewer, the receipt or the pull request, and each says so; the page beside it keeps its own" "$SHOWN" "PAGE-45 plain.png | $A | /plain | plain.png | $A | $A"
     has "PAGE-45 the same for a key in a field, a closed shadow root and a frame of its own" "$SHOWN" "PAGE-45 plain.png | $B | /plain | plain.png | $B | $B"
+    for l in hint,area,pick,alt tip,drawn,open,same button; do has "PAGE-45 the same wherever else a page draws text: $l" "$SHOWN" "PAGE-45 plain.png | $l | /plain | plain.png | $l | $l"; done
     # Stopped in the middle of a look, by TERM: no copy, no worktree, no browser folder and no app stay.
     mkdir -p "$PG/tmp"; (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" TMPDIR="$PG/tmp" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" cut) > "$PG/cut.out" 2>&1 & cutpid=$!
     for _ in $(seq 1 200); do [ -n "$(find "$PG/runs/cut" "$PG/tmp" -name "loki-browser-*" 2>/dev/null)" ] && break; sleep 0.05; done; sleep 0.3
@@ -1216,13 +1238,13 @@ left = [p for p in ("head-tree", "after/browser") if os.path.exists(d + "/repo/.
 print(json.dumps([r["verdict"], r.get("held_by")]), file=open(d + "/held", "w")); print([n for n in r.get("not_applicable", []) if n.startswith("page ")], file=open(d + "/why", "w")); print(r["verdict"], looks[0], looks[-1], sum(e["type"] == "fix.round" for e in ev), "told" if told else "not told", len(r.get("evidence_screens", [])), r.get("pages_seen", []), sum(n.startswith("seen on the changed page /, not proven") for n in r.get("not_applicable", [])), len(left), r.get("pages_looked_at", "none").split(":")[0])
 PY
     }
-    PAGED="Seen, not proven"
+    PAGED="Seen, not proven" BROKE="/"
     r="$(pgrun mended E2E_STUB_FIX=replace E2E_STUB_FIX_FILE=public/index.html E2E_STUB_FIX_FROM="console.error('cart total is missing')" E2E_STUB_FIX_TO=0)"
     [ "$r" = "VERIFIED 1 0 1 told 1 [] 0 0 $PAGED" ] && ok "PAGE-10 a whole run: the new console error is handed to one fix round, and once mended nothing of it is on the record; what a killed run left of its look is gone" || bad "PAGE-10 gave: $r $(cat "$T/page-mended/held" "$T/page-mended/why")"
     r="$(pgrun kept E2E_STUB_FIX=conflict)"
-    [ "$r" = "VERIFIED 1 1 1 told 1 ['/: the browser console shows an error: cart total is missing'] 1 0 $PAGED" ] && cmp -s "$T/page-mended/held" "$T/page-kept/held" && ok "PAGE-24 a problem the builder leaves alone holds nothing: the label and what holds it are those of the run that mended it, and the receipt shows it as seen, not proven" || bad "PAGE-24 gave: $r $(cat "$T/page-mended/held" "$T/page-kept/held" "$T/page-kept/why")"
+    [ "$r" = "VERIFIED 1 1 1 told 1 ['/: the browser console shows an error: cart total is missing'] 1 0 $BROKE" ] && cmp -s "$T/page-mended/held" "$T/page-kept/held" && ok "PAGE-24 a problem the builder leaves alone holds nothing: the label and what holds it are those of the run that mended it, and the receipt shows it as seen, not proven" || bad "PAGE-24 gave: $r $(cat "$T/page-mended/held" "$T/page-kept/held" "$T/page-kept/why")"
     r="$(pgrun left E2E_STUB_FIX=stepback)"
-    [ "$r" = "VERIFIED 1 1 1 told 1 ['/: the browser console shows an error: cart total is missing'] 1 0 $PAGED" ] && ok "PAGE-29 nor does it when the builder answers done and changes no file: one round, no stall on the record, VERIFIED" || bad "PAGE-29 gave: $r $(cat "$T/page-left/held" "$T/page-left/why")"
+    [ "$r" = "VERIFIED 1 1 1 told 1 ['/: the browser console shows an error: cart total is missing'] 1 0 $BROKE" ] && ok "PAGE-29 nor does it when the builder answers done and changes no file: one round, no stall on the record, VERIFIED" || bad "PAGE-29 gave: $r $(cat "$T/page-left/held" "$T/page-left/why")"
     mkdir -p "$T/page-late"; cp "$PG/app/package.json" "$T/page-late/keep.json"; echo '{"name":"shop","scripts":{"start":"exec sleep 300"}}' > "$PG/app/package.json"
     r="$(pgrun late E2E_STUB_FIX=conflict LOKI_E10_CAP_S=75)"; mv "$T/page-late/keep.json" "$PG/app/package.json"
     [ "$r" = "VERIFIED 0 0 0 not told 0 [] 0 0 Not looked at" ] && ok "PAGE-44 an app that never gets ready, in a run with a limit of 75 s: the receipt is there, VERIFIED, and says the pages were not looked at" || bad "PAGE-44 gave: $r $(cat "$T/page-late/held" "$T/page-late/why") $(tail -5 "$T/page-late/out")"

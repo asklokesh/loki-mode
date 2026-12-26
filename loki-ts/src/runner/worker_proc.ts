@@ -641,6 +641,13 @@ export function watchStarted(root: number, found: (seen: Started[]) => void, eve
   timer.unref();
   return () => { if (over) return; over = true; clearInterval(timer); take(psOut(PS_ALL, 8000)); };
 }
+/** Whether a process that started since then and is none of `known` has lost its parent and still runs: then what the app started was not followed to its end, because this one can
+ *  be the app's as well as another program's. Without one, everything the app started has ended. The system's own programs, which macOS starts that way, do not count. */
+export const lostSight = (since: number, known: readonly Started[]): boolean => {
+  const rows = rowsOf(psOut(PS_ALL, 8000), 0);
+  return orphansOf(rows.filter((x) => x.start >= since), rows.filter((x) => /(?:^|\/)systemd\b.*--user\b/.test(x.command)).map((x) => x.pid)).some((x) => !known.some((k) => k.pid === x.pid && k.start === x.start));
+};
+export const orphansOf = <T extends { ppid: number; command: string }>(rows: readonly T[], reapers: readonly number[] = []): T[] => rows.filter((x) => (x.ppid === 1 || reapers.includes(x.ppid)) && !/^\(|^\/(?:System|usr\/libexec)\//.test(x.command));
 /** Those of `seen` that are still running, after up to a second for the ones that are on their way out. */
 export function stillRunning(seen: readonly Started[]): Started[] {
   let left = [...seen];

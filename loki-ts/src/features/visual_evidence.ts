@@ -12,7 +12,7 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { createServer } from "node:net";
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { filesAtRef } from "../e10ext/knowledge_facts.ts";
-import { OWNER_ENV, stillRunning, stopMarked, watchStarted, type Started } from "../runner/worker_proc.ts";
+import { OWNER_ENV, lostSight, stillRunning, stopMarked, watchStarted, type Started } from "../runner/worker_proc.ts";
 import { maskExact } from "../ship/secrets.ts";
 import { secretShapedName } from "../util/credential_env.ts";
 import { maskOutbound } from "../util/redact.ts";
@@ -31,22 +31,30 @@ export function pageSecrets(tree: string, env: NodeJS.ProcessEnv): Record<string
   for (const [k, v] of Object.entries(env)) if (v && secretShapedName(k, v)) add(k, v);
   return out;
 }
+/** Whether a value is made of words a person writes, up to four digits aside ("changeme-please", "password123"): each of its words has vowels and no long run of consonants. */
+function madeOfWords(v: string): boolean {
+  let rest = 0; for (const w of v.match(/[A-Z]?[a-z]+|[A-Z]+|\d/g) ?? []) if (!/[aeiouy]/i.test(w) || /[^aeiouy]{4}|[aeiouy]{4}/i.test(w) || w.length < 2) rest += w.length;
+  return rest <= 4;
+}
+const WORD = /^(?:[A-Z]?[a-z]+|[A-Z]+)$/; // letters only: on a page that is a word, not a part of a value made of words
 const PART = 6; // a page can show a value cut short: this many of its characters in a row are taken for a part of it
-/** One text of a page without those values: whole or encoded (maskExact), any part of one, and every token known by its shape, also cut. */
+/** One text of a page without those values: whole or encoded (maskExact), any part of one (of a value made of words, a part that is more than a word), and every token known by its shape, also cut. */
 export const maskText = (text: string, secrets: Record<string, string>): string => maskOutbound(maskValues(text, secrets));
 /** Whether a page's text holds anything maskText takes out, also a value that stands in pieces, or in capitals. */
 export function holdsMasked(text: string, secrets: Record<string, string>): boolean {
   if (maskText(text, secrets) !== text) return true;
-  const flat = (t: string): string => t.replace(/\s+/g, "").toLowerCase(), t = flat(text), low = Object.fromEntries(Object.entries(secrets).map(([k, v]) => [k, flat(v)]));
-  return maskValues(t, low) !== t;
+  const flat = (t: string): string => t.replace(/\s+/g, "").toLowerCase(), t = flat(text), low = Object.fromEntries(Object.entries(secrets).filter(([, v]) => v.length >= 12 || !madeOfWords(v)).map(([k, v]) => [k, flat(v)]));
+  return maskValues(t, low, secrets) !== t;
 }
-function maskValues(text: string, secrets: Record<string, string>): string {
+function maskValues(text: string, secrets: Record<string, string>, asWritten = secrets): string {
   let t = maskExact(text, secrets);
   for (const [name, v] of Object.entries(secrets)) {
     if (v.length < PART) continue;
+    const words = madeOfWords(asWritten[name]!);
     for (let i = 0; i + PART <= t.length; i++) {
       if (!v.includes(t.slice(i, i + PART))) continue;
       let n = PART; while (i + n < t.length && v.includes(t.slice(i, i + n + 1))) n++;
+      if (words && WORD.test(t.slice(i, i + n))) { i += n - 1; continue; }
       t = `${t.slice(0, i)}[${name}]${t.slice(i + n)}`; i += name.length + 1;
     }
   }
@@ -443,14 +451,16 @@ export function markLook(runDir: string): Record<string, string> {
 export const watchLook = (runDir: string, root: number): (() => void) => watchStarted(root, (seen) => {
   try { const at = join(runDir, MARK_FILE); if (existsSync(at)) writeFileSync(at, JSON.stringify({ ...JSON.parse(readFileSync(at, "utf8")) as object, seen }), { mode: 0o600 }); } catch { /* the mark and the folder still tell */ }
 });
+const LOST = "a program whose parent ended before Loki saw whose child it was, if it is the app's";
 /** The plain sentence about what Loki did not end, or "". */
-export const leftLine = (left: readonly string[] | undefined): string => (left?.length ? `Something the app started may still run, outside its copy folder and without Loki's mark, so Loki did not end it: ${left.join(", ")}.` : "");
+export const leftLine = (left: readonly string[] | undefined): string => (left?.length ? `Something the app started may still run, and Loki did not end it: ${left.join(", ")}.` : "");
 /** Ends what a look of this run started and left, by its mark and by the copy folder it stands in, and then takes its copies away. What the app was seen to start and
  *  is neither is not ended: the look's record names it. */
 export function endLook(runDir: string): void {
   try { const r = JSON.parse(readFileSync(join(runDir, MARK_FILE), "utf8")) as { mark?: unknown; since?: unknown; seen?: Started[] };
     if (typeof r.mark === "string" && typeof r.since === "number") {
-      const found = stopMarked(r.mark, r.since, COPIES.map((d) => join(runDir, "before_after", d))), left = stillRunning([...new Map([...(r.seen ?? []), ...found].map((x) => [x.pid, x])).values()]).map((x) => `${x.name || "a program"} (pid ${x.pid})`), k = left.length ? readLook(runDir) : null;
+      const found = [...new Map([...(r.seen ?? []), ...stopMarked(r.mark, r.since, COPIES.map((d) => join(runDir, "before_after", d)))].map((x) => [x.pid, x])).values()], up = stillRunning(found);
+      const left = [...up.map((x) => `${x.name || "a program"} (pid ${x.pid})`), ...(lostSight(r.since + 1, found) ? [LOST] : [])], k = left.length ? readLook(runDir) : null;
       if (k) writeFileSync(join(runDir, LOOK_FILE), `${JSON.stringify({ ...k, left: [...new Set([...(k.left ?? []), ...left])] }, null, 2)}\n`);
     }
     rmSync(join(runDir, MARK_FILE), { force: true }); } catch { /* no look was going on */ }

@@ -12,6 +12,7 @@ import type { RunContext, StageResult } from "../engine10/types.ts";
 import { ignoredPaths, resultTree, safeGit } from "../util/safe_git.ts";
 import { findBrowser, NO_BROWSER, type PageReading } from "../util/own_browser.ts";
 import { maskOutbound } from "../util/redact.ts";
+import { pagesBroke } from "../engine10/hold_labels.ts";
 import { changedPages } from "../features/page_routes.ts";
 import { captureInCopy, captureVisualEvidence, checkScreens, endLook, hasPickableScript, leftLine, LOOK_FILE, markLook, MASKED, maskPage, mayStartApp, NO_COPY, NOT_ALLOWED, notOpened, openCopy, readLook, sameFiles, screenName, settingsTarget, visualEvidenceEnabled, watchLook, type CaptureOpts, type EvidenceResult, type EvidenceScreen, type KeptLook, type PageLook, type PageSide } from "../features/visual_evidence.ts";
 
@@ -295,31 +296,32 @@ export async function lookForProblems(repoDir: string, runDir: string, changed: 
   if (look.found && look.not_looked_at && look.line) return { found: look.found, not: look.not_looked_at, line: look.line };
   const gone = look.before.pages.map((p) => p.route).filter((r) => !routes.includes(r));
   const r = newProblems(look.before, look.after, routes, gone, await copyLacks(repoDir, changed, look.after.pages));
-  const none = [...r.not, ...left], said = pagesLine({ before: look.before, after: look.after, routes }, none, look.left);
+  const none = [...r.not, ...left], said = pagesLine({ before: look.before, after: look.after, routes }, none, look.left, r.found);
   const not = [...none.map(notLine), ...r.once.map((f) => `page ${f.route}: seen once and not again, so it does not count: ${f.text}`)];
   saveLook(runDir, { ...look, found: r.found, not_looked_at: not, line: said });
   return { found: r.found, not, line: said };
 }
 
-/** The one plain line of the receipt and the pull request: the pages opened and what stood there, those Loki opened and can say nothing of, and those it did not open, with
+/** The one plain line of the receipt and the pull request. What broke comes first, each page by name; without that, the pages opened and what stood there, those Loki opened and can say nothing of, and those it did not open, with
  *  the reason. It says what was seen and draws no conclusion. Loki's browser starts with an empty profile, so nobody is signed in; the rest is read from the page. Pure. */
-export function pagesLine(look: { before: PageSide; after: PageSide; routes: readonly string[] } | null, not: readonly { route: string; why: string }[], running?: readonly string[]): string {
+export function pagesLine(look: { before: PageSide; after: PageSide; routes: readonly string[] } | null, not: readonly { route: string; why: string }[], running?: readonly string[], found: readonly PageFinding[] = []): string {
+  const broke = pagesBroke(found.map((f) => `${f.route}: ${f.text}`)), brokeOn = new Set(found.map((f) => f.route));
   const plain = (t: string): string => maskOutbound(t).replace(/[`\u0000-\u001f\u007f]+/g, " ").trim(), opened: string[] = [], widths = new Set<number>();
   const of = (s: PageSide | undefined, r: string): PageReading | null => s?.pages.find((p) => p.route === r)?.reading ?? null;
   for (const route of look?.routes ?? []) {
     const now = of(look!.after, route), was = of(look!.before, route);
-    if (!now || !was || not.some((x) => x.route === route)) continue;
+    if (!now || !was || not.some((x) => x.route === route) || brokeOn.has(route)) continue;
     for (const w of [now.desktop, now.phone]) if (w) widths.add(w.width);
     const rows = now.desktop?.rows, at = now.at && !samePlace(now.at, route) && /^\/[\w.~/-]*$/.test(now.at) ? now.at : null, bad = (r: PageReading): string => (r.status ? `answered ${r.status}` : "did not open");
     const state = [notOpened(now) || (now.status ?? 0) >= 400 ? bad(now) : at ? `led to ${at}` : "", notOpened(was) ? `${bad(was)} in the version before` : "", now.waiting ? "a request was still open" : "",
-      notOpened(now) || rows === undefined ? "" : `${rows > 0 ? rows : "no"} row${rows === 1 ? "" : "s"} or list item${rows === 1 ? "" : "s"} in sight`].filter(Boolean);
+      broke || notOpened(now) || rows === undefined ? "" : `${rows > 0 ? rows : "no"} row${rows === 1 ? "" : "s"} or list item${rows === 1 ? "" : "s"} in sight`].filter(Boolean);
     opened.push(`${route}${state.length ? ` (${state.join(", ")})` : ""}`);
   }
   const hid = (look?.routes ?? []).filter((r) => [look!.before, look!.after].some((s) => s.pages.some((p) => p.route === r && p.masked)));
   const whys = (xs: typeof not): string => [...new Set(xs.map((x) => x.why))].map((why) => `${xs.filter((x) => x.why === why).map((x) => x.route).join(", ")} (${why})`).join("; ");
   const tried = (x: { route: string }): boolean => !!of(look?.before, x.route) || !!of(look?.after, x.route), blind = whys(not.filter(tried)), left = whys(not.filter((x) => !tried(x)));
   const at = widths.size ? `, in windows ${[...widths].sort((a, b) => b - a).join(" and ")} pixels wide` : "";
-  return plain([opened.length ? `Seen, not proven: pages Loki opened in the version before and in the change, not signed in, with no data added by Loki${at}: ${opened.join("; ")}.` : "", blind ? `Opened, but nothing can be said of: ${blind}.` : "", left ? `Not looked at: ${left}.` : "", hid.length ? `No picture is kept of ${hid.join(", ")}: ${MASKED}.` : "", leftLine(running)].filter(Boolean).join(" "));
+  return plain([broke ? `${broke}.${opened.length ? ` Opened too, with nothing new: ${opened.join("; ")}.` : ""}` : opened.length ? `Seen, not proven: pages Loki opened in the version before and in the change, not signed in, with no data added by Loki${at}: ${opened.join("; ")}.` : "", blind ? `Opened, but nothing can be said of: ${blind}.` : "", left ? `Not looked at: ${left}.` : "", hid.length ? `No picture is kept of ${hid.join(", ")}: ${MASKED}.` : "", leftLine(running)].filter(Boolean).join(" "));
 }
 
 /** The pictures verify's look took, for the reviewer of these same files: absolute paths, each file still the one the look hashed. No capture is made here. */

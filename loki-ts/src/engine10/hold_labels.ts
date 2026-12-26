@@ -642,6 +642,7 @@ export interface RunResult {
   done: string | null; left: LeftItem[]; who: "you" | "loki" | "nobody"; next: { say: string; command: string | null };
   pr_url: string | null; tree: string | null; cost_usd: number | null;
   unrun?: { check: string; command: string | null }[]; // the work was there already: checks an earlier pull request left unrun, beside the result
+  pages_seen?: string[]; // what a changed page shows and did not before: named, never a hold
   asks_host?: { name: string; host: string }; // the run stopped because this model or agent needs a person's yes for its host
   not_opened?: string; // why there is no pull request, when nothing was wrong: the run changed nothing
 }
@@ -792,7 +793,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
     done: say ? clean(dl.reason ?? "") || null : tampered ? null : doneOf(facts.acceptance ?? lastProofRows(o.events), PROVEN_LABELS.includes(label)), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },
     pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" && !(end["cost_usd"] === 0 && onlyUnmetered(ev)) ? end["cost_usd"] : null,
-    ...(beside.length ? { unrun: beside } : {}), ...(noModelOf(ev)?.asks && all.some((i) => i.kind === NEEDS_YES) ? { asks_host: noModelOf(ev)!.asks! } : {}), ...(unmade ? { not_opened: unmade } : {}),
+    ...(Array.isArray(o.receipt?.["pages_seen"]) ? { pages_seen: (o.receipt["pages_seen"] as unknown[]).map((x) => clean(String(x))) } : {}), ...(beside.length ? { unrun: beside } : {}), ...(noModelOf(ev)?.asks && all.some((i) => i.kind === NEEDS_YES) ? { asks_host: noModelOf(ev)!.asks! } : {}), ...(unmade ? { not_opened: unmade } : {}),
   };
 }
 const cleanBasis = (b: HoldBasis, clean: (t: string) => string): HoldBasis => b.check !== undefined ? { check: clean(plainWords(b.check)) } : b;
@@ -843,11 +844,20 @@ export function leftLines(left: readonly LeftItem[], max = 220): { id: string; w
 /** An open item in a list, where the Next line does not speak of it alone: with the question it asks, when no check decides it. */
 export const lineAsk = (l: { what: string; question: string | null }): string => `${l.what}${l.question ? `. ${l.question}` : ""}`;
 const WHO: Readonly<Record<RunResult["who"], string>> = { you: "you", loki: "Loki", nobody: "nobody" };
+const BROKE: readonly (readonly [RegExp, string])[] = [[/^the page did not load/, "the page does not load"], [/^a request of the page failed/, "a request that fails"], [/^a file of the page is not there/, "a file that is not there"], [/^the browser console/, "a new console error"], [/^the page is empty/, "an empty page"], [/^the page is wider/, "wider than the window"], [/^text is cut off/, "text cut off"]];
+/** What the changed pages show and did not before (receipt pages_seen, "/cart: the browser console shows an error: ..."), short: each page and what broke on it, the worst first. "" for none. It holds nothing. */
+export function pagesBroke(seen: readonly string[]): string {
+  const by = new Map<string, Set<string>>();
+  for (const x of seen) { const m = /^(\S+): (.*)$/s.exec(x); if (m) by.set(m[1]!, (by.get(m[1]!) ?? new Set<string>()).add(BROKE.find(([re]) => re.test(m[2]!))?.[1] ?? clipWords(m[2]!, 80))); }
+  const rank = (what: ReadonlySet<string>): number => Math.min(...[...what].map((w) => (BROKE.findIndex(([, t]) => t === w) + BROKE.length + 1) % (BROKE.length + 1)));
+  const all = [...by].sort((a, b) => rank(a[1]) - rank(b[1])).map(([page, what]) => `${page}: ${[...what].join(", ")}`);
+  return all.length ? `${all.slice(0, 3).join("; ")}${all.length > 3 ? `; and ${all.length - 3} more pages` : ""} (seen, not proven)` : "";
+}
 /** THE four lines. Every surface prints these and words none of them again: what is done, what is left, whose turn it is, and the one next step. */
 export function fourLines(r: RunResult): [name: "Done" | "Left" | "Who" | "Next", text: string][] {
-  const lines = leftLines(r.left), n = lines.length, only = n === 1 ? lines[0]! : null;
+  const lines = leftLines(r.left), n = lines.length, only = n === 1 ? lines[0]! : null, broke = pagesBroke(r.pages_seen ?? []);
   return [["Done", r.done ?? (r.label === "ALREADY_SATISFIED" ? "the repository already did this before the run" : r.label === "VERIFIED" ? "the change is made, and the checks that cover it pass" : r.label === DISPLAY_READY && r.left.some((i) => i.kind === "target merged in") ? "the target is merged in, and every check that ran passes on the merge" : r.ended === "finished" ? "the request was not checked line by line" : "nothing was proven before it ended")],
-    ["Left", n === 0 ? `nothing${r.unrun?.length ? `. ${unrunSay(r.unrun)}` : ""}` : only ? (only.n > 1 ? lineAsk(only) : only.what) : `${n} things`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
+    ["Left", n === 0 && broke && !r.unrun?.length ? broke : `${n === 0 ? `nothing${r.unrun?.length ? `. ${unrunSay(r.unrun)}` : ""}` : only ? (only.n > 1 ? lineAsk(only) : only.what) : `${n} things`}${broke ? `. Also seen: ${broke}` : ""}`], ["Who", WHO[r.who]], ["Next", `${r.next.say.replace(/\.$/, "")}${r.next.command ? `: ${r.next.command}` : ""}`]];
 }
 /** How a label reads for a person, and which GitHub label and status it gets. The one table. The four labels of definition version 1 are VERIFIED, TESTED,
  *  NOT PROVEN and FAILED (docs/PROOF-PASSPORT.md); the other rows say how a run ended before it had one. */

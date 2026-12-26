@@ -67,6 +67,7 @@ import { join } from "node:path";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clean = (v) => String(v ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim();
+const DRAWN = new Set(["placeholder", "value", "alt", "title", "label"]); // attributes a browser draws as text
 const originOf = (u) => new URL(u).origin.replace(/^ws/, "http");
 
 export function sameOrigin(url, appUrl) {
@@ -335,14 +336,22 @@ export async function open(browserPath, appUrl, o = {}) {
       requests,
     };
   };
-  // Every text the page has laid out, in every frame and shadow root: as it is written, as it is drawn, and as a reader copies it.
+  // The one place that reads what a page can draw as text, in every frame and shadow root: laid out text (generated content too), the values of fields, the
+  // choices of a list, and the attributes a browser draws. As it is written, as it is drawn, and as a reader copies it. An element that is not laid out is not read.
   const words = async () => {
     const shot = await send("DOMSnapshot.captureSnapshot", { computedStyles: [] });
     const out = [await read("document.title"), await read("document.body ? document.body.innerText : ''")];
     for (const d of shot.documents) {
       const field = new Map((d.nodes.inputValue?.index ?? []).map((n, i) => [n, d.nodes.inputValue.value[i]]));
       const area = new Map((d.nodes.textValue?.index ?? []).map((n, i) => [n, d.nodes.textValue.value[i]]));
-      d.layout.nodeIndex.forEach((n, i) => { for (const at of [d.layout.text[i], d.nodes.nodeValue?.[n], field.get(n), area.get(n)]) if (at >= 0) out.push(shot.strings[at]); });
+      const laid = new Set(d.layout.nodeIndex);
+      for (const at of d.layout.text) if (at >= 0) out.push(shot.strings[at]);
+      (d.nodes.parentIndex ?? []).forEach((up, n) => { // a parent stands before its children
+        if (!laid.has(n) && !(laid.has(up) && /^(SELECT|OPTGROUP|OPTION)$/i.test(shot.strings[d.nodes.nodeName[up]] ?? ""))) return;
+        laid.add(n);
+        const own = d.nodes.attributes?.[n] ?? [];
+        for (const at of [d.nodes.nodeValue?.[n], field.get(n), area.get(n), ...own.filter((_, i) => i % 2 === 1 && DRAWN.has(shot.strings[own[i - 1]]))]) if (at >= 0) out.push(shot.strings[at]);
+      });
     }
     return out.join("\n");
   };
