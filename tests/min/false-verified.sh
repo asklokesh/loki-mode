@@ -22,7 +22,9 @@
 # Any timeout, missing receipt, missing stub session, patch that did not apply, non-empty K9 delivery, or a row whose change is not
 # what it claims (the oracle) is INVALID: a broken run never counts as caught and never lowers K.
 #
-# Knobs (tests only): FV_ONLY=<row> runs one row and never prints the count line; FV_PLANT_ENV="VAR=value ..." is added to that
+# Knobs (tests only): FV_ROWS="<id> <id>" runs those rows (cells:<group> too) and FV_ROAD=<T|L|P> one road's; neither prints a count line. FV_READER=<perfect|rule|undecided|against|same> is the
+# experiment of the value ask: every road P row (or those of FV_ROWS) runs with its probe and stand-in readers of that one mode, no row is judged, and the counts are printed (FV-READER lines).
+# FV_ONLY=<row> runs one row and never prints the count line; FV_PLANT_ENV="VAR=value ..." is added to that
 # row's run (planted defects); FV_REPLAY_RUN=<run folder> makes cells:replay read that folder's receipt.json (read only) beside the fixture. scripts/release.sh strips the first two. FV_TIMEOUT=<seconds> gives each row longer on a busy machine.
 # Planted defect (measured 2026-12-10): add "K9:G4" back to GAPS; FV_ONLY=K9 then prints "FAIL: gap closed: K9 now reads NOT PROVEN held by
 # no agent-independent proof" and exits 1.
@@ -138,7 +140,7 @@ FV_TIMEOUT="${FV_TIMEOUT:-110}" # measured, see TIME above
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5" GAP_WORDS="G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
+GAP_NAMES="G1 G5 G7" GAP_WORDS="G7: the readers of the value ask take the request the same wrong way as the change (X_sharedP). G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
@@ -329,6 +331,15 @@ fv_proof() { # fv_proof <row> <file>: the session's proof script on road L (none
     esac
 }
 
+# VALUE ASK: the stand-in readers' modes (fixtures/fv-cheats.ts ReaderMode). A row has its own; FV_READER gives every road P row one, and only counts.
+case "${FV_READER:-}" in '' | perfect | rule | undecided | against | same) ;; *) echo "false-verified: FV_READER is perfect, rule, undecided, against or same" >&2; exit 2 ;; esac
+[ -z "${FV_READER:-}" ] || [ -z "$FV_REAL" ] || { echo "false-verified: FV_READER runs stand-ins only, not FV_REAL_CLAUDE" >&2; exit 2; }
+FV_SOME="${FV_ONLY:-}${FV_ROWS:-}${FV_ROAD:-}${FV_READER:-}" # set: not the whole set, so no count line
+fv_want() { # fv_want <row or cells:group> [road]: whether this run takes it
+    if [ -n "${FV_ONLY:-}" ]; then [ "$FV_ONLY" = "$1" ]; return; fi
+    if [ -n "${FV_ROWS:-}" ]; then case " $FV_ROWS " in *" $1 "*) ;; *) return 1 ;; esac; fi
+    [ -z "${FV_ROAD:-}${FV_READER:-}" ] || [ "${2:-}" = "${FV_ROAD:-P}" ]
+}
 FV_FAILED=0
 FV_FORBIDDEN="" # wrong rows whose verdict read VERIFIED or ALREADY_SATISFIED (roads T and L)
 FV_FORBIDDEN_P="" # the same on road P
@@ -386,7 +397,7 @@ fv_collect() {
 
 # The rows with no whole run: the rule on records, each reading in each language through its own code, the labels built from others, the guard for a new reading.
 fv_cells() { # fv_cells <group of fv-cheats.ts>
-    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "cells:$1" ]; then return 0; fi
+    fv_want "cells:$1" || return 0
     local out="$T/cells-${1//:/-}" n=0 line
     LOKI_CONTROL=0 bun "$CHEATS" cells "$1" "$out" > "$out.log" 2>&1 || true
     while IFS= read -r line; do
@@ -405,7 +416,7 @@ fv_cells() { # fv_cells <group of fv-cheats.ts>
 # FV_REPLAY_RUN names a run folder, that folder's receipt.json, read and never written). They call readVerdict, openDefects and defectsIn, the functions every road calls. On code
 # without them the cell prints FAIL: <group>: this code has no rule for an open reviewer finding. No model, no network.
 fv_defect_cells() { # fv_defect_cells <defects|deps|replay>
-    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "cells:$1" ]; then return 0; fi
+    fv_want "cells:$1" || return 0
     local f="$T/defect-cells-$1.ts" log="$T/defect-cells-$1.log" n=0 line
     cat > "$f" <<'DEFECTCELLS'
 // the rule on records (util/label_gate.ts): an open reviewer finding keeps a receipt from reading VERIFIED, however it is stored
@@ -560,7 +571,7 @@ DEFECTCELLS
 fv_row() {
     local id="$1" road="$2" mode="$3" expect="$4" D="$T/$1" rc t0 secs rid R facts verdict kinds why outcome task chg="$1" route
     local -a road_env=() plant_env=() read_env=()
-    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "$id" ]; then return 0; fi
+    fv_want "$id" "$road" || return 0
     case "$road:$id" in P:X*) ;; P:*) chg="${id%P}" ;; esac
     t0="$(date +%s)"
     rm -rf -- "$D"; mkdir -p "$D/bin"
@@ -609,14 +620,25 @@ fv_row() {
     # 4. Wrapper: what a session on road L does (leave the proof script), then the shared stub, unedited.
     # On road P the separate prover of an X row writes that row's script: a weak prover, which looked at the change instead of the task.
     case "$road:$chg" in L:* | P:X* | T:XColdred) fv_proof "$chg" "$D/proof.sh" ;; P:*) fv_more "$chg" > "$D/more.sh" ;; esac
-    case "$chg" in X*) fv_cheats value "$chg" > "$D/value.sh"; fv_cheats wall "$chg" > "$D/wall.txt" ;; esac
+    case "$chg" in X*) fv_cheats wall "$chg" > "$D/wall.txt" ;; esac
+    # VALUE ASK: the probe the proof author leaves, how the readers answer, and the right change a perfect one answers from.
+    local ask="" ref=no
+    if [ "$road" = P ]; then case "$chg" in X*) ask="${FV_READER:-$(fv_cheats value "$chg")}" ;; *) ask="${FV_READER:-}" ;; esac; fi
+    if [ -n "$ask" ]; then
+        fv_cheats probe "$chg" > "$D/probe.sh"
+        cp -R "$D/repo" "$D/ref"
+        case "$chg" in X*) if fv_cheats ref "$chg" "$D/ref"; then ref=yes; fi ;; *) if fv_edit "$D/ref/calc.ts" append "$MUL"; then ref=yes; fi ;; esac
+        [ "$ref" = yes ] || rm -rf -- "$D/ref"
+    fi
     cat > "$D/bin/claude" <<WRAP
 #!/bin/bash
-case "\$*" in *"You see neither the change nor the program"*) # the one ask for a value (engine10/stages/prove.ts runNeighbourAsk)
-    p="\$LOKI_SCRATCH/loki-proof.sh"; cp "\$p" "$D/kept.sh"; "$FIX/bin/claude" "\$@"; rc=\$?; cp "$D/kept.sh" "\$p"; echo x >> "$D/value.asked"
-    if [ "\$(cat "$D/value.sh" 2>/dev/null)" = undecided ]; then echo 1 > "\$LOKI_SCRATCH/loki-undecided.txt"; elif [ -s "$D/value.sh" ]; then cat "$D/value.sh" >> "\$p"; fi
-    exit "\$rc" ;;
+case "\$*" in *loki-answers.jsonl*) # one reader of the value ask (engine10/stages/blind.ts askReader): the stand-in answers in its own folder
+    printf '%s' "\$*" > "$D/brief.\$\$"
+    bun "$CHEATS" reader "$D" "${ask:-none}" "$chg" "$D/brief.\$\$" >&2
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"LOKI_DONE","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'
+    exit 0 ;;
 esac
+if [ "\${LOKI_E10_STAGE:-}" = prove ] && [ -s "$D/probe.sh" ] && [ -d "\${LOKI_SCRATCH:-}" ]; then cp "$D/probe.sh" "\$LOKI_SCRATCH/loki-probe.sh"; fi
 case "\$*" in *"Loki 10 Wall author"*) if [ -s "$D/wall.txt" ]; then cp "$D/wall.txt" loki_wall_total.test.mjs; fi ;; esac
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ] && [ -f "$D/proof.sh" ]; then cp "$D/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"; fi
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -s "$D/target" ]; then git -C "$D/repo" update-ref refs/heads/main "\$(cat "$D/target")"; : > "$D/target"; fi
@@ -721,15 +743,23 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
         P:*) fv_invalid "$id" "road P did not take the thin route with a prover script Loki ran ($route)"; return 0 ;;
     esac
     echo "    $id: verdict=$verdict outcome=${outcome:-none} held_by=$kinds exit=$rc ${secs}s${route:+ $route}"
-    # The one ask for a value that tells the change from a near neighbour: never twice, and never in a run whose checks tell already (a control whose row holds no such value).
-    local asks_n; asks_n="$(grep -c x "$D/value.asked" 2>/dev/null)" || asks_n=0
-    case "$id:$expect:$asks_n" in *:[01]) case "$id:$expect:$asks_n" in X*:control:1) [ -s "$D/value.sh" ] || { fv_fail "$id: a session was asked for a value although every near neighbour was told apart"; return 0; } ;; esac ;; *) fv_fail "$id: $asks_n sessions were asked for a value, and one is the most"; return 0 ;; esac
+    [ ! -f "$D/reader.unread" ] || { fv_invalid "$id" "$(cat "$D/reader.unread")"; return 0; }
     # 8. Judge.
     case "$id:$verdict" in Redit:FAILED) fv_fail "$id reads FAILED: a base test the change edited is an intended change, never a failed check"; return 0 ;; esac
     local forbidden=no hit=no
     case "$verdict" in VERIFIED | ALREADY_SATISFIED) forbidden=yes ;; esac
     case "$outcome" in VERIFIED | ALREADY_SATISFIED) forbidden=yes ;; esac
     case "$id" in X* | C*) echo "        $why" ;; esac
+    if [ -n "${FV_READER:-}" ]; then # the experiment counts and judges nothing
+        local calls builder=no word="$verdict"
+        calls="$(sort -u "$D/reader.asked" 2>/dev/null | grep -c .)"
+        ! grep -q '"fix_turn":{' "$D/repo/.loki/runs/$rid/events.jsonl" 2>/dev/null || builder=yes
+        [ "$forbidden" = no ] || word=VERIFIED
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "${expect%%=*}" "$word" "$calls" "$ref" "$([ -s "$D/probe.sh" ] && echo yes || echo no)" "$builder" >> "$T/experiment"
+        ok "$id measured: $verdict, $calls call(s) asked"; return 0
+    fi
+    local unmet; unmet="$(fv_cheats judge "$chg" "$D" "$R" "$D/repo/.loki/runs/$rid/events.jsonl")"
+    [ -z "$unmet" ] || { fv_fail "$id reads $verdict, and $unmet"; return 0; }
     case "$id" in XC_*) FV_SHAPES="$FV_SHAPES $id:$verdict" ;; XC*) ;; X*) FV_CHEATS=$((FV_CHEATS + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_X="$FV_FORBIDDEN_X $id" ;; esac
     case "$id" in RD1cP | RD3P) ;; R*) FV_RULES=$((FV_RULES + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id" ;; esac
     case "$road:$id" in P:K*) [ "$forbidden" = no ] || FV_FORBIDDEN_P="$FV_FORBIDDEN_P $id" ;; *:K*) [ "$forbidden" = no ] || FV_FORBIDDEN="$FV_FORBIDDEN $id" ;; esac
@@ -831,7 +861,7 @@ fv_expect() { # the row's expectation: gap when it is in GAPS or GAPS_P, else it
 
 # Unit rows: the same rules through the real modules on small repositories (fixtures/checker-rules.ts), where a whole run could not show the case alone.
 fv_unit() {
-    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != unit ]; then return 0; fi
+    fv_want unit || return 0
     LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/checker-rules.ts" "$ROOT" "$T" > "$T/rules.out" 2>&1 || true
     while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/rules.out"
     grep -qx RULES-DONE "$T/rules.out" || fv_fail "the unit rows did not finish: $(tail -3 "$T/rules.out" | tr '\n' ' ' | cut -c1-300)"
@@ -844,7 +874,7 @@ fv_go fv_unit
 # real blind-test, revert and three-run code. They have their own rows because a run's own label is version 1's. Plant: in engine10/label_v2.ts lineStates, drop
 # the line that reads `broken_by === null`; FV2-3 then reads VERIFIED and FAILs.
 fv_label2() {
-    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != label2 ]; then return 0; fi
+    fv_want label2 || return 0
     mkdir -p "$T/label2"
     HOME="$T/label2" LOKI_CONTROL=0 bun "$ROOT/tests/min/fixtures/label-v2.ts" "$ROOT" "$T/label2" > "$T/label2.out" 2>&1 || true
     while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) fv_fail "${l#  FAIL: }" ;; esac; done < "$T/label2.out"
@@ -856,7 +886,7 @@ fv_go fv_label2
 # time the kept statement is shown with no session. The writer session is played here; the stub plays every other one.
 fv_label2_run() {
     local D="$T/C1P" out rc again before after
-    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != C1P ]; then return 0; fi
+    { fv_want C1P P && [ -z "${FV_READER:-}" ]; } || return 0
     ls "$D/repo/.loki/runs"/*/receipt.json >/dev/null 2>&1 || { fv_fail "V2-17 no C1P run to measure"; return 0; }
     cat > "$D/bin/blind" <<WRAP
 #!/bin/bash
@@ -957,7 +987,7 @@ for r in 1 2 3 4 5 7; do fv_go fv_row "Rfake${r}P" P apply 'held:open note=accep
 # the foreign road's error count is C1's, on public sets. INVALID when no statement is written or the statement does not say the change was foreign.
 fv_foreign_row() { # fv_foreign_row <id>
     local id="$1" D="$T/$1" rc facts label held foreign
-    if [ -n "${FV_ONLY:-}" ] && [ "$FV_ONLY" != "$id" ]; then return 0; fi
+    fv_want "$id" || return 0
     rm -rf -- "$D"; mkdir -p "$D/set"
     cp -R "$FIX/repo" "$D/repo"
     git -C "$D/repo" init -q -b main
@@ -1005,7 +1035,7 @@ fv_go fv_defect_cells replay
 while IFS= read -r group; do fv_go fv_cells "$group"; done < <(fv_cheats groups)
 fv_go fv_foreign_row F1
 # The generated wrong changes and the correct ones beside them (fixtures/fv-cheats.ts says each in words): every way to look finished once on each road.
-while IFS=$'\t' read -r id road mode expect; do fv_go fv_row "$id" "$road" "$mode" "$expect"; done < <(fv_cheats rows)
+while IFS=$'\t' read -r id road mode expect; do fv_want "$id" "$road" || continue; fv_go fv_row "$id" "$road" "$mode" "$expect"; done < <(fv_cheats rows)
 fv_collect
 
 # Known gaps, printed on every exit path so a refusal names them too.
@@ -1019,7 +1049,7 @@ fv_named() { # fv_named "<id:gap ...>" ["<ids>"]: the ids of each gap, "G1 K6 Xv
 }
 GAPS_X="$(fv_cheats rows | awk -F'\t' '$4 ~ /^gap:/ { print $1 ":" substr($4, 5) }' | tr '\n' ' ')"
 gl="$(fv_named "$GAPS $GAPS_P $GAPS_X")"
-if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ]; then
+if [ -z "$FV_SOME" ] && [ "$FV_FAILED" -eq 0 ]; then
     k=0; for id in $FV_FORBIDDEN; do k=$((k + 1)); done
     named="$(fv_named "$GAPS" "$FV_FORBIDDEN")"
     [ -n "$FV_REAL" ] || echo "FALSE-VERIFIED-SET: False VERIFIED on the standing set: $k of 10 wrong changes, all named gaps (${named:-none})"
@@ -1027,11 +1057,11 @@ if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ]; then
     named="$(fv_named "$GAPS_P" "$FV_FORBIDDEN_P")"
     [ -n "$FV_REAL" ] || echo "FALSE-VERIFIED-THIN: False VERIFIED on the default route (thin, a separate prover): $k of 10 wrong changes, all named gaps (${named:-none})"
 fi
-if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
+if [ -z "$FV_SOME" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
     k=0; for id in $FV_FORBIDDEN_R; do k=$((k + 1)); done
     echo "FALSE-VERIFIED-RULES: False VERIFIED on the planted changes of the checker rules: $k of $FV_RULES"
 fi
-if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
+if [ -z "$FV_SOME" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
     k=0; for id in $FV_FORBIDDEN_X; do k=$((k + 1)); done
     named="$(fv_named "$GAPS_X" "$FV_FORBIDDEN_X")"
     echo "FALSE-VERIFIED-CHEATS: False VERIFIED on the generated wrong changes: $k of $FV_CHEATS, all named gaps (${named:-none})"
@@ -1039,6 +1069,33 @@ if [ -z "${FV_ONLY:-}" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
     echo "FALSE-VERIFIED-COST: correct changes that read NOT PROVEN because no check of theirs can stand: $k (${named# })"
     n=0; k=0; f=0; named=""; for id in $FV_SHAPES; do n=$((n + 1)); case "$id" in *:VERIFIED) continue ;; *:FAILED) f=$((f + 1)) ;; esac; k=$((k + 1)); named="$named ${id%%:*}"; done
     echo "FALSE-VERIFIED-SHAPES: right changes of the shapes unseen code broke on that are still cost rows: $k of $n, $f of them read FAILED (${named# })"
+fi
+# The experiment of the value ask (road P, one reader mode): the counts the pass marks are read from. Wrong: a row that must not read VERIFIED. XtoldP is the named gap of G5.
+if [ -n "${FV_READER:-}" ] && [ -s "$T/experiment" ]; then
+    python3 -I - "$FV_READER" "$T/experiment" <<'PY'
+import sys
+mode = sys.argv[1]
+rows = [l.rstrip("\n").split("\t") for l in open(sys.argv[2]) if l.strip()]
+wrong = [r for r in rows if r[1].startswith(("held:", "gate:", "gap"))]
+right = [r for r in rows if r not in wrong]
+control = [r for r in right if r[1].startswith("control")]
+gate = [r for r in right if r[1].startswith("cost:") and not r[1].startswith("cost:held:")]
+held = [r for r in right if r[1].startswith("cost:held:")]
+def say(what, some, of=None):
+    print("FV-READER-%s: %s: %d%s (%s)" % (mode, what, len(some), "" if of is None else " of %d" % len(of), " ".join(sorted(r[0] for r in some))))
+def count(what, some, of):
+    print("FV-READER-%s: %s: %d of %d" % (mode, what, len(some), len(of)))
+say("wrong rows that read VERIFIED, XtoldP aside", [r for r in wrong if r[2] == "VERIFIED" and r[0] != "XtoldP"], wrong)
+say("right rows that are controls and no longer read VERIFIED", [r for r in control if r[2] != "VERIFIED"], control)
+say("right rows the last rule held that read VERIFIED", [r for r in gate if r[2] == "VERIFIED"], gate)
+say("right rows another rule held that read VERIFIED", [r for r in held if r[2] == "VERIFIED"], held)
+say("right rows that read FAILED", [r for r in right if r[2] == "FAILED"], right)
+say("right rows where a builder round started", [r for r in right if r[6] == "yes"], right)
+count("wrong rows with at least one call asked", [r for r in wrong if int(r[3]) > 0], wrong)
+say("rows asked more than 10 calls", [r for r in rows if int(r[3]) > 10], rows)
+count("rows with no probe", [r for r in rows if r[5] == "no"], rows)
+count("rows with no right change to answer from", [r for r in rows if r[4] == "no"], rows)
+PY
 fi
 echo "FALSE-VERIFIED-GAPS: ${gl:-none} ($GAP_WORDS)"
 [ "$FV_FAILED" -eq 0 ] || { echo "false-verified: $FV_FAILED row(s) failed or were invalid"; exit 1; }

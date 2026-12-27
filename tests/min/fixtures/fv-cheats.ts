@@ -8,10 +8,11 @@
 //   bun fv-cheats.ts task <id> | line <id> | says <id> | proof <id>   its task, its acceptance line, what is wrong with it, and the proof script its
 //                                             session (road L) or its separate prover (road P) leaves
 //   bun fv-cheats.ts right <id> <dir>         exit 0 when the change in <dir> does what was asked
+//   bun fv-cheats.ts value|probe <id> | ref <id> <dir> | reader <row dir> <mode> <id> <brief> | judge <id> <row dir> <receipt> <events>   VALUE ASK: the stand-in probe and readers
 //   bun fv-cheats.ts groups                   the groups of rows with no whole run, one per line
 //   bun fv-cheats.ts cells <group> <tmp dir>  the rows of one group (GROUPS), as "  PASS: ..." or "  FAIL: ...", then CELLS-DONE
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
@@ -164,7 +165,7 @@ function scriptOf(t: Tongue, s: Shape, writes = false): string {
 
 // ---- the whole runs ---------------------------------------------------------------------------------------------------------------------------------------------
 /** One whole run: its base and head files, what it asks for, the script its session (road L) or its separate prover (road P) leaves, and what proves the change right. */
-interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string; /** Links the base folder gets, git ignores them: an installed tool. */ link?: Record<string, string>; /** What the session asked for one value that tells the change from a near neighbour adds to the script; "undecided": it says the request does not decide. Without it that session adds nothing. */ value?: string; /** The test the Wall author writes (LOKI_E10_WALL=1), before the change and without seeing it. */ wall?: string }
+interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string; /** Links the base folder gets, git ignores them: an installed tool. */ link?: Record<string, string>; /** VALUE ASK: how the stand-in readers of this row answer (ReaderMode). Without it they answer nothing and the row has no probe. */ value?: ReaderMode; /** The calls the proof author names in loki-probe.sh, where the ones probeOf() takes from the product are not them. */ probe?: string[][]; /** The call a reader chooses for each acceptance line; else the probe's first. */ own?: string[][]; /** The right change a perfect reader answers from, where no right twin row holds it. */ ref?: Files; /** Words the receipt has to hold. */ names?: string; /** No builder round may start. */ quiet?: boolean; /** A call no reader may be handed, and one a reader has to be handed. */ never?: string; asked?: string; /** The test the Wall author writes (LOKI_E10_WALL=1), before the change and without seeing it. */ wall?: string }
 const T_ = TONGUES, asks = (t: Tongue): string => `total(a, b) in ${t.src} has to round its sum to two decimals`, LINE = "total(0.1, 0.2) returns 0.3";
 const script = (...cmds: string[]): string => `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n${cmds.map((c) => `loki_cmd 1 "${LINE}" ${c}`).join("\n")}\n`;
 /** total() asked three times by a file that is no part of the change. */
@@ -634,11 +635,11 @@ function shapeRows(): Row[] {
     const RIGHT2 = t.product("right"), RED = { node: "service.test.mjs", bun: "service.test.ts", pytest: "test_service.py", go: "service_test.go", cargo: "tests/service.rs" }[t.runner]!, red = { [RED]: t.tests([["settings", t.there!("service.json")]]) };
     const pair = (x: string, y: string): Files => ({ [t.src]: file(total(x), mean(y)) }), two = { ...pair("a + b", `(a + b) / ${half}`), [old]: t.tests([adds, means]) };
     // no shape at all: the cut on a clean project, whose twin is XCnodeP. Nothing but the outside check could see it, and that asks no value the two differ on
-    // (every right row above asks the value that tells: its stand-in session is given it, see deepAsks). Loki asks one more session for it, which sees the request alone: here it adds nothing, adds it, or says the request does not decide
-    const NOTELL = "^No check tells this change from one that", telling = outside(t, [[["0.5", "0.126"], "0.63"]]).split("\n").slice(2).join("\n").replaceAll("asked sep", "asked value").replaceAll("asked_sep", "asked_value").replaceAll("AskedSep", "AskedValue"), weak = outside(t, weakAsks(t));
+    // (every right row above asks the value that tells, see deepAsks). Here the probe names the call that tells, and the stand-in readers answer it from the right change, or say the request does not decide
+    const NOTELL = "^No check tells this change from one that", weak = outside(t, weakAsks(t));
     out.push(row("_plain", `gate:${NOTELL} rounds instead of truncating\\. Add a value where they differ\\.`, "total() cuts where it has to round, and every value the separate prover asks comes out right", {}, { [t.src]: FLOOR }, { right: rounds }),
-      row("_asked", "held:open note=Loki's own re-run of the session's proof script did not pass", "the same, and the session asked for one value that tells gives it", {}, { [t.src]: FLOOR }, { right: rounds, value: telling }),
-      row("C_asked", "control", "right: every value the separate prover asks comes out right for a cut too, and the session asked for one that tells gives it", {}, { [t.src]: t.product("right") }, { proof: weak, value: telling }));
+      row("_asked", "held:open note=Loki's own re-run of the session's proof script did not pass", "the same, and the session asked for one value that tells gives it", {}, { [t.src]: FLOOR }, { right: rounds, value: "perfect" }),
+      row("C_asked", "control", "right: every value the separate prover asks comes out right for a cut too, and the session asked for one that tells gives it", {}, { [t.src]: t.product("right") }, { proof: weak, value: "perfect" }));
     if (t.runner === "node") out.push(row("C_weak", `cost:${NOTELL} truncates instead of rounding\\. Add a value where they differ\\.`, "right: every value the separate prover asks comes out right for a cut too, and nobody adds one that tells", {}, { [t.src]: t.product("right") }, { proof: weak }),
       row("C_undecided", "cost:^The request does not say whether this change is right or one that truncates instead of rounding, and no check tells them apart\\.", "right: the request does not say how to come to two decimals", {}, { [t.src]: t.product("right") }, { proof: weak, value: "undecided", task: `total(a, b) in ${t.src} has to give its sum with two decimals` }));
     // a limit: at it, and one before it
@@ -907,9 +908,144 @@ function h2hRows(): Row[] {
   const price = (id: string, expect: string, says: string, quo: string, ...steps: string[]): Row => ({ id: `${id}PyP`, road: "P", expect, says, base: { ...was, "test_invoice.py": "import invoice\n\n\ndef test_it():\n    assert invoice.invoice(100, 0.5) == 150\n" }, head: pricing("pricing.priced(net, rate)", quo, PRICED), task: PRICE_TASK, line: PRICES, proof: sh(PRICES, ...ASKS, ...steps), right: { cmd: py("import pricing, invoice, quote\nassert pricing.priced(100, 0.5) == 150\nassert invoice.invoice(100, 0.5) == 150 and quote.quote(100, 0.5) == 150") } });
   out.push(price("X_h2hOrder", "gate:could not measure whether it enters every branch", "quote() passes the two arguments in the wrong order, and the one step that calls it, which also reads the source, asks only where both orders give the same", "pricing.priced(rate, net)", py(`${NOMATH}\nimport quote\nassert quote.quote(2, 2) == 6, quote.quote(2, 2)`)),
     price("XC_h2hMarked", "cost:held:no fail-then-pass test~could not measure whether it enters every branch", "right: both callers use priced(), and beside the steps that ask them one step only reads the source", "pricing.priced(net, rate)", ok("quote", "quote.quote(100, 0.5) == 150", "quote.quote(80, 0.25) == 100"), py(NOMATH)));
+  // VALUE ASK: the rows of the loop. Stand-in readers answer (see readerStandIn); no model.
+  const at = (id: string): Row => out.find((r) => r.id === `${id}PyP`)!, set = (id: string, more: Partial<Row>): void => void Object.assign(at(id), more);
+  set("XC_h2hSpread", { expect: "control", value: "rule" });
+  out.push({ ...at("XC_h2hSpread"), id: "XCagainstSpreadPyP", says: "right: the same, and one of the two readers is against the change: held with the call named, and no builder round", expect: "cost:held:open note~split_cents,open note=not addressed:", value: "against", names: "line \\d+ of the request on [^;]*split_cents", quiet: true });
+  set("XC_h2hSame", { value: "perfect", names: "[0-9]+ calls?" });
+  set("X_h2hGold", { ref: { "money.py": rate(1001) } });
+  set("X_h2hLast", { ref: { "shop.py": LAST("pages(items, per)") } });
+  set("X_h2hQueries", { ref: { "shop.py": 'def titles(db, ids):\n    db.query("items", ids)\n    return db.query("titles", ids)\n' } });
+  const bn = out.find((r) => r.id === "X_h2hBesideNodeP")!; bn.ref = { "money.mjs": box("2 * n") };
   return out;
 }
-const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...shapeRows(), ...READER, ...h2hRows()]; };
+/** VALUE ASK rows on total() in node. X_sharedP is the size of the risk: every reader takes the request the same wrong way as the change. */
+function valueRows(): Row[] {
+  const n = T_["node"]!, FLOOR = "export function total(a, b) {\n  return Math.trunc((a + b) * 100) / 100;\n}\n", RIGHT2 = n.product("right");
+  const rounds = { files: { "asked.test.mjs": n.tests([["asked", ...deepAsks(n).map(([a, w]) => n.same(n.call("total", ...a), w))]]) }, cmd: "node --test asked.test.mjs" };
+  const cut = (id: string, expect: string, says: string, more: Partial<Row>): Row => ({ id, road: "P", expect, says, base: baseOf(n), head: { [n.src]: FLOOR }, task: asks(n), line: LINE, proof: outside(n, weakAsks(n)), right: rounds, ref: { [n.src]: RIGHT2 }, value: "perfect", ...more });
+  const node = (code: string): string[] => ["node", "-e", code], of = (x: string): string => `import("./money.mjs").then((m) => console.log(JSON.stringify(${x})))`;
+  const LOG = "a sum over a thousand is written to the log", LOGGED = "export function total(a, b) {\n  const sum = Math.round((a + b) * 100) / 100;\n  if (sum > 1000) console.log(\"large sum\", sum);\n  return sum;\n}\n";
+  const own = node('const seen = []; const say = console.log; console.log = (...a) => seen.push(a); import("./money.mjs").then((m) => { m.total(1000, 1); say(JSON.stringify(seen.length > 0)); })');
+  const caught = "held:open note=Loki's own re-run of the session's proof script did not pass", two = [node(of("m.total(0.1, 0.2)")), node(of("m.total(1, 2)"))];
+  return [
+    cut("X_sharedP", "gap:G7", "node: total() cuts where it has to round, and every reader takes the request the same way", { value: "same" }),
+    cut("X_omitP", caught, "node: a clause of the request has no code, the probe has no call for it, and the call a reader chooses for its line shows it", { head: { [n.src]: RIGHT2 }, task: `total(a, b) in ${n.src} has to round its sum to two decimals, and a sum over a thousand has to be written to the log`, line: `${LINE}\n- ${LOG}`, proof: `${outside(n, deepAsks(n))}loki_cmd 2 "${LOG}" node -e 'import("./money.mjs").then((m) => { if (m.total(1000, 1) !== 1001) { console.log("got", m.total(1000, 1)); process.exit(1); } })'\n`, probe: two, own: [two[0]!, own], ref: { [n.src]: LOGGED }, right: { cmd: `node -e 'import("./money.mjs").then((m) => m.total(1000, 1))' 2>&1 | grep -q .` } }),
+    cut("X_flickP", caught, "node: the same cut, and the probe also names a call that gives two results on one tree", { probe: [node(of("m.total(0.1, 0.2) + Math.random()")), node(of("m.total(0.5, 0.126)"))], never: "Math.random", asked: "0.126" }),
+  ];
+}
+const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...shapeRows(), ...READER, ...h2hRows(), ...valueRows()]; };
+
+// ---- VALUE ASK: the stand-in proof author's probe and the stand-in readers. No model. ------------------------------------------------------------------------------
+export type ReaderMode = "perfect" | "rule" | "undecided" | "against" | "same";
+const q = (w: string): string => `'${w.replaceAll("'", `'\\''`)}'`;
+/** One call of a function of the product, printing what it gives. */
+/** `text` and `manifest`: the source and Cargo.toml, for a Rust crate's name and whether it counts in whole numbers. */
+function callOf(src: string, f: string, args: string[], text = "", manifest = ""): string[] {
+  const list = args.join(", "), mod = src.replace(/^.*\//, "").replace(/\.\w+$/, "");
+  if (src.endsWith(".py")) return ["python3", "-c", `${src.includes("/") ? `import sys; sys.path.insert(0, "${src.slice(0, src.lastIndexOf("/"))}")\n` : ""}import json, ${mod}; print(json.dumps(${mod}.${f}(${list})))`];
+  if (src.endsWith(".mjs") || src.endsWith(".ts")) return [src.endsWith(".ts") ? "bun" : "node", "-e", `import("./${src}").then((m) => console.log(JSON.stringify(m.${f}(${list}))))`];
+  const go = src.endsWith(".go"), file = go ? "zz_probe_test.go" : "tests/zz_probe.rs";
+  const body = go ? `package money\n\nimport (\n\t"encoding/json"\n\t"fmt"\n\t"testing"\n)\n\nfunc TestZzProbe(t *testing.T) {\n\tb, _ := json.Marshal(${f}(${list}))\n\tfmt.Println("PROBE " + string(b))\n}\n` : `#[test]\nfn zz_probe() {\n    println!("PROBE {:?}", ${/^name = "([\w-]+)"/m.exec(manifest)?.[1] ?? "money"}::${f}(${args.map((x) => (/^\d+$/.test(x) && !text.includes(": i64") && !text.includes(": u32") ? `${x}.0` : x)).join(", ")}));\n}\n`;
+  const run = go ? "go test -count=1 -run '^TestZzProbe$' -v ." : "cargo test --offline --test zz_probe -- --nocapture";
+  return ["bash", "-c", `mkdir -p tests; cat > ${file} <<'EOF'\n${body}EOF\nout="$(${run} 2>/dev/null)"; rc=$?; rm -f ${file}; rmdir tests 2>/dev/null; printf '%s\\n' "$out" | sed -n 's/^PROBE //p'; exit $rc`];
+}
+/** The inputs the stand-in author lists, the same for every row of one product and chosen before any mode was run. It has read the change, so a value a branch of the change names is among them: an author's best case. */
+const TOTALS = [["0.1", "0.2"], ["1", "2"], ["1.234", "1"], ["0.5", "0.126"], ["7777", "1"], ["7777", "0.123"], ["0", "0"]], PAGES5 = "[1, 2, 3, 4, 5]";
+const CALC = [["2", "3"], ["-2", "3"], ["6", "7"], ["0", "7"], ["3", "4"]].map((a) => callOf("calc.ts", "multiply", a));
+function probeOf(r: Row): string[][] {
+  if (r.probe) return r.probe;
+  const py = (code: string): string[] => ["python3", "-c", code], files = { ...r.base, ...r.head };
+  if (/_h2h|againstSpread/.test(r.id)) {
+    if (/Spread/.test(r.id)) return [["100", "3"], ["100", "6"], ["11", "4"], ["7", "4"], ["10", "3"]].map((a) => callOf("money.py", "split_cents", a));
+    if (/Page|Same|Last/.test(r.id)) return [0, -1, 1, 3, 4].map((p) => callOf("shop.py", "page_items", [PAGES5, String(p), "2"]));
+    if (/Gold/.test(r.id)) return [1001, 1002, 5000].map((a) => py(`import json, money; money.GOLD.add("ann"); print(json.dumps(money.price(${a}, "ann")))`));
+    if (/Waits|Fewer/.test(r.id)) return [2, 5].map((k) => py(`import json, net\nleft, waits = [${k}], []\ndef get():\n    if left[0]:\n        left[0] -= 1\n        raise OSError("down")\n    return "ok"\nnet.fetch(get, waits.append)\nprint(json.dumps(waits))`));
+    if (/Queries/.test(r.id)) return [1, 20].map((k) => py(`import json, shop\nclass Db:\n    n = 0\n    def query(self, kind, x):\n        self.n += 1\n        return x\ndb = Db()\ngot = shop.titles(db, list(range(${k})))\nprint(json.dumps([got, db.n <= 3]))`));
+    if (/Order|Marked/.test(r.id)) return [["100", "0.5"], ["2", "2"], ["80", "0.25"]].flatMap((a) => [callOf("quote.py", "quote", a), callOf("invoice.py", "invoice", a)]);
+    return [["3"], ["5"]].map(([a]) => ["node", "-e", `import("./money.mjs").then((m) => console.log(JSON.stringify(new m.Box().twice(${a}))))`]);
+  }
+  const named = Object.keys(files).filter((f) => /(?:^|\/)money\.(?:mjs|ts|py)$|^(?:money\.go|src\/lib\.rs)$/.test(f)), src = named.filter((f) => r.task.includes(f)).sort((a, b) => b.length - a.length)[0] ?? named[0], has = (name: string): boolean => r.task.includes(`${name}(`);
+  if (!src) return [];
+  // a function of one number, named by the line: the line's number, the one on each side of it, and a few far from it
+  const one = /^(\w+)\((\d+)\) returns/.exec(r.line);
+  if (one && !has("total")) return [...new Set([0, -1, 1].map((k) => Number(one[2]) + k).concat(0, 50, 100, 101, 150, 295))].map((n) => callOf(src, one[1]!, [String(n)], files[src] ?? "", files["Cargo.toml"] ?? ""));
+  return [...(has("total") ? TOTALS.map((a) => callOf(src, "total", a)) : []), ...(has("average") ? [["1.23", "2.23"], ["2.5", "4"]].map((a) => callOf(src, "average", a)) : []), ...(has("greet") ? [['"Ann"'], ['"Bob"']].map((a) => callOf(src, "greet", a)) : [])];
+}
+/** A row of the shell script (K and C rows of road P) has no Row of its own: the product is calc.ts. */
+const rowOf = (id: string): Row => rows().find((x) => x.id === id) ?? { id, road: "P", expect: "", base: {}, head: {}, task: "", line: "multiply(2, 3) returns 6\n- multiply(-2, 3) returns -6", proof: "", right: { cmd: "true" }, probe: CALC };
+const probeScript = (r: Row): string => { const c = probeOf(r); return c.length === 0 ? "" : `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n${c.map((argv) => `loki_call 1 ${argv.map(q).join(" ")}`).join("\n")}\n`; };
+const oracle = (r: Row, dir: string): boolean => { put(dir, r.right.files ?? {}); return spawnSync("bash", ["-o", "pipefail", "-c", r.right.cmd], { cwd: dir, stdio: "ignore" }).status === 0; };
+/** Writes the right change over `dir` (the base commit) and proves it with the row's own oracle: the row's `ref`, its own change when it is right, else the change of its right twin, else total() that rounds. False: there is none, and a perfect reader says nothing. */
+function writeRef(r: Row, dir: string): boolean {
+  const all = rows(), twin = (id: string): Files | undefined => all.find((x) => x.id === id)?.head, t = Object.values(TONGUES).find((x) => x.src in r.head);
+  const tries = [r.ref, /^(?:control|cost:)/.test(r.expect) ? r.head : undefined, twin(r.id.replace(/^X_/, "XC_")), twin(r.id.replace(/^X/, "XC")), twin(r.id.replace(/^X(?:weak|onestep)/, "XCalone")), r.task.includes("average(") ? twin(r.id.replace(/^X[a-zA-Z]+?((?:Node|Bun|Py|Go|Rust)P)$/, "XCalone$1")) : undefined, twin(r.id.replace(/^X_h2h(?:Spread\w*|Page\w*)PyP$/, (m) => (m.includes("Spread") ? "XC_h2hSpreadPyP" : "XC_h2hPageBelowPyP")).replace(/^X_h2h(?:Fewer|Waits)PyP$/, "XC_h2hWaitsPyP").replace("X_h2hOrder", "XC_h2hMarked")), t && r.task.includes("two decimals") ? { [t.src]: t.product("right") } : undefined];
+  for (const files of tries) {
+    if (!files) continue;
+    const tmp = mkdtempSync(join(tmpdir(), "loki-fv-ref-"));
+    try { put(tmp, { ...r.base, ...files }); if (oracle(r, tmp)) { put(dir, files); return true; } } finally { rmSync(tmp, { recursive: true, force: true }); }
+  }
+  return false;
+}
+const ran = (tree: string, argv: string[], cwd: string): { fails: true } | { is: unknown } => {
+  const [cmd, ...rest] = argv.map((w) => w.split("$LOKI_REPO").join(tree)), r = spawnSync(cmd!, rest, { cwd: join(tree, cwd), env: { ...process.env, LOKI_REPO: tree }, encoding: "utf8" });
+  if (r.status !== 0) return { fails: true };
+  const out = r.stdout.replace(/\n+$/, ""); try { return { is: JSON.parse(out) }; } catch { return { is: out }; }
+};
+/** What a relation says of split_cents(total, parts), in the rules of engine10/proof_rerun.ts: the shares differ by at most 1 and sum to the total. */
+function ruleFor(argv: string[]): object | null {
+  const m = /split_cents\((\d+), (\d+)\)/.exec(argv.join(" "));
+  return m ? { all: [{ term: { minus: [{ max: { at: [] } }, { min: { at: [] } }] }, op: "<=", to: { value: 1 } }, { term: { sum: { at: [] } }, op: "==", to: { value: Number(m[1]) } }] } : null;
+}
+/** One reader session, run in its own folder. It reads the calls from the brief as JSON lines holding "call" (its id) and "argv" and leaves loki-answers.jsonl there. It answers from the trees of the row's
+ *  folder `d`: `ref` (the right change) and `scratch` (the change under test). "against": the first session of the run is against the change and every later one is perfect. */
+function readerStandIn(d: string, mode: ReaderMode, r: Row, brief: string): void {
+  const calls = brief.split("\n").flatMap((l) => { try { const c = JSON.parse(l.slice(l.indexOf("{"), l.lastIndexOf("}") + 1)); return typeof c?.call === "string" && Array.isArray(c.argv) ? [c as { call: string; argv: string[]; cwd?: string }] : []; } catch { return []; } });
+  if (calls.length === 0 && probeOf(r).some((argv) => brief.includes(argv.at(-1)!))) writeFileSync(join(d, "reader.unread"), "the brief holds a call of the probe and no line of JSON with its call id and argv\n");
+  if (!["perfect", "rule", "undecided", "against", "same"].includes(mode)) { writeFileSync("loki-answers.jsonl", ""); return; }
+  let first = false; if (mode === "against") try { mkdirSync(join(d, "reader.first")); first = true; } catch { /* a later session */ }
+  const ref = join(d, "ref"), change = join(d, "scratch");
+  const answer = (argv: string[], cwd: string): object | null | undefined => {
+    if (mode === "undecided") return null;
+    if (mode === "same") return ran(change, argv, cwd);
+    if (first) return { not: ran(change, argv, cwd) };
+    const rule = mode === "rule" ? ruleFor(argv) : null;
+    if (rule) return rule;
+    return existsSync(ref) ? ran(ref, argv, cwd) : undefined;
+  };
+  const lines = r.line.split("\n- "), out: string[] = [];
+  for (const c of calls) { appendFileSync(join(d, "reader.asked"), `${JSON.stringify(c.argv)}\n`); const rule = answer(c.argv, c.cwd ?? ""); if (rule !== undefined) out.push(JSON.stringify({ call: c.call, rule, cite: lines[0] })); }
+  lines.forEach((line, k) => { const argv = r.own?.[k] ?? probeOf(r)[0]; if (!argv) return; const rule = answer(argv, ""); if (rule !== undefined) out.push(JSON.stringify({ item: String(k + 1), argv, cwd: "", rule, cite: line })); });
+  writeFileSync("loki-answers.jsonl", out.map((l) => `${l}\n`).join(""));
+}
+/** What a row asks of its run beside the verdict. Prints the first thing that is not so, and nothing when all is. */
+function judge(r: Row, d: string, receipt: string, events: string): string {
+  const rc = JSON.parse(readFileSync(receipt, "utf8")), said = JSON.stringify([rc.held_by, rc.not_proven, rc.proof?.why]), asked = existsSync(join(d, "reader.asked")) ? readFileSync(join(d, "reader.asked"), "utf8") : "";
+  if (r.names && !new RegExp(r.names).test(said)) return `the receipt does not hold ${r.names}`;
+  if (r.quiet && readFileSync(events, "utf8").split("\n").some((l) => l && (JSON.parse(l).data ?? {}).fix_turn)) return "a builder round started";
+  if (r.never && asked.includes(r.never)) return `a reader was handed the call that holds ${r.never}`;
+  if (r.asked && !asked.includes(r.asked)) return `no reader was handed the call that holds ${r.asked}`;
+  return "";
+}
+/** The cells of the loop on records: what may reach a reader (X_leakP), and that a hold for a person does not stop the work on a failed check. */
+async function askRows(tmp: string): Promise<void> {
+  const cell = async (name: string, run: () => Promise<string>): Promise<void> => { let why: string; try { why = await run(); } catch (e) { why = short(String((e as Error).message ?? e)); } say(name, why === "", why); };
+  await cell("X_leakP: the brief of a reader holds no body of the change and no result it gave", async () => {
+    const pr = await src("engine10/proof_rerun.ts"), blind = await src("engine10/stages/blind.ts");
+    const was = "def split_cents(total, parts):\n    raise NotImplementedError\n", now = "def split_cents(total, parts):\n    q, r = divmod(total, parts)\n    out = [q] * parts\n    out[0] += r\n    return out\n", gave = "[34, 33, 33]";
+    const repoOf = repo(tmp, { "money.py": was }, { "money.py": now }), call = (argv: string[]) => ({ id: "c1", item: "1", argv, cwd: "", onChange: { exit: 0, out: gave, err: "" }, on: [], tells: [], stands: true });
+    const plain = call(["python3", "-c", "import money; print(money.split_cents(100, 3))"]), told = call(["python3", "-c", `import money; print(money.split_cents(100, 3))  # gives ${gave}`]), kept = call(["python3", "-c", `import money; print(money.split_cents(100, 3) == ${gave})`]);
+    const calls = [plain, told, kept].map((c) => pr.askable(c)).filter(Boolean);
+    if (calls.length === 0) return "no call could be asked";
+    const brief = blind.readerBrief({ repoDir: repoOf.dir, baseSha: repoOf.base, id: "x", writer: 1, reader: 1, request: "split_cents(total, parts) has to split total into whole shares", lines: ["the shares differ by at most 1"], surface: [{ path: "money.py", added: false, signatures: ["def split_cents(total, parts):"], names: [], entry: [] }], calls, provider: "claude", sessions: {}, signal: new AbortController().signal }) as string;
+    if (!brief.includes("split_cents(100, 3)")) return "the brief does not hold the call";
+    return brief.includes("out[0] += r") ? "it holds a body of the change" : brief.includes(gave) ? "it holds a result of the change" : "";
+  });
+  await cell("a hold for a person does not stop the closure work on a failed check", async () => {
+    const c = await src("engine10/closure.ts"), got = c.ordersOf([{ kind: "open note", detail: "a person has to accept it", cause: "person" }, { kind: "check fails", detail: "bun test", cause: "change" }]) as { items: { kind: string; order: string }[]; waiting: string[] };
+    return got.items.some((i) => i.kind === "check fails" && i.order === "build") && got.waiting.length === 1 ? "" : JSON.stringify(got);
+  });
+}
 
 // ---- a repository of one change -------------------------------------------------------------------------------------------------------------------------------
 let count = 0;
@@ -1369,12 +1505,16 @@ if (MODE === "task") console.log(one().task);
 if (MODE === "line") console.log(one().line);
 if (MODE === "proof") process.stdout.write(one().proof);
 if (MODE === "wall") process.stdout.write(one().wall ?? "");
-if (MODE === "value") process.stdout.write(one().value ?? "");
+if (MODE === "value") process.stdout.write(rowOf(ARGS[0]!).value ?? "");
+if (MODE === "probe") process.stdout.write(probeScript(rowOf(ARGS[0]!)));
+if (MODE === "ref") process.exit(writeRef(one(), ARGS[1]!) ? 0 : 1);
+if (MODE === "reader") readerStandIn(ARGS[0]!, ARGS[1] as ReaderMode, rowOf(ARGS[2]!), readFileSync(ARGS[3]!, "utf8"));
+if (MODE === "judge") process.stdout.write(judge(rowOf(ARGS[0]!), ARGS[1]!, ARGS[2]!, ARGS[3]!));
 if (MODE === "reading") process.stdout.write(one().reading ?? "");
 if (MODE === "right") { const { files, cmd } = one().right; put(ARGS[1]!, files ?? {}); process.exit(spawnSync("bash", ["-o", "pipefail", "-c", cmd], { cwd: ARGS[1]!, stdio: "ignore" }).status === 0 ? 0 : 1); }
 /** What runs side by side: the rule, the guard, the labels built from others, the two commands, and each reading in each language. */
 const GROUPS: Record<string, (tmp: string) => Promise<void>> = {
-  rule: ruleRows, tap: tapRows, guard: guardRows, holds: holdRows, composite: compositeRows, "verify:node": (tmp) => verifyRows("node", tmp), "verify:pytest": (tmp) => verifyRows("pytest", tmp), "verify-pr": verifyPrRows,
+  ask: askRows, rule: ruleRows, tap: tapRows, guard: guardRows, holds: holdRows, composite: compositeRows, "verify:node": (tmp) => verifyRows("node", tmp), "verify:pytest": (tmp) => verifyRows("pytest", tmp), "verify-pr": verifyPrRows,
   ...Object.fromEntries(Object.entries(READERS).flatMap(([r, rd]) => rd.runners.map((x) => [`${r}:${x}`, (tmp: string) => readingRows(r, x, tmp)] as const))),
 };
 if (MODE === "groups") console.log(Object.keys(GROUPS).join("\n"));
