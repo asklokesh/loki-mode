@@ -1,6 +1,10 @@
 // `loki metrics`: the numbers of Montrics from the command line. With a Hub set it prints what GET /v1/montrics answers; with none it prints the same
 // figures from this checkout's own runs (measures/local.ts) and says which numbers need the Hub. It adds nothing up itself: every line is a Figure's text
 // and note, made by measures/compute.ts from the one table in measures/defs.ts.
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { originRepo } from "../integrations/delivery.ts";
+import { safeGit } from "../util/safe_git.ts";
 import { connectAgain, hubHeaders, namedHub } from "../util/credential_env.ts";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, type LevelsAnswer } from "../measures/compute.ts";
 import { SIX } from "../measures/defs.ts";
@@ -10,7 +14,7 @@ import { lastDays, type Figure, type MeasureId, type Period, type Scope } from "
 
 const DAY = 86_400_000;
 const HELP = [
-  "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv] [--by model [--kind <kind>]]",
+  "Usage: loki metrics [--from <day>] [--to <day>] [--days <n>] [--repo <owner/name>] [--json] [--csv] [--by model [--kind <kind>] [--agents [--write]]]",
   "",
   "The six numbers of Montrics: delivered, kept (reviewed or checked, and still standing), waiting on people, not delivered, time to delivered and spent.",
   "Times are UTC. With a Hub set (LOKI_CONTROL_URL) they are the Hub's; with none they are counted from this checkout's own runs and",
@@ -23,6 +27,8 @@ const HELP = [
   "  --by model      What each model did: settled changes (and which model Loki would choose), loki review eval, loki practice.",
   `                  A result is given from ${KEPT_MIN} runs; review eval and practice are this machine's records, not narrowed by days`,
   "  --kind <kind>   With --by model: the changes of this kind only (all changes, docs, tests, dependencies, schema, user interface, code, kind not known)",
+  "  --agents        With --by model: one Claude Code agent for each kind of change where the record chose a model, printed",
+  "  --write         With --agents: write them as .claude/agents/loki-<kind>.md; a file Loki did not write is left as it is",
   "",
   "loki metrics prometheus prints the Hub's Prometheus text (GET /v1/metrics).",
 ].join("\n");
@@ -31,14 +37,16 @@ const NEEDS_HUB: readonly MeasureId[] = ["delivered", "kept", "time_to_delivered
 const FROM_RECORD: ReadonlySet<MeasureId> = new Set(["delivered", "kept"]);
 const isDay = (v: string | undefined): v is string => v !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(v) && Number.isFinite(Date.parse(`${v}T00:00:00Z`));
 
-interface Opts { period: Period; scope: Scope; json: boolean; csv: boolean; byModel: boolean; kind?: string }
+interface Opts { period: Period; scope: Scope; json: boolean; csv: boolean; byModel: boolean; kind?: string; agents?: boolean; write?: boolean }
 function parse(argv: readonly string[], now: number): Opts | string {
-  let from: string | undefined, to: string | undefined, days = 30, json = false, csv = false, byModel = false, kind: string | undefined;
+  let from: string | undefined, to: string | undefined, days = 30, json = false, csv = false, byModel = false, agents = false, write = false, kind: string | undefined;
   const scope: Scope = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!, next = (): string | undefined => argv[++i];
     if (a === "--json") json = true;
     else if (a === "--csv") csv = true;
+    else if (a === "--agents") agents = true;
+    else if (a === "--write") write = true;
     else if (a === "--by") { if (next() !== "model") return "--by takes: model"; byModel = true; }
     else if (a === "--kind") { const v = next(); if (!v) return "--kind needs a value"; kind = v; }
     else if (a === "--from") from = next();
@@ -49,11 +57,40 @@ function parse(argv: readonly string[], now: number): Opts | string {
   }
   if ((from !== undefined && !isDay(from)) || (to !== undefined && !isDay(to))) return "--from and --to need a day as YYYY-MM-DD";
   if (kind && !byModel) return "--kind works with --by model";
-  if (!from && !to) return { period: lastDays(days, now), scope, json, csv, byModel, kind };
+  if (agents && (!byModel || json)) return "--agents works with --by model, as text";
+  if (write && !agents) return "--write works with --agents";
+  if (!from && !to) return { period: lastDays(days, now), scope, json, csv, byModel, kind, agents, write };
   const end = to ? Date.parse(`${to}T00:00:00Z`) + DAY : now;
   const start = from ? Date.parse(`${from}T00:00:00Z`) : end - days * DAY;
   if (start >= end) return "--from must be before --to";
-  return { period: { from: new Date(start).toISOString(), to: new Date(end).toISOString() }, scope, json, csv, byModel, kind };
+  return { period: { from: new Date(start).toISOString(), to: new Date(end).toISOString() }, scope, json, csv, byModel, kind, agents, write };
+}
+
+/** The top of this checkout, where Claude Code reads its project agents; the folder itself outside git. */
+const checkoutTop = (dir: string): string => { try { return safeGit(dir, ["rev-parse", "--show-toplevel"], { stdio: ["ignore", "pipe", "ignore"] }).trim() || dir; } catch { return dir; } };
+/** What is at a path: "none", a plain "file" or "dir", or "other" (a link is never followed). */
+const kindAt = (path: string): "none" | "file" | "dir" | "other" => { try { const s = lstatSync(path); return s.isFile() ? "file" : s.isDirectory() ? "dir" : "other"; } catch { return "none"; } };
+
+/** --agents: prints the agent files the record supports; --write puts them under .claude/agents/ and replaces only Loki's own. */
+async function agentsOf(a: LevelsAnswer, write: boolean, repoDir: string, env: NodeJS.ProcessEnv, out: (s: string) => void): Promise<number> {
+  const { agentFiles, AGENT_HEAD } = await import("../measures/evidence.ts"), { checkerModels } = await import("../runner/router/policy.ts");
+  const files = agentFiles(a.rows, Object.values(checkerModels(env, "claude", "")).map((x) => x.model));
+  if (!files.length) { out("nothing to write: the record chose no model for any kind of change."); return 0; }
+  const top = checkoutTop(repoDir), folder = join(top, ".claude", "agents");
+  if (!write) {
+    for (const f of files) out(`.claude/agents/${f.name}.md\n\n${f.text}`);
+    out("Nothing was written. Add --write to write these files.");
+    return 0;
+  }
+  if ([join(top, ".claude"), folder].some((d) => !["none", "dir"].includes(kindAt(d)))) { out(".claude/agents is a link or a file here, so nothing was written."); return 1; }
+  mkdirSync(folder, { recursive: true });
+  for (const f of files) {
+    const at = join(folder, `${f.name}.md`), there = kindAt(at);
+    if (there !== "none" && !(there === "file" && readFileSync(at, "utf8").startsWith(AGENT_HEAD))) { out(`left as it is, Loki did not write it: .claude/agents/${f.name}.md`); continue; }
+    writeFileSync(at, f.text);
+    out(`wrote .claude/agents/${f.name}.md: ${kindName(f.kind)} changes on ${f.model}`);
+  }
+  return 0;
 }
 
 const lines = (figs: readonly Figure[]): string[] => figs.flatMap((g) => [`${g.name}: ${g.text}`, ...(g.note ? [`  ${g.note}`] : [])]);
@@ -89,6 +126,8 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
   }
   /** The pull request levels, then this machine's review eval and practice records. */
   const byModel = async (a: LevelsAnswer & { needs_hub?: true }): Promise<number> => {
+    if (o.agents && !a.needs_hub) return agentsOf(a, !!o.write, repoDir, env, out);
+    if (o.agents) { out(`nothing to write: ${a.say}`); return 0; }
     const { evidenceLines, modelEvidence, noEvidence } = await import("../measures/evidence.ts");
     const e = modelEvidence(repoDir, o.scope.repo);
     if (o.json) { out(JSON.stringify({ ...a, ...e }, null, 2)); return 0; }
@@ -98,6 +137,7 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
     evidenceLines(e).forEach(out);
     return 0;
   };
+  if (o.agents && !o.scope.repo) { const own = originRepo(repoDir); if (url && own) o.scope.repo = own; }
   if (url) {
     const base = url.replace(/\/+$/, ""), q = new URLSearchParams({ from: o.period.from, to: o.period.to, ...(o.scope.repo ? { repo: o.scope.repo } : {}), ...(o.kind ? { kind: o.kind } : {}) });
     try {

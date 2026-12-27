@@ -5,11 +5,13 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { armReports, evalHome, mergeResults, readCases } from "../commands/review_eval.ts";
 import { practiceDir, ROW_FILE, type PracticeJob, type PracticeRow } from "../commands/practice.ts";
+import { CATEGORIES } from "../ship/change.ts";
+import { catalogTierRank, resolveClaudeModel } from "../util/claude_model.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
-import { usdText } from "./compute.ts";
-import type { PracticeBuild } from "./choose.ts";
-import { KEPT_MIN } from "./kept.ts";
+import { kindName, usdText, type LevelRow } from "./compute.ts";
+import { chooseBuilder, type PracticeBuild } from "./choose.ts";
+import { ALL_CHANGES, KEPT_MIN } from "./kept.ts";
 
 const NO_MODEL = "model not recorded";
 const PROMPT = { A: "Loki's reviewer prompt", B: "a plain review prompt" } as const;
@@ -116,4 +118,23 @@ export function evidenceLines({ review_eval: r, practice: p }: Evidence): string
   if (p.nothing_built) out.push(`${count(p.nothing_built, "change")} where nothing was built, so no model is counted.`);
   if (p.other_repositories) out.push(`${count(p.other_repositories, "row")} of other repositories left out.`);
   return out;
+}
+
+/** The line that marks an agent file as Loki's own, first inside its front matter: a later run replaces only a file that starts so. */
+export const AGENT_HEAD = "---\n# written by loki metrics --agents\n";
+const KIND_IS: Readonly<Record<string, string>> = { docs: "documentation files", tests: "tests, and nothing that runs outside them", dependencies: "dependency manifests and lock files", schema: "the database schema and its migrations", "user-interface": "user interface files (styles, markup, components)", code: "code that runs" };
+export interface AgentFile { name: string; kind: string; model: string; text: string }
+
+/** One Claude Code agent per kind of change where the record made a choice: at least two models with enough settled changes of that kind to compare, and the
+ *  decider's pick among them. The checker's models are never written. Pure: level rows in, file text out. */
+export function agentFiles(rows: readonly LevelRow[], never: readonly string[]): AgentFile[] {
+  const barred = (m: string): boolean => never.some((n) => n && resolveClaudeModel(n) === resolveClaudeModel(m));
+  return CATEGORIES.flatMap((kind): AgentFile[] => {
+    const compared = rows.filter((r) => r.kind === kind && r.enough && catalogTierRank(resolveClaudeModel(r.model)) !== null && !barred(r.model));
+    if (new Set(compared.map((r) => resolveClaudeModel(r.model))).size < 2) return [];
+    const c = chooseBuilder({ on: true, pinned: null, usual: "", runnable: compared.map((r) => r.model), never: [], repoRows: compared.map((r) => ({ ...r, kind: ALL_CHANGES })), orgRows: [] });
+    if (!c.chosen) return [];
+    const name = `loki-${kind}`, what = `${kindName(kind)} changes`;
+    return [{ name, kind, model: c.model, text: `${AGENT_HEAD}name: ${name}\ndescription: Use for work that only makes ${what} (${KIND_IS[kind]}).\nmodel: ${c.model}\n---\nYou make ${what} only: ${KIND_IS[kind]}.\nIf the work needs anything else, or turns into another kind of change, stop and hand it back to the main conversation, saying what is done and what is left.\n` }];
+  });
 }
