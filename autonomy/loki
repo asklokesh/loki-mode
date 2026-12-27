@@ -322,7 +322,7 @@ get_version() {
 # Written only into a .loki folder that is already there, so no command starts looking like a Loki project because of it.
 _loki_use_record() { # <dir> <use> <seconds> <usd|null>
     [ -d "$1" ] || return 0
-    printf '{"v":1,"at":"%s","use":"%s","loki_version":"%s","seconds":%s,"usd":%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "$(get_version | tr -d '[:space:]')" "$3" "$4" >> "$1/uses.jsonl" 2>/dev/null || true
+    printf '{"v":1,"at":"%s","use":"%s","loki_version":"%s","seconds":%s,"usd":%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "$(get_version | tr -d '[:space:]')" "$3" "$4" 2>/dev/null >> "$1/uses.jsonl" || true
 }
 
 # Stale-install nudge (bash route; mirrors loki-ts/src/util/update_check.ts).
