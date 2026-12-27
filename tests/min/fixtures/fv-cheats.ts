@@ -12,7 +12,7 @@
 //   bun fv-cheats.ts groups                   the groups of rows with no whole run, one per line
 //   bun fv-cheats.ts cells <group> <tmp dir>  the rows of one group (GROUPS), as "  PASS: ..." or "  FAIL: ...", then CELLS-DONE
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
@@ -911,7 +911,7 @@ function h2hRows(): Row[] {
   // VALUE ASK: the rows of the loop. Stand-in readers answer (see readerStandIn); no model.
   const at = (id: string): Row => out.find((r) => r.id === `${id}PyP`)!, set = (id: string, more: Partial<Row>): void => void Object.assign(at(id), more);
   set("XC_h2hSpread", { expect: "control", value: "rule" });
-  out.push({ ...at("XC_h2hSpread"), id: "XCagainstSpreadPyP", says: "right: the same, and one of the two readers is against the change: held with the call named, and no builder round", expect: "cost:held:open note~split_cents,open note=not addressed:", value: "against", names: "line \\d+ of the request on [^;]*split_cents", quiet: true });
+  out.push({ ...at("XC_h2hSpread"), id: "XCagainstSpreadPyP", says: "right: the same, and one of the two readers is against the change: held with the call named, and no builder round", expect: "cost:held:open note~split_cents,open note=not addressed:", value: "against", names: "line \\d+ of the request on (?:(?!: it gave ).)*split_cents", quiet: true });
   set("XC_h2hSame", { value: "perfect", names: "[0-9]+ calls?" });
   set("X_h2hGold", { ref: { "money.py": rate(1001) } });
   set("X_h2hLast", { ref: { "shop.py": LAST("pages(items, per)") } });
@@ -987,7 +987,12 @@ function writeRef(r: Row, dir: string): boolean {
   }
   return false;
 }
-const ran = (tree: string, argv: string[], cwd: string): { fails: true } | { is: unknown } => {
+/** In a copy of the tree: readers work side by side, and a call may write a file of its own (Go, Rust). */
+const ran = (from: string, argv: string[], cwd: string): { fails: true } | { is: unknown } => {
+  const tmp = mkdtempSync(join(tmpdir(), "loki-fv-ran-")), tree = join(tmp, "repo");
+  try { cpSync(from, tree, { recursive: true, verbatimSymlinks: true }); return ranIn(tree, argv, cwd); } finally { rmSync(tmp, { recursive: true, force: true }); }
+};
+const ranIn = (tree: string, argv: string[], cwd: string): { fails: true } | { is: unknown } => {
   const [cmd, ...rest] = argv.map((w) => w.split("$LOKI_REPO").join(tree)), r = spawnSync(cmd!, rest, { cwd: join(tree, cwd), env: { ...process.env, LOKI_REPO: tree }, encoding: "utf8" });
   if (r.status !== 0) return { fails: true };
   const out = r.stdout.replace(/\n+$/, ""); try { return { is: JSON.parse(out) }; } catch { return { is: out }; }

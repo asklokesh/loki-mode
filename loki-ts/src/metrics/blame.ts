@@ -48,7 +48,7 @@ export const LAYER_PLAIN: Readonly<Record<BlameLayer, string>> = {
   unknown: "not known: Loki's records do not say",
 };
 
-/** Hold kinds that never hold the label: a reviewer note (closure.ts closurePlan skips it) and the deep-check lines seal never puts in held_by. */
+/** Hold kinds that never hold the label: a reviewer note (closure.ts ordersOf skips it) and the deep-check lines seal never puts in held_by. */
 export const NO_STEP_KINDS: ReadonlySet<string> = new Set(["review note", "full suite", "full test command", "app boot", "security scan", "one reviewer", "reviewer"]);
 
 type Data = Record<string, unknown>;
@@ -90,7 +90,7 @@ const BLOCKER_PLAIN: Readonly<Record<string, string>> = {
 let plainByKind: Map<string, string> | null = null;
 const kindPlain = (): Map<string, string> => (plainByKind ??= new Map(HOLD_LABELS.flatMap((r) => r.kinds.map((k) => [k, r.plain] as const)))); // read at the first use: hold_labels.ts can still be loading when this file loads
 
-/** The kind a hold line resolves to: the closure.ts rule that knows the line, else the given kind (closurePlan makes the same resolution). */
+/** The kind a hold line resolves to: the closure.ts rule that knows the line, else the given kind (closure.ts ordersOf makes the same resolution). */
 function resolveKind(line: string, own: string | null): { kind: string | null; known: boolean } {
   const trimmed = line.trim();
   if (NO_STEP_KINDS.has(trimmed)) return { kind: trimmed, known: true };

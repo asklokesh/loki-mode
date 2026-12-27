@@ -118,10 +118,17 @@ export function gaugeVerdict(asked: NumberAsk, after: GaugeSide | null, measured
 }
 
 const WORST_FIRST: readonly GaugeVerdict[] = ["not_measured", "not_met", "within_spread", "met"];
+/** Loki's own steps of the value ask start with it (engine10/proof_rerun.ts). */
+export const VALUE_STEP = "loki value ";
+/** Whether a step measures this number: one of Loki's own names the limit it was read against, and says nothing of another. A step of a session is taken at its line. */
+function measures(name: string | undefined, a: NumberAsk): boolean {
+  if (!name?.startsWith(VALUE_STEP)) return true;
+  const m = / ([<>])=? (\S+)$/.exec(name); return m !== null && (m[1] === "<") === (a.sense === "at_most") && Number(m[2]) === a.value && a.unit === "";
+}
 /** The measuring step that decides one number of a line (`asked`, an entry of `wanted`): the worst of the line's steps whose unit compares, as one failing check decides a line.
  *  A line with several numbers of one unit and as many steps takes them in order. null: the line has no step. */
-export function judged<T extends { n: number; unit: string; values: readonly number[] }>(asked: NumberAsk, wanted: readonly NumberAsk[], steps: readonly T[]): { step: T; side: GaugeSide | null; verdict: GaugeVerdict; missing: string } | null {
-  const mine = steps.filter((s) => s.n === asked.n), fits = mine.filter((s) => inUnit(1, s.unit, asked.unit) !== null);
+export function judged<T extends { n: number; name?: string; unit: string; values: readonly number[] }>(asked: NumberAsk, wanted: readonly NumberAsk[], steps: readonly T[]): { step: T; side: GaugeSide | null; verdict: GaugeVerdict; missing: string } | null {
+  const mine = steps.filter((s) => s.n === asked.n && measures(s.name, asked)), fits = mine.filter((s) => inUnit(1, s.unit, asked.unit) !== null);
   const peers = wanted.filter((a) => a.n === asked.n && a.unit === asked.unit);
   const own = peers.length > 1 && peers.length === fits.length ? [fits[peers.indexOf(asked)]!] : fits.length ? fits : mine;
   const all = own.map((step) => {
@@ -132,7 +139,7 @@ export function judged<T extends { n: number; unit: string; values: readonly num
 }
 /** Whether a run of a kept proof script on another tree still shows its line `k`: a passing check, none that fails, and each number the line names still met by the steps that
  *  measured it. A script kept before numbers were measured has no such step and is judged by its checks alone. */
-export function lineHolds(r: { refused?: string; lines: Record<string, { proved: number; failed: number }>; measures?: readonly { n: number; unit: string; values: readonly number[] }[] } | null, k: number, line: string): boolean {
+export function lineHolds(r: { refused?: string; lines: Record<string, { proved: number; failed: number }>; measures?: readonly { n: number; name?: string; unit: string; values: readonly number[] }[] } | null, k: number, line: string): boolean {
   const e = r && !r.refused ? r.lines[String(k)] : undefined;
   if (!e || e.proved < 1 || e.failed > 0) return false;
   const steps = (r!.measures ?? []).filter((m) => m.n === k), wanted = numberAsks([line]).map((a) => ({ ...a, n: k }));

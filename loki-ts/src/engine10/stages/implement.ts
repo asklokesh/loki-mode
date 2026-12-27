@@ -5,8 +5,8 @@ import { migrationAsk } from "../../ship/migrations.ts";
 import { installOwned, patchDepsInstall } from "../../project_model/install.ts";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { implementCostSplit } from "../../util/cost_breakdown.ts"; // IMPLEMENT-COST
-import { join, relative } from "node:path";
-import { closeToSessions, dropWithheld, proofWords, setAside, transcriptsOf, withheldFile, withheldPath } from "../../util/withheld.ts";
+import { dirname, join, relative } from "node:path";
+import { closeToSessions, dropWithheld, proofWords, READERS_LEAD, setAside, transcriptsOf, withheldFile, withheldPath } from "../../util/withheld.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { fragmentWriterOn, outOfRepoReask, outOfRepoTests } from "../../project_model/conventions.ts";
 import { loadStandardsPacks, standardsBlock, standardsConfigured, writePackSnapshot } from "../../util/knowledge.ts"; import { standardsEventError } from "../events.ts"; import { lessonsForBrief } from "../../util/pr_lessons.ts"; import { orgKnowledgeBlock } from "../../knowledge/knowledge.ts";
 import { baseMergeBriefBlock, finishBaseMerge, mergedIn, readAgainst } from "../../util/base_guard.ts"; import { outcomesBrief } from "../../util/receipt_record.ts"; import { preflightBriefBlock } from "../../features/issue_preflight.ts"; import { FINISH_LINE, fixedRules, briefRecord, ISSUE_FINISH_LINE, TEXT_FINISH_LINE, issueRunBrief, pinnedTestUpdateEnabled, PLAN_HINT_LEAD, planHintsOn, proveByRunningBlock, thinImplementBrief, thinRoute, contractBlock, CONTRACT_MAX_LINES, repoRulesBlock, type BriefRecord } from "../../e10ext/context.ts"; import { pinnedTestUpdates } from "../../util/test_guard.ts";
@@ -29,7 +29,7 @@ import { loadSpecFile, specBriefBlock, type LoadedSpec } from "../../util/spec_f
 import { isTestFile, isTestSidePath } from "../../util/test_file_text.ts";
 import { type FinishRecord, guardReviewTurn, type ReviewItem, reviewTurnGuardOn, selfReviewBrief, verifiedFinishBrief, verifiedFinishMaxTurns, verifiedFinishOn, selfReviewChecks, selfReviewMaxTurns, selfReviewMode, selfReviewWanted, settleItems, stripInventedReleaseRefs, treeStaged, type TurnGuardRecord } from "../../features/self_review.ts";
 import { type DiffEntry, snapshotDiff } from "../../e10ext/treeswap.ts";
-import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { runNeighbourAsk, runProofAuthor, type ProofAuthorRun } from "./prove.ts"; import { neighboursAlike, outsideGaps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, noteProverScript, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
+import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts"; import { VALUE_STEP } from "../../util/gauge.ts"; import { runProofAuthor, runValueAsk, type ProofAuthorRun } from "./prove.ts"; import { type AskedCall, outsideGaps, PROBE_SCRIPT, type ProductCall, tellingCalls, valueLine, valueParts, valueSteps, withValueSteps, ownProofOn, proverAsks, type ProofBase, type ProofCheck, type ProofRerun } from "../proof_rerun.ts"; import { cachedRerun, fallbackLines, noteProverScript, notRunBrief, reusePriorProof, reusedProofDidNotStart, SETUP_FILE, SETUP_FIX_FILE } from "../proof_rerun.ts"; // THIN-WRAP (#712)
 import { CHECK_RECORDS_FILE, holdsCode } from "../../util/check_result.ts"; import { bytecodeRemovals, sweepRunBytecode } from "../../features/runner_config.ts";
 import { noteBuilt, reviewRounds, startRounds, type RoundFact } from "../rounds_record.ts"; import { readUnderstand } from "./plan.ts"; import { GUIDANCE_PATHS_ENV } from "../../runner/providers.ts";
 /** RELEASE A: the acceptance lines the thin route counts: the issue's own list, else the promise lines the understand call wrote from what the request states.
@@ -302,7 +302,7 @@ export async function reviewTurnGuard(ctx: RunContext, pre: DiffEntry[], wall: s
 }
 /** THIN-WRAP (#712) T1 to T7: the independent proof, one review and at most one fix turn. `author` is the one author turn after the first session (null when no
  *  author session exists, as on --seal-existing): it is given the hand-back text and says whether the session was resumed. The caller owns the review closure
- *  and the closing read (T8). No author turn is ever asked to write or repair the proof. */
+ *  and the closing read. No author turn is ever asked to write or repair the proof. */
 export interface ThinProofDeps {
   scratch: SessionScratch | null /* the author's own directory; null when it had none (a request off the proof road, opencode) */; issue: string; cardLine: string | null; knownText: string | null; pathAppend?: string[]; limitS: number;
   fresh?: true; // the run may not reuse an earlier attempt's script: who wrote it is not recorded, so it never counts
@@ -316,7 +316,7 @@ export interface ThinProofDeps {
   rounds?: ReturnType<typeof reviewRounds>; // where an author turn waits for the next follow-up read (rounds_record.ts)
 }
 export interface ThinProofResult {
-  proof_author: { status: "script" | "no script" | "not run"; reason?: string; reused_from?: string; outside?: true /* with reused_from: that attempt recorded that a separate session wrote it */; failed_here?: true /* with reused_from: a check of it fails on this tree, and that is the result: no other script may take its place */; reuse_failed?: string; iteration_ids: string[]; restored: string[]; created: string[]; rounds: number };
+  proof_author: { status: "script" | "no script" | "not run"; reason?: string; reused_from?: string; outside?: true /* with reused_from: that attempt recorded that a separate session wrote it */; failed_here?: true /* with reused_from: a check of it fails on this tree, and that is the result: no other script may take its place */; reuse_failed?: string; iteration_ids: string[]; restored: string[]; created: string[]; rounds: number; undecided?: string[]; held?: string[] /* what holds the label: a reader is against the change and no second one agrees */; notes?: string[] /* the value ask, for the receipt */ };
   fix_turn: { undone: boolean; regressed?: string[]; paths: string[] } | null; still_open: string[] | null;
   review_rounds?: (RoundFact & { regressed?: string[] })[]; // REVIEW-ROUNDS: each extra author turn, in order (the facts rounds_record.ts keeps, one definition)
   review_discarded?: number; // REVIEW-BESIDE-PROOF: the early read was thrown away and the first review ran again in today's order
@@ -366,12 +366,15 @@ async function checksOnly(ctx: RunContext, signal: AbortSignal, from: { dir: str
   if (!reused || reusedProofDidNotStart(pr)) return sealExistingThin(ctx, signal, applied);
   const failing = (pr!.checks ?? []).filter((c) => !c.ok);
   if (failing.length && !from.whole) { Object.assign(o.intake ?? {}, { task: (await import("../../commands/issues_run.ts")).failedCheckIsWork(ctx.runDir, String(o.intake?.task ?? ""), [...new Set(failing.map((c) => labelAsks(ctx.provider, o.intake, o.plan, ctx.repoDir).asks[Number(c.item) - 1] ?? "a part of the request with no line of its own"))], Object.values(pr!.lines).filter((l) => l.proved > 0 && l.failed === 0).length) }); return null; } // in place: every later reader of the request sees it
-  const was = readReceiptJson(join(from.dir, "receipt.json")) as { proof?: { stands?: unknown } | null } | null;
+  const was = readReceiptJson(join(from.dir, "receipt.json")) as { proof?: { stands?: unknown } | null; not_proven?: unknown } | null;
   // the stored check stands in for a new outside session only when it was one, carried the change there, and still leaves nothing out of the change as it is now
   const outside = reused.outside === true && was?.proof?.stands === true && (await outsideGaps(ctx.repoDir, ctx.runDir, ownBase(ctx), pr!, String(o.intake?.task ?? ""), signal)) === "" && !signal.aborted;
+  const held = readersHeld(was); // no session answers here, so what the readers left open stays open
   const change = checkedChange(was), built = buildReviewOf(readEvents(join(from.dir, "events.jsonl")).findLast((e) => e.type === "stage.completed" && e.stage === "implement")?.data, from.run_id);
-  return { ...applied, data: { ...applied.data, proof_author: { status: "script", reused_from: reused.from, ...(outside ? { outside: true } : {}), ...(failing.length ? { failed_here: true } : {}), iteration_ids: [], restored: [], created: [], rounds: 0 }, proof_rounds: rounds, ...(change ? { checked_change: { ...change, ...(built ? { build_review: built } : {}) } } : {}) } };
+  return { ...applied, data: { ...applied.data, proof_author: { status: "script", reused_from: reused.from, ...(outside ? { outside: true } : {}), ...(failing.length ? { failed_here: true } : {}), iteration_ids: [], restored: [], created: [], rounds: 0, ...(held.length ? { held } : {}) }, proof_rounds: rounds, ...(change ? { checked_change: { ...change, ...(built ? { build_review: built } : {}) } } : {}) } };
 }
+/** What the readers of the value ask left open, from a receipt. */
+const readersHeld = (r: { not_proven?: unknown } | null): string[] => (Array.isArray(r?.not_proven) ? r.not_proven : []).filter((n): n is string => typeof n === "string" && n.startsWith(READERS_LEAD));
 export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinProofDeps): Promise<ThinProofResult> {
   const o = ctx.outputs();
   const itemsOf = (): string[] => proverAsks(ctx.provider, o.intake, o.plan, ctx.repoDir);
@@ -500,50 +503,68 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     d.rounds?.turn({ raised: again, declined: declinedLines(d.reply()).size, paths, kept: true, recorded: (f) => revRounds.push(f) }); fix = { undone: false, paths: [...new Set([...fix.paths, ...paths])] };
     if (prN) { pr2 = prN; pb2 = pbN; }
   }
-  let last7: ProofRerun | null = pr2 ?? pr1, undecided: string[] = [];
-  // T7: at most one resume of the prover session (never a new one), with what changed and what Loki found
-  if (pr1 && !fix?.undone && !signal.aborted) {
-    const last = pr2 ?? pr1, lastBase = pr2 ? pb2 : pb1, asks = itemsOf();
-    const noCheck = asks.flatMap((l, i) => { const e = last.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
-    const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok);
-    const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !lastFailing.length ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
+  // T7 VALUE ASK, one loop, here because the prover's session and its scratch still exist. Loki picks calls that tell the change from what the proof leaves open, readers that never saw the change say what
+  // each must give, and an agreed answer is one more step of the script. What no call reaches goes to the prover's session (resumed, never a new one while it has one). It ends when nothing is left, when the
+  // prover adds nothing, after noProgressRounds() rounds in a row that closed nothing, or at an answer against the change: that is no fix turn for anyone here.
+  const kept = withheldFile(ctx.runDir, PROOF_SCRIPT), read = (f: string): string => { try { return readFileSync(f, "utf8"); } catch { return ""; } }, inScratch = (): string => JSON.stringify([PROOF_SCRIPT, PROBE_SCRIPT].map((f) => read(join(sd.dir, f))));
+  const known: ProductCall[] = [], asked: AskedCall[] = [], notes: string[] = [], lost: string[] = [];
+  let last: ProofRerun | null = pr2 ?? pr1, lastBase = pr2 ? pb2 : pb1, lines = valueParts(read(kept)).lines, told = valueSteps([]), alike: string[] = [], tried = 0, best7 = Infinity, still7 = 0, turns = 0, first = true;
+  const keep = (author: string): boolean => { // the author's text with every step of Loki's after it: a turn of the prover drops none
+    const whole = withValueSteps(author, lines); writeFileSync(join(sd.dir, PROOF_SCRIPT), whole ?? author, { mode: 0o700 }); const done = keepProofScript(sd.dir, ctx.runDir);
+    if (lines.length && (whole === null || !done)) lost.push(`${READERS_LEAD}Loki could not put ${lines.length} step(s) of its own after the proof script`);
+    return done;
+  };
+  const ownWork = !reused || reused.outside === true, valued = ownWork && ownProofOn() && holdsProduct(ctx); // readers add to a check from outside, never to one whose author nobody knows
+  while (last && !fix?.undone && !signal.aborted && ctx.overCap?.() !== true) {
     sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha);
-    const misread = selfSaidText(lastFailing, flicker, handed), left = !last.refused && last.exit === 0 && last.failed === 0 ? await outsideGaps(ctx.repoDir, ctx.runDir, ownBase(ctx), last, d.issue, signal) : "";
-    if ((fix && (fix.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) || noCheck.length || facts.length || fault || flicker.size || misread || left) { // a turn that changed nothing and left nothing open gives the prover nothing new
-      const extra = [
-        fix && fix.paths.length ? `After your script ran, the author changed: ${fix.paths.slice(0, 30).join(", ")}.` : "",
-        wrong.length ? `The author says these checks are wrong against the issue:\n${wrong.join("\n")}` : "",
-        steady(lastFailing).length ? thinFailingText(steady(lastFailing)).replace(/\n\nEnd with the same finish line as before\.$/, "") : "",
-        misread,
-        flicker.size ? `These checks failed in one of two runs Loki made of your script on the same code, so they do not say the same thing each time. Make each one say the same thing every time: check what its line asks and nothing wider. Do not add a retry and do not weaken what it checks.\n\n${thinFailingText([...flicker.values()]).replace(/\n\nEnd with the same finish line as before\.$/, "")}` : "",
-        noCheck.length ? `These acceptance items have no check in your script: ${noCheck.join(", ")}. Give each at least one real check of the product.` : "",
-        left, ...facts, fault,
-      ].filter(Boolean).join("\n\n");
-      try { copyFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT)); } catch { /* the prover rewrites it */ } // Loki's own copy, for a script that was reused too
-      const pa2 = await runProofAuthor(ctx, { ...base, extra, ...(last1 ? { prior: { opts: last1.opts, session: last1.session } } : {}) }); // a reused script has no prover session to resume: a new one, given what Loki found
-      if (pa2.ran) {
-        note(pa2);
-        rounds++;
-        if (!signal.aborted && keepProofScript(sd.dir, ctx.runDir)) {
-          // the same script on the same tree, with a check that gave two results: a third run could pass by luck, so the kept result stands
-          if (flicker.size && cachedRerun(ctx.repoDir, ctx.runDir)) ctx.emit("proof.kept", "implement", { round: d.proofRounds.length, reason: "same tree" });
-          else last7 = (await measure()).pr;
-        } else last7 = null;
+    const asks = itemsOf(), passes = !last.refused && last.exit === 0 && last.failed === 0, left = passes ? await outsideGaps(ctx.repoDir, ctx.runDir, ownBase(ctx), last, d.issue, signal) : "";
+    if (passes && valued && !flicker.size && still7 < noProgressRounds() && !signal.aborted) {
+      const t = await tellingCalls(ctx.repoDir, ctx.runDir, ownBase(ctx), last, d.issue, known, left, signal); known.push(...t.calls); tried = Math.max(tried, t.tried);
+      alike = [...new Set([...t.open, ...t.calls.flatMap((c) => c.tells)].filter((x) => x.kind === "neighbour").map((x) => x.name))];
+      if ((t.calls.length || first) && !signal.aborted) {
+        const reopen = closeToSessions([sd.dir]), back = setAside(transcripts(), withheldPath(ctx.runDir, "sessions"));
+        const va = await runValueAsk(ctx, { issue: d.issue, lines: asks, baseSha: ownBase(ctx), own: first, signal }, t.calls).finally(() => { back(); reopen(); });
+        ids.push(...va.iterationIds); provers.push(...va.iterationIds); notes.push(...va.notes, ...(first ? va.left.map((l) => `value ask: no reader found a call for the line: ${l}`) : [])); first = false;
+        asked.push(...va.asked); known.push(...va.asked.map((a) => a.call)); told = valueSteps(asked);
+        const more = told.steps.map(valueLine).filter((l) => !lines.includes(l));
+        if (more.length) { lines = [...lines, ...more]; if (keep(valueParts(read(kept)).author)) ({ pr: last, pb: lastBase } = await measure()); }
+        if (!last || told.held.length || lost.length || told.steps.some((s) => !s.agrees)) break;
+        if (more.length || t.calls.length) { still7 = more.length ? 0 : still7 + 1; continue; }
       }
     }
+    const noCheck = asks.flatMap((l, i) => { const e = last!.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
+    const facts = baseFacts(asks, last, lastBase), lastFailing = (last.checks ?? []).filter((c) => !c.ok && !c.what.startsWith(VALUE_STEP)); // the prover never hears what the readers want
+    const fault = last.refused ? `Loki did not run your script: ${last.refused}.` : last.exit !== 0 && !(last.checks ?? []).some((c) => !c.ok) ? `Your script did not pass when Loki ran it (exit ${last.exit === null ? "none, it did not finish in time" : last.exit}) and no check failed. The end of its output:\n${last.tail.slice(-2000)}` : "";
+    const misread = selfSaidText(lastFailing, flicker, handed), close = alike.filter((n) => !told.undecided.includes(n)), changed = turns === 0 ? fix : null;
+    if (!(changed && (changed.paths.length > 0 || wrong.length > 0 || lastFailing.length > 0)) && !noCheck.length && !facts.length && !fault && !flicker.size && !misread && !left && !close.length) break; // nothing new for the prover
+    const open = noCheck.length + facts.length + (fault ? 1 : 0) + (misread ? 1 : 0) + left.split("\n").filter(Boolean).length + close.length;
+    if (open < best7) { best7 = open; still7 = 0; } else if (++still7 >= noProgressRounds()) break;
+    const extra = [
+      changed && changed.paths.length ? `After your script ran, the author changed: ${changed.paths.slice(0, 30).join(", ")}.` : "",
+      changed && wrong.length ? `The author says these checks are wrong against the issue:\n${wrong.join("\n")}` : "",
+      steady(lastFailing).length ? thinFailingText(steady(lastFailing)).replace(/\n\nEnd with the same finish line as before\.$/, "") : "",
+      misread,
+      flicker.size ? `These checks failed in one of two runs Loki made of your script on the same code, so they do not say the same thing each time. Make each one say the same thing every time: check what its line asks and nothing wider. Do not add a retry and do not weaken what it checks.\n\n${thinFailingText([...flicker.values()]).replace(/\n\nEnd with the same finish line as before\.$/, "")}` : "",
+      noCheck.length ? `These acceptance items have no check in your script: ${noCheck.join(", ")}. Give each at least one real check of the product.` : "",
+      left, ...facts, fault,
+      close.length ? `No check of yours and no call in ${PROBE_SCRIPT} tells the program from one that ${close.join(", or from one that ")}. Add to ${PROBE_SCRIPT} calls with inputs for which the two give different results, and state no expected value.` : "",
+    ].filter(Boolean).join("\n\n");
+    try { writeFileSync(join(sd.dir, PROOF_SCRIPT), valueParts(read(kept)).author, { mode: 0o700 }); } catch { /* the prover rewrites it */ } // Loki's own copy, for a script that was reused too, without the readers' steps
+    const was = inScratch(), pa2 = await runProofAuthor(ctx, { ...base, extra, ...(last1 ? { prior: { opts: last1.opts, session: last1.session }, suffix: turns === 0 ? "-r" : `-r${turns + 1}` } : {}) }); // a reused script has no prover session to resume: a new one, given what Loki found
+    if (!pa2.ran) break;
+    note(pa2); rounds++; turns++; last1 = pa2;
+    const same = inScratch() === was;
+    if (signal.aborted || !pa2.script || !keep(valueParts(read(join(sd.dir, PROOF_SCRIPT))).author)) break;
+    // the same script on the same tree, with a check that gave two results: a third run could pass by luck, so the kept result stands
+    if (flicker.size && cachedRerun(ctx.repoDir, ctx.runDir)) { ctx.emit("proof.kept", "implement", { round: d.proofRounds.length, reason: "same tree" }); break; }
+    ({ pr: last, pb: lastBase } = await measure());
+    if (same || flicker.size || lost.length) break;
   }
-  // T8: one new session for one value, only when every check also passes on a near neighbour of the change
-  if (last7 && !fix?.undone && !flicker.size && !signal.aborted && !last7.refused && last7.exit === 0 && last7.failed === 0) {
-    sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha);
-    const alike = await neighboursAlike(ctx.repoDir, ctx.runDir, ownBase(ctx), last7, d.issue, signal);
-    if (alike.length > 0 && !signal.aborted) {
-      copyFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT));
-      const pa3 = await runNeighbourAsk(ctx, { ...base, extra: "" }, alike); note(pa3); rounds++; undecided = pa3.undecided;
-      if (!signal.aborted && readFileSync(join(sd.dir, PROOF_SCRIPT), "utf8") !== readFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), "utf8") && keepProofScript(sd.dir, ctx.runDir)) await measure();
-    }
-  }
+  if (alike.length && tried) notes.push(`value ask: ${tried} call${tried === 1 ? " was" : "s were"} tried, and no answer to one tells this change from one that ${alike.join(", or from one that ")}`);
+  const was = reused ? readReceiptJson(join(dirname(ctx.runDir), reused.from, "receipt.json")) as { tree?: unknown; not_proven?: unknown } | null : null; // the same change as the earlier attempt's: what its readers left open is not asked away
+  const held = [...new Set([...told.held.map((h) => READERS_LEAD + h), ...lost, ...(was && was.tree === await worktreeTree(ctx.repoDir) ? readersHeld(was) : [])])]; notes.push(...told.notes.map((n) => `value ask: ${n}`));
   if (reused ? reused.outside : pa1?.script) noteProverScript(ctx.runDir);
-  return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from, ...(reused.outside ? { outside: true as const } : {}) } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds, ...(undecided.length ? { undecided } : {}) }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
+  return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from, ...(reused.outside ? { outside: true as const } : {}) } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds, ...(told.undecided.length ? { undecided: told.undecided } : {}), ...(held.length ? { held } : {}), ...(notes.length ? { notes: [...new Set(notes)] } : {}) }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
   } finally {
     if (early) await early;
     if (existsSync(sd.dir)) cleanupSessionScratch(sd);
@@ -554,14 +575,18 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
 
 /** The commit the run's own change is read against, as the seal reads it: with its target merged in, what the target brought is not the run's, so no session is asked to prove it. */
 const ownBase = (ctx: RunContext): string => readAgainst(ctx, mergedIn(ctx.repoDir, ctx.baseSha, () => resultTree(ctx.repoDir), ctx.outputs().intake)).baseSha;
+/** Whether the change holds product code. */
+function holdsProduct(ctx: RunContext): boolean {
+  let files: string[]; try { files = changedFiles(ctx.repoDir, ownBase(ctx), installOwned(ctx.repoDir, ctx.outputs().intake?.install_created)); } catch { return true; } // a change nobody could list is not one without code
+  return files.some((f) => !isTestSidePath(f) && holdsCode(f));
+}
 /** OUTSIDE CHECK: true when a check written by a session that did not write the change is still missing and can be had. A run reads VERIFIED only on such a
  *  check, so every road that is not the thin one asks here. False when Loki runs no proof of its own, when the Wall left files, and when the change
  *  holds no product code (a deleted file counts as code), so not for a run that only merged its target in. The prove stage's scripts are no reason to skip it: nobody measures which branches they enter, so alone they never count. */
 export function outsideDue(ctx: RunContext): boolean {
   const o = ctx.outputs();
   if (!proofRerunOn() || !ownProofOn() || (Array.isArray(o.wall?.files) && o.wall.files.length > 0)) return false;
-  let files: string[]; try { files = changedFiles(ctx.repoDir, ownBase(ctx), installOwned(ctx.repoDir, o.intake?.install_created)); } catch { return true; } // a change nobody could list is not one without code
-  return files.some((f) => !isTestSidePath(f) && holdsCode(f));
+  return holdsProduct(ctx);
 }
 /** The one way a road that is not thin starts that session: thinProof with a script of its own (`fresh`) and no review, which these roads have run or leave to the seal. */
 const outsideProof = (ctx: RunContext, signal: AbortSignal, d: Pick<ThinProofDeps, "scratch" | "cardLine" | "knownText" | "pathAppend" | "proofRounds" | "author" | "reply">): Promise<ThinProofResult> =>
