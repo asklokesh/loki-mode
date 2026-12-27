@@ -610,4 +610,29 @@ doc_sends="$(sed -n '/^## What the Loki verify check sends, and where$/,/^## /p'
 b1="$(bash "$ROOT/autonomy/loki" verify-pr not-a-pr 2>&1)"; b1rc=$?
 case "$b1rc:$b1" in 2:*"needs the Bun runtime"*) ok "B1 without Bun, loki verify-pr says it needs Bun (exit 2)" ;; *) bad "B1 rc=$b1rc: $b1" ;; esac
 
+# ---- blind roads: one record per use of verify-pr, review and heal (version, seconds, dollars) ----
+use_row() { # <file> <use> <usd as json>
+    python3 -I -c 'import json,sys
+r=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+u=r[0]
+ok=len(r)==1 and u["use"]==sys.argv[2] and u["loki_version"]==sys.argv[4] and type(u["seconds"]) is int and u["seconds"]>=0 and u["usd"]==json.loads(sys.argv[3])
+sys.exit(0 if ok else 1)' "$1" "$2" "$3" "$(tr -d '[:space:]' < "$ROOT/VERSION")" 2>/dev/null
+}
+mkdir -p "$T/use/vpr" "$T/use/repo/.loki" "$T/use/bin" "$T/use/code/.loki"
+printf 'const vp = await import(`${process.env.ROOT}/loki-ts/src/commands/verify_pr.ts`);\nawait vp.runVerifyPr(["o/r#7"], { prMeta: () => { throw new Error("stand-in"); }, out: () => {}, err: () => {} });\n' > "$T/use/vpr.ts"
+(cd "$T/use/vpr" && ROOT="$ROOT" bun --no-env-file --config=/dev/null "$T/use/vpr.ts") >/dev/null 2>&1
+use_row "$T/use/vpr/.loki/uses.jsonl" verify-pr 0 && ok "USE1 a verify-pr check leaves one record: version, seconds and 0 dollars (no model call)" || bad "USE1 $(cat "$T/use/vpr/.loki/uses.jsonl" 2>&1)"
+git -C "$T/use/repo" init -q; echo a > "$T/use/repo/a.txt"; git -C "$T/use/repo" add a.txt; git -C "$T/use/repo" -c user.name=t -c user.email=t@example.com -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -q -m base; echo b >> "$T/use/repo/a.txt"
+(cd "$T/use/repo" && env -u LOKI_DIR bash "$ROOT/autonomy/loki" review --format json) >/dev/null 2>&1
+use_row "$T/use/repo/.loki/uses.jsonl" review 0 && ok "USE2 a review leaves one record: version, seconds and 0 dollars" || bad "USE2 $(cat "$T/use/repo/.loki/uses.jsonl" 2>&1)"
+cat > "$T/use/bin/claude" <<'SH'
+#!/bin/bash
+case " $* " in *" --version "*) echo "2.0.0 (Claude Code)"; exit 0 ;; *" --help "*) echo "--print --output-format --verbose"; exit 0 ;; esac
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"mapped"}]}}'
+echo '{"type":"result","total_cost_usd":0.25}'
+SH
+chmod +x "$T/use/bin/claude"
+heal_out="$(cd "$T/use/code" && env -u LOKI_DIR PATH="$T/use/bin:$PATH" LOKI_CLAUDE_CLI="$T/use/bin/claude" LOKI_PROVIDER=claude bash "$ROOT/autonomy/loki" heal "$T/use/code" 2>&1)"
+use_row "$T/use/code/.loki/uses.jsonl" heal 0.25 && [ ! -e "$T/use/code/.loki/healing/.use-cost" ] && ok "USE3 a heal session leaves one record with the dollars the session reported" || bad "USE3 $(cat "$T/use/code/.loki/uses.jsonl" 2>&1) | $(tail -5 <<< "$heal_out")"
+
 finish

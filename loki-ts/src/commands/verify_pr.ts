@@ -10,7 +10,7 @@ import { EXIT } from "../engine10/output.ts";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize, posix, relative, resolve } from "node:path";
 import { escapeRegex } from "../util/regex_escape.ts";
@@ -2400,7 +2400,9 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (!ref) return (err(`loki verify-pr: not a PR url or owner/repo#N: ${rest[0]}${/^https?:/.test(rest[0]!) ? ` (servers accepted: ${host === GITHUB ? "github.com; for a GitHub Enterprise Server set GH_HOST to its host name" : `github.com and ${host} (GH_HOST)`})` : ""}\n`), 2);
   let seen: { base: LockText[]; head: LockText[]; changed: readonly string[] } | null = null;
   const deps = realDeps(ref, { outDir, env, out, err }, { depFiles: (base, head, changed) => { seen = { base, head, changed }; }, ...(asked ? { ...inject, labelV2: true } : inject) });
+  const started = Date.now();
   const result = await judgeOnce(ref, deps);
+  const seconds = Math.round((Date.now() - started) / 1000);
   const sawDeps = seen as { base: LockText[]; head: LockText[]; changed: readonly string[] } | null;
   if (sawDeps) { // known holes, the scan half: which holes go, stay and come with this pull request. The label is not changed.
     const hp = await holeProof({ repoDir: process.cwd(), base: "", task: null, changed: sawDeps.changed, install: { needed: false, fresh: true, ok: true }, rule: null, env, files: sawDeps }).catch(() => null);
@@ -2410,6 +2412,9 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   mkdirSync(deps.outDir, { recursive: true });
   const record = `${JSON.stringify({ label_definition_version: LABEL_DEFINITION_VERSION, ...result }, null, 2)}\n`;
   writeFileSync(join(deps.outDir, "verify-pr-result.json"), record);
+  // One line per use (autonomy/loki writes the same for review and heal). 0 dollars: the check makes no model call.
+  const own = join(process.cwd(), ".loki");
+  try { appendFileSync(join(existsSync(own) ? own : deps.outDir, "uses.jsonl"), `${JSON.stringify({ v: 1, at: new Date().toISOString(), use: "verify-pr", loki_version: lokiVersion(), seconds, usd: 0 })}\n`); } catch { /* the result above stands without it */ }
   if (verb === "explain") out(`${explainLines(result).join("\n")}\n`);
   else if (verb === "reseal") {
     const status = receiptStatus(result);

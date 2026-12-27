@@ -318,6 +318,13 @@ get_version() {
     fi
 }
 
+# One line per use of a command that makes no run (review, heal): version, seconds, dollars (null: not measured, never 0).
+# Written only into a .loki folder that is already there, so no command starts looking like a Loki project because of it.
+_loki_use_record() { # <dir> <use> <seconds> <usd|null>
+    [ -d "$1" ] || return 0
+    printf '{"v":1,"at":"%s","use":"%s","loki_version":"%s","seconds":%s,"usd":%s}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$2" "$(get_version | tr -d '[:space:]')" "$3" "$4" >> "$1/uses.jsonl" 2>/dev/null || true
+}
+
 # Stale-install nudge (bash route; mirrors loki-ts/src/util/update_check.ts).
 # Best-effort, fail-silent, and adds zero latency on the hot path:
 #   - skipped entirely on non-TTY / CI / LOKI_NO_UPDATE_CHECK=1;
@@ -7529,6 +7536,8 @@ Begin healing now. Follow the RARV cycle for each action."
 
     # Execute with the appropriate provider
     local heal_exit=0
+    local use_t0=$SECONDS use_usd=null use_cost="$heal_dir/.use-cost"
+    rm -f -- "$use_cost"
     # caveman ACTIVATION (free-form narration): heal execution writes its artifacts
     # (.loki/healing/*, characterization tests) via tools; stdout is piped to python
     # and only DISPLAYED, never captured/parsed for a verdict. Compress narration at
@@ -7544,10 +7553,12 @@ Begin healing now. Follow the RARV cycle for each action."
             _loki_no_ambient_mcp run_args
             (cd "$codebase_path" && env "SHELL=$_LOKI_CLAUDE_SHELL" ${_loki_heal_cm:+"CAVEMAN_DEFAULT_MODE=$_loki_heal_cm"} bash "$_LOKI_SCRIPT_DIR/lib/bun-entry.sh" internal model-call claude "${run_args[@]}" </dev/null 2>&1) | \
                 while IFS= read -r line; do
-                    if echo "$line" | _loki_py -c "
-import sys, json
+                    if echo "$line" | LOKI_USE_COST="$use_cost" _loki_py -c "
+import sys, json, os
 try:
     d = json.loads(sys.stdin.read())
+    if d.get('type') == 'result' and isinstance(d.get('total_cost_usd'), (int, float)):
+        open(os.environ['LOKI_USE_COST'], 'w').write(str(float(d['total_cost_usd'])))
     if d.get('type') == 'assistant':
         for item in d.get('message', {}).get('content', []):
             if item.get('type') == 'text':
@@ -7570,6 +7581,9 @@ except Exception: pass
     esac
 
     emit_event healing cli complete "phase=$phase" "exit=$heal_exit" 2>/dev/null || true
+    if [ -s "$use_cost" ]; then use_usd="$(cat "$use_cost")"; fi
+    rm -f -- "$use_cost"
+    _loki_use_record "$codebase_path/.loki" heal "$((SECONDS - use_t0))" "$use_usd"
 
     # RANK 4: populate .loki/healing/behavioral-baseline/ during archaeology.
     # The dir is mkdir'd above but was never populated; the modernize->validate
@@ -9529,6 +9543,7 @@ cmd_review() {
     local review_format="text"
     local review_severity="all"
     local review_risk=false
+    local use_t0=$SECONDS
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -9626,10 +9641,11 @@ cmd_review() {
         else
             risk_diff=$(git diff 2>/dev/null) || { _loki_review_no_diff; return 1; }
         fi
-        local risk_args=()
+        local risk_args=() risk_rc=0
         [ "$review_format" = "json" ] && risk_args+=(--json)
-        printf '%s\n' "$risk_diff" | python3 "$_LOKI_SCRIPT_DIR/lib/review_risk.py" ${risk_args[@]+"${risk_args[@]}"} "$risk_src"
-        return $?
+        printf '%s\n' "$risk_diff" | python3 "$_LOKI_SCRIPT_DIR/lib/review_risk.py" ${risk_args[@]+"${risk_args[@]}"} "$risk_src" || risk_rc=$?
+        _loki_use_record "${LOKI_DIR:-.loki}" review "$((SECONDS - use_t0))" 0
+        return "$risk_rc"
     fi
 
     # Severity level ordering (higher number = more severe)
@@ -10019,6 +10035,7 @@ $(cat "$f" 2>/dev/null)
         fi
     fi
 
+    _loki_use_record "${LOKI_DIR:-.loki}" review "$((SECONDS - use_t0))" 0
     return "$exit_code"
 }
 
