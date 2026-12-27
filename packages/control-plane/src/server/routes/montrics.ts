@@ -14,7 +14,7 @@ import { receiptSplit, runSpans, trySeconds } from "../../../../../loki-ts/src/m
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import { within, type View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
-import { events, looks, montricsSettings, orgs, runs } from "../../db/schema.ts";
+import { events, looks, montricsSettings, orgs, runs, scorecards } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
@@ -109,8 +109,12 @@ function heldByOf(db: Db, keys: readonly { source: string; run: string }[]): Map
 /** The changes merged in the period with a known outcome (defs.ts outsideOf), judged by Loki version and hold kind: the run is the one the piece is shown by. */
 function judged(db: Db, a: Asked, versionOf: (keys: readonly { source: string; run: string }[]) => Map<string, string | null>) {
   const { scope: s, p } = a;
+  // a check that failed after the merge is wrong too (metrics/scorecard.ts outsideOf); the facts keep none, so it is read from the cards
+  const failed = new Set(db.select({ body: scorecards.body }).from(scorecards).where(a.view ? inArray(scorecards.orgId, [...a.view.orgs]) : undefined).all().flatMap((c) => {
+    try { return (JSON.parse(c.body) as { rows?: { pr_url?: string; outcome?: { merge_checks?: { failed?: number } | null } }[] }).rows?.flatMap((r) => (r?.outcome?.merge_checks?.failed && r.pr_url ? [r.pr_url] : [])) ?? []; } catch { return []; }
+  }));
   const known = a.f.pieces.flatMap((x) => {
-    const outside = outsideOf(x.pr), t = (x.shown && x.tries.find((y) => y.source_id === x.shown!.source_id && y.run_id === x.shown!.run_id)) ?? x.tries[x.tries.length - 1];
+    const outside = x.pr?.state === "merged" && failed.has(x.pr.url) ? "wrong" as const : outsideOf(x.pr), t = (x.shown && x.tries.find((y) => y.source_id === x.shown!.source_id && y.run_id === x.shown!.run_id)) ?? x.tries[x.tries.length - 1];
     if (!outside || !t || !x.pr!.merged_at || x.pr!.merged_at < p.from || x.pr!.merged_at >= p.to) return [];
     if ((s.org && x.org !== s.org) || (s.repo && x.repo !== s.repo) || (s.team && !x.teams.includes(s.team)) || (s.goal && x.goal_id !== s.goal) || (s.model && t.model !== s.model) || (s.person && t.person !== s.person)) return [];
     return /^TAMPERED/i.test(t.label) ? [] : [{ source: t.source_id, run: t.run_id, title: x.title, label: t.label, outside }];
@@ -127,8 +131,9 @@ function judged(db: Db, a: Asked, versionOf: (keys: readonly { source: string; r
     const key = `${version ?? ""}\0${kind}`;
     return holds.get(key) ?? holds.set(key, { version, kind, against: 0, agreed: 0, judged: of, against_runs: [], agreed_runs: [] }).get(key)!;
   };
-  for (const h of contradictedHolds(rows)) Object.assign(at(h.version || null, h.kind, h.judged), { against: h.contradicted, against_runs: listed(h.runs) });
-  for (const h of wrongHolds(rows)) Object.assign(at(h.version || null, h.kind, h.judged), { agreed: h.contradicted, agreed_runs: listed(h.runs) });
+  const named = (v: string): string | null => (v === "unknown" ? null : v); // the report's word for a run that recorded no version
+  for (const h of contradictedHolds(rows)) Object.assign(at(named(h.version), h.kind, h.judged), { against: h.contradicted, against_runs: listed(h.runs) });
+  for (const h of wrongHolds(rows)) Object.assign(at(named(h.version), h.kind, h.judged), { agreed: h.contradicted, agreed_runs: listed(h.runs) });
   const back = new Map<string | null, { version: string | null; n: number; of: number; runs: RunRef[] }>();
   for (const r of rows) {
     if (!/^VERIFIED/i.test(r.label)) continue;

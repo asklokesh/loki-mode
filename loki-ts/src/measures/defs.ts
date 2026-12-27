@@ -50,8 +50,8 @@ function deployRow(d: Deploy, f: Facts): Row {
   return { kind: "deploy", id: d.id, piece_id: d.piece_id, title: p?.title ?? `Deploy to ${d.env ?? "an environment"}`, org: d.org, repo: d.repo, result: d.status === "taken_back" ? "taken back" : d.status === "held" ? "held for a yes" : d.status, tries: 0, n: null, usd: null, priced: true, at: d.at, source_id: d.run?.source_id ?? null, run_id: d.run?.run_id ?? null, trace_id: d.trace_id ?? null, pr_url: null, ms: null };
 }
 
-/** What the outside says of a change, for judging what Loki said of it. "right": the change stood as delivered (the wrong-holds rule of the scorecard, metrics/scorecard.ts
- *  PICKS.wrong_holds: merged, stayed, not edited, reviewed by somebody else, no later repair). "wrong": merged, then taken back or repaired. null: nothing is known yet; a change
+/** What the outside says of a change, for judging what Loki said of it: metrics/scorecard.ts outsideOf, read from the Hub's facts. "right": it stood as delivered
+ *  (merged, stayed, not edited, reviewed by somebody else, no later repair). "wrong": merged, then taken back or repaired. null: nothing is known yet; a change
  *  merged with no review and one closed without a merge prove neither. */
 export function outsideOf(pr: Pr | null): "right" | "wrong" | null {
   if (!pr || pr.state !== "merged") return null;
