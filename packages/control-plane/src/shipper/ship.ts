@@ -1,7 +1,7 @@
 // CP-02 shipper (docs/v10/CONTROL-PLANE.md section 5). Reads events.jsonl (the spool, never written here) and POSTs
 // batches to /v1/ingest. Progress lives in ship.json next to the log. Never throws: a failure returns ok:false.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { readEvents } from "../../../../loki-ts/src/engine10/events.ts";
@@ -100,14 +100,21 @@ export async function shipRun(o: ShipOpts): Promise<ShipResult> {
 export const shipEnabled = (env: NodeJS.ProcessEnv): string | null => env.LOKI_CONTROL_URL || null;
 export const hasSpool = (runDir: string): boolean => existsSync(join(runDir, "events.jsonl"));
 
-/** Fire-and-forget ship loop: an unref'd timer with backoff; never throws. */
+/** Fire-and-forget ship loop: an unref'd timer with backoff; never throws. A tick reads the log again only when its size or time differs
+ *  from the last pass that sent everything to this address. The stamp is taken before the read, so a line appended during a pass is seen next tick. */
 export function startShipLoop(o: Omit<ShipOpts, "timeoutMs">): void {
-  let failures = 0, nextAt = 0, busy = false;
+  let failures = 0, nextAt = 0, busy = false, done = "";
+  const stamp = (): string => {
+    try { const s = statSync(join(o.runDir, "events.jsonl")); return `${o.url} ${s.size} ${s.mtimeMs}`; } catch { return ""; }
+  };
   const tick = async (): Promise<void> => {
     if (busy || Date.now() < nextAt) return;
+    const now = stamp();
+    if (now !== "" && now === done) return;
     busy = true;
     try {
       const r = await shipRun({ ...o, timeoutMs: 5000 });
+      if (r.ok && r.pending === 0) done = now;
       failures = r.ok ? 0 : failures + 1;
       nextAt = r.ok ? 0 : Date.now() + backoffMs(failures);
     } catch (e) { failures++; background("sending a run to the Hub", e); nextAt = Date.now() + backoffMs(failures); } finally { busy = false; }
