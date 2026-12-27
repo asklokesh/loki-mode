@@ -1069,6 +1069,12 @@ async function askRows(tmp: string): Promise<void> {
     const none = pr.valueSteps([{ call, answers: [says(null, { silent: true }), says(null, { silent: true })] }]).undecided.length, open = pr.valueSteps([{ call, answers: [says(null), says(null)] }]).undecided.length;
     return none === 0 && open === 1 ? "" : `undecided: ${none} with no answer, ${open} when both say so`;
   });
+  await cell("the folders that hold the transcripts of a checkout's sessions are closed to a reader", async () => {
+    const wh = await src("util/withheld.ts"), at = join(tmp, "a repo"), claude = join(tmp, "claude"), of = (p: string): string => join(claude, "projects", p.replace(/[^A-Za-z0-9]/g, "-"));
+    mkdirSync(at, { recursive: true }); mkdirSync(of(at), { recursive: true }); mkdirSync(of(join(tmp, "else")), { recursive: true });
+    const got = wh.transcriptFolders(at, { CLAUDE_CONFIG_DIR: claude }) as string[];
+    return got.length === 1 && got[0] === of(at) ? "" : JSON.stringify(got);
+  });
   await cell("a hold for a person does not stop the closure work on a failed check", async () => {
     const c = await src("engine10/closure.ts"), got = c.ordersOf([{ kind: "open note", detail: "a person has to accept it", cause: "person" }, { kind: "check fails", detail: "bun test", cause: "change" }]) as { items: { kind: string; order: string }[]; waiting: string[] };
     return got.items.some((i) => i.kind === "check fails" && i.order === "build") && got.waiting.length === 1 ? "" : JSON.stringify(got);

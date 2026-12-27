@@ -6,7 +6,7 @@ import { installOwned, patchDepsInstall } from "../../project_model/install.ts";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { implementCostSplit } from "../../util/cost_breakdown.ts"; // IMPLEMENT-COST
 import { dirname, join, relative } from "node:path";
-import { closeToSessions, dropWithheld, proofWords, READERS_LEAD, setAside, transcriptsOf, withheldFile, withheldPath } from "../../util/withheld.ts";
+import { closeToSessions, dropWithheld, proofWords, READERS_LEAD, setAside, transcriptFolders, transcriptsOf, withheldFile, withheldPath } from "../../util/withheld.ts";
 import { withStagePrefix } from "../../features/lean_prefix.ts"; import { fragmentWriterOn, outOfRepoReask, outOfRepoTests } from "../../project_model/conventions.ts";
 import { loadStandardsPacks, standardsBlock, standardsConfigured, writePackSnapshot } from "../../util/knowledge.ts"; import { standardsEventError } from "../events.ts"; import { lessonsForBrief } from "../../util/pr_lessons.ts"; import { orgKnowledgeBlock } from "../../knowledge/knowledge.ts";
 import { baseMergeBriefBlock, finishBaseMerge, mergedIn, readAgainst } from "../../util/base_guard.ts"; import { outcomesBrief } from "../../util/receipt_record.ts"; import { preflightBriefBlock } from "../../features/issue_preflight.ts"; import { FINISH_LINE, fixedRules, briefRecord, ISSUE_FINISH_LINE, TEXT_FINISH_LINE, issueRunBrief, pinnedTestUpdateEnabled, PLAN_HINT_LEAD, planHintsOn, proveByRunningBlock, thinImplementBrief, thinRoute, contractBlock, CONTRACT_MAX_LINES, repoRulesBlock, type BriefRecord } from "../../e10ext/context.ts"; import { pinnedTestUpdates } from "../../util/test_guard.ts";
@@ -523,7 +523,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
       alike = [...new Set(t.left.filter((x) => x.kind === "neighbour").map((x) => x.name))];
       const closed = t.left.length < open7; open7 = Math.min(open7, t.left.length); // a step that closes nothing is no progress: the calls of a probe have no end
       if (ask && (t.calls.length || first) && !signal.aborted) {
-        const reopen = closeToSessions([sd.dir]), back = setAside(transcripts(), withheldPath(ctx.runDir, "sessions"));
+        const reopen = closeToSessions([sd.dir, ...(d.scratch ? [d.scratch.dir] : []), ...transcriptFolders(ctx.repoDir)]), back = setAside(transcripts(), withheldPath(ctx.runDir, "sessions")); // every session that saw the change left files: a reader opens none of them
         const va = await runValueAsk(ctx, { issue: d.issue, lines: asks, baseSha: ownBase(ctx), own: first, signal }, t.calls).finally(() => { back(); reopen(); });
         ids.push(...va.iterationIds); provers.push(...va.iterationIds); notes.push(...va.notes, ...(first ? va.left.map((l) => `value ask: no reader found a call for the line: ${l}`) : [])); first = false;
         asked.push(...va.asked); known.push(...va.asked.map((a) => a.call)); told = valueSteps(asked);
