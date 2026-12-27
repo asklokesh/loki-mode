@@ -358,7 +358,16 @@ read_run() { # <summary true|false> <record dir>
 read_run false "$W/runner-a/loki-run"
 [ "$RC" = 0 ] && grep -q '"run_id"' "$W/runner-r/loki-why.json" 2>/dev/null && grep -q 'NOT PROVEN\|NOT_PROVEN' "$W/summary.md" && ! grep -qiE 'cost|hold' "$W/summary.md" \
     && ok "record: the read job reads the one named run; without the opt-in the summary has no cost and no hold kinds" || { bad "record: read exit $RC, summary: $(cat "$W/summary.md")"; dump "$T/read.out"; }
-# held_by as the seal writes it (one planted kind), so the summary is read from the sealed line and never from detail text.
+# The kinds come from the run's own sealed line; an edited log says nothing.
+kinds="$(python3 -I - "$W/runner-a/loki-run/$RID/events.jsonl" <<'PY'
+import json, sys
+L = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+print(", ".join(sorted({h["kind"] for h in [e for e in L if e["type"] == "receipt.sealed"][-1]["data"]["held_by"]})))
+PY
+)"
+read_run true "$W/runner-a/loki-run"
+[ -n "$kinds" ] && grep -qx 'Cost: unknown.' "$W/summary.md" && grep -qx "Held by: $kinds." "$W/summary.md" \
+    && ok "record: with the opt-in the summary shows the cost (unknown, never 0) and the hold kinds only" || bad "record: opt-in summary (kinds $kinds): $(cat "$W/summary.md")"
 cp -R "$W/runner-a/loki-run" "$W/planted"
 python3 -I - "$W/planted/$RID/events.jsonl" <<'PY'
 import json, sys
@@ -368,8 +377,8 @@ for e in L:
 open(sys.argv[1], "w").write("".join(json.dumps(e) + "\n" for e in L))
 PY
 read_run true "$W/planted"
-grep -qx 'Cost: unknown.' "$W/summary.md" && grep -qx 'Held by: planted_kind.' "$W/summary.md" && ! grep -q PRIVATE "$W/summary.md" \
-    && ok "record: with the opt-in the summary shows the cost (unknown, never 0) and the hold kinds only" || bad "record: opt-in summary: $(cat "$W/summary.md")"
+grep -qx 'Held by: unknown.' "$W/summary.md" && ! grep -q 'planted_kind\|PRIVATE' "$W/summary.md" \
+    && ok "record: a log edited after the seal names no hold" || bad "record: an edited log is believed: $(cat "$W/summary.md")"
 printf ' ' >> "$W/planted/$RID/receipt.json"; python3 -I -c 'import json,sys; p=sys.argv[1]; r=json.load(open(p)); r["receipt_sha256"]="0"*64; r["cost"]={"usd":9}; json.dump(r,open(p,"w"))' "$W/planted/$RID/receipt.json"
 read_run true "$W/planted"
 grep -qx 'Cost: unknown.' "$W/summary.md" && ok "record: a receipt that is not the sealed one gives no cost" || bad "record: swapped receipt summary: $(cat "$W/summary.md")"
