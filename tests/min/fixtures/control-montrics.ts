@@ -83,6 +83,70 @@ async function ingest(a: App, source: string, run: string, events: unknown[]): P
   return r.status;
 }
 
+// ---- M11 to M14: marks, two versions, holds against the outside, the last seal ----
+{
+  const { a: h, tokens: t } = hub();
+  const url = (n: number): string => `https://github.com/red/api/pull/${n}`;
+  const seal = (verdict: string, held: string[]) => ({ verdict, signed: false, receipt_sha256: "d".repeat(64), path: null, held_by: held.map((kind) => ({ kind, cause: null })) });
+  // run, version, change, verdict, kinds, pull request
+  const made: [string, string, string, string, string[], number | null][] = [
+    ["v1-a", "13.1.0", "c-a", "NOT_PROVEN", ["open_note"], 1], ["v2-a", "13.2.0", "c-a", "VERIFIED", [], null],
+    ["v1-b", "13.1.0", "c-b", "VERIFIED", [], 2], ["v2-b", "13.2.0", "c-b", "VERIFIED", [], null],
+    ["v1-c", "13.1.0", "c-c", "NOT_PROVEN", ["open_note"], 3],
+    ["v1-d", "13.1.0", "c-d", "VERIFIED", [], null], ["v2-d", "13.2.0", "c-d", "FAILED", [], null],
+  ];
+  const linesOf = ([run, version, change, verdict, held, pull]: (typeof made)[number]): any[] => {
+    const day = version === "13.1.0" ? 6 : 4;
+    const e: any[] = [ev(run, 0, at(day), "run.started", { provider: "claude", model: "haiku", origin_repo: "red/api", change_id: change, runner: { id: "rn_aaaaaaaaaaaaaaaa", version } })];
+    e.push(ev(run, 1, at(day, 1), "stage.completed", { title: `Work ${change}`, task: `Work ${change}` }, "intake"));
+    if (pull !== null) e.push(ev(run, e.length, at(day, 8), "pr.opened", { url: url(pull), draft: false }));
+    e.push(ev(run, e.length, at(day, 9), "receipt.sealed", seal(verdict, held), "seal"));
+    e.push(ev(run, e.length, at(day, 10), "run.completed", { verdict, not_proven: verdict === "NOT_PROVEN" ? ["open note: the helper is not used"] : [], ...(pull !== null ? { pr_url: url(pull) } : {}), wall_s: 60 }));
+    return e;
+  };
+  for (const m of made) await ingest(h, "src-two", m[0], linesOf(m));
+  h.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1 where source_id = 'src-two'").run();
+  const card = (n: number, reverted: boolean) => ({ pr_url: url(n), stayed: !reverted, outcome: { state: "merged", merged_at: at(3), read_at: at(0), reverted: reverted ? { sha: "a".repeat(40) } : false, edit: { kind: "as-delivered", commits: 0, base_merges: 0 }, review: { others: 1 }, later_fix: false } });
+  for (const n of [1, 2, 3]) h.db.insert(schema.prState).values({ prUrl: url(n), state: "merged", mergedAt: at(3), checkedAt: new Date(NOW).toISOString() }).run();
+  // 1 stood (its hold is spoken against), 2 was Verified and taken back, 3 was taken back (its hold is agreed with)
+  h.db.insert(schema.scorecards).values({ orgId: "red", repo: "red/api", body: JSON.stringify({ rows: [card(1, false), card(2, true), card(3, true)] }), sentAt: at(1), sentBy: "ann" }).run();
+
+  const page = (await call(h, "GET", "/v1/montrics", "owner-token")).body;
+  const cmp = page.compare;
+  say("M12 two versions over the same work list exactly the pieces that read differently", cmp?.a === "13.1.0" && cmp.b === "13.2.0" && cmp.both === 3 && JSON.stringify(cmp.flipped.map((x: any) => x.a.run).sort()) === JSON.stringify(["v1-a", "v1-d"]), cmp);
+  const hold = page.outside?.holds?.find((x: any) => x.kind === "open_note" && x.version === "13.1.0"), back = page.outside?.verified_taken_back?.find((x: any) => x.version === "13.1.0");
+  say("M13 holds are counted against and with by version and kind, each count with its runs", hold?.judged === 2 && hold.against === 1 && hold.agreed === 1 && hold.against_runs[0]?.run === "v1-a" && hold.agreed_runs[0]?.run === "v1-c", hold ?? page.outside);
+  say("M13 a Verified that was taken back is counted, n of N with its run", back?.n === 1 && back.of === 1 && back.runs[0]?.run === "v1-b", page.outside?.verified_taken_back);
+
+  const runsMod = await import(`${cp}/server/runs.ts`);
+  const two = linesOf(["s-two", "13.2.0", "c-s", "NOT_PROVEN", ["open_note"], null]);
+  two.splice(2, 0, ev("s-two", 0, at(4, 5), "receipt.sealed", seal("FAILED", []), "seal"));
+  two.forEach((e, i) => (e.seq = i));
+  await ingest(h, "src-two", "s-two", two);
+  const detail = runsMod.runDetail(h.db, "src-two", "s-two");
+  say("M14 a run sealed twice shows the last seal", detail?.receipt?.verdict === "NOT_PROVEN", detail?.receipt);
+  const bare = linesOf(["s-bare", "13.2.0", "c-t", "NOT_PROVEN", ["open_note"], null]);
+  delete bare[2].data.held_by;
+  await ingest(h, "src-two", "s-bare", bare);
+  const without = runsMod.runDetail(h.db, "src-two", "s-bare"), withIt = runsMod.runDetail(h.db, "src-two", "v1-c");
+  say("M14 the display label of a held run is the same with held_by and without it", !!without?.display_label && without.display_label === withIt?.display_label, [without?.display_label, withIt?.display_label]);
+
+  // the run page's mark, in a folder on this machine
+  const dir = join(scratch, "marked"), run = "v1-c";
+  execFileSync("git", ["init", "-q", dir]);
+  mkdirSync(join(dir, ".loki", "runs", run), { recursive: true });
+  writeFileSync(join(dir, ".loki", "runs", run, "events.jsonl"), linesOf(made[4]!).map((e) => JSON.stringify(e)).join("\n") + "\n");
+  h.db.insert(schema.localRepos).values({ sourceId: "src-two", realpath: dir, name: "marked", discoveredAt: at(1) }).run();
+  const before = (await call(h, "GET", `/v1/runs/src-two/${run}/why`, "owner-token")).body;
+  const bad = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, "owner-token", { item: "blame", mark: "maybe" });
+  const marked = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, "owner-token", { item: "blame", mark: "wrong" });
+  const data = await import(`${root}/loki-ts/src/metrics/improve_data.ts`);
+  const lines = data.readMarks(dir), agreed = data.agreementOf(dir);
+  say("M11 a mark on the run page is a line in labels.jsonl and counts in the agreement figure", before.blame?.mark === null && bad.status === 400 && marked.status === 200 && marked.body.blame.mark === "wrong" && marked.body.agreement.blame.n === 1 && lines.length === 1 && lines[0].run_id === run && agreed.blame.all.wrong === 1, { before, bad: bad.status, marked: marked.body, lines });
+  const other = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, t.cat!, { item: "blame", mark: "right" });
+  say("M11 a person of another organisation marks nothing", other.status === 404 && data.readMarks(dir).length === 1, other);
+}
+
 // ---- the 25-run hand store ----
 const KINDS: Kind[] = ["merged_old", "merged_new", "open_pr", "verified_no_pr", "failed", "running", "failed_again", "not_proven", "merged_old"];
 const { a, tokens } = hub();
@@ -390,70 +454,6 @@ for (const [who, token] of askers) {
   for (const days of [200, 2]) h.db.$client.query("insert into audit (ts, action, actor, detail, org_id) values (?, 'run.remove', 'me', '{}', 'red')").run(at(days));
   const said = (await call(h, "GET", "/v1/montrics", "owner-token")).body.removed as string | null;
   say("M10 a run removed before the period shown is not counted on the page", said?.startsWith("1 run was removed from this Hub in this period."), said);
-}
-
-// ---- M11 to M14: marks, two versions, holds against the outside, the last seal ----
-{
-  const { a: h, tokens: t } = hub();
-  const url = (n: number): string => `https://github.com/red/api/pull/${n}`;
-  const seal = (verdict: string, held: string[]) => ({ verdict, signed: false, receipt_sha256: "d".repeat(64), path: null, held_by: held.map((kind) => ({ kind, cause: null })) });
-  // run, version, change, verdict, kinds, pull request
-  const made: [string, string, string, string, string[], number | null][] = [
-    ["v1-a", "13.1.0", "c-a", "NOT_PROVEN", ["open_note"], 1], ["v2-a", "13.2.0", "c-a", "VERIFIED", [], null],
-    ["v1-b", "13.1.0", "c-b", "VERIFIED", [], 2], ["v2-b", "13.2.0", "c-b", "VERIFIED", [], null],
-    ["v1-c", "13.1.0", "c-c", "NOT_PROVEN", ["open_note"], 3],
-    ["v1-d", "13.1.0", "c-d", "VERIFIED", [], null], ["v2-d", "13.2.0", "c-d", "FAILED", [], null],
-  ];
-  const linesOf = ([run, version, change, verdict, held, pull]: (typeof made)[number]): any[] => {
-    const day = version === "13.1.0" ? 6 : 4;
-    const e: any[] = [ev(run, 0, at(day), "run.started", { provider: "claude", model: "haiku", origin_repo: "red/api", change_id: change, runner: { id: "rn_aaaaaaaaaaaaaaaa", version } })];
-    e.push(ev(run, 1, at(day, 1), "stage.completed", { title: `Work ${change}`, task: `Work ${change}` }, "intake"));
-    if (pull !== null) e.push(ev(run, e.length, at(day, 8), "pr.opened", { url: url(pull), draft: false }));
-    e.push(ev(run, e.length, at(day, 9), "receipt.sealed", seal(verdict, held), "seal"));
-    e.push(ev(run, e.length, at(day, 10), "run.completed", { verdict, not_proven: verdict === "NOT_PROVEN" ? ["open note: the helper is not used"] : [], ...(pull !== null ? { pr_url: url(pull) } : {}), wall_s: 60 }));
-    return e;
-  };
-  for (const m of made) await ingest(h, "src-two", m[0], linesOf(m));
-  h.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1 where source_id = 'src-two'").run();
-  const card = (n: number, reverted: boolean) => ({ pr_url: url(n), stayed: !reverted, outcome: { state: "merged", merged_at: at(3), read_at: at(0), reverted: reverted ? { sha: "a".repeat(40) } : false, edit: { kind: "as-delivered", commits: 0, base_merges: 0 }, review: { others: 1 }, later_fix: false } });
-  for (const n of [1, 2, 3]) h.db.insert(schema.prState).values({ prUrl: url(n), state: "merged", mergedAt: at(3), checkedAt: new Date(NOW).toISOString() }).run();
-  // 1 stood (its hold is spoken against), 2 was Verified and taken back, 3 was taken back (its hold is agreed with)
-  h.db.insert(schema.scorecards).values({ orgId: "red", repo: "red/api", body: JSON.stringify({ rows: [card(1, false), card(2, true), card(3, true)] }), sentAt: at(1), sentBy: "ann" }).run();
-
-  const page = (await call(h, "GET", "/v1/montrics", "owner-token")).body;
-  const cmp = page.compare;
-  say("M12 two versions over the same work list exactly the pieces that read differently", cmp?.a === "13.1.0" && cmp.b === "13.2.0" && cmp.both === 3 && JSON.stringify(cmp.flipped.map((x: any) => x.a.run).sort()) === JSON.stringify(["v1-a", "v1-d"]), cmp);
-  const hold = page.outside?.holds?.find((x: any) => x.kind === "open_note" && x.version === "13.1.0"), back = page.outside?.verified_taken_back?.find((x: any) => x.version === "13.1.0");
-  say("M13 holds are counted against and with by version and kind, each count with its runs", hold?.judged === 2 && hold.against === 1 && hold.agreed === 1 && hold.against_runs[0]?.run === "v1-a" && hold.agreed_runs[0]?.run === "v1-c", hold ?? page.outside);
-  say("M13 a Verified that was taken back is counted, n of N with its run", back?.n === 1 && back.of === 1 && back.runs[0]?.run === "v1-b", page.outside?.verified_taken_back);
-
-  const runsMod = await import(`${cp}/server/runs.ts`);
-  const two = linesOf(["s-two", "13.2.0", "c-s", "NOT_PROVEN", ["open_note"], null]);
-  two.splice(2, 0, ev("s-two", 0, at(4, 5), "receipt.sealed", seal("FAILED", []), "seal"));
-  two.forEach((e, i) => (e.seq = i));
-  await ingest(h, "src-two", "s-two", two);
-  const detail = runsMod.runDetail(h.db, "src-two", "s-two");
-  say("M14 a run sealed twice shows the last seal", detail?.receipt?.verdict === "NOT_PROVEN", detail?.receipt);
-  const bare = linesOf(["s-bare", "13.2.0", "c-t", "NOT_PROVEN", ["open_note"], null]);
-  delete bare[2].data.held_by;
-  await ingest(h, "src-two", "s-bare", bare);
-  const without = runsMod.runDetail(h.db, "src-two", "s-bare"), withIt = runsMod.runDetail(h.db, "src-two", "v1-c");
-  say("M14 the display label of a held run is the same with held_by and without it", !!without?.display_label && without.display_label === withIt?.display_label, [without?.display_label, withIt?.display_label]);
-
-  // the run page's mark, in a folder on this machine
-  const dir = join(scratch, "marked"), run = "v1-c";
-  execFileSync("git", ["init", "-q", dir]);
-  mkdirSync(join(dir, ".loki", "runs", run), { recursive: true });
-  writeFileSync(join(dir, ".loki", "runs", run, "events.jsonl"), linesOf(made[4]!).map((e) => JSON.stringify(e)).join("\n") + "\n");
-  h.db.insert(schema.localRepos).values({ sourceId: "src-two", realpath: dir, name: "marked", discoveredAt: at(1) }).run();
-  const before = (await call(h, "GET", `/v1/runs/src-two/${run}/why`, "owner-token")).body;
-  const bad = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, "owner-token", { item: "blame", mark: "maybe" });
-  const marked = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, "owner-token", { item: "blame", mark: "wrong" });
-  const data = await import(`${root}/loki-ts/src/metrics/improve_data.ts`);
-  const lines = data.readMarks(dir), agreed = data.agreementOf(dir);
-  say("M11 a mark on the run page is a line in labels.jsonl and counts in the agreement figure", before.blame?.mark === null && bad.status === 400 && marked.status === 200 && marked.body.blame.mark === "wrong" && marked.body.agreement.blame.n === 1 && lines.length === 1 && lines[0].run_id === run && agreed.blame.all.wrong === 1, { before, bad: bad.status, marked: marked.body, lines });
-  const other = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, t.cat!, { item: "blame", mark: "right" });
-  say("M11 a person of another organisation marks nothing", other.status === 404 && data.readMarks(dir).length === 1, other);
 }
 
 // ---- M5: a store of 10,000 runs ----
