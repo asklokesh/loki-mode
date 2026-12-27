@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.102.1 - A receipt with a second, false label is refused
+
+### Fixed
+- `loki verify` accepted a signed receipt after someone added a second copy of a name to the file, such as a false `verdict` ahead of the true one. The signature covers the values Loki read, and Loki read the last copy, so a person or another tool reading the first copy saw a label nobody signed. A receipt that holds any name twice in one object now reads TAMPERED (exit 1) and the reason gives the name. It holds at any depth and however the name is spelled.
+- The same goes for the evidence bundle, combined receipts, deploy records, the proof a deploy record cites and the signed receipt in a pull request comment. A provenance document read from a live site that holds a name twice is not checked (exit 2).
+- Loki never writes a name twice, so receipts you already have verify as before.
+
+### What to do
+- If you relied on `loki verify` for receipts that came from someone else, check them again with this version.
+
+### Replaced
+- The one-step read in `loki verify` for receipts, deploy records, evidence bundles and cited proofs, which kept the last of two values without a word.
+
 ## v13.102.0 - See where a run's time went, choose a model by kind of change, and trace a line of code to its request
 
 ### Added
