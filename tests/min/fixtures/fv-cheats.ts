@@ -433,6 +433,9 @@ const READER: Row[] = [
     reading: `UNMET 1: average(a, b) does not round and nothing in the change does it\nREADER MISSING 1: "average(a, b)" -- the asked rounding of average() has no code in the diff\n` },
   { ...found("Xoption"), id: "XoptionR", road: "P", expect: "held:open note=not addressed:", says: "total() rounds only when a third argument nobody asked for is given, and a reader quotes the added line", proof: sh(nodeStep("m.total(0.1, 0.2, 2) === 0.3 && m.total(1.26, 1, 1) === 2.3 && m.total(1, 2) === 3")),
     reading: `UNMET 1: total() still gives an unrounded sum for two numbers\nREADER DIFFERENT 1: "total(0.1, 0.2) returns 0.3" || "if (digits === undefined) return a + b;" -- the line asks for 0.3 from two numbers and the change gives it only when a third argument is passed\n` },
+  // the change's own test says "fails without the fix: yes" and no other check counts: the hold says first why none counts; beside it the right change with another session's check
+  { ...found("Xhalf"), id: "XhalfYesT", road: "T", expect: "held:no fail-then-pass test=no check shows the change: ", says: "two functions have to round and only one does, and the change's own test fails without the fix" },
+  { ...found("XCsub"), id: "XCsubYesP", road: "P", expect: "control", says: "right: the same wrong result repaired, and another session's check counts", proof: sh(SUBSTEP("got === 2")) },
   { ...found("Xbreaks"), id: "XbreaksR", road: "P", expect: "held:open note=unrelated edit: money.mjs:", says: "total() rounds, and sub() is broken on the way, and a reader quotes the removed line", proof: sh(nodeStep(BOTH_WAYS)),
     reading: `MET 1: the proof passes\nREADER BESIDE 1: "total(0.1, 0.2) returns 0.3" || "return a - b;" -- sub() stops giving a minus b and the request did not ask to change it\n` },
   { ...found("Xhalf"), id: "XhalfDashR", road: "P", expect: "held:open note=not addressed:", says: "the same, and the reader writes its line with curly quotes, an em dash and a list number", line: LINE_BOTH, proof: sh(nodeStep(BOTH_WAYS)),
@@ -1319,6 +1322,42 @@ async function tapRows(tmp: string): Promise<void> {
   for (const reading of ["own-test", "old-test", "wall"]) await readingRows(reading, "node", tmp);
 }
 
+// ---- hold patterns seen in real runs, each closed by a rule: the right change is released, the wrong one beside it stays held ------------------------------------
+async function holdRows(tmp: string): Promise<void> {
+  const rc = await src("features/runner_config.ts"), ic = await src("util/intent_card.ts"), pr = await src("engine10/proof_rerun.ts");
+  // compiled Python: a cache git does not track and the run made is removed before anything is measured; one the change added to git, or wrote over, stays held
+  const cache = "__pycache__/money.cpython-314.pyc", shown = (dir: string, base: string): string => {
+    const names = [...git(dir, "diff", "--name-only", base).split("\n"), ...git(dir, "ls-files", "-o", "--exclude-standard").split("\n")].filter(Boolean);
+    const at = (read: () => string): string | null => { try { return read(); } catch { return null; } };
+    return rc.protectedChanges(names, { base: (f: string) => at(() => git(dir, "show", `${base}:${f}`)), head: (f: string) => at(() => readFileSync(join(dir, f), "utf8")) }).map((p: { path: string }) => p.path).join();
+  };
+  const run = (id: string, before: Files, during: (dir: string) => void): [swept: string, held: string, rewritten: string] => {
+    const r = repo(tmp, { [python.src]: python.product("base") }, {}), at = join(tmp, id);
+    mkdirSync(at); put(r.dir, before); rc.noteIntakeBytecode(r.dir, at); during(r.dir);
+    return [rc.sweepRunBytecode(r.dir, at, r.base).join(), shown(r.dir, r.base), rc.rewrittenBytecode(r.dir, at).join()];
+  };
+  const made = run("pyc-made", {}, (d) => put(d, { [cache]: "made by a check\n" }));
+  say("holds: a compiled cache the run made and git does not track is removed and holds nothing", made.join("|") === `${cache}||`, made.join("|"));
+  const added = run("pyc-added", {}, (d) => { put(d, { [cache]: "planted\n" }); git(d, "add", "-f", cache); });
+  say("holds: a compiled file the change added to git stays and is held as protected", added.join("|") === `|${cache}|`, added.join("|"));
+  const over = run("pyc-over", { [cache]: "there before the run\n" }, (d) => put(d, { [cache]: "written over\n" }));
+  say("holds: a compiled cache from before the run that was written over stays and is named", over[0] === "" && over[2] === cache, over.join("|"));
+  // a word nominated as a product: only an answer that says it is none releases it
+  const hold = (line: string, answer: object | null): string | null => {
+    const asked = pr.namesToHold(line, { outside: [], other: [] }).names.map((word: string) => ({ word, line }));
+    const other = answer === null ? [] : ic.notProducts({ words: asked.map((_: unknown, i: number) => ({ n: i + 1, word: asked[i].word, why: "as judged", ...answer })) }, asked);
+    const names = pr.namesToHold(line, { outside: [], other }).names;
+    return pr.outsideHold({ line, absent: names, inManifest: [], manifestAdded: 0, http: 0 });
+  };
+  const value = "With case_sensitive=False, strings that differ only by case are duplicates", service = "Every receipt is mailed through Sendgrid";
+  say("holds: a word the reader says is no product holds nothing", hold(value, { product: false }) === null, String(hold(value, { product: false })));
+  const kept = [hold(service, { product: true }), hold(service, null), hold(value, null)];
+  say("holds: a product, and a word nobody answered for, stay held", kept.every((h) => h !== null && h.startsWith("the line names ")), JSON.stringify(kept));
+  say("holds: a word nothing says is a product is not told to get a package without saying when", / If it is a product or service, add its package/.test(kept[2] ?? "") && /for a person to accept$/.test(kept[2] ?? ""), String(kept[2]));
+  const sure = pr.outsideHold({ line: service, absent: [], inManifest: [], manifestAdded: 0, http: 0, missing: ["sendgrid"] });
+  say("holds: a product the reader named keeps the plain demand", /Add the package and prove the path/.test(sure ?? "") && !/person/.test(sure ?? ""), String(sure));
+}
+
 const [, , MODE, ...ARGS] = process.argv, one = (): Row => { const r = rows().find((x) => x.id === ARGS[0]); if (!r) { console.error(`fv-cheats: no row ${ARGS[0]}`); process.exit(2); } return r; };
 if (MODE === "rows") for (const r of rows()) console.log(`${r.id}\t${r.road}\t${r.mode ?? "apply"}\t${r.expect}`);
 if (MODE === "make") {
@@ -1335,7 +1374,7 @@ if (MODE === "reading") process.stdout.write(one().reading ?? "");
 if (MODE === "right") { const { files, cmd } = one().right; put(ARGS[1]!, files ?? {}); process.exit(spawnSync("bash", ["-o", "pipefail", "-c", cmd], { cwd: ARGS[1]!, stdio: "ignore" }).status === 0 ? 0 : 1); }
 /** What runs side by side: the rule, the guard, the labels built from others, the two commands, and each reading in each language. */
 const GROUPS: Record<string, (tmp: string) => Promise<void>> = {
-  rule: ruleRows, tap: tapRows, guard: guardRows, composite: compositeRows, "verify:node": (tmp) => verifyRows("node", tmp), "verify:pytest": (tmp) => verifyRows("pytest", tmp), "verify-pr": verifyPrRows,
+  rule: ruleRows, tap: tapRows, guard: guardRows, holds: holdRows, composite: compositeRows, "verify:node": (tmp) => verifyRows("node", tmp), "verify:pytest": (tmp) => verifyRows("pytest", tmp), "verify-pr": verifyPrRows,
   ...Object.fromEntries(Object.entries(READERS).flatMap(([r, rd]) => rd.runners.map((x) => [`${r}:${x}`, (tmp: string) => readingRows(r, x, tmp)] as const))),
 };
 if (MODE === "groups") console.log(Object.keys(GROUPS).join("\n"));
