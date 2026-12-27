@@ -17,7 +17,7 @@ import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
 import { causeOf, kindOfRun, rowsOf } from "./compute.ts";
 import { settledOf, stayedOf } from "./kept.ts";
-import { readerReads, stageRows, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type StagesAnswer } from "./stages.ts";
+import { runSpans, readerReads, stageRows, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type StagesAnswer } from "./stages.ts";
 import { lastDays, type Deploy, type Facts, type Piece, type Pr, type Try } from "./types.ts";
 
 /** The pull request a run opened, as the repository record last read it. */
@@ -98,17 +98,7 @@ export function receiptSplit(sealedSha: unknown, receipt: Record<string, unknown
   const time = receipt["time"] as Parameters<typeof reconciledTotalS>[0];
   return reconciledTotalS(time) === null ? null : time!.stages;
 }
-/** The stage seconds of one run. With the receipt's split: its buckets (a parallel group counts as its first stage; setup and orchestration are no stage) and the stages
- *  that ran after the seal, which the receipt cannot hold. Without: each stage event's own duration_s. */
-export function runSpans(run: string, events: readonly { type: string; stage: string | null; seq: number; data: unknown }[], split: Record<string, number> | null): StageSpan[] {
-  const sealed = split ? Math.max(...events.filter((e) => e.type === "receipt.sealed").map((e) => e.seq)) : -1;
-  const spans: StageSpan[] = Object.entries(split ?? {}).filter(([k]) => k !== "setup" && k !== "orchestration").map(([k, seconds]) => ({ run, stage: k.split("+")[0]!, seconds }));
-  for (const e of events) {
-    const s = (e.data as { duration_s?: unknown } | null)?.duration_s;
-    if ((e.type === "stage.completed" || e.type === "stage.failed") && e.stage && typeof s === "number" && (!split || (e.seq > sealed && e.stage !== "seal"))) spans.push({ run, stage: e.stage, seconds: s });
-  }
-  return spans;
-}
+export { runSpans };
 /** A try's length in seconds, its start to its end; null while either is missing. */
 export const trySeconds = (t: { started_at: string | null; ended_at: string | null }): number | null => {
   const s = t.started_at && t.ended_at ? (Date.parse(t.ended_at) - Date.parse(t.started_at)) / 1000 : NaN;

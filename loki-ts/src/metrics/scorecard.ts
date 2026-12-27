@@ -221,6 +221,11 @@ const round = (x: number, d: number): number => Math.round(x * 10 ** d) / 10 ** 
 // read STAY_DAYS or more after the merge, so "no revert" means something: the one rule, asked as of the day it was read and about reverts alone
 const revertKnown = (r: CardRow): boolean => r.outcome.state === "merged" && r.outcome.reverted !== null && (!!r.outcome.reverted || stayedOf({ ...r.outcome, after_deploy: [] }, Date.parse(r.outcome.read_at)) === true);
 const settledRow = (r: CardRow) => settledOf(r.outcome, r.stayed);
+/** What the outside says about one delivered change: wrong when it was taken back, repaired or failed afterwards; right by the wrong-holds rule
+ *  (stood, merged as delivered, reviewed by somebody else, no later fix); else null. */
+export const outsideOf = (o: RunOutcome, stayed: boolean | null): "right" | "wrong" | null =>
+  o.reverted || o.later_fix || o.merge_checks?.failed || o.after_deploy?.length ? "wrong"
+    : stayed === true && o.state === "merged" && o.edit.kind === "as-delivered" && gradeOf(o) === "reviewed" && o.later_fix === false ? "right" : null;
 /** Every count of the card, as the question it asks of one row. The card counts with these and the Hub's company view lists the rows with the same ones, so a
  *  number and its rows can never disagree. */
 export const PICKS = {
@@ -240,6 +245,8 @@ export const PICKS = {
   reviews_not_read: (r) => gradeOf(r.outcome) === "not_read",
   held: (r) => HELD.has(r.label) && r.stayed !== null,
   wrong_holds: (r) => HELD.has(r.label) && r.stayed === true && r.outcome.edit.kind === "as-delivered" && gradeOf(r.outcome) === "reviewed" && r.outcome.later_fix === false,
+  // the twin of wrong holds: a held change that the outside record later shows was wrong
+  right_holds: (r) => HELD.has(r.label) && outsideOf(r.outcome, r.stayed) === "wrong",
   unpriced: (r) => r.usd === null,
   // one that was rolled back in production is not a revert, so it counts as "not reverted" only once it is as old as the others
   revert_known: (r) => revertKnown(r),

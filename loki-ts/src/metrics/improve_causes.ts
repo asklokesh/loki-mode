@@ -5,11 +5,20 @@
 import { dirname } from "node:path";
 import { HOLD_LABELS } from "../engine10/hold_labels.ts";
 import { plainLine } from "../engine10/output.ts";
+import { readOutside } from "../util/outside_log.ts";
+import { outcomeRows } from "../util/receipt_record.ts";
+import { stayedOf } from "../measures/kept.ts";
+import { receiptSha256 } from "../engine10/stages/seal.ts";
+import type { EventEnvelope } from "../engine10/types.ts";
+import { receiptSplit } from "../measures/local.ts";
+import { NO_FACTS, runFacts, type RunFacts } from "../measures/stages.ts";
+import { pubkeysFromEnv, sealedPrefix, verifyRunIntegrity, type KeyResolver } from "../../../packages/control-plane/src/server/integrity.ts";
+import { outsideOf } from "./scorecard.ts";
 import { modelRank } from "../runner/model_rank.ts";
 import { policyInForce } from "../runner/router/policy.ts";
 import { PROVIDER_DEFAULT_MODEL } from "../util/claude_model.ts";
 import type { BlameLayer, Confidence } from "./blame.ts";
-import { fixPlaceOf, readRunDir, recordsFor, runLessonIdsOf, runsHere, type FixPlace, type ImproveRecord, type LaneMain, type SkipReason } from "./improve.ts";
+import { fixPlaceOf, readRunDir, recordsFor, runLessonIdsOf, runsHere, type FixPlace, type ImproveRecord, type LaneMain, type SkipReason, type Trust } from "./improve.ts";
 
 export interface CauseGroup {
   key: string;                 // layer + "|" + cause
@@ -30,7 +39,60 @@ export interface CausesReport {
   schema: "loki.improve.causes/1";
   window: { runs_read: number; ok: number; blamed: number; skipped: Record<SkipReason, number>; older_not_read?: number };
   groups: CauseGroup[];        // ranked
+  holds?: { contradicted: HoldCut[]; agreed: HoldCut[] }; // attached by runCauses: holds against the outside record, by Loki version and hold kind
 }
+export interface HeldRow { run: string; version: string | null; label: string; held_by: { kind: string; cause: string | null }[]; outside: "right" | "wrong" | null }
+export interface HoldCut { version: string; kind: string; contradicted: number; judged: number; runs: string[] }
+const holdCut = (rows: readonly HeldRow[], against: "right" | "wrong"): HoldCut[] => {
+  const by = new Map<string, HoldCut>();
+  for (const r of rows) {
+    if (r.outside === null || r.label === "VERIFIED" || r.label === "ALREADY_SATISFIED") continue;
+    const version = r.version ?? "unknown";
+    for (const kind of new Set(r.held_by.map((h) => h.kind))) {
+      const key = `${version}\0${kind}`, c = by.get(key) ?? { version, kind, contradicted: 0, judged: 0, runs: [] };
+      c.judged += 1;
+      if (r.outside === against) { c.contradicted += 1; c.runs.push(r.run); }
+      by.set(key, c);
+    }
+  }
+  return [...by.values()].sort((a, b) => b.contradicted - a.contradicted || b.judged - a.judged || a.version.localeCompare(b.version) || a.kind.localeCompare(b.kind));
+};
+/** Holds on changes the outside record shows were right. */
+export const contradictedHolds = (rows: HeldRow[]): HoldCut[] => holdCut(rows, "right");
+/** The twin: holds on changes the outside record shows were wrong. `contradicted` counts the holds it agrees with. */
+export const wrongHolds = (rows: HeldRow[]): HoldCut[] => holdCut(rows, "wrong");
+
+export interface RunView { trust: Trust; facts: RunFacts; held_by: HeldRow["held_by"] | null }
+/** One run's facts and how far they can be trusted. Reads only: the log's seal chain, the receipt against its sealed hash, the outside log's chain. */
+export function factsOf(events: readonly EventEnvelope[], receipt: Record<string, unknown> | null, o: { outsideIntact: boolean; pubkeyFor?: KeyResolver }): RunView {
+  const prefix = sealedPrefix(events), sealed = prefix.at(-1)?.type === "log.sealed" && prefix.at(-2)?.type === "run.completed";
+  const line = prefix.findLast((e) => e.type === "receipt.sealed")?.data;
+  const after = events.slice(prefix.length).some((e) => FACT_LINES.test(e.type) || typeof e.data["verdict"] === "string");
+  const swapped = receipt !== null && line !== undefined && receiptSha256(receipt as never) !== line["receipt_sha256"];
+  if (!o.outsideIntact || after || swapped || verifyRunIntegrity(events, o.pubkeyFor ? { pubkeyFor: o.pubkeyFor } : {}).tampered) return { trust: "broken", facts: NO_FACTS, held_by: null };
+  const held = Array.isArray(line?.["held_by"]) ? (line!["held_by"] as HeldRow["held_by"]) : null;
+  return { trust: sealed ? "sealed" : "live", facts: runFacts(prefix, receiptSplit(line?.["receipt_sha256"], receipt)), held_by: held };
+}
+/** factsOf for one run folder on this machine. */
+export function viewRun(repoDir: string, runsDir: string, runId: string): RunView {
+  const input = readRunDir(runsDir, runId);
+  return factsOf(input.events, input.receipt, { outsideIntact: readOutside(repoDir, runId).intact, pubkeyFor: pubkeysFromEnv() });
+}
+/** The rows the outside record can judge: a delivered run with a stored outcome (no forge call), a sealed log and a sealed line that names its holds. */
+async function heldRows(repoDir: string, records: readonly ImproveRecord[], at: ReadonlyMap<string, string>, now: number): Promise<HeldRow[]> {
+  const stored = new Map(((await outcomeRows(repoDir))?.rows ?? []).map((r) => [r.run_id, r.outcome]));
+  return records.flatMap((r): HeldRow[] => {
+    const o = stored.get(r.run_id);
+    const outside = o ? outsideOf(o, stayedOf(o, now)) : null;
+    if (outside === null || r.verdict === null) return [];
+    const v = viewRun(repoDir, dirname(at.get(r.run_id) ?? ""), r.run_id);
+    return v.trust === "sealed" && v.held_by ? [{ run: r.run_id, version: r.loki_version, label: r.verdict, held_by: v.held_by, outside }] : [];
+  });
+}
+const holdLines = (title: string, word: string, cuts: readonly HoldCut[]): string[] => {
+  const shown = cuts.filter((c) => c.contradicted > 0);
+  return shown.length ? ["", title, ...shown.map((c) => `  ${say(c.kind, 80)} (Loki ${say(c.version, 40)}): ${c.contradicted} of ${c.judged} ${word}. Runs: ${c.runs.map((x) => say(x, 80)).join(" ")}`)] : [];
+};
 /** What grouping needs beyond the records: the rank of the escalation target (it reads the environment, so the caller computes it)
  *  and whether a run teaches a run lesson (runLessonIdsOf needs the run's events, which the record does not keep). Asked only for model groups. */
 export interface CausesCtx { topRank: number; hasRunLesson: (runId: string) => boolean }
@@ -85,6 +147,8 @@ function groupPlain(layer: BlameLayer, cause: string, newestStep: string): strin
 }
 const SUBJECT_NOTE = (n: number): string => `The same check failed on ${n} different tasks. A check that fails whatever the task is usually fails without Loki's change too: run it on a clean checkout.`;
 
+/** A line of one of these types after the sealing line is a forged record, not a late note. */
+const FACT_LINES = /^(receipt\.sealed|log\.sealed|run\.completed|stage\.|session\.|cost$|fix\.round|loop\.repeat|review\.|judge$)/;
 const SKIPS: readonly SkipReason[] = ["no_event_log", "running", "cancelled", "refused", "discarded", "unreadable"];
 const r6 = (n: number): number => Math.round(n * 1e6) / 1e6;
 const newestFirst = (a: ImproveRecord, b: ImproveRecord): number => ((b.at ?? "") < (a.at ?? "") ? -1 : (b.at ?? "") > (a.at ?? "") ? 1 : b.run_id < a.run_id ? -1 : b.run_id > a.run_id ? 1 : 0);
@@ -201,6 +265,8 @@ export function renderCauses(rep: CausesReport, detail: boolean): string {
   const notCounted = SKIPS.filter((s) => w.skipped[s] > 0).map((s) => `${w.skipped[s]} ${SKIP_PLAIN[s]}`);
   if (notCounted.length) lines.push("", `Not counted: ${notCounted.join(", ")}.`);
   if (w.older_not_read) lines.push("", `${runsWord(w.older_not_read)} older than the newest ${w.runs_read} ${w.older_not_read === 1 ? "was" : "were"} not read (set LOKI_IMPROVE_WINDOW to read more).`);
+  lines.push(...holdLines("Holds on changes that were merged as delivered, reviewed, and stood:", "judged held a good change", rep.holds?.contradicted ?? []));
+  lines.push(...holdLines("Holds on changes that were later taken back or repaired:", "judged were borne out", rep.holds?.agreed ?? []));
   lines.push("", "One run in detail: loki improve why <run>. To accept or refuse a proposed change for a cause that repeats: loki improve loop");
   return lines.join("\n") + "\n";
 }
@@ -222,6 +288,8 @@ export const runCauses: LaneMain = async (argv) => {
   const at = new Map(runsHere(repoDir).map((r) => [r.id, r.dir]));
   const records = recordsFor(repoDir, { since });
   const rep = causesOf(records, { topRank: escalationTopRank(), hasRunLesson: (id) => runLessonIdsOf(repoDir, readRunDir(dirname(at.get(id) ?? ""), id).events).length > 0 });
+  const held = await heldRows(repoDir, records, new Map(at), Date.now());
+  rep.holds = { contradicted: contradictedHolds(held), agreed: wrongHolds(held) };
   if (since === null && at.size > records.length) rep.window.older_not_read = at.size - records.length;
   // a window that --since emptied is not a repository with no runs: say which it is
   const sinceEmpty = since !== null && rep.window.runs_read === 0;

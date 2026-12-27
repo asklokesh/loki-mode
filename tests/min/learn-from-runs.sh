@@ -1165,4 +1165,9 @@ MI_SIDE='mig checkout -q -b side; printf "export const hid = (n: number): number
 MI_BRANCH='sed -i.bak -e "s/a + b/a - b/" -e "s:^}\$:} // done:" calc.ts; rm -f calc.ts.bak' mi wrong 1 "$MI_GIT printf 'export function add(a: number, b: number): number {\n  return a - b;\n}\n$MI_BOTH' > calc.ts; g add -A; g commit -qm merged"
 [[ "$MI_GOT" == "FAILED | calc.ts | "* ]] && ok "merged in: a check the target passes and the resolved merge fails is not an old failure" || mi_said "merged in, wrong side"
 
+# Outside results against hold kinds, and how far a run's record is trusted (metrics/improve_causes.ts), in a HOME of its own.
+mkdir -p "$T/home-held" "$T/held"
+res="$(HOME="$T/home-held" bun "$ROOT/tests/min/fixtures/contradicted-holds.ts" "$T/held" 2>&1)"
+[ "$(grep -c '^PASS ' <<<"$res")" = 3 ] && ! grep -q '^FAIL ' <<<"$res" && ok "contradicted holds: ranking follows the outside results, events give the receipt's kinds, a forged, swapped or broken record reads broken" || bad "contradicted holds: $res"
+
 finish

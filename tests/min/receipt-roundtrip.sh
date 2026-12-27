@@ -601,6 +601,52 @@ print("|".join([w["verdict"], "list" if isinstance(hb, list) and hb and all({"ki
 PY
 )"
 case "$HB" in "FAILED|list|fails-match|VERIFIED|absent|v1,v1"|"NOT_PROVEN|list|fails-match|VERIFIED|absent|v1,v1") ok "F0 held_by: a run held below VERIFIED by a failing check carries held_by [{kind, detail, cause}] (cause a non-empty string) with one 'check fails' entry per failing check in the receipt; a VERIFIED receipt has no held_by; both name label definition version 1" ;; *) bad "F0 held_by gave: $HB" ;; esac
+# The sealed line carries the same holds as kinds and causes ([] on VERIFIED), and `loki improve why` and `loki improve causes` read them back through
+# the user's command without writing into the run folder. The outside record (a reviewed pull request merged as delivered that stood) is seeded here.
+if [ -n "$HBW" ] && [ -n "$HBD" ]; then
+HBE="$(python3 -I - "$HBW" "$HBD" <<'PY'
+import json, os, sys
+out = []
+for p in sys.argv[1:]:
+    r = json.load(open(p))
+    ev = [json.loads(l) for l in open(os.path.join(os.path.dirname(p), "events.jsonl"))]
+    d = [e for e in ev if e["type"] == "receipt.sealed"][-1]["data"]
+    want = [{"kind": h["kind"], "cause": h["cause"]} for h in r.get("held_by", [])]
+    out.append("same" if d.get("held_by") == want else "differs %s" % d.get("held_by"))
+    out.append("empty" if d.get("held_by") == [] else "held")
+print("|".join(out))
+PY
+)"
+[ "$HBE" = "same|held|same|empty" ] && ok "held_by on the sealed line: the receipt's kinds and causes, no detail; [] on VERIFIED" || bad "held_by on the sealed line: $HBE"
+HBR="$(dirname "$(dirname "$(dirname "$(dirname "$HBW")")")")"; HBID="$(basename "$(dirname "$HBW")")"
+hb_sum() { find "$(dirname "$HBW")" -type f -exec shasum {} + | sort | shasum; }
+hb_loki() { (cd "$HBR" && env LOKI_CONTROL=0 LOKI_NO_COMPLETIONS=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/hb-wrong/k.pem" bash "$ROOT/bin/loki" improve "$@" 2>&1); }
+HB0="$(hb_sum)"; HBY="$(hb_loki why "$HBID")"
+grep -q 'from the sealed record' <<<"$HBY" && grep -q 'stages: .*verify ' <<<"$HBY" && [ "$(hb_sum)" = "$HB0" ] && ok "loki improve why prints the time and rounds of a sealed run and leaves its folder as it was" || bad "improve why facts: $HBY"
+# The packed package, its bundle built beside it (the worktree's own dist is left alone) and no source in it: the user's command prints the same facts.
+if (cd "$T" && npm pack "$ROOT" --ignore-scripts --silent >"$T/hb-pack.name" 2>"$T/hb-pack.err") && mkdir -p "$T/hb-pkg" && tar -xzf "$T/$(tail -n 1 "$T/hb-pack.name")" -C "$T/hb-pkg"; then
+    rm -rf -- "$T/hb-pkg/package/loki-ts/src" "$T/hb-pkg/package/loki-ts/dist"
+    (cd "$ROOT/loki-ts" && bun build src/cli.ts --target=bun --splitting --outdir="$T/hb-pkg/package/loki-ts/dist" --entry-naming=loki.js >"$T/hb-build.out" 2>&1)
+    HBP="$(cd "$HBR" && env LOKI_CONTROL=0 LOKI_NO_COMPLETIONS=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/hb-wrong/k.pem" bash "$T/hb-pkg/package/bin/loki" improve why "$HBID" 2>&1)"
+    [ "$HBP" = "$HBY" ] && ok "the packed package prints the same facts as the checkout" || bad "packed improve why: $HBP"
+else
+    bad "npm pack: $(tail -n 3 "$T/hb-pack.err")"
+fi
+git -C "$HBR" remote add origin https://github.com/e2e/held.git
+cat > "$T/hb-seed.ts" <<'TS'
+const [root, repo, run] = process.argv.slice(2) as [string, string, string];
+const r = await import(`${root}/loki-ts/src/util/repo_record.ts`);
+const id = r.repoId(repo), dir = r.recordDir(id), url = "https://github.com/e2e/held/pull/1", at = "2026-01-01T00:00:00Z";
+(await import("node:fs")).mkdirSync(dir, { recursive: true });
+(await import("node:fs")).writeFileSync(`${dir}/record.json`, "{}\n", { flag: "a" });
+r.appendRun(dir, { ev: "start", run_id: run, host_id: "h", source_id: "0000000000000000", path: repo, kind: "user", issue: null, branch: "b", started_at: at });
+r.appendRun(dir, { ev: "end", run_id: run, host_id: "h", ended_at: at, verdict: "NOT_PROVEN", pr_url: url, pushed: true, worktree: "none", kept_reason: null, copy: null });
+r.appendOutcome(dir, { v: 1, run_id: run, pr_url: url, read_at: "2026-03-01T00:00:00Z", verdict: "NOT_PROVEN", state: "merged", merged_at: at, delivered_head: null, final_head: null, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: { sha: "a", passed: 1, failed: 0, pending: 0, other: 0 }, review: { others: 1, approvals: 1, asked: 1, rounds: 1, own: 0, open_minutes: 5 }, later_fix: false });
+TS
+bun "$T/hb-seed.ts" "$ROOT" "$HBR" "$HBID"
+HBC="$(hb_loki causes)"
+grep -q 'merged as delivered, reviewed, and stood' <<<"$HBC" && grep -Eq '\(Loki [^)]+\): 1 of 1 judged held a good change' <<<"$HBC" && ok "loki improve causes cuts the contradicted holds by Loki version and hold kind" || bad "improve causes cut: $HBC"
+fi
 
 # --- #337 / #916 statement blocks and the published schema (util/statement_blocks.ts, schemas/statement.schema.json) ---
 # Real receipts from the two stub runs above ($HBW wrong, $HBD done). Legs: S1 the five new keys are on both receipts and say what ran; S2 both validate against the

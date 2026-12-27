@@ -8,6 +8,7 @@ import { reviewerFlags, ruleMode, type RuleMode } from "../engine10/closure.ts";
 import { readEvents, runCostUsd } from "../engine10/events.ts";
 import { currentAttempt, usageLimitOfRun } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
+import type { RunFacts } from "../measures/stages.ts";
 import { LEGACY_BRANCHES_DIR, runsRoot } from "../commands/run_status.ts";
 import { repoName } from "../e10ext/repomemory.ts";
 import { repoRuns, storeDir } from "../util/repo_record.ts";
@@ -50,7 +51,11 @@ export interface ImproveRecord {
   applied: AppliedItem[];         // what the loop applied or would have applied in this run
   events_sha256: string | null;
   receipt_sha256: string | null;
+  trust?: Trust;                  // attached by a command (improve_causes.ts factsOf), never by recordOf, which runs at every run end
+  facts?: RunFacts;
 }
+/** sealed: the log's end is sealed and nothing disagrees. live: no seal yet, shown as provisional and never joined. broken: every fact reads unknown. */
+export type Trust = "sealed" | "live" | "broken";
 /** One run folder as read from disk. `unreadable` (additive) is set when the events file exists and could not be read or parsed (over the size cap, an I/O error, no parseable line). */
 export interface RunInput { run_id: string; events: EventEnvelope[]; receipt: Record<string, unknown> | null; applied: AppliedItem[]; alive: boolean; discarded: boolean; unreadable?: boolean }
 
