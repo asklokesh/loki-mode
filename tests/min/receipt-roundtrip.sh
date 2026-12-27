@@ -173,6 +173,57 @@ mkdir -p "$W/linked"; cp -R "$W/alone/.loki" "$W/store"; ln -s ../store "$W/link
 r="$(verdict --pubkey "$W/pubkey.jwk" "$W/linked/.loki/runs/r1/receipt.json")"
 [ "$r" = "2 UNCHECKED" ] && ok "a linked .loki in a checkout at another commit: UNCHECKED rc 2 (never VERIFIED)" || bad "a linked .loki gave: $r"
 
+# ---- proof line: from a code line to the run, the request and its lines ----
+# Planted defects: LN1 drop the trailer read: the first row says no run wrote the line. LN2 print lines from a receipt that reads TAMPERED: the changed-receipt
+# row shows them. LN3 take any comment on the pull request: the unknown-key row shows another key's lines.
+LN="$T/line"
+mkdir -p "$LN/repo" "$LN/bin" "$LN/home"
+cat > "$LN/mk.ts" <<'TS'
+// Signs a copy of the demo receipt as run e10-line-r1 with two acceptance lines; writes its run folder and the pull request comment that carries it.
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const root = process.env.RT_ROOT!, [out, id] = process.argv.slice(2) as [string, string];
+const v = await import(`${root}/loki-ts/src/engine10/verify_cmd.ts`), sg = await import(`${root}/loki-ts/src/util/receipt_signer.ts`), d = await import(`${root}/loki-ts/src/features/receipt_dsse.ts`), s = await import(`${root}/loki-ts/src/util/receipt_surface.ts`);
+const fx = `${root}/skills/fixtures/demo-receipt`, run = `${out}/.loki/runs/${id}`;
+mkdirSync(run, { recursive: true });
+const r = JSON.parse(readFileSync(`${fx}/receipt.json`, "utf8"));
+r.run_id = id; delete r.log_seal; delete r.verification; delete r.receipt_sha256;
+r.repo = "o/r";
+r.issue_acceptance = [{ line: "add returns the sum", status: "met" }, { line: "add refuses text", status: "unmet" }];
+r.receipt_sha256 = v.computeReceiptHash(r);
+const k = sg.signReceipt(id, r.receipt_sha256); r.verification = { jwt: k.jwt, kid: k.kid };
+writeFileSync(`${run}/receipt.json`, JSON.stringify(r, null, 2));
+copyFileSync(`${fx}/events.jsonl`, `${run}/events.jsonl`);
+writeFileSync(`${run}/issue.json`, JSON.stringify({ provider: "github", repo: "o/r", number: 4, title: "add", body: "" }));
+const env = JSON.stringify(d.signEnvelope(r, sg.loadSigningKey(false)!, k.kid));
+writeFileSync(`${out}/comment.json`, `${JSON.stringify(s.renderReceiptComment({ verdict: r.verdict, draft: false, draftReason: null, notProven: [], receiptSha256: null, runId: id, passport: { envelope: env, jwk: "{}", kid: k.kid, head: r.head_sha } }))}\n`);
+TS
+lnmk() { (cd "$ROOT/loki-ts" && HOME="$1" RT_ROOT="$ROOT" bun --no-env-file "$LN/mk.ts" "$2" "$3") 2>&1; }
+lnmk "$LN/home" "$LN/repo" e10-line-r1
+lnmk "$LN/home" "$LN/pr" e10-line-pr
+lnmk "$LN/otherhome" "$LN/other" e10-line-other
+printf '#!/bin/sh\ncase "$*" in *comments*) cat "$LN_COMMENT" ;; *) echo o/r ;; esac\n' > "$LN/bin/gh"; chmod +x "$LN/bin/gh"
+lngit() { git -C "$LN/repo" -c user.name=t -c user.email=t@t.invalid "$@" >/dev/null 2>&1; }
+lngit init -q
+printf 'one\n' > "$LN/repo/a.txt"; lngit add a.txt; lngit commit -q -m "by hand"
+printf 'one\ntwo\n' > "$LN/repo/a.txt"; lngit commit -q -am "loki: add" -m "Loki-Run: e10-line-r1"
+printf 'one\ntwo\nthree\n' > "$LN/repo/a.txt"; lngit commit -q -am "add (#7)"
+printf 'one\ntwo\nthree\nfour\n' > "$LN/repo/a.txt"
+ln_run() { lno="$(cd "$LN/repo" && HOME="$LN/home" LN_COMMENT="${LN_COMMENT:-$LN/pr/comment.json}" PATH="$LN/bin:$PATH" LOKI_CONTROL=0 bun --no-env-file "$ROOT/loki-ts/src/cli.ts" proof line "$@" 2>&1)"; lnc=$?; }
+lnrow() { # lnrow <name> <exit> <text the output holds> [text it must not hold]
+    if [ "$lnc" = "$2" ] && grep -qF -- "$3" <<< "$lno" && { [ -z "${4:-}" ] || ! grep -qF -- "$4" <<< "$lno"; }; then ok "proof line: $1"; else bad "proof line: $1: rc=$lnc $lno"; fi
+}
+ln_run a.txt:2; lnrow "a trailer and a stored receipt give the run" 0 "run: e10-line-r1"
+lnrow "the request is linked" 0 "https://github.com/o/r/issues/4"
+lnrow "the run's lines are printed, met and unmet" 0 "unmet  add refuses text"
+lnrow "the link is said to be at the level of the run" 0 "not of this code line"
+ln_run a.txt:1; lnrow "no trailer and no pull request" 0 "no Loki run on record wrote this line"
+ln_run a.txt:3; lnrow "a squash subject reads the receipt comment of its pull request" 0 "run: e10-line-pr"
+LN_COMMENT="$LN/other/comment.json" ln_run a.txt:3; lnrow "a comment signed by a key not on this machine gives no lines" 0 "no Loki run on record wrote this line" "add returns the sum"
+ln_run a.txt:4; lnrow "an uncommitted line says so" 0 "not committed yet"
+ln_run a.txt:9; lnrow "a line that is not there is refused" 2 "a.txt"
+sed -i.bak 's/add returns the sum/add returns anything/' "$LN/repo/.loki/runs/e10-line-r1/receipt.json"
+ln_run a.txt:2; lnrow "a changed receipt gives no lines" 0 "TAMPERED" "add returns anything"
+
 # ---- FR08: proof passport, review queue, merge gate ----
 PP="$T/pp"
 mkdir -p "$PP/bin" "$PP/gh" "$PP/out"

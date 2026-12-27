@@ -391,3 +391,7 @@ export function diffAgainstBase(repoDir: string, base: string, ref: string, env:
   const plain = spawnSync("git", ["-C", repoDir, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", ...args], { env: tokenFreeEnv(env), stdio: "ignore", timeout: 30_000 });
   return !plain.error && (plain.status === 0 || plain.status === 1) ? plain.status === 1 : null;
 }
+
+/** The one read of a commit's Loki-Run trailer in a `git log` format: the field this names, parsed by runTrailerIds. */
+export const RUN_TRAILER_FORMAT = "%(trailers:key=Loki-Run,valueonly,separator=%x2c)";
+export const runTrailerIds = (field: string | undefined): string[] => (field ?? "").split(",").map((t) => t.trim()).filter(Boolean);

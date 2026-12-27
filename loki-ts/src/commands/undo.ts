@@ -5,7 +5,7 @@ import { suggestWord } from "../cli/registry.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { lokiDir } from "../util/paths.ts";
-import { safeGitSpawn } from "../util/safe_git.ts";
+import { RUN_TRAILER_FORMAT, runTrailerIds, safeGitSpawn } from "../util/safe_git.ts";
 import { verifyReceipt, type Verdict } from "../engine10/verify_cmd.ts";
 import { readEvents } from "../engine10/events.ts";
 import { isEnvelope, runIdGuard } from "../features/receipt_dsse.ts";
@@ -93,14 +93,14 @@ export function buildPlan(runId: string, verdict: Verdict, refs: { base: string;
   else for (const c of ["main", "master"]) if (g(repoDir, ["rev-parse", "--verify", "-q", "--end-of-options", `refs/heads/${c}`]).status === 0) { defaultBranch = c; break; }
   if (!defaultBranch) warnings.push("default branch could not be determined; commits are reported as not on the default branch");
 
-  const range = g(repoDir, ["log", "--format=%H%x1f%s%x1f%(trailers:key=Loki-Run,valueonly,separator=%x2c)%x1e", "--end-of-options", `${refs.base}..${refs.head}`]);
+  const range = g(repoDir, ["log", `--format=%H%x1f%s%x1f${RUN_TRAILER_FORMAT}%x1e`, "--end-of-options", `${refs.base}..${refs.head}`]);
   if (range.status !== 0) warnings.push(`cannot list ${refs.base}..${refs.head} in this repository (commits missing locally)`);
   const commits: PlanCommit[] = [];
   let excluded = 0;
   for (const rec of range.stdout.split("\x1e")) {
     const [sha, subject, trailers] = rec.trim().split("\x1f");
     if (!sha) continue;
-    if (!(trailers ?? "").split(",").map((t) => t.trim()).includes(runId)) { excluded++; continue; }
+    if (!runTrailerIds(trailers).includes(runId)) { excluded++; continue; }
     { const t = /^[0-9a-f]{40,64}$/.test(sha) ? g(repoDir, ["rev-parse", `${sha}^{tree}`, `${sha}^^{tree}`]) : { status: 1, stdout: "" }, tt = lines(t.stdout); if (t.status === 0 && tt.length === 2 && tt[0] === tt[1]) continue; } // an empty commit (the issue claim, ADR-0007) changes nothing: git revert would stop on it
     const onDefault = defaultBranch !== null && g(repoDir, ["merge-base", "--is-ancestor", "--end-of-options", sha, defaultBranch]).status === 0;
     let state: CommitState = "local-only";
