@@ -119,7 +119,8 @@ The audit also lists the outside hosts that Loki's code names itself, under
 "Hosts written into Loki's code" (`fixed_hosts` in `--json`): what each is for,
 how to switch it off, and whether this environment has switched it off. A host
 is called only when its feature is used. `LOKI_AIRGAP=true` stops the update
-check, telemetry, the public hole lookups and the Sigstore key fetch. It does
+check, telemetry (the command line, the loki-seal hook and
+the welcome page; crash reports are still written on the machine), the public hole lookups and the Sigstore key fetch. It does
 not block the rest:
 
 - Code host reads and writes (`gh`, `git`) are listed, not blocked, because a

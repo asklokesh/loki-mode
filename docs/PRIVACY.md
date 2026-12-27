@@ -25,7 +25,7 @@ match the code, the code is the bug; please open an issue.
   `~/.loki/config: TELEMETRY_DISABLED=true`.
 - Crash reports are written to your own disk only, with no network call, and only
   while usage reports are on.
-- Build-outcome and run analytics need a second yes on top: `loki telemetry
+- Run-outcome analytics need a second yes on top: `loki telemetry
   analytics on`, `LOKI_ANALYTICS=on` (`1` also works), `LOKI_POSTHOG=on`, or
   `ANALYTICS_ENABLED=true` in `~/.loki/config`. See sections 4 and 5.
 
@@ -66,12 +66,12 @@ same switch covers crash reports, and one opt-out stops everything.
   (`session_start` and `session_end` were sent only by the removed bash loop).
   Every other event below
   (`first_start_attempted`, `first_run_blocked`, `seal_hook_decision`,
-  `run_started`, `run_finished`, `build_verified`, and the `activation_*`
+  `run_started`, `run_finished`, and the `activation_*`
   events) needs the second opt-in described in section 4.
 - Endpoint: `https://us.i.posthog.com/capture/` (override with
   `LOKI_TELEMETRY_ENDPOINT`). The PostHog project key is a public ingest key.
 - One allowlisted schema, enforced in the send path of every sender (the bash
-  sender in `autonomy/telemetry.sh` and the build-outcome reader
+  sender in `autonomy/telemetry.sh` with the schema filter in
   `autonomy/lib/proof-analytics-props.py`). The schema is
   `autonomy/lib/telemetry-schema.json`. An event that is not listed there is not
   sent. A property that is not listed is dropped. A value outside its enum, type
@@ -105,7 +105,6 @@ same switch covers crash reports, and one opt-out stops everything.
   | `seal_hook_decision` | the loki-seal Stop hook decides, strict opt-in (section 4) | `decision` (allow, block), `reason` (none, tests_failed, tests_weakened, no_tests, contract_unverified, released, error) |
   | `run_started` | a default-route run starts, strict opt-in (section 4) | `engine` (engine10) |
   | `run_finished` | a default-route run ends, strict opt-in (section 4) | `engine`, `verdict` (VERIFIED, NOT_PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED, INTERRUPTED, BLOCKED), `duration_s`, `stage_s_<stage>` (seconds per engine stage), `fix_rounds` (count), `provider_failovers` (count), `exit_code` (0 to 255), and bucketed `provider`, `model_tier`, `lang_bucket`, `repo_size_bucket`, `test_runner`, `cost_bucket`, `token_bucket` (fixed enums in `autonomy/lib/telemetry-schema.json`) |
-  | `build_verified` | a build finishes, strict opt-in (section 4) | see section 4 |
 
   The `install` event of older versions is now `installed`. The npm postinstall
   script (`bin/loki-postinstall.js`) names no URL and sends nothing itself. There are no `node_version` or `providers_installed`
@@ -118,7 +117,7 @@ same switch covers crash reports, and one opt-out stops everything.
   the Summary).
 - Every analytics request (CLI and the welcome form) carries the PostHog
   property `$geoip_disable: true`, which asks the analytics service not to derive
-  a location from the request's source address (`autonomy/lib/proof-analytics-props.py:118`,
+  a location from the request's source address (`autonomy/lib/proof-analytics-props.py:107`,
   `assets/welcome/welcome.html:336`).
 
 - Inspect it yourself. `loki telemetry show` prints this schema and the last
@@ -139,7 +138,6 @@ same switch covers crash reports, and one opt-out stops everything.
 | `first_start_attempted` | `entry` (enum) |
 | `first_run_blocked` | `blocker` (enum) |
 | `seal_hook_decision` | `decision` (enum), `reason` (enum) |
-| `build_verified` | `headline` (enum), `route` (enum), `evidence_gate_verdict` (enum), `final_verdict` (enum), `iterations` (int), `files_changed_count` (int), `wall_clock_sec` (number), `gates_passed` (int), `gates_total` (int), `gate_pass_rate` (number) |
 | `activation_install` | `since_install` (enum) |
 | `activation_first_start` | `since_install` (enum) |
 | `activation_first_run_finished` | `since_install` (enum) |
@@ -148,6 +146,10 @@ same switch covers crash reports, and one opt-out stops everything.
 | `run_started` | `engine` (enum) |
 | `run_finished` | `engine` (enum), `verdict` (enum), `duration_s` (int), `fix_rounds` (int), `exit_code` (int), `provider` (enum), `model_tier` (enum), `lang_bucket` (enum), `repo_size_bucket` (enum), `test_runner` (enum), `cost_bucket` (enum), `token_bucket` (enum), `provider_failovers` (int), `stage_s_intake` (int), `stage_s_plan` (int), `stage_s_wall` (int), `stage_s_implement` (int), `stage_s_verify` (int), `stage_s_fix` (int), `stage_s_commit` (int), `stage_s_seal` (int), `stage_s_pr` (int), `stage_s_deep` (int) |
 <!-- telemetry-show:end -->
+
+With `LOKI_AIRGAP=true` nothing in sections 2 to 5 is sent, whatever is turned
+on: the CLI sender, the loki-seal Stop hook and the welcome page stay silent.
+Crash reports (section 1) are still written on your machine.
 
 ### 3. Welcome page form (anonymous, explicit submit, opt-in)
 
@@ -163,39 +165,29 @@ your name, email, or IP. In headless / Docker / CI environments there is no
 browser, so this path never runs (the `welcome_profile` event is sent by the
 page itself and is not in the schema allowlist).
 
-### 4. Build-outcome analytics (anonymous, STRICT opt-in, default OFF)
+### 4. Run-outcome analytics (anonymous, STRICT opt-in, default OFF)
 
-A `build_verified` event that reports how a build turned out. It is OFF even for
-people who turned usage reports on: it needs a SECOND, explicit opt-in:
+The events that report how a run turned out (`run_started`, `run_finished`),
+the `activation_*` milestones, `first_start_attempted` and `seal_hook_decision`.
+They are OFF even for people who turned usage reports on: they need a SECOND,
+explicit opt-in:
 
 - Run `loki telemetry analytics on`, or set `LOKI_ANALYTICS=on` (or `1`, or
   `LOKI_POSTHOG=on`), or
 - Add `ANALYTICS_ENABLED=true` to `~/.loki/config`.
 
-It fires once when a build finishes, reading a FIXED allowlist of already-
-computed scalars from the run's Evidence Receipt (`proof.json`). The allowlist
-(`autonomy/lib/proof-analytics-props.py`) is the single source of truth; any
-field not named there is never read, so a schema change cannot silently start
-sending something new. Fields sent:
-
-- headline (a bounded enum: VERIFIED / VERIFIED WITH GAPS / NOT VERIFIED)
-- evidence_gate_verdict (PASS, BLOCK) and final_verdict (APPROVED, REJECTED,
-  APPROVE, REJECT, COMPLETE, CONTINUE); any other string is dropped. A test
-  pins both lists to the values the producers write.
-- iterations, files_changed_count (a COUNT -- never the file paths)
-- wall_clock_sec, gates_passed, gates_total, gate_pass_rate
-- route (engine10 only: the default engine sends just headline=VERIFIED and route)
-
-It NEVER sends your spec/PRD text, file paths or names, code, or diffs. Because
-it sits below the base telemetry gate, every telemetry opt-out (`loki telemetry
-off` / `LOKI_TELEMETRY=off` / `DO_NOT_TRACK=1`) also disables it -- opt-out
-always wins.
+Their properties are the ones in the table above, all fixed enums, buckets and
+counts. `activation_first_verified` is marked only by a run whose verdict is
+VERIFIED. They NEVER send your spec/PRD text, file paths or names, code, or
+diffs. Because they sit below the base telemetry gate, every telemetry opt-out
+(`loki telemetry off` / `LOKI_TELEMETRY=off` / `DO_NOT_TRACK=1`) also disables
+them -- opt-out always wins.
 
 ### 5. First-run blocker (anonymous, STRICT opt-in, default OFF)
 
 A `first_run_blocked` event naming which CLASS of dependency stopped a first
 run, sent at most ONCE per install. It sits behind the same strict second
-opt-in as build-outcome analytics above (`LOKI_ANALYTICS=on`), so it is off by
+opt-in as run-outcome analytics above (`LOKI_ANALYTICS=on`), so it is off by
 default even with telemetry enabled.
 
 It exists because we could see that a first run was ATTEMPTED and nothing about
@@ -214,7 +206,7 @@ NEVER sends paths, versions, hostnames, spec text, or command lines: anything
 but `other` is dropped before it reaches the payload.
 
 This document describes ALL paths. An opt-out always wins and stops everything;
-usage reports and crash reports are turned on together; build-outcome analytics
+usage reports and crash reports are turned on together; run-outcome analytics
 and the first-run blocker each need a second yes on top.
 
 ## What is collected (the whitelist)

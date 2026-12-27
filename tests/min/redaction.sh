@@ -280,4 +280,37 @@ for _ in $(seq 200); do [ "$(grep -c "^$U/asked .*posthog" "$U/calls")" -ge 2 ] 
 [ "$u_no" = 0 ] && ok "U2 with reports turned on, DO_NOT_TRACK=1 and LOKI_TELEMETRY=off still send nothing" || bad "U2 $u_no calls under an opt-out"
 [ "$(grep -c "^$U/asked .*posthog" "$U/calls")" -ge 2 ] && [ "$(grep -c 'because you turned them on' "$U/asked.err")" = 1 ] && ok "U3 after loki telemetry on, reports are sent and one line says so, once" || bad "U3 calls $(grep -c "^$U/asked" "$U/calls"), said $(grep -c 'because you turned them on' "$U/asked.err") times: $(head -c 300 "$U/asked.err")"
 
+
+# Air gap: with LOKI_AIRGAP=true nothing leaves, even with reports and analytics both turned on. Each leg has its control without air gap, so a leg that
+# never sends cannot pass. A crash report is still written on the machine. first_verified: a VERIFIED run marks it, ALREADY_SATISFIED never does.
+# Plants (each restored): the air gap line dropped from loki_telemetry (G1), from analyticsOn (G2), from _loki_welcome_analytics_on (G3); the air gap
+# test moved into _loki_telemetry_enabled (G4); funnel.ts sending build_verified for exit 0 again (G5).
+echo "TEST: air gap keeps every report on the machine"
+G="$T/airgap"; mkdir -p "$G/bin" "$G/repo"; printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/calls"\n' > "$G/bin/curl"; chmod +x "$G/bin/curl"
+printf '#!/usr/bin/env bash\nloki_emit_seal_hook_decision() { : > "$HOME/sealed-sent"; }\n' > "$G/stub.sh"; chmod 700 "$G/stub.sh"
+ghome() { mkdir -p "$G/$1/.loki"; printf 'TELEMETRY_ENABLED=true\nANALYTICS_ENABLED=true\n' > "$G/$1/.loki/config"; : > "$G/$1/calls"; }
+genv() { local h="$G/$1" a="$2"; shift 2; env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u CI -u GITHUB_ACTIONS -u LOKI_DIR HOME="$h" PATH="$G/bin:$PATH" LOKI_AIRGAP="$a" LOKI_NO_COMPLETIONS=1 LOKI_TTY_INTERACTIVE=1 "$@"; }
+for a in true false; do
+    ghome "send-$a"
+    genv "send-$a" "$a" bash -c '. "$1/autonomy/telemetry.sh"; loki_telemetry cli_command command=version; loki_emit_run_finished VERIFIED; loki_emit_seal_hook_decision allow none' _ "$ROOT" >/dev/null 2>"$G/send-$a.err"
+    ghome "seal-$a"; (cd "$G/repo" && printf '{"session_id":"g","cwd":"%s"}' "$G/repo" | genv "seal-$a" "$a" LOKI_TELEMETRY_SH="$G/stub.sh" node "$ROOT/packages/loki-seal/bin/loki-seal.js" stop >/dev/null 2>&1)
+    ghome "welcome-$a"; genv "welcome-$a" "$a" LOKI_NO_BROWSER=1 bash "$ROOT/bin/loki" welcome >"$G/welcome-$a.out" 2>&1 </dev/null
+done
+ghome first; genv first true LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" bash "$ROOT/bin/loki" version >/dev/null 2>&1 </dev/null
+for _ in $(seq 100); do [ "$(grep -c . "$G/send-false/calls")" -ge 3 ] && [ -f "$G/seal-false/sealed-sent" ] && break; sleep 0.05; done
+[ "$(grep -c . "$G/send-false/calls")" -ge 3 ] && [ ! -s "$G/send-true/calls" ] && [ ! -e "$G/send-true/.loki/funnel-activation-first_verified" ] && [ ! -s "$G/send-true.err" ] && [ ! -s "$G/first/calls" ] && [ ! -e "$G/first/.loki-first-run" ] \
+    && ok "G1 under air gap the shell sender sends nothing, burns no milestone and no first-run marker" || bad "G1 control $(grep -c . "$G/send-false/calls"), air gap $(cat "$G/send-true/calls" "$G/first/calls" | head -c 300) $(head -c 200 "$G/send-true.err")"
+[ -f "$G/seal-false/sealed-sent" ] && [ ! -e "$G/seal-true/sealed-sent" ] && ok "G2 under air gap the seal hook starts no sender" || bad "G2 control sent=$([ -f "$G/seal-false/sealed-sent" ] && echo yes || echo no) air gap sent=$([ -f "$G/seal-true/sealed-sent" ] && echo yes || echo no)"
+grep -q 'diagnostics on' "$G/welcome-false.out" && ! grep -q 'diagnostics on' "$G/welcome-true.out" && ok "G3 under air gap the welcome page is inert" || bad "G3 welcome under air gap still says reports are on"
+(cd "$G/repo" && genv send-true true bash -c '. "$1/autonomy/telemetry.sh"; . "$1/autonomy/crash.sh"; TARGET_DIR="$2" loki_crash_capture BoomError boom stack verify 1' _ "$ROOT" "$G/repo") >/dev/null 2>&1
+ls "$G/repo/.loki/crash/"*.json >/dev/null 2>&1 && [ ! -s "$G/send-true/calls" ] && ok "G4 under air gap a crash report is still written locally" || bad "G4 no local crash report"
+
+for v in VERIFIED ALREADY_SATISFIED; do
+    ghome "first-$v"; mkdir -p "$G/repo-$v/.loki/runs/r1"; printf '{"verdict":"%s"}' "$v" > "$G/repo-$v/.loki/runs/r1/receipt.json"
+    genv "first-$v" false bun -e 'const f = await import(process.argv[1] + "/loki-ts/src/util/funnel.ts"); await f.funnelAfterRun(0, process.argv[2]);' "$ROOT" "$G/repo-$v" >/dev/null 2>&1
+    for _ in $(seq 200); do grep -q activation_first_run_finished "$G/first-$v/calls" && break; sleep 0.05; done; sleep 1
+done
+[ "$(grep -c '"event": "activation_first_verified"' "$G/first-VERIFIED/calls")" = 1 ] && grep -q activation_first_run_finished "$G/first-ALREADY_SATISFIED/calls" && ! grep -q 'first_verified' "$G/first-ALREADY_SATISFIED/calls" \
+    && ok "G5 a VERIFIED run marks first_verified once and ALREADY_SATISFIED never" || bad "G5 VERIFIED $(grep -c activation_first_verified "$G/first-VERIFIED/calls") ALREADY_SATISFIED $(grep -c first_verified "$G/first-ALREADY_SATISFIED/calls")"
+
 finish

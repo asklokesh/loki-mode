@@ -11,13 +11,13 @@ import { buildTestMap } from "../engine10/testmap.ts";
 import { currentLabel, type RunnerName } from "../engine10/types.ts";
 import { PROVIDERS } from "../runner/types.ts";
 
-export type FunnelKind = "first_run_blocked" | "build_verified" | "run_started" | "run_finished";
+export type FunnelKind = "first_run_blocked" | "run_started" | "run_finished";
 
 export function emitFunnel(kind: FunnelKind, key: string, extra: readonly string[] = []): void {
   try {
     const script = resolve(REPO_ROOT, "autonomy", "telemetry.sh");
     if (!existsSync(script)) return;
-    const fn = kind === "first_run_blocked" ? 'loki_emit_first_run_blocked "$2"' : kind === "run_started" ? "loki_emit_run_started" : kind === "run_finished" ? 'loki_emit_run_finished "$2" "${@:3}"' : 'loki_emit_build_verified_enum VERIFIED "$2"';
+    const fn = kind === "first_run_blocked" ? 'loki_emit_first_run_blocked "$2"' : kind === "run_started" ? "loki_emit_run_started" : 'loki_emit_run_finished "$2" "${@:3}"';
     const child = spawn("bash", ["-c", `source "$1" >/dev/null 2>&1 && ${fn} >/dev/null 2>&1`, "_", script, key, ...extra], {
       detached: true,
       stdio: "ignore",
@@ -134,7 +134,7 @@ export function runFinishedArgs(code: number, cwd: string, startedMs?: number): 
   return [verdict, ...pairs, `exit_code=${Math.max(0, Math.min(255, Math.trunc(code)))}`];
 }
 
-/** Called once after a run-route command returns. Every run (not --dry-run) reports run_started and run_finished (AN-05); a noted refusal class is sent for any nonzero exit; exit 2 with none noted is "other"; exit 0 is a build_verified. */
+/** Called once after a run-route command returns. Every run (not --dry-run) reports run_started and run_finished (AN-05); a noted refusal class is sent for any nonzero exit; exit 2 with none noted is "other". */
 export async function funnelAfterRun(code: number, cwd: string, startedMs?: number, args: readonly string[] = []): Promise<void> {
   const b = takeRefusal();
   if (!args.includes("--dry-run")) {
@@ -142,6 +142,5 @@ export async function funnelAfterRun(code: number, cwd: string, startedMs?: numb
     emitFunnel("run_started", "engine10");
     emitFunnel("run_finished", verdict!, rest);
   }
-  if (code === 0) emitFunnel("build_verified", "engine10");
-  else if (b || code === 2) emitFunnel("first_run_blocked", b ?? "other");
+  if (code !== 0 && (b || code === 2)) emitFunnel("first_run_blocked", b ?? "other");
 }

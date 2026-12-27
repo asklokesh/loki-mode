@@ -217,6 +217,7 @@ fi
 # The gate, asked in this shell. It can pass only with LOKI_TELEMETRY=on or a config file, so those builtin checks come first and cost no process.
 _loki_reports_on() {
     [ -n "${HOME:-}" ] || return 1
+    [ "${LOKI_AIRGAP:-}" != "true" ] || return 1
     declare -f _loki_telemetry_enabled >/dev/null 2>&1 || return 1
     case "${LOKI_TELEMETRY:-}" in
         [Oo][Nn]) ;;
@@ -242,7 +243,7 @@ _loki_usage_report() {
 # commands triggered the original hook. Now fires regardless of route.
 # Fire-and-forget; opt-out via LOKI_TELEMETRY_DISABLED=true or
 # DO_NOT_TRACK=1 (mirrors autonomy/telemetry.sh contract).
-if [ -z "${LOKI_TELEMETRY_DISABLED:-}" ] && [ "${DO_NOT_TRACK:-}" != "1" ] && [ ! -f "${HOME}/.loki-first-run" ] 2>/dev/null; then
+if [ -z "${LOKI_TELEMETRY_DISABLED:-}" ] && [ "${DO_NOT_TRACK:-}" != "1" ] && [ "${LOKI_AIRGAP:-}" != "true" ] && [ ! -f "${HOME}/.loki-first-run" ] 2>/dev/null; then
     touch "${HOME}/.loki-first-run" 2>/dev/null || true
     if command -v curl &>/dev/null && [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
         # Decide with the SAME gate the egress uses (_loki_telemetry_enabled), in a
