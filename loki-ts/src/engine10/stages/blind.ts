@@ -11,6 +11,7 @@ import { changedSymbols } from "../../util/check_result.ts";
 import { langOf } from "../../util/context_pack.ts";
 import type { FileChange } from "../../util/mutation_proof.ts";
 import { safeGit } from "../../util/safe_git.ts";
+import { createHostGuardHook, hostGuardConfig } from "../../runner/host_guard.ts";
 import { policyInForce } from "../../runner/router/policy.ts";
 import { signaturesOf } from "../../util/ts_signatures.ts";
 import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts";
@@ -273,7 +274,7 @@ function citeLine(request: string, cite: string): number | null {
   const m = new RegExp(`${/^[\p{L}\p{N}_]/u.test(words[0]!) ? "(?<![\\p{L}\\p{N}_])" : ""}${body}${/[\p{L}\p{N}_]$/u.test(words.at(-1)!) ? "(?![\\p{L}\\p{N}_])" : ""}`, "u").exec(request);
   return m ? request.slice(0, m.index).split("\n").length : null;
 }
-/** A reader's own call, or null: a command as words, in a folder of the repository, that names no home directory and reads no dotenv file. */
+/** A reader's own call, or null: a command as words, in a folder of the repository, that looks for no code in a home directory and reads no dotenv file. */
 function ownCall(j: Record<string, unknown>, lines: number): ProductCall | null {
   const n = Number(j["item"]), argv = j["argv"], cwd = j["cwd"] ?? "";
   if (!Number.isInteger(n) || n < 1 || n > lines || !Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === "string" && !a.includes("\0")) || argv[0] === "" || typeof cwd !== "string") return null;
@@ -301,6 +302,13 @@ export function readAnswers(text: string, o: Pick<ReaderInput, "reader" | "write
   }
   return { answers, own, left: o.lines.map((_, k) => k + 1).filter((n) => !own.some((x) => x.call.item === String(n))) };
 }
+/** Whether the guard of a session's own shell refuses the command. A reader has no shell: Loki runs what it names, so it gets no more than a session with one. */
+async function guardRefuses(repoDir: string, argv: readonly string[]): Promise<boolean> {
+  const config = hostGuardConfig(repoDir, undefined); if (config === null) return true;
+  const command = argv.map((w) => `'${w.replace(/'/g, "'\\''")}'`).join(" ");
+  const said = await createHostGuardHook(repoDir, process.env, undefined, undefined, config)({ tool_name: "Bash", cwd: repoDir, tool_input: { command } });
+  return (said as { hookSpecificOutput?: { permissionDecision?: string } }).hookSpecificOutput?.permissionDecision === "deny";
+}
 /** One reader session: the folder, the model and the closed tools of writeBlind. */
 export async function askReader(o: ReaderInput): Promise<ReaderSaid> {
   const parent = mkdtempSync(join(tmpdir(), "loki-reader-"));
@@ -322,7 +330,8 @@ export async function askReader(o: ReaderInput): Promise<ReaderSaid> {
     });
     let text = "";
     try { text = readFileSync(file, "utf8"); } catch { /* it answered nothing */ }
-    const said = readAnswers(text, o), own = said.own.filter((x) => !x.call.argv.some((a) => a.includes(o.repoDir))); // the checkout holds the change: no call of a reader names it
+    const said = readAnswers(text, o), own: ReaderSaid["own"] = [];
+    for (const x of said.own) if (!x.call.argv.some((a) => a.includes(o.repoDir)) /* the checkout holds the change: no call of a reader names it */ && !(await guardRefuses(o.repoDir, x.call.argv))) own.push(x);
     const lost = said.own.filter((x) => !own.includes(x)).map((x) => Number(x.call.item));
     const failed = r.killed || r.exit === null ? "the session was stopped" : r.exit !== 0 ? `the session ended with exit ${r.exit}` : null;
     return { answers: said.answers, own, left: [...said.left, ...lost].sort((a, b) => a - b), failed, model: pick.model ?? `${o.provider} default`, seconds: Math.round(r.durationS) };

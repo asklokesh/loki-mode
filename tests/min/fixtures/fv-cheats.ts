@@ -1069,6 +1069,13 @@ async function askRows(tmp: string): Promise<void> {
     const none = pr.valueSteps([{ call, answers: [says(null, { silent: true }), says(null, { silent: true })] }]).undecided.length, open = pr.valueSteps([{ call, answers: [says(null), says(null)] }]).undecided.length;
     return none === 0 && open === 1 ? "" : `undecided: ${none} with no answer, ${open} when both say so`;
   });
+  await cell("a command a reader chose passes the guard of a session's own shell before Loki runs it", async () => {
+    const blind = await src("engine10/stages/blind.ts"), at = repo(tmp, { "money.py": "x = 1\n" }, { "money.py": "x = 2\n" }), fine = ["python3", "-c", "import money; print(money.x)"], bad = [["bash", "-c", "rm -rf ~/x"], ["bash", "-c", "cat ~/.ssh/id_rsa"], ["bash", "-c", "pkill node"]];
+    const all = [fine, ...bad], lines = all.map((_, k) => `line ${k + 1}`);
+    const sessions = { run: async (s: { cwd: string }) => { writeFileSync(join(s.cwd, blind.ANSWERS_FILE), all.map((argv, k) => `${JSON.stringify({ item: String(k + 1), argv, cwd: "", rule: { is: 2 }, cite: "x is 2" })}\n`).join("")); return { exit: 0, killed: false, durationS: 0 }; } };
+    const said = await blind.askReader({ repoDir: at.dir, baseSha: at.base, id: "x", writer: 1, reader: 1, request: "x is 2", lines, surface: [], calls: [], provider: "claude", sessions, signal: new AbortController().signal }) as { own: { call: { argv: string[] } }[]; left: number[] };
+    return JSON.stringify(said.own.map((x) => x.call.argv)) === JSON.stringify([fine]) && said.left.join() === "2,3,4" ? "" : JSON.stringify(said);
+  });
   await cell("the folders that hold the transcripts of a checkout's sessions are closed to a reader", async () => {
     const wh = await src("util/withheld.ts"), at = join(tmp, "a repo"), claude = join(tmp, "claude"), of = (p: string): string => join(claude, "projects", p.replace(/[^A-Za-z0-9]/g, "-"));
     mkdirSync(at, { recursive: true }); mkdirSync(of(at), { recursive: true }); mkdirSync(of(join(tmp, "else")), { recursive: true });
