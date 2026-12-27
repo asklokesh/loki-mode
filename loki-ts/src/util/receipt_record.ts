@@ -11,7 +11,7 @@ import { receiptUsd } from "../providers/provider_cost.ts";
 import { currentLabel } from "../engine10/types.ts";
 import { checkAttestation, computeReceiptHash, verifyEnvelopeWith } from "../engine10/verify_cmd.ts";
 import { isEnvelope, outcomeOf, type DsseEnvelope } from "../features/receipt_dsse.ts";
-import { kidOf } from "./receipt_signer.ts";
+import { kidOf, repeatedName } from "./receipt_signer.ts";
 import { slugOnHost } from "./code_host.ts";
 import { passportsIn, runIdOfComment } from "./receipt_surface.ts";
 import { lokiYamlTexts, yamlKey, yamlList } from "./yaml_key.ts";
@@ -84,7 +84,7 @@ export function classifyReceiptComment(body: string, keys: KeyLookup): ReceiptCl
   const runId = runIdOfComment(body), p = passportsIn(body)[0];
   if (!p) return { trust: "unverified", runId, verdict: null, head: null, reason: "no signed receipt in the comment" };
   let env: DsseEnvelope;
-  try { const j: unknown = JSON.parse(p.envelope); if (!isEnvelope(j)) throw new Error("shape"); env = j; } catch { return { trust: "unverified", runId, verdict: null, head: null, reason: "the receipt in the comment is not readable" }; }
+  try { const j: unknown = JSON.parse(p.envelope); if (!isEnvelope(j) || repeatedName(p.envelope) !== null) throw new Error("shape"); env = j; } catch { return { trust: "unverified", runId, verdict: null, head: null, reason: "the receipt in the comment is not readable" }; }
   let pred: Record<string, unknown> = {};
   try { pred = ((JSON.parse(Buffer.from(env.payload, "base64").toString("utf8")) as { predicate?: unknown }).predicate ?? {}) as Record<string, unknown>; } catch { return { trust: "unverified", runId, verdict: null, head: null, reason: "the receipt payload is not readable" }; }
   const verdict = typeof pred["verdict"] === "string" ? pred["verdict"] : null, head = typeof pred["head_sha"] === "string" ? pred["head_sha"] : null;

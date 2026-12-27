@@ -5,7 +5,7 @@ import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "n
 import { basename, dirname, join } from "node:path";
 import { createHash, createPublicKey, verify, type KeyObject } from "node:crypto";
 import { lokiDir } from "../util/paths.ts"; import { isCancelDone, isResumableDone, receiptSealAccuracy } from "../util/run_outputs.ts"; import { answerMark } from "../util/conflict_resume.ts";
-import { applyMaxAge, deployAttestCmd, pubFor, receiptShapeProblem, takeMaxAge } from "../util/receipt_signer.ts";
+import { applyMaxAge, deployAttestCmd, pubFor, receiptShapeProblem, repeatedNameProblem, takeMaxAge } from "../util/receipt_signer.ts";
 import { latestRunId } from "../commands/run_status.ts"; import { answeredBlockedBetween, isAnsweredResume, sealDrift, tornTail, verifyLogSeals, wallNotComparedNote } from "../util/seal_drift.ts";
 import { readEvents } from "./events.ts"; import type { EventEnvelope } from "./types.ts";
 import { isExecutedProof, printable, sealedWallCopy, sealedWallDir, withExplain, type ExplainRec } from "../util/check_result.ts";
@@ -136,6 +136,7 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
   try { text = (deps.read ?? ((p) => readFileSync(p, "utf8")))(receiptPath); } catch (e) { return { verdict: "UNCHECKED", reasons: [`receipt.json cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`] }; } // N2 (re-review): unreadable is not invalid JSON
   try { receipt = JSON.parse(text); } catch { return { verdict: "UNCHECKED", reasons: ["receipt.json is not valid JSON"] }; }
   const shape = receiptShapeProblem(receipt); if (shape) return { verdict: "UNCHECKED", reasons: [shape] }; // one gate before any kind dispatch (envelope, composite, plain, group)
+  const twice = repeatedNameProblem(text); if (twice) return { verdict: "TAMPERED", reasons: [twice] };
   if (isEnvelope(receipt)) return verifyEnvelopeWith(receipt, deps.pubkey, deps.trustedKids); // INTEL-1: DSSE envelope
   if (isComposite(receipt)) return verifyCompositeFile(receiptPath, receipt, deps);
   const recorded = receipt["receipt_sha256"];

@@ -24,6 +24,32 @@ export function jsonTooDeep(v: unknown): boolean {
   }
   return false;
 }
+/** The first name an object of this JSON text holds twice, or null. JSON.parse keeps the last of the two and other readers, or a person, the first, so the text
+ *  shows a value no hash covers. `text` has already parsed; names are compared as they read, so an escaped letter hides nothing. */
+export function repeatedName(text: string): string | null {
+  const open: (Set<string> | null)[] = []; // a set of names per open object, null per open list
+  for (const m of text.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\]]/g)) {
+    const t = m[0];
+    if (t === "{") open.push(new Set());
+    else if (t === "[") open.push(null);
+    else if (t === "}" || t === "]") open.pop();
+    else {
+      const names = open[open.length - 1];
+      let next = m.index + t.length;
+      while (/\s/.test(text[next] ?? "")) next++;
+      if (!names || text[next] !== ":") continue;
+      const name = JSON.parse(t) as string;
+      if (names.has(name)) return name;
+      names.add(name);
+    }
+  }
+  return null;
+}
+/** The words for a file that holds a name twice; null when none does. */
+export function repeatedNameProblem(text: string, file = "receipt.json"): string | null {
+  const name = repeatedName(text);
+  return name === null ? null : `${file} holds ${JSON.stringify(name.slice(0, 80))} twice in one object, which Loki never writes: readers of the file may see different values`;
+}
 /** The shape and depth gate every verify entry shares: null, non-object (array, number, string) or over-nested input is damaged, not a tamper finding. */
 export function receiptShapeProblem(v: unknown): string | null {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return "receipt.json is not a JSON object";
@@ -226,7 +252,8 @@ function citedReceipt(recPath: string, hash: string, explicit: string | null): s
   return null;
 }
 async function checkCited(path: string, hash: string, deps: DeployDeps): Promise<DeployResult> {
-  const doc = JSON.parse(readFileSync(path, "utf8")) as Obj;
+  const text = readFileSync(path, "utf8"), doc = JSON.parse(text) as Obj, twice = repeatedNameProblem(text, "the cited receipt");
+  if (twice) return { verdict: "TAMPERED", reasons: [twice] };
   if (jsonTooDeep(doc)) return { verdict: "UNCHECKED", reasons: ["cited receipt cannot be hashed (nested too deeply)"] };
   if (doc["receipt_sha256"] !== undefined) {
     if (doc["receipt_sha256"] !== hash) return { verdict: "TAMPERED", reasons: ["the cited receipt has a different receipt_sha256"] };
@@ -291,7 +318,8 @@ async function fetchProvenance(url: string): Promise<{ doc: Obj } | { problem: s
       if (total > PROVENANCE_MAX_BYTES) { await reader.cancel(); return { problem: `provenance doc is larger than ${PROVENANCE_MAX_BYTES} bytes` }; }
       chunks.push(value);
     }
-    const doc = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    const text = Buffer.concat(chunks).toString("utf8"), doc = JSON.parse(text) as unknown, twice = repeatedNameProblem(text, "provenance doc");
+    if (twice) return { problem: twice };
     if (doc === null || typeof doc !== "object" || Array.isArray(doc)) return { problem: "provenance body is not a JSON object" };
     return { doc: doc as Obj };
   } catch (e) {
@@ -372,8 +400,8 @@ export async function deployAttestCmd(args: readonly string[], env: { takePubkey
   const pk = env.takePubkey(si >= 0 ? pre.filter((_, i) => i !== si && i !== si + 1) : pre), deps = env.make(pk.pubkey);
   const file = si >= 0 ? pre[si + 1] : pk.args[0];
   if (!file || file.startsWith("-")) return null;
-  let rec: Obj;
-  try { if (statSync(file).size > 1_000_000) return null; rec = JSON.parse(readFileSync(file, "utf8")) as Obj; } catch { return si >= 0 ? (process.stderr.write(`loki verify: cannot read deploy record ${file}\n`), 2) : null; }
+  let rec: Obj, text: string;
+  try { if (statSync(file).size > 1_000_000) return null; text = readFileSync(file, "utf8"); rec = JSON.parse(text) as Obj; } catch { return si >= 0 ? (process.stderr.write(`loki verify: cannot read deploy record ${file}\n`), 2) : null; }
   const slice = si < 0 && rec?.["schema"] === TRANSFORM_SCHEMA;
   if (rec === null || typeof rec !== "object" || (rec["schema"] !== DEPLOY_SCHEMA && !slice)) return si >= 0 ? (process.stderr.write(`loki verify: ${file} is not a ${DEPLOY_SCHEMA} record\n`), 2) : null;
   if (si < 0 && pk.error) return (process.stderr.write(`loki verify: ${pk.error}\n`), 2);
@@ -388,7 +416,8 @@ export async function deployAttestCmd(args: readonly string[], env: { takePubkey
     process.stdout.write(`deploy record: signed (kid ${(signed["signature"] as { kid: string }).kid})\n`);
     return 0;
   }
-  const r = await verifyDeployRecord(file, rec, deps, receiptFile);
+  const twice = repeatedNameProblem(text, "the record");
+  const r: DeployResult = twice ? { verdict: "TAMPERED", reasons: [twice] } : await verifyDeployRecord(file, rec, deps, receiptFile);
   process.stdout.write(`${slice ? `slice ${String(rec["slice"])}` : "deploy"}: ${file}\nverdict: ${r.verdict}\n${r.reasons.map((x) => `  ${x}\n`).join("")}`);
   if (r.verdict !== "TAMPERED") for (const l of previewFacts(rec)) process.stdout.write(`${l}\n`);
   if (r.verdict === "VERIFIED") process.stdout.write(`receipt_sha256: ${String(rec["receipt_sha256"])}\n`);

@@ -4,7 +4,7 @@ import { createHash, createPublicKey, sign, verify, type KeyObject } from "node:
 import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem } from "../util/receipt_signer.ts";
+import { jsonTooDeep, kidOf, loadSigningKey, receiptShapeProblem, repeatedNameProblem } from "../util/receipt_signer.ts";
 import { maskOutbound } from "../util/redact.ts";
 import { CHANGE_EVENT_REQUIRED } from "../engine10/types.ts";
 import { readVerdict } from "../util/label_gate.ts";
@@ -362,6 +362,7 @@ async function verifyAttestationInner(path: string, d: AttestVerifyDeps): Promis
   if ("unreadable" in self) return U(self.unreadable);
   let env: unknown;
   try { env = JSON.parse(self.bytes.toString("utf8")); } catch { return T("the file is not valid JSON"); }
+  const twice = repeatedNameProblem(self.bytes.toString("utf8"), "the file"); if (twice) return T(twice);
   if (!isEnvelope(env)) return T("the file is not a DSSE envelope");
   const sc = verifyStatementSig(env, d.pubFor);
   if (!sc.ok) return sc.unchecked ? { verdict: "UNCHECKED", reasons: [`evidence bundle: ${sc.reason}`] } : T(sc.reason);

@@ -144,6 +144,33 @@ cp "$W/events.jsonl" "$W/events.orig"
 r="$(verdict --pubkey "$W/pubkey.jwk" "$W/flipped.json")"
 [ "$r" = "1 TAMPERED" ] && ok "one changed hash digit: TAMPERED rc 1" || bad "flipped receipt gave: $r"
 
+# A name held twice: JSON.parse keeps the last value and other readers the first, so the file shows a value no hash covers. Any name, any depth, any spelling.
+python3 -I - "$W" <<'PY'
+import json, sys
+w = sys.argv[1]
+raw = open(w + "/receipt.json").read()
+d = json.loads(raw)
+at = raw.index("{") + 1
+inner = raw.index("{", raw.index('"verification"')) + 1
+forged = {
+    "first": raw[:at] + '"verdict": "NOT_PROVEN",' + raw[at:],
+    "same": raw[:at] + '"verdict": %s,' % json.dumps(d["verdict"]) + raw[at:],
+    "escaped": raw[:at] + '"verd\\u0069ct" : "NOT_PROVEN",' + raw[at:],
+    "other": raw[:at] + '"head_sha": "%s",' % ("0" * 40) + raw[at:],
+    "nested": raw[:inner] + '"kid": "other",' + raw[inner:],
+}
+for name, text in forged.items():
+    assert json.loads(text) == d, name  # the parsed receipt is the genuine one, so only the text gives it away
+    open(w + "/twice-%s.json" % name, "w").write(text)
+open(w + "/braces.json", "w").write(json.dumps(d, indent=1))
+PY
+for n in first same escaped other nested; do
+    r="$(verdict --pubkey "$W/pubkey.jwk" "$W/twice-$n.json")"
+    [ "$r" = "1 TAMPERED" ] && ok "a name held twice ($n): TAMPERED rc 1" || bad "a name held twice ($n) gave: $r"
+done
+r="$(verdict --pubkey "$W/pubkey.jwk" "$W/braces.json")"
+[ "$r" = "0 VERIFIED" ] && ok "the same receipt laid out another way: VERIFIED rc 0" || bad "another layout gave: $r"
+
 # unsigned and events edits are judged next to events.jsonl, so give each its own dir
 mkdir -p "$W/u" "$W/e"
 cp "$W/unsigned.json" "$W/u/receipt.json"; cp "$W/events.orig" "$W/u/events.jsonl"
@@ -2309,6 +2336,14 @@ rv --pubkey "$RV/other/key.jwk"; rvrow "the wrong key does not check" 1 "not sig
 rv; rvrow "without --pubkey it refuses and says why" 64 "A key on this machine says nothing"
 cp "$RV/mine/changed.json" "$RV/gh/comments"
 rv --pubkey "$RV/mine/key.jwk"; rvrow "a changed byte does not check" 1 "DOES NOT CHECK" "Label in the receipt"
+python3 -I - "$RV/mine/comment.json" "$RV/gh/comments" <<'PY'
+import json, re, sys
+body = json.loads(open(sys.argv[1]).read())
+new = re.sub(r'\{(?=[^{}]*"payload")', '{"payload":"e30=",', body, count=1)
+assert new != body
+open(sys.argv[2], "w").write(json.dumps(new) + "\n")
+PY
+rv --pubkey "$RV/mine/key.jwk"; [ "$rvc" != 0 ] && [ "$rvc" != 4 ] && ! grep -qF "Label in the receipt" <<< "$rvo" && ok "receipt verify --pr: an envelope that holds a name twice is not read" || bad "receipt verify --pr: an envelope with a repeated name: rc=$rvc $rvo"
 cp "$RV/mine/comment.json" "$RV/gh/comments"; rvhead "$(printf 'c%.0s' {1..40})"
 rv --pubkey "$RV/mine/key.jwk"; rvrow "a moved head cannot be decided and names both commits" 2 "is for commit $RV_HEAD, and the head of the pull request is now cccccccc" "VERIFIED"
 rvhead "$RV_HEAD"; cp "$RV/other/comment.json" "$RV/gh/comments"
