@@ -5,6 +5,62 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.102.0 - See where a run's time went, choose a model by kind of change, and trace a line of code to its request
+
+### Added
+- `loki improve why <run>` shows where the run's time and rounds went: seconds by stage, time before the first model call, fix rounds, repeats, reviews that were thrown away, and what was judged about the holds that stayed. A value the record cannot give reads "unknown", never 0. A record that does not check out shows no figures.
+- `loki improve causes` lists, by Loki version and kind of hold, the holds on changes that were then merged, reviewed and stood, and the holds on changes that were later taken back or repaired.
+- The run page in the Hub has "Was Loki right?". A person can mark the reason a run was held, and each reviewer note, as right or wrong. It is the same mark as `loki improve mark`, and it never changes a label.
+- Montrics, under "Releases, versions, time and activity", counts holds spoken against, holds agreed with, and Verified changes that were taken back or repaired, by Loki version. Each count above zero opens its runs.
+- Montrics compares two Loki versions and lists the pieces of work both finished that read differently, with a link to each run.
+- Traces can be sent as protobuf. A receiver that refuses JSON with a 415 answer gets the same spans as protobuf. `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` sends protobuf from the first request.
+- Model call, session and tool spans also carry the OpenTelemetry GenAI names (`gen_ai.*`) beside the `loki.*` names.
+- `OTEL_EXPORTER_OTLP_TRACES_HEADERS` is read when `LOKI_TRACE_HEADERS` is not set. It is treated as a secret and kept out of every session. Both `OTEL_EXPORTER_OTLP_TRACES_` settings are read only when `LOKI_TRACE_ENDPOINT` is set, and neither turns tracing on.
+- The GitHub issue workflow keeps the run's events and receipt as the artifact `loki-run` for 7 days, also when the run ends NOT PROVEN or fails. A separate job with no agent and no secret reads that run. The new input `summary: true` adds its cost and kinds of hold to the job summary.
+- The issue-to-pr action has a `run_id` output and keeps the same record as `loki-run-<issue number>`.
+- `loki verify-pr`, `loki review` and `loki heal` add one line per use to `uses.jsonl`, on your machine: the version, the seconds and the cost.
+- Choose for me reads this repository's record for the kind of change a task is likely to make (docs, code, schema and so on) before its record of all changes. It does so only once the kind Loki predicts has matched in at least 8 of 10 runs on record. The reason on the run and the pull request names the kind and the counts.
+- `loki practice N --models a,b` builds the same past changes once with each model, so two models can be compared on equal work. The price of all the builds is shown first and nothing starts without your yes. Choose for me uses the result when your pull requests cannot compare two models yet, from 10 changes built by both.
+- `loki metrics --by model --agents` prints a Claude Code agent for each kind of change where your record chose a model. Add `--write` to save them as `.claude/agents/loki-<kind>.md`. With no such record there is no file.
+- `loki receipt line <path>:<n>` (also `loki proof line`) says which run wrote a line of code, the request it came from, and that request's acceptance lines, each met or unmet.
+- `loki metrics --by model` says in how many runs the predicted kind of change was right.
+
+### Changed
+- The sealed line in a run's event log names the kinds of hold that kept it from VERIFIED, so the Hub can show them without the receipt.
+- When a request names a word that no reading called a product, the hold now says to add a package only if the word is a product or service, and that a person can accept the line otherwise. The hold itself is the same.
+- Side calls to a model record when they ran and in which stage, so their spans have a real length.
+- Loki reads a run's log again for the Hub only when the log changed or the last send did not finish.
+- The reason for a chosen model also says how many of its runs had to move up to a stronger model.
+- When only your usual model has enough settled pull requests, Choose for me now looks at practice on the same past changes before it stays with the usual model.
+
+### Fixed
+- With `LOKI_AIRGAP=true`, the command line, the loki-seal hook and the welcome page send no usage report, whatever is turned on. Crash reports are still written on your machine.
+- With run-outcome analytics turned on, the first verified milestone was marked by any run that ended with exit code 0. Only a VERIFIED run marks it now.
+- The run page reads the last seal of a run that was sealed more than once. Before, it could show the first.
+- `loki doctor --airgap` says usage reports are off when `LOKI_AIRGAP=true`. Before, it could say on.
+- An API token with the right to read runs can read the work counts of each repository (`GET /v1/work/counts`). That address had no scope of its own.
+- A run pinned to a model stays on it even if the Hub answers with another one.
+
+### Removed
+- The `build_verified` usage event and the code that sent it.
+- Choose for me no longer reads only the record of all changes together. `loki undo` and `loki receipt line` now share one way of reading which run made a commit.
+
+### Known limits
+- A run made before this version does not name its holds on the sealed line, so it is not in the new counts of holds.
+- A run whose log has no seal, for example from a machine with no signing key, is not in those counts either.
+- The counts of holds cover only changes whose outcome Loki has read. A mark by a person counts in the agreement figure on the run page, not in these counts.
+- Marks are kept with the run's folder. When that folder is not on the machine that serves the Hub, mark the run there with `loki improve mark`.
+- Model calls recorded by the shell part of Loki have no start and end time, so their spans have no length.
+- `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` takes `http/protobuf` only. With `grpc` the default JSON is sent.
+- `loki review` and `loki heal` add their line only where a `.loki` folder exists.
+- Anyone who can read the workflow artifacts of a repository can read the run's events and receipt kept there.
+- A start from a bare issue reference, such as `owner/repo#12`, is chosen on all changes: the issue text is not read yet at that point.
+- `loki receipt line` links a line to a run and its request. It does not say which acceptance line that code serves.
+- `loki receipt line` repeats nothing from a receipt it cannot check on this machine.
+- `--write` replaces an agent file Loki wrote, also if you edited it. Remove the marker line at its top to keep your version. A file Loki did not write is never replaced.
+- An agent file from an earlier `--write` stays when your record no longer supports a choice; delete it yourself.
+- Practice results committed to a repository are not used for choosing a model.
+
 ## v13.101.0 - The Hub asks its server for less, and answers from what it already read
 
 ### Fixed
