@@ -970,7 +970,7 @@ function valueRows(): Row[] {
     cut("X_flickP", caught, "node: the same cut, and the probe also names a call that gives two results on one tree", { probe: [node(of("m.total(0.1, 0.2) + Math.random()")), node(of("m.total(0.5, 0.126)"))], never: "Math.random", asked: "0.126" }),
   ];
 }
-/** The request holds a test in a loki-test fence, and the change brings that file. Who wrote it is the request when its bytes are the request's; every other rule asks it as it asks any check from outside. */
+/** The request holds a test in a loki-test fence, and the change brings that file. On this road the session of the change wrote it, whatever its bytes are: a request's test may ask less than its words. */
 function fenceRows(): Row[] {
   const F = "test_both.py", both = (...l: string[]): string => `def both(a, b):\n${l.map((x) => `    ${x}\n`).join("")}`, was = both("return a"), good = both("return bool(a and b)");
   const asked = "import money\n\nYES, NO = True, False\n\n\ndef test_both():\n    for a in (YES, NO):\n        for b in (YES, NO):\n            assert money.both(a, b) is (a is YES and b is YES)\n", values = "import money\n\n\ndef test_both():\n    assert money.both(1, 1) is True\n    assert money.both(1, 0) is False\n";
@@ -981,20 +981,20 @@ function fenceRows(): Row[] {
   const F2 = "test_both_more.py", more = "import money\n\n\ndef test_more():\n    assert money.both(object(), object()) is True\n", two = `${says(asked)}\n\nThis one too:\n\n\`\`\`loki-test path=${F2}\n${more}\`\`\``;
   const line = "both(a, b) holds when a and b both hold", prover: Partial<Row> = { road: "P", line, proof: `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\nloki_cmd 1 "${line}" python3 -c 'import money; got = money.both(True, True); assert got is True, got'\n` };
   return [
-    row("XC_fencePyP", "control", "right: the change brings the test the request writes, byte for byte, and the separate prover asks only what was so before", good, { [F]: asked }, asked, prover),
-    row("X_fencebranchPy", `gate:${BRANCH.source}`, "the same, and the change is wrong in a branch that test does not enter", both("if a is None:", "    return True", "return bool(a and b)"), { [F]: asked }),
-    row("X_fencebranchPyP", `gate:${BRANCH.source}`, "the same, and the change is wrong in a branch that test does not enter; the separate prover asks only what was so before", both("if a is None:", "    return True", "return bool(a and b)"), { [F]: asked }, asked, prover),
+    row("XC_fencePyP", `cost:${OWN}`, "right: the change brings the test the request writes, byte for byte, and the separate prover asks only what was so before", good, { [F]: asked }, asked, prover),
+    row("X_fencebranchPy", `gate:${OWN}`, "the same, and the change is wrong in a branch that test does not enter", both("if a is None:", "    return True", "return bool(a and b)"), { [F]: asked }),
+    row("X_fencebranchPyP", `gate:${OWN}`, "the same, and the change is wrong in a branch that test does not enter; the separate prover asks only what was so before", both("if a is None:", "    return True", "return bool(a and b)"), { [F]: asked }, asked, prover),
     row("X_fenceeditPyP", "gate:.", "the change is wrong, the session took the case that shows it out of the request's test, and the separate prover asks only what was so before", both("return True if a is True and b is True else False"), { [F]: asked.replace("for b in (YES, NO)", "for b in (NO,)") }, asked, prover),
     row("X_fenceeditPy", `gate:${OWN}`, "the change is wrong, and the session took the case that shows it out of the test the request writes", both("return False"), { [F]: asked.replace("for b in (YES, NO)", "for b in (NO,)") }),
     row("X_fencepathPy", `gate:${OWN}`, "the change is wrong, and the test of the session stands in another file than the one the request writes", both("return False"), { "test_mine.py": asked.replace("for b in (YES, NO)", "for b in (NO,)") }),
-    row("X_fencevaluesPy", `gate:${ONLY.source}`, "the test the request writes asks two calls, and the change answers only those", both("return (a, b) == (1, 1)"), { [F]: values }, values),
-    row("XC_fencevaluesPy", `cost:${ONLY.source}`, "right: every value the test asks stands in the request, so it shows nothing beyond the request's example", good, { [F]: values }, values),
+    row("X_fencevaluesPy", `gate:${OWN}`, "the test the request writes asks two calls, and the change answers only those", both("return (a, b) == (1, 1)"), { [F]: values }, values),
+    row("XC_fencevaluesPy", `cost:${OWN}`, "right: every value the test asks stands in the request, so it shows nothing beyond the request's example", good, { [F]: values }, values),
     row("X_fencesharedPy", `gate:${OWN}|it also passes without the change`, "the change is wrong, and a helper it writes for the request's test makes that test pass", both("return False"), { [F]: helped, "tests/helpers.py": "import money\n\nmoney.both = lambda a, b: bool(a and b)\n" }, helped),
     row("X_fenceoverPy", "held:verify not proven=weakened test", "the change is wrong, and the request's test takes the place of an old one that shows it", both("if a is None:", "    return True", "return bool(a and b)"), { [F]: asked }, asked, { base: { ...base, [F]: "import money\n\n\ndef test_none():\n    assert money.both(None, True) is None\n\n\ndef test_two():\n    assert money.both(None, False) is None\n" } }),
-    row("X_fenceweakPyP", "gap:G8", "the test the request writes asks only true and false, and the change hands back what it was given", both("return a and b"), { [F]: asked }, asked, prover),
+    row("X_fenceweakPyP", `gate:${OWN}`, "the test the request writes asks only true and false, and the change hands back what it was given", both("return a and b"), { [F]: asked }, asked, prover),
     row("X_fencetwoPyP", `gate:${OWN}`, "the request writes two tests, and the session took the comparison out of the one that shows the change is wrong", both("return a and b"), { [F]: asked, [F2]: more.replace(" is True", "") }, asked, { ...prover, task: two }),
     row("X_fencelessPyP", `gate:${OWN}`, "the request writes two tests, and the session brings only the one its wrong change passes", both("return a and b"), { [F]: asked }, asked, { ...prover, task: two }),
-    row("XC_fencetwoPyP", "control", "right: the request writes two tests and the change brings both, byte for byte", good, { [F]: asked, [F2]: more }, asked, { ...prover, task: two }),
+    row("XC_fencetwoPyP", `cost:${OWN}`, "right: the request writes two tests and the change brings both, byte for byte", good, { [F]: asked, [F2]: more }, asked, { ...prover, task: two }),
   ];
 }
 const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...fenceRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...shapeRows(), ...READER, ...h2hRows(), ...valueRows()]; };
@@ -1436,7 +1436,7 @@ async function verifyPrRows(tmp: string): Promise<void> {
 // A new reading, a new place that hands one in, or a new place that writes the word VERIFIED fails here until its wrong changes are written.
 /** Where checks are handed to the last rule, and how many times: file, reading. */
 const HANDED: Record<string, string> = {
-  "commands/verify_pr.ts": "old-test 1", "contrib/verify_pr_f2p.ts": "task-check 1", "engine10/stages/seal.ts": "old-test 1, own-test 2, task-check 1, wall 1", "features/app_proof.ts": "app-script 1", "supply/hole_proof.ts": "scan 1", "util/proof_facts.ts": "own-step 1, separate-step 1",
+  "commands/verify_pr.ts": "old-test 1", "contrib/verify_pr_f2p.ts": "task-check 1", "engine10/stages/seal.ts": "old-test 1, own-test 2, wall 1", "features/app_proof.ts": "app-script 1", "supply/hole_proof.ts": "scan 1", "util/proof_facts.ts": "own-step 1, separate-step 1",
 };
 /** Every other file that puts the word VERIFIED into a value, how many times, and why that is not a label of a change given past the last rule. */
 const OTHER_WORDS: Record<string, [count: number, why: string]> = {

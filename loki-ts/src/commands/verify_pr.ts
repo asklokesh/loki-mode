@@ -10,7 +10,7 @@ import { EXIT } from "../engine10/output.ts";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize, posix, relative, resolve } from "node:path";
 import { escapeRegex } from "../util/regex_escape.ts";
@@ -28,7 +28,7 @@ import { HITS_TOKEN } from "../util/runner_boot.ts";
 import { markBranches, stubLanguage, stubsFor } from "../util/base_stubs.ts";
 import { beyondByText, outsideOf, unenteredOf } from "../engine10/proof_rerun.ts";
 import { type Candidate, type Defect, DEFECT_OPEN_LEAD, label, notCounted, partsOf, type ProofBlock, proofBlock, readProof, type Verified, whyNot } from "../util/label_gate.ts";
-import { addedByPr, type BaseFailure, baseFailures, blockedParent, FENCE_FILE_BYTES, fenceProblem, lstatOr, parents, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, taskChecks, type Gaps, NOT_MEASURED, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
+import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingName, parseReport, referencedFiles, reportedCheck, reportedFiles, taskChecks, type Gaps, NOT_MEASURED, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
 import { holeProof } from "../supply/hole_proof.ts";
 import { depFilesAt, isDepFile, type LockText } from "../supply/lock_read.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
@@ -700,6 +700,7 @@ export function ensureImage(image: string, pinned: boolean, env: NodeJS.ProcessE
 
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"];
 const readJson = (p: string): Record<string, unknown> | null => { try { return JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>; } catch { return null; } };
+const parents = (d: string): string[] => { const out: string[] = []; for (let x = d; ; x = dirname(x)) { out.push(x === "" ? "." : x); if (x === "." || x === "/" || x === "") return out; } };
 /** Every package.json under `dir` outside node_modules (workspace members need theirs for the install to resolve), the patch files a lockfile can name and the package archives kept in the repository that `lock` names, at most 2000. */
 function packageJsons(root: string, dir: string, lock: string): string[] {
   const out: string[] = [], archive = (n: string): boolean => /\.(?:tgz|tar\.gz)$/.test(n) && lock.includes(n), walk = (d: string, depth: number): void => {
@@ -1139,6 +1140,12 @@ function proofLinkTargets(root: string, checks: readonly string[]): string[] {
 /** True when `f` is one of `paths` or lies under one. */
 const inAny = (f: string, paths: readonly string[]): boolean => paths.some((p) => f === p || f.startsWith(`${p}/`));
 
+const lstatOr = (p: string): ReturnType<typeof lstatSync> | null => { try { return lstatSync(p); } catch { return null; } };
+/** The first folder above `f` in `root` that is a symlink or a file there, or null: writing or deleting `f` would then reach another path. */
+function blockedParent(root: string, f: string): string | null {
+  for (const d of parents(dirname(f)).reverse()) { if (d === ".") continue; const st = lstatOr(join(root, d)); if (!st) return null; if (!st.isDirectory()) return d; }
+  return null;
+}
 /** A fresh copy of `tree` in which each of `files` is what `source` has at that path, or is gone when `source` has none. Symlinks are copied as links. Used both ways: base with the pull request's tests laid over it (TESTED), and the pull request with the base commit's tests put back (VERIFIED). */
 function treeWith(tree: string, source: string, files: readonly string[], dir: string): string {
   rmSync(dir, { recursive: true, force: true });
@@ -1182,6 +1189,29 @@ function testTextOf(root: string, name: string, files: readonly string[]): { tex
 /** Files that decide which dependencies are installed and which program a command such as npx, yarn or pnpm starts. The issue's check runs with the base commit's version of each. */
 const DEPS_FILE = /(?:^|\/)(?:package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?|pyproject\.toml|setup\.(?:py|cfg)|requirements[\w.-]*\.txt|go\.(?:mod|sum))$/;
 
+/** Caps for loki-test fences, sized to GitHub's 65,536-character issue body. */
+const FENCE_MAX = 5, FENCE_FILE_BYTES = 32 * 1024, FENCE_TOTAL_BYTES = 48 * 1024;
+/** Why the trusted issue's loki-test fences cannot be used, or null. Each path must be relative, inside the repository, test-side (isTestSidePath) and reach no symlink, file or folder in the way in any tree. */
+function fenceProblem(fences: readonly TestFence[], trees: readonly string[]): string | null {
+  if (fences.length > FENCE_MAX) return `loki-test: the linked issue has ${fences.length} fences and at most 5 are read; none is dropped silently, so the issue needs fewer`;
+  let total = 0;
+  const seen = new Set<string>();
+  for (const f of fences) {
+    if (f.problem) return `loki-test: ${f.problem}`;
+    const n = Buffer.byteLength(f.body), p = posix.normalize(f.path), parts = p.split("/");
+    total += n;
+    if (n > FENCE_FILE_BYTES) return `loki-test: ${f.path} holds ${Math.ceil(n / 1024)} KiB and a fence may hold at most 32 KiB`;
+    if (p.startsWith("/") || parts[0] === ".." || p !== f.path.replace(/^\.\//, "") || p.length > 300 || /[\x00-\x1f\\]/.test(p) || parts.some((x) => x.length > 200 || /^(?:\.git|node_modules)$/i.test(x)) || !isTestSidePath(p)) return `loki-test: ${f.path.slice(0, 200)} is not a relative test-side path inside the repository (a test file, or a file under tests/, __tests__/, testdata/ or __snapshots__/)`;
+    if (seen.has(p.toLowerCase())) return `loki-test: ${p} appears in two fences`;
+    seen.add(p.toLowerCase());
+    for (const root of trees) {
+      const up = blockedParent(root, p), at = up === null ? lstatOr(join(root, p)) : null;
+      if (up !== null || at?.isSymbolicLink()) return `loki-test: ${p} goes through a symlink or a file (${up ?? p}), which could lead away from the test files`;
+      if (at && !at.isFile()) return `loki-test: ${p} is a folder in the repository`;
+    }
+  }
+  return total > FENCE_TOTAL_BYTES ? `loki-test: the fences hold ${Math.ceil(total / 1024)} KiB together and at most 48 KiB are read` : null;
+}
 /** Paths a suggested fence can carry on its `path=` line and in the check text. */
 const PASTE_PATH = /^[^\s`'"\\\x00-\x1f]{1,300}$/;
 /** The suggested test as a ready-to-paste loki-test fence and its Check line; the fence is longer than any run of backticks in the test, so the test cannot end it. */

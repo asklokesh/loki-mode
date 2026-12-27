@@ -1,9 +1,8 @@
 // VPR-2: the fail-to-pass (F2P) check for `loki verify-pr`. A check derived from the LINKED ISSUE must FAIL on the PR
 // base and PASS on the PR head. Pure decision logic plus check extraction; execution is injected (the VPR-1 sandbox).
-import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { REPORT_RUNNERS } from "../engine10/testmap.ts";
-import { isTestSidePath } from "../util/test_file_text.ts";
 import { scanJunitCases } from "../util/python.ts";
 import { failureClassOf, type FailureClass } from "../util/check_result.ts";
 import type { Candidate } from "../util/label_gate.ts";
@@ -56,46 +55,6 @@ export function extractTestFences(issueBody: string): TestFence[] {
     out.push({ path, body: p.lines.map((l) => `${l}\n`).join(""), ...(path === "" ? { problem: "a fence must say where its test goes, on its first line: loki-test path=<repository path without spaces>" } : p.closed ? {} : { problem: `the fence for ${path} is never closed` }) });
   }
   return out;
-}
-
-export const parents = (d: string): string[] => { const out: string[] = []; for (let x = d; ; x = dirname(x)) { out.push(x === "" ? "." : x); if (x === "." || x === "/" || x === "") return out; } };
-export const lstatOr = (p: string): ReturnType<typeof lstatSync> | null => { try { return lstatSync(p); } catch { return null; } };
-/** The first folder above `f` in `root` that is a symlink or a file there, or null: writing or deleting `f` would then reach another path. */
-export function blockedParent(root: string, f: string): string | null {
-  for (const d of parents(dirname(f)).reverse()) { if (d === ".") continue; const st = lstatOr(join(root, d)); if (!st) return null; if (!st.isDirectory()) return d; }
-  return null;
-}
-/** Caps for loki-test fences, sized to GitHub's 65,536-character issue body. */
-const FENCE_MAX = 5;
-export const FENCE_FILE_BYTES = 32 * 1024, FENCE_TOTAL_BYTES = 48 * 1024;
-/** Why the trusted issue's loki-test fences cannot be used, or null. Each path must be relative, inside the repository, test-side (isTestSidePath) and reach no symlink, file or folder in the way in any tree. */
-export function fenceProblem(fences: readonly TestFence[], trees: readonly string[]): string | null {
-  if (fences.length > FENCE_MAX) return `loki-test: the linked issue has ${fences.length} fences and at most 5 are read; none is dropped silently, so the issue needs fewer`;
-  let total = 0;
-  const seen = new Set<string>();
-  for (const f of fences) {
-    if (f.problem) return `loki-test: ${f.problem}`;
-    const n = Buffer.byteLength(f.body), p = posix.normalize(f.path), parts = p.split("/");
-    total += n;
-    if (n > FENCE_FILE_BYTES) return `loki-test: ${f.path} holds ${Math.ceil(n / 1024)} KiB and a fence may hold at most 32 KiB`;
-    if (p.startsWith("/") || parts[0] === ".." || p !== f.path.replace(/^\.\//, "") || p.length > 300 || /[\x00-\x1f\\]/.test(p) || parts.some((x) => x.length > 200 || /^(?:\.git|node_modules)$/i.test(x)) || !isTestSidePath(p)) return `loki-test: ${f.path.slice(0, 200)} is not a relative test-side path inside the repository (a test file, or a file under tests/, __tests__/, testdata/ or __snapshots__/)`;
-    if (seen.has(p.toLowerCase())) return `loki-test: ${p} appears in two fences`;
-    seen.add(p.toLowerCase());
-    for (const root of trees) {
-      const up = blockedParent(root, p), at = up === null ? lstatOr(join(root, p)) : null;
-      if (up !== null || at?.isSymbolicLink()) return `loki-test: ${p} goes through a symlink or a file (${up ?? p}), which could lead away from the test files`;
-      if (at && !at.isFile()) return `loki-test: ${p} is a folder in the repository`;
-    }
-  }
-  return total > FENCE_TOTAL_BYTES ? `loki-test: the fences hold ${Math.ceil(total / 1024)} KiB together and at most 48 KiB are read` : null;
-}
-/** The files at `repoDir` whose bytes are those of a test the request writes in a loki-test fence, which `loki start` counts as written by the request (engine10/stages/seal.ts oldTests). None when the fences cannot be used,
- *  and none when one of them is missing or holds other bytes: the request asks for all of its tests, and the one that was left out or edited may be the one that shows the change is wrong. */
-export function taskTests(task: string, repoDir: string): string[] {
-  const fences = extractTestFences(task);
-  if (fences.length === 0 || fenceProblem(fences, [repoDir]) !== null) return [];
-  const held = fences.map((f) => ({ path: posix.normalize(f.path), body: f.body })).filter((f) => { try { return readFileSync(join(repoDir, f.path)).equals(Buffer.from(f.body)); } catch { return false; } }).map((f) => f.path);
-  return held.length === fences.length ? held : [];
 }
 
 // WHO WROTE THE LINE (#891). A Check line or a loki-test fence is the owner's test only when a person other than the change's author and committers wrote it,
