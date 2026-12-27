@@ -42,6 +42,7 @@ export function mount(ctx: RouteCtx): void {
     if (item && outsideItem(db, item, tenantOf(db, repo || null))) return no(c, "this run token is for another organisation's work", "repo_not_in_org", 403);
     const org = a && a.kind !== "owner" && a.orgId ? a.orgId : (tenantOf(db, repo || null) ?? "");
     const on = !!ctx.sqlite && switchOn(ctx.sqlite, org, "choose_model");
+    if (b["peek"] === true) return c.json({ on }); // a run asks this first, and reads its files only where the answer is yes
     let repoRows: LevelRow[] = [], orgRows: LevelRow[] = [];
     const kind = text(b["kind"]) || null;
     let agreement: ChooseIn["agreement"];

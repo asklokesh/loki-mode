@@ -858,14 +858,15 @@ mkdir -p "$T/kind-repo/docs"; printf '# Install\nRun the installer.\n' > "$T/kin
 git -C "$T/kind-repo" init -q; git -C "$T/kind-repo" add docs/install.md; git -C "$T/kind-repo" -c user.name=t -c user.email=t@t commit -qm one
 CK="$(cd "$ROOT/loki-ts" && env -u LOKI_ROUTER -u LOKI_SESSION_MODEL -u LOKI_MODEL_OVERRIDE -u LOKI_MODELS -u LOKI_CONTROL HOME="$T/choose-home" CH_REPO="$T/kind-repo" bun -e '
 const { chooseAtStart } = await import("./src/runner/router/choose_start.ts"), { resolveModelPolicy } = await import("./src/runner/router/policy.ts");
-const sent = [];
-const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => { sent.push((await r.json()).kind ?? "none"); return Response.json({ choice: { model: "sonnet", chosen: false, from: "usual", because: "made up" } }); } });
+const sent = []; let on = true;
+const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (r) => { const b = await r.json(); sent.push(b.peek ? "peek" : b.kind ?? "none"); if (b.peek) return Response.json({ on }); return Response.json({ choice: { model: "sonnet", chosen: false, from: "usual", because: "made up" } }); } });
 const env = { ...process.env, LOKI_CONTROL_URL: `http://127.0.0.1:${hub.port}` }, policy = resolveModelPolicy({ env, adapter: "claude", runModel: "sonnet", repoDir: null, file: null });
 for (const task of ["correct the steps in docs/install.md", "acme/app#5"]) await chooseAtStart({ env, provider: "claude", repoDir: process.env.CH_REPO, runId: "r1", runModel: "sonnet", policy, task });
-console.log(sent.join(" "));
+on = false; const off = await chooseAtStart({ env, provider: "claude", repoDir: process.env.CH_REPO, runId: "r1", runModel: "sonnet", policy, task: "correct the steps in docs/install.md" });
+console.log(sent.join(" "), off.choice);
 hub.stop(true);' 2>&1)"
-[ "$CK" = "docs none" ] \
-    && ok "CHOOSE: the start sends the kind the task points at, and none for a bare reference" || bad "CHOOSE kind gave: $CK"
+[ "$CK" = "peek docs peek none peek null" ] \
+    && ok "CHOOSE: the start sends the kind the task points at, and none for a bare reference; with the switch off it asks once and reads no file" || bad "CHOOSE kind gave: $CK"
 
 # ONE-LAUNCHER: a throwaway install tree whose only bun is the bundled one, a stand-in that logs its `--version` looks and its runs.
 OL="$T/one-launcher"; mkdir -p "$OL/bin" "$OL/autonomy" "$OL/loki-ts/dist" "$OL/node_modules/@oven/bun-x/bin" "$OL/home"

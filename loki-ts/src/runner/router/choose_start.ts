@@ -63,11 +63,8 @@ export async function chooseAtStart(o: { env: Env; provider: string; repoDir: st
     const choice: Choice = { model: usual, chosen: false, from: "usual", because };
     return { policy: { ...policy, chosen: choice }, env: {}, choice };
   };
-  const kind = !pinned && o.task ? predictedKind(o.task, o.repoDir) : null;
-  const repo = githubRepoFromUrl(readOriginUrl(o.repoDir)) ?? "", practice = pinned ? [] : await practised(o.repoDir, repo);
+  const repo = githubRepoFromUrl(readOriginUrl(o.repoDir)) ?? "";
   const body = {
-    ...(kind ? { kind } : {}),
-    ...(practice.length ? { practice } : {}),
     repo,
     run: o.runId,
     usual,
@@ -76,11 +73,21 @@ export async function chooseAtStart(o: { env: Env; provider: string; repoDir: st
   };
   let choice: Choice;
   try {
-    // the limit every start question to a Hub has (e10ext/budget_cap.ts askHub); asked once
-    const r = await fetch(`${url.replace(/\/+$/, "")}/v1/choose`, { method: "POST", headers: { ...hubHeaders(env, url), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
+    // the limit every start question to a Hub has (e10ext/budget_cap.ts askHub)
+    const ask = (more: object) => fetch(`${url!.replace(/\/+$/, "")}/v1/choose`, { method: "POST", headers: { ...hubHeaders(env, url!), "content-type": "application/json" }, body: JSON.stringify({ ...body, ...more }), signal: AbortSignal.timeout(5000) });
+    // The files and the practice record are read only where the switch is on, so a run with it off waits for neither.
+    let r = await ask(pinned ? {} : { peek: true });
     if (r.status === 404) return unchanged; // an older Hub
     if (!r.ok) return stay(`the Hub answered ${r.status}, so the usual model is used`);
-    choice = ((await r.json()) as { choice: Choice }).choice;
+    let said = (await r.json()) as { on?: boolean; choice?: Choice };
+    if (said.on === false) return unchanged;
+    if (said.on === true) {
+      const kind = o.task ? predictedKind(o.task, o.repoDir) : null, practice = await practised(o.repoDir, repo);
+      r = await ask({ ...(kind ? { kind } : {}), ...(practice.length ? { practice } : {}) });
+      if (!r.ok) return stay(`the Hub answered ${r.status}, so the usual model is used`);
+      said = (await r.json()) as { choice?: Choice };
+    } // a Hub that does not know peek has answered with its choice
+    choice = said.choice as Choice;
   } catch {
     return stay("the Hub did not answer, so the usual model is used");
   }
