@@ -18,6 +18,7 @@ import { buildTime, firstEventMs, reconciledTotalS } from "./receipt_time.ts";
 import { changedFiles } from "../util/check_result.ts";
 import { standardsHook } from "../util/skill_checks.ts";
 import { fragmentWriterOn, scaffoldRecord, writeReleaseNoteFragment } from "../project_model/conventions.ts";
+import { taskTests } from "./verify_pr_f2p.ts";
 import { changedSinceBase, MANIFESTS, snapshotTree } from "./wall_snapshot.ts";
 
 export function registerContrib(): void {
@@ -46,6 +47,7 @@ export function registerContrib(): void {
     if (bomErr) throw bomErr;
   };
   hooks.runtimeEvidence = (task) => extractRuntimeEvidence(task) as unknown as Record<string, unknown> | null;
+  hooks.taskTests = taskTests;
   hooks.scaffold = (repoDir, baseSha, task, summary, reading) => { if (!fragmentWriterOn()) return null; const r = writeReleaseNoteFragment(repoDir, changedFiles(repoDir, baseSha), task, summary, { base: baseSha, reading }); return scaffoldRecord(r); }; // TR: a skip reason comes back as { skipped }
   hooks.standards = (p) => standardsHook(p); // D1: organisation standards packs, observed after the build and reported only
   registerModule("./status.ts", () => import("./status.ts"));

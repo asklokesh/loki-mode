@@ -269,15 +269,16 @@ async function measuredOutside(ctx: RunContext, vraw: Obj[], head: string, task:
     return read.map((c) => ({ ...c, unentered: left, ...(left === null ? {} : { alike: [...new Set(alike)] }) }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
-/** Tests that were there before the change and that it did not touch, on the base commit: one that failed there and passes now was red for what the change repairs. */
-async function oldTests(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; other?: OtherCode }, task: string, rawDiff: readonly string[], at?: string): Promise<Candidate[]> {
+/** Tests the session of the change did not write, on the base commit: those that were there before it and that it did not touch, and those the request writes (`asked`, whose bytes are the request's). One that failed there and passes now was red for what the change repairs. */
+async function oldTests(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; other?: OtherCode }, task: string, rawDiff: readonly string[], at?: string, asked: readonly string[] = []): Promise<Candidate[]> {
   const touched = new Set(rawDiff.filter((_, i) => i % 2 === 1)), wall = pctx.wallFiles ?? [];
-  const tests = testsOf(vraw, [...new Set(vraw.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && String(c.name).includes(":") && !String(c.name).startsWith("full suite")).map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))].filter((f) => isTestFile(f) && !touched.has(f) && !wall.some((w) => w === f || w.endsWith(`/${f}`)))).slice(0, OLD_TESTS);
+  const tests = testsOf(vraw, [...new Set(vraw.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && String(c.name).includes(":") && !String(c.name).startsWith("full suite")).map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))].filter((f) => isTestFile(f) && (!touched.has(f) || asked.includes(f)) && !wall.some((w) => w === f || w.endsWith(`/${f}`)))).sort((a, b) => Number(asked.includes(b.path)) - Number(asked.includes(a.path))).slice(0, OLD_TESTS);
   if (tests.length === 0) return [];
   const side = sharedTestSide(rawDiff, tests.map((t) => t.path)), run = (supportFiles: SupportFile[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), headSha: head, requireAssertion: true, ...lookRuns(ctx, cs, rawDiff, head, task), served: servedLikeCheck(ctx.repoDir, ctx.runDir), supportFiles });
   // A change that touches what tests share wrote a part of every test that reads it: such a test runs without the change's code and with its shared side, and the change is its author. Where that side holds data, the test has to fail with the data of the base commit too.
   const mp = await run(side), both = side.some((f) => !CODE_FILE_EXT.test(f.path)) ? Object.keys((await run([])).runs ?? {}) : null;
-  const read = plain(testCandidates({ mp, tests: both === null ? tests : tests.filter((t) => both.includes(t.path)), ...(side.length > 0 ? { reading: "own-test", author: "change" } as const : { reading: "old-test", author: "old" } as const), ...changeFacts(ctx, cs, task, head, side.length > 0) }));
+  const seen = both === null ? tests : tests.filter((t) => both.includes(t.path)), facts = changeFacts(ctx, cs, task, head, side.length > 0), of = (l: typeof tests, by: { reading: Candidate["reading"]; author: Candidate["author"] }): Candidate[] => (l.length === 0 ? [] : plain(testCandidates({ mp, tests: l, ...by, ...facts })));
+  const read = side.length > 0 ? of(seen, { reading: "own-test", author: "change" }) : [...of(seen.filter((t) => asked.includes(t.path)), { reading: "task-check", author: "task" }), ...of(seen.filter((t) => !asked.includes(t.path)), { reading: "old-test", author: "old" })];
   return side.length > 0 ? read : measuredOutside(ctx, vraw, head, task, outsideOf(ctx.repoDir, ctx.baseSha, task, at), read, tests);
 }
 const CHANGE_TESTS = 20;
@@ -855,14 +856,16 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     // THE PROVE STAGE's scripts: a session that did not write the change wrote one for each ask, and each ran on the change and on a checkout of the base commit.
     const proveChecks = async (): Promise<Candidate[]> => { const r = o.prove as Partial<ProveRecord> | undefined, asks = r?.status === "ran" && r.base === "run" ? (r.asks ?? []).flatMap((a) => (a.result === "proved" && typeof a.base === "object" && typeof a.base.exit === "number" && a.base.exit !== NOT_RUN_HERE_EXIT ? [{ c: { item: a.id, what: a.text, ok: true, real: true as const, cmd: a.cmd_line, kind: "runner" as const }, base: a.base }] : [])) : []; if (asks.length === 0) return []; const head = asks.map((a) => a.c); return ownProofOf(head, head, asks.map(({ c, base }) => ({ item: c.item, what: c.what, ok: base.exit === 0, exit: Number(base.exit), out: base.tail, printed: base.tail })), false, 0, true, await stepJudge("separate")).candidates?.map((c) => { const a = asks.find((x) => c.id.endsWith(x.c.what.slice(0, 120))); return { ...c, beyond: beyondByText(outsideFacts()?.stated ?? [], a?.c.cmd ?? c.statement?.text ?? "", "", outsideFacts()?.prose ?? { values: ["?"], names: [] }), unentered: null }; }) ?? []; };
     // THE CHECKS FOR THE LAST RULE (util/label_gate.ts), cheapest first and no further than the first that stands: the Wall, the prove stage's scripts, the change's own tests, the steps of the kept proof script, then the tests that were there before.
+    // The tests the request writes: the task was locked before the change, except in a run that goes on from an earlier attempt, whose session could have written them into it.
+    const askedTests = existsSync(join(ctx.runDir, "continue.json")) ? [] : hooks.taskTests?.(taskText, ctx.repoDir) ?? [];
     const held: Candidate[] = [], stands = (): boolean => proofStands(held).ok;
     let gatherMemo: Promise<boolean> | null = null; const gather = (): Promise<boolean> => (gatherMemo ??= (async () => {
       const take = (cs: readonly Candidate[]): boolean => { held.push(...cs.map((c) => (c.author === "change" ? c : { ...c, beyond: c.beyond ?? "not known" as const, unentered: c.unentered ?? null }))); return stands(); }; // what nobody measured is said to be unmeasured, so the last rule holds it
       const wall = noWall ? [] : await wallChecks();
       if (take(wall) || take(await proveChecks())) return true;
       if (!ftpGate) return stands();
-      if (take((await own())?.candidates ?? []) || take((await ftp()).candidates)) return true;
-      return take(await timed("tests from before the change on the base commit", async () => oldTests(ctx, vraw, pctx, head, await csOf(), taskText, rawDiff)));
+      if (take((await own())?.candidates ?? []) || take((await ftp()).candidates.filter((c) => !askedTests.some((f) => c.id === f || c.id.startsWith(`${f} > `))))) return true;
+      return take(await timed("tests from before the change on the base commit", async () => oldTests(ctx, vraw, pctx, head, await csOf(), taskText, rawDiff, undefined, askedTests)));
     })());
     const exoProof = hasExogenousProof(vraw, pctx), there = alreadyOk || (exoProof && !unshown(o)); // `there`: for a claim that the work was already done only, FC-16: an executed pass that no agent of this run wrote (TEN-GATES-02, D104). It also passes without a change, so it never shows one
     const pinLift = !isOff(process.env["LOKI_E10_DEFECT_PIN"]); // on by default, =0 opts out: lifts the cap only for the exact pinned file:line of a pure value replacement; the rewritten file never counts as proof and the receipt note is always on

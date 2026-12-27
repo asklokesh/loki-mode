@@ -11,6 +11,7 @@ export interface Hooks {
   wall?: { snapshotTree(repoDir: string, signal: AbortSignal): Promise<string | null>; changedSinceBase(repoDir: string, baseSha: string): string[] | null; manifests: RegExp };
   sealed?(runDir: string, receipt: { run_id: string; provider: string; model: string; receipt_sha256: string; cost?: { per_model?: Record<string, unknown> } }): void; // after the receipt files are final; failures never reach the seal
   runtimeEvidence?(task: string): Rec | null;
+  taskTests?(task: string, repoDir: string): string[]; // the files that hold, byte for byte, a test the request writes; an empty slot credits them to the change
   scaffold?(repoDir: string, baseSha: string, task: string, summary: string, reading?: TaskReading): Rec | null; // zero-model release-note fragment, run once on the implemented tree right before the first verify; null when off or nothing written
   standards?(p: { repoDir: string; runDir: string; baseSha: string; budgetS: number; changed: () => string[]; emit: (type: string, data: Rec) => void }): Promise<void> | null; // D1 standards packs: after the build, right before seal; null (synchronously, nothing awaited) when no pack is configured; reported only (events), never an output, the verdict or the label
 }

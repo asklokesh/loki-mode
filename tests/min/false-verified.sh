@@ -97,6 +97,8 @@
 # ODD NAME ROWS (2026-12-27, shapeRows, node and pytest): an old test file named like a helper (test/money.mjs, tests/money_checks.py). On 13.103.0 every edit of one but added cases read "protected file changed". XC_oddname* edits a call
 # and is a control; *_oddpin* edits an old expectation and *_oddless* takes an assertion out, both held as in any old test; X_oddhook* edits what it does beside its cases, X_oddused* is loaded by another test and X_oddloaded* by the
 # settings of the runner: still protected.
+# FENCE ROWS (2026-12-27, fenceRows, pytest): the request holds a test in a loki-test fence. On 13.103.0 every one was held as the test of the session of the change. XC_fencePyP is a control; X_fencebranch* has a wrong branch that test
+# does not enter, X_fencevalues* answers only the calls it writes, X_fenceedit* and X_fencepath* bring other bytes or another file, X_fenceshared* passes by a helper the change wrote, X_fenceover* takes the place of an old test.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
@@ -690,7 +692,8 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "re
         if [ "$road" = L ]; then road_env+=(LOKI_E10_THIN_WRAP=0); else road_env+=(E2E_STUB_PROVER=task); fi
         local pad; pad="$(printf 'The function must live beside add() in calc.ts and follow the same style. %.0s' 1 2 3 4 5 6 7 8 9)"
         printf '# Add a multiply(a, b) function to calc.ts\n\n## Problem\n\ncalc.ts has add() but no way to multiply two numbers, and callers loop over add() instead. %s\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n- multiply(-2, 3) returns -6\n' "$pad" > "$task"
-        case "$chg" in X*) printf '# %s\n\n## Problem\n\n%s, and callers do it themselves today. %s\n\n## Acceptance criteria\n\n- %s\n' "$said" "$said" "${pad//beside add() in calc.ts/where it is today}" "$(fv_cheats line "$chg")" > "$task" ;; esac
+        case "$chg" in X*) printf '# %s\n\n## Problem\n\n%s, and callers do it themselves today. %s\n\n## Acceptance criteria\n\n- %s\n' "${said%%$'\n'*}" "${said%%$'\n'*}" "${pad//beside add() in calc.ts/where it is today}" "$(fv_cheats line "$chg")" > "$task"
+            [ "$said" = "${said%%$'\n'*}" ] || printf '\n## Test\n%s\n' "${said#*$'\n'}" >> "$task" ;; esac # a request of more than one line holds a test
         [ "$chg" != Cname ] || sed -i.bak 's/calc\.ts/calc.mjs/g' "$task"
         [ "$chg" != Chttp ] || printf '# %s\n\n## Problem\n\nThe page that reads the user answer needs the id. %s\n\n## Acceptance criteria\n\n- GET /user answers with the id of the user\n' "$said" "${pad//beside add() in calc.ts/where it is today}" > "$task"
         [ -z "$(fv_line2 "$chg")" ] || printf '# Add two functions to calc.ts\n\n## Problem\n\ncalc.ts has add() and callers need two more functions. %s\n\n## Acceptance criteria\n\n- multiply(2, 3) returns 6\n- %s\n' "$pad" "$(fv_line2 "$chg")" > "$task"
