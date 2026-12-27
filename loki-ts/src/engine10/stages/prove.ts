@@ -31,7 +31,7 @@ import { resumeForProve } from "../../util/conflict_resume.ts";
 import { ISSUE_FINISH_LINE, STAGE_BUDGETS, taskBlock, taskWording, type Obj, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult } from "../types.ts";
 import { ENTRY_PATH_PROOF_LINE, entryPathProofOn, OLD_RECORD_PROOF_LINE, PROOF_SCRIPT_LINE } from "../../e10ext/context.ts";
 import { repoCardOn, SETUP_FIRST_LINE, SETUP_REUSE_LINE } from "../../e10ext/repomemory.ts";
-import { PROOF_SCRIPT, PROVES_NOTHING_FIX, SETUP_FILE } from "../proof_rerun.ts";
+import { type AskedCall, PROOF_SCRIPT, PROVES_NOTHING_FIX, SETUP_FILE, type TellingCall } from "../proof_rerun.ts";
 
 const off = (v: string | undefined): boolean => /^(0|off|false|no)$/i.test((v ?? "").trim());
 const num = (v: string | undefined, d: number): number => { const n = Number((v ?? "").trim()); return (v ?? "").trim() !== "" && Number.isFinite(n) && n > 0 ? n : d; };
@@ -546,6 +546,12 @@ export function putBackTree(repoDir: string, baseSha: string, pre: ReturnType<ty
     const restored = paths.filter((p) => existsSync(join(repoDir, p))); return { restored, created: paths.filter((p) => !restored.includes(p)) };
   } catch { return { restored: [], created: [] }; }
 }
+/** VALUE ASK. `asked` goes to proof_rerun.ts valueSteps; `left`: acceptance lines no reader found a call for, said on the receipt. */
+export interface ValueAskRun { asked: AskedCall[]; left: string[]; notes: string[]; iterationIds: string[]; seconds: number }
+export interface ValueAskOpts { issue: string; lines: readonly string[]; /** the commit the change is read against */ baseSha: string; /** choose a call for each acceptance line too: the first round only */ own: boolean; signal: AbortSignal }
+/** `k` readers, on brief 1 and 2 in turn, answer each call, and in the first round each chooses one call per acceptance line, which Loki then runs (runCalls). Where every answer to a call is against the change,
+ *  one fresh reader on the other brief is asked before anyone is told. No reader sees another's answer, and none is told that the change disagrees. */
+export async function runValueAsk(ctx: RunContext, o: ValueAskOpts, calls: readonly TellingCall[], k = 2): Promise<ValueAskRun> { throw new Error(`not built: ${ctx.runId}, ${o.lines.length} lines, ${calls.length} calls, ${k} readers`); }
 export const UNDECIDED_FILE = "loki-undecided.txt";
 /** THE ONE ASK for a value that tells the change from a near neighbour of it. A new session, in an empty directory: it gets the request, what the neighbour does instead and the checks another session
  *  wrote, and never the change. A check it takes out is put back. `undecided`: the neighbours it says the request does not rule out. */

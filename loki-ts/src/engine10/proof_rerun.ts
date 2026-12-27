@@ -1473,6 +1473,54 @@ export async function neighboursAlike(repoDir: string, runDir: string, baseSha: 
   const outside = outsideOf(repoDir, baseSha, task); if (!outside || (await neighboursOf(outside.marked.files)).length === 0) return [];
   return (await proofWithoutChange(repoDir, runDir, baseSha, head, outside.marked.files.map((f) => ({ path: f.path, added: f.base === null })), (loadProfile(repoDir)?.commands ?? []).filter((c) => c.kind === "build").slice(0, 1).map((c) => ({ cmd: c.cmd, cwd: "." })), signal, process.env, { judge: (() => { throw new Error("not read"); }) as StepJudge, outside, alikeOnly: true }))?.alike ?? [];
 }
+// ---- VALUE ASK: Loki picks calls that tell the change from its wrong twins, readers that never see the change say what each must give, and an agreed answer is one more step of the proof script. ----
+/** What the proof author leaves beside its proof: a script that sources the helper and names each call with `loki_call <item> <command...>`. The command stands by itself (it starts what it needs, from
+ *  $LOKI_REPO), reaches the product and prints only what that gives, as JSON when it is a value of a program, so a text keeps its quotes. */
+export const PROBE_SCRIPT = "loki-probe.sh";
+/** The one line loki_call writes to the result file, `LOKI-PROOF <token> CALL <json>`: this record, each text in base64 (`argv` joined with NUL as in a RAN line). loki_value writes the same with `what` and
+ *  `rule`; runProofScript makes RAN, PROVED or FAILED and MORE lines of those with obeys, before anything is masked or counted, so no reader of a run learns a new line and the script never judges. */
+export interface CallLine { item: string; exit: number; cwd: string; argv: string; out: string; err: string; what?: string; rule?: string }
+/** A command as its words, and its folder in the repository ("" for the root). The checkout's own path is written $LOKI_REPO, so one call is the same in each copy. */
+export interface ProductCall { item: string; argv: string[]; cwd: string }
+/** What a call gave. `out` is compared whole, but for the line end after it; `err` is for a person and never compared. */
+export interface CallResult { exit: number; out: string; err: string }
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+/** A value inside a result: the result itself is { at: [] }. */
+export type Term = { value: Json } | { at: (string | number)[] } | { sum: Term } | { min: Term } | { max: Term } | { length: Term } | { minus: [Term, Term] };
+/** What a result must obey: the closed list Loki can run, in no language of the product. `is` compares value and type whole (key order alone is free). `every`: each element obeys. `fails`: the call ends with
+ *  an error that is no start failure, and prints `says` when given; every other rule needs exit 0. A number is never compared with a text, and what cannot be worked out does not obey, under `not` too. */
+export type Rule = { is: Json } | { type: "number" | "whole number" | "text" | "true or false" | "list" | "object" | "null" } | { term: Term; op: "==" | "!=" | "<" | "<=" | ">" | ">="; to: Term } | { matches: string } | { contains: Json } | { every: Rule } | { all: Rule[] } | { any: Rule[] } | { not: Rule } | { fails: true; says?: string };
+/** A wrong program Loki builds, or a place of the change no standing check reaches. The first four are copies a call is run in; "branch" is told by a call that enters it, "name" by one that calls the function. */
+export interface Twin { kind: "base" | "stand-in" | "example" | "neighbour" | "branch" | "name"; /** as the receipt names it: a neighbour's `name`, a branch's site */ name: string }
+/** One call to ask a value for. It holds what the change gave, so it never goes into a brief: a reader gets askable(call). */
+export interface TellingCall extends ProductCall { id: string; onChange: CallResult; /** what each copy gave, null when it gave no result there */ on: { twin: Twin; got: CallResult | null }[]; tells: Twin[]; /** It alone tells the base, the stand-in and the example-only copy, so its step can stand by itself in label_gate.ts */ stands: boolean }
+export interface TellingCalls { calls: TellingCall[]; /** twins and places no call tells */ open: Twin[]; /** how many calls the probe made, and how many of them gave two results on one tree and are not asked */ tried: number; flickered: number; /** why nothing could be measured */ why?: string }
+/** The part of a call a reader may see. Null when it would show a result: comments are taken out, and a call whose text still holds the change's result (more than one word or number) is not asked. */
+export interface AskableCall extends ProductCall { id: string; onChange?: never; on?: never; tells?: never }
+/** `rule` null: the request does not decide. `cite`: the request's own words the answer rests on; `line`: where Loki found them, null when it did not, and the answer then counts as undecided. */
+export interface ReaderAnswer { reader: number; /** which brief of stages/blind.ts */ brief: 1 | 2; call: string; rule: Rule | null; cite: string; line: number | null }
+/** One call with every answer to it. `own`: a reader chose it for an acceptance line, without the change. */
+export interface AskedCall { call: TellingCall; own?: { reader: number; item: string }; answers: ReaderAnswer[]; /** the fresh reader's, asked only when every one of `answers` is against the change */ again?: ReaderAnswer }
+export interface ValueStep { /** letters, not digits: checkKey reads every number as one, and two steps of one name would not be told apart */ name: string; call: ProductCall; item: string; rule: Rule; what: string; /** false: two readings with a cited line say the change is wrong, and the step fails on it */ agrees: boolean }
+/** `held`: each keeps the label below VERIFIED and names the call and the answers (a reader is against and no second one agrees). `undecided`: neighbours the request does not decide, for proof_author.undecided. */
+export interface ValueSteps { steps: ValueStep[]; held: string[]; undecided: string[]; notes: string[] }
+const notBuilt = (...of: unknown[]): never => { throw new Error(`not built (${of.length})`); };
+/** Whether a result obeys a rule. Pure. */
+export function obeys(rule: Rule, got: CallResult): boolean { return notBuilt(rule, got); }
+/** A rule read from a session's answer; null for any other shape. Pure. */
+export function readRule(raw: unknown): Rule | null { return notBuilt(raw); }
+/** Runs the kept probe on the change (twice), on the base, stand-in, example-only and neighbour copies, and on the change with its branches marked. Returns the smallest set of calls that tells what the kept
+ *  proof (`head`) leaves open, one that `stands` first. `known`: calls already asked, not returned again. Builds each copy with proofWithoutChange's own `once`. Never throws. */
+export async function tellingCalls(repoDir: string, runDir: string, baseSha: string, head: ProofRerun, task: string, known?: readonly ProductCall[], signal?: AbortSignal): Promise<TellingCalls> { return notBuilt(repoDir, runDir, baseSha, head, task, known, signal); }
+/** The same runs for calls a reader chose. A call that does not start on the change comes back with why, and is no answer. */
+export async function runCalls(repoDir: string, runDir: string, baseSha: string, calls: readonly ProductCall[], task: string, signal?: AbortSignal): Promise<{ calls: TellingCall[]; dropped: { call: ProductCall; why: string }[] }> { return notBuilt(repoDir, runDir, baseSha, calls, task, signal); }
+export function askable(call: TellingCall): AskableCall | null { return notBuilt(call); }
+/** The answers as steps. Every reader with the change: one step that asks all their rules. All against, the fresh reader too, each with a cited line: the step stands and fails. Anything else: no step; with an
+ *  answer against among them, `held`. Pure. */
+export function valueSteps(asked: readonly AskedCall[]): ValueSteps { return notBuilt(asked); }
+/** The proof script with Loki's steps in one marked block after it, in place of an earlier block: the author's text runs in ( ), since it may end in `exit`, and the script exits as that did. Each step is
+ *  `loki_value <item> "<name>: <what>" '<rule>' <command...>`, so the product's own command is what the last rule reads. Null when bash cannot parse the result. */
+export function withValueSteps(script: string, steps: readonly ValueStep[]): string | null { return notBuilt(script, steps); }
 /** Runs the kept proof script in a copy of the checkout without the change (see the block comment above). `revert`: the change's non-test files, each with
  *  whether the change added it. An added file STAYS in the copy: removing it would make any step that touches it fail, which shows that the file exists
  *  and nothing about behaviour; only a change that adds files and nothing else has them taken out, and the last rule reads what is missing then. The files the

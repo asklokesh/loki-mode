@@ -17,6 +17,7 @@ import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts";
 import { FIX_RUN_HEAD } from "../sizing.ts";
 import { CONTINUE_HEAD, LEFT_HEAD } from "../../util/work_record.ts";
 import { taskBlock, type SessionRunner } from "../types.ts";
+import type { AskableCall, ProductCall, ReaderAnswer } from "../proof_rerun.ts";
 
 export type Writer = 1 | 2;
 export const BLIND_NAME = /^(?:test_)?loki_?blind_?(\d+)(?!\d)/i;
@@ -227,3 +228,15 @@ export function keepBlind(dir: string, files: readonly BlindFile[]): void {
     writeFileSync(to, f.text, { mode: 0o600 });
   }
 }
+/** VALUE ASK: a reader answers in this file of its folder, one JSON line each: {"call": "<id>", "rule": <Rule or null>, "cite": "<the request's words>"}, or for a call of its own choosing
+ *  {"item": "<acceptance line>", "argv": [...], "cwd": "", "rule": <Rule>, "cite": "..."}. {"value": x} is read as {"rule": {"is": x}}. */
+export const ANSWERS_FILE = "loki-answers.jsonl";
+/** `calls`: what askable() let through, so no result can be handed in. `lines`: the acceptance lines it chooses one call each for, [] for a fresh reader. */
+export interface ReaderInput extends Omit<BlindInput, "runners"> { reader: number; calls: readonly AskableCall[] }
+export interface ReaderSaid { answers: ReaderAnswer[]; own: { call: ProductCall; answer: ReaderAnswer }[]; /** lines it left without a call */ left: number[]; failed: string | null; model: string; seconds: number }
+/** The brief: writeBlind's request, base files, names and signatures and ANGLE, and the calls. It says that no answer is an answer: null when the request does not decide. */
+export function readerBrief(o: ReaderInput): string { throw new Error(`not built: reader ${o.reader}`); }
+/** The answers file as answers. A call Loki did not ask about, a rule it cannot run and a cite the request does not hold decide nothing. Pure. */
+export function readAnswers(text: string, o: Pick<ReaderInput, "reader" | "writer" | "request" | "lines" | "calls">): Pick<ReaderSaid, "answers" | "own" | "left"> { throw new Error(`not built: reader ${o.reader}, ${text.length}`); }
+/** One reader session: the folder, the model and the closed tools of writeBlind. */
+export async function askReader(o: ReaderInput): Promise<ReaderSaid> { throw new Error(`not built: reader ${o.reader}`); }
