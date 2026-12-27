@@ -678,7 +678,7 @@ jobs:
               print("Cost: $%.2f." % usd if type(usd) in (int, float) else "Cost: unknown.")
               held = last.get("held_by")
               if isinstance(held, list):
-                  kinds = sorted({k for k in (str(obj(h).get("kind") or "") for h in held) if re.fullmatch(r"[A-Za-z0-9_-]{1,48}", k)})
+                  kinds = sorted({k for k in (str(obj(h).get("kind") or "") for h in held) if re.fullmatch(r"[A-Za-z0-9 ,_-]{1,64}", k)})
                   print("Held by: %s." % (", ".join(kinds) or "nothing"))
               else:
                   print("Held by: unknown.")
