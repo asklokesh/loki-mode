@@ -73,10 +73,12 @@ const kindAt = (path: string): "none" | "file" | "dir" | "other" => { try { cons
 
 /** --agents: prints the agent files the record supports; --write puts them under .claude/agents/ and replaces only Loki's own. */
 async function agentsOf(a: LevelsAnswer, write: boolean, repoDir: string, env: NodeJS.ProcessEnv, out: (s: string) => void): Promise<number> {
-  const { agentFiles, AGENT_HEAD } = await import("../measures/evidence.ts"), { checkerModels } = await import("../runner/router/policy.ts");
-  const files = agentFiles(a.rows, Object.values(checkerModels(env, "claude", "")).map((x) => x.model));
+  const { agentFiles, AGENT_HEAD } = await import("../measures/evidence.ts"), { checkerModels, resolveModelPolicy } = await import("../runner/router/policy.ts");
+  const top = checkoutTop(repoDir), policy = resolveModelPolicy({ env, adapter: "claude", runModel: "", repoDir: top });
+  if ("error" in policy) { out(`nothing was written: ${policy.error}`); return 2; } // which models check the work is not known
+  const files = agentFiles(a.rows, [checkerModels(env, "claude", ""), policy.checker].flatMap((c) => Object.values(c)).map((x) => x.model));
   if (!files.length) { out("nothing to write: the record chose no model for any kind of change."); return 0; }
-  const top = checkoutTop(repoDir), folder = join(top, ".claude", "agents");
+  const folder = join(top, ".claude", "agents");
   if (!write) {
     for (const f of files) out(`.claude/agents/${f.name}.md\n\n${f.text}`);
     out("Nothing was written. Add --write to write these files.");
@@ -137,7 +139,12 @@ export async function runMetrics(argv: readonly string[], env: NodeJS.ProcessEnv
     evidenceLines(e).forEach(out);
     return 0;
   };
-  if (o.agents && !o.scope.repo) { const own = originRepo(repoDir); if (url && own) o.scope.repo = own; }
+  if (o.agents) { // the agents of a checkout come from its own record only
+    const own = originRepo(repoDir), other = o.scope.repo && o.scope.repo.toLowerCase() !== own;
+    if (o.write && other) { err(`loki metrics: --write puts agents in this checkout, and it is not ${o.scope.repo}`); return 2; }
+    if (url && !own && !o.scope.repo) { out("nothing to write: this folder has no GitHub origin, so its own record cannot be read from the Hub."); return 0; }
+    if (url && own && !o.scope.repo) o.scope.repo = own;
+  }
   if (url) {
     const base = url.replace(/\/+$/, ""), q = new URLSearchParams({ from: o.period.from, to: o.period.to, ...(o.scope.repo ? { repo: o.scope.repo } : {}), ...(o.kind ? { kind: o.kind } : {}) });
     try {

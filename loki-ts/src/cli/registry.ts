@@ -255,6 +255,7 @@ export const REGISTRY: readonly CmdSpec[] = [
       sub("share", "Share a receipt", { positionals: [runId] }),
       sub("card", "Write the receipt as a card to share: SVG, PDF and text", { positionals: [runId], flags: [str("--out", "<dir>", "A new or empty folder for the files (default ./loki-card-<run-id>)"), bool("--no-repo", "Leave the repository name out"), bool("--no-ask", "Leave out what was asked"), bool("--no-cost", "Leave the cost out")] }),
       sub("md", "Print a Markdown summary of a receipt", { positionals: [runId] }),
+      sub("line", "Say which run, request and acceptance lines a line of code came from", { positionals: [{ name: "path:line", type: "string" }] }),
       sub("files", "Write the proof as files: the readable page, the signed statement and the pictures", { positionals: [runId] }),
       sub("bundle", "Write a self-verifying receipt bundle", { positionals: [runId] }),
     ],

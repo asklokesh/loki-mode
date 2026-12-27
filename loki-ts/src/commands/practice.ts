@@ -8,7 +8,7 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { ATTEMPT_EXCLUDES, assertScrubbedEnv } from "../features/attempts.ts";
 import { originRepo } from "../integrations/delivery.ts";
-import { resolveClaudeModel } from "../util/claude_model.ts";
+import { catalogTierRank, resolveClaudeModel } from "../util/claude_model.ts";
 import { withholdGithubTokens } from "../runner/github_token.ts";
 import { readEvents } from "../engine10/events.ts";
 import { finishedRun, finishedRuns, otherBands } from "../runner/router/cost_preview.ts";
@@ -221,6 +221,8 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
     models = [...new Set((rest.splice(at, 2)[1] ?? "").split(",").map((m) => m.trim()).filter(Boolean).map((m) => resolveClaudeModel(m)))];
     if (models.length < 2 || models.some((m) => m.startsWith("-"))) return (err(`loki practice: --models takes two or more models, as --models a,b\n${USAGE}`), 2);
   }
+  const unknown = (deps.env["LOKI_PROVIDER"] || "claude") === "claude" ? models?.find((m) => catalogTierRank(m) === null) : undefined;
+  if (unknown !== undefined) return (err(`loki practice: ${clean(unknown)} is not a model Loki knows, so nothing was started\n`), 2);
   const verb = rest[0] === "status" || rest[0] === "stop" ? rest.shift() : null;
   let asked = !verb && /^\d+$/.test(rest[0] ?? "") ? Number(rest.shift()) : null;
   const named = rest.shift();
@@ -256,7 +258,7 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
     return follow ? followPractice(dir, out) : 0;
   };
   // A practice that died before its end is gone on with: only the changes with no row are built, after the price of what is left and a yes.
-  if (job && job.ended_at === null && job.stopped_at === null && (asked === null || asked === job.asked) && (!fill || job.unreviewed.length > 0) && (models === null || models.join() === job.models?.join())) {
+  if (job && job.ended_at === null && job.stopped_at === null && (asked === null || asked === job.asked) && (!fill || job.unreviewed.length > 0) && (models === null ? !job.models || asked === null : models.join() === job.models?.join())) {
     const done = rowsOf(dir, job).length;
     const left = unitsOf(job).filter((u) => !existsSync(join(dir, u.file)));
     out(`The last practice stopped before its end at ${done} of ${unitsOf(job).length}.\n`);

@@ -86,6 +86,7 @@ export async function chooseAtStart(o: { env: Env; provider: string; repoDir: st
   }
   if (!choice || typeof choice.model !== "string") return stay("the Hub's answer could not be read, so the usual model is used");
   if (choice.from === "off") return unchanged;
+  if (pinned && !sameModel(choice.model, usual)) return stay("this run is pinned to it, and the Hub named another");
   if (!choice.chosen || sameModel(choice.model, usual)) return { policy: { ...policy, chosen: choice }, env: {}, choice };
   // the Hub's word is checked here: only a model this run offered, and never one that checks its work
   if (!body.runnable.some((m) => sameModel(m, choice.model))) return stay("the Hub named a model this run may not use, so the usual model is used");

@@ -35,6 +35,7 @@ import { takePubkey } from "../engine10/keys_cmd.ts";
 import { labelWords } from "../engine10/output.ts";
 import { kidOf } from "../util/receipt_signer.ts";
 import { slugOnHost } from "../util/code_host.ts";
+import { readOriginUrl } from "../util/engine_origin.ts";
 import { RUN_TRAILER_FORMAT, runTrailerIds, safeGitSpawn } from "../util/safe_git.ts";
 import { stripInvisible } from "../util/redact.ts";
 import { CARD_SHOW_DEFAULT, cardOf, cardPlain, cardSvg, cardText, type CardCheck, type CardShow, type ReceiptCard } from "../util/receipt_card.ts";
@@ -659,7 +660,7 @@ async function verifyPrReceipt(args: readonly string[]): Promise<number> {
 }
 
 const LINE_USAGE = "Usage: loki receipt line <path>:<n>\nWhich run wrote this line of code, the request it served and the run's acceptance lines. Read only, no model.\n";
-type LineReceipt = { run_id: string; facts: Record<string, unknown>; integrity: string; outcome: string; request: string | null; pr: string | null };
+type LineReceipt = { run_id: string; facts: Record<string, unknown>; integrity: string; outcome: string; request: string | null; pr: string | null; /** why nothing of the receipt is repeated */ withheld?: string };
 
 /** The receipt of run <id> as this repository keeps it (its own runs and those of its worktrees), checked as `loki verify` checks it. */
 async function storedLineReceipt(top: string, id: string): Promise<LineReceipt | null> {
@@ -672,7 +673,11 @@ async function storedLineReceipt(top: string, id: string): Promise<LineReceipt |
   const title = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["title"];
   const pr = events.findLast((e) => e.type === "run.completed")?.data["pr_url"];
   const request = issue ? `https://${process.env["GH_HOST"] ?? "github.com"}/${issue.repo}/issues/${issue.number}` : typeof title === "string" && title ? clean(title) : null;
-  return { run_id: id, facts, integrity: check.integrity, outcome: check.outcome, request, pr: typeof pr === "string" && pr ? clean(pr) : null };
+  // a folder LOKI_DIR names may hold the runs of any repository
+  const own = slugOnHost(readOriginUrl(top)), named = String(facts["repo"] ?? "");
+  const theirs = process.env["LOKI_DIR"] && own && own.toLowerCase() !== (/^[\w.-]+\/[\w.-]+$/.test(named) ? named : slugOnHost(named))?.toLowerCase();
+  const withheld = check.integrity === "TAMPERED" ? "Its receipt does not check" : theirs ? "Its receipt is not one of this repository but of another repository, or names none" : check.integrity === "UNCHECKED" ? "Its receipt could not be checked here" : null;
+  return { run_id: id, facts, integrity: check.integrity, outcome: check.outcome, request, pr: typeof pr === "string" && pr ? clean(pr) : null, ...(withheld ? { withheld } : {}) };
 }
 
 /** The receipt comment of pull request #n. Anyone can write a comment, so only a record signed by a key on this machine, for this repository (and for the
@@ -704,7 +709,7 @@ async function prLineReceipt(top: string, n: string, ids: readonly string[]): Pr
 
 function printLineReceipt(r: LineReceipt): void {
   const out = [`run: ${r.run_id}`, `receipt: ${r.integrity}`];
-  if (r.integrity === "TAMPERED") out.push(`Its receipt does not check, so nothing in it is repeated. See: loki verify ${r.run_id}`);
+  if (r.withheld) out.push(`${r.withheld}, so nothing in it is repeated. See: loki verify ${r.run_id}`);
   else {
     const rows = Array.isArray(r.facts["issue_acceptance"]) ? r.facts["issue_acceptance"].map(obj) : [];
     out.push(`label: ${labelWords(currentLabel(r.outcome as Parameters<typeof currentLabel>[0]))}`);

@@ -9,6 +9,7 @@ import { CATEGORIES } from "../ship/change.ts";
 import { catalogTierRank, resolveClaudeModel } from "../util/claude_model.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
+import { safeGit } from "../util/safe_git.ts";
 import { kindName, usdText, type LevelRow } from "./compute.ts";
 import { chooseBuilder, type PracticeBuild } from "./choose.ts";
 import { ALL_CHANGES, KEPT_MIN } from "./kept.ts";
@@ -53,6 +54,11 @@ function reviewSection(repoDir: string, repo: string | undefined): ReviewSection
 
 /** The repository's practice builds a run start compares: reviewed changes, built or not by one named model. The newest of a change and model counts. */
 export function practiceBuilds(repoDir: string, repo: string): PracticeBuild[] {
+  // practice files in git came with the repository, from anybody: they are not what this person ran
+  try {
+    const held = safeGit(repoDir, ["ls-files", "--", ":(icase).loki"], { stdio: ["ignore", "pipe", "ignore"] }).toLowerCase().split("\n");
+    if (held.some((f) => f === ".loki" || f === ".loki/practice" || f.startsWith(".loki/practice/"))) return [];
+  } catch { /* not a git checkout: nothing came with it */ }
   const dir = practiceDir(repoDir, repo), newest = new Map<string, PracticeBuild>();
   // the jobs kept aside first, oldest first, so the job in hand overwrites them
   for (const at of [...list(join(dir, "past")).map((p) => join(dir, "past", p)), dir]) {
@@ -121,7 +127,7 @@ export function evidenceLines({ review_eval: r, practice: p }: Evidence): string
 }
 
 /** The line that marks an agent file as Loki's own, first inside its front matter: a later run replaces only a file that starts so. */
-export const AGENT_HEAD = "---\n# written by loki metrics --agents\n";
+export const AGENT_HEAD = "---\n# written by loki metrics --agents, which replaces this file; remove this line to keep your own changes\n";
 const KIND_IS: Readonly<Record<string, string>> = { docs: "documentation files", tests: "tests, and nothing that runs outside them", dependencies: "dependency manifests and lock files", schema: "the database schema and its migrations", "user-interface": "user interface files (styles, markup, components)", code: "code that runs" };
 export interface AgentFile { name: string; kind: string; model: string; text: string }
 

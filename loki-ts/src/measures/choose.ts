@@ -39,6 +39,12 @@ function decide(i: ChooseIn): Choice {
     { from: "organization", of: null, rows: all(i.orgRows) },
   ] as const;
   for (const { from, of, rows } of scopes) {
+    // the usual model's rows alone compare nothing: a kind gives way to all changes, and those to practice when it has a choice
+    if (usual && from === "repository" && !rows.some((r) => r.enough && usable(r.model) && resolveClaudeModel(r.model) !== usual)) {
+      if (of) continue;
+      const p = byPractice(i.practice ?? [], usual, usable);
+      if (p.choice) return p.choice;
+    }
     if (from === "organization" && usual) { // practice is this repository's own, read only when its pull requests could not compare
       const p = byPractice(i.practice ?? [], usual, usable);
       if (p.choice) return p.choice;

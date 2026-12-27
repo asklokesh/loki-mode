@@ -208,7 +208,7 @@ printf 'one\n' > "$LN/repo/a.txt"; lngit add a.txt; lngit commit -q -m "by hand"
 printf 'one\ntwo\n' > "$LN/repo/a.txt"; lngit commit -q -am "loki: add" -m "Loki-Run: e10-line-r1"
 printf 'one\ntwo\nthree\n' > "$LN/repo/a.txt"; lngit commit -q -am "add (#7)"
 printf 'one\ntwo\nthree\nfour\n' > "$LN/repo/a.txt"
-ln_run() { lno="$(cd "$LN/repo" && HOME="$LN/home" LN_COMMENT="${LN_COMMENT:-$LN/pr/comment.json}" PATH="$LN/bin:$PATH" LOKI_CONTROL=0 bun --no-env-file "$ROOT/loki-ts/src/cli.ts" proof line "$@" 2>&1)"; lnc=$?; }
+ln_run() { lno="$(cd "$LN/repo" && HOME="${LN_HOME:-$LN/home}" LN_COMMENT="${LN_COMMENT:-$LN/pr/comment.json}" PATH="$LN/bin:$PATH" LOKI_CONTROL=0 bun --no-env-file "$ROOT/loki-ts/src/cli.ts" proof line "$@" 2>&1)"; lnc=$?; }
 lnrow() { # lnrow <name> <exit> <text the output holds> [text it must not hold]
     if [ "$lnc" = "$2" ] && grep -qF -- "$3" <<< "$lno" && { [ -z "${4:-}" ] || ! grep -qF -- "$4" <<< "$lno"; }; then ok "proof line: $1"; else bad "proof line: $1: rc=$lnc $lno"; fi
 }
@@ -221,6 +221,10 @@ ln_run a.txt:3; lnrow "a squash subject reads the receipt comment of its pull re
 LN_COMMENT="$LN/other/comment.json" ln_run a.txt:3; lnrow "a comment signed by a key not on this machine gives no lines" 0 "no Loki run on record wrote this line" "add returns the sum"
 ln_run a.txt:4; lnrow "an uncommitted line says so" 0 "not committed yet"
 ln_run a.txt:9; lnrow "a line that is not there is refused" 2 "a.txt"
+ln_run --contents=/etc/hosts:1; lnrow "a path that reads like an option is a path" 2 "git cannot read line 1"
+lngit remote add origin https://github.com/acme/mine.git
+LOKI_DIR="$LN/repo/.loki" ln_run a.txt:2; lnrow "a folder named by LOKI_DIR gives nothing of another repository" 0 "another repository" "add returns the sum"
+mkdir -p "$LN/nokey"; LN_HOME="$LN/nokey" ln_run a.txt:2; lnrow "a receipt that cannot be checked gives no lines" 0 "nothing in it is repeated" "add returns the sum"
 sed -i.bak 's/add returns the sum/add returns anything/' "$LN/repo/.loki/runs/e10-line-r1/receipt.json"
 ln_run a.txt:2; lnrow "a changed receipt gives no lines" 0 "TAMPERED" "add returns anything"
 

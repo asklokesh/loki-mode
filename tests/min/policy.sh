@@ -973,10 +973,17 @@ console.log("one=" + [files.length, files[0]?.name, files[0]?.model === low, fil
 console.log("barred=" + agentFiles(rows, [low]).length);
 const dir = `${process.env.T}/agents`, at = `${dir}/.claude/agents/loki-docs.md`;
 fs.mkdirSync(dir, { recursive: true });
+const { execFileSync } = await import("node:child_process"), git = (...a) => execFileSync("git", ["-C", dir, ...a], { stdio: "ignore" });
+git("init", "-q");
 let said = "";
 const real = process.stdout.write.bind(process.stdout);
 const env = { ...process.env, LOKI_CONTROL_URL: "http://127.0.0.1:1" };
 const run = async (answer, ...args) => { said = ""; process.stdout.write = (s) => (said += s, true); await runMetrics(["--by", "model", "--agents", ...args], env, async () => Response.json({ rows: answer, note: "", say: "" }), dir); process.stdout.write = real; return said; };
+const lone = await run(rows, "--write");
+console.log("noorigin=" + [lone.includes("nothing to write"), fs.existsSync(`${dir}/.claude`)].join(" "));
+git("remote", "add", "origin", "https://github.com/o/r.git");
+await run(rows, "--write", "--repo", "o/other");
+console.log("other=" + fs.existsSync(`${dir}/.claude`));
 const none = await run([row(id, "code", 9, 1)], "--write");
 console.log("none=" + [none.includes("nothing to write"), fs.existsSync(`${dir}/.claude`)].join(" "));
 await run(rows);
@@ -986,12 +993,17 @@ console.log("wrote=" + [fs.readdirSync(`${dir}/.claude/agents`).join(), fs.readF
 fs.writeFileSync(at, "---\nname: loki-docs\n---\nmine\n");
 const kept = await run(rows, "--write");
 console.log("mine=" + [fs.readFileSync(at, "utf8").endsWith("mine\n"), kept.includes("left as it is")].join(" "));
+fs.writeFileSync(`${dir}/loki.yaml`, `model_policy:\n  claude:\n    blind-writer: [${low}]\n`);
+console.log("checker=" + (await run(rows)).includes("nothing to write"));
 ' 2>&1)"
 has "agents: a choice for docs makes one agent with the chosen model and the hand-back sentence" "$AG" "one=1 loki-docs true true true"
 has "agents: a barred model is never written" "$AG" "barred=0"
 has "agents: no choice says nothing to write and writes nothing" "$AG" "none=true false"
 has "agents: without --write nothing is written" "$AG" "print=false"
 has "agents: --write writes the one file, marked as Loki's" "$AG" "wrote=loki-docs.md true"
+has "agents: with no origin there is no record of this repository, so nothing is written" "$AG" "noorigin=true false"
+has "agents: the record of another repository is never written into this checkout" "$AG" "other=false"
+has "agents: a model loki.yaml names as a checker is never written" "$AG" "checker=true"
 has "agents: a file Loki did not write is never replaced" "$AG" "mine=true true"
 
 finish

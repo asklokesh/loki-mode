@@ -63,6 +63,11 @@ console.log("same=" + ask([...of(low, 9, 10, 0.1), ...of(id, 9, 10, 1)]));
 console.log("worse=" + ask([...of(low, 7, 10, 0.1), ...of(id, 9, 10, 1)]));
 console.log("nine=" + ask([...of(low, 9, 9, 0.1), ...of(id, 9, 9, 1)]));
 console.log("unpaired=" + (ask([...of(low, 10, 10, 0.1), ...of(id, 10, 10, 1, 100)]) === ask([])));
+// one model alone in the pull requests compares nothing: practice is read; another one that was compared there is never overruled by practice
+const line = (model, kept, settled, usd, kind = "all changes") => ({ model, kind, settled, kept, kept_text: `${kept} of ${settled}`, cost_per_kept: `$${usd}`, cost_per_kept_usd: kept ? usd : null, enough: settled >= 10 });
+const both = [...of(low, 9, 10, 0.1), ...of(id, 9, 10, 1)], on = (repoRows, extra) => { const c = chooseBuilder({ on: true, pinned: null, usual: "sonnet", runnable: [low, id], never: [], repoRows, orgRows: [], ...extra }); return `${c.from} ${c.model === low ? "cheap" : "usual"}`; };
+console.log("alone=" + [on([line(id, 12, 12, 1)], { practice: both }), on([line(id, 12, 12, 1), line(low, 0, 10, 0)], { practice: both }), on([line(id, 12, 12, 1)], {})].join(", "));
+console.log("kindalone=" + on([line(id, 9, 10, 1), line(low, 10, 10, 0.1), line(id, 10, 10, 1, "docs")], { kind: "docs", agreement: { matched: 10, of: 10 } }));
 
 // --models: the price and the yes still stand, an agent is refused, and each change is built once by each model
 const fs = await import("node:fs"), p = await import("./src/commands/practice.ts"), { practiceBuilds } = await import("./src/measures/evidence.ts");
@@ -84,7 +89,17 @@ await p.runPracticeJob(p.practiceDir(cwd, "o/r"), deps(env, {
   build: async (tree, task, e) => { started.push(e.LOKI_SESSION_MODEL); const run = `${tree}-run`; fs.mkdirSync(run); fs.writeFileSync(`${run}/events.jsonl`, JSON.stringify({ v: 1, seq: 0, run: "x", ts: "2026-01-01T00:00:00Z", type: "session.started", stage: "implement", data: { session_id: "s", model: e.LOKI_SESSION_MODEL } }) + "\n"); return { usd: 0.5, seconds: 1, runDir: run }; },
 }), () => {});
 console.log(`built=${started.join() === [low, id].join()} ${practiceBuilds(cwd, "o/r").map((b) => b.model === low ? "cheap" : "usual").sort().join()}`);
+const { execFileSync } = await import("node:child_process"), git = (...a) => execFileSync("git", ["-C", cwd, ...a], { stdio: "ignore" });
+git("init", "-q");
+const mine = practiceBuilds(cwd, "o/r").length;
+git("add", "-f", ".loki/practice");
+console.log(`planted=${mine} ${practiceBuilds(cwd, "o/r").length}`);
+const jobFile = `${p.practiceDir(cwd, "o/r")}/job.json`, halted = JSON.parse(fs.readFileSync(jobFile, "utf8"));
 console.log("lines=" + p.practiceLines(p.practiceSummary(p.practiceDir(cwd, "o/r"))).filter((l) => l.startsWith("Started on")).length);
+fs.writeFileSync(jobFile, JSON.stringify({ ...halted, ended_at: null, pid: 0, started_at: "2026-01-01T00:00:00Z" }));
+await p.runPractice(["1", "o/r", "--yes", "--detach"], cwd, "github.com", deps(env), say, say);
+console.log(`plain=${JSON.parse(fs.readFileSync(jobFile, "utf8")).models === undefined}`);
+console.log("unknown=" + await p.runPractice(["1", "o/r", "--models", "haiku,not-a-model", "--yes", "--detach"], `${cwd}/none`, "github.com", deps(env), say, say));
 ' 2>&1)"
 hasp() { if grep -qF -- "$1" <<< "$P"; then ok "$2"; else bad "$2: $P"; fi; }
 hasp "same=practice cheap |" "an equal count on ten paired changes picks the cheaper model, from practice"
@@ -96,4 +111,9 @@ hasp "refused=1 2 2 false" "--models: an agent is refused, no yes starts nothing
 hasp "priced=true" "--models says how many builds are priced"
 hasp "built=true cheap,usual" "each change is built once by each named model, and both rows are read back"
 hasp "lines=2" "the report scores each model apart"
+hasp "alone=practice cheap, repository usual, repository usual" "practice is read when the pull requests hold one model only, and never overrules a model they compared"
+hasp "kindalone=repository cheap" "a kind with one model only compares nothing, so all changes are read"
+hasp "planted=2 0" "practice results committed to the repository are not this person's record and count for nothing"
+hasp "plain=true" "a start that names a number and no models never goes on with a halted --models practice"
+hasp "unknown=2" "--models refuses a model Loki does not know before anything is priced or built"
 finish

@@ -81,7 +81,7 @@ export function registerPractice(ctx: RouteCtx): void {
     if (!dir) return c.json({ error: UNKNOWN, code: "repo_unknown" }, 404);
     const summary = practiceSummary(practiceDir(dir, repo));
     const asked = Number(c.req.query("n"));
-    const n = wholeFrom1(asked) ? asked : summary?.asked;
+    const n = wholeFrom1(asked) ? asked : summary ? summary.asked / (summary.models?.length ?? 1) : undefined; // changes, not builds
     const price = n ? practicePrice(dir, n) : NO_PRICE;
     const why = whyNot(repo, summary);
     // starting: the command still lists the merged changes, so neither a job nor a refusal is there yet

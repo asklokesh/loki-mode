@@ -845,10 +845,13 @@ const ask = async (model) => { named = model; const r = await chooseAtStart({ en
 const apart = { ...policy, build: ["a-usual-model"] };
 named = policy.checker["blind-writer"].model;
 const checker = await chooseAtStart({ env, provider: "claude", repoDir: process.env.CH_REPO, runId: "r1", runModel: "sonnet", policy: apart });
-console.log([await ask("a-model-nobody-offered"), `${checker.choice?.chosen}:${checker.policy.build[0]}`].join(" "));
+const { catalogModelIds } = await import("./src/util/claude_model.ts"), { sameModel } = await import("./src/runner/router/policy.ts");
+const other = catalogModelIds("claude").find((m) => !sameModel(m, policy.build[0]) && !Object.values(policy.checker).some((c) => sameModel(c.model, m))), free = await ask(other);
+const pin = await chooseAtStart({ env: { ...env, LOKI_SESSION_MODEL_SOURCE: "explicit" }, provider: "claude", repoDir: process.env.CH_REPO, runId: "r1", runModel: "sonnet", policy });
+console.log([free, `${pin.choice?.chosen}:${pin.policy.build[0] === policy.build[0]}`, await ask("a-model-nobody-offered"), `${checker.choice?.chosen}:${checker.policy.build[0]}`].join(" "));
 hub.stop(true);' 2>&1)"
-[ "$CH" = "false:true false:a-usual-model" ] \
-    && ok "CHOOSE: a model the run did not offer, or one that checks the run, is never built with, whatever the Hub answers" || bad "CHOOSE gave: $CH"
+[ "$CH" = "true:false false:true false:true false:a-usual-model" ] \
+    && ok "CHOOSE: a model the run did not offer, or one that checks the run, is never built with, and a pin stays, whatever the Hub answers" || bad "CHOOSE gave: $CH"
 
 # CHOOSE by kind: the run start sends the kind the task points at, and none for a bare reference. Plant: choose_start.ts without the kind in the body.
 mkdir -p "$T/kind-repo/docs"; printf '# Install\nRun the installer.\n' > "$T/kind-repo/docs/install.md"
