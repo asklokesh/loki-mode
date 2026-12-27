@@ -1,6 +1,6 @@
 // Trace out (contract section 2): the run's spans as OTLP, to the collector a person set or to a folder, without ever slowing or failing a run.
-// Two adapters sit behind one small contract (TraceSink): OTLP over HTTP JSON, the open default, and a file sink that writes the same JSON lines to a
-// folder. A span is marked sent only after the sink accepted it; what a sink could not take for now is kept, and sent at the next loki start.
+// Two adapters sit behind one small contract (TraceSink): OTLP over HTTP (JSON, the open default; protobuf when the receiver answers 415 to JSON or the
+// protocol variable asks for it), and a file sink that writes the same JSON lines to a folder. A span is marked sent only after the sink accepted it; what a sink could not take for now is kept, and sent at the next loki start.
 // Nothing here is awaited inside a run except flushTrace, which waits five seconds at the end at most.
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -31,10 +31,51 @@ const RETRY_STATUS = new Set([408, 429, 502, 503, 504]);
 type Attr = string | number | boolean;
 const kv = (k: string, v: Attr) => ({ key: k, value: typeof v === "string" ? { stringValue: v } : typeof v === "boolean" ? { boolValue: v } : Number.isInteger(v) ? { intValue: String(v) } : { doubleValue: v } });
 
-/** The OTLP JSON body: one resource (service.name, service.version), one scope (with its version). */
-export function bodyOf(spans: readonly Span[]): string {
+/** The OTLP request: one resource (service.name, service.version), one scope (with its version). */
+function requestOf(spans: readonly Span[]) {
   const version = getVersion();
-  return JSON.stringify({ resourceSpans: [{ resource: { attributes: [kv("service.name", "loki"), kv("service.version", version)] }, scopeSpans: [{ scope: { name: "loki", version }, spans: spans.map((s) => ({ traceId: s.traceId, spanId: s.spanId, ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}), name: s.name, kind: 1, startTimeUnixNano: s.startUnixNano, endTimeUnixNano: s.endUnixNano, status: { code: s.ok === null ? 0 : s.ok ? 1 : 2 }, attributes: Object.entries(s.attributes).map(([k, v]) => kv(k, v)) })) }] }] });
+  return { resourceSpans: [{ resource: { attributes: [kv("service.name", "loki"), kv("service.version", version)] }, scopeSpans: [{ scope: { name: "loki", version }, spans: spans.map((s) => ({ traceId: s.traceId, spanId: s.spanId, ...(s.parentSpanId ? { parentSpanId: s.parentSpanId } : {}), name: s.name, kind: 1, startTimeUnixNano: s.startUnixNano, endTimeUnixNano: s.endUnixNano, status: { code: s.ok === null ? 0 : s.ok ? 1 : 2 }, attributes: Object.entries(s.attributes).map(([k, v]) => kv(k, v)) })) }] }] };
+}
+export const bodyOf = (spans: readonly Span[]): string => JSON.stringify(requestOf(spans));
+
+// ---- the same request as protobuf, by the field numbers of opentelemetry-proto ----
+
+function varint(v: bigint): Buffer {
+  const out: number[] = [];
+  let n = BigInt.asUintN(64, v);
+  do { out.push(Number(n & 127n) | (n > 127n ? 128 : 0)); n >>= 7n; } while (n > 0n);
+  return Buffer.from(out);
+}
+const tag = (no: number, wire: number): Buffer => varint(BigInt((no << 3) | wire));
+const sized = (no: number, ...parts: Buffer[]): Buffer => { const b = Buffer.concat(parts); return Buffer.concat([tag(no, 2), varint(BigInt(b.length)), b]); };
+const utf = (no: number, s: string): Buffer => sized(no, Buffer.from(s, "utf8"));
+const int = (no: number, v: bigint): Buffer => Buffer.concat([tag(no, 0), varint(v)]);
+const fixed = (no: number, write: (b: Buffer) => void): Buffer => { const b = Buffer.alloc(8); write(b); return Buffer.concat([tag(no, 1), b]); };
+function pbKv(no: number, a: ReturnType<typeof kv>): Buffer {
+  const v = a.value;
+  const any = "stringValue" in v ? utf(1, v.stringValue!) : "boolValue" in v ? int(2, v.boolValue ? 1n : 0n) : "intValue" in v ? int(3, BigInt(v.intValue!)) : fixed(4, (b) => b.writeDoubleLE(v.doubleValue!));
+  return sized(no, utf(1, a.key), sized(2, any));
+}
+function protoOf(spans: readonly Span[]): Buffer {
+  return Buffer.concat(requestOf(spans).resourceSpans.map((r) => sized(1, sized(1, ...r.resource.attributes.map((a) => pbKv(1, a))), ...r.scopeSpans.map((c) => sized(2,
+    sized(1, utf(1, c.scope.name), utf(2, c.scope.version)),
+    ...c.spans.map((s) => sized(2, sized(1, Buffer.from(s.traceId, "hex")), sized(2, Buffer.from(s.spanId, "hex")), ...(s.parentSpanId ? [sized(4, Buffer.from(s.parentSpanId, "hex"))] : []), utf(5, s.name), int(6, BigInt(s.kind)),
+      fixed(7, (b) => b.writeBigUInt64LE(BigInt(s.startTimeUnixNano))), fixed(8, (b) => b.writeBigUInt64LE(BigInt(s.endTimeUnixNano))), ...s.attributes.map((a) => pbKv(9, a)), sized(15, int(3, BigInt(s.status.code))))))))));
+}
+/** The value of one field of a protobuf message: its number for a varint, its bytes for a sized one; undefined when it is not there. */
+function fieldOf(b: Buffer, no: number): bigint | Buffer | undefined {
+  let at = 0;
+  const read = (): bigint => { let v = 0n; for (let shift = 0n; at < b.length; shift += 7n) { const x = b[at++]!; v |= BigInt(x & 127) << shift; if (x < 128) return v; } throw new Error("cut short"); };
+  while (at < b.length) {
+    const t = Number(read()), wire = t & 7;
+    let v: bigint | Buffer;
+    if (wire === 0) v = read();
+    else if (wire === 2) { const len = Number(read()); v = b.subarray(at, at + len); at += len; }
+    else if (wire === 1 || wire === 5) { at += wire === 1 ? 8 : 4; continue; }
+    else throw new Error("wire");
+    if (t >> 3 === no) return v;
+  }
+  return undefined;
 }
 
 function headersOf(raw: string | undefined): Record<string, string> {
@@ -51,27 +92,45 @@ const endpointOf = (env: NodeJS.ProcessEnv): string => (env["LOKI_TRACE_ENDPOINT
 /** One line when the address comes from the older name, else null. */
 export const oldNameLine = (env: NodeJS.ProcessEnv): string | null => (!env["LOKI_TRACE_ENDPOINT"] && (env["LOKI_OTEL_ENDPOINT"] ?? "").trim() !== "" ? "LOKI_OTEL_ENDPOINT is now called LOKI_TRACE_ENDPOINT. The old name still works; please set the new one." : null);
 
-/** The spans a 2xx answer says it rejected. A body that says nothing of it rejected none. */
-function rejectedOf(body: string): number {
+/** The spans a 2xx answer says it rejected, in either encoding. A body that says nothing of it rejected none. */
+function rejectedOf(body: Buffer): number {
   try {
-    const n = Number((JSON.parse(body) as { partialSuccess?: { rejectedSpans?: unknown } } | null)?.partialSuccess?.rejectedSpans ?? 0);
+    let n: number;
+    if (body[0] === 0x7b) n = Number((JSON.parse(body.toString("utf8")) as { partialSuccess?: { rejectedSpans?: unknown } } | null)?.partialSuccess?.rejectedSpans ?? 0); // "{": JSON
+    else { const part = fieldOf(body, 1); n = Buffer.isBuffer(part) ? Number(fieldOf(part, 1) ?? 0) : 0; }
     return Number.isFinite(n) && n > 0 ? Math.ceil(n) : 0;
   } catch { return 0; }
 }
 
-/** OTLP over HTTP JSON to that address (path /v1/traces). Null when no address is set. Headers: LOKI_TRACE_HEADERS, else OTEL_EXPORTER_OTLP_HEADERS. */
+/** Addresses that answered 415 to JSON: they are sent protobuf from then on, so the refusal costs one request per process and not one per send. */
+const takesProto = new Set<string>();
+
+/** OTLP over HTTP to that address (path /v1/traces). Null when no address is set. Headers: LOKI_TRACE_HEADERS, else OTEL_EXPORTER_OTLP_TRACES_HEADERS, else
+ *  OTEL_EXPORTER_OTLP_HEADERS. The two TRACES variables are read only when LOKI_TRACE_ENDPOINT is set: a standard variable alone never turns this on or changes it. */
 export function otlpHttpSink(env: NodeJS.ProcessEnv): TraceSink | null {
   const base = endpointOf(env);
   if (!/^https?:\/\/[^\s]+$/i.test(base)) return null;
   const url = `${base.replace(/\/+$/, "")}/v1/traces`;
-  const headers = headersOf(env["LOKI_TRACE_HEADERS"] || env["OTEL_EXPORTER_OTLP_HEADERS"]);
+  const own = !!env["LOKI_TRACE_ENDPOINT"];
+  const headers = headersOf(env["LOKI_TRACE_HEADERS"] || (own ? env["OTEL_EXPORTER_OTLP_TRACES_HEADERS"] : "") || env["OTEL_EXPORTER_OTLP_HEADERS"]);
+  if (own && (env["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] ?? "").trim() === "http/protobuf") takesProto.add(url);
   const sink: TraceSink = {
     name: "otlp-http",
     async send(spans, signal) {
       if (spans.length === 0) return "accepted";
       sink.status = null; sink.rejected = 0;
       try {
-        const r = await fetch(url, { method: "POST", headers, body: bodyOf(spans), signal: AbortSignal.any([signal, AbortSignal.timeout(END_MS)]) });
+        const until = AbortSignal.any([signal, AbortSignal.timeout(END_MS)]); // one limit for both tries
+        const post = () => (takesProto.has(url)
+          ? fetch(url, { method: "POST", headers: { ...headers, "content-type": "application/x-protobuf" }, body: protoOf(spans), signal: until })
+          : fetch(url, { method: "POST", headers, body: bodyOf(spans), signal: until }));
+        const json = !takesProto.has(url);
+        let r = await post();
+        if (r.status === 415 && json) {
+          await r.body?.cancel().catch(() => undefined);
+          takesProto.add(url);
+          r = await post();
+        }
         sink.status = r.status;
         if (r.status >= 200 && r.status < 300) {
           if (/^text\/html\b/i.test(r.headers.get("content-type") ?? "")) { // a sign-in page or a web site at that address: no collector took anything
@@ -79,7 +138,7 @@ export function otlpHttpSink(env: NodeJS.ProcessEnv): TraceSink | null {
             sink.why = `the address answered ${r.status} with a web page, not as a collector`;
             return "drop";
           }
-          const rejected = Math.min(rejectedOf(await r.text().catch(() => "")), spans.length);
+          const rejected = Math.min(rejectedOf(Buffer.from(await r.arrayBuffer().catch(() => new ArrayBuffer(0)))), spans.length);
           if (rejected === 0) return "accepted";
           sink.rejected = rejected;
           sink.why = `the collector answered ${r.status} and rejected ${rejected} of ${spans.length} spans`;
@@ -314,7 +373,7 @@ function adviceFor(sink: string, f: LastSend): string {
   if (s >= 200 && s < 300 && !/ rejected /.test(f.why ?? "")) return "Check the address in LOKI_TRACE_ENDPOINT, and that it does not lead to a sign-in page.";
   if (s === 401 || s === 403) return "Check the key in LOKI_TRACE_HEADERS (or OTEL_EXPORTER_OTLP_HEADERS).";
   if (s === 404) return "Check the address in LOKI_TRACE_ENDPOINT: Loki posts to <address>/v1/traces.";
-  if (s === 415) return "That receiver does not take OTLP as JSON: put an OpenTelemetry Collector in between, or point Loki at one that takes JSON.";
+  if (s === 415) return "That receiver does not take OTLP as JSON, nor as protobuf: put an OpenTelemetry Collector in between.";
   if (s === 400 || s === 422) return "It could not read the request: check that it takes OTLP JSON traces and that LOKI_TRACE_HEADERS has every header it asks for.";
   if (RETRY_STATUS.has(s)) return "It is busy or restarting; kept spans are sent again at the next loki start.";
   return "Look at the collector's own log for the reason.";

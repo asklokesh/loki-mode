@@ -15,6 +15,7 @@ export const ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
   "loki.run", "loki.stage", "loki.session", "loki.agent", "loki.role", "loki.provider", "loki.model", "loki.exit", "loki.label", "loki.tool", "loki.check", "loki.usd", "loki.input_tokens", "loki.output_tokens",
   "loki.goal", "loki.work", "loki.try", "loki.phase", "loki.act", "loki.outcome", "loki.cache_read_tokens", "loki.cache_write_tokens", "loki.environment", "loki.rehearsal",
   "loki.sources", "loki.read", "loki.in", "loki.unsure", "loki.wave", "loki.items",
+  "gen_ai.operation.name", "gen_ai.provider.name", "gen_ai.request.model", "gen_ai.tool.name", "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "gen_ai.usage.cache_read.input_tokens", "gen_ai.usage.cache_creation.input_tokens",
 ]);
 
 const nano = (ms: number): string => (BigInt(Math.round(ms)) * 1000000n).toString();
@@ -36,6 +37,18 @@ function clean(attrs: Record<string, Attr | undefined>): Record<string, Attr> {
   const out: Record<string, Attr> = {};
   for (const [k, v] of Object.entries(attrs)) if (v !== undefined && ALLOWED_ATTRIBUTES.has(k)) out[k] = v;
   return out;
+}
+
+/** The OpenTelemetry GenAI names, beside loki.* and made only from them. GenAI input tokens count the cached ones; a call with no usage at all says none. */
+const GENAI_OP: Partial<Record<Span["kind"], string>> = { model_call: "chat", session: "invoke_agent", tool: "execute_tool" };
+function genAiOf(kind: Span["kind"], a: Record<string, Attr>): Record<string, Attr> {
+  const op = GENAI_OP[kind];
+  if (!op) return {};
+  const n = (k: string): number => num(a[k]) ?? 0;
+  const read = n("loki.cache_read_tokens"), write = n("loki.cache_write_tokens"), input = n("loki.input_tokens") + read + write, output = n("loki.output_tokens"), used = input + output > 0;
+  return clean({ "gen_ai.operation.name": op, "gen_ai.provider.name": a["loki.provider"] === "claude" ? "anthropic" : undefined, "gen_ai.request.model": a["loki.model"], "gen_ai.tool.name": a["loki.tool"],
+    "gen_ai.usage.input_tokens": used && a["loki.input_tokens"] !== undefined ? input : undefined, "gen_ai.usage.output_tokens": used ? a["loki.output_tokens"] : undefined,
+    "gen_ai.usage.cache_read.input_tokens": used ? a["loki.cache_read_tokens"] : undefined, "gen_ai.usage.cache_creation.input_tokens": used ? a["loki.cache_write_tokens"] : undefined });
 }
 
 /** One tool call of a session, from the run's outside log. */
@@ -125,7 +138,9 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
     } else if (e.type === "model.call") {
       const n = ++callN;
       const outcome = str(d["outcome"]) ?? "unmeasured";
-      spans.push({ traceId, spanId: spanIdOf(traceId, "model_call", key(str(d["call_id"], 120) ?? `call#${n}`)), parentSpanId: parentOf(e.stage), kind: "model_call", name: "loki.model_call", startUnixNano: nano(t), endUnixNano: nano(t), ok: outcome !== "failed", attributes: clean({ "loki.run": runId, "loki.phase": str(d["phase"]), "loki.role": str(d["role"]), "loki.model": modelName(d["model"]), "loki.usd": num(d["usd"]), "loki.input_tokens": num(d["input_tokens"]), "loki.output_tokens": num(d["output_tokens"]), "loki.cache_read_tokens": num(d["cache_read_tokens"]), "loki.cache_write_tokens": num(d["cache_creation_tokens"]), "loki.outcome": outcome }) });
+      const stage = e.stage ?? str(d["stage"]);
+      const from = msOf(String(d["started_at"] ?? "")), to = msOf(String(d["ended_at"] ?? "")), timed = from > 0 && to >= from; // a line with no times (the bash writer's) stays at the moment it was written
+      spans.push({ traceId, spanId: spanIdOf(traceId, "model_call", key(str(d["call_id"], 120) ?? `call#${n}`)), parentSpanId: parentOf(stage), kind: "model_call", name: "loki.model_call", startUnixNano: nano(timed ? from : t), endUnixNano: nano(timed ? to : t), ok: outcome !== "failed", attributes: clean({ "loki.run": runId, "loki.stage": stage ?? undefined, "loki.phase": str(d["phase"]), "loki.role": str(d["role"]), "loki.model": modelName(d["model"]), "loki.usd": num(d["usd"]), "loki.input_tokens": num(d["input_tokens"]), "loki.output_tokens": num(d["output_tokens"]), "loki.cache_read_tokens": num(d["cache_read_tokens"]), "loki.cache_write_tokens": num(d["cache_creation_tokens"]), "loki.outcome": outcome }) });
     } else if (e.type === "act.intent") {
       const k = str(d["key"], 120) ?? `act#${++actN}`;
       acts.set(k, { id: spanIdOf(traceId, "act", key(k)), startMs: t, stage: e.stage ?? null, act: str(d["act"], 40) });
@@ -139,6 +154,7 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
   for (const [stage, o] of openStage) spans.push({ traceId, spanId: o.id, parentSpanId: runSpan, kind: "stage", name: `loki.stage.${stage}`, startUnixNano: nano(o.startMs), endUnixNano: nano(lastMs), ok: true, attributes: clean({ "loki.run": runId, "loki.stage": stage }) }); // spans still open when the log ends close at its last line
   for (const [sid, s] of sessions) spans.push({ traceId, spanId: s.id, parentSpanId: runSpan, kind: "session", name: "loki.session", startUnixNano: nano(s.startMs), endUnixNano: nano(lastMs), ok: true, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.stage": s.stage ?? undefined }) });
   for (const [, a] of acts) spans.push({ traceId, spanId: a.id, parentSpanId: parentOf(a.stage), kind: "act", name: "loki.act", startUnixNano: nano(a.startMs), endUnixNano: nano(lastMs), ok: null, attributes: clean({ "loki.run": runId, "loki.stage": a.stage ?? undefined, "loki.act": a.act, "loki.outcome": "unknown" }) }); // an intent with no result: not known to have happened
+  for (const s of spans) Object.assign(s.attributes, genAiOf(s.kind, s.attributes));
   return spans;
 }
 
