@@ -39,13 +39,24 @@ const nonNeg = (v: unknown): number => (typeof v === "number" && Number.isFinite
 /** The role a ledger phase is read as; a phase is no stage, so this is by its words. */
 const roleOfPhase = (phase: string): string => (/review|council|grill|cross/.test(phase) ? "reviewer" : /plan/.test(phase) ? "planner" : "judge");
 
+/** The one stage open at that moment by the run's own log, else undefined: two at once is not guessed. */
+function stageAt(events: readonly { ts: string; type: string; stage: string | null }[], at: string): string | undefined {
+  const open = new Set<string>(), t = Date.parse(at);
+  for (const e of events) {
+    if (!e.stage || !(Date.parse(e.ts) <= t)) continue;
+    if (e.type === "stage.started") open.add(e.stage);
+    else if (e.type === "stage.completed" || e.type === "stage.failed" || e.type === "stage.skipped") open.delete(e.stage);
+  }
+  return open.size === 1 ? [...open][0] : undefined;
+}
+
 /** The child sessions of this run (<lokiRoot>/metrics/child-sessions.jsonl) not yet in its log become model.call events, once, before run.completed is written.
  *  usd is the line's dollars, or null with outcome "unmeasured" when it has none (a $0 line with no usage counts as none). Returns how many were written. */
 export function noteCalls(emit: (type: string, data: Record<string, unknown>) => void, lokiRoot: string, runId: string): number {
   let lines: string[];
   try { lines = readFileSync(join(lokiRoot, "metrics", "child-sessions.jsonl"), "utf8").split("\n"); } catch { return 0; }
-  const have = new Set<string>();
-  for (const e of readEvents(join(dirname(lokiRoot), eventsRelPath(runId)))) if (e.type === "model.call" && typeof e.data["call_id"] === "string") have.add(e.data["call_id"]);
+  const have = new Set<string>(), events = readEvents(join(dirname(lokiRoot), eventsRelPath(runId)));
+  for (const e of events) if (e.type === "model.call" && typeof e.data["call_id"] === "string") have.add(e.data["call_id"]);
   let n = 0, own = 0;
   for (const line of lines) {
     if (!line.trim()) continue;
@@ -57,7 +68,10 @@ export function noteCalls(emit: (type: string, data: Record<string, unknown>) =>
     const usage = nonNeg(r["input_tokens"]) + nonNeg(r["output_tokens"]) + nonNeg(r["cache_creation_tokens"]) + nonNeg(r["cache_read_tokens"]);
     const usd = typeof r["usd"] === "number" && Number.isFinite(r["usd"]) && r["usd"] >= 0 && !(r["usd"] === 0 && usage === 0) ? r["usd"] : null;
     const phase = typeof r["phase"] === "string" ? r["phase"] : "";
+    const times = typeof r["started_at"] === "string" && typeof r["ended_at"] === "string" ? { started_at: r["started_at"], ended_at: r["ended_at"] } : {};
+    const stage = typeof r["stage"] === "string" ? r["stage"] : times.started_at ? stageAt(events, times.started_at) : undefined;
     emit("model.call", {
+      ...times, ...(stage ? { stage } : {}),
       call_id: callId, phase, role: roleOfPhase(phase), model: typeof r["model"] === "string" ? r["model"] : "",
       input_tokens: nonNeg(r["input_tokens"]), output_tokens: nonNeg(r["output_tokens"]), cache_read_tokens: nonNeg(r["cache_read_tokens"]), cache_creation_tokens: nonNeg(r["cache_creation_tokens"]),
       usd, outcome: r["error"] ? "failed" : usd === null ? "unmeasured" : "ok", source: typeof r["source"] === "string" ? r["source"] : "",
