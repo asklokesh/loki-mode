@@ -22,6 +22,9 @@ import { treeFingerprint } from "../../util/anti_loop.ts";
 import { snapshotDiff } from "../../e10ext/treeswap.ts";
 import { restoreTurnPaths, turnChangedPaths } from "../../features/self_review.ts";
 import { redactSecrets, sanitizeReason } from "../../util/redact.ts";
+import { fileChanges } from "../../util/mutation_proof.ts";
+import { isTestSidePath } from "../../util/test_file_text.ts";
+import { isProofSidePath } from "../../features/runner_config.ts";
 import { hostileFiles, hostileProofLine } from "../../features/hostile_input.ts";
 import { safeGit } from "../../util/safe_git.ts";
 import { missingServices, readEnvCardFile } from "../../util/stack_tools.ts";
@@ -31,7 +34,8 @@ import { resumeForProve } from "../../util/conflict_resume.ts";
 import { ISSUE_FINISH_LINE, STAGE_BUDGETS, taskBlock, taskWording, type Obj, type RunContext, type SessionResult, type SessionRunOptions, type Stage, type StageResult } from "../types.ts";
 import { ENTRY_PATH_PROOF_LINE, entryPathProofOn, OLD_RECORD_PROOF_LINE, PROOF_SCRIPT_LINE } from "../../e10ext/context.ts";
 import { repoCardOn, SETUP_FIRST_LINE, SETUP_REUSE_LINE } from "../../e10ext/repomemory.ts";
-import { type AskedCall, PROOF_SCRIPT, PROVES_NOTHING_FIX, SETUP_FILE, type TellingCall } from "../proof_rerun.ts";
+import { askable, type AskableCall, type AskedCall, obeys, PROBE_SCRIPT, type ProductCall, PROOF_SCRIPT, PROVES_NOTHING_FIX, type ReaderAnswer, runCalls, SETUP_FILE, type TellingCall, worktreeTree } from "../proof_rerun.ts";
+import { askReader, changedSurface, type ReaderSaid, requestOnly, type Writer } from "./blind.ts";
 
 const off = (v: string | undefined): boolean => /^(0|off|false|no)$/i.test((v ?? "").trim());
 const num = (v: string | undefined, d: number): number => { const n = Number((v ?? "").trim()); return (v ?? "").trim() !== "" && Number.isFinite(n) && n > 0 ? n : d; };
@@ -511,6 +515,8 @@ export const PROOF_WITHOUT_CHANGE_LINE = "Loki also runs your script on the code
  *  what earlier requests made), so no part of it can be run alone; the saving is the last whole run. First round only. */
 export const PROOF_ONE_WHOLE_RUN_LINE = "Loki runs your whole script itself when you finish, on the change and on the code before it. Run the whole script yourself until one run has no failure of the script's own. After that run, when you change a check, do not start another whole run only to see the same result: Loki's run is that run.";
 export const PROOF_CHANGE_LEAD = "Loki read from git which files this change touches. The list says where to look. What to prove is what the issue asks, line by line, never what the code does.";
+/** VALUE ASK: the probe. It names calls only; proof_rerun.ts tellingCalls picks among them and stages/blind.ts readers, which never see the change, say what each must give. A function: proof_rerun.ts loads this file before its own constants. */
+export const proofProbeLine = (): string => `Also leave a second script at $LOKI_SCRATCH/${PROBE_SCRIPT}: Loki runs its calls to find those that tell the change from a wrong version of it, and asks others what they must give. It sources the same helper by the same path and has one line \`loki_call <item number> <command...>\` for each call: several different inputs for each numbered item, its limits and the cases its words cover as well as its example. Each command stands by itself (it starts what it needs, from $LOKI_REPO, the repository's folder), reaches the product and prints only what that gives, as JSON when it is a value of a program, so a text keeps its quotes. Write no expected value in it.`;
 /** The paths of the change as a block of data for the prover, or null when nothing changed. A name with a control character or a line break is left out and
  *  counted; a name equal to a block marker is prefixed so it cannot close the block. */
 export function changeFacts(pre: ReturnType<typeof snapshotDiff>): string | null {
@@ -529,7 +535,7 @@ export const PROOF_AUTHOR_AGAIN_LEAD = "Loki ran your script again by itself. Wh
 export function proofAuthorBrief(issueText: string, cardLine: string | null, knownText: string | null, firstRound: boolean, extra: string, env: NodeJS.ProcessEnv = process.env, hasAuthor = true, text = false, changed: string | null = null): string {
   const w = (l: string): string => (text ? taskWording(l) : l); // RELEASE A: a text goal's prover reads "the task" in Loki's own lines; the quoted task and Loki's findings are never reworded
   if (!firstRound) return [PROOF_AUTHOR_AGAIN_LEAD, extra, w(PROOF_AUTHOR_CHANGE_RULE), w(PROOF_AUTHOR_RULES)].filter(Boolean).join("\n\n");
-  return [w(PROOF_AUTHOR_ROLE), taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, PROOF_WRITE_LINE, ...(repoCardOn(env) ? [SETUP_FIRST_LINE, ...(knownText?.includes(SETUP_FILE) ? [SETUP_REUSE_LINE] : [])] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, w(PROOF_WITHOUT_CHANGE_LINE), w(PROOF_ONE_WHOLE_RUN_LINE), cardLine ?? "", knownText ?? "", changed ? changed.replace(PROOF_CHANGE_LEAD, w(PROOF_CHANGE_LEAD)) : "", w(PROOF_AUTHOR_RULES), extra].filter(Boolean).join("\n\n");
+  return [w(PROOF_AUTHOR_ROLE), taskBlock(issueText).join("\n\n"), PROOF_SCRIPT_LINE, PROOF_WRITE_LINE, ...(repoCardOn(env) ? [SETUP_FIRST_LINE, ...(knownText?.includes(SETUP_FILE) ? [SETUP_REUSE_LINE] : [])] : []), OLD_RECORD_PROOF_LINE, ...(hasAuthor && entryPathProofOn(env) ? [ENTRY_PATH_PROOF_LINE] : []), PROVES_NOTHING_FIX, w(PROOF_WITHOUT_CHANGE_LINE), w(PROOF_ONE_WHOLE_RUN_LINE), ...(hasAuthor ? [proofProbeLine()] : []), cardLine ?? "", knownText ?? "", changed ? changed.replace(PROOF_CHANGE_LEAD, w(PROOF_CHANGE_LEAD)) : "", w(PROOF_AUTHOR_RULES), extra].filter(Boolean).join("\n\n");
 }
 export interface ProofAuthorOpts {
   issue: string; cardLine: string | null; knownText: string | null; extra: string;
@@ -551,7 +557,56 @@ export interface ValueAskRun { asked: AskedCall[]; left: string[]; notes: string
 export interface ValueAskOpts { issue: string; lines: readonly string[]; /** the commit the change is read against */ baseSha: string; /** choose a call for each acceptance line too: the first round only */ own: boolean; signal: AbortSignal }
 /** `k` readers, on brief 1 and 2 in turn, answer each call, and in the first round each chooses one call per acceptance line, which Loki then runs (runCalls). Where every answer to a call is against the change,
  *  one fresh reader on the other brief is asked before anyone is told. No reader sees another's answer, and none is told that the change disagrees. */
-export async function runValueAsk(ctx: RunContext, o: ValueAskOpts, calls: readonly TellingCall[], k = 2): Promise<ValueAskRun> { throw new Error(`not built: ${ctx.runId}, ${o.lines.length} lines, ${calls.length} calls, ${k} readers`); }
+export async function runValueAsk(ctx: RunContext, o: ValueAskOpts, calls: readonly TellingCall[], k = 2): Promise<ValueAskRun> {
+  const t0 = Date.now(), asked: AskedCall[] = [], notes: string[] = [], iterationIds: string[] = [];
+  const done = (left: string[]): ValueAskRun => ({ asked, left, notes, iterationIds, seconds: Math.round((Date.now() - t0) / 100) / 10 });
+  const keyOf = (c: ProductCall): string => JSON.stringify([c.item, c.cwd, c.argv]);
+  const lines = o.own ? o.lines : [], shown: AskableCall[] = [];
+  for (const call of calls) {
+    const a = askable(call);
+    if (a) { shown.push(a); asked.push({ call, answers: [] }); } else notes.push(`value ask: a call of line ${call.item} is not asked, its own text shows what the change gives: ${clean(call.argv.join(" "), 200)}`);
+  }
+  if (o.signal.aborted || (shown.length === 0 && lines.length === 0)) return done([...lines]);
+  const tree = await worktreeTree(ctx.repoDir);
+  if (tree === null) notes.push("value ask: the changed tree could not be read, so the readers were given no names of the change");
+  const surface = tree === null ? [] : changedSurface(fileChanges(ctx.repoDir, o.baseSha, tree, (f) => isTestSidePath(f) || isProofSidePath(f)));
+  const id = `${ctx.runId}-va${createHash("sha256").update(JSON.stringify([tree, o.own, calls.map((c) => c.id)])).digest("hex").slice(0, 8)}`; // one round's sessions are not the next round's
+  const request = requestOnly(o.issue), pre = snapshotDiff(ctx.repoDir, ctx.baseSha);
+  const ask = async (reader: number, writer: Writer, list: readonly AskableCall[], forLines: readonly string[]): Promise<ReaderSaid | null> => {
+    iterationIds.push(`${id}-reader${reader}`);
+    try {
+      const said = await askReader({ repoDir: ctx.repoDir, baseSha: o.baseSha, id, reader, writer, request, lines: forLines, surface, calls: list, provider: ctx.provider, sessions: ctx.sessions, signal: o.signal });
+      if (said.failed) notes.push(`value ask: reader ${reader}: ${said.failed}`);
+      return said;
+    } catch (e) { notes.push(`value ask: reader ${reader} did not run: ${clean((e as Error).message, 200)}`); return null; }
+  };
+  const silent = (reader: number, brief: Writer, call: string): ReaderAnswer => ({ reader, brief, call, rule: null, cite: "", line: null }); // no answer is undecided, never agreement
+  const briefOf = (i: number): Writer => (i % 2 === 0 ? 1 : 2);
+  const said = await Promise.all(Array.from({ length: k }, (_, i) => ask(i + 1, briefOf(i), shown, lines)));
+  for (const a of asked) a.answers = said.map((s, i) => s?.answers.find((x) => x.call === a.call.id) ?? silent(i + 1, briefOf(i), a.call.id));
+  // the omission calls: run by Loki, each with its chooser's answer; one that is a call already asked joins it
+  const chosen = new Map<string, { call: ProductCall; answers: ReaderAnswer[] }>();
+  for (const x of said.flatMap((s) => s?.own ?? [])) { const had = chosen.get(keyOf(x.call)); if (had) had.answers.push(x.answer); else chosen.set(keyOf(x.call), { call: x.call, answers: [x.answer] }); }
+  const take = (a: AskedCall, answers: readonly ReaderAnswer[]): void => { a.own = { reader: answers[0]!.reader, item: a.call.item }; a.answers.push(...answers.map((r) => ({ ...r, call: a.call.id }))); };
+  for (const a of asked) { const same = chosen.get(keyOf(a.call)); if (same) { take(a, same.answers); chosen.delete(keyOf(a.call)); } }
+  if (chosen.size > 0 && !o.signal.aborted) {
+    const ran = await runCalls(ctx.repoDir, ctx.runDir, o.baseSha, [...chosen.values()].map((c) => c.call), o.issue, o.signal);
+    for (const call of ran.calls) { const mine = chosen.get(keyOf(call)); if (mine) { const a: AskedCall = { call, answers: [] }; take(a, mine.answers); asked.push(a); } }
+    for (const d of ran.dropped) notes.push(`value ask: the call a reader chose for line ${d.call.item} is no answer: ${clean(d.why, 200)}`);
+  }
+  // one fresh reading of what every reader is against, on the brief its answers did not use
+  const against = (a: AskedCall): boolean => a.answers.length > 0 && a.answers.every((r) => r.rule !== null && r.line !== null && !obeys(r.rule, a.call.onChange));
+  const disputed = asked.filter(against);
+  for (const writer of [1, 2] as const) {
+    const list = disputed.filter((a) => (a.answers.every((r) => r.brief === 1) ? 2 : 1) === writer).flatMap((a) => { const s = askable(a.call); if (!s) notes.push(`value ask: no fresh reading of a call of line ${a.call.item}, its own text shows what the change gives`); return s ? [{ a, s }] : []; });
+    if (list.length === 0 || o.signal.aborted) continue;
+    const fresh = await ask(k + writer, writer, list.map((x) => x.s), []);
+    for (const { a } of list) a.again = fresh?.answers.find((x) => x.call === a.call.id) ?? silent(k + writer, writer, a.call.id);
+  }
+  const back = putBackTree(ctx.repoDir, ctx.baseSha, pre), put = [...back.restored, ...back.created];
+  if (put.length) notes.push(`value ask: ${put.length} path(s) changed while the readers ran; they were put back: ${clean(put.join(", "), 200)}`);
+  return done(lines.filter((_, i) => !asked.some((a) => a.own?.item === String(i + 1))));
+}
 export const UNDECIDED_FILE = "loki-undecided.txt";
 /** THE ONE ASK for a value that tells the change from a near neighbour of it. A new session, in an empty directory: it gets the request, what the neighbour does instead and the checks another session
  *  wrote, and never the change. A check it takes out is put back. `undecided`: the neighbours it says the request does not rule out. */
