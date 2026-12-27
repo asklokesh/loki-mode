@@ -42,18 +42,6 @@
    "decision": {"type": "enum", "values": ["allow", "block"]},
    "reason": {"type": "enum", "values": ["none", "tests_failed", "tests_weakened", "no_tests", "contract_unverified", "released", "error"]}
   },
-  "build_verified": {
-   "headline": {"type": "enum", "values": ["VERIFIED", "VERIFIED WITH GAPS", "NOT VERIFIED"]},
-   "route": {"type": "enum", "values": ["engine10"]},
-   "evidence_gate_verdict": {"type": "enum", "fold": "upper", "values": ["PASS", "BLOCK"]},
-   "final_verdict": {"type": "enum", "fold": "upper", "values": ["APPROVED", "REJECTED", "APPROVE", "REJECT", "COMPLETE", "CONTINUE"]},
-   "iterations": {"type": "int", "min": 0, "max": 100000},
-   "files_changed_count": {"type": "int", "min": 0, "max": 10000000},
-   "wall_clock_sec": {"type": "number", "min": 0, "max": 31536000},
-   "gates_passed": {"type": "int", "min": 0, "max": 1000},
-   "gates_total": {"type": "int", "min": 0, "max": 1000},
-   "gate_pass_rate": {"type": "number", "min": 0, "max": 1}
-  },
   "activation_install": {"since_install": {"type": "enum", "values": ["lt_1h", "lt_1d", "lt_7d", "lt_30d", "ge_30d"]}},
   "activation_first_start": {"since_install": {"type": "enum", "values": ["lt_1h", "lt_1d", "lt_7d", "lt_30d", "ge_30d"]}},
   "activation_first_run_finished": {"since_install": {"type": "enum", "values": ["lt_1h", "lt_1d", "lt_7d", "lt_30d", "ge_30d"]}},

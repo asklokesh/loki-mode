@@ -4,6 +4,8 @@
 # network) changes nothing. An opt-out always wins: LOKI_TELEMETRY=off, LOKI_TELEMETRY_DISABLED=true,
 # DO_NOT_TRACK=1, or TELEMETRY_DISABLED=true in ~/.loki/config (`loki telemetry off`).
 # When on: os, arch, version and command names; never code, prompts, paths, keys, or repo names.
+# Under LOKI_AIRGAP=true nothing is sent, whatever is turned on. The send function and the analytics gate test it,
+# never the shared gate: crash reports use that one and are still written on the machine.
 # All calls are fire-and-forget, silent on failure, non-blocking. See docs/PRIVACY.md.
 
 # BASH_SOURCE is empty when sourced under zsh: skip the lookup rather than
@@ -18,6 +20,7 @@ LOKI_POSTHOG_KEY="phc_ya0vGBru41AJWtGNfZZ8H9W4yjoZy4KON0nnayS7s87"
 # _loki_disclose_telemetry_once: the one line a person who turned reports on sees, on the first
 # command that sends one. Both routes (bin/loki and autonomy/loki) call it before they send.
 _loki_disclose_telemetry_once() {
+    [ "${LOKI_AIRGAP:-}" = "true" ] && return 0
     local _marker="${HOME}/.loki/.telemetry-disclosed"
     [ -f "$_marker" ] 2>/dev/null && return 0
     printf '%s\n' "Loki sends anonymous usage reports, because you turned them on (system, version and command names; never your code or paths). Turn them off: loki telemetry off" >&2
@@ -196,6 +199,7 @@ _loki_traffic() {
 # key or out-of-enum value: dropped). Callers' pairs are untrusted by design;
 # the trusted base properties are appended last so a caller cannot override them.
 loki_telemetry() {
+    [ "${LOKI_AIRGAP:-}" = "true" ] && return 0
     _loki_telemetry_enabled || return 0
     local event="${1:-}"; shift
     [ -n "$event" ] || return 0
@@ -262,6 +266,7 @@ print(str(d.get("event", "")) + ": " + ", ".join(sorted((d.get("properties") or 
 # the gate above and LOKI_ANALYTICS=on, LOKI_POSTHOG=on or ANALYTICS_ENABLED=true in ~/.loki/config.
 # Only already-computed scalars are ever sent: never code, spec text, paths, or file names.
 _loki_analytics_enabled() {
+    [ "${LOKI_AIRGAP:-}" = "true" ] && return 1
     _loki_telemetry_enabled || return 1
     local _lower
     _lower="$(printf '%s' "${LOKI_ANALYTICS:-${LOKI_POSTHOG:-}}" | tr '[:upper:]' '[:lower:]')"
@@ -274,8 +279,8 @@ _loki_analytics_enabled() {
 }
 
 # loki_emit_funnel_once <marker-name> <event> [key=value...]: fire ONE
-# first-run-funnel event, at most once per machine, under the same double gate as
-# build_verified. It reuses loki_telemetry, so every opt-out stops it too.
+# first-run-funnel event, at most once per machine, under the analytics double
+# gate. It reuses loki_telemetry, so every opt-out stops it too.
 #
 # ORDERING IS LOAD-BEARING. Disclosure runs before the emit, and the marker is
 # written only AFTER the gate has passed and we have actually emitted. The
@@ -300,15 +305,6 @@ loki_emit_funnel_once() {
     return 0
 }
 
-# loki_emit_build_verified <proof.json path>: fire ONE build_verified event
-# carrying a FIXED ALLOWLIST of already-computed scalars from a finished
-# proof.json. Trust-core untouched -- reads the receipt after it is written,
-# never influences the verdict. Fires only under the strict analytics gate.
-# The allowlist is enforced in Python (below); anything not named is never read,
-# so a schema change cannot silently start leaking a new field. Free-text-shaped
-# fields are excluded on purpose: headline is a bounded enum (VERIFIED / VERIFIED
-# WITH GAPS / NOT VERIFIED), never spec/project text; files_changed is a COUNT,
-# never paths.
 # loki_emit_first_run_blocked <blocker-key>: fire ONE first_run_blocked event
 # naming the CLASS of dependency that stopped a first run.
 #
@@ -340,54 +336,16 @@ loki_emit_first_run_blocked() {
     return 0
 }
 
-loki_emit_build_verified() {
-    _loki_analytics_enabled || return 0
-    local _proof="$1"
-    [ -f "$_proof" ] || return 0
-    command -v python3 >/dev/null 2>&1 || return 0
-    local _reader="${SCRIPT_DIR:-${SKILL_DIR:-}}/lib/proof-analytics-props.py"
-    [ -f "$_reader" ] || return 0
-    local _props
-    _props=$(python3 "$_reader" "$_proof" 2>/dev/null) || return 0
-    [ -n "$_props" ] || return 0
-    # Feed the allowlisted key=value pairs into loki_telemetry (which re-checks
-    # the base gate and owns the injection-safe payload build).
-    local _args=()
-    while IFS= read -r _line; do
-        [ -n "$_line" ] && _args+=("$_line")
-    done <<< "$_props"
-    loki_telemetry "build_verified" "${_args[@]}"
-    # Only a VERIFIED headline is the first_verified milestone.
-    case "$_props" in
-        "headline=VERIFIED"|"headline=VERIFIED"$'\n'*|*$'\n'"headline=VERIFIED"|*$'\n'"headline=VERIFIED"$'\n'*)
-            loki_emit_activation first_verified ;;
-    esac
-    return 0
-}
-
 # loki_emit_seal_hook_decision <allow|block> <reason>: one event per loki-seal
 # Stop hook decision (the Claude Code wedge). Enum args only: any decision or
 # reason outside the fixed lists sends nothing, and the schema re-filters. Never
-# a path, file name, test name or error text. Same strict analytics gate as
-# build_verified, so every existing opt-out wins.
+# a path, file name, test name or error text. Strict analytics gate, so every
+# existing opt-out wins.
 loki_emit_seal_hook_decision() {
     _loki_analytics_enabled || return 0
     case "${1:-}" in allow|block) ;; *) return 0 ;; esac
     case "${2:-}" in none|tests_failed|tests_weakened|no_tests|contract_unverified|released|error) ;; *) return 0 ;; esac
     loki_telemetry "seal_hook_decision" "decision=$1" "reason=$2"
-    return 0
-}
-
-# loki_emit_build_verified_enum <headline> <route>: build_verified for the
-# default engine10 route, which has no proof.json reader. Enum args only:
-# anything but headline=VERIFIED and route=engine10 sends nothing. Same strict
-# analytics gate as loki_emit_build_verified.
-loki_emit_build_verified_enum() {
-    _loki_analytics_enabled || return 0
-    [ "${1:-}" = "VERIFIED" ] || return 0
-    [ "${2:-}" = "engine10" ] || return 0
-    loki_telemetry "build_verified" "headline=VERIFIED" "route=engine10"
-    loki_emit_activation first_verified
     return 0
 }
 

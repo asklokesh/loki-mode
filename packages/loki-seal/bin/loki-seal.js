@@ -373,6 +373,7 @@ function homeConfig() {
 
 function analyticsOn() {
   const e = process.env;
+  if (e.LOKI_AIRGAP === 'true') return false;
   if (String(e.LOKI_TELEMETRY || '').toLowerCase() === 'off' || e.LOKI_TELEMETRY_DISABLED === 'true' || e.DO_NOT_TRACK === '1') return false;
   const cfg = homeConfig();
   if (/^TELEMETRY_DISABLED=true/m.test(cfg)) return false;
@@ -424,7 +425,7 @@ function findTelemetry() {
 }
 
 // Minimal child environment: no project secrets or tokens reach the sender.
-const EMIT_ENV = /^(?:PATH|HOME|TMPDIR|DO_NOT_TRACK|LOKI_DIR|LOKI_ANALYTICS|LOKI_POSTHOG|LOKI_TELEMETRY\w*|LOKI_INTERNAL|LOKI_SEAT\w*|CI|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|JENKINS_URL|TEAMCITY_VERSION|CONTINUOUS_INTEGRATION)$/;
+const EMIT_ENV = /^(?:PATH|HOME|TMPDIR|DO_NOT_TRACK|LOKI_AIRGAP|LOKI_DIR|LOKI_ANALYTICS|LOKI_POSTHOG|LOKI_TELEMETRY\w*|LOKI_INTERNAL|LOKI_SEAT\w*|CI|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|JENKINS_URL|TEAMCITY_VERSION|CONTINUOUS_INTEGRATION)$/;
 
 const SEAL_REASONS = ['none', 'tests_failed', 'tests_weakened', 'no_tests', 'contract_unverified', 'released', 'error'];
 function emitDecision(decision, reason) {
