@@ -1046,6 +1046,14 @@ async function askRows(tmp: string): Promise<void> {
     if (!brief.includes("split_cents(100, 3)")) return "the brief does not hold the call";
     return brief.includes("out[0] += r") ? "it holds a body of the change" : brief.includes(gave) ? "it holds a result of the change" : "";
   });
+  await cell("two readers who ask for different things fail no change", async () => {
+    const pr = await src("engine10/proof_rerun.ts"), call = { id: "c1", item: "1", argv: ["f"], cwd: "", onChange: { exit: 0, out: "7", err: "" }, on: [], tells: [{ kind: "neighbour", name: "cuts" }], stands: true };
+    const says = (rule: unknown) => ({ reader: 1, brief: 1, call: "c1", rule, cite: "x", line: 1 }), limit = (op: string, x: number) => ({ term: { at: [] }, op, to: { value: x } });
+    const of = (a: unknown, b: unknown, c: unknown) => pr.valueSteps([{ call, answers: [says(a), says(b)], again: says(c) }]) as { steps: { agrees: boolean }[]; held: string[] };
+    for (const [a, b, c] of [[limit("<", 5), limit(">", 10), limit("<", 5)], [{ is: 3 }, limit(">", 10), { is: 3 }], [{ is: 3 }, { fails: true }, { is: 3 }], [limit("<", 5), limit(">=", 5), limit("<", 5)]]) { const got = of(a, b, c); if (got.steps.length > 0 || got.held.length !== 1) return `${JSON.stringify([a, b])} is a step`; }
+    for (const [a, b, c] of [[{ is: 3 }, limit("<=", 3), { is: 3 }], [limit("<=", 5), limit("==", 5), limit("<", 6)]]) { const got = of(a, b, c); if (got.steps.length !== 1 || got.steps[0]!.agrees) return `${JSON.stringify([a, b])} is no failing step`; }
+    return "";
+  });
   await cell("a hold for a person does not stop the closure work on a failed check", async () => {
     const c = await src("engine10/closure.ts"), got = c.ordersOf([{ kind: "open note", detail: "a person has to accept it", cause: "person" }, { kind: "check fails", detail: "bun test", cause: "change" }]) as { items: { kind: string; order: string }[]; waiting: string[] };
     return got.items.some((i) => i.kind === "check fails" && i.order === "build") && got.waiting.length === 1 ? "" : JSON.stringify(got);

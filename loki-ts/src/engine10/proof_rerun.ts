@@ -1812,7 +1812,23 @@ export function askable(call: TellingCall): AskableCall | null {
 }
 /** Loki's own steps start with it. g to v after it: no digit for checkKey to read as any other, and no run of them that reads as an id. */
 const stepName = (key: string): string => `${VALUE_STEP}${[...createHash("sha256").update(key).digest("hex").slice(0, 10)].map((h) => "ghijklmnopqrstuv"[parseInt(h, 16)]).join("")}`;
-/** The answers as steps. Every reader with the change: one step that asks all their rules. All against, the fresh reader too, each with a cited line: the step stands and fails. Anything else: no step; with an
+/** Whether one result could obey them all, as far as Loki can tell: a value all of them name, limits with room between them, an error or none. Two readers who ask for different things do not agree. */
+function together(rules: readonly Rule[]): boolean {
+  const fails = rules.filter((r) => "fails" in r).length; if (fails > 0) return fails === rules.length;
+  const exact = rules.find((r): r is { is: Json } => "is" in r); if (exact) return rules.every((r) => holds(r, exact.is) === true);
+  const room = new Map<string, { low: number; lowOut: boolean; high: number; highOut: boolean }>();
+  const limit = (r: Rule): void => {
+    if ("all" in r) return r.all.forEach(limit);
+    if (!("term" in r) || r.op === "!=" || !("value" in r.to) || typeof r.to.value !== "number") return;
+    const k = JSON.stringify(r.term), x = r.to.value, at = room.get(k) ?? { low: -Infinity, lowOut: false, high: Infinity, highOut: false };
+    if (!r.op.startsWith("<") && (x > at.low || (x === at.low && r.op === ">"))) { at.low = x; at.lowOut = r.op === ">"; }
+    if (!r.op.startsWith(">") && (x < at.high || (x === at.high && r.op === "<"))) { at.high = x; at.highOut = r.op === "<"; }
+    room.set(k, at);
+  };
+  rules.forEach(limit);
+  return [...room.values()].every((x) => x.low < x.high || (x.low === x.high && !x.lowOut && !x.highOut));
+}
+/** The answers as steps. Every reader with the change: one step that asks all their rules. All against, the fresh reader too, each with a cited line and all three asking for one thing: the step stands and fails. Anything else: no step; with an
  *  answer against among them, `held`. Pure. */
 export function valueSteps(asked: readonly AskedCall[]): ValueSteps {
   const out: ValueSteps = { steps: [], held: [], undecided: [], notes: [] }, told = new Set<string>(), open = new Set<string>();
@@ -1820,9 +1836,8 @@ export function valueSteps(asked: readonly AskedCall[]): ValueSteps {
     const c = a.call, neighbours = c.tells.filter((t) => t.kind === "neighbour").map((t) => t.name), all = [...a.answers, ...(a.again ? [a.again] : [])];
     const read = a.answers.map((x) => (x.rule !== null && x.line !== null ? x.rule : null)), decided = read.filter((r): r is Rule => r !== null), against = decided.filter((r) => !obeys(r, c.onChange));
     const again = a.again && a.again.rule !== null && a.again.line !== null ? a.again.rule : null;
-    const values = [...decided, ...(again ? [again] : [])].flatMap((r) => ("is" in r ? [r.is] : []));
     const agrees = decided.length > 0 && decided.length === read.length && against.length === 0;
-    const wrong = decided.length > 0 && against.length === read.length && again !== null && !obeys(again, c.onChange) && values.every((v) => same(v, values[0]!));
+    const wrong = decided.length > 0 && against.length === read.length && again !== null && !obeys(again, c.onChange) && together([...decided, again]);
     const what = maskOutbound(`line ${c.item} of the request on ${c.argv.join(" ")}`.replace(/\s+/g, " ")).slice(0, 200);
     if (agrees || wrong) {
       const rules = [...new Map([...decided, ...(wrong ? [again!] : [])].map((r) => [JSON.stringify(r), r])).values()], cite = all.find((x) => x.rule !== null && x.line !== null)!.cite;
