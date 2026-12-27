@@ -304,9 +304,12 @@ export function blameRun(events: readonly EventEnvelope[], receipt: Record<strin
   return { rules_v: BLAME_RULES_V, steps: ordered.map((x) => x.s), primary: steps.find((x) => x.d === primaryDraft)!.s };
 }
 
-/** The hold kinds B11 and B12 resolve, in record order (held_by when the receipt has it, else the not_proven lines through openItems, then a check that did not run). A failing check is B07's, not a hold kind here. */
+/** The hold kinds B11 and B12 resolve, in record order (the sealed line's held_by, else the receipt's, else the not_proven lines through openItems, then a check that did not run). A failing check is B07's, not a hold kind here. */
 export function holdKindsOf(events: readonly EventEnvelope[], receipt: Record<string, unknown> | null): string[] {
   const attempt = currentAttempt(events), rc = isObj(receipt) ? receipt : null, out: string[] = [];
+  // the sealed line's kinds first, so the events alone give what the receipt gives; a run sealed before the line carried them reads the receipt
+  const line = attempt.findLast((e) => e.type === "receipt.sealed")?.data["held_by"];
+  if (Array.isArray(line)) return line.map((h) => (isObj(h) ? String(h["kind"] ?? "") : "")).filter((k) => k !== "" && k !== "check fails" && !NO_STEP_KINDS.has(k));
   if (rc && Array.isArray(rc["held_by"])) {
     for (const h of rc["held_by"] as unknown[]) {
       if (!isObj(h)) continue;

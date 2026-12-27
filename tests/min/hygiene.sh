@@ -629,4 +629,27 @@ if (Object.keys(ALLOW).length !== PINNED) bad.push(`the list holds ${Object.keys
 console.log(bad.join(", ") || "ok");') > "$T/oneword.txt" 2>&1
 [ "$(cat "$T/oneword.txt")" = ok ] && ok "every surface takes a result from one reader, or is on the list with its reason" || bad "a result is worked out off the list: $(head -c 300 "$T/oneword.txt")"
 
+# The report over past runs adds no weight to a run: no module the run's entry points can reach (static and dynamic imports, type imports left out)
+# is the report or the improve command. Run again with one planted import, which must be seen.
+graph="$(python3 -I - "$ROOT/loki-ts/src" <<'PY'
+import os, re, sys
+src = sys.argv[1]
+seeds = ["engine10/supervisor.ts", "commands/start.ts"] + [d + "/" + f for d in ("engine10/stages", "runner") for f in os.listdir(os.path.join(src, d)) if f.endswith(".ts")]
+def reach(planted):
+    seen, todo = set(), [os.path.join(src, s) for s in seeds]
+    while todo:
+        f = todo.pop()
+        if f in seen or not os.path.isfile(f): continue
+        seen.add(f)
+        text = re.sub(r'^\s*(import|export) type [^;]*;', '', open(f).read(), flags=re.M)
+        if planted and f.endswith("engine10/supervisor.ts"): text += '\nawait import("../metrics/improve_causes.ts");'
+        for m in re.finditer(r'(?:\bfrom\s+|\bimport\s*\(\s*|^\s*import\s+)["\'](\.[^"\']+)["\']', text, re.M):
+            todo.append(os.path.normpath(os.path.join(os.path.dirname(f), m.group(1))))
+    return sorted(os.path.relpath(f, src) for f in seen if os.path.relpath(f, src) in ("metrics/improve_causes.ts", "commands/improve.ts"))
+leaf = not re.search(r'^import ', open(os.path.join(src, "measures/stages.ts")).read(), re.M)
+print("%s|%s|%s" % (",".join(reach(False)) or "none", ",".join(reach(True)) or "none", "leaf" if leaf else "imports"))
+PY
+)"
+[ "$graph" = "none|metrics/improve_causes.ts|leaf" ] && ok "a run can reach no report code, a planted import is seen, and measures/stages.ts imports nothing" || bad "import graph of a run: $graph"
+
 finish

@@ -2,7 +2,7 @@
 export type StageKey = "asked_to_start" | "plan" | "build" | "check" | "review" | "seal" | "unassigned" | "finished_to_merged" | "merged_to_live";
 /** A stage event's name to the row it is counted in. A name that is not here is counted under "build" and named in that row's note. */
 export const STAGE_OF: Readonly<Record<string, StageKey>> = { intake: "plan", plan: "plan", wall: "plan", blind: "plan", implement: "build", fix: "build", verify: "check", prove: "check", deep: "check", xreview: "review", commit: "seal", seal: "seal", pr: "seal" };
-/** The seconds one run spent in one stage (local.ts runSpans: the receipt's time split, else data.duration_s). run is "<source_id>/<run_id>". */
+/** The seconds one run spent in one stage (runSpans below: the receipt's time split, else data.duration_s). run is "<source_id>/<run_id>". */
 export interface StageSpan { run: string; stage: string; seconds: number }
 /** runs: "<source_id>/<run_id>" of every try. */
 export interface PieceTimes { id: string; asked_at: string | null; started_at: string | null; ended_at: string | null; merged_at: string | null; live_at: string | null; runs: string[] }
@@ -328,4 +328,73 @@ function money(rows: StageRow[], pieces: readonly PieceTimes[], costs: readonly 
     if (own_agents) money_say += ` ${own_agents.sessions} first ${own_agents.sessions === 1 ? "build started its" : "builds started their"} own agents and cost $${own_agents.usd.toFixed(2)}; the other ${own_agents.other_sessions} cost $${own_agents.other_usd.toFixed(2)}.`;
   }
   return { usd_total, usd_not_delivered, tries, own_agents, money_say };
+}
+
+type StageEvent = { type: string; stage: string | null; seq: number; ts?: string; data: unknown };
+/** The stage seconds of one run. With the receipt's split: its buckets (a parallel group counts as its first stage; setup and orchestration are no stage) and the stages
+ *  that ran after the seal, which the receipt cannot hold. Without: each stage event's own duration_s. */
+export function runSpans(run: string, events: readonly StageEvent[], split: Record<string, number> | null): StageSpan[] {
+  const sealed = split ? Math.max(...events.filter((e) => e.type === "receipt.sealed").map((e) => e.seq)) : -1;
+  const spans: StageSpan[] = Object.entries(split ?? {}).filter(([k]) => k !== "setup" && k !== "orchestration").map(([k, seconds]) => ({ run, stage: k.split("+")[0]!, seconds }));
+  for (const e of events) {
+    const s = (e.data as { duration_s?: unknown } | null)?.duration_s;
+    if ((e.type === "stage.completed" || e.type === "stage.failed") && e.stage && typeof s === "number" && (!split || (e.seq > sealed && e.stage !== "seal"))) spans.push({ run, stage: e.stage, seconds: s });
+  }
+  return spans;
+}
+
+/** What one run's own record says about where its time and rounds went. null: the record cannot say, which is never 0. */
+export interface RunFacts {
+  stages_s: Record<string, number> | null;        // null without the sealed receipt's time split
+  unnamed_s: number | null;                       // the split's setup and orchestration buckets
+  before_first_call_s: number | null;             // first event to the first session.started
+  fix_rounds: number | null;
+  rounds_no_hold: number | null;                  // rounds after which everything they were given still held; null when no round can be told
+  repeats: number | null;                         // loop.repeat lines that ran a round
+  thrown_reviews: { n: number; usd: number | null; unpriced: number } | null;
+  judged: { kind: string; outcome: string }[] | null; // the open-items judge's verdict on each hold that stayed
+}
+export const NO_FACTS: RunFacts = { stages_s: null, unnamed_s: null, before_first_call_s: null, fix_rounds: null, rounds_no_hold: null, repeats: null, thrown_reviews: null, judged: null };
+const rec = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+/** The failing check names of one verify stage's end. */
+const failing = (e: StageEvent): string[] => list(rec(e.data)["checks"]).map(rec).filter((c) => c["result"] === "fail").map((c) => String(c["name"]));
+const roundsWithoutHold = (events: readonly StageEvent[], held: ReadonlySet<string> | null): number | null => {
+  let none = 0, told = 0, from = 0;
+  events.forEach((e, i) => {
+    if (e.type !== "fix.round") return;
+    const closure = events.slice(from, i).findLast((x) => x.type === "loop.repeat" && rec(x.data)["closure"] === true);
+    from = i + 1;
+    const verifies = (xs: readonly StageEvent[]): StageEvent[] => xs.filter((x) => x.type === "stage.completed" && x.stage === "verify");
+    const given = list(rec(closure?.data)["items"]).map(String), before = verifies(events.slice(0, i)).at(-1), after = verifies(events.slice(i + 1))[0];
+    const failed = before ? failing(before) : [];
+    const stayed = closure ? (held && given.length ? given.every((k) => held.has(k)) : null) : after && failed.length ? failed.every((n) => failing(after).includes(n)) : null;
+    if (stayed === null) return;
+    told += 1;
+    if (stayed) none += 1;
+  });
+  return told ? none : events.some((e) => e.type === "fix.round") ? null : 0;
+};
+/** The facts of one run. `events` are the lines the caller trusts; `split` is the sealed receipt's time split, or null. */
+export function runFacts(events: readonly StageEvent[], split: Record<string, number> | null): RunFacts {
+  const lines = events.map((e) => ({ ...e, data: rec(e.data) }));
+  const stages: Record<string, number> = {};
+  if (split) for (const s of runSpans("", events, split)) stages[s.stage] = (stages[s.stage] ?? 0) + s.seconds;
+  const t0 = Date.parse(events[0]?.ts ?? ""), t1 = Date.parse(events.find((e) => e.type === "session.started")?.ts ?? "");
+  const sealedBy = lines.findLast((e) => e.type === "receipt.sealed")?.data["held_by"];
+  const held = Array.isArray(sealedBy) ? new Set(sealedBy.map((h) => String(rec(h)["kind"]))) : null;
+  const thrown = readerReads("", lines).filter((c) => c.discarded);
+  const priced = thrown.filter((c) => c.usd !== null);
+  const judged = lines.filter((e) => e.type === "judge" && e.data["key"] === "open-items").flatMap((e) => list(e.data["items"]).map(rec))
+    .map((j) => ({ kind: String(j["kind"]), outcome: String(j["outcome"]) }));
+  return {
+    stages_s: split ? stages : null,
+    unnamed_s: split ? (split["setup"] ?? 0) + (split["orchestration"] ?? 0) : null,
+    before_first_call_s: Number.isFinite(t0) && Number.isFinite(t1) && t1 >= t0 ? (t1 - t0) / 1000 : null,
+    fix_rounds: events.filter((e) => e.type === "fix.round").length,
+    rounds_no_hold: roundsWithoutHold(events, held),
+    repeats: lines.filter((e) => e.type === "loop.repeat" && e.data["skipped"] !== true).length,
+    thrown_reviews: { n: thrown.length, usd: thrown.length && !priced.length ? null : priced.reduce((n, c) => n + c.usd!, 0), unpriced: thrown.length - priced.length },
+    judged: held ? judged.filter((j) => held.has(j.kind)) : null,
+  };
 }

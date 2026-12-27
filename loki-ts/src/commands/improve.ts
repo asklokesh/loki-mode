@@ -43,6 +43,21 @@ const RUN_ARG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const say = (v: unknown, max = 300): string => plainLine(v, max).replace(/[{}]/g, (c) => (c === "{" ? "(" : ")"));
 const refText = (r: EvidenceRef): string => `${r.source === "event" ? `event ${r.seq} ${r.type}` : "receipt"} ${r.field} = ${JSON.stringify(r.value)}`;
 
+const TRUST_PLAIN = { sealed: "from the sealed record", live: "provisional: the record is not sealed yet", broken: "unknown: the record does not check out" } as const;
+/** Where the run's time and rounds went. A value the record cannot give reads "unknown", never 0. */
+function factLines(r: ImproveRecord): string[] {
+  const f = r.facts;
+  if (!f || !r.trust) return [];
+  const or = <T>(v: T | null, w: (x: T) => string): string => (v === null ? "unknown" : w(v));
+  const secs = (n: number): string => `${Math.round(n * 10) / 10}s`;
+  return ["", `Time and rounds (${TRUST_PLAIN[r.trust]}):`,
+    `  stages: ${or(f.stages_s, (x) => Object.entries(x).map(([k, n]) => `${say(k, 30)} ${secs(n)}`).join(", ") || "none")}`,
+    `  unnamed time: ${or(f.unnamed_s, secs)}; before the first model call: ${or(f.before_first_call_s, secs)}`,
+    `  fix rounds: ${or(f.fix_rounds, String)}; closed no hold: ${or(f.rounds_no_hold, String)}; repeats: ${or(f.repeats, String)}`,
+    `  reviews thrown away: ${or(f.thrown_reviews, (t) => `${t.n}, ${or(t.usd, (u) => `$${u.toFixed(2)}`)}${t.unpriced ? ` (${t.unpriced} not priced)` : ""}`)}`,
+    `  judge verdicts on holds that stayed: ${or(f.judged, (j) => j.map((x) => `${say(x.kind, 80)}: ${say(x.outcome, 30)}`).join("; ") || "none")}`];
+}
+
 /** The plain `why` text: sentences first; --detail adds the rule, layer key, confidence and each evidence reference. */
 export function renderWhy(r: ImproveRecord, detail: boolean): string {
   const lines: string[] = [];
@@ -50,7 +65,7 @@ export function renderWhy(r: ImproveRecord, detail: boolean): string {
   const head = `Run ${say(r.run_id, 80)}${r.verdict ? ` ended ${say(r.verdict, 40)}` : r.finished ? " ended" : " has no final record"}${tampered ? ", but its event log was changed outside Loki, so Loki reads it as FAILED" : ""}.`;
   lines.push(head);
   if (r.status === "skipped") { lines.push(`It is not blamed: ${SKIP_PLAIN[r.skip ?? "unreadable"]}.`); return lines.join("\n") + "\n"; }
-  if (r.status === "ok" || !r.blame) { lines.push("Nothing held it below VERIFIED, so there is nothing to blame."); return lines.join("\n") + "\n"; }
+  if (r.status === "ok" || !r.blame) { lines.push("Nothing held it below VERIFIED, so there is nothing to blame.", ...factLines(r)); return lines.join("\n") + "\n"; }
   const b = r.blame, p = b.primary;
   lines.push(`Responsible: ${LAYER_PLAIN[p.layer]}.`);
   lines.push(`Why: ${say(p.plain)}`);
@@ -68,6 +83,7 @@ export function renderWhy(r: ImproveRecord, detail: boolean): string {
     lines.push("", "Reviewer findings:");
     r.findings.forEach((f, i) => lines.push(`  ${i + 1}. ${say(f.text)}`));
   }
+  lines.push(...factLines(r));
   lines.push("", `Is this right? Mark it: loki improve mark ${say(r.run_id, 80)} blame right|wrong${r.findings.length ? " (or a finding by its number)" : ""}`);
   if (detail) lines.push(`Record: rules version ${b.rules_v}, sealed receipt ${r.sealed ? "yes" : "no"}, run kind ${r.run_kind}.`);
   return lines.join("\n") + "\n";
@@ -86,7 +102,8 @@ async function runWhy(argv: readonly string[], repoDir: string, env: NodeJS.Proc
   if (run === null) { process.stderr.write("loki improve why: name a run (or latest). Usage: loki improve why <run|latest>\n"); return 2; }
   if (run === "latest" || run === "last") { const id = latestRunId(root); if (!id) { process.stdout.write("No runs in this repository yet.\n"); return 0; } run = id; }
   if (!RUN_ARG.test(run) || !existsSync(join(root, run)) || !statSync(join(root, run)).isDirectory()) { process.stderr.write(`loki improve why: no run named ${say(run, 80)} in this repository\n`); return 2; }
-  const rec = recordOf(readRunDir(root, run));
+  const rec: ImproveRecord = recordOf(readRunDir(root, run));
+  if (rec.status !== "skipped") { const v = (await import("../metrics/improve_causes.ts")).viewRun(repoDir, root, run); rec.trust = v.trust; rec.facts = v.facts; }
   process.stdout.write(json ? JSON.stringify({ schema: "loki.improve.why/1", record: rec }, null, 2) + "\n" : renderWhy(rec, detail));
   return 0;
 }
