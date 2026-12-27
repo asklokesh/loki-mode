@@ -67,6 +67,9 @@ outputs:
   receipt:
     description: 'Path to the sealed receipt.json copied out of the run (empty when the run produced none).'
     value: ${{ steps.run.outputs.receipt }}
+  run_id:
+    description: 'The id of the run (empty when none started). Its events and receipt are uploaded as the artifact loki-run-<issue number>, also when the run fails.'
+    value: ${{ steps.run.outputs.run_id }}
   pr_url:
     description: 'Always empty. This action no longer opens the pull request; open it from a job that runs no agent.'
     value: ''
@@ -272,7 +275,29 @@ runs:
           echo "Loki 10 receipt under $RUN_DIR/"
         fi
 
+        # The run's own record, copied before the exit code is passed on: a NOT PROVEN (6) or failed run keeps it.
+        ID="${RUN_DIR##*/}"
+        if [[ "$ID" =~ ^e10-[A-Za-z0-9._-]+$ ]] && [ ! -L "$RUN_DIR" ]; then
+          rm -rf "$RUNNER_TEMP/loki-run"
+          mkdir -p "$RUNNER_TEMP/loki-run/$ID"
+          for f in events.jsonl receipt.json; do
+            if [ -f "$RUN_DIR/$f" ] && [ ! -L "$RUN_DIR/$f" ]; then cp "$RUN_DIR/$f" "$RUNNER_TEMP/loki-run/$ID/$f"; fi
+          done
+          echo "run_id=$ID" >> "$GITHUB_OUTPUT"
+        fi
+
         exit "$RC"
+
+    # To read it, download it in a second job with a fresh install and no agent, put the run folder under .loki/runs/ and
+    # run `loki improve why <run_id>` (the reusable workflow's `read` job does this).
+    - name: Upload the run's record
+      if: ${{ always() && steps.run.outputs.run_id != '' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: loki-run-${{ steps.fetch.outputs.issue_number }}
+        path: ${{ runner.temp }}/loki-run/
+        retention-days: 7
 
     # Opt-in (attest: true). Needs `id-token: write` and `attestations: write` on the
     # calling job. The subject is the receipt.json file itself, so

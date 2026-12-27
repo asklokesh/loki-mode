@@ -337,6 +337,50 @@ step action-run "$W/action" ISSUE_REF=acme/calc#7 PRD_FILE="$W/prd.md" GITHUB_AC
 [ "$RC" = 0 ] && grep -q '^+export function multiply' "$W/runner-c/loki-out/loki.patch" 2>/dev/null && grep -q "^patch=$W/runner-c/loki-out/loki.patch$" "$W/action.out" && grep -q "^receipt=" "$W/action.out" \
     && ok "action: the issue-to-pr action's patch output holds the change (cut from the receipt's head_sha, not HEAD)" || { bad "action: exit $RC, patch $(wc -c < "$W/runner-c/loki-out/loki.patch" 2>/dev/null | tr -d ' ') bytes"; dump "$T/action-run.out"; }
 
+# --- record: a NOT PROVEN run (loki exit 6) still hands over its events and receipt, and a job with no agent reads that one run ---
+python3 -I "$T/wf.py" "$WF" step agent record "$T/steps" && python3 -I "$T/wf.py" "$WF" step read read "$T/steps" || { bad "record: the workflow has no agent record step or read job"; finish; exit 1; }
+agent_only="$(awk '/^  agent:/{on=1} /^  publish:/{on=0} on' "$WF")"
+read_job="$(awk '/^  read:/{on=1} on' "$WF")"
+! grep -qE 'LOKI_(HUB|CONTROL)_(TOKEN|URL)|HUB_TOKEN' <<< "$agent_only" && grep -q '^    permissions: {}' <<< "$read_job" && ! grep -qE 'secrets\.|github\.token' <<< "$read_job" \
+    && grep -q "if: always() && steps.record.outputs.run_id != ''" <<< "$agent_only" \
+    && ok "record: the agent job holds no Hub token and uploads the record whatever happened; the read job holds no token and no secret" || bad "record: agent or read job is wrong"
+SMALL_W="$W"; SMALL_GH="$GH_STATE"
+world unproven "add a multiply(a, b) function to calc.ts" "calc.ts needs multiply(a, b)."
+agent_job LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG "E2E_STUB_REVIEW_EXTRA=UNMET: Acceptance: a planted line is not met"
+step record "$W/agent" RUNNER_TEMP="$W/runner-a" GITHUB_OUTPUT="$W/record.out"; REC_RC=$RC
+RID="$(sed -n 's/^run_id=//p' "$W/record.out" 2>/dev/null)"
+[ "$(cat "$W/runner-a/loki-out/rc")" = 6 ] && [ "$REC_RC" = 0 ] && [ -s "$W/runner-a/loki-run/$RID/events.jsonl" ] && [ -s "$W/runner-a/loki-run/$RID/receipt.json" ] \
+    && ok "record: a NOT PROVEN run (exit 6) hands over its events and receipt" || { bad "record: rc $(cat "$W/runner-a/loki-out/rc"), step $REC_RC, run '$RID'"; dump "$T/record.out"; }
+read_run() { # <summary true|false> <record dir>
+    rm -rf "$W/runner-r"; mkdir -p "$W/runner-r" "$W/home-r"; cp -R "$2" "$W/runner-r/loki-run"; : > "$W/summary.md"
+    step read "$W" HOME="$W/home-r" RUN_ID="$RID" SHOW="$1" RUNNER_TEMP="$W/runner-r" GITHUB_STEP_SUMMARY="$W/summary.md"
+}
+read_run false "$W/runner-a/loki-run"
+[ "$RC" = 0 ] && grep -q '"run_id"' "$W/runner-r/loki-why.json" 2>/dev/null && grep -q 'NOT PROVEN\|NOT_PROVEN' "$W/summary.md" && ! grep -qiE 'cost|hold' "$W/summary.md" \
+    && ok "record: the read job reads the one named run; without the opt-in the summary has no cost and no hold kinds" || { bad "record: read exit $RC, summary: $(cat "$W/summary.md")"; dump "$T/read.out"; }
+# held_by as the seal writes it (one planted kind), so the summary is read from the sealed line and never from detail text.
+cp -R "$W/runner-a/loki-run" "$W/planted"
+python3 -I - "$W/planted/$RID/events.jsonl" <<'PY'
+import json, sys
+L = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+for e in L:
+    if e["type"] == "receipt.sealed": e["data"]["held_by"] = [{"kind": "planted_kind", "cause": "PRIVATE detail"}]
+open(sys.argv[1], "w").write("".join(json.dumps(e) + "\n" for e in L))
+PY
+read_run true "$W/planted"
+grep -qx 'Cost: unknown.' "$W/summary.md" && grep -qx 'Held by: planted_kind.' "$W/summary.md" && ! grep -q PRIVATE "$W/summary.md" \
+    && ok "record: with the opt-in the summary shows the cost (unknown, never 0) and the hold kinds only" || bad "record: opt-in summary: $(cat "$W/summary.md")"
+printf ' ' >> "$W/planted/$RID/receipt.json"; python3 -I -c 'import json,sys; p=sys.argv[1]; r=json.load(open(p)); r["receipt_sha256"]="0"*64; r["cost"]={"usd":9}; json.dump(r,open(p,"w"))' "$W/planted/$RID/receipt.json"
+read_run true "$W/planted"
+grep -qx 'Cost: unknown.' "$W/summary.md" && ok "record: a receipt that is not the sealed one gives no cost" || bad "record: swapped receipt summary: $(cat "$W/summary.md")"
+grep -q "if: \${{ always() && steps.run.outputs.run_id != '' }}" "$ROOT/.github/actions/issue-to-pr/action.yml" && [ -s "$W/runner-a/loki-out/rc" ] \
+    && ok "record: the composite action uploads the record also when its run step fails" || bad "record: the composite action has no always() upload"
+git clone -q "$W/origin.git" "$W/action"; mkdir -p "$W/runner-c"
+step action-run "$W/action" ISSUE_REF=acme/calc#7 PRD_FILE="$SMALL_W/prd.md" GITHUB_ACTOR=tester RUNNER_TEMP="$W/runner-c" GITHUB_OUTPUT="$W/action.out" LOKI_RISK_TIER=medium LOKI_REVIEW_DEFAULT=1 E2E_STUB_REVIEW=FLAG "E2E_STUB_REVIEW_EXTRA=UNMET: Acceptance: a planted line is not met"
+AID="$(sed -n 's/^run_id=//p' "$W/action.out")"
+[ "$RC" = 6 ] && [ -s "$W/runner-c/loki-run/$AID/events.jsonl" ] && ok "record: the action's run step exits 6 with the record already copied" || { bad "record: action exit $RC, run '$AID'"; dump "$T/action-run.out"; }
+W="$SMALL_W"; export GH_STATE="$SMALL_GH"
+
 # --- rerun: a new pull request names the earlier ones for a person to close; nothing is closed, edited or deleted ------
 # Planted: a fork PR with the same head name, another issue's PR, a human branch for this issue, and an earlier engine
 # combined PR of this issue (loki/7-combined), all open; PR 101 (run 555) is the earlier run's own.

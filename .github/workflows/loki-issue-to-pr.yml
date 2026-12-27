@@ -47,6 +47,11 @@ on:
         type: string
         required: false
         default: '13.101.0'
+      summary:
+        description: 'Opt-in. true puts the run cost and hold kinds in the job summary of the read job.'
+        type: boolean
+        required: false
+        default: false
     secrets:
       ANTHROPIC_API_KEY:
         description: 'Model key. When it is missing the run stops before any model call and the issue gets a comment saying so.'
@@ -76,6 +81,7 @@ jobs:
       issues: read     # Loki reads the issue
     outputs:
       preflight: ${{ steps.key.outputs.state }}
+      run_id: ${{ steps.record.outputs.run_id }}
     steps:
       - name: Check the model key
         id: key
@@ -243,6 +249,31 @@ jobs:
           else
             echo "::warning::Loki produced no committed change (${VERDICT:-no verdict}), so no pull request will be opened."
           fi
+
+      # The run's own record, copied whatever the steps above did (a NOT PROVEN or failed run keeps its events and receipt).
+      - name: Copy the run's record
+        id: record
+        if: always() && steps.install.outcome == 'success'
+        run: |
+          set -uo pipefail
+          rm -rf "$RUNNER_TEMP/loki-run"
+          RUN_DIR="$(ls -d .loki/runs/e10-* 2>/dev/null | sort | tail -n 1 || true)"
+          ID="${RUN_DIR##*/}"
+          if ! [[ "$ID" =~ ^e10-[A-Za-z0-9._-]+$ ]] || [ -L "$RUN_DIR" ]; then echo "::warning::No run record to hand over."; exit 0; fi
+          mkdir -p "$RUNNER_TEMP/loki-run/$ID"
+          for f in events.jsonl receipt.json; do
+            if [ -f "$RUN_DIR/$f" ] && [ ! -L "$RUN_DIR/$f" ]; then cp "$RUN_DIR/$f" "$RUNNER_TEMP/loki-run/$ID/$f"; fi
+          done
+          echo "run_id=$ID" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the run's record
+        if: always() && steps.record.outputs.run_id != ''
+        continue-on-error: true   # a failed upload must not fail a run whose change is ready
+        uses: actions/upload-artifact@v4
+        with:
+          name: loki-run
+          path: ${{ runner.temp }}/loki-run/
+          retention-days: 7
 
       - name: Hand the result to the publish job
         if: always() && steps.collect.outcome == 'success'
@@ -569,3 +600,85 @@ jobs:
             no_change) if [ "${VERDICT:-}" = "VERIFIED" ]; then exit 0; fi; exit 1 ;;
             *) exit 1 ;;
           esac
+
+  read:
+    # Reads one named run on a fresh runner: a fresh install, no agent, no token and no secret. The record it reads was written
+    # where an agent ran, so it is data only: nothing from it is executed, and only typed fields reach the summary.
+    needs: agent
+    if: ${{ always() && needs.agent.outputs.run_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Loki Mode
+        env:
+          LOKI_VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$LOKI_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::loki-mode version must be an exact x.y.z release, got '$LOKI_VERSION'."; exit 1; fi
+          npm install -g "loki-mode@${LOKI_VERSION}"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: loki-run
+          path: ${{ runner.temp }}/loki-run
+
+      - name: Read the run
+        id: read
+        env:
+          RUN_ID: ${{ needs.agent.outputs.run_id }}
+          SHOW: ${{ inputs.summary }}
+          LOKI_CONTROL: '0'
+          LOKI_TELEMETRY_DISABLED: 'true'
+        run: |
+          set -uo pipefail
+          if ! [[ "$RUN_ID" =~ ^e10-[A-Za-z0-9._-]+$ ]]; then echo "::warning::No run is named, so nothing is read."; exit 0; fi
+          SRC="$RUNNER_TEMP/loki-run/$RUN_ID"
+          W="$RUNNER_TEMP/loki-read"
+          rm -rf "$W"
+          mkdir -p "$W/.loki/runs/$RUN_ID"
+          for f in events.jsonl receipt.json; do
+            if [ -f "$SRC/$f" ] && [ ! -L "$SRC/$f" ]; then cp "$SRC/$f" "$W/.loki/runs/$RUN_ID/$f"; fi
+          done
+          cd "$W"
+          if ! loki improve why "$RUN_ID" --json > "$RUNNER_TEMP/loki-why.json"; then echo "::warning::The run record could not be read."; exit 0; fi
+          python3 -I - "$RUNNER_TEMP/loki-why.json" ".loki/runs/$RUN_ID" "$SHOW" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, os, re, sys
+          def obj(v): return v if isinstance(v, dict) else {}
+          def lines(p):
+              out = []
+              try:
+                  with open(p, errors="replace") as f:
+                      for l in f:
+                          try: out.append(obj(json.loads(l)))
+                          except ValueError: pass
+              except OSError: pass
+              return out
+          with open(sys.argv[1]) as f: rec = obj(obj(json.load(f)).get("record"))
+          verdict = str(rec.get("verdict") or "")
+          print("### Loki run record")
+          print("Result: %s." % (verdict if re.fullmatch(r"[A-Z_ ]{1,32}", verdict) else "unknown"))
+          if sys.argv[3] == "true":
+              ev = lines(os.path.join(sys.argv[2], "events.jsonl"))
+              # only the lines the log seal covers, and nothing at all from a log that reads broken
+              ends = [i for i, e in enumerate(ev) if e.get("type") == "log.sealed"]
+              if ends: ev = ev[:ends[-1] + 1]
+              if rec.get("trust") == "broken" or any(e.get("type") == "tamper.detected" for e in ev): ev = []
+              sealed = [obj(e.get("data")) for e in ev if e.get("type") == "receipt.sealed"]
+              last = sealed[-1] if sealed else {}
+              try:
+                  with open(os.path.join(sys.argv[2], "receipt.json")) as f: r = obj(json.load(f))
+              except (OSError, ValueError): r = {}
+              cost = obj(r.get("cost")) if last and r.get("receipt_sha256") == last.get("receipt_sha256") and rec.get("sealed") is True else {}
+              usd = None if cost.get("source") == "cli-invoker-unmetered" else cost.get("usd")
+              print("Cost: $%.2f." % usd if type(usd) in (int, float) else "Cost: unknown.")
+              held = last.get("held_by")
+              if isinstance(held, list):
+                  kinds = sorted({k for k in (str(obj(h).get("kind") or "") for h in held) if re.fullmatch(r"[A-Za-z0-9_-]{1,48}", k)})
+                  print("Held by: %s." % (", ".join(kinds) or "nothing"))
+              else:
+                  print("Held by: unknown.")
+          PY
