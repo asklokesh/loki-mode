@@ -1533,7 +1533,7 @@ export interface TellingCalls { calls: TellingCall[]; /** twins and places no ca
 /** The part of a call a reader may see. Null when it would show a result: comments are taken out, and a call whose text still holds the change's result (more than one word or number) is not asked. */
 export interface AskableCall extends ProductCall { id: string; onChange?: never; on?: never; tells?: never }
 /** `rule` null: the request does not decide. `cite`: the request's own words the answer rests on; `line`: where Loki found them, null when it did not, and the answer then counts as undecided. */
-export interface ReaderAnswer { reader: number; /** which brief of stages/blind.ts */ brief: 1 | 2; call: string; rule: Rule | null; cite: string; line: number | null }
+export interface ReaderAnswer { reader: number; /** which brief of stages/blind.ts */ brief: 1 | 2; call: string; rule: Rule | null; cite: string; line: number | null; /** the reader gave no answer Loki could read: a session that ended early, a call left out, a rule of another shape. It never says that the request does not decide */ silent?: true }
 /** One call with every answer to it. `own`: a reader chose it for an acceptance line, without the change. */
 export interface AskedCall { call: TellingCall; own?: { reader: number; item: string }; answers: ReaderAnswer[]; /** the fresh reader's, asked only when every one of `answers` is against the change */ again?: ReaderAnswer }
 export interface ValueStep { /** letters, not digits: checkKey reads every number as one, and two steps of one name would not be told apart */ name: string; call: ProductCall; item: string; rule: Rule; what: string; /** false: two readings with a cited line say the change is wrong, and the step fails on it */ agrees: boolean }
@@ -1845,9 +1845,9 @@ export function valueSteps(asked: readonly AskedCall[]): ValueSteps {
       for (const n of neighbours) told.add(n);
       continue;
     }
-    const says = maskOutbound(`${what}: it gave ${c.onChange.exit === 0 ? "" : `exit ${c.onChange.exit} `}${c.onChange.out.slice(0, 120) || "nothing"}; ${all.map((x) => `reader ${x.reader} ${x.rule === null ? "says the request does not decide" : x.line === null ? "cites no line of the request" : `wants ${JSON.stringify(x.rule).slice(0, 120)}`}`).join(", ") || "no reader answered"}`.replace(/\s+/g, " "));
+    const says = maskOutbound(`${what}: it gave ${c.onChange.exit === 0 ? "" : `exit ${c.onChange.exit} `}${c.onChange.out.slice(0, 120) || "nothing"}; ${all.map((x) => `reader ${x.reader} ${x.silent ? "gave no answer" : x.rule === null ? "says the request does not decide" : x.line === null ? "cites no line of the request" : `wants ${JSON.stringify(x.rule).slice(0, 120)}`}`).join(", ") || "no reader answered"}`.replace(/\s+/g, " "));
     if (against.length > 0 || (again !== null && !obeys(again, c.onChange))) out.held.push(says);
-    else { out.notes.push(says); if (all.length > 0 && all.every((x) => x.rule === null || x.line === null)) for (const n of neighbours) open.add(n); }
+    else { out.notes.push(says); if (all.length > 0 && all.every((x) => x.rule === null && !x.silent)) for (const n of neighbours) open.add(n); }
   }
   out.undecided = [...open].filter((n) => !told.has(n));
   return out;

@@ -580,7 +580,7 @@ export async function runValueAsk(ctx: RunContext, o: ValueAskOpts, calls: reado
       return said;
     } catch (e) { notes.push(`value ask: reader ${reader} did not run: ${clean((e as Error).message, 200)}`); return null; }
   };
-  const silent = (reader: number, brief: Writer, call: string): ReaderAnswer => ({ reader, brief, call, rule: null, cite: "", line: null }); // no answer is undecided, never agreement
+  const silent = (reader: number, brief: Writer, call: string): ReaderAnswer => ({ reader, brief, call, rule: null, cite: "", line: null, silent: true }); // no answer is undecided, never agreement
   const briefOf = (i: number): Writer => (i % 2 === 0 ? 1 : 2);
   const said = await Promise.all(Array.from({ length: k }, (_, i) => ask(i + 1, briefOf(i), shown, lines)));
   for (const a of asked) a.answers = said.map((s, i) => s?.answers.find((x) => x.call === a.call.id) ?? silent(i + 1, briefOf(i), a.call.id));

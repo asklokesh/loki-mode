@@ -289,7 +289,8 @@ export function readAnswers(text: string, o: Pick<ReaderInput, "reader" | "write
     try { const v: unknown = JSON.parse(row); if (typeof v !== "object" || v === null || Array.isArray(v)) continue; j = v as Record<string, unknown>; } catch { continue; }
     const raw = "rule" in j ? j["rule"] : "value" in j ? { is: j["value"] } : null;
     const cite = typeof j["cite"] === "string" ? j["cite"] : "";
-    const said = { reader: o.reader, brief: o.writer, rule: raw === null ? null : readRule(raw), cite, line: citeLine(o.request, cite) };
+    const rule = raw === null ? null : readRule(raw);
+    const said = { reader: o.reader, brief: o.writer, rule, cite, line: citeLine(o.request, cite), ...(rule === null && !("rule" in j && raw === null) ? { silent: true as const } : {}) };
     const id = j["call"];
     if (typeof id === "string") {
       if (ids.has(id) && !answers.some((a) => a.call === id)) answers.push({ ...said, call: id });

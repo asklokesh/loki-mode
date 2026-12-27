@@ -1054,6 +1054,12 @@ async function askRows(tmp: string): Promise<void> {
     for (const [a, b, c] of [[{ is: 3 }, limit("<=", 3), { is: 3 }], [limit("<=", 5), limit("==", 5), limit("<", 6)]]) { const got = of(a, b, c); if (got.steps.length !== 1 || got.steps[0]!.agrees) return `${JSON.stringify([a, b])} is no failing step`; }
     return "";
   });
+  await cell("a reader who gave no answer does not say that the request leaves the result open", async () => {
+    const pr = await src("engine10/proof_rerun.ts"), call = { id: "c1", item: "1", argv: ["f"], cwd: "", onChange: { exit: 0, out: "7", err: "" }, on: [], tells: [{ kind: "neighbour", name: "cuts" }], stands: true };
+    const says = (rule: unknown, more = {}) => ({ reader: 1, brief: 1, call: "c1", rule, cite: "", line: null, ...more });
+    const none = pr.valueSteps([{ call, answers: [says(null, { silent: true }), says(null, { silent: true })] }]).undecided.length, open = pr.valueSteps([{ call, answers: [says(null), says(null)] }]).undecided.length;
+    return none === 0 && open === 1 ? "" : `undecided: ${none} with no answer, ${open} when both say so`;
+  });
   await cell("a hold for a person does not stop the closure work on a failed check", async () => {
     const c = await src("engine10/closure.ts"), got = c.ordersOf([{ kind: "open note", detail: "a person has to accept it", cause: "person" }, { kind: "check fails", detail: "bun test", cause: "change" }]) as { items: { kind: string; order: string }[]; waiting: string[] };
     return got.items.some((i) => i.kind === "check fails" && i.order === "build") && got.waiting.length === 1 ? "" : JSON.stringify(got);
