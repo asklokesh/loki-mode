@@ -69,6 +69,42 @@ PROMISE_SUM="72f0962272fab7b58e3425d9b95d0abe662824e3b7ba67a48d81bff820c37a6f"
 got_sha="$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$ROOT/sdk/api-v1.json")"
 [ "$got_sha" = "$PROMISE_SUM" ] && ok "the frozen /v1 promise is the one this test knows" || bad "sdk/api-v1.json changed ($got_sha): a removed or changed field needs a /v2 path with the old one kept for a release; an added one needs the new checksum here"
 
+# Signals for cost and time (the child ledger). New here rather than in a new file: this one owns the calls made through an SDK.
+echo "TEST: an SDK judge call's ledger line has its times and stage; a line with none reads unknown"
+mkdir -p "$T/signals/home" "$T/signals/repo/.loki/metrics" "$T/signals/repo/.loki/runs/r1"
+cat > "$T/signals.ts" <<'TS'
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+const [root, repo] = [process.argv[2]!, process.argv[3]!];
+const inv = await import(`${root}/loki-ts/src/runner/sdk_invoker.ts`), oc = await import(`${root}/loki-ts/src/features/opus_consult.ts`), rec = await import(`${root}/loki-ts/src/trace/record.ts`), led = await import(`${root}/loki-ts/src/util/child_ledger.ts`);
+const leg = (name: string, ok: boolean, detail: unknown = ""): void => console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${JSON.stringify(detail)}`}`);
+inv.__setToolLessQueryForTests(async function* () { await new Promise((r) => setTimeout(r, 20)); yield { type: "result", subtype: "success", result: "{\"ok\":true}", total_cost_usd: 0.01, usage: { input_tokens: 10, output_tokens: 2 } }; });
+const loki = join(repo, ".loki"), events: any[] = [];
+const ctx = { runDir: join(loki, "runs", "r1"), repoDir: repo, stage: "seal", emit: (type: string, stage: string | null, data: any) => { events.push({ type, stage, data }); } };
+const ask = (question: string) => oc.judge(ctx, { key: "k", question, evidence: [question + " evidence"], schema: (v: unknown) => v as object });
+await ask("is it so?");
+appendFileSync(join(loki, "metrics", "child-sessions.jsonl"), `${JSON.stringify({ run_id: "r1", phase: "docs", model: "m", input_tokens: 1, output_tokens: 1, cache_creation_tokens: 0, cache_read_tokens: 0, source: "claude-json" })}\n`);
+const lines = readFileSync(join(loki, "metrics", "child-sessions.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const sdk = lines[0], took = Date.parse(sdk?.ended_at) - Date.parse(sdk?.started_at);
+leg("S1 an SDK judge call's ledger line has both times and its stage", took >= 15 && sdk.stage === "seal", sdk);
+const calls: any[] = [];
+rec.noteCalls((_t: string, d: any) => { calls.push(d); }, loki, "r1");
+leg("S2 the model.call event carries them", calls[0]?.started_at === sdk.started_at && calls[0]?.ended_at === sdk.ended_at && calls[0]?.stage === "seal", calls[0]);
+leg("S3 a bash-written line reads unknown: no time, not 0", calls.length === 2 && !("started_at" in calls[1]) && !("ended_at" in calls[1]) && !("stage" in calls[1]), calls[1]);
+const hash = events[0]?.data.prompt_sha256;
+await ask("is it so?");
+const same = events[1]?.data.prompt_sha256;
+await ask("is it otherwise?");
+leg("S4 a judge event carries the hash of its wording: the same question the same, another question another", /^[0-9a-f]{64}$/.test(hash) && same === hash && events[2]?.data.prompt_sha256 !== hash, events.map((e) => e.data));
+const spawned = led.withChildLedger(async () => { await new Promise((r) => setTimeout(r, 20)); return { stdout: "plain" }; }, loki, "xreview");
+await spawned();
+const last = JSON.parse(readFileSync(join(loki, "metrics", "child-sessions.jsonl"), "utf8").trim().split("\n").at(-1)!);
+leg("S5 a spawned child's line has both times", Date.parse(last.ended_at) - Date.parse(last.started_at) >= 15, last);
+TS
+res="$(cd "$ROOT/loki-ts" && env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u LOKI_DIR -u LOKI_E10_STAGE -u LOKI_E10_INVOKER HOME="$T/signals/home" LOKI_E10_RUN_ID=r1 LOKI_CONTROL=0 bun --no-env-file "$T/signals.ts" "$ROOT" "$T/signals/repo" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 5 ] || bad "signals: expected 5 passing legs: $(grep -v '^PASS ' <<< "$res" | tail -5)"
+
 # Channels (#999): scripts/smoke-channels.sh checks every channel release.yml publishes to, and release.yml runs it after all of them. The stand-ins below
 # answer for the registries; CH_BREAK names the one that serves the old version, or, with CH_GONE, is not installed.
 SM="$ROOT/scripts/smoke-channels.sh"; CB="$T/chbin"; mkdir -p "$CB"

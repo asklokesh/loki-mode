@@ -90,6 +90,9 @@ those settings never sent anything. For a Splunk collector use the stream above 
 
 `loki start` sends traces to `LOKI_TRACE_ENDPOINT` (OTLP over HTTP) when it is set, and
 nothing otherwise. Traces are for observability; they are not an audit record. The
+body is JSON; a receiver that answers 415 to JSON is sent the same spans as protobuf.
+Spans carry `loki.*` names, and model calls, sessions and tools also carry the
+OpenTelemetry GenAI names (`gen_ai.*`), where input tokens include the cached ones. The
 settings below are recipes to copy into your shell.
 
 ### Datadog
@@ -106,7 +109,10 @@ export LOKI_TRACE_ENDPOINT=https://api.honeycomb.io   # or https://api.eu1.honey
 export LOKI_TRACE_HEADERS="x-honeycomb-team=YOUR_API_KEY,x-honeycomb-dataset=loki"
 ```
 
-`OTEL_EXPORTER_OTLP_HEADERS` is read when `LOKI_TRACE_HEADERS` is unset. Both are
+`OTEL_EXPORTER_OTLP_HEADERS` is read when `LOKI_TRACE_HEADERS` is unset. With
+`LOKI_TRACE_ENDPOINT` set, `OTEL_EXPORTER_OTLP_TRACES_HEADERS` is read before it, and
+`OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf` sends protobuf from the first request.
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` alone turns nothing on. All header variables are
 kept out of every session. `LOKI_OTEL_ENDPOINT`, the older name of
 `LOKI_TRACE_ENDPOINT`, still works and each run says the new name in one line.
 

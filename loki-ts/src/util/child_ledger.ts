@@ -22,6 +22,9 @@ export interface LedgerRecord {
   run_id?: string; // the engine10 run that spawned this child; the run total sums only its own lines
   source: string;
   cost_status?: "unmeasured";
+  started_at?: string; // ISO, when a writer held the call's start; a line with none (the bash writer) is a time nobody knows, never 0
+  ended_at?: string;
+  stage?: string; // the engine10 stage the call was made in, when the writer knew it
   outcome?: string; // judge calls: ok | truncated | refused:<category> | context_exceeded | malformed | transport
   max_tokens?: number; // judge calls only: the request cap, to read against output_tokens
   prompt_tokens?: number; // judge calls: prompt size, see prompt_tokens_source
@@ -36,6 +39,11 @@ export interface LedgerRecord {
 
 const n = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) ? v : 0);
 const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** When a call ran and in which stage, for its ledger line: ends now. The stage is the caller's, else the stage session this process runs inside. */
+export function callTimes(startedMs: number | undefined, stage = process.env["LOKI_E10_STAGE"]): Pick<LedgerRecord, "started_at" | "ended_at" | "stage"> {
+  return { ...(startedMs === undefined ? {} : { started_at: new Date(startedMs).toISOString(), ended_at: new Date().toISOString() }), ...(stage ? { stage } : {}) };
+}
 
 /** A child session whose cost could not be read: usd omitted, flagged unmeasured. */
 export function unmeasuredRecord(phase: string, model: string, source: string): LedgerRecord {
@@ -91,13 +99,14 @@ export function appendChildLedger(lokiDir: string, rec: LedgerRecord): boolean {
 }
 
 /** The shared spawn wrapper: runs a child runner and appends exactly one ledger line for it (result JSON cost if its stdout carries one, else unmeasured). A throwing child still gets its unmeasured line, then rethrows. */
-export function withChildLedger<A extends unknown[], R extends { stdout: string }>(run: (...a: A) => Promise<R>, lokiDir: string, phase: string, model = "", charsSent?: number): (...a: A) => Promise<R> {
+export function withChildLedger<A extends unknown[], R extends { stdout: string }>(run: (...a: A) => Promise<R>, lokiDir: string, phase: string, model = "", charsSent?: number, stage?: string): (...a: A) => Promise<R> {
   return async (...a: A): Promise<R> => {
     let r: R;
-    try { r = await run(...a); } catch (e) { appendChildLedger(lokiDir, withCharsSent(unmeasuredRecord(phase, model, "ts-spawn"), charsSent)); throw e; }
+    const started = Date.now();
+    try { r = await run(...a); } catch (e) { appendChildLedger(lokiDir, { ...withCharsSent(unmeasuredRecord(phase, model, "ts-spawn"), charsSent), ...callTimes(started, stage) }); throw e; }
     let parsed: unknown = null;
     try { parsed = JSON.parse(r.stdout); } catch { /* plain text stdout: no cost to read */ }
-    appendChildLedger(lokiDir, withCharsSent(recordFromClaudeResult(phase, parsed, "ts-spawn") ?? unmeasuredRecord(phase, model, "ts-spawn"), charsSent));
+    appendChildLedger(lokiDir, { ...withCharsSent(recordFromClaudeResult(phase, parsed, "ts-spawn") ?? unmeasuredRecord(phase, model, "ts-spawn"), charsSent), ...callTimes(started, stage) });
     return r;
   };
 }

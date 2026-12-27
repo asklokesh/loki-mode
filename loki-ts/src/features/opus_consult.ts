@@ -56,16 +56,17 @@ export const consultAvailable = (runDir: string, env: NodeJS.ProcessEnv = proces
 export type ConsultCall = (system: string, prompt: string, phase: string) => Promise<{ text: string | null; usd: number | null; outcome: string }>;
 /** The tool-less call: the CLI invoker (tests/min e2e stub, legacy installs) runs `claude -p` with no tools, priced by withChildLedger;
  *  otherwise sdk_invoker toolLessCall (ledgered, run-cap aware). Opus 5.5 rejects disabled thinking, so "low". */
-export function consultCallFor(model: string, lokiDir: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 180_000, opts: { maxTokens?: number; thinking?: "off" | "low"; role?: Role } = {}): ConsultCall {
+export function consultCallFor(model: string, lokiDir: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 180_000, opts: { maxTokens?: number; thinking?: "off" | "low"; role?: Role; stage?: string } = {}): ConsultCall {
+  const ledger = (phase: string) => ({ lokiDir, phase, ...(opts.stage ? { stage: opts.stage } : {}) });
   if (env.LOKI_E10_INVOKER === "cli") return async (system, prompt, phase) => {
     noteRoleModel(opts.role ?? "advisor", model); // ROLE-MODELS: the receipt's models_by_role
-    const r = await toolLessViaCli({ model, system, prompt, timeoutMs, ledger: { lokiDir, phase } });
+    const r = await toolLessViaCli({ model, system, prompt, timeoutMs, ledger: ledger(phase) });
     if (r.outcome === "ok" && r.text?.trim() === "") return { text: null, usd: r.usd, outcome: "failed" };
     return r;
   };
   return async (system, prompt, phase) => {
     noteRoleModel(opts.role ?? "advisor", model);
-    const r = await toolLessCall({ model, system, prompt, maxTokens: opts.maxTokens ?? MAX_TOKENS, thinking: opts.thinking ?? "low", timeoutMs, ledger: { lokiDir, phase }, noCache: true });
+    const r = await toolLessCall({ model, system, prompt, maxTokens: opts.maxTokens ?? MAX_TOKENS, thinking: opts.thinking ?? "low", timeoutMs, ledger: ledger(phase), noCache: true });
     return { text: r.outcome.kind === "ok" ? r.outcome.value : null, usd: r.usd, outcome: r.outcome.kind === "unsupported" ? `unsupported: ${r.outcome.reason}` : r.outcome.kind }; // ROLE-MODELS: a skip names its reason in the call's own record
   };
 }
@@ -204,23 +205,24 @@ export async function judge<T>(ctx: JudgeCtx, ask: JudgeAsk<T>, env: NodeJS.Proc
     const file = join(ctx.runDir, JUDGE_FILE), slot = (r: JudgeRecord): void => { try { mkdirSync(ctx.runDir, { recursive: true }); appendFileSync(file, `${JSON.stringify(r)}\n`, "utf8"); } catch { /* best effort */ } };
     const prompt = [`Question (${ask.key}):\n${ask.question}`, ...ask.evidence.map((e, i) => `Evidence ${i + 1}:\n${e}`)].join("\n\n");
     const tree = judgeTree(ctx.repoDir), askHash = tree ? createHash("sha256").update(`${model}\0${ask.key}\0${prompt}\0${tree}`).digest("hex") : undefined;
+    const prompt_sha256 = createHash("sha256").update(`${JUDGE_SYSTEM}\0${ask.key}\0${ask.question}`).digest("hex"); // the wording asked, without the evidence: what one judge's verdicts are grouped by
     const hit = ask.from !== undefined ? readJudgments(ask.from).findLast((x) => x.key === ask.key && x.used === "model" && x.answer !== undefined) : askHash ? prior.findLast((x) => x.ask === askHash && x.used === "model" && x.answer !== undefined) : undefined;
     const reused = hit ? ask.schema(hit.answer) : null;
     if (reused !== null) { // REUSE: no call, no "started" slot (a user's LOKI_JUDGE_MAX counts calls), a measured $0 (the first call's line already holds its dollars)
       slot({ key: ask.key, model, outcome: "reused", usd: 0, tokens: 0, used: "model", ask: askHash, ...(ask.from !== undefined ? { answer: hit!.answer } : {}) });
-      try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, tokens: 0, usd: 0, outcome: "reused", used: "model", ...(ask.eventData ? ask.eventData(reused) : {}) }); } catch { /* display only */ }
+      try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, prompt_sha256, tokens: 0, usd: 0, outcome: "reused", used: "model", ...(ask.eventData ? ask.eventData(reused) : {}) }); } catch { /* display only */ }
       return reused;
     }
     if (ask.from !== undefined) return null;
     if (prior.filter((x) => x.outcome === "started").length >= judgeMax(env)) return null; // the per-run limit on judge calls the user set, never a cost stop: the rule decides
     slot({ key: ask.key, model, outcome: "started", usd: null, tokens: null, used: "rule" }); // the slot is taken before the call: a crash mid-call never buys another
     const lokiDir = join(ctx.repoDir, ".loki"), phase = `judge-${ask.key}`;
-    const call = judgeOverride ?? consultCallFor(model, lokiDir, env, ask.timeoutMs ?? 120_000, { maxTokens: ask.maxTokens ?? 1500, thinking: /haiku/i.test(model) ? "off" : "low", role: "advisor" });
+    const call = judgeOverride ?? consultCallFor(model, lokiDir, env, ask.timeoutMs ?? 120_000, { maxTokens: ask.maxTokens ?? 1500, thinking: /haiku/i.test(model) ? "off" : "low", role: "advisor", stage: ctx.stage });
     const before = ledgerSize(lokiDir), r = await call(JUDGE_SYSTEM, prompt, phase);
     const parsed = r.text ? lastJsonObject(r.text) : null, value = r.text ? ask.schema(parsed) : null, tokens = ledgerTokens(lokiDir, phase, before);
     const outcome = r.text && value === null ? "schema" : r.outcome;
     slot({ key: ask.key, model, outcome, usd: r.usd, tokens, used: value === null ? "rule" : "model", ...(askHash && value !== null ? { ask: askHash, answer: parsed } : {}) });
-    try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, tokens, usd: r.usd, outcome, used: value === null ? "rule" : "model", ...(value !== null && ask.eventData ? ask.eventData(value) : {}) }); } catch { /* display only */ }
+    try { ctx.emit?.("judge", ctx.stage ?? null, { key: ask.key, tier: model, prompt_sha256, tokens, usd: r.usd, outcome, used: value === null ? "rule" : "model", ...(value !== null && ask.eventData ? ask.eventData(value) : {}) }); } catch { /* display only */ }
     return value;
   } catch { return null; }
 }

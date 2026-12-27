@@ -98,6 +98,51 @@ res="$(env HOME="$T/send/home" LOKI_CONTROL=0 bun --no-env-file --config=/dev/nu
 while IFS= read -r l; do case "$l" in ok\ *) ok "send: ${l#ok }" ;; bad\ *) bad "send: ${l#bad }" ;; esac; done <<< "$res"
 [ "$rc" = 0 ] || bad "send: the fixture ended $rc: $(tail -5 <<< "$res" | tr '\n' ' ')"
 
+echo "TEST: open export: protobuf on a 415, GenAI names, real call times, one address variable turns it on"
+mkdir -p "$T/open/home"
+cat > "$T/open.ts" <<'TS'
+import { isDeepStrictEqual } from "node:util";
+const [root] = [process.argv[2]!];
+const send = await import(`${root}/loki-ts/src/trace/send.ts`), sp = await import(`${root}/loki-ts/src/trace/spans.ts`), { startStandIn } = await import(`${root}/tests/min/fixtures/otlp-stand-in.ts`);
+const leg = (name: string, ok: boolean, detail: unknown = ""): void => console.log(`${ok ? "PASS" : "FAIL"} ${name}${ok ? "" : `: ${JSON.stringify(detail)}`}`);
+const TRACE = "0123456789abcdef0123456789abcdef";
+let seq = 0;
+const line = (type: string, stage: string | null, data: Record<string, unknown>, at: string) => ({ v: 1 as const, seq: seq++, ts: `2026-12-01T00:${at}.000Z`, run: "r1", type, stage, data });
+const spans = sp.spansOf([
+  line("run.started", null, { trace_id: TRACE }, "00:00"),
+  line("session.started", "implement", { session_id: "s1", provider: "claude", model: "claude-sonnet-5-5" }, "00:03"),
+  line("session.ended", "implement", { session_id: "s1", exit: "done" }, "00:30"),
+  line("cost", "implement", { session_id: "s1", usd: 0.5, input_tokens: 100, output_tokens: 50, cache_read_tokens: 10, cache_creation_tokens: 5 }, "00:30"),
+  line("model.call", null, { call_id: "c1", phase: "judge-x", model: "claude-haiku-5-5", input_tokens: 10, output_tokens: 5, cache_read_tokens: 2, cache_creation_tokens: 1, outcome: "ok", stage: "implement", started_at: "2026-12-01T00:00:40.000Z", ended_at: "2026-12-01T00:00:44.500Z" }, "00:46"),
+  line("model.call", null, { call_id: "c2", phase: "docs", model: "", input_tokens: 0, output_tokens: 0, outcome: "unmeasured" }, "00:47"),
+  line("run.completed", null, { verdict: "VERIFIED" }, "00:50"),
+], TRACE);
+const [one, two] = spans.filter((s: any) => s.kind === "model_call"), sess = spans.find((s: any) => s.kind === "session");
+leg("O1 a model call with both times spans them, and one without keeps the moment it was written", BigInt(one.endUnixNano) - BigInt(one.startUnixNano) === 4500000000n && one.attributes["loki.stage"] === "implement" && two.startUnixNano === two.endUnixNano, [one, two]);
+leg("O2 GenAI names stand beside loki.*, and input tokens are the sum with the cache counts", sess.attributes["gen_ai.usage.input_tokens"] === 115 && sess.attributes["loki.input_tokens"] === 100 && sess.attributes["gen_ai.usage.output_tokens"] === 50 && sess.attributes["gen_ai.provider.name"] === "anthropic" && sess.attributes["gen_ai.operation.name"] === "invoke_agent" && one.attributes["gen_ai.usage.input_tokens"] === 13 && one.attributes["gen_ai.operation.name"] === "chat" && one.attributes["gen_ai.request.model"] === "claude-haiku-5-5" && two.attributes["gen_ai.usage.input_tokens"] === undefined, [sess.attributes, one.attributes, two.attributes]);
+leg("O3 every attribute is an allowed name", spans.every((s: any) => Object.keys(s.attributes).every((k) => sp.ALLOWED_ATTRIBUTES.has(k))));
+const stand = await startStandIn("415json"), sink = send.otlpHttpSink({ LOKI_TRACE_ENDPOINT: stand.url });
+const v = await sink.send(spans, AbortSignal.timeout(5000)), taken = stand.got.at(-1);
+const want = JSON.parse(send.bodyOf(spans));
+leg("O4 a receiver that answers 415 to JSON gets protobuf it can decode, span for span", v === "accepted" && stand.got.length === 2 && taken.headers["content-type"] === "application/x-protobuf" && isDeepStrictEqual(JSON.parse(taken.body), want), { v, n: stand.got.length, got: taken?.body?.slice(0, 300) });
+await send.otlpHttpSink({ LOKI_TRACE_ENDPOINT: stand.url }).send(spans, AbortSignal.timeout(5000));
+leg("O5 the next send to that address goes as protobuf at once: one request", stand.got.length === 3, stand.got.length);
+stand.mode = "partial"; const half = send.otlpHttpSink({ LOKI_TRACE_ENDPOINT: stand.url });
+await half.send(spans, AbortSignal.timeout(5000));
+leg("O6 a protobuf answer that rejects spans is read", half.rejected === 2, half.rejected);
+const set = await startStandIn("200"), env = { LOKI_TRACE_ENDPOINT: set.url, OTEL_EXPORTER_OTLP_TRACES_HEADERS: "x-key=traces", OTEL_EXPORTER_OTLP_HEADERS: "x-key=generic", OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "http/protobuf" };
+await send.otlpHttpSink(env).send(spans, AbortSignal.timeout(5000));
+leg("O7 with LOKI_TRACE_ENDPOINT set, the traces headers and protocol variables are read", set.got.length === 1 && set.got[0].headers["x-key"] === "traces" && set.got[0].headers["content-type"] === "application/x-protobuf", set.got[0]?.headers);
+const old = await startStandIn("200");
+await send.otlpHttpSink({ ...env, LOKI_TRACE_ENDPOINT: "", LOKI_OTEL_ENDPOINT: old.url }).send(spans, AbortSignal.timeout(5000));
+leg("O8 without it they are not read", old.got[0]?.headers["x-key"] === "generic" && old.got[0]?.headers["content-type"] === "application/json", old.got[0]?.headers);
+leg("O9 only OTEL_EXPORTER_OTLP_TRACES_ENDPOINT set: no sink, so no request and no wait at the end", send.sinksFor({ OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: set.url }).length === 0);
+for (const s of [stand, set, old]) await s.stop();
+TS
+res="$(cd "$ROOT/loki-ts" && env HOME="$T/open/home" LOKI_CONTROL=0 bun --no-env-file "$T/open.ts" "$ROOT" 2>&1)"
+while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$res"
+[ "$(grep -c '^PASS ' <<< "$res")" = 9 ] || bad "open export: expected 9 passing legs: $(grep -v '^PASS ' <<< "$res" | tail -5)"
+
 echo "TEST: every way a model is called leaves a span (fixtures/span-gates.ts)"
 if [ -f "$ROOT/loki-ts/node_modules/typescript/lib/typescript.js" ]; then
     res="$(bun "$ROOT/tests/min/fixtures/span-gates.ts" "$ROOT" 2>&1)"
