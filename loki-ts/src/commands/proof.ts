@@ -33,7 +33,7 @@ import { runSecureScan } from "../util/secure_scan.ts";
 import { buildProofFolder, cardFacts, passportsIn } from "../util/receipt_surface.ts";
 import { takePubkey } from "../engine10/keys_cmd.ts";
 import { labelWords } from "../engine10/output.ts";
-import { kidOf } from "../util/receipt_signer.ts";
+import { kidOf, parseOnce } from "../util/receipt_signer.ts";
 import { slugOnHost } from "../util/code_host.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { RUN_TRAILER_FORMAT, runTrailerIds, safeGitSpawn } from "../util/safe_git.ts";
@@ -632,7 +632,7 @@ async function verifyPrReceipt(args: readonly string[]): Promise<number> {
   let failed = "";
   for (const text of envelopes) {
     try {
-      const e: unknown = JSON.parse(text);
+      const e = parseOnce(text, "the envelope");
       if (!isEnvelope(e)) throw new Error("shape");
       const r = verifyEnvelopeWith(e, key);
       if (r.verdict !== "VERIFIED") { failed ||= r.verdict === "TAMPERED" ? `The signed record was changed: ${clean(r.reasons[0])}` : `It is not signed by the key you gave (${clean(r.reasons[0])})`; continue; }
@@ -694,7 +694,7 @@ async function prLineReceipt(top: string, n: string, ids: readonly string[]): Pr
   for (const l of raw.split("\n").filter(Boolean)) {
     try {
       for (const p of passportsIn(String(JSON.parse(l)))) {
-        const e: unknown = JSON.parse(p.envelope);
+        const e = parseOnce(p.envelope, "the envelope");
         if (!isEnvelope(e) || verifyEnvelopeWith(e).verdict !== "VERIFIED") continue;
         const facts = obj((JSON.parse(Buffer.from(e.payload, "base64").toString("utf8")) as { predicate?: unknown }).predicate);
         const id = clean(facts["run_id"]), named = String(facts["repo"] ?? "");

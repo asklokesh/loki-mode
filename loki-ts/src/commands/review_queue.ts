@@ -9,6 +9,7 @@ import { isEnvelope } from "../features/receipt_dsse.ts";
 import { sealedRead } from "./proof.ts";
 import { classifyRisk, criticalRules, diffFilesFromPatch, type RiskTier } from "../util/check_result.ts";
 import { passportsIn, renderProofCard } from "../util/receipt_surface.ts";
+import { parseOnce } from "../util/receipt_signer.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { receiptUsd } from "../providers/provider_cost.ts";
 import { actCtxOf, labelAct } from "../engine10/acts.ts";
@@ -62,7 +63,7 @@ function judgePassport(bodies: string, head: string, pubkey: KeyObject | undefin
   const views: PassportView[] = [];
   for (const p of found) {
     let env: unknown;
-    try { env = JSON.parse(p.envelope); } catch { views.push({ ...none, status: "tampered", reason: "passport is not valid JSON" }); continue; }
+    try { env = parseOnce(p.envelope, "passport"); } catch (e) { views.push({ ...none, status: "tampered", reason: e instanceof SyntaxError ? "passport is not valid JSON" : (e as Error).message }); continue; }
     if (!isEnvelope(env)) { views.push({ ...none, status: "tampered", reason: "passport is not a DSSE envelope" }); continue; }
     const v = verifyEnvelopeWith(env, pubkey);
     if (v.verdict === "UNCHECKED") { views.push({ ...none, status: "unchecked", reason: `passport key is not trusted here: ${v.reasons[0] ?? "unknown key"}; pass --pubkey FILE` }); continue; }

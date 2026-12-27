@@ -2343,7 +2343,7 @@ new = re.sub(r'\{(?=[^{}]*"payload")', '{"payload":"e30=",', body, count=1)
 assert new != body
 open(sys.argv[2], "w").write(json.dumps(new) + "\n")
 PY
-rv --pubkey "$RV/mine/key.jwk"; [ "$rvc" != 0 ] && [ "$rvc" != 4 ] && ! grep -qF "Label in the receipt" <<< "$rvo" && ok "receipt verify --pr: an envelope that holds a name twice is not read" || bad "receipt verify --pr: an envelope with a repeated name: rc=$rvc $rvo"
+rv --pubkey "$RV/mine/key.jwk"; rvrow "an envelope that holds a name twice does not check" 1 "DOES NOT CHECK" "Label in the receipt"
 cp "$RV/mine/comment.json" "$RV/gh/comments"; rvhead "$(printf 'c%.0s' {1..40})"
 rv --pubkey "$RV/mine/key.jwk"; rvrow "a moved head cannot be decided and names both commits" 2 "is for commit $RV_HEAD, and the head of the pull request is now cccccccc" "VERIFIED"
 rvhead "$RV_HEAD"; cp "$RV/other/comment.json" "$RV/gh/comments"

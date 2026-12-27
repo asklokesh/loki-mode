@@ -105,7 +105,7 @@ local one, and an unsigned receipt is refused.
 | Verdict | Exit | Meaning |
 |---|---|---|
 | `VERIFIED` | 0 | The signature is valid for these exact bytes and the event log matches. |
-| `TAMPERED` | 1 | The receipt, its event log or a sealed file changed after the seal, or the receipt was copied under another run id. |
+| `TAMPERED` | 1 | The receipt, its event log or a sealed file changed after the seal, the receipt was copied under another run id, or a file holds the same name twice in one object, so two readers could see two values. |
 | `UNCHECKED` | 2 | The check could not run (for example the signature's key is not the one supplied). **Not** a verdict in either direction. |
 | `UNSIGNED` | 3 | The receipt carries no signature; refused unless `--allow-unsigned`. |
 

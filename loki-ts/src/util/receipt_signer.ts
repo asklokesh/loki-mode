@@ -50,6 +50,12 @@ export function repeatedNameProblem(text: string, file = "receipt.json"): string
   const name = repeatedName(text);
   return name === null ? null : `${file} holds ${JSON.stringify(name.slice(0, 80))} twice in one object, which Loki never writes: readers of the file may see different values`;
 }
+/** JSON.parse for signed text somebody else may have edited: a name held twice throws, like any other text that cannot be read one way only. */
+export function parseOnce(text: string, file: string): unknown {
+  const v: unknown = JSON.parse(text), twice = repeatedNameProblem(text, file);
+  if (twice) throw new Error(twice);
+  return v;
+}
 /** The shape and depth gate every verify entry shares: null, non-object (array, number, string) or over-nested input is damaged, not a tamper finding. */
 export function receiptShapeProblem(v: unknown): string | null {
   if (v === null || typeof v !== "object" || Array.isArray(v)) return "receipt.json is not a JSON object";
