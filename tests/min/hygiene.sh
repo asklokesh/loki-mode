@@ -639,7 +639,7 @@ def reach(planted):
     seen, todo = set(), [os.path.join(src, s) for s in seeds]
     while todo:
         f = todo.pop()
-        if f in seen or not os.path.isfile(f): continue
+        if f in seen or not os.path.isfile(f) or os.path.relpath(f, src).startswith(".."): continue # the Hub is its own process
         seen.add(f)
         text = re.sub(r'^\s*(import|export) type [^;]*;', '', open(f).read(), flags=re.M)
         if planted and f.endswith("engine10/supervisor.ts"): text += '\nawait import("../metrics/improve_causes.ts");'

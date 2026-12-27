@@ -1004,7 +1004,7 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
   const send = (method: string, path: string, body?: unknown) => t.app.fetch(new Request(`http://127.0.0.1${path}`, { method, headers: { host: "127.0.0.1", ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined }), LOOP);
   await send("POST", "/v1/ingest", { source: "8fc4ef0141d25c4e", run_id: fx.run_id, events: fx.events.map((e, seq) => ({ v: 1, seq, ts: e.ts, run: fx.run_id, type: e.type, stage: e.stage, data: e.data })) });
   const base = `/v1/runs/8fc4ef0141d25c4e/${fx.run_id}`;
-  const d = await (await send("GET", base)).json(), checks = await (await send("GET", `${base}/checks`)).json(), decisions = await (await send("GET", `${base}/decisions`)).json(), result = await (await send("GET", `${base}/result`)).json(), work = await (await send("GET", "/v1/work?bucket=all")).json();
+  const d = await (await send("GET", base)).json(), checks = await (await send("GET", `${base}/checks`)).json(), decisions = await (await send("GET", `${base}/decisions`)).json(), result = await (await send("GET", `${base}/result`)).json(), work = await (await send("GET", "/v1/work?bucket=all&full=1")).json();
   const page = (section: string, over: Record<string, unknown> = {}, more: Record<string, unknown> = {}): string => renderToStaticMarkup(createElement(wd.RunPage, { r: { ...d, ...over }, d: { ...d, ...over }, err: null, section, back: null, onGone: () => {}, checks, decisions, events: [], result, ...more }));
   const text = (h: string): string => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 
