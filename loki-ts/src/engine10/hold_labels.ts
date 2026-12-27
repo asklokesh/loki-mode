@@ -175,6 +175,7 @@ const PLAIN_LINES: readonly [RegExp, (m: RegExpExecArray) => string][] = [
   [/^skipped by the repo on base and head: (.+)$/s, (m) => `The project itself skips this test, with and without the change: ${m[1]}`],
   [/^not excused: (.+?)(?: \(`.*`\))?: every failing id is red on base but /s, (m) => `This check fails with and without the change, but not in the same way, so Loki does not excuse it: ${m[1]}`],
   [/^Loki ran the proof script without the change and it did not show the change: /, () => "The proof also passes in part without the change, so it does not show what the change did."],
+  [/^Loki did not compare the proof script with the code before the change: (.+?)(?: \(disclosed.*)?$/s, (m) => `Loki did not run the proof on the code before the change: ${m[1]}.`],
   [/^already done claimed; /, () => "The session said the work was there already. Loki ran its own check and could not confirm it."],
   [/^the receipt comment carries no copy of the signed record\b/, () => "The comment on the pull request holds no copy of the signed record."],
   [/^receipt comment not signed\b/, () => "The comment on the pull request is not signed."],

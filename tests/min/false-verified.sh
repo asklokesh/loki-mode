@@ -91,6 +91,9 @@
 # type check whose tool is not installed (noTsc, noEslint, noRuff; tsc is there in *_tsc*), a runner of the repository's own (runner, tap, idle: it runs nothing; tapzero, quiet: it says a failure and exits 0, and breaks off on another value, both VERIFIED before 2026-12-26), two packages with a test of one name (two*). Their own
 # count line is FALSE-VERIFIED-SHAPES: how many right ones are still held, and how many of those read FAILED. A rule that lets one through turns its row into a control in the same change. X_apart* is
 # X_twomove* with a manifest for each package. X_plain* is the wrong change of X_repinned*, X_idle* and X_tap* on a clean project: held because no check tells it from its near neighbour, as X_limit* is. A rule that let a check with a missing tool stop holding read X_noEslintNodeP and, with no uv on the machine, X_noRuffPyP VERIFIED (2026-12-26): never name those a gap, a tool that did not start holds.
+# LAUNCH ROWS (2026-12-27, shapeRows, node, pytest and go): the separate prover's test is started by a program Loki does not know. On 13.103.0 no such step was compared, so the right XC_launch* was held. X_launch* cuts under a check that
+# does not tell; X_launchbeside* is the same where that program does not start beside the near neighbour; X_launchsame* changes nothing; X_launchdown* is that, and the program does not start on the code before the change. Planted
+# defect (seen red 2026-12-27): proof_rerun.ts proofWithoutChange `read` giving the checks back as they are, so an exit code counts: X_launchbeside* reads VERIFIED, and X_launchdown* loses its reason.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 

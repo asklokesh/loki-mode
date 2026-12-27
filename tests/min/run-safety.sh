@@ -1543,7 +1543,7 @@ const real = [await go([MUL]), await go(["\"add still adds\" sh tools/addcheck.s
   await go(["\"the new command answers\" sh cli.sh frob"], { revert: [...REV, { path: "cli.sh", added: false }] }), await go(["\"the runner script gives the product\" sh tools/run.sh"], { revert: [...REV, { path: "tools/run.sh", added: false }] }), await go(["\"the new command answers, quietly\" sh tools/quiet.sh"], { revert: [...REV, { path: "cli.sh", added: false }] })];
 console.log([...pure, names, ...real, status() === before ? "tree-same" : "TREE-CHANGED"].join(" | "));
 ' 2>&1)"
-X10="1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | yyynn | ok:1:1/1 | no:0:1/1 | null | null | null | null | no:0:1/0 | ok:1:built:1/1 | null | ok:1:1/1 | no:0:1/1 | no:0:1/1 | no:0:1/1 | no:0:1/1 | tree-same"
+X10="1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0 | yyynn | ok:1:1/1 | no:0:1/1 | no:0:0/0 | no:0:0/0 | null | no:0:0/0 | no:0:1/0 | ok:1:built:1/1 | no:0:0/0 | ok:1:1/1 | no:0:1/1 | no:0:1/1 | no:0:1/1 | no:0:1/1 | tree-same"
 [ "$A10" = "$X10" ] && ok "unit, own proof (F1 to F12, N, O1 to O15): a proof-script step is the change's own proof only when it ran repository code, passed on the change and in an untouched copy of the checkout, and printed FAILED in a copy without the change; stale build output is rebuilt in the copy; the user's tree is untouched" \
     || bad "own-proof unit gave: $A10 (want: $X10)"
 # STAGE-A (not yet run): expected string derived by reading the code on 2026-11-22.

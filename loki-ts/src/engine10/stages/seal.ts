@@ -539,11 +539,11 @@ export const alreadyDoneShown = (o: Partial<Record<StageName, Obj>>, run: { refu
  *  least one passing loki_http request anywhere, since its own checks read what the installed app left behind (FireLater#24: a registered tenant, migrated tables). */
 /*  A line that writes a call with its values ("total(0.1, 0.2) returns 0.3") is not shown by steps that make that call with other values only. */
 const CALLED = /([A-Za-z_$][\w$]*)\(([^()]*\d[^()]*|[^()]*["'][^()]*)\)/g, valuesIn = (args: string): string[] => args.match(/-?\d+(?:\.\d+)?|"[^"]*"|'[^']*'/g)?.map((v) => v.replace(/^["']|["']$/g, "")) ?? [];
-const otherValues = (line: string, item: string, checks: readonly { ok: boolean; item: string; cmd?: string }[] | undefined): boolean => {
-  const steps = (checks ?? []).filter((c) => c.ok && c.item === item && c.cmd).map((c) => [...c.cmd!.matchAll(CALLED)].map((m) => [m[1]!, valuesIn(m[2]!)] as const)), calls = [...line.matchAll(CALLED)].map((m) => [m[1]!, valuesIn(m[2]!)] as const).filter(([, v]) => v.length > 0);
+const otherValues = (line: string, item: string, checks: readonly { ok: boolean; item: string; cmd?: string; kind?: string }[] | undefined): boolean => {
+  const steps = (checks ?? []).filter((c) => c.ok && c.item === item && c.cmd && c.kind !== "other").map((c) => [...c.cmd!.matchAll(CALLED)].map((m) => [m[1]!, valuesIn(m[2]!)] as const)), calls = [...line.matchAll(CALLED)].map((m) => [m[1]!, valuesIn(m[2]!)] as const).filter(([, v]) => v.length > 0);
   return calls.length > 0 && steps.length > 0 && steps.every((s) => s.some(([f]) => calls.some(([g]) => f === g)) && !s.some(([f, v]) => calls.some(([g, w]) => f === g && w.every((x) => v.includes(x)))));
 };
-export const alreadyRealLines = <T extends { line: string; status: string; reason?: string }>(st: T[], run: { lines: Record<string, { real?: number; http?: number }>; checks?: readonly { ok: boolean; item: string; cmd?: string }[] }): T[] => {
+export const alreadyRealLines = <T extends { line: string; status: string; reason?: string }>(st: T[], run: { lines: Record<string, { real?: number; http?: number }>; checks?: readonly { ok: boolean; item: string; cmd?: string; kind?: string }[] }): T[] => {
   const answered = Object.values(run.lines).some((l) => (l.http ?? 0) > 0);
   return st.map((x, i) => (x.status === "met" && otherValues(x.line, String(i + 1), run.checks) ? { ...x, status: "unmet", reason: "the steps for this line make its call with other values than the line has" } : x.status === "met" && !((run.lines[String(i + 1)]?.real ?? 0) > 0) && !(x.line === FRESH_INSTALL_ASK && answered) ? { ...x, status: "unmet", reason: x.line === FRESH_INSTALL_ASK ? "the fresh-install line has no passing step that ran repository code and no request the app answered in this re-run" : "no passing step for this line ran repository code (only shell builtins or commands outside the repository)" } : x));
 };
@@ -1078,7 +1078,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     if (leanGap.length > 0) notProven.add(`${LEAN_NO_SYMBOL}: ${leanGap.join(", ")}`);
     if (leanProved.length > 0) notProven.add(`${LEAN_PROVED_LEAD}${leanProved.join(", ")}`); // G3 (a): a disclosed note, never a hold
     for (const n of strs((o.implement?.review_state as { disclosed?: unknown } | undefined)?.disclosed)) notProven.add(n); // the reviewer notes the implement stage disclosed (a missing field adds nothing)
-    const ownP = ownMemo ? await ownMemo : null; if (ownP && !ownP.ok && ownP.why && !stands()) notProven.add(`Loki ran the proof script without the change and it did not show the change: ${ownP.why} (disclosed, does not cap by itself: the missing proof holds the label)`);
+    const ownP = ownMemo ? await ownMemo : null; if (ownP && !ownP.ok && ownP.why && !stands()) notProven.add(`${ownP.checks_without + ownP.checks_control === 0 ? "Loki did not compare the proof script with the code before the change" : "Loki ran the proof script without the change and it did not show the change"}: ${ownP.why} (disclosed, does not cap by itself: the missing proof holds the label)`);
     if (pubGap.length > 0) notProven.add(`${UNEXERCISED_PUBLIC}: ${pubGap.join(", ")}`);
     if (externalRun(o) && !(Array.isArray(o.wall?.files) && o.wall.files.length > 0)) notProven.add(EXTERNAL_NO_WALL); // FC-EXTERNAL-SEAL-WITHOUT-WALL-VERIFIED
     if (externalRun(o)) notProven.add(EXTERNAL_DIFF_NOT_ISOLATED); // CW-12 B2: the Wall author runs on disk beside the external diff until cw01 confinement covers it

@@ -1608,8 +1608,8 @@ FNC fn23 '[[1, "failed without the change"], [1, "failed without the change"], [
 FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked" || bad "FN19: $FNO"
 if [ -d "$FNS/repo" ]; then
     FNC fn17 '[8, "other,other,other,other,other,other,other,other"]' && ok "FN17 LOKI_E10_FN_STEPS=0: the 8 passing steps of the smoke script read other again, as on 11.197.0" || bad "FN17: $FNO"
-    FNC fn20head '[0, 8, 0, 7]' && FNC fn20 '[true, 3, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
-        && ok "FN20 the smoke script for real: 7 of 8 steps count on the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; the js_check steps' wider output names median missing, which the task asks for, so they count as on 11.245.0; proof-rerun.json has no MORE text" || bad "FN20: $FNO"
+    FNC fn20head '[0, 8, 0, 8]' && FNC fn20 '[true, 3, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
+        && ok "FN20 the smoke script for real: all 8 steps are compared with the code before the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; the js_check steps' wider output names median missing, which the task asks for, so they count as on 11.245.0; proof-rerun.json has no MORE text" || bad "FN20: $FNO"
 else
     echo "  SKIP: FN17 and FN20 (node or npm is not installed)"
 fi

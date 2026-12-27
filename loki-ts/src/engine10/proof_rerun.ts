@@ -21,7 +21,7 @@ import { issueRunBrief } from "./types.ts";
 import { GAUGE_MIN_RUNS, type Gauge, gaugeLine, gaugeRuns, type GaugeSide, judged, type NumberAsk, numberAsks, sideOf, VALUE_STEP } from "../util/gauge.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
 import { changedFiles, endedAs, endedText, saysFailure, changedSymbols, codeText, sameCode, declaredNames, checkKey as checkRecordKey, type CheckRecord, classifyCheck, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
-import { errorsById, failedCount } from "./failures.ts";
+import { errorsById, failedCount } from "./failures.ts"; import { failedOnAssertion } from "../util/proof_facts.ts";
 import { holdItemId } from "./hold_labels.ts"; import { type Candidate, whyNot } from "../util/label_gate.ts"; import { symbolSpans } from "../util/context_pack.ts"; import { answersStated, type Branch, type ChangedSource, lookAlikes, markBranches, neighboursOf, type Near, type NearKind, type StatedCall } from "../util/base_stubs.ts";  import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
 import { isTestFile, isTestSidePath, TEST_SIDE_DIR_RE } from "../util/test_file_text.ts";
@@ -424,8 +424,9 @@ export function writeProofKit(dir: string, asks: string[] | null): void {
   try { writeFileSync(join(dir, PROOF_HELPER), PROOF_HELPER_SH, { mode: 0o600 }); if (asks?.length) writeFileSync(join(dir, ACCEPTANCE_FILE), maskForModel(asks.map((a, i) => `${i + 1}. ${a}`).join("\n") + "\n"), { mode: 0o600 }); } catch { /* the proof then has no helper; the re-run reports it */ }
 }
 /** One check line of a run: the acceptance item it names, what it says it proves (run-specific values removed, see checkKey) and whether it passed. */
-export interface ProofCheck { item: string; what: string; ok: boolean; real?: true /* OWN-PROOF: a passing step that ran repository code (realStep) */; cmd?: string /* that step's command, kept in memory only */; exit?: number; out?: string /* a failed step: its exit code, and its command with the last lines it printed */; printed?: string /* a failed step: the last lines it printed, alone */; kind?: StepKind /* a passing step: what it ran (stepKind) */
+export interface ProofCheck { item: string; what: string; ok: boolean; real?: true /* OWN-PROOF: a passing step that ran a command Loki can compare with the code before the change: any but an inert one (stepKind) */; cmd?: string /* that step's command, kept in memory only */; exit?: number; out?: string /* a failed step: its exit code, and its command with the last lines it printed */; printed?: string /* a failed step: the last lines it printed, alone */; kind?: StepKind /* a passing step: what it ran (stepKind) */
   says_passed?: number /* a failed step: the test file it ran whole exited non-zero though its runner printed this many tests run, all passed; the check still failed */
+  asserted?: boolean /* a failed step: the test runner behind it says that a test ran and failed on what it asserts (ranAsserted) */; unread?: true /* a failed step in a copy whose program Loki does not know, and nothing says a test ran and failed there: it was not run */
   more?: string /* a failed step of the run without the change: the last 40 lines it printed, from the result file; in memory only, never saved or sent */ }
 /** A check's description as a key that is the same in two runs of one script: the text before the helper's own result part, lower case, with ids, hashes
  *  and every number replaced (a port, a row id or a duration differs between two runs of the same check). Two checks of one item that then read the same
@@ -664,7 +665,9 @@ function saysPassed(line: string | undefined, repoDir: string): { says_passed?: 
   const m = line ? RAN_RECORD.exec(line) : null, f = m && m[2] !== "0" ? ranTestFile(m, repoDir) : null;
   return f?.whole && !f.other && f.passed > 0 ? { says_passed: f.passed } : {};
 }
-export const proofChecks = (out: string, token: string, repoDir?: string, fns?: ScriptFunctions, opts: { more?: boolean } = {}): ProofCheck[] => { const more = opts.more ? moreLines(out, token) : [], ran = repoDir ? ranCommands(out, token, repoDir) : []; return proofLines(out, token).map((c, i) => ({ ...(!c.ok && repoDir ? saysPassed(ran[i]?.line, repoDir) : {}), item: c.item, what: checkKey(c.text), ok: c.ok, ...(c.ok && repoDir && realStep(c.text, repoDir, fns) ? { real: true as const, cmd: checkCmd(c.text, fns) } : {}), ...(c.ok && repoDir ? { kind: stepKind(c.text, repoDir, fns) } : {}), ...(!c.ok && more[i] !== undefined ? { more: more[i] } : {}), ...(c.ok ? {} : { exit: Number(/ \| exit (\d+)(?: \||$)/.exec(c.text)?.[1] ?? NaN), out: c.text.split(" | cmd: ").slice(1).join(" | cmd: "), printed: (() => { const t = c.text.split(" | cmd: ").slice(1).join(" | cmd: "), i = t.indexOf("| "); return i < 0 ? "" : t.slice(i + 2).trim(); })() }) })); };
+/** Whether what a failed step printed (its RAN record) says that a test ran and failed on what it asserts, whatever program started the runner. */
+const ranAsserted = (line: string | undefined): boolean => { const m = line ? RAN_RECORD.exec(line) : null; return m !== null && failedOnAssertion(maskCaptured(Buffer.from(m[5]!, "base64").toString("utf8"))); };
+export const proofChecks = (out: string, token: string, repoDir?: string, fns?: ScriptFunctions, opts: { more?: boolean } = {}): ProofCheck[] => { const more = opts.more ? moreLines(out, token) : [], ran = repoDir || opts.more ? ranCommands(out, token, repoDir) : []; return proofLines(out, token).map((c, i) => ({ ...(!c.ok && opts.more ? { asserted: ranAsserted(ran[i]?.line) } : {}), ...(!c.ok && repoDir ? saysPassed(ran[i]?.line, repoDir) : {}), item: c.item, what: checkKey(c.text), ok: c.ok, ...(c.ok && repoDir ? ((kind: StepKind) => ({ ...(kind !== "inert" ? { real: true as const, cmd: checkCmd(c.text, fns) } : {}), kind }))(stepKind(c.text, repoDir, fns)) : {}), ...(!c.ok && more[i] !== undefined ? { more: more[i] } : {}), ...(c.ok ? {} : { exit: Number(/ \| exit (\d+)(?: \||$)/.exec(c.text)?.[1] ?? NaN), out: c.text.split(" | cmd: ").slice(1).join(" | cmd: "), printed: (() => { const t = c.text.split(" | cmd: ").slice(1).join(" | cmd: "), i = t.indexOf("| "); return i < 0 ? "" : t.slice(i + 2).trim(); })() }) })); };
 const MAX_SCRIPT_BYTES = 200_000, TAIL_CHARS = 8000;
 /** Seconds Loki gives its own re-run (LOKI_E10_PROOF_RERUN_S overrides). */
 export const proofRerunS = (env: NodeJS.ProcessEnv = process.env): number => { const n = Number(env["LOKI_E10_PROOF_RERUN_S"]); return n > 0 ? n : defaultBudgetsOn(env) ? 600 : Infinity; }; // NO-DEFAULT-BUDGET: no limit unless set (shell.run's silence guard ends a silent proof)
@@ -1191,7 +1194,7 @@ export async function proofOnBase(repoDir: string, runDir: string, baseSha: stri
 // for pytest and vitest. For every other tool a change had no proof of its own (closed-set-2 pw43305: "no tests executed", though the session's proof script
 // ran the change's behaviour through the repository's own CLI). The proof script is the tool-neutral test: Loki runs it on the change, then runs the same
 // script in a COPY of the checkout in which only the change's non-test files are put back to the base commit. A step counts when it ran repository code
-// (realStep), passed on the change, and the copy printed FAILED for the same step with a failure that is not a start failure. Files the change added stay
+// (any program but an inert one; one Loki does not know only when the runner behind it says a test failed), passed on the change, and the copy printed FAILED for the same step with a failure that is not a start failure. Files the change added stay
 // in that copy (a missing file proves nothing about behaviour), so a change that only adds files has no own proof. The copy is the same environment: installed dependencies, build output and
 // ignored files are the checkout's own, so a step cannot fail there for a missing install. It can only err the safe way: build output made from the change
 // lets the step pass without it, and then nothing is proved. For that case the owning package's build command, when the project model has one, is run in the
@@ -1203,7 +1206,7 @@ export const ownProofOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^
  *  the runner-read proof's MISSING_API rule: a test of a thing the base lacks is never proof. The text is the helper's own line for the step (its command and
  *  the last three lines it printed), so a command that greps for one of these messages reads as a start failure too, the safe side. */
 const STEP_START_RE = /command not found|: not found(?:$|\s)|No such file or directory|ENOENT|Cannot find (?:package|module)|MODULE_NOT_FOUND|ModuleNotFoundError|No module named|ImportError|cannot import name|Could not resolve|does not provide an export|is not exported|has no attribute|AttributeError|NameError|ReferenceError|is not defined|is not a (?:function|constructor)|NoSuchMethod|NoSuchField|NoClassDefFound|ClassNotFound|cannot find symbol|undefined (?:reference|method|function|symbol|variable)|undeclared|unresolved (?:import|reference|external)|no member named|does not exist on type|error TS\d+|SyntaxError|unknown (?:sub)?command|unrecognized (?:sub)?command|no such (?:sub)?command|invalid choice|unknown (?:option|flag|argument)|unrecognized (?:option|argument|arguments)|is not a [a-z-]+ command/i;
-export const stepStartFailure = (c: ProofCheck): boolean => !c.ok && (c.exit === 126 || c.exit === 127 || STEP_START_RE.test(c.out ?? ""));
+export const stepStartFailure = (c: ProofCheck): boolean => !c.ok && (c.unread === true || c.exit === 126 || c.exit === 127 || STEP_START_RE.test(c.out ?? ""));
 /** RUN-SPEED: a failed check that could not run on this machine, as opposed to one that ran and failed. Only the shell that runs Loki's own copy of the proof
  *  script says so: it prints "<the script or the helper>: line N: <name>: command not found" for a step. A command the product or a child shell cannot find
  *  prints another prefix ("sh: <name>: command not found", "bash: line 1: ...") and is a failure of the product, and exit 127 alone is never used. */
@@ -1466,14 +1469,14 @@ export function outsideOf(repo: string, baseSha: string, task: string, at?: stri
   return { testSide: rows.filter((r) => test(r.path)).map((r) => ({ path: r.path, added: r.st === "A" })), marked: { files: files.map((f) => ({ path: f.path, head: f.head, changed: lines(f), base: f.base })), unread: cannot }, stated, named: leftAsWas(files, askedNames(task)), prose: { values: [...new Set(task.replace(/^[ \t>]*\d+[.)](?=[ \t])/gm, " ").replace(/(?:^|[\s(])(?:[\w.-]+\/[\w.-]+)?#\d+\b/g, " ").match(new RegExp(String.raw`(?<![\w.])${LIT}(?![\w]|\.\d)`, "g")) ?? [])], names: [...new Set(files.flatMap((f) => [...declaredNames(f.path, f.head)]))].slice(0, 400) }, answers: answersStated(files, stated), said: [...new Set([...task.matchAll(/"([^"\n]{1,200})"|`([^`\n]{1,200})`|(?<![\w])'([^'\n]{1,200})'(?!\w)/g)].map((m) => (m[1] ?? m[2] ?? m[3])!).filter((t) => /[A-Za-z]/.test(t)))].slice(0, 100) };
 }
 /** What happened to one passing check of the change when the script ran without it (the own proof's record, so the receipt never says less than the counts). */
-export type WithoutOutcome = "passed without the change" | "failed without the change" | "start failure" | "silent failure" | "failed in the untouched copy" | "not reached" | "reads a file only" | "not shown to be about the change";
+export type WithoutOutcome = "passed without the change" | "failed without the change" | "start failure" | "silent failure" | "failed in the untouched copy" | "not reached" | "not run there: no test runner says a test ran and failed" | "reads a file only" | "not shown to be about the change";
 export interface WithoutCheck { item: string; what: string; outcome: WithoutOutcome }
 /** One outcome per passing check of the change, with the same predicates failsWithoutChange uses ("failed without the change" is exactly the counted kind; a
  *  step the last rule refuses reads "not shown to be about the change", ownProofOf). Pure. */
 export function withoutOutcomes(head: ProofCheck[], control: ProofCheck[], without: ProofCheck[], readersCount = true): { c: ProofCheck; outcome: WithoutOutcome }[] {
   const { k, base, cOk, cBad, wOk, wBad, wStart, wSaid } = threeRuns(control, without);
   return head.filter((c) => c.ok).map((c) => {
-    const outcome: WithoutOutcome = base(c, readersCount) ? "failed without the change" : base(c, true) ? "reads a file only" : !cOk.has(k(c)) || cBad.has(k(c)) ? "failed in the untouched copy" : wOk.has(k(c)) ? "passed without the change" : wStart.has(k(c)) ? "start failure" : wBad.has(k(c)) ? (wSaid.has(k(c)) ? "reads a file only" : "silent failure") : "not reached";
+    const outcome: WithoutOutcome = base(c, readersCount) ? "failed without the change" : base(c, true) ? "reads a file only" : !cOk.has(k(c)) || cBad.has(k(c)) ? "failed in the untouched copy" : wOk.has(k(c)) ? "passed without the change" : without.some((x) => x.unread && k(x) === k(c)) ? "not run there: no test runner says a test ran and failed" : wStart.has(k(c)) ? "start failure" : wBad.has(k(c)) ? (wSaid.has(k(c)) ? "reads a file only" : "silent failure") : "not reached";
     return { c, outcome };
   });
 }
@@ -1692,7 +1695,7 @@ async function probeCopies(repoDir: string, runDir: string, baseSha: string, pro
   const files = out.marked.files, builds = (loadProfile(repoDir)?.commands ?? []).filter((c) => c.kind === "build").slice(0, 1).map((c) => ({ cmd: c.cmd, cwd: "." })), build = builds.length > 0;
   const stubs = lookAlikes(files), neighbours = await neighboursOf(files);
   let kept = ""; if (head) try { kept = readFileSync(withheldFile(runDir, PROOF_SCRIPT), "utf8"); } catch { /* no kept proof: everything is open */ }
-  const passed = (head?.checks ?? []).filter((c) => c.ok && c.real);
+  const passed = (head?.checks ?? []).filter((c) => c.ok && c.real && c.kind !== "other"); // a program Loki does not know leaves everything open here: more is asked
   let result: Probing = none("the run in a copy of the checkout could not be made");
   const run = async (once: Once, last: () => CopyRun | null, logDir: string): Promise<void> => {
     type Copy = { twin: Twin; mode: Parameters<Once>[0]; texts: readonly { path: string; text: string }[] };
@@ -1877,13 +1880,17 @@ export function withValueSteps(author: string, lines: readonly string[]): string
  *  counts, one more run on the change without what it made up beside itself (withoutMadeUp). `builds`: the build commands of the packages that own those files, tried only when
  *  no step fails without them. Null when it is off or there is nothing to run. Never throws, never touches the working tree. */
 export async function proofWithoutChange(repoDir: string, runDir: string, baseSha: string | undefined, head: ProofRerun | null, revert: readonly { path: string; added: boolean }[], builds: readonly { cmd: string; cwd: string }[], signal?: AbortSignal, env: NodeJS.ProcessEnv = process.env, opts: { readersCount?: boolean; judge?: StepJudge; stubs?: readonly { path: string; text: string }[]; madeUp?: readonly { path: string; text: string }[]; outside?: Outside | null; /** only what the outside checks leave out, for the session that writes them */ gapsOnly?: boolean; /** the near neighbours the request does not decide, as the readers of the value ask said */ undecided?: readonly string[]; /** the value ask: runs its own scripts in these copies, whatever the proof's run gave */ probe?: (once: Once, last: () => CopyRun | null, logDir: string) => Promise<void> } = {}): Promise<OwnProof | null> {
-  if (!ownProofOn(env) || !proofRerunOn(env) || !baseSha || !head || revert.length === 0 || (!opts.probe && (head.refused || head.exit !== 0 || head.failed > 0 || head.not_run_hung || !head.checks?.some((c) => c.ok && c.real) || (!opts.judge && !revert.some((f) => !f.added))))) return null;
-  let text = ""; try { text = readFileSync(withheldFile(runDir, PROOF_SCRIPT), "utf8"); } catch { if (!opts.probe) return null; }
+  if (!ownProofOn(env) || !proofRerunOn(env) || !baseSha || !head) return null;
   const no = (why: string, seconds = 0): OwnProof => ({ ok: false, steps: [], cmds: [], why, seconds, checks_without: 0, checks_control: 0 });
+  const skipped = revert.length === 0 ? "the change edits no file but tests, so there is nothing to put back" : opts.probe ? "" : head.refused ? `Loki did not run the proof script: ${head.refused}` : head.not_run_hung ? "a step of the proof script stopped working on the change" : head.failed > 0 || head.exit !== 0 ? "the proof script does not pass on the change" : !head.checks?.some((c) => c.ok && c.real) ? "no step of the proof script ran a command that could tell the two apart" : !opts.judge && !revert.some((f) => !f.added) ? "the change only adds files" : "";
+  if (skipped) return no(skipped);
+  let text = ""; try { text = readFileSync(withheldFile(runDir, PROOF_SCRIPT), "utf8"); } catch { if (!opts.probe) return no("the kept proof script could not be read"); }
   let total = 0;
   const onlyAdds = !revert.some((f) => !f.added); // nothing to put back: without the change its files are not there
   const out = opts.outside ?? null, logDir = out ? mkdtempSync(join(tmpdir(), "loki-branches-")) : "", log = join(logDir, "entered"); let marks = { texts: [] as { path: string; text: string }[], branches: [] as Branch[], unread: [] as string[] };
   // A changed value can make a loop of the program endless, and a process that works is never stopped as hung: a near run is cut at three times the longest of the other runs and 15 seconds, and what it did not reach says nothing.
+  // A step whose program Loki does not know failed in a copy only when the runner behind it says so: what else ends it (a service that is not up, a queue that takes no job) says nothing about the code.
+  const kindOf = new Map((head.checks ?? []).filter((c) => c.ok).map((c) => [`${c.item}\u0001${c.what}`, c.kind])), read = (cs: ProofCheck[]): ProofCheck[] => cs.map((c) => (c.asserted === false && kindOf.get(`${c.item}\u0001${c.what}`) === "other" ? { ...c, unread: true as const } : c));
   const slow = { script: 0, build: 0 }; let cut = false, lastRun: CopyRun | null = null;
   const once = async (mode: "control" | "marked" | "near" | "without" | "stand-ins" | "stated" | "bare", build = false, script = text, texts: readonly { path: string; text: string }[] = [], own = log): Promise<ProofCheck[] | string> => {
     lastRun = null; let roots: string[] = [], prepWhy = "", wt = "", ended = 0, look: ReturnType<typeof setTimeout> | undefined; const near = mode === "near", within = (s: number): number => (near ? Math.min(proofRerunS(env), 3 * s + 15) : proofRerunS(env));
@@ -1921,16 +1928,16 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     if (!r.ran) return prepWhy || "the run without the change could not be prepared";
     lastRun = { results: r.results, token: r.token, roots };
     if (near) cut = r.timedOut;
-    if (near && r.timedOut && ended > 0 && notRunLines(r.results, r.token).length === 0) return proofChecks(r.results, r.token, undefined, undefined, { more: true }).slice(0, ended); // cut: the steps that had ended before it say what they saw, the rest say nothing
+    if (near && r.timedOut && ended > 0 && notRunLines(r.results, r.token).length === 0) return read(proofChecks(r.results, r.token, undefined, undefined, { more: true })).slice(0, ended); // cut: the steps that had ended before it say what they saw, the rest say nothing
     if (r.exit === null || r.timedOut) return mode === "control" || mode === "marked" || mode === "near" ? "the proof script did not finish in a copy of the checkout" : "the run without the change did not finish";
-    return proofChecks(r.results, r.token, undefined, undefined, { more: mode !== "control" && mode !== "marked" }); // the wider text of a failed step, for the statement it failed on
+    return read(proofChecks(r.results, r.token, undefined, undefined, { more: mode !== "control" && mode !== "marked" })); // the wider text of a failed step, for the statement it failed on
   };
   // NEAR NEIGHBOURS: the script runs once with each in place of the change. One is told apart when a step that passes on the change does not pass there. The answer is kept for this script and this text of the files, so seal does not ask again.
   const alikeTo = async (steps: readonly ProofCheck[]): Promise<string[]> => { // built each time: a step may run what a build wrote
     const list = out ? await neighboursOf(out.marked.files) : [], file = withheldPath(runDir, "neighbours.json"), id = createHash("sha256").update(JSON.stringify([text, out?.marked.files.map((f) => [f.path, f.head])])).digest("hex"); if (list.length === 0) return [];
     try { const kept = JSON.parse(readFileSync(file, "utf8")) as { id: string; alike: string[] }; if (kept.id === id) return kept.alike; } catch { /* not asked yet */ }
     const alike: string[] = [], like = (a: ProofCheck, b: ProofCheck): boolean => a.item === b.item && a.what === b.what;
-    for (const [i, n] of list.entries()) { if (signal?.aborted) return alike; const cs = await once("near", builds.length > 0, text, [n], `${log}-beside-${i}`); if (typeof cs !== "string" && steps.length > 0 && steps.every((c) => { const same = cs.filter((x) => like(x, c)); return same.length > 0 && same.every((x) => x.ok); })) alike.push(n.name); } // two steps of one line may have one name; one that does not build or does not end is no program a check could take for the change
+    for (const [i, n] of list.entries()) { if (signal?.aborted) return alike; const cs = await once("near", builds.length > 0, text, [n], `${log}-beside-${i}`); if (typeof cs !== "string" && steps.length > 0 && steps.every((c) => { const same = cs.filter((x) => like(x, c)); return same.length > 0 && same.every((x) => x.ok || x.unread); })) alike.push(n.name); } // two steps of one line may have one name; one that does not build or does not end is no program a check could take for the change
     const said = [...new Set(alike)]; try { writeFileSync(file, JSON.stringify({ id, alike: said }), { mode: 0o600 }); } catch { /* asked again */ } return said;
   };
   try {
@@ -1982,7 +1989,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
     const nth = (cs: readonly ProofCheck[], c: ProofCheck): number => cs.filter((x) => key(x) === key(c)).indexOf(c), at = (cs: readonly ProofCheck[], c: ProofCheck): ProofCheck | undefined => cs.filter((x) => key(x) === key(c))[nth(head.checks!, c)]; // two steps of one line may have one name
     const plainRun = control, loose = (c: ProofCheck): true | null | undefined => { if (!told || first === null || first === plainRun) return undefined; const x = typeof first === "string" ? undefined : at(first, c); return x?.ok ? undefined : !x || stepStartFailure(x) ? null : at(plainRun, c)?.ok ? true : undefined; };
     const inTest = (n: string): string => { const own = new Set(out!.testSide.map((f) => f.path)); return (gitOut(repoDir, ["grep", "-l", "-z", "-w", "-F", "-e", n, "--"]) ?? "").split("\0").filter((f) => f && !own.has(f) && isTestFile(f)).slice(0, NAMED_TEST_CAP).map((f) => { try { return readFileSync(join(repoDir, f), "utf8"); } catch { return ""; } }).join("\n"); }; // never a test the change wrote
-    const ran = head.checks!.filter((c) => c.ok && c.real && cOk.has(key(c))).map((c) => noShellComments(c.cmd ?? "")), inline = /(?<!\b(?:ba|da|z|k)?sh)\s(?:-[a-z]*[ecp]|--eval|--print|eval)\s/;
+    const ran = head.checks!.filter((c) => c.ok && c.real && cOk.has(key(c)) && (c.kind !== "other" || TEST_RUN.test(c.cmd ?? ""))).map((c) => noShellComments(c.cmd ?? "")), inline = /(?<!\b(?:ba|da|z|k)?sh)\s(?:-[a-z]*[ecp]|--eval|--print|eval)\s/;
     const unasked = (out?.named ?? []).filter((n) => !ran.some((cmd) => callsName(n, cmd, true) || (TEST_RUN.test(cmd) && callsName(n, inTest(n))) || (!inline.test(cmd) && callsName(n, noShellComments(text)))));
     // the base commit with the change's answer for the calls the request states: a step that passes there asks nothing else
     const stated = out && out.stated.length > 0 && out.answers.texts.length > 0 ? await once("stated", built0) : null;
@@ -2019,7 +2026,7 @@ export async function proofWithoutChange(repoDir: string, runDir: string, baseSh
         const own = `${log}-near-${round}`, cs = await planted(now, own); if (now.size > 1 && cut) { alone = true; continue; } // one of them may have made the run endless: each by itself
         const got = enteredBy(own, head.checks!);
         for (const s of steps) for (const [n, k] of now) if (s.by.has(n)) {
-          const x = typeof cs === "string" ? undefined : at(cs, s.c), seen = got.of(s.c), put = seen.has(`${n}:P`); let says: Saw = !x || (!x.ok && !put) ? null : !x.ok ? true : put ? false : seen.has(String(n)) ? "same" : null;
+          const x = typeof cs === "string" ? undefined : at(cs, s.c), seen = got.of(s.c), put = seen.has(`${n}:P`); let says: Saw = !x || x.unread || (!x.ok && !put) ? null : !x.ok ? true : put ? false : seen.has(String(n)) ? "same" : null;
           if (says === true) { again ??= await planted(null, `${log}-near-again`); if (typeof again === "string" || !at(again, s.c)?.ok) says = null; } // the control: a step that fails in one more copy with nothing planted says nothing
           saws.set(`${s.i} ${n} ${k}`, says);
         }

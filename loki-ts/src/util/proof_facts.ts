@@ -113,6 +113,11 @@ export function failingCases(runner: string, raw: string): FailingCase[] {
     return { id: runner === "pytest" ? b.id.replace(/^([^[]*)/, (x) => x.replace(/\./g, "::")) : spec ?? b.id, cls: tap.get(b.lines) && tapAsserted(b.lines) ? "assertion" : caseClass(text), frames: framesOf(b.lines), text };
   });
 }
+/** Whether what a program printed holds a test that ran and failed on what it asserts, whichever runner printed it: go says so in lines of its own when it prints no JSON. */
+export function failedOnAssertion(raw: string): boolean {
+  const go = stripAnsi(raw).split(/^(?=\s*--- FAIL: )/m).filter((x) => /^\s*--- FAIL: /.test(x)).map((x) => x.split(/^(?:FAIL|ok)\b/m)[0]!);
+  return go.some((x) => caseClass(x) === "assertion") || [...failingCases("", raw), ...(goCases(stripAnsi(raw)) ?? [])].some((c) => c.cls === "assertion");
+}
 
 // ---- what a failure says is missing ----------------------------------------------------------------------------------------------------------------------
 const MISSING: readonly RegExp[] = [
