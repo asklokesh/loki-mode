@@ -4,6 +4,8 @@
 import { createHash } from "node:crypto"; import { appendFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { safeGit } from "../util/safe_git";
+import { escapeRegex } from "../util/regex_escape";
+import { holdsCode } from "../util/check_result.ts";
 import { exportConds } from "../util/lock_ecosystems";
 import { maskOutbound, redactSecrets } from "../util/redact";
 import { AGENT_RULE_FILES } from "../project_model/gather";
@@ -235,6 +237,54 @@ function gainsCasesOnly(before: string, after: string): boolean {
   }
   return i === old.length && gained.some((l) => TEST_CASE.test(l));
 }
+const ASSERTS = /\bassert\w*\b|\bexpect\s*\(|\bshould\b|\bt\.\w+\s*\(|\bpytest\.raises\b/;
+/** What a test file does beside its cases: every line outside one, of an import only the module it loads. A case ends where the next line is indented no deeper than its first, a closing bracket aside. */
+function besideCases(text: string): string {
+  const out: string[] = [];
+  let at = -1;
+  for (const l of text.split("\n")) {
+    if (l.trim() === "") continue;
+    const indent = /^\s*/.exec(l)![0].length;
+    if (at >= 0 && (indent > at || (indent === at && /^\s*[})\]]/.test(l)))) continue;
+    at = TEST_CASE.test(l) ? indent : -1;
+    if (at >= 0) continue;
+    const from = /^\s*import\s+(?:[\w*{},\s$]+\sfrom\s+)?(["'][^"']+["']);?\s*$/.exec(l) ?? /^\s*(?:const|let|var)\s+[\w{},\s:$]+=\s*require\(\s*(["'][^"']+["'])\s*\);?\s*$/.exec(l) ?? /^\s*from\s+(\S+)\s+import\s+[\w\s,*()]+$/.exec(l);
+    out.push(from ? `loads ${from[1]!}` : l.trimEnd());
+  }
+  return out.join("\n");
+}
+/** Files the runner loads by their name, whatever they hold. */
+const LOADED_BY_NAME = /^(?:conftest|__init__|__main__)\.py$/i;
+/** Whether a line of the file `by` names the file `f`: a path (in code but a shell script, one in quotes) that leads to it, or to no file at all; a Python import of its name; or a script of a package.json that hands it to an option
+ *  (one that only runs it is the runner running a test). `there`: whether that side has a file. */
+function lineNames(l: string, by: string, f: string, there: (p: string) => boolean): boolean {
+  const bare = (p: string): string => p.replace(/\.\w+$/, ""), stem = bare(nameOf(f)), word = new RegExp(`(?<![\\w-])${escapeRegex(stem)}(?![\\w-])`);
+  if (!word.test(l)) return false;
+  if (/\.pyi?$/.test(by) && /^\s*(?:import|from)\s/.test(l)) return true;
+  if (nameOf(by) === "package.json" && /^\s*"[\w:.-]+"\s*:\s*".*\s/.test(l)) return new RegExp(`-\\S+[\\s=]+\\S*(?<![\\w-])${escapeRegex(stem)}(?![\\w-])`).test(l);
+  return (holdsCode(by) && !/\.(?:sh|bash|zsh|ps1|bat|cmd|fish|ksh)$/i.test(by) ? [...l.matchAll(/["'`]([^"'`]+)["'`]/g)].map((m) => m[1]!) : l.split(/[\s"'`,;=:()[\]{}]+/)).filter((q) => word.test(nameOf(q))).some((q) => {
+    const to = [join(dirname(by), q), normalize(q)].map((x) => x.replace(/^\.?\//, ""));
+    return to.some((x) => x === f || x === bare(f) || bare(x) === bare(f)) || !to.some((x) => there(x) || [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".py"].some((e) => there(x + e) || there(bare(x) + e)));
+  });
+}
+/** Whether a file the list calls a test helper by its name reads as an old test file whose cases the change edits: it holds cases that assert on both sides, what it does beside them is the same on both,
+ *  it exports nothing, and no other file of either side names it, so it changes how no other test runs. That a runner runs it is measured by the caller (stages/verify.ts oldTestsByContent). */
+export function editsOwnCases(repoDir: string, baseSha: string, f: string, before: string, after: string): boolean {
+  const holds = (t: string): boolean => t.split("\n").some((l) => TEST_CASE.test(l)) && ASSERTS.test(t) && !/^\s*export\b|\bmodule\.exports\b|^\s*exports\./m.test(t);
+  if (protectedClass(f) !== "test helper" || LOADED_BY_NAME.test(nameOf(f)) || !holds(before) || !holds(after) || besideCases(before) !== besideCases(after)) return false;
+  try {
+    for (const at of [[], [baseSha]]) {
+      const files = new Set(gitOut(repoDir, at.length > 0 ? ["ls-tree", "-r", "-z", "--name-only", baseSha] : ["ls-files", "-c", "-o", "-z", "--exclude-standard"]).split("\0"));
+      let said = "";
+      try { said = gitOut(repoDir, ["grep", ...(at.length > 0 ? [] : ["--untracked"]), "-I", "-z", "-n", "-F", "-e", nameOf(f).replace(/\.\w+$/, ""), ...at, "--", ".", ":(exclude).loki"]); } catch (e) { if ((e as { status?: number }).status !== 1) return false; /* 1: no file names it */ }
+      for (const l of said.split("\n").filter(Boolean)) {
+        const [path = "", , text = ""] = (at.length > 0 ? l.slice(baseSha.length + 1) : l).split("\0");
+        if (path !== f && !DOC_FILE.test(path) && lineNames(text, path, f, (p) => files.has(p))) return false;
+      }
+    }
+    return true;
+  } catch { return false; }
+}
 /** True when a package.json's scripts are not the same on both sides. */
 function scriptsDiffer(f: string, before: string | null, after: string | null): boolean {
   if (nameOf(f).toLowerCase() !== "package.json") return false;
@@ -279,12 +329,13 @@ function settingsDiff(f: string, cls: ProtectedClass, before: string | null, aft
 /** The text of a file on each side; null when that side has no such file. */
 export interface TwoSides { base: (f: string) => string | null; head: (f: string) => string | null }
 /** The protected files among `changed` that the change edits, renames or deletes, and the config files it adds. A shared manifest counts only when its
- *  runner section differs (steersRunner). `renames` is old path to new path as git detects them: the old name is what is protected. */
-export function protectedChanges(changed: readonly string[], sides: TwoSides, renames: ReadonlyMap<string, string> = new Map()): ProtectedChange[] {
+ *  runner section differs (steersRunner). `renames` is old path to new path as git detects them: the old name is what is protected.
+ *  `oldTests`: the files with a helper's name that read and ran as old tests (editsOwnCases); the rules for old tests hold their edits. */
+export function protectedChanges(changed: readonly string[], sides: TwoSides, renames: ReadonlyMap<string, string> = new Map(), oldTests: ReadonlySet<string> = new Set()): ProtectedChange[] {
   const out: ProtectedChange[] = [];
   for (const f of new Set(changed)) {
     const cls = protectedClass(f);
-    if (cls === null) continue;
+    if (cls === null || oldTests.has(f)) continue;
     const before = sides.base(f);
     const after = sides.head(f);
     if (before !== null && before === after) continue;

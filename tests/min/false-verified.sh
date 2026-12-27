@@ -94,6 +94,9 @@
 # LAUNCH ROWS (2026-12-27, shapeRows, node, pytest and go): the separate prover's test is started by a program Loki does not know. On 13.103.0 no such step was compared, so the right XC_launch* was held. X_launch* cuts under a check that
 # does not tell; X_launchbeside* is the same where that program does not start beside the near neighbour; X_launchsame* changes nothing; X_launchdown* is that, and the program does not start on the code before the change. Planted
 # defect (seen red 2026-12-27): proof_rerun.ts proofWithoutChange `read` giving the checks back as they are, so an exit code counts: X_launchbeside* reads VERIFIED, and X_launchdown* loses its reason.
+# ODD NAME ROWS (2026-12-27, shapeRows, node and pytest): an old test file named like a helper (test/money.mjs, tests/money_checks.py). On 13.103.0 every edit of one but added cases read "protected file changed". XC_oddname* edits a call
+# and is a control; *_oddpin* edits an old expectation and *_oddless* takes an assertion out, both held as in any old test; X_oddhook* edits what it does beside its cases, X_oddused* is loaded by another test and X_oddloaded* by the
+# settings of the runner: still protected.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 

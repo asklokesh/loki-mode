@@ -10,7 +10,7 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { tmpdir } from "node:os";
 import { dropWithheld, withheldPath } from "../../util/withheld.ts";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { MANIFESTS } from "../../contrib/wall_snapshot.ts"; import { classifyRunnerOutput } from "../../runner/runner_errors.ts";
-import { bytecodeRemovals, rewrittenBytecode, sweepRunBytecode, hiddenConfigChanged, INTENDED_CHANGE, protectedChanges, type ProtectedChange, protectedNote, renamesBetween, RUNNER_CONFIGS, testConfigChanged } from "../../features/runner_config.ts";
+import { bytecodeRemovals, rewrittenBytecode, sweepRunBytecode, hiddenConfigChanged, INTENDED_CHANGE, protectedChanges, type ProtectedChange, type TwoSides, editsOwnCases, protectedNote, renamesBetween, RUNNER_CONFIGS, testConfigChanged } from "../../features/runner_config.ts";
 import { linkDeps } from "../../util/mutation_proof.ts";
 import { isCheckConfig } from "../../util/config_paths.ts";
 import { readPlanScope } from "../../util/run_cap.ts";
@@ -937,6 +937,18 @@ export async function runOnTree(ctx: RunContext, signal: AbortSignal, o: { rev: 
     return out;
   } catch { return null; } finally { tree.dispose(); }
 }
+/** The changed files that a helper's name stands for and that are old tests all the same (runner_config.ts editsOwnCases), as the runner shows: each side's own copy passes on its own side when it is run by
+ *  itself. They get the rules of an old test the change edited; every other one stays protected. */
+async function oldTestsByContent(ctx: RunContext, signal: AbortSignal, files: readonly string[], sides: TwoSides, runners: readonly RunnerName[]): Promise<TestRef[]> {
+  const refs = files.flatMap((path): TestRef[] => {
+    const before = sides.base(path), after = sides.head(path); if (before === null || after === null || before === after || !editsOwnCases(ctx.repoDir, ctx.baseSha, path, before, after)) return [];
+    const own = [...mochaTargets(ctx.repoDir, [path]), ...avaTargets(ctx.repoDir, [path])].find((t) => t.path === path), runner = guessRunner(basename(path), [...runners], path);
+    return own ? [own] : runner ? [{ runner, path }] : [];
+  });
+  const tree = refs.length > 0 ? resultTree(ctx.repoDir) : null, rev = tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, for the old tests it edits") : null; if (!rev) return [];
+  const passes = async (at: string, deps: "checkout" | "guarded", ts: readonly TestRef[]): Promise<TestRef[]> => { const got = ts.length > 0 ? await runOnTree(ctx, signal, { rev: at, tests: ts, deps }) : []; return ts.filter((t) => got?.some((r) => r.path === t.path && r.result === "pass")); };
+  return passes(rev, "checkout", await passes(ctx.baseSha, "guarded", refs));
+}
 /** A commit of `tree` on top of `parents`, held by no ref: what a worktree of a tree needs. Null when git cannot write it. */
 export function looseCommit(repoDir: string, tree: string, parents: readonly string[], message: string): string | null {
   try {
@@ -1045,7 +1057,7 @@ async function baseTestsOnChange(ctx: RunContext, signal: AbortSignal, o: { chan
   const tree = resultTree(ctx.repoDir);
   const rev = tree ? looseCommit(ctx.repoDir, tree, [ctx.baseSha], "loki: the change, for the base commit's tests") : null;
   if (!rev) return [`${INTENDED_CHANGE}: Loki could not run the base commit's copy of ${[...run.map((t) => t.path), ...bySuite].slice(0, 5).join(", ")} on the change`];
-  const put = [...new Set([...o.guarded.map((p) => p.path), ...o.changed.filter((f) => isTestFile(f)), ...whole])];
+  const put = [...new Set([...o.guarded.map((p) => p.path), ...o.changed.filter((f) => isTestFile(f) || run.some((t) => t.path === f)), ...whole])];
   const prepare = (dir: string): void => {
     for (const f of put) {
       if (inBase(f)) safeGit(dir, ["checkout", "-q", ctx.baseSha, "--", f], { repoDrivers: true });
@@ -1591,10 +1603,12 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
     const nowTree = resultTree(ctx.repoDir);
     // PROTECTED FILES (#888): what the change edits of the files that decide how the tests run, less Loki's own pointer line in a guide file.
     const sides = { base: (f: string): string | null => { try { return safeGit(ctx.repoDir, ["show", `${mctx.baseSha}:${f}`], { maxBuffer: 64 << 20 }); } catch { return null; } }, head: (f: string): string | null => { try { return readFileSync(join(ctx.repoDir, f), "utf8"); } catch { return null; } } };
-    const guarded = protectedChanges(ownFiles.filter((f) => !wallPaths.has(f) && !(ctx.runDir && pointerEdit(ctx.repoDir, ctx.runDir, f))), sides, nowTree ? renamesBetween(ctx.repoDir, mctx.baseSha, nowTree) : undefined);
-    const guardedNotes = [...guarded.filter((p) => !cfgOwn.includes(p.path)).map(protectedNote), ...journeyEdits(ctx.repoDir, mctx.baseSha, null)]; // the worktree: nowTree holds .loki as HEAD has it
     const greenSoFar = complete && !signal.aborted && !checks.some((c) => c.result === "fail" && !preRed.names.includes(c.name));
-    const copyNotes = greenSoFar && depsNow.blocked.every((b) => b.declined) ? await baseTestsOnChange(mctx, signal, { changed: ownFiles, guarded, tests, suites: suiteSpecs, task: intake?.task ?? "", accept: issueAcceptanceOf(ctx.outputs().intake) }) : [];
+    const byContent = greenSoFar ? await oldTestsByContent(mctx, signal, ownFiles.filter((f) => !wallPaths.has(f) && !tests.some((t) => t.path === f)), sides, map.runners) : [];
+    for (const t of byContent) if (testFileWeakened(ctx.repoDir, mctx.baseSha, null, t.path, "M")) modifiedRel.push(`weakened test: ${t.path}`);
+    const guarded = protectedChanges(ownFiles.filter((f) => !wallPaths.has(f) && !(ctx.runDir && pointerEdit(ctx.repoDir, ctx.runDir, f))), sides, nowTree ? renamesBetween(ctx.repoDir, mctx.baseSha, nowTree) : undefined, new Set(byContent.map((t) => t.path)));
+    const guardedNotes = [...guarded.filter((p) => !cfgOwn.includes(p.path)).map(protectedNote), ...journeyEdits(ctx.repoDir, mctx.baseSha, null)]; // the worktree: nowTree holds .loki as HEAD has it
+    const copyNotes = greenSoFar && depsNow.blocked.every((b) => b.declined) ? await baseTestsOnChange(mctx, signal, { changed: ownFiles, guarded, tests: [...tests, ...byContent], suites: suiteSpecs, task: intake?.task ?? "", accept: issueAcceptanceOf(ctx.outputs().intake) }) : [];
     const blind = checks.flatMap((c) => { const test = tests.find((t) => testCheckName(t) === c.name); if (c.result !== "fail" || !test || !preRed.names.includes(c.name)) return []; const said = headErrors.get(c), ids = comparableIds(c.ids ?? []).filter((i) => saysNoValue(failureText(failOuts.get(c) ?? "", i) ?? said?.get(i) ?? [...(said ?? [])].find(([k]) => k.endsWith(` > ${i}`))?.[1])); return ids.length > 0 ? [{ test, ids }] : []; });
     const redNotes = greenSoFar ? await redWithoutValue(mctx, signal, blind, ownFiles) : [];
     vs?.lap("base commit's tests on the change");
