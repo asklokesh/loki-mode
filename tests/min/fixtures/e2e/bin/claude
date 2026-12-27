@@ -604,7 +604,7 @@ if [ "$stage" = "implement" ]; then
   }
   msn="$(printf '%s\n' "$prompt" | sed -n 's/^Milestone \([0-9]*\) of [0-9]*.*/\1/p' | head -1)"
   if [ "${E2E_STUB_MODE:-done}" = "slice" ] && [ -n "$sid" ]; then
-    printf '\nexport function slice_%s(): string {\n  return "%s";\n}\n' "$sid" "$sid" >> calc.ts
+    grep -q "export function slice_$sid(" calc.ts || printf '\nexport function slice_%s(): string {\n  return "%s";\n}\n' "$sid" "$sid" >> calc.ts # once: a resumed turn adds no second copy, which would shadow the first
     echo "LOKI_DONE"
   elif [ "${E2E_STUB_MODE:-done}" = "milestone" ] && [ -n "$msn" ]; then # tests/min/decompose-and-intake.sh: milestone_<n>() for "Milestone <n> of N"; E2E_STUB_MILESTONE_BREAK=<n> also breaks add() there
     grep -q "export function milestone_$msn(" calc.ts || printf '\nexport function milestone_%s(): number {\n  return %s;\n}\n' "$msn" "$msn" >> calc.ts
