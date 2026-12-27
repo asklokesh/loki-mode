@@ -1530,7 +1530,7 @@ export interface Twin { kind: "base" | "stand-in" | "example" | "neighbour" | "b
 /** One call to ask a value for. It holds what the change gave, so it never goes into a brief: a reader gets askable(call). */
 export interface TellingCall extends ProductCall { id: string; onChange: CallResult; /** what each copy gave, null when it gave no result there */ on: { twin: Twin; got: CallResult | null }[]; tells: Twin[]; /** It alone tells the base, the stand-in and the example-only copy, so its step can stand by itself in label_gate.ts */ stands: boolean }
 export interface TellingCalls { calls: TellingCall[]; /** what the kept proof leaves open, before any of `calls` is answered */ left: Twin[]; /** twins and places no call tells */ open: Twin[]; /** how many calls the probe made, and how many of them gave two results on one tree and are not asked */ tried: number; flickered: number; /** why nothing could be measured */ why?: string }
-/** The part of a call a reader may see. Null when it would show a result: comments are taken out, and a call whose text still holds the change's result (more than one word or number) is not asked. */
+/** The part of a call a reader may see. Null when it would show a result: comments are taken out, and a call whose text still holds the change's result (more than one word or number), or compares it with a value and prints true or false, is not asked. */
 export interface AskableCall extends ProductCall { id: string; onChange?: never; on?: never; tells?: never }
 /** `rule` null: the request does not decide. `cite`: the request's own words the answer rests on; `line`: where Loki found them, null when it did not, and the answer then counts as undecided. */
 export interface ReaderAnswer { reader: number; /** which brief of stages/blind.ts */ brief: 1 | 2; call: string; rule: Rule | null; cite: string; line: number | null; /** the reader gave no answer Loki could read: a session that ended early, a call left out, a rule of another shape. It never says that the request does not decide */ silent?: true }
@@ -1755,7 +1755,7 @@ export async function tellingCalls(repoDir: string, runDir: string, baseSha: str
     let probe = ""; try { probe = readFileSync(withheldFile(runDir, PROBE_SCRIPT), "utf8"); } catch { /* the proof author left none */ }
     const p = await probeCopies(repoDir, runDir, baseSha, probe, task, head, signal, gaps); if (p.why) return nothing(p.why);
     const asked = new Set(known.map(callKey)), left = new Set(p.kept), chosen: Probing["calls"] = [];
-    let pool = p.calls.filter((c) => !asked.has(c.key));
+    let pool = p.calls.filter((c) => !asked.has(c.key) && askable(c) !== null);
     // the base, stand-in and example-only copy count only together, in one step
     const gain = (c: TellingCall): number => c.tells.filter((t) => left.has(t) && (c.stands || !CORE.includes(t.kind))).length;
     const take = (from: Probing["calls"]): boolean => {
@@ -1807,6 +1807,8 @@ export function askable(call: TellingCall): AskableCall | null {
   const argv = call.argv.map((w, i) => (call.argv[i - 1]?.startsWith("-") ? withoutComments(w) : w)), text = argv.join(" ");
   const flat = (t: string): string => t.replace(/'/g, '"').replace(/\s+/g, " ").replace(/ ?([^\w ]) ?/g, "$1").trim();
   const results = [call.onChange.out, ...(call.onChange.exit !== 0 ? call.onChange.err.split("\n") : [])].map(flat).filter((r) => (r.match(/[\p{L}\p{N}_.]+/gu)?.length ?? 0) > 1);
+  // a program text that compares and prints only true or false holds the value it compares with, and that came from a session that read the change
+  if (/^\s*(?:true|false)\s*$/i.test(call.onChange.out) && argv.some((w, i) => call.argv[i - 1]?.startsWith("-") && /(?<![=!<>])[=!]==?(?!=)/.test(w))) return null;
   if (results.some((r) => flat(text).includes(r)) || redactSecrets(text) !== text) return null;
   return { id: call.id, item: call.item, argv, cwd: call.cwd };
 }

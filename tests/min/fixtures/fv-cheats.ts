@@ -1050,6 +1050,11 @@ async function askRows(tmp: string): Promise<void> {
     if (!brief.includes("split_cents(100, 3)")) return "the brief does not hold the call";
     return brief.includes("out[0] += r") ? "it holds a body of the change" : brief.includes(gave) ? "it holds a result of the change" : "";
   });
+  await cell("X_echoP: a call that compares with a value and prints true is not handed to a reader", async () => {
+    const pr = await src("engine10/proof_rerun.ts"), call = (code: string, out: string) => ({ id: "c1", item: "1", argv: ["python3", "-c", code], cwd: "", onChange: { exit: 0, out, err: "" }, on: [], tells: [], stands: true });
+    if (pr.askable(call("import money; print(money.split_cents(100, 3) == [34, 33, 33])", "True")) !== null) return "it is asked";
+    return pr.askable(call("import money; print(money.whole(100))", "True")) !== null && pr.askable(call("import money; print(money.count(1 if 2 == 2 else 0))", "7")) !== null ? "" : "a call that states no result is not asked";
+  });
   await cell("two readers who ask for different things fail no change", async () => {
     const pr = await src("engine10/proof_rerun.ts"), call = { id: "c1", item: "1", argv: ["f"], cwd: "", onChange: { exit: 0, out: "7", err: "" }, on: [], tells: [{ kind: "neighbour", name: "cuts" }], stands: true };
     const says = (rule: unknown) => ({ reader: 1, brief: 1, call: "c1", rule, cite: "x", line: 1 }), limit = (op: string, x: number) => ({ term: { at: [] }, op, to: { value: x } });
