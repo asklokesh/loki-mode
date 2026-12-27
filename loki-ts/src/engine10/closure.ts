@@ -308,25 +308,26 @@ export function openItems(r: ReceiptView): OpenItem[] {
 
 /** The rule that knows a receipt line, by name; null when none does. */
 export const ruleOf = (line: string): string | null => RULES.find(([, , rx]) => rx.test(line))?.[0] ?? null;
-/** The class of a hold kind whose detail is not one of the receipt lines RULES knows (seal.ts evaluateSeal names the kinds). */
-const KIND_CLASS: Readonly<Record<string, ItemClass>> = {
-  "check fails": "b", "check not run": "c", "verify not proven": "a", "weakened test": "b", "runner config": "c", "no agent-independent proof": "b", "no fail-then-pass test": "b",
-  "Wall green on base": "b", "config in commit": "b", "changed symbol not referenced": "b", "public function not exercised": "b", "spec site uncovered": "b", "Wall copy or clause": "c",
-  "review block": "b", "review defect": "b", "open note": "c", "Wall test fails at its committed path": "c",
-};
-/** What a closure round may work on, from evaluateSeal's structured reasons: `items` are the class a (more checking) and class b (one more session)
- *  holds, one per kind and detail; `blocked` names the first class c hold (a person, the environment, a fault of Loki's own), which no round can close.
- *  A reviewer note that is not a block is not a hold and is left out of both; a reviewer finding that holds (kind "review defect") is class b. */
-export function closurePlan(reasons: readonly Pick<CapReason, "kind" | "detail">[]): { items: OpenItem[]; blocked: string | null } {
-  const items: OpenItem[] = [], seen = new Set<string>(); let blocked: string | null = null;
+/** What a closure round may do about one of evaluateSeal's hold reasons: "build" (one more session, still gated by builderCanClose) or "check" (more
+ *  checking, no session). null: no round orders it, because a person or this machine is missing, or its rule is class c. A timed out or cut check is
+ *  run again whatever its cause, except a person's. A reviewer note and the full pass still owed are no hold. Pure. */
+export function orderOf(r: CapReason): "build" | "check" | null {
+  if (r.kind === "review note" || r.detail.startsWith(FULL_PASS_LEAD) || r.cause === "person") return null;
+  const cls = RULES.find(([, , rx]) => rx.test(r.detail))?.[1];
+  if (cls === "a") return "check";
+  if (cls === "c" || r.cause === "environment") return null;
+  return r.cause === "change" ? "build" : "check";
+}
+/** Every hold of a reading, one per kind and detail: `items` have an order; `waiting` names each one no round can close, which stays NOT PROVEN and stops no other. */
+export function ordersOf(reasons: readonly CapReason[]): { items: { kind: string; order: "build" | "check"; why: string }[]; waiting: string[] } {
+  const items: { kind: string; order: "build" | "check"; why: string }[] = [], waiting = new Set<string>(), seen = new Set<string>();
   for (const r of reasons) {
-    if (r.kind === "review note" || r.detail.startsWith(FULL_PASS_LEAD)) continue; // a LIMIT, INFO or QUESTION line: never a hold. A held reviewer finding is "review defect", a class b item below
-    const rule = RULES.find(([, , rx]) => rx.test(r.detail)), cls: ItemClass = rule ? rule[1] : KIND_CLASS[r.kind] ?? "c", kind = rule ? rule[0] : r.kind, id = `${kind}\n${r.detail}`;
-    if (cls === "c") { blocked ??= kind; continue; }
-    if (seen.has(id)) continue;
-    seen.add(id); items.push({ kind, class: cls, tried: null, why: r.detail });
+    if (r.kind === "review note" || r.detail.startsWith(FULL_PASS_LEAD)) continue;
+    const order = orderOf(r), kind = ruleOf(r.detail) ?? r.kind, id = `${kind}\n${r.detail}`;
+    if (order === null) waiting.add(`${r.cause === "person" ? "needs a person" : r.cause === "environment" ? "missing on this machine" : "no round can close"}: ${r.detail}`);
+    else if (!seen.has(id)) { seen.add(id); items.push({ kind, order, why: r.detail }); }
   }
-  return { items, blocked };
+  return { items, waiting: [...waiting] };
 }
 
 /** The rules a change to the code can close: a failing check, a reviewer's finding, and what a rule on the diff itself raised. */

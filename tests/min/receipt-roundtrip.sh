@@ -2025,9 +2025,9 @@ want='{"words":"NOT_PROVEN,TESTED,NOT_PROVEN (2 of 3),PARTIALLY,VERIFIED,NOT PRO
 r="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" HBW="$HBW" bun -e '
 const { readFileSync } = await import("node:fs"), root = process.env.ROOT!, read = (p: string): string => readFileSync(`${root}/${p}`, "utf8");
 const h = await import("./src/engine10/hold_labels.ts"), closure = read("loki-ts/src/engine10/closure.ts"), seal = read("loki-ts/src/engine10/stages/seal.ts");
-const rules = [...closure.matchAll(/^  \["([^"]+)", "[abc]",/gm)].map((m) => m[1]!), kinds = [.../const KIND_CLASS[^=]*= \{([^}]*)\}/.exec(closure)![1]!.matchAll(/"([^"]+)": "/g)].map((m) => m[1]!);
+const rules = [...closure.matchAll(/^  \["([^"]+)", "[abc]",/gm)].map((m) => m[1]!);
 const sealed = [...seal.matchAll(/rz\("([^"]+)"/g), ...seal.matchAll(/kind: "([^"]+)", detail/g)].map((m) => m[1]!);
-const all = [...new Set([...rules, ...kinds, ...sealed, "review block", "review question", "branch does not merge", "pull request scope", "spec conflict", "implement stopped at its limit", "other"])];
+const all = [...new Set([...rules, ...sealed, "spec site uncovered", "review block", "review question", "branch does not merge", "pull request scope", "spec conflict", "implement stopped at its limit", "other"])];
 const listed = new Set(read("docs/dev/label-rules.md").split("\n").filter((l) => /^\| [^|]+ \| [^|]+ \|$/.test(l)).flatMap((l) => l.split("|")[1]!.split(";").map((x) => x.trim())));
 const one = (b: Record<string, unknown>): boolean => typeof b.rule === "string" && (typeof b.check === "string") !== (typeof b.question === "string") && String(b.check ?? b.question).trim() !== "";
 const i = await import("./src/project_model/install.ts"), c = await import("./src/engine10/closure.ts"), dep = c.ruleOf(i.depsBlockLine({ root: ".", cwd: ".", eco: "node", why: "npm ci exited 1" }));

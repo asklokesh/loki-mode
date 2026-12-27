@@ -6,7 +6,7 @@ import { BOX_KILL_GRACE_MS } from "../runner/worker_proc.ts";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { baseDepsLinker } from "../util/base_guard.ts";
 import { isAbsolute, join, relative, resolve } from "node:path"; import { closeToSessions } from "../util/withheld.ts";
 import { noteRegenerated, regenDropOn } from "../e10ext/commit_filter.ts"; import { bytecodeRemovals, noteIntakeBytecode, sweepRunBytecode } from "../features/runner_config.ts";
-import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, cascadeIntroducedTail, cascadeWallNote, wallFailedOf } from "../features/attempts.ts"; import { builderCanClose, lineCheckFailed, closurePlan, closureMoved, closureRounds, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
+import { readEvents } from "./events.ts"; import { hooks, settleWithin } from "./hooks.ts"; import { cascadeIntroducedOn, cascadeV0On, wallConcurrent } from "../util/wall_knobs.ts"; import { attemptModel, CASCADE_INTRODUCED_LEAD, cascadeIntroducedTail, cascadeWallNote, wallFailedOf } from "../features/attempts.ts"; import { builderCanClose, lineCheckFailed, ordersOf, closureMoved, closureRounds, closureStop, CLOSURE_ROUNDS_BUILT, failureClasses, recordClosureRound, verifiedBounds, verifiedOn } from "./closure.ts"; import { judgeOff } from "../features/opus_consult.ts"; import { wallEnabled } from "./sizing.ts";
 import { QUICK_ONLY_NOTE } from "../e10ext/select.ts"; import { safeGit, treeDiffStat, treeSnapshot } from "../util/safe_git.ts"; import { growthFact, noteBuilt, recordRound } from "./rounds_record.ts";
 import { assumptionOf, consultAvailable, judge, neverStopActive, readConsults, type NeverStopRecord } from "../features/opus_consult.ts";
 import { awayOf, rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait } from "../runner/retry_class.ts"; import { INTERRUPTED_BRIEF, interruptedSession } from "../runner/session_resume.ts";
@@ -551,7 +551,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
    *  (it runs only what failed, could not run or is affected; VERIFIED rests on the one complete verify of fullPass, never on a round), the proof re-check, a commit and a new reading. A round that changed nothing, or
    *  whose reading did not move (closureMoved, or from FAILED: NOT PROVEN, or fewer items), is undone by a reset
    *  to the head before it, so the published head is the sealed one and the label can only improve. With the judge unavailable: --verified keeps its rule
-   *  table (closure.ts closurePlan), the default seals its first reading as before. The kept reading is what the seal stage publishes (sealKept).
+   *  table (closure.ts orderOf), the default seals its first reading as before. The kept reading is what the seal stage publishes (sealKept).
    *  A round that was undone does not end the work: nextStep decides whether a different idea or a stronger model gets the same items. */
   let closureFrom: { t0: number; spent0: ReturnType<typeof ctx.cost.read> } | null = null; // where the run's first closure round started: the user's caps count every round of the run
   let closureNotes: (() => void) | null = null; // the receipt's lines about the rounds, written once the full pass after them was read
@@ -573,7 +573,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       if (!useJudge && !(verified && ev.verdict === "NOT_PROVEN")) break;
       if (capReached() || fatal || limited) break;
       const open = fir.openItemsOf(ev.reasons), kinds = open.map((i) => i.kind);
-      let work: { kind: string; why: string; detail: string }[] = [], legacy: ReturnType<typeof closurePlan> | null = null;
+      let work: { kind: string; why: string; detail: string }[] = [], legacy: ReturnType<typeof ordersOf> | null = null;
       const js = useJudge && open.length ? (open.every((i) => i.measured) ? fir.judgmentsOf({ items: [] }, open) : await judge({ runDir: ctx.runDir, repoDir: ctx.repoDir, stage: "seal", emit: (t, st, d) => ctx.emit(t as EventType, st as StageName | null, d) }, fir.openItemsAsk(String(outputs.intake?.task ?? ""), open, fir.checkEvidence(outputs as Parameters<typeof fir.checkEvidence>[0], cachedRerun(ctx.repoDir, ctx.runDir)), ev.notProven, blindChecks(outputs as Parameters<typeof blindChecks>[0]), growthFact(ctx.runDir), fir.measuredNow(ctx.runDir, ctx.repoDir)))) : null;
       const proofRun = (): { ranAndFailed: { item: string }[]; gauges?: { n: number; verdict: string }[] } | null => { const r = cachedRerun(ctx.repoDir, ctx.runDir); return r && { ranAndFailed: (r.checks ?? []).filter((c) => !c.ok && !checkCouldNotRun(c)), gauges: r.gauges }; };
       const lineRan = (line: string): boolean => lineCheckFailed(line, labelAsks(ctx.provider, outputs.intake, outputs.plan, ctx.repoDir).asks, proofRun()), canClose = (i: { kind: string; detail: string }): boolean => builderCanClose(i, lineRan, () => (proofRun()?.ranAndFailed.length ?? 0) > 0);
@@ -586,12 +586,13 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
         if (!again) ctx.emit("next.decided", "seal", { round: round - 1, next: work.length ? "send_back" : "hold", reason: why, by: open.every((i) => i.measured) || (!work.length && fixNow.length > 0) ? "rule" : "model" /* a rule decided: measured holds only, or no item a builder can close */, fallback: false, model: buildModelNow(sctx), next_model: nextBuildModel(sctx) });
         if (!work.length) { recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop: fixNow.length ? "no open item is one a change to the code can close" : "the model found nothing this run can fix" }); break; }
       } else if (verified && ev.verdict === "NOT_PROVEN") { // the rule table, as before the judge (also the fallback when the judge gives no usable answer)
-        legacy = closurePlan(ev.reasons);
-        if (legacy.blocked !== null) { if (round === 1) recordClosureRound({ round, open_before: legacy.items.map((i) => i.kind), session: false, open_after: legacy.items.map((i) => i.kind), verdict_after: ev.verdict, kept: false, seconds: 0, stop: `a hold only a person can close is open: ${legacy.blocked}` }); break; } // VERIFIED cannot be reached: no session is spent
-        if (legacy.items.length === 0) break;
+        legacy = ordersOf(ev.reasons); // a hold that waits on a person or this machine is left open; the others are still worked
         const blind = blindChecks(outputs as Parameters<typeof blindChecks>[0]);
-        work = legacy.items.filter((i) => i.class === "b" && canClose({ kind: i.kind, detail: i.why })).map((i) => ({ kind: i.kind, detail: i.why, why: builderWords(i.kind, i.why, blind) }));
-        if (!work.length && !legacy.items.some((i) => i.class === "a")) { recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop: "no open item is one a change to the code can close" }); break; }
+        work = legacy.items.filter((i) => i.order === "build" && canClose({ kind: i.kind, detail: i.why })).map((i) => ({ kind: i.kind, detail: i.why, why: builderWords(i.kind, i.why, blind) }));
+        if (!work.length && !legacy.items.some((i) => i.order === "check")) {
+          if (legacy.items.length || (round === 1 && legacy.waiting.length)) recordClosureRound({ round, open_before: kinds, session: false, open_after: kinds, verdict_after: ev.verdict, kept: false, seconds: 0, stop: `no open item is one a change to the code can close${legacy.waiting.length ? `; still open: ${legacy.waiting.join("; ")}` : ""}` });
+          break;
+        }
         if (!again) ctx.emit("next.decided", "seal", { round: round - 1, next: "send_back", reason: "open items a change can close", by: "rule", fallback: true, model: buildModelNow(sctx), next_model: nextBuildModel(sctx) });
       } else break; // no usable judgment in default mode: the first reading is sealed, as before
       const before = { verdict: ev.verdict, open: legacy ? legacy.items.length : open.length };
@@ -631,7 +632,7 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
       outputs.commit = committed ? { ...outputs.commit, scope_notes: [...new Set([...((saved.commit?.scope_notes as string[] | undefined) ?? []), ...((outputs.commit?.scope_notes as string[] | undefined) ?? [])])] } : saved.commit;
       if (measured && outputs.verify?.verify_scope === "round") outputs.verify = { ...outputs.verify, not_proven: ((outputs.verify.not_proven as string[] | undefined) ?? []).filter((n) => n !== QUICK_ONLY_NOTE) }; // this reading only decides whether the round moved the work; what is published is read again after the full pass (fullPass), and the verify keeps its scope "round" for seal
       const next = measured && !commitFail ? await reading(ev.review) : null, /* CLOSURE-FOLLOW (#842): the review reads only what this round changed since the kept reading */ read = next !== null && !("failed" in next) ? next : null;
-      const afterOpen = read ? (legacy ? closurePlan(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
+      const afterOpen = read ? (legacy ? ordersOf(read.reasons).items.length : fir.openItemsOf(read.reasons).length) : before.open, verdictAfter = read ? read.verdict : next === null ? "not measured" : "FAILED";
       const moved = read !== null && (closureMoved(before.open, afterOpen, verdictAfter) || (!legacy && before.verdict === "FAILED" && (verdictAfter === "NOT_PROVEN" || (verdictAfter === "FAILED" && afterOpen < before.open))));
       let roundPaths: string[] = []; // what the round's commit changed, read before an undo moves HEAD back
       if (committed) { try { roundPaths = safeGit(ctx.repoDir, ["-c", "core.quotePath=false", "diff", "--name-only", head0, "HEAD"]).split("\n").filter(Boolean); } catch { /* the round's paths are not known */ } }
