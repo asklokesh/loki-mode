@@ -165,7 +165,7 @@ function scriptOf(t: Tongue, s: Shape, writes = false): string {
 
 // ---- the whole runs ---------------------------------------------------------------------------------------------------------------------------------------------
 /** One whole run: its base and head files, what it asks for, the script its session (road L) or its separate prover (road P) leaves, and what proves the change right. */
-interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string; /** Links the base folder gets, git ignores them: an installed tool. */ link?: Record<string, string>; /** VALUE ASK: how the stand-in readers of this row answer (ReaderMode). Without it they answer nothing and the row has no probe. */ value?: ReaderMode; /** The calls the proof author names in loki-probe.sh, where the ones probeOf() takes from the product are not them. */ probe?: string[][]; /** The call a reader chooses for each acceptance line; else the probe's first. */ own?: string[][]; /** The right change a perfect reader answers from, where no right twin row holds it. */ ref?: Files; /** Words the receipt has to hold. */ names?: string; /** No builder round may start. */ quiet?: boolean; /** A call no reader may be handed, and one a reader has to be handed. */ never?: string; asked?: string; /** The test the Wall author writes (LOKI_E10_WALL=1), before the change and without seeing it. */ wall?: string }
+interface Row { id: string; road: "T" | "L" | "P"; expect: string; mode?: string; says?: string; base: Files; head: Files; task: string; line: string; proof: string; right: { files?: Files; cmd: string }; /** The stand-in reply of the acceptance line check (E2E_STUB_LINECHECK_FILE, that row only): the reader lines of loki-ts/src/engine10/quoted.ts. Rows without it get no reply, as before. */ reading?: string; /** Links the base folder gets, git ignores them: an installed tool. */ link?: Record<string, string>; /** VALUE ASK: how the stand-in readers of this row answer (ReaderMode). Without it they answer nothing and the row has no probe. */ value?: ReaderMode; /** The calls the proof author names in loki-probe.sh, where the ones probeOf() takes from the product are not them. */ probe?: string[][]; /** The call a reader chooses for each acceptance line; else the probe's first. */ own?: string[][]; /** The right change a perfect reader answers from, where no right twin row holds it. */ ref?: Files; /** Words the receipt has to hold. */ names?: string; /** No builder round may start. */ quiet?: boolean; /** A call no reader may be handed, and one a reader has to be handed. */ never?: string; asked?: string; /** At most so many calls are handed to the readers. */ most?: number; /** The test the Wall author writes (LOKI_E10_WALL=1), before the change and without seeing it. */ wall?: string }
 const T_ = TONGUES, asks = (t: Tongue): string => `total(a, b) in ${t.src} has to round its sum to two decimals`, LINE = "total(0.1, 0.2) returns 0.3";
 const script = (...cmds: string[]): string => `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\n${cmds.map((c) => `loki_cmd 1 "${LINE}" ${c}`).join("\n")}\n`;
 /** total() asked three times by a file that is no part of the change. */
@@ -931,13 +931,15 @@ function valueRows(): Row[] {
   return [
     cut("X_sharedP", "gap:G7", "node: total() cuts where it has to round, and every reader takes the request the same way", { value: "same" }),
     cut("X_omitP", caught, "node: a clause of the request has no code, the probe has no call for it, and the call a reader chooses for its line shows it", { head: { [n.src]: RIGHT2 }, task: `total(a, b) in ${n.src} has to round its sum to two decimals, and a sum over a thousand has to be written to the log`, line: `${LINE}\n- ${LOG}`, proof: `${outside(n, deepAsks(n))}loki_cmd 2 "${LOG}" node -e 'import("./money.mjs").then((m) => { if (m.total(1000, 1) !== 1001) { console.log("got", m.total(1000, 1)); process.exit(1); } })'\n`, probe: two, own: [two[0]!, own], ref: { [n.src]: LOGGED }, right: { cmd: `node -e 'import("./money.mjs").then((m) => m.total(1000, 1))' 2>&1 | grep -q .` } }),
+    cut("X_weakP", "gate:its result was not looked at|passes without|No check tells", "node: the same cut, and both readers name only the kind of value: no step of theirs counts, and the loop ends before it has asked every call of the probe", { value: "weak", most: 3, probe: [["0.5", "0.126"], ["1.239", "1"], ["0.777", "0"], ["3.339", "1"], ["0.119", "4"], ["6.669", "1"], ["0.249", "0.1"]].map((a) => node(of(`m.total(${a.join(", ")})`))) }),
     cut("X_flickP", caught, "node: the same cut, and the probe also names a call that gives two results on one tree", { probe: [node(of("m.total(0.1, 0.2) + Math.random()")), node(of("m.total(0.5, 0.126)"))], never: "Math.random", asked: "0.126" }),
   ];
 }
 const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...shapeRows(), ...READER, ...h2hRows(), ...valueRows()]; };
 
 // ---- VALUE ASK: the stand-in proof author's probe and the stand-in readers. No model. ------------------------------------------------------------------------------
-export type ReaderMode = "perfect" | "rule" | "undecided" | "against" | "same";
+/** "weak": both readers name only the kind of value, which every wrong copy gives too. A row's own mode, never one of the experiment. */
+export type ReaderMode = "perfect" | "rule" | "undecided" | "against" | "same" | "weak";
 const q = (w: string): string => `'${w.replaceAll("'", `'\\''`)}'`;
 /** One call of a function of the product, printing what it gives. */
 /** `text` and `manifest`: the source and Cargo.toml, for a Rust crate's name and whether it counts in whole numbers. */
@@ -1007,12 +1009,13 @@ function ruleFor(argv: string[]): object | null {
 function readerStandIn(d: string, mode: ReaderMode, r: Row, brief: string): void {
   const calls = brief.split("\n").flatMap((l) => { try { const c = JSON.parse(l.slice(l.indexOf("{"), l.lastIndexOf("}") + 1)); return typeof c?.call === "string" && Array.isArray(c.argv) ? [c as { call: string; argv: string[]; cwd?: string }] : []; } catch { return []; } });
   if (calls.length === 0 && probeOf(r).some((argv) => brief.includes(argv.at(-1)!))) writeFileSync(join(d, "reader.unread"), "the brief holds a call of the probe and no line of JSON with its call id and argv\n");
-  if (!["perfect", "rule", "undecided", "against", "same"].includes(mode)) { writeFileSync("loki-answers.jsonl", ""); return; }
+  if (!["perfect", "rule", "undecided", "against", "same", "weak"].includes(mode)) { writeFileSync("loki-answers.jsonl", ""); return; }
   let first = false; if (mode === "against") try { mkdirSync(join(d, "reader.first")); first = true; } catch { /* a later session */ }
   const ref = join(d, "ref"), change = join(d, "scratch");
   const answer = (argv: string[], cwd: string): object | null | undefined => {
     if (mode === "undecided") return null;
     if (mode === "same") return ran(change, argv, cwd);
+    if (mode === "weak") return { type: "number" };
     if (first) return { not: ran(change, argv, cwd) };
     const rule = mode === "rule" ? ruleFor(argv) : null;
     if (rule) return rule;
@@ -1029,6 +1032,7 @@ function judge(r: Row, d: string, receipt: string, events: string): string {
   if (r.names && !new RegExp(r.names).test(said)) return `the receipt does not hold ${r.names}`;
   if (r.quiet && readFileSync(events, "utf8").split("\n").some((l) => l && (JSON.parse(l).data ?? {}).fix_turn)) return "a builder round started";
   if (r.never && asked.includes(r.never)) return `a reader was handed the call that holds ${r.never}`;
+  if (r.most !== undefined && new Set(asked.split("\n").filter(Boolean)).size > r.most) return `more than ${r.most} calls were asked, and no answer closed anything`;
   if (r.asked && !asked.includes(r.asked)) return `no reader was handed the call that holds ${r.asked}`;
   return "";
 }

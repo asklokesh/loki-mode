@@ -508,7 +508,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   // prover adds nothing, after noProgressRounds() rounds in a row that closed nothing, or at an answer against the change: that is no fix turn for anyone here.
   const kept = withheldFile(ctx.runDir, PROOF_SCRIPT), read = (f: string): string => { try { return readFileSync(f, "utf8"); } catch { return ""; } }, inScratch = (): string => JSON.stringify([PROOF_SCRIPT, PROBE_SCRIPT].map((f) => read(join(sd.dir, f))));
   const known: ProductCall[] = [], asked: AskedCall[] = [], notes: string[] = [], lost: string[] = [];
-  let last: ProofRerun | null = pr2 ?? pr1, lastBase = pr2 ? pb2 : pb1, lines = valueParts(read(kept)).lines, told = valueSteps([]), alike: string[] = [], tried = 0, best7 = Infinity, still7 = 0, turns = 0, first = true;
+  let last: ProofRerun | null = pr2 ?? pr1, lastBase = pr2 ? pb2 : pb1, lines = valueParts(read(kept)).lines, told = valueSteps([]), alike: string[] = [], tried = 0, best7 = Infinity, open7 = Infinity, still7 = 0, turns = 0, first = true;
   const keep = (author: string): boolean => { // the author's text with every step of Loki's after it: a turn of the prover drops none
     const whole = withValueSteps(author, lines); writeFileSync(join(sd.dir, PROOF_SCRIPT), whole ?? author, { mode: 0o700 }); const done = keepProofScript(sd.dir, ctx.runDir);
     if (lines.length && (whole === null || !done)) lost.push(`${READERS_LEAD}Loki could not put ${lines.length} step(s) of its own after the proof script`);
@@ -518,10 +518,11 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   while (last && !fix?.undone && !signal.aborted && ctx.overCap?.() !== true) {
     sweepRunBytecode(ctx.repoDir, ctx.runDir, ctx.baseSha);
     const asks = itemsOf(), passes = !last.refused && last.exit === 0 && last.failed === 0, left = passes ? await outsideGaps(ctx.repoDir, ctx.runDir, ownBase(ctx), last, d.issue, signal) : "";
-    if (passes && valued && !flicker.size && still7 < noProgressRounds() && !signal.aborted) {
-      const t = await tellingCalls(ctx.repoDir, ctx.runDir, ownBase(ctx), last, d.issue, known, left, signal); known.push(...t.calls); tried = Math.max(tried, t.tried);
-      alike = [...new Set([...t.open, ...t.calls.flatMap((c) => c.tells)].filter((x) => x.kind === "neighbour").map((x) => x.name))];
-      if ((t.calls.length || first) && !signal.aborted) {
+    if (passes && valued && !flicker.size && !signal.aborted) {
+      const t = await tellingCalls(ctx.repoDir, ctx.runDir, ownBase(ctx), last, d.issue, known, left, signal), ask = still7 < noProgressRounds(); if (ask) known.push(...t.calls); tried = Math.max(tried, t.tried);
+      alike = [...new Set(t.left.filter((x) => x.kind === "neighbour").map((x) => x.name))];
+      const closed = t.left.length < open7; open7 = Math.min(open7, t.left.length); // a step that closes nothing is no progress: the calls of a probe have no end
+      if (ask && (t.calls.length || first) && !signal.aborted) {
         const reopen = closeToSessions([sd.dir]), back = setAside(transcripts(), withheldPath(ctx.runDir, "sessions"));
         const va = await runValueAsk(ctx, { issue: d.issue, lines: asks, baseSha: ownBase(ctx), own: first, signal }, t.calls).finally(() => { back(); reopen(); });
         ids.push(...va.iterationIds); provers.push(...va.iterationIds); notes.push(...va.notes, ...(first ? va.left.map((l) => `value ask: no reader found a call for the line: ${l}`) : [])); first = false;
@@ -529,7 +530,7 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
         const more = told.steps.map(valueLine).filter((l) => !lines.includes(l));
         if (more.length) { lines = [...lines, ...more]; if (keep(valueParts(read(kept)).author)) ({ pr: last, pb: lastBase } = await measure()); }
         if (!last || told.held.length || lost.length || told.steps.some((s) => !s.agrees)) break;
-        if (more.length || t.calls.length) { still7 = more.length ? 0 : still7 + 1; continue; }
+        if (more.length || t.calls.length) { still7 = more.length && closed ? 0 : still7 + 1; continue; }
       }
     }
     const noCheck = asks.flatMap((l, i) => { const e = last!.lines[String(i + 1)]; return optionalAsk(l) || (e && e.proved + e.failed + (e.not_run ?? 0) > 0 /* a step that could not run is a check of its line: the prover was told once already (T2b) */) ? [] : [i + 1]; });
