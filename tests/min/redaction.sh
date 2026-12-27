@@ -304,6 +304,8 @@ for _ in $(seq 100); do [ "$(grep -c . "$G/send-false/calls")" -ge 3 ] && [ -f "
 grep -q 'diagnostics on' "$G/welcome-false.out" && ! grep -q 'diagnostics on' "$G/welcome-true.out" && ok "G3 under air gap the welcome page is inert" || bad "G3 welcome under air gap still says reports are on"
 (cd "$G/repo" && genv send-true true bash -c '. "$1/autonomy/telemetry.sh"; . "$1/autonomy/crash.sh"; TARGET_DIR="$2" loki_crash_capture BoomError boom stack verify 1' _ "$ROOT" "$G/repo") >/dev/null 2>&1
 ls "$G/repo/.loki/crash/"*.json >/dev/null 2>&1 && [ ! -s "$G/send-true/calls" ] && ok "G4 under air gap a crash report is still written locally" || bad "G4 no local crash report"
+g_tel() { genv "$1" "$2" bash "$ROOT/bin/loki" doctor --airgap 2>/dev/null </dev/null | grep -c 'optional  telemetry  *\[on\]'; }
+[ "$(g_tel send-false false)" = 1 ] && [ "$(g_tel send-true true)" = 0 ] && ok "G6 loki doctor --airgap says reports are off under air gap" || bad "G6 the audit's telemetry state is wrong"
 
 for v in VERIFIED ALREADY_SATISFIED; do
     ghome "first-$v"; mkdir -p "$G/repo-$v/.loki/runs/r1"; printf '{"verdict":"%s"}' "$v" > "$G/repo-$v/.loki/runs/r1/receipt.json"

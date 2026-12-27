@@ -606,6 +606,7 @@ jobs:
     # where an agent ran, so it is data only: nothing from it is executed, and only typed fields reach the summary.
     needs: agent
     if: ${{ always() && needs.agent.outputs.run_id != '' }}
+    continue-on-error: true   # a record that cannot be read must not fail a run whose change is ready
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}

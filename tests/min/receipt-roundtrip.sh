@@ -614,10 +614,13 @@ for p in sys.argv[1:]:
     want = [{"kind": h["kind"], "cause": h["cause"]} for h in r.get("held_by", [])]
     out.append("same" if d.get("held_by") == want else "differs %s" % d.get("held_by"))
     out.append("empty" if d.get("held_by") == [] else "held")
+    # no line was added for it: one receipt.sealed line, held_by on that line alone, and no key on it beside the known ones
+    known = {"path", "receipt_sha256", "signed", "kid", "verdict", "not_proven", "held_by", "text_only", "route_line"}
+    out.append("one" if [e["type"] for e in ev if "held_by" in e["data"]] == ["receipt.sealed"] and sum(e["type"] == "receipt.sealed" for e in ev) == 1 and set(d) <= known else "more %s" % sorted(set(d) - known))
 print("|".join(out))
 PY
 )"
-[ "$HBE" = "same|held|same|empty" ] && ok "held_by on the sealed line: the receipt's kinds and causes, no detail; [] on VERIFIED" || bad "held_by on the sealed line: $HBE"
+[ "$HBE" = "same|held|one|same|empty|one" ] && ok "held_by on the sealed line: the receipt's kinds and causes, no detail; [] on VERIFIED; no event line was added for it" || bad "held_by on the sealed line: $HBE"
 HBR="$(dirname "$(dirname "$(dirname "$(dirname "$HBW")")")")"; HBID="$(basename "$(dirname "$HBW")")"
 hb_sum() { find "$(dirname "$HBW")" -type f -exec shasum {} + | sort | shasum; }
 hb_loki() { (cd "$HBR" && env LOKI_CONTROL=0 LOKI_NO_COMPLETIONS=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$T/hb-wrong/k.pem" bash "$ROOT/bin/loki" improve "$@" 2>&1); }
@@ -646,6 +649,11 @@ TS
 bun "$T/hb-seed.ts" "$ROOT" "$HBR" "$HBID"
 HBC="$(hb_loki causes)"
 grep -q 'merged as delivered, reviewed, and stood' <<<"$HBC" && grep -Eq '\(Loki [^)]+\): 1 of 1 judged held a good change' <<<"$HBC" && ok "loki improve causes cuts the contradicted holds by Loki version and hold kind" || bad "improve causes cut: $HBC"
+# A line added after the seal takes the run out of that cut; the log is put back for the rows below.
+HBL="$(dirname "$HBW")/events.jsonl"; cp "$HBL" "$T/hb-events.jsonl"
+python3 -I -c 'import json,sys; L=open(sys.argv[1]).read().splitlines(); e=json.loads(L[-1]); e.update(seq=e["seq"]+1, type="fix.round", stage="fix", data={"round": 1}); open(sys.argv[1],"a").write(json.dumps(e)+"\n")' "$HBL"
+HBC="$(hb_loki causes)"; HBY="$(hb_loki why "$HBID")"; cp "$T/hb-events.jsonl" "$HBL"
+grep -q 'the record does not check out' <<<"$HBY" && ! grep -q 'judged held a good change' <<<"$HBC" && ok "a run with a line added after its seal reads unknown and is left out of the cut" || bad "forged line: $HBY | $HBC"
 fi
 
 # --- #337 / #916 statement blocks and the published schema (util/statement_blocks.ts, schemas/statement.schema.json) ---

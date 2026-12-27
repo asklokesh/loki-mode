@@ -342,7 +342,7 @@ python3 -I "$T/wf.py" "$WF" step agent record "$T/steps" && python3 -I "$T/wf.py
 agent_only="$(awk '/^  agent:/{on=1} /^  publish:/{on=0} on' "$WF")"
 read_job="$(awk '/^  read:/{on=1} on' "$WF")"
 ! grep -qE 'LOKI_(HUB|CONTROL)_(TOKEN|URL)|HUB_TOKEN' <<< "$agent_only" && grep -q '^    permissions: {}' <<< "$read_job" && ! grep -qE 'secrets\.|github\.token' <<< "$read_job" \
-    && grep -q "if: always() && steps.record.outputs.run_id != ''" <<< "$agent_only" \
+    && grep -q "if: always() && steps.record.outputs.run_id != ''" <<< "$agent_only" && grep -q '^    continue-on-error: true' <<< "$read_job" \
     && ok "record: the agent job holds no Hub token and uploads the record whatever happened; the read job holds no token and no secret" || bad "record: agent or read job is wrong"
 SMALL_W="$W"; SMALL_GH="$GH_STATE"
 world unproven "add a multiply(a, b) function to calc.ts" "calc.ts needs multiply(a, b)."

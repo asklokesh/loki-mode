@@ -14,14 +14,15 @@
 //   M5 the page answers a store of 10,000 runs; its time is printed (the target is under 300 ms)
 //   M11 a mark made on the run page is a line in labels.jsonl and counts in the agreement figure; a bad one and a member without the right write nothing
 //   M12 two Loki versions over the same seeded work list exactly the pieces whose label differs
-//   M13 holds are counted against and with by what the merged change did, by Loki version and kind, and a Verified that was taken back is counted; each count names its runs
-//   M14 a run sealed twice shows the last seal, a seal added after the end names nothing, and the display label of a held run does not move when held_by is there
+//   M13 holds are counted against and with by what the merged change did, by Loki version and kind, and a Verified that was taken back is counted; each count names its runs; a log with no seal of its end is in no count
+//   M14 a run sealed twice shows the last seal, and the display label of a held run does not move when held_by is there
 // Plants (each restored): routes/montrics.ts total taken from a second rowsOf with another period -> M1; viewFor() returning undefined for everyone -> M2; the names_off test removed -> M3;
 // runs.ts projectRun without traceId -> M4; queueEnds without the organisation in its key, or withQueue returning plain -> M6.
 // outcomesOf taking the card before the ledger, the order of the rows no longer the reverse of Work's, a piece per paused older try dropped, prReads without pr_outcomes, factsOf without the goals or without the hiddenRun filter, local.ts without waitingOf, app.ts without forgetFacts, drift.ts mending with true -> M7;
 // unhold off auth.ts HELD_ROUTES -> M8. montrics_facts.ts: told never read, or ships without covers -> M9.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = process.argv[2]!;
@@ -104,12 +105,17 @@ async function ingest(a: App, source: string, run: string, events: unknown[]): P
     e.push(ev(run, e.length, at(day, 10), "run.completed", { verdict, not_proven: verdict === "NOT_PROVEN" ? ["open note: the helper is not used"] : [], ...(pull !== null ? { pr_url: url(pull) } : {}), wall_s: 60 }));
     return e;
   };
-  for (const m of made) await ingest(h, "src-two", m[0], linesOf(m));
+  // the seal of a run's end, by a key this Hub does not hold: its hash is over every line before it
+  const ended = (e: any[]): any[] => [...e, ev(e[0].run, e.length, e.at(-1).ts, "log.sealed", { kid: "k".repeat(43), events_sha256: createHash("sha256").update(e.map((x) => `${JSON.stringify(x)}\n`).join("")).digest("hex"), tampered: false, sig: Buffer.alloc(64).toString("base64url") })];
+  for (const m of made) await ingest(h, "src-two", m[0], ended(linesOf(m)));
+  // merged and stood too, but nothing seals its end, and a line added after it names a hold
+  const open = linesOf(["v1-e", "13.1.0", "c-e", "NOT_PROVEN", ["open_note"], 4]);
+  await ingest(h, "src-two", "v1-e", [...open, ev("v1-e", open.length, at(6, 11), "receipt.sealed", seal("NOT_PROVEN", ["late_note"]), "seal")]);
   h.db.$client.query("update runs set tampered = 0, attested = 1, sig_checked = 1 where source_id = 'src-two'").run();
   const card = (n: number, reverted: boolean) => ({ pr_url: url(n), stayed: !reverted, outcome: { state: "merged", merged_at: at(3), read_at: at(0), reverted: reverted ? { sha: "a".repeat(40) } : false, edit: { kind: "as-delivered", commits: 0, base_merges: 0 }, review: { others: 1 }, later_fix: false } });
-  for (const n of [1, 2, 3]) h.db.insert(schema.prState).values({ prUrl: url(n), state: "merged", mergedAt: at(3), checkedAt: new Date(NOW).toISOString() }).run();
+  for (const n of [1, 2, 3, 4]) h.db.insert(schema.prState).values({ prUrl: url(n), state: "merged", mergedAt: at(3), checkedAt: new Date(NOW).toISOString() }).run();
   // 1 stood (its hold is spoken against), 2 was Verified and taken back, 3 was taken back (its hold is agreed with)
-  h.db.insert(schema.scorecards).values({ orgId: "red", repo: "red/api", body: JSON.stringify({ rows: [card(1, false), card(2, true), card(3, true)] }), sentAt: at(1), sentBy: "ann" }).run();
+  h.db.insert(schema.scorecards).values({ orgId: "red", repo: "red/api", body: JSON.stringify({ rows: [card(1, false), card(2, true), card(3, true), card(4, false)] }), sentAt: at(1), sentBy: "ann" }).run();
 
   const page = (await call(h, "GET", "/v1/montrics", "owner-token")).body;
   const cmp = page.compare;
@@ -117,6 +123,8 @@ async function ingest(a: App, source: string, run: string, events: unknown[]): P
   const hold = page.outside?.holds?.find((x: any) => x.kind === "open_note" && x.version === "13.1.0"), back = page.outside?.verified_taken_back?.find((x: any) => x.version === "13.1.0");
   say("M13 holds are counted against and with by version and kind, each count with its runs", hold?.judged === 2 && hold.against === 1 && hold.agreed === 1 && hold.against_runs[0]?.run === "v1-a" && hold.agreed_runs[0]?.run === "v1-c", hold ?? page.outside);
   say("M13 a Verified that was taken back is counted, n of N with its run", back?.n === 1 && back.of === 1 && back.runs[0]?.run === "v1-b", page.outside?.verified_taken_back);
+
+  say("M13 a log with no seal of its end is in no count of holds, and a line added to it names nothing", page.outside?.holds?.length === 1 && !JSON.stringify(page.outside).includes("v1-e"), page.outside);
 
   const runsMod = await import(`${cp}/server/runs.ts`);
   const two = linesOf(["s-two", "13.2.0", "c-s", "NOT_PROVEN", ["open_note"], null]);
@@ -139,10 +147,15 @@ async function ingest(a: App, source: string, run: string, events: unknown[]): P
   h.db.insert(schema.localRepos).values({ sourceId: "src-two", realpath: dir, name: "marked", discoveredAt: at(1) }).run();
   const before = (await call(h, "GET", `/v1/runs/src-two/${run}/why`, "owner-token")).body;
   const bad = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, "owner-token", { item: "blame", mark: "maybe" });
+  const files = (): string => { const at = join(dir, ".loki", "runs", run); return readdirSync(at).sort().map((f) => `${f}\n${readFileSync(join(at, f), "utf8")}`).join("\n"); }, label = (): unknown => runsMod.runDetail(h.db, "src-two", run)?.display_label;
+  const filesBefore = files(), labelBefore = label();
   const marked = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, "owner-token", { item: "blame", mark: "wrong" });
   const data = await import(`${root}/loki-ts/src/metrics/improve_data.ts`);
   const lines = data.readMarks(dir), agreed = data.agreementOf(dir);
   say("M11 a mark on the run page is a line in labels.jsonl and counts in the agreement figure", before.blame?.mark === null && bad.status === 400 && marked.status === 200 && marked.body.blame.mark === "wrong" && marked.body.agreement.blame.n === 1 && lines.length === 1 && lines[0].run_id === run && agreed.blame.all.wrong === 1, { before, bad: bad.status, marked: marked.body, lines });
+  say("M11 a mark leaves the run's folder and its label as they were", files() === filesBefore && !!labelBefore && label() === labelBefore, [labelBefore, label()]);
+  const member = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, t.bob!, { item: "blame", mark: "right" });
+  say("M11 a member without the right marks nothing", member.status === 403 && data.readMarks(dir).length === 1, member);
   const other = await call(h, "POST", `/v1/runs/src-two/${run}/mark`, t.cat!, { item: "blame", mark: "right" });
   say("M11 a person of another organisation marks nothing", other.status === 404 && data.readMarks(dir).length === 1, other);
 }

@@ -45,6 +45,9 @@ await leg("kinds: the events alone give the kinds the receipt gives", () => {
   const ev = readEvents(run("kinds"));
   eq(holdKindsOf(ev, null), holdKindsOf(ev, receipt), "parity");
   eq(holdKindsOf(ev, null), ["verify not proven"], "kinds");
+  const last = ev.findLast((e: any) => e.type === "receipt.sealed")!, late = (held_by: unknown[], more = {}) => [...ev, { ...last, seq: ev.length, data: { ...last.data, ...more, held_by } }];
+  eq(holdKindsOf(late([{ kind: "open note", cause: "change" }]), receipt), ["verify not proven"], "a line added later names nothing over an intact receipt");
+  eq(holdKindsOf(late([], { not_proven: ["no tests executed"] }), null), ["no tests executed"], "an empty list below VERIFIED reads the not proven lines");
 });
 await leg("trust: sealed reads; a forged line after the seal, a swapped receipt and a broken outside chain read broken", () => {
   const file = run("trust"), good = view(file, receipt);

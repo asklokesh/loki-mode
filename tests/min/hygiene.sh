@@ -651,5 +651,9 @@ print("%s|%s|%s" % (",".join(reach(False)) or "none", ",".join(reach(True)) or "
 PY
 )"
 [ "$graph" = "none|metrics/improve_causes.ts|leaf" ] && ok "a run can reach no report code, a planted import is seen, and measures/stages.ts imports nothing" || bad "import graph of a run: $graph"
+# One way: the report writes nothing, and no file that decides a check, a label or a receipt reads it or a person's marks.
+oneway="$(cd "$ROOT/loki-ts/src" && { grep -nE '\b(writeFileSync|appendFileSync|atomicWriteText|renameSync|rmSync|mkdirSync)\b' metrics/improve_causes.ts measures/stages.ts
+    grep -nE 'improve_causes|improve_data|readMarks|labels\.jsonl' engine10/closure.ts engine10/label_v2.ts engine10/hold_labels.ts engine10/proof_rerun.ts util/label_gate.ts engine10/stages/*.ts; } 2>&1)"
+[ -z "$oneway" ] && ok "the report writes nothing and nothing that decides a label reads it or a mark" || bad "one way: $oneway"
 
 finish

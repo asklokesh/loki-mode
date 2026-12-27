@@ -90,7 +90,7 @@ const BUCKETS: readonly [string, number, number][] = [["Under 4 hours", 0, 4 * H
 
 type RunRef = { source: string; run: string; title: string };
 type Piece = Asked["f"]["pieces"][number];
-/** What the last seal of each run says held it, read over the signed lines only: a line added after the seal of the end names nothing. */
+/** What the last seal of each run says held it, read over the signed lines only: a line added after the seal of the end names nothing, and neither does a log with no such seal. */
 function heldByOf(db: Db, keys: readonly { source: string; run: string }[]): Map<string, { kind: string; cause: string | null }[]> {
   const want = new Set(keys.map((k) => `${k.source}/${k.run}`)), lines = new Map<string, { seq: number; type: string; data: Record<string, unknown> }[]>(), ids = [...new Set(keys.map((k) => k.run))];
   for (let i = 0; i < ids.length; i += 500) {
@@ -101,7 +101,7 @@ function heldByOf(db: Db, keys: readonly { source: string; run: string }[]): Map
   }
   return new Map([...lines].map(([k, evs]) => {
     const upTo = endSealSeq(evs.map((e) => ({ v: 1 as const, ts: "", run: "", stage: null, ...e })) as Parameters<typeof endSealSeq>[0]);
-    const held = evs.findLast((e) => e.type === "receipt.sealed" && (upTo === null || e.seq <= upTo))?.data["held_by"];
+    const held = evs.findLast((e) => e.type === "receipt.sealed" && upTo !== null && e.seq <= upTo)?.data["held_by"];
     return [k, (Array.isArray(held) ? held : []).flatMap((h) => { const x = h as { kind?: unknown; cause?: unknown } | null; return typeof x?.kind === "string" ? [{ kind: x.kind, cause: typeof x.cause === "string" ? x.cause : null }] : []; })];
   }));
 }

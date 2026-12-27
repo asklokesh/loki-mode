@@ -5409,7 +5409,7 @@ _loki_airgap_audit() {
     # It is ON by default for an individual interactive install, so a
     # hardcoded "off" misreported the one egress this audit itself triggers.
     local tel_state="off"
-    if declare -f _loki_telemetry_enabled >/dev/null 2>&1 && _loki_telemetry_enabled; then
+    if [ "${LOKI_AIRGAP:-}" != "true" ] && declare -f _loki_telemetry_enabled >/dev/null 2>&1 && _loki_telemetry_enabled; then
         tel_state="on"
     fi
     local tel_host
