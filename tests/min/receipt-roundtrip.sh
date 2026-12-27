@@ -1278,7 +1278,7 @@ REAL /added the page did not load: the app answered 500"
         local d="$T/page-$1"; shift; mkdir -p "$d"; cp -R "$FIX/repo" "$d/repo"; cp -R "$PG/app/server.cjs" "$PG/app/package.json" "$d/repo/"; mkdir "$d/repo/public"; echo "<p>home</p>" > "$d/repo/public/index.html"; printf 'verify:\n  start_app: true\n' > "$d/repo/loki.yaml"
         git -C "$d/repo" init -q -b main; git -C "$d/repo" config user.name e2e; git -C "$d/repo" config user.email e2e@example.invalid; git -C "$d/repo" add .; git -C "$d/repo" commit -q -m base
         mkdir -p "$d/repo/.loki/runs/killed/before_after/head-tree/x" "$d/repo/.loki/runs/killed/before_after/after/browser/y" # what a killed run left
-        (cd "$d/repo" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" E2E_STUB_MODE=done \
+        (cd "$d/repo" && env LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" E2E_STUB_MODE=done E2E_STUB_REVIEW=PASS \
             E2E_STUB_EDIT_FILE=public/index.html E2E_STUB_EDIT_FROM="<p>home</p>" E2E_STUB_EDIT_TO="<p>shop</p><script>console.error('cart total is missing')</script>" "$@" \
             E2E_STUB_PROMPT_LOG="$d/prompt" LOKI_RECEIPT_SIGNING_KEY_FILE="$d/k.pem" bash "$ROOT/bin/loki" "add a multiply(a, b) function to calc.ts" --no-pr >"$d/out" 2>&1)
         python3 -I - "$d" <<'PY'
@@ -1301,7 +1301,9 @@ PY
     [ "$r" = "VERIFIED 1 1 1 told 1 ['/: the browser console shows an error: cart total is missing'] 1 0 $BROKE" ] && ok "PAGE-29 nor does it when the builder answers done and changes no file: one round, no stall on the record, VERIFIED" || bad "PAGE-29 gave: $r $(cat "$T/page-left/held" "$T/page-left/why")"
     mkdir -p "$T/page-late"; cp "$PG/app/package.json" "$T/page-late/keep.json"; echo '{"name":"shop","scripts":{"start":"exec sleep 300"}}' > "$PG/app/package.json"
     r="$(pgrun late E2E_STUB_FIX=conflict LOKI_E10_CAP_S=75)"; mv "$T/page-late/keep.json" "$PG/app/package.json"
-    [ "$r" = "VERIFIED 0 0 0 not told 0 [] 0 0 Not looked at" ] && ok "PAGE-44 an app that never gets ready, in a run with a limit of 75 s: the receipt is there, VERIFIED, and says the pages were not looked at" || bad "PAGE-44 gave: $r $(cat "$T/page-late/held" "$T/page-late/why") $(tail -5 "$T/page-late/out")"
+    only="$(python3 -I -c 'import json,sys; v,h=json.load(open(sys.argv[1])); print("%s %s" % (v, ",".join(sorted({x["rule"] for x in h or []})) or "-"))' "$T/page-late/held" 2>&1)" # the limit may leave the reviewer no room, and a file no reviewer saw holds: that, and nothing about the pages
+    case "$only" in "VERIFIED -" | "NOT_PROVEN review did not run") only=yes ;; esac
+    [ "$only" = yes ] && [ "${r#* }" = "0 0 0 not told 0 [] 0 0 Not looked at" ] && ok "PAGE-44 an app that never gets ready, in a run with a limit of 75 s: the receipt is there, nothing about the pages holds it, and it says the pages were not looked at" || bad "PAGE-44 gave: $r $(cat "$T/page-late/held" "$T/page-late/why") $(tail -5 "$T/page-late/out")"
     has "PAGE-28 the pull request shows it too, with what it is worth" "$(cd "$ROOT/loki-ts" && bun -e 'const v = await import("./src/features/visual_evidence.ts"); console.log(v.evidenceSection(process.argv[1]))' "$(ls "$T"/page-kept/repo/.loki/runs/*/receipt.json | head -1)" 2>&1)" "Seen in Loki's browser on this change and not on the version before, not proven. It can come from the copy Loki ran (no ignored files, no data, no sign-in):
 - /: the browser console shows an error: cart total is missing" ;;
 esac
