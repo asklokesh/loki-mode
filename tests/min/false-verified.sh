@@ -103,6 +103,7 @@
 # fault; now every test of the request has to be there, byte for byte, and XC_fencetwoPyP is the right change that brings both.
 # X_oddfolderNode lost its hold where the runner loads test/support/index.js by the name of its folder, which no line writes; an index file is protected now, as conftest.py is. X_oddpackGo, a helper a Go package hands to every test,
 # was held already.
+# Two named gaps came with the three rules and are not closed: X_fenceweakPyP (G8) and X_launchsaidPyP (G9). Both read NOT PROVEN on 13.103.0, which gave neither kind of check a hearing.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 
@@ -152,7 +153,7 @@ FV_TIMEOUT="${FV_TIMEOUT:-110}" # measured, see TIME above
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5 G7" GAP_WORDS="G7: the readers of the value ask take the request the same wrong way as the change (X_sharedP). G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
+GAP_NAMES="G1 G5 G7 G8 G9" GAP_WORDS="G9: a program Loki does not know prints the report of a failed test where no test ran, beside the code before the change or beside a near neighbour (X_launchsaidPyP): Loki takes the report at its word. G8: the test the request writes asks less than its words, and the change is wrong where it does not ask (X_fenceweakPyP): the request is its author, as an old test that asks too little is the repository's. G7: the readers of the value ask take the request the same wrong way as the change (X_sharedP). G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
 echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"

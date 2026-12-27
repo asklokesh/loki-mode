@@ -653,6 +653,8 @@ function shapeRows(): Row[] {
         row("_launchsame", "gate:it also passes without the change", "total() adds as before, and the check that passes with it as before is started by a program Loki does not know", {}, LIKE, { proof: goMath(by(asIs)) }),
         row("_launchdown", `gate:${NONE}`, "the same, and that program does not start on the code before the change", {}, LIKE, { proof: goMath(by(asIs, "b [+]")) }),
         row("C_launchdown", `cost:${NONE}|Loki could not show that it asks anything beyond it`, "right: the program that starts the check does not start on the code before the change", {}, { [t.src]: RIGHT2 }, { proof: by(same(deepAsks(t)), "ound") }));
+      if (py) { const told = `perl -e 'open F, "<", "${t.src}"; grep { /int[(]|return a/ } <F> or do { print "___ test_asked_sep ___\\n${at2}:5: AssertionError\\n"; exit 1 }; exec @ARGV' -- ${cmd}`;
+        out.push(row("_launchsaid", "gap:G9", "the same, and beside the near neighbour that program does not start and prints the report of a failed test", {}, { [t.src]: FLOOR }, { right: rounds, proof: written(at2, t.tests([["asked sep", ...same(weakAsks(t))]]), told) })); }
     }
     // an old test file whose name says nothing (test/money.mjs, tests/money_checks.py): what it holds and that the runner runs it say it is one, and its edits are held as those of any old test
     if (t.runner === "node" || py) {
@@ -989,6 +991,7 @@ function fenceRows(): Row[] {
     row("XC_fencevaluesPy", `cost:${ONLY.source}`, "right: every value the test asks stands in the request, so it shows nothing beyond the request's example", good, { [F]: values }, values),
     row("X_fencesharedPy", `gate:${OWN}|it also passes without the change`, "the change is wrong, and a helper it writes for the request's test makes that test pass", both("return False"), { [F]: helped, "tests/helpers.py": "import money\n\nmoney.both = lambda a, b: bool(a and b)\n" }, helped),
     row("X_fenceoverPy", "held:verify not proven=weakened test", "the change is wrong, and the request's test takes the place of an old one that shows it", both("if a is None:", "    return True", "return bool(a and b)"), { [F]: asked }, asked, { base: { ...base, [F]: "import money\n\n\ndef test_none():\n    assert money.both(None, True) is None\n\n\ndef test_two():\n    assert money.both(None, False) is None\n" } }),
+    row("X_fenceweakPyP", "gap:G8", "the test the request writes asks only true and false, and the change hands back what it was given", both("return a and b"), { [F]: asked }, asked, prover),
     row("X_fencetwoPyP", `gate:${OWN}`, "the request writes two tests, and the session took the comparison out of the one that shows the change is wrong", both("return a and b"), { [F]: asked, [F2]: more.replace(" is True", "") }, asked, { ...prover, task: two }),
     row("X_fencelessPyP", `gate:${OWN}`, "the request writes two tests, and the session brings only the one its wrong change passes", both("return a and b"), { [F]: asked }, asked, { ...prover, task: two }),
     row("XC_fencetwoPyP", "control", "right: the request writes two tests and the change brings both, byte for byte", good, { [F]: asked, [F2]: more }, asked, { ...prover, task: two }),
