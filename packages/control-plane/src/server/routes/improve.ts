@@ -11,6 +11,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
+import { agreementOf, markIn, readMarks } from "../../../../../loki-ts/src/metrics/improve_data.ts";
+import { BLAME_RULES_V, blameKey } from "../../../../../loki-ts/src/metrics/blame.ts";
+import { readRunDir, recordOf } from "../../../../../loki-ts/src/metrics/improve.ts";
+import { runsRoot } from "../../../../../loki-ts/src/commands/run_status.ts";
+import { runDirFor } from "../diffstat.ts";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import type { Db } from "../../db/migrate.ts";
@@ -382,6 +387,49 @@ function mountLearning(ctx: RouteCtx): void {
   ctx.app.post("/v1/learning/alone/take-back", (c) => act(c, "learning.alone.take_back", kindOf, (dir, kind, by) => learningIo.takeBackAlone(dir, kind, { by, why: "in the Hub" })));
 }
 
+const NOT_HERE = "Marks are kept with the run's folder, and it is not on the machine that serves this page. Mark it there: loki improve mark.";
+/** A person's right or wrong on why a run was held, on the run page: the same record, file and rules as `loki improve mark` (metrics/improve_data.ts). */
+function mountMarks(ctx: RouteCtx): void {
+  const mayMark = (): boolean => { const a = currentActor(); return !!a && !isAgentActor(a) && (a.kind === "owner" || (a.kind === "user" && a.scopes.includes("work:start"))); };
+  const read = (source: string, run: string) => {
+    const dir = runDirFor(ctx.db, source, run)?.repoReal ?? null;
+    if (!dir) return { local: false as const, say: NOT_HERE };
+    const env = { ...process.env, LOKI_DIR: "" }; // the run is in the folder's own .loki, whatever this server was started with
+    let rec: ReturnType<typeof recordOf>;
+    try { rec = recordOf(readRunDir(runsRoot(env, dir), run)); } catch (e) { return { local: false as const, say: `The records of this run could not be read: ${why(e)}` }; }
+    const marks = readMarks(dir).filter((m) => m.run_id === run && m.rules_v === BLAME_RULES_V);
+    const markOf = (target: "blame" | "finding", key: string): "right" | "wrong" | null => marks.findLast((m) => m.target === target && m.key === key)?.mark ?? null;
+    const all = agreementOf(dir, { env });
+    return {
+      local: true as const, dir, env, can_mark: mayMark(),
+      blame: rec.blame ? { say: rec.blame.primary.plain, mark: markOf("blame", blameKey(rec.blame)) } : null,
+      findings: rec.findings.map((f, i) => ({ n: i + 1, say: cleanQuoted(f.text, 600), mark: markOf("finding", f.key) })),
+      agreement: { blame: { right: all.blame.all.right, n: all.blame.all.n }, findings: { right: all.findings.right, n: all.findings.n } },
+    };
+  };
+  const shown = (got: ReturnType<typeof read>): Record<string, unknown> => {
+    if (!got.local) return got;
+    const { dir: _dir, env: _env, ...rest } = got;
+    return rest;
+  };
+  ctx.app.get("/v1/runs/:source/:run/why", (c) => c.json(shown(read(c.req.param("source"), c.req.param("run")))));
+  ctx.app.post("/v1/runs/:source/:run/mark", async (c) => {
+    const no = (status: 400 | 403 | 409, code: string, say: string): Response => c.json({ error: say, code }, status);
+    if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return no(400, "bad_content_type", "content-type must be application/json");
+    if (!sameOrigin(c)) return no(403, "origin_not_allowed", "origin not allowed");
+    if (!mayMark()) return no(403, "person_only", "only a person can do this; a run, an agent or a service cannot");
+    const b = (await c.req.json().catch(() => null)) as { item?: unknown; mark?: unknown } | null;
+    const item = b?.item === "blame" ? "blame" : typeof b?.item === "number" && Number.isInteger(b.item) && b.item > 0 ? String(b.item) : null;
+    if (item === null || (b?.mark !== "right" && b?.mark !== "wrong")) return no(400, "bad_body", "item must be blame or a finding number, and mark right or wrong");
+    const source = c.req.param("source"), run = c.req.param("run"), got = read(source, run);
+    if (!got.local) return no(409, "refused", got.say);
+    const out = markIn(got.dir, [run, item, b.mark], { env: got.env });
+    audit(ctx.db, { kind: "run.mark", target: `${source}/${run}`, result: out.code === 0 ? "ok" : "refused", detail: JSON.stringify({ item, mark: b.mark }) });
+    return out.code === 0 ? c.json(shown(read(source, run))) : no(409, "refused", cleanQuoted(out.stderr.split("\n")[0] ?? "", 300));
+  });
+}
+
 export function mount(ctx: RouteCtx): void {
   mountLearning(ctx);
+  mountMarks(ctx);
 }

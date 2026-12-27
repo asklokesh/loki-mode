@@ -535,7 +535,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   }
   const f = fold(evs);
   const done = f.run.completed?.data;
-  const sealed = evs.find((e) => e.type === "receipt.sealed")?.data;
+  const sealed = sealedPrefix(evs).findLast((e) => e.type === "receipt.sealed")?.data; // a run that went on after an answer sealed again: the last seal is the one that stands
   const textOnly = evs.findLast((e) => e.type === "receipt.sealed")?.data?.["text_only"] === true;
   const stop = r.verdict === "FAILED" && runEndedOf(evs) === "stopped" ? { reason: "The run was stopped before it finished.", ownRules: false } : stopReason(evs, r.verdict), card = blockedCard(evs, r.verdict);
   const notProven = Array.isArray(done?.not_proven) ? (done.not_proven as string[]).filter((x): x is string => typeof x === "string") : [];

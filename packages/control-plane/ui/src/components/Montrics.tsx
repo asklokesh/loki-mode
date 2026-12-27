@@ -4,7 +4,7 @@
 // The four filters live in the address (#montrics?period=30&org=&team=&repo=&by=&open=), so a view can be linked; Share writes the dates out in full.
 // Time is UTC and the page says so. Charts are in Chart.tsx. The Needs you tile and its bars are the answer of GET /v1/needs (count and groups), the same the badge and the Needs you page read.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { downloadMontricsCsv, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type Figure, type MeasureId, type MontricsPage, type NeedsAnswer, type SplitRow, type WhoAmI } from "../api";
+import { downloadMontricsCsv, getMontrics, getMontricsSplit, getNeeds, GROUP_WORDS, HttpError, NEED_GROUPS, type Figure, type HeldKind, type MeasureId, type MontricsPage, type NeedsAnswer, type RunRef, type SplitRow, type WhoAmI } from "../api";
 import { looksSay, tokensSay } from "../../../../../loki-ts/src/measures/stages";
 import { lastDays } from "../../../../../loki-ts/src/measures/types";
 import { ago } from "../lib/model";
@@ -23,14 +23,15 @@ const DAY = 86_400_000;
 const day = (t: number): string => new Date(t).toISOString().slice(0, 10);
 const plural = (n: number, one: string, many: string): string => (n === 1 ? one : many);
 
-export interface Asked { period: string; from: string; to: string; org: string; team: string; repo: string; /** a long goal or a wide change: only its own work */ goal: string; by: string; open: string }
+export interface Asked { /** the two Loki versions compared */ va?: string; vb?: string; period: string; from: string; to: string; org: string; team: string; repo: string; /** a long goal or a wide change: only its own work */ goal: string; by: string; open: string }
 /** The filters out of the address; anything the page does not know is dropped. */
 export function askedOf(q: Readonly<Record<string, string>> | undefined): Asked {
   const g = (k: string): string => q?.[k] ?? "";
   const period = ["7", "30", "90", "dates"].includes(g("period")) ? g("period") : "30";
   const by = ["repo", "org", "team", "model", "person"].includes(g("by")) ? g("by") : "repo";
   const open = g("open").startsWith("/v1/montrics/rows?") ? g("open") : "";
-  return { period, from: g("from"), to: g("to"), org: g("org"), team: g("team"), repo: g("repo"), goal: /^[A-Za-z0-9._-]{1,128}$/.test(g("goal")) ? g("goal") : "", by, open };
+  const version = (k: "va" | "vb"): Partial<Asked> => (/^[0-9A-Za-z.+-]{1,40}$/.test(g(k)) ? { [k]: g(k) } : {});
+  return { period, from: g("from"), to: g("to"), org: g("org"), team: g("team"), repo: g("repo"), goal: /^[A-Za-z0-9._-]{1,128}$/.test(g("goal")) ? g("goal") : "", by, open, ...version("va"), ...version("vb") };
 }
 /** The period as the Hub is asked for it: UTC, from inclusive and to exclusive. 7, 30 and 90 days end at the end of today, so the question does not change all day. */
 export function periodOf(a: Pick<Asked, "period" | "from" | "to">, now = Date.now()): { from: string; to: string } {
@@ -39,7 +40,7 @@ export function periodOf(a: Pick<Asked, "period" | "from" | "to">, now = Date.no
 }
 const scopeOf = (a: Asked): Record<string, string> => ({ org: a.org, team: a.team, repo: a.repo, goal: a.goal });
 /** The question the Hub is asked: the period, the three filters and the one goal or wide change, when the address names one. */
-export const questionOf = (a: Asked, now = Date.now()): Record<string, string> => ({ ...periodOf(a, now), ...scopeOf(a) });
+export const questionOf = (a: Asked, now = Date.now()): Record<string, string> => ({ ...periodOf(a, now), ...scopeOf(a), ...(a.va ? { va: a.va } : {}), ...(a.vb ? { vb: a.vb } : {}) });
 /** A rows address for the page's own scope and a given period: the address a week's column opens. */
 export function rowsAt(measure: MeasureId, q: Record<string, string>, from: string, to: string): string {
   const sp = new URLSearchParams({ measure }); sp.set("from", from); sp.set("to", to);
@@ -229,6 +230,45 @@ function Stages({ q, readAt }: { q: Record<string, string>; readAt: string }) {
   );
 }
 
+const versionName = (v: string | null): string => (v ? `Loki ${v}` : "Loki version not recorded");
+const runHref = (r: { source: string; run: string }): string => `#run/${encodeURIComponent(r.source)}/${encodeURIComponent(r.run)}`;
+const RunLink = ({ r, text }: { r: RunRef; text?: string }): React.ReactElement => <a className="lk-tap" href={runHref(r)}>{text ?? r.title}</a>;
+/** A count that opens the runs it counted. */
+function Counted({ text, runs }: { text: string; runs: RunRef[] }) {
+  const [open, setOpen] = useState(false);
+  if (!runs.length) return <div>{text}</div>;
+  return <div><button type="button" className="lk-link lk-tap" aria-expanded={open} onClick={() => setOpen(!open)}>{text}</button>{open ? <ul>{runs.map((r) => <li key={`${r.source}/${r.run}`}><RunLink r={r} /></li>)}</ul> : null}</div>;
+}
+const kindSay = (k: HeldKind["kind"]): string => CAP(k.replace(/[_-]+/g, " "));
+/** What the outside said of Loki's holds and of its Verified, by Loki version; then two versions over the same work. */
+export function Outside({ page, onFilter }: { page: MontricsPage; onFilter: (k: string, v: string) => void }) {
+  const o = page.outside, c = page.compare;
+  if (!o || !c) return null;
+  const d = o.definitions;
+  const pick = (key: "va" | "vb", label: string, value: string | null) => <div className="lk-line"><span>{label}</span><Segmented label={`${label} version`} value={value ?? ""} options={c.versions.slice(0, 4).map((v) => ({ value: v, label: v }))} onChange={(v) => onFilter(key, v)} /></div>;
+  const said = (label: string): string => CAP(label.replace(/_/g, " ").toLowerCase());
+  return (
+    <div data-testid="montrics-outside">
+      <h3>Was Loki right to hold it?</h3>
+      {o.holds.length === 0 ? <p className="lk-f2 lk-sm">No held change merged in this period has a known outcome yet.</p> : o.holds.map((h) => (
+        <div key={`${h.version}/${h.kind}`} className="lk-sm">
+          <p><span className="lk-name">{kindSay(h.kind)}</span> <span className="lk-f2">{versionName(h.version)}</span></p>
+          <Counted text={`${h.against} of ${h.judged} spoken against`} runs={h.against_runs} />
+          <Counted text={`${h.agreed} of ${h.judged} agreed with`} runs={h.agreed_runs} />
+        </div>))}
+      {o.verified_taken_back.map((v) => <div key={v.version ?? ""} className="lk-sm"><Counted text={`${versionName(v.version)}: ${v.n} of ${v.of} Verified changes taken back or repaired`} runs={v.runs} /></div>)}
+      <p className="lk-f3 lk-sm">{d.wrong_holds.name}: {d.wrong_holds.rule} {d.right_holds.name}: {d.right_holds.rule}</p>
+      {c.versions.length > 1 ? <>
+        <h3>Compare two versions</h3>
+        {pick("va", "Earlier", c.a)}{pick("vb", "Later", c.b)}
+        <p className="lk-sm">{c.flipped.length} of {c.both} pieces of work finished by both Loki {c.a} and Loki {c.b} read differently.</p>
+        <ul className="lk-sm">{c.flipped.map((f) => <li key={f.a.run + f.b.run}>{f.title}: <RunLink r={f.a} text={`${c.a} ${said(f.a.label)}`} />, <RunLink r={f.b} text={`${c.b} ${said(f.b.label)}`} /></li>)}</ul>
+        <p className="lk-f3 lk-sm">{d.flipped.rule}</p>
+      </> : null}
+    </div>
+  );
+}
+
 /** The page. Everything it shows is the Hub's answer; loading, empty, error and not allowed are drawn with the shared parts. */
 /** The page says one number of what waits on people: the Needs you count its tile and the badge show. Under a filter the sentence's own number is of that choice, and says so. */
 export function oneWait(say: string, need: number | undefined, filtered: boolean): string {
@@ -331,6 +371,7 @@ export function MontricsView({ page, needs, asked, q, here, onOpen, onFilter, sa
           <details className="lk-sect">
             <summary className="lk-tap">Releases, versions, time and activity</summary>
             {page.versions?.length ? <div data-testid="montrics-versions">{page.versions.map((v) => <p key={v.version ?? ""} className="lk-f2 lk-sm">{v.version ? `Loki ${v.version}` : "Loki version not recorded"}: {v.label_rate === null ? "no label rate (n 0)" : `${v.verified} of ${v.label_n} VERIFIED (${Math.round(v.label_rate * 100)}%)${v.unchecked ? `, ${v.unchecked} more with a signature not checked here` : ""}`}, {v.median_s === null ? "seconds not measured (n 0)" : `median ${Math.round(v.median_s)} s (n ${v.seconds_n})`}.</p>)}</div> : null}
+            <Outside page={page} onFilter={onFilter} />
             <p className="lk-f2 lk-sm">{d.made.n ? <>{d.made.text} in the period, {d.taken_back.text} taken back{d.held.n ? `, ${d.held.text} held` : ""}.</> : "Nothing was put live in the period."}</p>
             {page.delivery ? <div data-testid="delivery-figures">{[page.delivery.person_acts, page.delivery.opened_to_live].map((f) => <p key={f.id} className="lk-f2 lk-sm">{f.name}: <button type="button" className="lk-link lk-tap" aria-label={`${f.name}: ${f.value === null ? "not measured" : f.text}. Show the rows`} onClick={() => onOpen(f.rows)}>{f.value === null ? "not measured" : f.text}</button>{f.id === "opened_to_live" && baseline("opened_to_live") ? ` ${baseline("opened_to_live")}.` : null}</p>)}</div> : null}
             <p className="lk-f2 lk-sm">{page.time_buckets.some((b) => b.n > 0) ? `${page.time_buckets.map((b) => `${b.label}: ${b.n}`).join("; ")}.` : "Nothing was delivered in the period."}</p>

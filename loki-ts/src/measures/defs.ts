@@ -2,7 +2,7 @@
 // A figure, a list of rows, the page, the CSV and `loki metrics` all read this table, so no two of them can count differently. rows() takes facts already
 // narrowed to the scope (compute.ts scoped); the count of a figure is always the length of its rows.
 import { isSettled, RESULT_SAY, resultOf, STAY_DAYS, type Settled } from "./kept.ts";
-import type { Deploy, Facts, Measure, MeasureId, Period, Piece, Row, Scope, Try } from "./types.ts";
+import type { Deploy, Facts, Measure, MeasureId, Period, Piece, Pr, Row, Scope, Try } from "./types.ts";
 
 export { STAY_DAYS };
 export const LOST_AFTER_MS = 30 * 60_000;
@@ -49,6 +49,22 @@ function deployRow(d: Deploy, f: Facts): Row {
   const p = pieceAt(f, d.piece_id);
   return { kind: "deploy", id: d.id, piece_id: d.piece_id, title: p?.title ?? `Deploy to ${d.env ?? "an environment"}`, org: d.org, repo: d.repo, result: d.status === "taken_back" ? "taken back" : d.status === "held" ? "held for a yes" : d.status, tries: 0, n: null, usd: null, priced: true, at: d.at, source_id: d.run?.source_id ?? null, run_id: d.run?.run_id ?? null, trace_id: d.trace_id ?? null, pr_url: null, ms: null };
 }
+
+/** What the outside says of a change, for judging what Loki said of it: metrics/scorecard.ts outsideOf, read from the Hub's facts. "right": it stood as delivered
+ *  (merged, stayed, not edited, reviewed by somebody else, no later repair). "wrong": merged, then taken back or repaired. null: nothing is known yet; a change
+ *  merged with no review and one closed without a merge prove neither. */
+export function outsideOf(pr: Pr | null): "right" | "wrong" | null {
+  if (!pr || pr.state !== "merged") return null;
+  if (pr.reverted === true || pr.stayed === false || pr.fixed === true) return "wrong";
+  return pr.stayed === true && pr.edited === false && pr.fixed === false && pr.grade === "reviewed" ? "right" : null;
+}
+/** The numbers Montrics prints beside the table above, by Loki version: each with its one sentence, printed on the page and in docs/montrics.md. */
+export const OUTSIDE_DEFINITIONS = {
+  wrong_holds: { name: "Holds spoken against", rule: "Holds of a kind on a change that then stood as delivered: merged, reviewed by somebody else, not edited, not repaired and not taken back. n of the holds of that kind with a known outcome." },
+  right_holds: { name: "Holds agreed with", rule: "Holds of a kind on a change that was merged and then taken back or repaired. n of the holds of that kind with a known outcome." },
+  verified_taken_back: { name: "Verified, then taken back or repaired", rule: "Changes Loki called Verified that were merged and then taken back or repaired, n of the Verified changes with a known outcome." },
+  flipped: { name: "Changes that read differently", rule: "Pieces of work finished by both Loki versions in the period whose label differs, newest finished run of each version." },
+} as const;
 
 const deliveredRows = (f: Facts, p: Period): Row[] =>
   f.pieces.filter((x) => mergedIn(x, p)).map((x) => workRow(x, x.distrusted ? "delivered, marked as not trusted" : "delivered", x.pr!.merged_at, whenAsked(x) !== null ? Date.parse(x.pr!.merged_at!) - Date.parse(whenAsked(x)!) : null))

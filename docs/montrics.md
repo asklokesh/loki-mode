@@ -32,3 +32,10 @@ The page in the Hub, `loki metrics`, the API and the CSV all count the rows of t
 | deploys_held | Deploys held | Deploys in the period that are held until a person says yes. | deploy held | Deploys in the period that are what is there now and wait, as Deploys and Needs you list them. | Deploys held on another machine: they are listed on Deploys and in Needs you there, and this Hub is not told of them. |
 | person_acts | Acts by a person per delivered change | How often a person had to act on a change that Loki carried to live, for the changes that went live in the period. | change live | Delivered changes that went live in the period and were not taken back; the value is the acts by a person summed over them, divided by the number of changes. | Changes that are not live yet, changes taken back, and repositories where delivery is off. |
 | opened_to_live | Opened to live | From the moment the pull request was opened to the change being live, for the changes that went live in the period. The middle case. | change live | Delivered changes that went live in the period and were not taken back, live time minus opening time, slowest first; the value is the median. | Changes that are not live yet, changes taken back, and repositories where delivery is off. |
+
+The page also prints these, by Loki version (`OUTSIDE_DEFINITIONS` in the same file):
+
+- Holds spoken against: Holds of a kind on a change that then stood as delivered: merged, reviewed by somebody else, not edited, not repaired and not taken back. n of the holds of that kind with a known outcome.
+- Holds agreed with: Holds of a kind on a change that was merged and then taken back or repaired. n of the holds of that kind with a known outcome.
+- Verified, then taken back or repaired: Changes Loki called Verified that were merged and then taken back or repaired, n of the Verified changes with a known outcome.
+- Changes that read differently: Pieces of work finished by both Loki versions in the period whose label differs, newest finished run of each version.

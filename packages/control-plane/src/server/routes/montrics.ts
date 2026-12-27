@@ -6,13 +6,15 @@ import type { Context } from "hono";
 import { readFileSync } from "node:fs";
 import { costPerKeptText, csvOf, figure, kindName, levelsAnswer, rowsOf, scoped, sentence, split, splitNote, usdText, weeks } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
-import { MEASURES, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
+import { MEASURES, OUTSIDE_DEFINITIONS, outsideOf, SIX } from "../../../../../loki-ts/src/measures/defs.ts";
+import { contradictedHolds, wrongHolds } from "../../../../../loki-ts/src/metrics/improve_causes.ts";
+import { endSealSeq, SEAL_TYPES } from "../integrity.ts";
 import { readerReads, stageRows, type Looks, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type TokenSplit } from "../../../../../loki-ts/src/measures/stages.ts";
 import { receiptSplit, runSpans, trySeconds } from "../../../../../loki-ts/src/measures/local.ts";
 import { lastDays, type Facts, type Figure, type MeasureId, type Period, type Row, type Scope, type Whose } from "../../../../../loki-ts/src/measures/types.ts";
 import { within, type View } from "../../db/company.ts";
 import type { Db } from "../../db/migrate.ts";
-import { events, looks, montricsSettings, orgs, runs } from "../../db/schema.ts";
+import { events, looks, montricsSettings, orgs, runs, scorecards } from "../../db/schema.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
@@ -86,7 +88,84 @@ const piecesOf = (a: Asked, ids: readonly string[]): Map<string, Asked["f"]["pie
 
 const BUCKETS: readonly [string, number, number][] = [["Under 4 hours", 0, 4 * HOUR_MS], ["4 to 24 hours", 4 * HOUR_MS, DAY_MS], ["1 to 3 days", DAY_MS, 3 * DAY_MS], ["Over 3 days", 3 * DAY_MS, Infinity]];
 
-function page(db: Db, a: Asked) {
+type RunRef = { source: string; run: string; title: string };
+type Piece = Asked["f"]["pieces"][number];
+/** What the last seal of each run says held it, read over the signed lines only: a line added after the seal of the end names nothing. */
+function heldByOf(db: Db, keys: readonly { source: string; run: string }[]): Map<string, { kind: string; cause: string | null }[]> {
+  const want = new Set(keys.map((k) => `${k.source}/${k.run}`)), lines = new Map<string, { seq: number; type: string; data: Record<string, unknown> }[]>(), ids = [...new Set(keys.map((k) => k.run))];
+  for (let i = 0; i < ids.length; i += 500) {
+    for (const e of db.select({ s: events.sourceId, r: events.runId, seq: events.seq, type: events.type, data: events.data }).from(events).where(and(inArray(events.runId, ids.slice(i, i + 500)), inArray(events.type, SEAL_TYPES))).orderBy(events.seq).all()) {
+      const k = `${e.s}/${e.r}`;
+      if (want.has(k)) (lines.get(k) ?? lines.set(k, []).get(k)!).push({ seq: e.seq, type: e.type, data: e.data as Record<string, unknown> });
+    }
+  }
+  return new Map([...lines].map(([k, evs]) => {
+    const upTo = endSealSeq(evs.map((e) => ({ v: 1 as const, ts: "", run: "", stage: null, ...e })) as Parameters<typeof endSealSeq>[0]);
+    const held = evs.findLast((e) => e.type === "receipt.sealed" && (upTo === null || e.seq <= upTo))?.data["held_by"];
+    return [k, (Array.isArray(held) ? held : []).flatMap((h) => { const x = h as { kind?: unknown; cause?: unknown } | null; return typeof x?.kind === "string" ? [{ kind: x.kind, cause: typeof x.cause === "string" ? x.cause : null }] : []; })];
+  }));
+}
+
+/** The changes merged in the period with a known outcome (defs.ts outsideOf), judged by Loki version and hold kind: the run is the one the piece is shown by. */
+function judged(db: Db, a: Asked, versionOf: (keys: readonly { source: string; run: string }[]) => Map<string, string | null>) {
+  const { scope: s, p } = a;
+  // a check that failed after the merge is wrong too (metrics/scorecard.ts outsideOf); the facts keep none, so it is read from the cards
+  const failed = new Set(db.select({ body: scorecards.body }).from(scorecards).where(a.view ? inArray(scorecards.orgId, [...a.view.orgs]) : undefined).all().flatMap((c) => {
+    try { return (JSON.parse(c.body) as { rows?: { pr_url?: string; outcome?: { merge_checks?: { failed?: number } | null } }[] }).rows?.flatMap((r) => (r?.outcome?.merge_checks?.failed && r.pr_url ? [r.pr_url] : [])) ?? []; } catch { return []; }
+  }));
+  const known = a.f.pieces.flatMap((x) => {
+    const outside = x.pr?.state === "merged" && failed.has(x.pr.url) ? "wrong" as const : outsideOf(x.pr), t = (x.shown && x.tries.find((y) => y.source_id === x.shown!.source_id && y.run_id === x.shown!.run_id)) ?? x.tries[x.tries.length - 1];
+    if (!outside || !t || !x.pr!.merged_at || x.pr!.merged_at < p.from || x.pr!.merged_at >= p.to) return [];
+    if ((s.org && x.org !== s.org) || (s.repo && x.repo !== s.repo) || (s.team && !x.teams.includes(s.team)) || (s.goal && x.goal_id !== s.goal) || (s.model && t.model !== s.model) || (s.person && t.person !== s.person)) return [];
+    return /^TAMPERED/i.test(t.label) ? [] : [{ source: t.source_id, run: t.run_id, title: x.title, label: t.label, outside }];
+  });
+  const versions = versionOf(known), held = heldByOf(db, known), refs = new Map<string, RunRef>();
+  const rows = known.map((k) => {
+    const id = `${k.source}/${k.run}`;
+    refs.set(id, { source: k.source, run: k.run, title: k.title });
+    return { run: id, version: versions.get(id) ?? null, label: k.label, held_by: held.get(id) ?? [], outside: k.outside };
+  });
+  const listed = (ids: readonly string[]): RunRef[] => ids.flatMap((id) => refs.get(id) ?? []);
+  const holds = new Map<string, { version: string | null; kind: string; against: number; agreed: number; judged: number; against_runs: RunRef[]; agreed_runs: RunRef[] }>();
+  const at = (version: string | null, kind: string, of: number) => {
+    const key = `${version ?? ""}\0${kind}`;
+    return holds.get(key) ?? holds.set(key, { version, kind, against: 0, agreed: 0, judged: of, against_runs: [], agreed_runs: [] }).get(key)!;
+  };
+  const named = (v: string): string | null => (v === "unknown" ? null : v); // the report's word for a run that recorded no version
+  for (const h of contradictedHolds(rows)) Object.assign(at(named(h.version), h.kind, h.judged), { against: h.contradicted, against_runs: listed(h.runs) });
+  for (const h of wrongHolds(rows)) Object.assign(at(named(h.version), h.kind, h.judged), { agreed: h.contradicted, agreed_runs: listed(h.runs) });
+  const back = new Map<string | null, { version: string | null; n: number; of: number; runs: RunRef[] }>();
+  for (const r of rows) {
+    if (!/^VERIFIED/i.test(r.label)) continue;
+    const have = back.get(r.version) ?? back.set(r.version, { version: r.version, n: 0, of: 0, runs: [] }).get(r.version)!;
+    have.of++;
+    if (r.outside === "wrong") { have.n++; have.runs.push(refs.get(r.run)!); }
+  }
+  const newest = (x: { version: string | null }, y: { version: string | null }): number => (y.version ?? "").localeCompare(x.version ?? "", "en", { numeric: true });
+  return { holds: [...holds.values()].sort((x, y) => newest(x, y) || y.against - x.against || x.kind.localeCompare(y.kind)), verified_taken_back: [...back.values()].sort(newest), definitions: OUTSIDE_DEFINITIONS };
+}
+
+/** Two Loki versions over the same work: the pieces both finished, and of those the ones whose label differs. Asked for by name, else the two newest here. */
+function compared(pieces: readonly Piece[], tried: ReadonlySet<string>, versions: ReadonlyMap<string, string | null>, want: { a?: string; b?: string }) {
+  const names = [...new Set([...versions.values()].filter((v): v is string => !!v))].sort((x, y) => y.localeCompare(x, "en", { numeric: true }));
+  const b = want.b && names.includes(want.b) ? want.b : names.find((v) => v !== want.a) ?? null;
+  const a = want.a && names.includes(want.a) ? want.a : names.find((v) => v !== b && (b === null || v.localeCompare(b, "en", { numeric: true }) < 0)) ?? names.find((v) => v !== b) ?? null;
+  const flipped: { title: string; a: RunRef & { label: string }; b: RunRef & { label: string } }[] = [];
+  let both = 0;
+  if (a !== null && b !== null && a !== b) {
+    for (const x of pieces) {
+      const last = (version: string) => x.tries.filter((t) => t.ended_at !== null && tried.has(`${t.source_id}/${t.run_id}`) && versions.get(`${t.source_id}/${t.run_id}`) === version).sort((m, n) => n.ended_at!.localeCompare(m.ended_at!))[0];
+      const one = last(a), two = last(b);
+      if (!one || !two) continue;
+      both++;
+      const ref = (t: typeof one) => ({ source: t.source_id, run: t.run_id, title: x.title, label: t.label });
+      if (one.label !== two.label) flipped.push({ title: x.title, a: ref(one), b: ref(two) });
+    }
+  }
+  return { versions: names, a, b, both, flipped };
+}
+
+function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
   const { f, scope: s, p } = a, addr = address(s, p);
   const days = Math.max(1, Math.round((Date.parse(p.to) - Date.parse(p.from)) / DAY_MS));
   const before: Period = { from: new Date(Date.parse(p.from) - (Date.parse(p.to) - Date.parse(p.from))).toISOString(), to: p.from };
@@ -106,7 +185,15 @@ function page(db: Db, a: Asked) {
     if ((!s.model || t.model === s.model) && (!s.person || t.person === s.person)) tried.add(`${t.source_id}/${t.run_id}`);
   }
   // a range on the runs_started index; the caller's view and filters are the tries above
-  const versions = byLokiVersion(db.select({ sourceId: runs.sourceId, runId: runs.runId, lokiVersion: runs.lokiVersion, endedAt: runs.endedAt, wallS: runs.wallS, labelVersion: runs.labelVersion, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread }).from(runs).where(and(gte(runs.startedAt, p.from), lt(runs.startedAt, p.to))).all().filter((r) => tried.has(`${r.sourceId}/${r.runId}`)));
+  const mine = db.select({ sourceId: runs.sourceId, runId: runs.runId, lokiVersion: runs.lokiVersion, endedAt: runs.endedAt, wallS: runs.wallS, labelVersion: runs.labelVersion, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread }).from(runs).where(and(gte(runs.startedAt, p.from), lt(runs.startedAt, p.to))).all().filter((r) => tried.has(`${r.sourceId}/${r.runId}`));
+  const versions = byLokiVersion(mine);
+  // a change merged in the period may have been built before it, so its version is read by the run
+  const versionOf = (keys: readonly { source: string; run: string }[]): Map<string, string | null> => {
+    const ids = [...new Set(keys.map((k) => k.run))], out = new Map<string, string | null>();
+    for (let i = 0; i < ids.length; i += 500) for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.lokiVersion }).from(runs).where(inArray(runs.runId, ids.slice(i, i + 500))).all()) out.set(`${r.s}/${r.r}`, r.v);
+    return out;
+  };
+  const outside = judged(db, a, versionOf), compare = compared(started, tried, new Map(mine.map((r) => [`${r.sourceId}/${r.runId}`, r.lokiVersion])), pick);
 
   const byId = piecesOf(a, rowsOf("not_delivered", f, s, p).map((r) => r.piece_id ?? ""));
   const causes = new Map<string, { cause: string; whose: Whose; n: number; rows: string }>();
@@ -126,7 +213,7 @@ function page(db: Db, a: Asked) {
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
-    versions, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
+    versions, outside, compare, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
     activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),
@@ -283,7 +370,7 @@ export function mount(ctx: RouteCtx): void {
 
   app.get("/v1/montrics", (c) => {
     const a = ask(ctx, c);
-    return a instanceof Response ? a : c.json(page(db, a));
+    return a instanceof Response ? a : c.json(page(db, a, { a: c.req.query("va"), b: c.req.query("vb") }));
   });
   app.get("/v1/montrics/stages", (c) => {
     const a = ask(ctx, c);

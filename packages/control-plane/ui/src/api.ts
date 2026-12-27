@@ -1100,8 +1100,18 @@ export interface MontricsPage {
   check: { checked_at: string | null; differences: number | null; say: string };
   filters: { orgs: string[]; teams: string[]; repos: string[]; models: string[] }; /** id to the name people gave it */ names?: { orgs: Record<string, string>; teams: Record<string, string> }; people_names: boolean;
   definitions: { id: MeasureId; name: string; say: string; rule: string; unmeasured: string }[];
+  /** absent on an older server */ outside?: { holds: HeldKind[]; verified_taken_back: { version: string | null; n: number; of: number; runs: RunRef[] }[]; definitions: Record<"wrong_holds" | "right_holds" | "verified_taken_back" | "flipped", { name: string; rule: string }> };
+  /** absent on an older server */ compare?: { versions: string[]; a: string | null; b: string | null; both: number; flipped: { title: string; a: RunRef & { label: string }; b: RunRef & { label: string } }[] };
   /** absent on an older server */ versions?: { version: string | null; label_n: number; verified: number; unchecked: number; label_rate: number | null; seconds_n: number; median_s: number | null }[];
 }
+export interface RunRef { source: string; run: string; title: string }
+export interface HeldKind { version: string | null; kind: string; against: number; agreed: number; judged: number; against_runs: RunRef[]; agreed_runs: RunRef[] }
+/** GET /v1/runs/:source/:run/why: why the run was held and what a person marked (routes/improve.ts mountMarks). */
+export type RunWhy =
+  | { local: false; say: string }
+  | { local: true; can_mark: boolean; blame: { say: string; mark: "right" | "wrong" | null } | null; findings: { n: number; say: string; mark: "right" | "wrong" | null }[]; agreement: { blame: { right: number; n: number }; findings: { right: number; n: number } } };
+export const getRunWhy = (source: string, run: string): Promise<RunWhy> => get<RunWhy>(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/why`);
+export const postRunMark = (source: string, run: string, item: "blame" | number, mark: "right" | "wrong"): Promise<RunWhy> => sendJson<RunWhy>("POST", `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/mark`, { item, mark });
 export interface MontricsRows { measure: MeasureId; name: string; say: string; total: number; rows: Row[]; next_cursor: string | null }
 export interface RunTrace {
   trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
