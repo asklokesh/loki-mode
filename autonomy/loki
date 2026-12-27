@@ -14313,6 +14313,7 @@ cmd_proof() {
             echo "  share <run-id>       Publish the receipt bundle as a GitHub Gist after a secret scan"
             echo "                       (--yes, --public, --private, --dry-run)"
             echo "  md <run-id>          Paste-able Markdown summary for a PR comment or Slack"
+            echo "  line <path>:<n>      Which run wrote this line of code: its request and acceptance lines"
             echo "  card <run-id>        Write the receipt as a card to share: card.svg, card-tall.svg, card.pdf and"
             echo "                       card.md (--out <dir>, --no-repo, --no-ask, --no-cost)"
             echo "  bundle <run-id>      Write a portable receipt bundle for offline verification"
@@ -14340,7 +14341,7 @@ cmd_proof() {
             echo "loki proof releases was removed in this version. Use: git tag --sort=-v:refname." >&2
             exit 2
             ;;
-        list|show|md|verify|open|share|card|badge|bundle|files)
+        list|show|md|verify|open|share|card|badge|bundle|files|line)
             # A receipt is named by its run id (.loki/runs/<run id>/receipt.json); the Bun CLI
             # (loki-ts/src/commands/proof.ts) is the one implementation of these.
             local _rc_rc=0

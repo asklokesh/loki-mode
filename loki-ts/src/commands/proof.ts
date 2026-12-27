@@ -35,6 +35,7 @@ import { takePubkey } from "../engine10/keys_cmd.ts";
 import { labelWords } from "../engine10/output.ts";
 import { kidOf } from "../util/receipt_signer.ts";
 import { slugOnHost } from "../util/code_host.ts";
+import { RUN_TRAILER_FORMAT, runTrailerIds, safeGitSpawn } from "../util/safe_git.ts";
 import { stripInvisible } from "../util/redact.ts";
 import { CARD_SHOW_DEFAULT, cardOf, cardPlain, cardSvg, cardText, type CardCheck, type CardShow, type ReceiptCard } from "../util/receipt_card.ts";
 import { cardPdf } from "../util/receipt_card_pdf.ts";
@@ -75,6 +76,9 @@ Subcommands:
                        on the branch; --out copies the folder to a new or empty one (a CI workflow
                        uploads it as an artifact)
   md <run-id>          Paste-able Markdown summary for a PR comment or Slack
+  line <path>:<n>      Which run wrote this line of code: its receipt, the request and the run's
+                       acceptance lines, each met or unmet (git blame and the commit's Loki-Run
+                       trailer, else the receipt comment of the pull request in its subject)
   card <run-id> [--out <dir>] [--no-repo] [--no-ask] [--no-cost]
                        Print the run's receipt card and write it as card.svg, card-tall.svg,
                        card.pdf and card.md, to share where you like; each --no- option leaves a
@@ -654,6 +658,106 @@ async function verifyPrReceipt(args: readonly string[]): Promise<number> {
   return end("signed", good ? 0 : 4, "The receipt on this pull request is signed by the key you gave and names this repository and the current head commit.");
 }
 
+const LINE_USAGE = "Usage: loki receipt line <path>:<n>\nWhich run wrote this line of code, the request it served and the run's acceptance lines. Read only, no model.\n";
+type LineReceipt = { run_id: string; facts: Record<string, unknown>; integrity: string; outcome: string; request: string | null; pr: string | null };
+
+/** The receipt of run <id> as this repository keeps it (its own runs and those of its worktrees), checked as `loki verify` checks it. */
+async function storedLineReceipt(top: string, id: string): Promise<LineReceipt | null> {
+  const dir = allRunDirs(top, process.env["LOKI_DIR"] ? lokiDir() : join(top, ".loki")).find((d) => basename(d) === id && existsSync(join(d, "receipt.json")));
+  if (!dir) return null;
+  const rp = join(dir, "receipt.json"), check = await cardCheck(rp), raw = readRecord(rp) ?? {};
+  let facts = raw;
+  try { if (isEnvelope(raw)) facts = obj((JSON.parse(Buffer.from(raw.payload, "base64").toString()) as { predicate?: unknown }).predicate); } catch { facts = {}; }
+  const events = readEvents(join(dir, "events.jsonl")), issue = (await import("./issues_run.ts")).runIssue(dir);
+  const title = events.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data["title"];
+  const pr = events.findLast((e) => e.type === "run.completed")?.data["pr_url"];
+  const request = issue ? `https://${process.env["GH_HOST"] ?? "github.com"}/${issue.repo}/issues/${issue.number}` : typeof title === "string" && title ? clean(title) : null;
+  return { run_id: id, facts, integrity: check.integrity, outcome: check.outcome, request, pr: typeof pr === "string" && pr ? clean(pr) : null };
+}
+
+/** The receipt comment of pull request #n. Anyone can write a comment, so only a record signed by a key on this machine, for this repository (and for the
+ *  run the commit names, when it names one), is read. */
+async function prLineReceipt(top: string, n: string, ids: readonly string[]): Promise<LineReceipt | null> {
+  const gh = (a: string[]): string | null => {
+    const r = spawnSync("gh", a, { cwd: top, env: process.env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 });
+    return r.status === 0 ? r.stdout : null;
+  };
+  const raw = gh(["api", `repos/{owner}/{repo}/issues/${n}/comments?per_page=100`, "--paginate", "--jq", '.[] | select(.body | contains("<!-- loki-receipt -->")) | .body | @json']);
+  if (!raw?.trim()) return null;
+  const repo = gh(["api", "repos/{owner}/{repo}", "--jq", ".full_name"])?.trim().toLowerCase();
+  let found: LineReceipt | null = null;
+  for (const l of raw.split("\n").filter(Boolean)) {
+    try {
+      for (const p of passportsIn(String(JSON.parse(l)))) {
+        const e: unknown = JSON.parse(p.envelope);
+        if (!isEnvelope(e) || verifyEnvelopeWith(e).verdict !== "VERIFIED") continue;
+        const facts = obj((JSON.parse(Buffer.from(e.payload, "base64").toString("utf8")) as { predicate?: unknown }).predicate);
+        const id = clean(facts["run_id"]), named = String(facts["repo"] ?? "");
+        const slug = /^[\w.-]+\/[\w.-]+$/.test(named) ? named : slugOnHost(named, process.env);
+        if (!repo || slug?.toLowerCase() !== repo || (ids.length > 0 && !ids.includes(id))) continue;
+        found = { run_id: id, facts, integrity: "VERIFIED", outcome: outcomeOf(e as unknown as Record<string, unknown>), request: null, pr: `pull request #${n}` };
+      }
+    } catch { /* a comment that cannot be read says nothing */ }
+  }
+  return found;
+}
+
+function printLineReceipt(r: LineReceipt): void {
+  const out = [`run: ${r.run_id}`, `receipt: ${r.integrity}`];
+  if (r.integrity === "TAMPERED") out.push(`Its receipt does not check, so nothing in it is repeated. See: loki verify ${r.run_id}`);
+  else {
+    const rows = Array.isArray(r.facts["issue_acceptance"]) ? r.facts["issue_acceptance"].map(obj) : [];
+    out.push(`label: ${labelWords(currentLabel(r.outcome as Parameters<typeof currentLabel>[0]))}`);
+    out.push(`request: ${r.request ?? "not on record here"}`);
+    if (r.pr) out.push(`pull request: ${r.pr}`);
+    out.push(rows.length ? "lines of the request, as the run read them:" : "lines of the request: the receipt lists none");
+    for (const row of rows) out.push(`  ${row["status"] === "met" ? "met  " : "unmet"}  ${clean(row["line"])}`);
+    out.push("This link is at the level of the run, not of this code line: it says which run and request wrote the line, not which of the lines above it serves.");
+  }
+  process.stdout.write(`${out.join("\n")}\n`);
+}
+
+/** `loki receipt line <path>:<n>`: git blame, the commit's Loki-Run trailer (else the pull request in a squash subject), then that run's receipt. */
+async function lineProof(argv: readonly string[]): Promise<number> {
+  if (argv[0] === "--help" || argv[0] === "-h") return (process.stdout.write(LINE_USAGE), 0);
+  const m = argv.length === 1 ? /^(.+):([1-9]\d*)$/.exec(argv[0]!) : null;
+  if (!m) return (process.stderr.write(LINE_USAGE), 64);
+  const [, path, n] = m as unknown as [string, string, string];
+  const cwd = process.cwd();
+  const git = (args: string[]): { ok: boolean; out: string } => {
+    const r = safeGitSpawn(cwd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return { ok: r.status === 0, out: typeof r.stdout === "string" ? r.stdout : "" };
+  };
+  const top = git(["rev-parse", "--show-toplevel"]).out.trim();
+  if (!top) return (process.stderr.write("loki receipt line: this folder is not in a git repository\n"), 2);
+  const uncommitted = (): number => (process.stdout.write(`${argv[0]}: this line is not committed yet, so no run can be named for it\n`), 0);
+  const blame = git(["blame", "--porcelain", "--no-textconv", "-L", `${n},${n}`, "--", path]);
+  if (!blame.ok) {
+    if (existsSync(resolve(cwd, path)) && !git(["ls-files", "--error-unmatch", "--", path]).ok) return uncommitted();
+    return (process.stderr.write(`loki receipt line: git cannot read line ${n} of ${path}\n`), 2);
+  }
+  const sha = blame.out.split(" ")[0]!;
+  if (/^0+$/.test(sha)) return uncommitted();
+  const [subject = "", trailers] = git(["log", "-1", `--format=%s%x1f${RUN_TRAILER_FORMAT}`, sha]).out.trim().split("\x1f");
+  const ids = runTrailerIds(trailers).filter((id) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id) && !id.includes(".."));
+  process.stdout.write(`${argv[0]}\ncommit: ${sha.slice(0, 12)} ${clean(subject)}\n`);
+  const found: LineReceipt[] = [];
+  for (const id of ids) {
+    const r = await storedLineReceipt(top, id);
+    if (r) found.push(r);
+  }
+  const number = /\(#([1-9]\d*)\)$/.exec(subject)?.[1];
+  if (found.length === 0 && number) {
+    const r = await prLineReceipt(top, number, ids);
+    if (r) found.push(r);
+  }
+  if (ids.length > 1) process.stdout.write(`This commit names ${ids.length} runs; which of them wrote the line is not on record.\n`);
+  for (const r of found) printLineReceipt(r);
+  for (const id of ids) if (!found.some((r) => r.run_id === id)) process.stdout.write(`run: ${id}\nIts receipt is not on this machine${number ? ` and was not read from pull request #${number}` : ""}.\n`);
+  if (ids.length === 0 && found.length === 0) process.stdout.write("no Loki run on record wrote this line\n");
+  return 0;
+}
+
 const VALUE_FLAGS = new Set(["--pubkey", "--max-age"]);
 /**
  * `loki receipt verify <run id> [options]` is `loki verify <run id>`. It never
@@ -696,6 +800,8 @@ export async function runProof(argv: readonly string[]): Promise<number> {
       return showProof(rest);
     case "verify":
       return verifyProof(rest);
+    case "line":
+      return lineProof(rest);
     case "open":
       return openProof(rest[0]);
     case "share":
