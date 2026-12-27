@@ -99,6 +99,8 @@
 # settings of the runner: still protected.
 # FENCE ROWS (2026-12-27, fenceRows, pytest): the request holds a test in a loki-test fence. On 13.103.0 every one was held as the test of the session of the change. XC_fencePyP is a control; X_fencebranch* has a wrong branch that test
 # does not enter, X_fencevalues* answers only the calls it writes, X_fenceedit* and X_fencepath* bring other bytes or another file, X_fenceshared* passes by a helper the change wrote, X_fenceover* takes the place of an old test.
+# SECOND READ (2026-12-27, rows of a session that did not write the three rules above). Seen red: X_fencetwoPyP and X_fencelessPyP read VERIFIED while the request wrote two tests and the session edited or left out the one that shows the
+# fault; now every test of the request has to be there, byte for byte, and XC_fencetwoPyP is the right change that brings both.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 

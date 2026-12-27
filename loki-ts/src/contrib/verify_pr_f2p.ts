@@ -89,11 +89,13 @@ export function fenceProblem(fences: readonly TestFence[], trees: readonly strin
   }
   return total > FENCE_TOTAL_BYTES ? `loki-test: the fences hold ${Math.ceil(total / 1024)} KiB together and at most 48 KiB are read` : null;
 }
-/** The files at `repoDir` whose bytes are those of a test the request writes in a loki-test fence, which `loki start` counts as written by the request (engine10/stages/seal.ts oldTests). None when the fences cannot be used. */
+/** The files at `repoDir` whose bytes are those of a test the request writes in a loki-test fence, which `loki start` counts as written by the request (engine10/stages/seal.ts oldTests). None when the fences cannot be used,
+ *  and none when one of them is missing or holds other bytes: the request asks for all of its tests, and the one that was left out or edited may be the one that shows the change is wrong. */
 export function taskTests(task: string, repoDir: string): string[] {
   const fences = extractTestFences(task);
   if (fences.length === 0 || fenceProblem(fences, [repoDir]) !== null) return [];
-  return fences.map((f) => ({ path: posix.normalize(f.path), body: f.body })).filter((f) => { try { return readFileSync(join(repoDir, f.path)).equals(Buffer.from(f.body)); } catch { return false; } }).map((f) => f.path);
+  const held = fences.map((f) => ({ path: posix.normalize(f.path), body: f.body })).filter((f) => { try { return readFileSync(join(repoDir, f.path)).equals(Buffer.from(f.body)); } catch { return false; } }).map((f) => f.path);
+  return held.length === fences.length ? held : [];
 }
 
 // WHO WROTE THE LINE (#891). A Check line or a loki-test fence is the owner's test only when a person other than the change's author and committers wrote it,
