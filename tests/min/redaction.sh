@@ -299,7 +299,7 @@ done
 ghome first; genv first true LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" bash "$ROOT/bin/loki" version >/dev/null 2>&1 </dev/null
 for _ in $(seq 100); do [ "$(grep -c . "$G/send-false/calls")" -ge 3 ] && [ -f "$G/seal-false/sealed-sent" ] && break; sleep 0.05; done
 [ "$(grep -c . "$G/send-false/calls")" -ge 3 ] && [ ! -s "$G/send-true/calls" ] && [ ! -e "$G/send-true/.loki/funnel-activation-first_verified" ] && [ ! -s "$G/send-true.err" ] && [ ! -s "$G/first/calls" ] && [ ! -e "$G/first/.loki-first-run" ] \
-    && ok "G1 under air gap the shell sender sends nothing, burns no milestone and no first-run marker" || bad "G1 control $(grep -c . "$G/send-false/calls"), air gap $(cat "$G/send-true/calls" "$G/first/calls" | head -c 300) $(head -c 200 "$G/send-true.err")"
+    && ok "G1 under air gap the shell sender sends nothing, burns no milestone and no first-run marker" || bad "G1 control $(grep -c . "$G/send-false/calls"), air gap $(head -c 300 "$G/send-true/calls") $(head -c 300 "$G/first/calls") $(head -c 200 "$G/send-true.err")"
 [ -f "$G/seal-false/sealed-sent" ] && [ ! -e "$G/seal-true/sealed-sent" ] && ok "G2 under air gap the seal hook starts no sender" || bad "G2 control sent=$([ -f "$G/seal-false/sealed-sent" ] && echo yes || echo no) air gap sent=$([ -f "$G/seal-true/sealed-sent" ] && echo yes || echo no)"
 grep -q 'diagnostics on' "$G/welcome-false.out" && ! grep -q 'diagnostics on' "$G/welcome-true.out" && ok "G3 under air gap the welcome page is inert" || bad "G3 welcome under air gap still says reports are on"
 (cd "$G/repo" && genv send-true true bash -c '. "$1/autonomy/telemetry.sh"; . "$1/autonomy/crash.sh"; TARGET_DIR="$2" loki_crash_capture BoomError boom stack verify 1' _ "$ROOT" "$G/repo") >/dev/null 2>&1
