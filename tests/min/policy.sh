@@ -960,4 +960,38 @@ gone=0; for f in index approval cost; do [ -e "$ROOT/src/policies/$f.js" ] || go
 refs="$(grep -rn -E "policies/(index|approval|cost)(\.js)?['\"]|require\(['\"]\./(approval|cost)['\"]\)|require\(['\"][./]*src/policies['\"]\)" "$ROOT/src" "$ROOT/autonomy" "$ROOT/loki-ts/src" "$ROOT/wiki" "$ROOT/docs" 2>/dev/null | head -3)"
 [ "$gone" = 3 ] && [ -z "$refs" ] && ok "src/policies/index.js, approval.js and cost.js are deleted and nothing requires them" || bad "dead modules: gone $gone, refs: $refs"
 
+# ---- 10. agents from the record (loki metrics --by model --agents) ----
+# Plants: metrics.ts writing without --write, or over a file that lacks its first lines.
+AG="$(cd "$ROOT/loki-ts" && T="$T" bun -e '
+const fs = await import("node:fs"), { agentFiles, AGENT_HEAD } = await import("./src/measures/evidence.ts"), { resolveClaudeModel } = await import("./src/util/claude_model.ts");
+const { runMetrics } = await import("./src/commands/metrics.ts");
+const low = resolveClaudeModel("haiku"), id = resolveClaudeModel("sonnet");
+const row = (model, kind, kept, usd) => ({ model, kind, settled: 10, kept, kept_text: `${kept} of 10`, cost_per_kept: `$${usd}`, cost_per_kept_usd: usd, enough: true });
+const rows = [row(low, "docs", 10, 0.1), row(id, "docs", 9, 1), row(id, "code", 9, 1)];
+const files = agentFiles(rows, []);
+console.log("one=" + [files.length, files[0]?.name, files[0]?.model === low, files[0]?.text.includes(`\nmodel: ${low}\n`), files[0]?.text.includes("hand it back to the main conversation")].join(" "));
+console.log("barred=" + agentFiles(rows, [low]).length);
+const dir = `${process.env.T}/agents`, at = `${dir}/.claude/agents/loki-docs.md`;
+fs.mkdirSync(dir, { recursive: true });
+let said = "";
+const real = process.stdout.write.bind(process.stdout);
+const env = { ...process.env, LOKI_CONTROL_URL: "http://127.0.0.1:1" };
+const run = async (answer, ...args) => { said = ""; process.stdout.write = (s) => (said += s, true); await runMetrics(["--by", "model", "--agents", ...args], env, async () => Response.json({ rows: answer, note: "", say: "" }), dir); process.stdout.write = real; return said; };
+const none = await run([row(id, "code", 9, 1)], "--write");
+console.log("none=" + [none.includes("nothing to write"), fs.existsSync(`${dir}/.claude`)].join(" "));
+await run(rows);
+console.log("print=" + fs.existsSync(`${dir}/.claude`));
+await run(rows, "--write");
+console.log("wrote=" + [fs.readdirSync(`${dir}/.claude/agents`).join(), fs.readFileSync(at, "utf8").startsWith(AGENT_HEAD)].join(" "));
+fs.writeFileSync(at, "---\nname: loki-docs\n---\nmine\n");
+const kept = await run(rows, "--write");
+console.log("mine=" + [fs.readFileSync(at, "utf8").endsWith("mine\n"), kept.includes("left as it is")].join(" "));
+' 2>&1)"
+has "agents: a choice for docs makes one agent with the chosen model and the hand-back sentence" "$AG" "one=1 loki-docs true true true"
+has "agents: a barred model is never written" "$AG" "barred=0"
+has "agents: no choice says nothing to write and writes nothing" "$AG" "none=true false"
+has "agents: without --write nothing is written" "$AG" "print=false"
+has "agents: --write writes the one file, marked as Loki's" "$AG" "wrote=loki-docs.md true"
+has "agents: a file Loki did not write is never replaced" "$AG" "mine=true true"
+
 finish

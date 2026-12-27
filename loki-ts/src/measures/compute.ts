@@ -1,9 +1,10 @@
 // Every figure is made here from the rows of its measure (defs.ts): n is always the length of rowsOf, so a number and the list behind it cannot differ.
 // Pure: facts in, numbers and words out. No database and no fetch.
 import { CATEGORIES, categoryOf } from "../ship/change.ts";
-import { chooseBuilder } from "./choose.ts";
+import { resolveClaudeModel } from "../util/claude_model.ts";
+import { chooseBuilder, kindAgrees, type KindMatch } from "./choose.ts";
 import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, SIX, STAY_DAYS } from "./defs.ts";
-import { costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
+import { ALL_CHANGES, costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
 /** The key a split uses for work that has no value for the dimension (no repository, no team, no model). */
@@ -262,8 +263,8 @@ export function split(f: Facts, s: Scope, p: Period, by: "repo" | "team" | "mode
 }
 
 /** The level table: what each model's settled changes did, on the rows split makes, for all changes and per kind of change. */
-export interface LevelRow { model: string; kind: string; settled: number; kept: number; kept_text: string; cost_per_kept: string; cost_per_kept_usd: number | null; enough: boolean }
-export const ALL_CHANGES = "all changes";
+export interface LevelRow { model: string; kind: string; settled: number; kept: number; kept_text: string; cost_per_kept: string; cost_per_kept_usd: number | null; enough: boolean; /** settled changes whose build moved up from this model; absent: none */ moved_up?: number }
+export { ALL_CHANGES };
 export const KIND_NOT_KNOWN = "kind not known";
 /** A kind as a person reads it. */
 export const kindName = (kind: string): string => kind.replace("user-interface", "user interface");
@@ -274,10 +275,24 @@ export function kindOfRun(verifyData: readonly Record<string, unknown>[]): strin
   return paths.length ? categoryOf(paths) : null;
 }
 
+/** What a run's own events say about its routing: the kind predicted at the start (run.started) and the models its build moved up from. */
+export function routingOfRun(events: readonly { type: string; data: Record<string, unknown> }[]): { predicted?: string; moved?: string[] } {
+  const started = events.find((e) => e.type === "run.started")?.data["model_policy"] as { chosen?: { kind?: unknown } | null } | undefined;
+  const predicted = started?.chosen?.kind;
+  const moved = events.flatMap((e) => (e.type === "route.escalated" && typeof e.data["from"] === "string" && e.data["from"] ? [e.data["from"]] : []));
+  return { ...(typeof predicted === "string" ? { predicted } : {}), ...(moved.length ? { moved } : {}) };
+}
+/** In how many runs with both a predicted and a made kind the two are the same. */
+export function kindMatch(pieces: readonly Piece[]): KindMatch {
+  const both = pieces.filter((x) => x.predicted && x.kind);
+  return { matched: both.filter((x) => x.predicted === x.kind).length, of: both.length };
+}
+
 function levelRows(f: Facts, s: Scope, p: Period, address: Address, kind: string): LevelRow[] {
   return split(f, s, p, "model", address).map((r) => {
-    const sc: Scope = { ...s, model: r.key }, settled = rowsOf("settled", f, sc, p).length, kept = rowsOf("kept", f, sc, p).length, enough = settled >= KEPT_MIN;
-    return { model: r.name, kind, settled, kept, kept_text: enough ? keptText(kept, settled) : `not enough yet (${settled} of ${KEPT_MIN})`, cost_per_kept: costPerKeptText(f, sc, p), cost_per_kept_usd: enough ? costPerKeptUsd(f, sc, p) : null, enough };
+    const sc: Scope = { ...s, model: r.key }, rows = rowsOf("settled", f, sc, p), settled = rows.length, kept = rowsOf("kept", f, sc, p).length, enough = settled >= KEPT_MIN;
+    const ids = new Set(rows.map((x) => x.piece_id)), from = resolveClaudeModel(r.name), movedUp = f.pieces.filter((x) => ids.has(x.id) && x.moved?.some((m) => resolveClaudeModel(m) === from)).length;
+    return { model: r.name, kind, ...(movedUp ? { moved_up: movedUp } : {}), settled, kept, kept_text: enough ? keptText(kept, settled) : `not enough yet (${settled} of ${KEPT_MIN})`, cost_per_kept: costPerKeptText(f, sc, p), cost_per_kept_usd: enough ? costPerKeptUsd(f, sc, p) : null, enough };
   });
 }
 
@@ -291,7 +306,7 @@ export function levels(f: Facts, s: Scope, p: Period, address: Address, byKind =
   });
   return [...all, ...kinds];
 }
-export interface LevelsAnswer { rows: (LevelRow & { would_choose: boolean; because: string | null })[]; note: string; say: string }
+export interface LevelsAnswer { rows: (LevelRow & { would_choose: boolean; because: string | null })[]; note: string; say: string; /** absent until a run has a predicted kind */ kind_match?: string }
 /** The one answer GET /v1/montrics/levels gives and `loki metrics --by model` prints. */
 export function levelsAnswer(f: Facts, s: Scope, p: Period, address: Address, never: readonly string[]): LevelsAnswer {
   const every = levels(f, s, p, address, true), all = every.filter((r) => r.kind === ALL_CHANGES);
@@ -302,7 +317,8 @@ export function levelsAnswer(f: Facts, s: Scope, p: Period, address: Address, ne
   const chosen = rows.filter((r) => r.would_choose);
   const say = chosen.length ? chosen.map((r) => `For ${r.kind} Loki would choose ${r.model}: ${r.because}.`).join(" ")
     : rows.length ? "Loki would not choose a model yet: no model it may choose has enough settled changes with a known cost." : "No work by any model in this period.";
-  return { rows, note: `A model is still chosen across all kinds of change. ${splitNote("model")}`, say };
+  const m = kindMatch(scoped(f, s).pieces), how = kindAgrees(m) ? "A run's start chooses by the kind it predicts first, then across all kinds of change." : "A model is still chosen across all kinds of change.";
+  return { rows, note: `${how} ${splitNote("model")}`, say, ...(m.of ? { kind_match: `predicted kind matched in ${m.matched} of ${m.of} runs` } : {}) };
 }
 
 const WHOSE_OF_LAYER: Readonly<Record<string, Whose>> = { task: "the task", environment: "the setup", tool: "the setup", model: "the change", harness: "Loki", routing: "Loki", unknown: "not known" };

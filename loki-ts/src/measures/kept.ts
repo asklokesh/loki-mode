@@ -2,6 +2,8 @@
 // both count by needs a leaf that imports nothing. Every reader (loki metrics, the Hub, the scorecard, the merge policy, the improvement loop) counts with these.
 /** A merge counts as stayed once this many days have passed with no revert, rollback or incident. */
 export const STAY_DAYS = 14;
+/** The level row that is not narrowed to a kind of change. */
+export const ALL_CHANGES = "all changes";
 /** Under this many settled changes a share is not shown as a rate. */
 export const KEPT_MIN = 10;
 const DAY_MS = 86_400_000;

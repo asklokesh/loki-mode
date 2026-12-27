@@ -118,6 +118,11 @@ Claude Code keeps tool permissions, the Stop-hook protocol, plugin
 install/update and the session itself; the plugin adds no model loop,
 permission system or sandbox.
 
+## Agents from your own record
+
+`loki metrics --by model --agents` prints one Claude Code agent for each kind of change where this repository's record chose a model, and `--write`
+saves them as `.claude/agents/loki-<kind>.md`. The plugin ships no agent of its own: with no record there is no file, and your session is as before.
+
 ## License
 
 SEE LICENSE IN LICENSE (BUSL-1.1, source-available). See the LICENSE file at the
