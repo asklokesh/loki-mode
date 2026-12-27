@@ -9,7 +9,7 @@
 
 <p align="center">by <a href="https://www.autonomi.dev/">Autonomi</a></p>
 
-<p align="center"><b>Give it an issue. Get back a pull request, with proof that it works.</b></p>
+<p align="center"><b>The verifiable software factory. Give it an issue. Get back a pull request, with a signed record of what was checked.</b></p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/loki-mode"><img src="https://img.shields.io/npm/v/loki-mode?style=flat-square&color=6D3AE8&labelColor=0E0E0E&label=npm" alt="npm version"></a>
@@ -36,7 +36,15 @@ npm install -g loki-mode
 Works with Claude Code, the Claude Agent SDK and opencode.
 <!-- /generated:install -->
 
-**2. Go to your project and say what you want**
+**2. See a finished result**
+
+```bash
+loki tour
+```
+
+A sample receipt that passes, and an altered copy that gets caught. No account, no key, no cost.
+
+**3. Go to your project and say what you want**
 
 ```bash
 cd your-project
@@ -45,7 +53,7 @@ loki start "add a dark mode switch to the settings page"
 
 That is all. Loki plans the change, builds it on a branch of its own, runs the checks and opens a pull request for you to read. It uses the [Claude Code](https://docs.claude.com/en/docs/claude-code) login you already have. If something is missing, `loki doctor --fix` tells you what.
 
-**Only looking?** `npx loki-mode tour` shows a finished result in your terminal. No account, no key, no cost.
+Start with a small issue whose answer you know. NOT PROVEN is common and does not mean the change is wrong: Loki names what is missing.
 
 ## Start from what you have
 

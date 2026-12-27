@@ -1,6 +1,6 @@
 ---
 name: loki-mode
-description: Runs an autonomous software factory that knows what it is supposed to deliver and proves it did, with a signed receipt. Use when the user says Loki Mode or asks to build, fix or verify software autonomously.
+description: Runs a software factory that turns an issue, a spec or a task into a pull request with a signed receipt of what was checked. Use when the user says Loki Mode or asks to build, fix or verify software autonomously.
 ---
 
 # Loki Mode
