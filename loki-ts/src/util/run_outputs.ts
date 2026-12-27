@@ -916,7 +916,7 @@ export async function sealRefusal(o: RefusalSeal): Promise<{ runId: string; rece
     const receiptPath = join(runDir, "receipt.json");
     atomicWriteText(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
     atomicWriteText(join(runDir, "receipt.md"), seal.renderReceiptMd(receipt));
-    log.append("receipt.sealed", "seal", { path: receiptPath, receipt_sha256: hash, signed: sig.jwt !== null, kid: sig.kid, verdict: "FAILED", not_proven: receipt.not_proven });
+    log.append("receipt.sealed", "seal", { path: receiptPath, receipt_sha256: hash, signed: sig.jwt !== null, kid: sig.kid, verdict: "FAILED", not_proven: receipt.not_proven, held_by: [] });
     log.append("run.completed", null, { verdict: "FAILED", pr_url: null, not_proven: receipt.not_proven, cost_usd: null, wall_s: 0 });
     log.sealLog();
     return { runId, receiptPath };

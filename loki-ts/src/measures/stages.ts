@@ -363,7 +363,7 @@ const roundsWithoutHold = (events: readonly StageEvent[], held: ReadonlySet<stri
   let none = 0, told = 0, from = 0;
   events.forEach((e, i) => {
     if (e.type !== "fix.round") return;
-    const closure = events.slice(from, i).findLast((x) => x.type === "loop.repeat" && rec(x.data)["closure"] === true);
+    const closure = events.slice(from, i).filter((x) => x.type === "loop.repeat" && rec(x.data)["closure"] === true).at(-1);
     from = i + 1;
     const verifies = (xs: readonly StageEvent[]): StageEvent[] => xs.filter((x) => x.type === "stage.completed" && x.stage === "verify");
     const given = list(rec(closure?.data)["items"]).map(String), before = verifies(events.slice(0, i)).at(-1), after = verifies(events.slice(i + 1))[0];
@@ -381,7 +381,7 @@ export function runFacts(events: readonly StageEvent[], split: Record<string, nu
   const stages: Record<string, number> = {};
   if (split) for (const s of runSpans("", events, split)) stages[s.stage] = (stages[s.stage] ?? 0) + s.seconds;
   const t0 = Date.parse(events[0]?.ts ?? ""), t1 = Date.parse(events.find((e) => e.type === "session.started")?.ts ?? "");
-  const sealedBy = lines.findLast((e) => e.type === "receipt.sealed")?.data["held_by"];
+  const sealedBy = lines.filter((e) => e.type === "receipt.sealed").at(-1)?.data["held_by"];
   const held = Array.isArray(sealedBy) ? new Set(sealedBy.map((h) => String(rec(h)["kind"]))) : null;
   const thrown = readerReads("", lines).filter((c) => c.discarded);
   const priced = thrown.filter((c) => c.usd !== null);

@@ -748,4 +748,7 @@ else
     bad "holes: components/Holes.tsx is missing"
 fi
 
+# The shipper's loop: a Hub down then up, no re-read with nothing new, and an append made after the read.
+if fx="$(HOME="$T/home" LOKI_CONTROL=0 bun --no-env-file "$ROOT/tests/min/fixtures/control-ship.ts" "$T/ship" 2>&1)"; then ok "shipper: an unchanged log is not read again and no line is lost"; else bad "shipper: $fx"; fi
+
 finish

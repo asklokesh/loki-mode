@@ -276,6 +276,14 @@ tell it to. A span carries names, times, cost and labels, and what became of a
 build after its run: that it was deployed, accepted, held or taken back, and in
 which environment. It never carries a person's name, a reason, an address, the
 name of a target, a task, a file path or a command's text.
+The names are `loki.*` and, for model calls, sessions and tools, the OpenTelemetry
+GenAI names: `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model`,
+`gen_ai.tool.name`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`,
+`gen_ai.usage.cache_read.input_tokens` and `gen_ai.usage.cache_creation.input_tokens`.
+They repeat values already in the `loki.*` names. The body is OTLP JSON, or protobuf
+when the receiver refuses JSON. With `LOKI_TRACE_ENDPOINT` set,
+`OTEL_EXPORTER_OTLP_TRACES_HEADERS` and `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` are also
+read; no `OTEL_` variable turns tracing on by itself.
 
 ## Where reports are stored locally
 

@@ -2500,6 +2500,7 @@ WELCOME_MARKER="${HOME}/.loki/.welcomed"
 # Falls back to "off" (no analytics) if the gate function is unavailable, which
 # keeps a default install from ever phoning home.
 _loki_welcome_analytics_on() {
+    [ "${LOKI_AIRGAP:-}" = "true" ] && return 1
     if type loki_collection_enabled &>/dev/null; then
         loki_collection_enabled && return 0
         return 1
@@ -11517,7 +11518,7 @@ cmd_telemetry() {
             # ~/.loki/config, and until now NOTHING in this repo ever wrote that
             # key -- docs/PRIVACY.md told users to hand-edit the file. So the
             # first-run funnel (first_start_attempted / first_run_blocked /
-            # build_verified) could not fire for anyone, and drop-off was
+            # run_finished) could not fire for anyone, and drop-off was
             # structurally unmeasurable.
             #
             # Stays STRICTLY OPT-IN and default OFF: this only gives the existing

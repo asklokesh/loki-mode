@@ -217,5 +217,6 @@ try {
 
 check(ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_ENDPOINT") && ids.TRACE_OUTER_ONLY.includes("LOKI_OTEL_ENDPOINT") && ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_HEADERS") && ids.TRACE_OUTER_ONLY.includes("LOKI_TRACE_FILE"), "endpoint, headers and folder are outer-only");
 check(cred.secretShapedName("LOKI_TRACE_HEADERS", "x-key=abc") && cred.secretShapedName("OTEL_EXPORTER_OTLP_HEADERS", "x-key=abc"), "both header names are secrets by name");
+check(cred.secretShapedName("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-key=abc"), "the traces header variable is a secret by name");
 check(ids.traceLink("https://t.example/{trace_id}", tid) === `https://t.example/${tid}` && ids.traceLink("http://t.example/{trace_id}", tid) === null, "traceLink is https only");
 process.exit(failed > 0 ? 1 : 0);

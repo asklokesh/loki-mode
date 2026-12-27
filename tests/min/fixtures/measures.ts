@@ -7,7 +7,7 @@ import { join } from "node:path";
 
 const root = process.argv[2] ?? process.cwd();
 const m = (f: string) => import(join(root, "loki-ts/src/measures", f));
-const { MEASURES, SIX } = await m("defs.ts");
+const { MEASURES, SIX, OUTSIDE_DEFINITIONS } = await m("defs.ts");
 const C = await m("compute.ts"), T = await m("types.ts");
 const { localFacts } = await m("local.ts");
 
@@ -27,6 +27,10 @@ function docText(): string {
     "| Id | Name | What it counts | Counted from | Count rule | Not measured |",
     "|---|---|---|---|---|---|",
     ...rows,
+    "",
+    "The page also prints these, by Loki version (`OUTSIDE_DEFINITIONS` in the same file):",
+    "",
+    ...Object.values(OUTSIDE_DEFINITIONS as Record<string, { name: string; rule: string }>).map((d) => `- ${d.name}: ${d.rule}`),
     "",
   ].join("\n");
 }

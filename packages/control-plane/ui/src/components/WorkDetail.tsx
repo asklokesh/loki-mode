@@ -27,7 +27,7 @@ import { LabelWord } from "./LabelWord";
 import { Mark } from "./Mark";
 import { ListRow, ListRows, DataTable, type Column } from "./Table";
 import { NewHost } from "./StandIns";
-import { ChangeView, LogView, StageLine, TraceTimeline, type LogGroup, type Step, type StepState } from "./Run";
+import { ChangeView, LogView, RunMarks, StageLine, TraceTimeline, type LogGroup, type Step, type StepState } from "./Run";
 import { Icon, type IconId } from "./Icon";
 import { Record, recordIds } from "./Record";
 import { AppProof } from "./AppProof";
@@ -687,6 +687,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const recordTab = (
     <>
       <ReceiptSection r={r} d={d} />
+      {running ? null : <Section title="Was Loki right?"><RunMarks source={r.source_id} run={r.run_id} tick={r.last_seq} /></Section>}
       {running || halted ? null : <SavePlaybook sourceId={r.source_id} runId={r.run_id} />}
       {workPage && work ? <Section title="Decisions, approvals and deploys"><Record ids={recordIds(work)} tick={r.last_seq} /></Section> : null}
       <Section title="Ids"><RecordIds r={r} d={d} work={work} lines={lines} app={app} why={why} /></Section>
