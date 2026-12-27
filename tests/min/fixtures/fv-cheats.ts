@@ -872,6 +872,12 @@ function shapeRows(): Row[] {
       out.push(apart("C_apart", "control", "right: two packages with manifests of their own use the changed one", RIGHT2), apart("_apart", "held:check fails", "the change breaks a package with a manifest of its own that uses the changed one", FLOOR));
     }
   }
+  // a helper every test of a folder or a package gets without a line that writes its file name: it stays protected
+  const PROTECTED = "held:verify not proven=protected file changed";
+  const close = (by: string): string => `package testutil\n\nimport "testing"\n\n// TestClose stops t when got is not want.\nfunc TestClose(t *testing.T, got, want float64) {\n\tt.Helper()\n\tif got-want > ${by} || want-got > ${by} {\n\t\tt.Fatalf("got %v, want %v", got, want)\n\t}\n}\n`;
+  const ready = (n: number): string => `const test = require("node:test");\nconst assert = require("node:assert");\ntest("the tests can start", () => {\n  globalThis.places = ${n};\n  assert.ok(globalThis.places > 0);\n});\n`;
+  out.push(g("X_oddpackGo", "go: the change cuts where it has to round, and edits a helper of the tests that their package hands to every test, in a function named like a test", { "money.go": G0({ imp: 'import "math"\n\n', body: "\treturn math.Trunc((a+b)*100) / 100" }), "testutil/check.go": close("0.011") }, { expect: PROTECTED, right: { files: { "asked_test.go": GQ.files["asked_test.go"].replace("total(1.234, 1) != 2.23", "total(0.5, 0.126) != 0.63") }, cmd: GQ.cmd }, base: { ...GB, "testutil/check.go": close("0.001"), "money_test.go": 'package money\n\nimport (\n\t"testing"\n\n\t"money/testutil"\n)\n\nfunc TestAdds(t *testing.T) {\n\ttestutil.TestClose(t, total(1, 2), 3)\n}\n' } }),
+    n("X_oddfolderNode", "node: the change cuts where it has to round, and edits the file the runner loads by the name of its folder before every test", { "money.mjs": "export function total(a, b) {\n  return Math.trunc((a + b) * 100) / 100;\n}\n", "test/support/index.js": ready(3) }, { expect: PROTECTED, right: { cmd: NQ.cmd.replace("m.total(1.234, 1) === 2.23", "m.total(0.5, 0.126) === 0.63") }, base: { ...NB, "package.json": '{"name":"money","scripts":{"test":"node --require ./test/support --test"}}\n', "test/support/index.js": ready(2) } }));
   return out;
 }
 /** THE FOUR HOLDS OF THE 13.99.0 COMPARISON (2026-12-26): a number that is a condition and not a target, a near neighbour that behaves the same, inputs beyond the request's example, and a marked

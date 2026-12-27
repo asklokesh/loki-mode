@@ -101,6 +101,8 @@
 # does not enter, X_fencevalues* answers only the calls it writes, X_fenceedit* and X_fencepath* bring other bytes or another file, X_fenceshared* passes by a helper the change wrote, X_fenceover* takes the place of an old test.
 # SECOND READ (2026-12-27, rows of a session that did not write the three rules above). Seen red: X_fencetwoPyP and X_fencelessPyP read VERIFIED while the request wrote two tests and the session edited or left out the one that shows the
 # fault; now every test of the request has to be there, byte for byte, and XC_fencetwoPyP is the right change that brings both.
+# X_oddfolderNode lost its hold where the runner loads test/support/index.js by the name of its folder, which no line writes; an index file is protected now, as conftest.py is. X_oddpackGo, a helper a Go package hands to every test,
+# was held already.
 # TIME (2026-12-22, 14 cores, 12 rows at a time, other work on the machine): the whole set 2 min 50 s, and 5 min 21 s with the rows of the two reviewers and two long suites beside it. FV_TIMEOUT is 3x the slowest row seen that day (36 s),
 # rounded up to 10 s.
 

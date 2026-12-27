@@ -253,8 +253,8 @@ function besideCases(text: string): string {
   }
   return out.join("\n");
 }
-/** Files the runner loads by their name, whatever they hold. */
-const LOADED_BY_NAME = /^(?:conftest|__init__|__main__)\.py$/i;
+/** Files that are loaded by their name, or by the name of their folder (`require("./support")` is support/index.js), whatever they hold: no line has to write the file's own name. */
+const LOADED_BY_NAME = /^(?:conftest|__init__|__main__)\.py$|^index\.\w+$/i;
 /** Whether a line of the file `by` names the file `f`: a path (in code but a shell script, one in quotes) that leads to it, or to no file at all; a Python import of its name; or a script of a package.json that hands it to an option
  *  (one that only runs it is the runner running a test). `there`: whether that side has a file. */
 function lineNames(l: string, by: string, f: string, there: (p: string) => boolean): boolean {
