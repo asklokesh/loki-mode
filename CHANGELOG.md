@@ -5,6 +5,20 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.103.1 - A good check started through another program now counts
+
+### Fixed
+- To count a check from outside, Loki must see it fail on the code before the change and pass with the change. When the check started your tests through a program Loki does not know, such as a script that first starts a database, Loki never ran it on the code before the change and the receipt did not say so. The check then counted for nothing, and a right change stayed at NOT PROVEN. Loki now runs that comparison.
+- A failure behind such a program counts only when the test runner reports a test that ran and failed on what it checks. When the program itself does not start, the check reads as not run.
+- Loki trusts such a program only when it was there before: installed on the machine, or a file of your repository that the change leaves as it was. A program the change or the checking session wrote does not count.
+- Every comparison Loki does not make is now named on the receipt with its reason.
+- A test file with an unusual name was read as a setup file that a person must accept when a change edited it. Loki now looks at what the file holds and whether your test runner runs it, and holds its edits to the same rules as any other old test. Runner settings and shared setup files stay protected.
+
+### Good to know
+- Some checks behind such a program are still not compared: when the checking script changes the environment first, when the program is only in an untracked folder, and in a run that goes on from an earlier one.
+- A right change can still read NOT PROVEN, for example when the code before the change already did what was asked, or when no check from outside shows the change.
+- A wrong change can still read VERIFIED in the cases named in the notes of the version before. Read the change before you merge it.
+
 ## v13.103.0 - Sessions that never saw the change say what the right answer is
 
 ### Added
