@@ -8,6 +8,7 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { ATTEMPT_EXCLUDES, assertScrubbedEnv } from "../features/attempts.ts";
 import { originRepo } from "../integrations/delivery.ts";
+import { resolveClaudeModel } from "../util/claude_model.ts";
 import { withholdGithubTokens } from "../runner/github_token.ts";
 import { readEvents } from "../engine10/events.ts";
 import { finishedRun, finishedRuns, otherBands } from "../runner/router/cost_preview.ts";
@@ -24,12 +25,17 @@ import { isReviewed, type ListedReviews, reviewsByOthers } from "./verify_pr_his
 export const PRACTICE_SCHEMA = "loki.practice/1";
 /** null reads "not known", never 0. basis is one plain sentence: where the numbers come from. */
 export interface PracticePrice { usd: [number, number] | null; minutes: [number, number] | null; runs: number; basis: string }
-export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; /** those of `changes` nobody but the author reviewed, taken because the person asked for them */ unreviewed: number[]; /** merges passed over because nobody but the author reviewed them */ not_reviewed: number; /** merges passed over because nothing could be built or judged from them */ passed?: { no_issue: number; no_test: number; /** its tests are in a language the check has no runner for */ no_runner?: number }; price: PracticePrice; started_by: string }
+export interface PracticeJob { schema: "loki.practice/1"; repo: string; pid: number; started_at: string; ended_at: string | null; stopped_at: string | null; asked: number; changes: number[]; /** those of `changes` nobody but the author reviewed, taken because the person asked for them */ unreviewed: number[]; /** merges passed over because nobody but the author reviewed them */ not_reviewed: number; /** merges passed over because nothing could be built or judged from them */ passed?: { no_issue: number; no_test: number; /** its tests are in a language the check has no runner for */ no_runner?: number }; price: PracticePrice; started_by: string; /** --models: each change is built once by each; absent: once, by the run's own model */ models?: string[] }
 export type PracticeResult = "built" | "not_built" | "no_judge" | "blocked";
-export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true; /** the model(s) that built it, from the build's own record; absent: not recorded */ model?: string; /** Loki's own label of its build, beside `result`, which the outside tests give; absent: not known */ label?: string; /** the version of Loki that built it; absent: not known */ loki_version?: string }
+export interface PracticeRow { number: number; title: string; result: PracticeResult; reason: string; usd: number | null; seconds: number; tests_added: number; failed_on_base: number; passed_on_change: number; /** no_judge because the linked issue could not be read */ issue_unread?: true; /** the model(s) that built it, from the build's own record; absent: not recorded */ model?: string; /** Loki's own label of its build, beside `result`, which the outside tests give; absent: not known */ label?: string; /** the version of Loki that built it; absent: not known */ loki_version?: string; /** the model --models started this build on */ asked_model?: string }
 /** built and not_built count reviewed changes only, and are the whole score; the others are counted in `unreviewed`. wanted: how many the person asked for; asked: how many were taken. */
-export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number; verified: number; label_unknown: number }; /** of `built`: those Loki's own label reads VERIFIED, and those with no label on record */ verified: number; label_unknown: number; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
+export interface PracticeSummary { repo: string; wanted: number; asked: number; done: number; built: number; not_built: number; no_judge: number; blocked: number; unreviewed: { asked: number; built: number; not_built: number; verified: number; label_unknown: number }; /** of `built`: those Loki's own label reads VERIFIED, and those with no label on record */ verified: number; label_unknown: number; not_reviewed: number; passed?: PracticeJob["passed"]; issue_unread?: number; usd: number | null; minutes: number | null; running: boolean; stopped: boolean; price: PracticePrice; /** --models: the reviewed changes each model was started on; built and not_built above count builds */ models?: { model: string; built: number; judged: number }[]; rows: (PracticeRow & { reviewed: boolean; /** the result in words, the same in the terminal and in the Hub */ said: string })[] }
 export const practiceDir = (cwd: string, repo: string): string => join(cwd, ".loki", "practice", repo.replace("/", "__").toLowerCase());
+
+export const ROW_FILE = /^\d+(\.m\d+)?\.json$/;
+/** One build of a job and the file its row is in: one for each change, or with --models one for each change and model. */
+const unitsOf = (job: Pick<PracticeJob, "changes" | "models">): { n: number; model?: string; file: string }[] =>
+  job.changes.flatMap((n) => (job.models ? job.models.map((model, i) => ({ n, model, file: `${n}.m${i}.json` })) : [{ n, file: `${n}.json` }]));
 
 export interface PracticeChange { number: number; title: string; mergedAt: string; mergeSha: string; files: string[]; issues: string[] }
 export interface PracticeDeps {
@@ -78,7 +84,7 @@ const isOurs = (dir: string, pid: number): boolean => {
   return command === "" || command.includes(`practice job ${dir}`);
 };
 const isRunning = (dir: string, j: PracticeJob): boolean => j.ended_at === null && (j.pid > 0 ? isOurs(resolve(dir), j.pid) : Date.now() - Date.parse(j.started_at) < 30_000);
-const rowsOf = (dir: string, changes: readonly number[]): PracticeRow[] => changes.flatMap((n) => readJson<PracticeRow>(join(dir, `${n}.json`)) ?? []);
+const rowsOf = (dir: string, job: PracticeJob): PracticeRow[] => unitsOf(job).flatMap((u) => readJson<PracticeRow>(join(dir, u.file)) ?? []);
 const span = (v: number[], n: number): [number, number] => [Math.min(...v) * n, Math.max(...v) * n];
 
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -88,7 +94,7 @@ const inMinutes = (wall: number[], n: number): [number, number] | null => (wall.
 function practisedCosts(repoDir: string): number[] {
   const root = join(repoDir, ".loki", "practice");
   const list = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
-  return list(root).flatMap((repo) => list(join(root, repo)).filter((f) => /^\d+\.json$/.test(f)).flatMap((f) => readJson<PracticeRow>(join(root, repo, f))?.usd || []));
+  return list(root).flatMap((repo) => list(join(root, repo)).filter((f) => ROW_FILE.test(f)).flatMap((f) => readJson<PracticeRow>(join(root, repo, f))?.usd || []));
 }
 
 /** The likely price of n builds: from the finished runs here, else from the runs of other projects that ship with Loki (`rows` stands in for them in a test), else not known. */
@@ -116,7 +122,7 @@ const SAID: Record<PracticeResult, string> = { built: "Built", not_built: "Not b
 export function practiceSummary(dir: string): PracticeSummary | null {
   const job = jobOf(dir);
   if (!job) return null;
-  const rows = rowsOf(dir, job.changes);
+  const rows = rowsOf(dir, job), units = unitsOf(job);
   const count = (r: PracticeResult): number => rows.filter((x) => x.result === r).length;
   const alone = new Set(job.unreviewed), ofAlone = (r: PracticeResult): number => rows.filter((x) => x.result === r && alone.has(x.number)).length;
   const ran = rows.filter((r) => r.seconds > 0);
@@ -125,9 +131,14 @@ export function practiceSummary(dir: string): PracticeSummary | null {
     return { verified: taken.filter((r) => r.label === "VERIFIED").length, label_unknown: taken.filter((r) => !r.label).length };
   };
   const unread = rows.filter((r) => r.issue_unread).length;
+  const models = job.models?.map((model) => {
+    const of = rows.filter((r) => r.asked_model === model && !alone.has(r.number)), built = of.filter((r) => r.result === "built").length;
+    return { model, built, judged: built + of.filter((r) => r.result === "not_built").length };
+  });
   return {
-    repo: job.repo, wanted: job.asked, asked: job.changes.length, done: rows.length, built: count("built") - ofAlone("built"), not_built: count("not_built") - ofAlone("not_built"), no_judge: count("no_judge") - unread, issue_unread: unread, blocked: count("blocked"),
-    unreviewed: { asked: alone.size, built: ofAlone("built"), not_built: ofAlone("not_built"), ...own(true) }, ...own(false), not_reviewed: job.not_reviewed, passed: job.passed,
+    ...(models ? { models } : {}),
+    repo: job.repo, wanted: job.asked, asked: units.length, done: rows.length, built: count("built") - ofAlone("built"), not_built: count("not_built") - ofAlone("not_built"), no_judge: count("no_judge") - unread, issue_unread: unread, blocked: count("blocked"),
+    unreviewed: { asked: units.filter((u) => alone.has(u.n)).length, built: ofAlone("built"), not_built: ofAlone("not_built"), ...own(true) }, ...own(false), not_reviewed: job.not_reviewed, passed: job.passed,
     usd: rows.length && ran.every((r) => r.usd !== null) ? ran.reduce((s, r) => s + r.usd!, 0) : null, // no row ran a build: 0
     minutes: ran.length ? Math.max(1, Math.round(ran.reduce((s, r) => s + r.seconds, 0) / 60)) : null,
     running: isRunning(dir, job), stopped: job.stopped_at !== null, price: job.price, rows: rows.map((r) => ({ ...r, reviewed: !alone.has(r.number), said: SAID[r.result] ?? r.result })),
@@ -141,7 +152,7 @@ function passedOver(notReviewed: number, p: PracticeJob["passed"]): string | nul
 
 /** The score, the cost and how far it is. Only a change that was built and judged is in the score: the others are counted in lines of their own. */
 export function practiceLines(s: PracticeSummary): string[] {
-  const reviewed = s.asked - s.unreviewed.asked;
+  const each = s.models?.length ?? 1, changes = s.asked / each, reviewed = s.asked - s.unreviewed.asked;
   /** Of the accepted changes, how many Loki's own label reads VERIFIED. A change with no label on record is said as that, never as not VERIFIED. */
   const reads = (x: { built: number; verified: number; label_unknown: number }): string[] => {
     if (!x.built) return [];
@@ -155,9 +166,10 @@ export function practiceLines(s: PracticeSummary): string[] {
   };
   const apart = (n: number | undefined, what: string): string[] => (n ? [`${n} ${what}, so ${n === 1 ? "it is" : "they are"} not in the score.`] : []);
   return [
-    ...score(s, reviewed, `reviewed past changes of ${s.repo}`),
-    ...score(s.unreviewed, s.unreviewed.asked, `past changes of ${s.repo} that nobody but the author reviewed, counted apart`),
-    ...(s.wanted > s.asked ? [`You asked for ${s.wanted}; ${s.asked} of the last ${s.asked + s.not_reviewed + (s.passed?.no_issue ?? 0) + (s.passed?.no_test ?? 0) + (s.passed?.no_runner ?? 0)} merged changes could be practised on.`] : []),
+    ...(s.models
+      ? s.models.map((m) => (m.judged ? `Started on ${m.model}: built ${m.built} of ${m.judged} reviewed past changes of ${s.repo}.` : `Started on ${m.model}: no score yet.`))
+      : [...score(s, reviewed, `reviewed past changes of ${s.repo}`), ...score(s.unreviewed, s.unreviewed.asked, `past changes of ${s.repo} that nobody but the author reviewed, counted apart`)]),
+    ...(s.wanted > changes ? [`You asked for ${s.wanted}; ${changes} of the last ${changes + s.not_reviewed + (s.passed?.no_issue ?? 0) + (s.passed?.no_test ?? 0) + (s.passed?.no_runner ?? 0)} merged changes could be practised on.`] : []),
     ...[passedOver(s.not_reviewed, s.passed) ?? []].flat(),
     ...apart(s.blocked, "could not be run"),
     ...apart(s.no_judge, "could not be judged"),
@@ -167,15 +179,16 @@ export function practiceLines(s: PracticeSummary): string[] {
   ];
 }
 /** The lines above, then one line for each change that has a result: number, result, reason. */
-export const practiceReport = (s: PracticeSummary): string => `${[...practiceLines(s), ...s.rows.map((r) => `#${r.number} ${r.said}: ${r.reason}${r.reviewed ? "" : " Nobody but its author reviewed it."}`)].map(clean).join("\n")}\n`;
+export const practiceReport = (s: PracticeSummary): string => `${[...practiceLines(s), ...s.rows.map((r) => `#${r.number}${r.asked_model ? ` (${r.asked_model})` : ""} ${r.said}: ${r.reason}${r.reviewed ? "" : " Nobody but its author reviewed it."}`)].map(clean).join("\n")}\n`;
 
-const USAGE = `Usage: loki practice [N] [owner/repo] [--unreviewed] [--yes] [--detach]
+const USAGE = `Usage: loki practice [N] [owner/repo] [--unreviewed] [--models a,b] [--yes] [--detach]
        loki practice status [owner/repo]
        loki practice stop [owner/repo]
 Builds the N newest merged changes that have a linked issue, added or changed a test (vitest, jest, bun or pytest) and were reviewed by somebody other than their author, each from
 the commit before it, with only the issue text, and counts how many pass the tests the merged change added. A change whose own tests do not pass here is not
 built. A change that could not be run or judged is counted apart, never in the score. With --unreviewed, merges nobody else reviewed fill up to N, counted
-apart. It spends money: the price is shown first and nothing starts without your yes. Needs Docker and gh, signed in.
+apart. With --models a,b each change is built once by each model, so a run start can compare them on the same
+changes. It spends money: the price is shown first and nothing starts without your yes. Needs Docker and gh, signed in.
 In a terminal it stays until the practice ends and prints the result; Ctrl-C leaves it running. --detach starts it and returns at once.
 `;
 
@@ -202,6 +215,12 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   if (args.includes("--help") || args.includes("-h")) return (out(USAGE), 0);
   const yes = args.includes("--yes"), fill = args.includes("--unreviewed"), follow = deps.tty && !args.includes("--detach");
   const rest = args.filter((a) => !["--yes", "--unreviewed", "--detach"].includes(a));
+  const at = rest.indexOf("--models");
+  let models: string[] | null = null;
+  if (at >= 0) {
+    models = [...new Set((rest.splice(at, 2)[1] ?? "").split(",").map((m) => m.trim()).filter(Boolean).map((m) => resolveClaudeModel(m)))];
+    if (models.length < 2 || models.some((m) => m.startsWith("-"))) return (err(`loki practice: --models takes two or more models, as --models a,b\n${USAGE}`), 2);
+  }
   const verb = rest[0] === "status" || rest[0] === "stop" ? rest.shift() : null;
   let asked = !verb && /^\d+$/.test(rest[0] ?? "") ? Number(rest.shift()) : null;
   const named = rest.shift();
@@ -227,19 +246,23 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   if (notReady !== null) return (err(`loki practice: ${clean(notReady)}\n`), 1);
   const unstarted = (): number => (err(`Nothing was started. Run loki practice ${asked ?? "N"} --yes to start without a question.\n`), 2);
   if (!yes && !deps.tty) return asked === null ? (err(USAGE), 2) : unstarted();
+  const priceOf = (builds: number): { price: PracticePrice; said: string } => {
+    const price = practicePrice(cwd, builds, deps.env);
+    return { price, said: priceSentence(price, builds, clean(repo)) };
+  };
   const begin = (next: PracticeJob): number | Promise<number> => {
-    const pid = deps.start(dir), runs = `It runs in the background (process ${pid}), ${plural(next.changes.filter((n) => !existsSync(join(dir, `${n}.json`))).length, "change")}.`;
+    const pid = deps.start(dir), runs = `It runs in the background (process ${pid}), ${plural(unitsOf(next).filter((u) => !existsSync(join(dir, u.file))).length, next.models ? "build" : "change")}.`;
     out(follow ? `${runs} The result is printed here when it ends; Ctrl-C leaves it running.\n` : `${runs}\nSee how far it is: loki practice status ${clean(repo)}\n`);
     return follow ? followPractice(dir, out) : 0;
   };
   // A practice that died before its end is gone on with: only the changes with no row are built, after the price of what is left and a yes.
-  if (job && job.ended_at === null && job.stopped_at === null && (asked === null || asked === job.asked) && (!fill || job.unreviewed.length > 0)) {
-    const done = rowsOf(dir, job.changes).length;
-    const left = job.changes.filter((n) => !existsSync(join(dir, `${n}.json`)));
-    out(`The last practice stopped before its end at ${done} of ${job.changes.length}.\n`);
-    if (left.length) out(`Change #${left[0]} was not finished and is built again.\n`);
-    const price = practicePrice(cwd, left.length, deps.env);
-    out(`${priceSentence(price, left.length, clean(repo))}\n`);
+  if (job && job.ended_at === null && job.stopped_at === null && (asked === null || asked === job.asked) && (!fill || job.unreviewed.length > 0) && (models === null || models.join() === job.models?.join())) {
+    const done = rowsOf(dir, job).length;
+    const left = unitsOf(job).filter((u) => !existsSync(join(dir, u.file)));
+    out(`The last practice stopped before its end at ${done} of ${unitsOf(job).length}.\n`);
+    if (left.length) out(`Change #${left[0]!.n} was not finished and is built again.\n`);
+    const { price, said } = priceOf(left.length);
+    out(`${job.models ? `${plural(left.length, "build")} left, priced as that many changes. ` : ""}${said}\n`);
     if (!yes && !deps.confirm("Go on with it?")) return (out("Nothing was started.\n"), 0);
     if (taken()) return refused();
     try { renameSync(join(dir, "job.json"), join(dir, "job.prev.json")); } catch { return refused(); }
@@ -273,17 +296,18 @@ export function runPractice(args: readonly string[], cwd: string, host: string, 
   if (over) out(`${over}\n`);
   if (picked.length < asked) out(`You asked for ${asked}; ${picked.length} of the last ${list.length} merged changes of ${clean(repo)} can be practised on.${others}\n`);
   if (filled.length) out(`Taken without a review by somebody else, counted apart: ${filled.length}.\n`);
-  const price = practicePrice(cwd, picked.length, deps.env);
-  out(`${priceSentence(price, picked.length, clean(repo))}\n`);
+  const builds = picked.length * (models?.length ?? 1), { price, said } = priceOf(builds);
+  if (models) out(`${plural(picked.length, "past change")} built once by each of ${models.join(" and ")} is ${builds} builds, priced as that many changes.\n`);
+  out(`${said}\n`);
   if (!yes && !deps.confirm(`Practise on ${picked.length} past changes?`)) return (out("Nothing was started.\n"), 0);
   mkdirSync(dir, { recursive: true });
-  const next: PracticeJob = { schema: PRACTICE_SCHEMA, repo, pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked, changes: picked.map((c) => c.number), unreviewed: filled.map((c) => c.number), not_reviewed: notReviewed, passed, price, started_by: deps.env["LOKI_STARTED_BY"] ?? deps.env["USER"] ?? "unknown" };
+  const next: PracticeJob = { schema: PRACTICE_SCHEMA, repo, pid: 0, started_at: new Date().toISOString(), ended_at: null, stopped_at: null, asked, changes: picked.map((c) => c.number), unreviewed: filled.map((c) => c.number), not_reviewed: notReviewed, passed, price, started_by: deps.env["LOKI_STARTED_BY"] ?? deps.env["USER"] ?? "unknown", ...(models ? { models } : {}) };
   if (taken()) return refused();
   if (job) { // the rows of an ended or stopped practice are kept aside, so they never count as done
     try { renameSync(join(dir, "job.json"), join(dir, "job.prev.json")); } catch { return refused(); }
     const past = join(dir, "past", job.started_at.replace(/[^0-9A-Za-z]/g, "-"));
     mkdirSync(past, { recursive: true });
-    for (const n of job.changes) if (existsSync(join(dir, `${n}.json`))) renameSync(join(dir, `${n}.json`), join(past, `${n}.json`));
+    for (const { file } of unitsOf(job)) if (existsSync(join(dir, file))) renameSync(join(dir, file), join(past, file));
     renameSync(join(dir, "job.prev.json"), join(past, "job.json"));
     removeRecordedTmp(dir);
   }
@@ -301,11 +325,11 @@ export async function followPractice(dir: string, out: (s: string) => void, poll
   owns[STOPS] = true;
   process.on("SIGINT", leave);
   try {
-    const told = new Set(practiceSummary(dir)?.rows.map((r) => r.number));
+    const key = (r: PracticeRow): string => `${r.number} ${r.asked_model ?? ""}`, told = new Set(practiceSummary(dir)?.rows.map(key));
     for (;;) {
       const s = practiceSummary(dir);
       if (!s) return 1;
-      for (const r of s.rows) if (!told.has(r.number)) out(`${told.add(r.number).size} of ${s.asked} done: #${r.number} ${r.said}.\n`);
+      for (const r of s.rows) if (!told.has(key(r))) out(`${told.add(key(r)).size} of ${s.asked} done: #${r.number}${r.asked_model ? ` (${r.asked_model})` : ""} ${r.said}.\n`);
       if (!s.running) break;
       if (left.signal.aborted) {
         out(`\nThe practice goes on in the background, ${s.done} of ${s.asked} done.\nSee how far it is: loki practice status ${clean(s.repo)}\nStop it: loki practice stop ${clean(s.repo)}\n`);
@@ -477,8 +501,8 @@ async function readsAs(runDir: string): Promise<Pick<PracticeRow, "label" | "lok
   } catch { return {}; }
 }
 
-async function practiceOne(dir: string, repo: string, change: PracticeChange, deps: PracticeDeps, signal: AbortSignal): Promise<PracticeRow | null> {
-  const row: PracticeRow = { number: change.number, title: change.title, result: "no_judge", reason: "", usd: 0, seconds: 0, tests_added: change.files.filter((f) => isTestFile(f)).length, failed_on_base: 0, passed_on_change: 0 };
+async function practiceOne(dir: string, repo: string, change: PracticeChange, deps: PracticeDeps, signal: AbortSignal, asked?: string): Promise<PracticeRow | null> {
+  const row: PracticeRow = { ...(asked ? { asked_model: asked } : {}), number: change.number, title: change.title, result: "no_judge", reason: "", usd: 0, seconds: 0, tests_added: change.files.filter((f) => isTestFile(f)).length, failed_on_base: 0, passed_on_change: 0 };
   const m = /^([^#]+)#(\d+)$/.exec(change.issues[0] ?? "");
   let task: string | null = null;
   try { task = m ? deps.issueText(m[1]!, Number(m[2])) : null; } catch { task = null; }
@@ -502,6 +526,10 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
     mkdirSync(home);
     mkdirSync(checkout);
     const env = buildEnv(deps.env, home);
+    if (asked) { // the named model builds: nothing else of the person's environment picks one
+      for (const k of ["LOKI_MODEL_OVERRIDE", "LOKI_MODEL_DEVELOPMENT", "LOKI_CLAUDE_MODEL_DEVELOPMENT", "LOKI_DEFAULT_SESSION_MODEL", "LOKI_MODELS", "LOKI_SESSION_MODEL_SOURCE"]) delete env[k];
+      env["LOKI_SESSION_MODEL"] = asked;
+    }
     sealedTree(deps.baseTree(ref, checkout), tree, env);
     rmSync(checkout, { recursive: true, force: true }); // it holds the merged change
     const checkoutOf = resolve(dir, "../../..");
@@ -544,13 +572,13 @@ export async function runPracticeJob(dir: string, deps: PracticeDeps, out: (s: s
   // a stop that could not reach this process is still in the job's file
   const watch = setInterval(() => { if (jobOf(dir)?.stopped_at) stop.abort(); }, 1000);
   try {
-    for (const n of job.changes) {
+    for (const { n, model, file } of unitsOf(job)) {
       if (stop.signal.aborted || jobOf(dir)?.stopped_at) break;
       const change = picked.find((c) => c.number === n);
-      if (!change || existsSync(join(dir, `${n}.json`))) continue;
-      const row = await practiceOne(dir, job.repo, change, deps, stop.signal);
+      if (!change || existsSync(join(dir, file))) continue;
+      const row = await practiceOne(dir, job.repo, change, deps, stop.signal, model);
       if (!row) break;
-      writeJson(join(dir, `${n}.json`), row);
+      writeJson(join(dir, file), row);
       out(`#${n}: ${row.result}\n`);
     }
   } finally {

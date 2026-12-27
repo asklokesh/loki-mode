@@ -52,4 +52,48 @@ has "off=false" "switched off, no kind is carried"
 has "(2 of its runs on docs changes moved up to a stronger model)" "a move up is counted against the model in its kind"
 has "run=docs true {}" "a run's predicted kind and the model it moved up from are read from its own events"
 has 'match={"matched":1,"of":2}' "only runs with both kinds are compared"
+
+# Practice on the same past changes (source "practice"), read only when pull requests could not compare. Plant: count a change only one model built again.
+P="$(cd "$ROOT/loki-ts" && T="$T" bun -e '
+const { chooseBuilder } = await import("./src/measures/choose.ts"), { resolveClaudeModel } = await import("./src/util/claude_model.ts");
+const id = resolveClaudeModel("sonnet"), low = resolveClaudeModel("haiku");
+const of = (model, built, n, usd, from = 1) => Array.from({ length: n }, (_, i) => ({ change: from + i, model, built: i < built, usd }));
+const ask = (practice) => { const c = chooseBuilder({ on: true, pinned: null, usual: "sonnet", runnable: [low, id], never: [], repoRows: [], orgRows: [], practice }); return `${c.from} ${c.model === low ? "cheap" : "usual"} | ${c.because}`; };
+console.log("same=" + ask([...of(low, 9, 10, 0.1), ...of(id, 9, 10, 1)]));
+console.log("worse=" + ask([...of(low, 7, 10, 0.1), ...of(id, 9, 10, 1)]));
+console.log("nine=" + ask([...of(low, 9, 9, 0.1), ...of(id, 9, 9, 1)]));
+console.log("unpaired=" + (ask([...of(low, 10, 10, 0.1), ...of(id, 10, 10, 1, 100)]) === ask([])));
+
+// --models: the price and the yes still stand, an agent is refused, and each change is built once by each model
+const fs = await import("node:fs"), p = await import("./src/commands/practice.ts"), { practiceBuilds } = await import("./src/measures/evidence.ts");
+const cwd = `${process.env.T}/practice`, said = [], started = [], say = (x) => said.push(x);
+fs.mkdirSync(cwd, { recursive: true });
+const deps = (env, extra = {}) => ({ env, tty: false, confirm: () => false, askNumber: () => null, start: () => 4242, others: () => 1, issueText: () => "fix it",
+  list: () => [{ number: 1, title: "t", mergedAt: "2026-01-01", mergeSha: "", files: ["a.test.ts"], issues: ["o/r#1"] }], ...extra });
+const args = ["1", "o/r", "--models", "haiku,sonnet"];
+const agent = await p.runPractice([...args, "--yes"], cwd, "github.com", deps({ ...process.env, LOKI_AGENT_ROLE: "builder" }), say, say);
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|LOKI_)/.test(k)));
+const noYes = await p.runPractice(args, cwd, "github.com", deps(env), say, say);
+const one = await p.runPractice(["1", "o/r", "--models", "haiku", "--yes"], cwd, "github.com", deps(env), say, say);
+console.log(`refused=${agent} ${noYes} ${one} ${fs.existsSync(p.practiceDir(cwd, "o/r"))}`);
+await p.runPractice([...args, "--yes", "--detach"], cwd, "github.com", deps(env), say, say);
+console.log("priced=" + said.join("").includes("built once by each of"));
+await p.runPracticeJob(p.practiceDir(cwd, "o/r"), deps(env, {
+  judge: () => ({ verdict: "VERIFIED", notes: [], reasons: [], blocked: false }),
+  baseTree: (_, work) => { fs.mkdirSync(`${work}/base`, { recursive: true }); fs.writeFileSync(`${work}/base/a.txt`, "a"); return `${work}/base`; },
+  build: async (tree, task, e) => { started.push(e.LOKI_SESSION_MODEL); const run = `${tree}-run`; fs.mkdirSync(run); fs.writeFileSync(`${run}/events.jsonl`, JSON.stringify({ v: 1, seq: 0, run: "x", ts: "2026-01-01T00:00:00Z", type: "session.started", stage: "implement", data: { session_id: "s", model: e.LOKI_SESSION_MODEL } }) + "\n"); return { usd: 0.5, seconds: 1, runDir: run }; },
+}), () => {});
+console.log(`built=${started.join() === [low, id].join()} ${practiceBuilds(cwd, "o/r").map((b) => b.model === low ? "cheap" : "usual").sort().join()}`);
+console.log("lines=" + p.practiceLines(p.practiceSummary(p.practiceDir(cwd, "o/r"))).filter((l) => l.startsWith("Started on")).length);
+' 2>&1)"
+hasp() { if grep -qF -- "$1" <<< "$P"; then ok "$2"; else bad "$2: $P"; fi; }
+hasp "same=practice cheap |" "an equal count on ten paired changes picks the cheaper model, from practice"
+hasp "9 of 10 built in practice" "the reason names practice and n of N"
+hasp "worse=usual usual |" "7 built beside the usual model 9 stays on the usual model"
+hasp "nine=usual usual | not enough yet (9 of 10)" "nine paired changes are not enough"
+hasp "unpaired=true" "a change only one model built again never counts"
+hasp "refused=1 2 2 false" "--models: an agent is refused, no yes starts nothing, one model is refused"
+hasp "priced=true" "--models says how many builds are priced"
+hasp "built=true cheap,usual" "each change is built once by each named model, and both rows are read back"
+hasp "lines=2" "the report scores each model apart"
 finish

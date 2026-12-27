@@ -4,9 +4,11 @@ import { resolveClaudeModel } from "../util/claude_model.ts";
 import type { LevelRow } from "./compute.ts";
 import { ALL_CHANGES, KEPT_MIN } from "./kept.ts";
 
-export interface ChooseIn { on: boolean; pinned: { model: string; by: "person" | "project" } | null; usual: string; runnable: readonly string[]; never: readonly string[]; repoRows: readonly LevelRow[]; orgRows: readonly LevelRow[]; /** the kind predicted before the start; null or absent: not known */ kind?: string | null; /** in how many stored runs the predicted kind was the kind the run made */ agreement?: KindMatch }
+export interface ChooseIn { on: boolean; pinned: { model: string; by: "person" | "project" } | null; usual: string; runnable: readonly string[]; never: readonly string[]; repoRows: readonly LevelRow[]; orgRows: readonly LevelRow[]; /** the kind predicted before the start; null or absent: not known */ kind?: string | null; /** in how many stored runs the predicted kind was the kind the run made */ agreement?: KindMatch; /** this repository's practice builds; absent: none */ practice?: readonly PracticeBuild[] }
 export interface KindMatch { matched: number; of: number }
-export interface Choice { model: string; chosen: boolean; from: "pin" | "repository" | "organization" | "usual" | "off"; because: string; /** the predicted kind, kept on the run to be compared with what it changed */ kind?: string }
+/** One past change built again by one model (`loki practice`): whether the merged change's tests passed on it. */
+export interface PracticeBuild { change: number; model: string; built: boolean; usd: number | null }
+export interface Choice { model: string; chosen: boolean; from: "pin" | "repository" | "practice" | "organization" | "usual" | "off"; because: string; /** the predicted kind, kept on the run to be compared with what it changed */ kind?: string }
 
 /** The predicted kind is used only when it matched in at least 8 of 10 stored runs, out of no fewer than the floor. */
 export const kindAgrees = (a: KindMatch | undefined): boolean => !!a && a.of >= KEPT_MIN && a.matched * 10 >= a.of * 8;
@@ -30,12 +32,19 @@ function decide(i: ChooseIn): Choice {
   let why = `no model has ${KEPT_MIN} settled changes here yet, so the usual model is used`;
   const all = (rows: readonly LevelRow[]): LevelRow[] => rows.filter((r) => r.kind === ALL_CHANGES);
   const kind = i.kind && kindAgrees(i.agreement) ? i.kind : null;
+  const usable = (m: string): boolean => runnable.has(resolveClaudeModel(m)) && !barred(m);
   const scopes = [
     ...(kind ? [{ from: "repository", of: kind, rows: i.repoRows.filter((r) => r.kind === kind) }] as const : []),
     { from: "repository", of: null, rows: all(i.repoRows) },
     { from: "organization", of: null, rows: all(i.orgRows) },
   ] as const;
   for (const { from, of, rows } of scopes) {
+    if (from === "organization" && usual) { // practice is this repository's own, read only when its pull requests could not compare
+      const p = byPractice(i.practice ?? [], usual, usable);
+      if (p.choice) return p.choice;
+      if (p.why) why = p.why;
+      if (p.compared) break;
+    }
     const on = of ? ` on ${of.replace("user-interface", "user interface")} changes` : "";
     // a kind that cannot compare says nothing: all changes are read next, and their reason is the one given
     const cannot = (say: string): void => { if (!of) why = say; };
@@ -62,6 +71,34 @@ function decide(i: ChooseIn): Choice {
     break;
   }
   return { model: i.usual, chosen: false, from: "usual", because: why };
+}
+
+/** The same floor on paired builds: the changes judged for both the usual model and another, at least KEPT_MIN of them, and the other built at least as many.
+ *  A change only one of them built again is never counted. compared: a pair reached the floor, so a wider scope does not overrule the answer. */
+function byPractice(builds: readonly PracticeBuild[], usual: string, usable: (model: string) => boolean): { choice: Choice | null; why: string | null; compared: boolean } {
+  const of = new Map<string, Map<number, PracticeBuild>>();
+  for (const b of builds) {
+    const m = resolveClaudeModel(b.model);
+    of.set(m, (of.get(m) ?? new Map()).set(b.change, b));
+  }
+  const mine = of.get(usual), found: { model: string; per: number; built: number; pairs: number }[] = [];
+  let most = 0, compared = false;
+  for (const [model, theirs] of of) {
+    if (!mine || model === usual) continue;
+    const pairs = [...theirs.values()].filter((b) => mine.has(b.change));
+    most = Math.max(most, pairs.length);
+    if (pairs.length < KEPT_MIN) continue;
+    const base = pairs.map((b) => mine.get(b.change)!), count = (x: PracticeBuild[]): number => x.filter((b) => b.built).length;
+    const perBuilt = (x: PracticeBuild[]): number | null => (count(x) && x.every((b) => b.usd !== null) ? x.reduce((n, b) => n + b.usd!, 0) / count(x) : null);
+    const own = perBuilt(base), per = perBuilt(pairs);
+    if (count(base) > 0 && own === null) continue; // nothing can be called cheaper than a cost nobody knows
+    compared = true;
+    if (usable(model) && per !== null && count(pairs) >= count(base) && (own === null || per < own)) found.push({ model, per, built: count(pairs), pairs: pairs.length });
+  }
+  const best = found.sort((a, b) => a.per - b.per || b.built / b.pairs - a.built / a.pairs || a.model.localeCompare(b.model))[0];
+  if (best) return { choice: { model: best.model, chosen: true, from: "practice", because: `it has the lowest cost per built change ($${best.per.toFixed(2)}) among models that built at least as many of the same past changes as the usual model, ${best.built} of ${best.pairs} built in practice` }, why: null, compared };
+  if (compared) return { choice: null, why: "no model built as many of the same past changes as the usual model at a lower cost in practice, so the usual model is used", compared };
+  return { choice: null, why: most && most < KEPT_MIN ? `not enough yet (${most} of ${KEPT_MIN}) past changes practised by both models, so the usual model is used` : null, compared };
 }
 
 export const builtByLine = (c: Choice): string => `built by ${c.model} because ${c.because}`;

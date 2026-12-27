@@ -4,10 +4,11 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { armReports, evalHome, mergeResults, readCases } from "../commands/review_eval.ts";
-import { practiceDir, type PracticeJob, type PracticeRow } from "../commands/practice.ts";
+import { practiceDir, ROW_FILE, type PracticeJob, type PracticeRow } from "../commands/practice.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { usdText } from "./compute.ts";
+import type { PracticeBuild } from "./choose.ts";
 import { KEPT_MIN } from "./kept.ts";
 
 const NO_MODEL = "model not recorded";
@@ -48,6 +49,21 @@ function reviewSection(repoDir: string, repo: string | undefined): ReviewSection
   return { rows, model_not_recorded: unnamed, unconfirmed_cases: mine.filter((c) => !c.confirmed).length, cases: mine.length, say: null };
 }
 
+/** The repository's practice builds a run start compares: reviewed changes, built or not by one named model. The newest of a change and model counts. */
+export function practiceBuilds(repoDir: string, repo: string): PracticeBuild[] {
+  const dir = practiceDir(repoDir, repo), newest = new Map<string, PracticeBuild>();
+  // the jobs kept aside first, oldest first, so the job in hand overwrites them
+  for (const at of [...list(join(dir, "past")).map((p) => join(dir, "past", p)), dir]) {
+    const alone = new Set(readJson<PracticeJob>(join(at, "job.json"))?.unreviewed ?? []);
+    for (const file of list(at).filter((f) => ROW_FILE.test(f))) {
+      const row = readJson<PracticeRow>(join(at, file));
+      if (!row?.model || row.model.includes(",") || !(row.seconds > 0) || alone.has(row.number) || (row.result !== "built" && row.result !== "not_built")) continue;
+      newest.set(`${row.number} ${row.model}`, { change: row.number, model: row.model, built: row.result === "built", usd: price(row.usd) });
+    }
+  }
+  return [...newest.values()];
+}
+
 function practiceSection(repoDir: string, repo: string | undefined): PracticeSection {
   const root = join(repoDir, ".loki", "practice"), want = repo ?? originRepo(repoDir);
   const mine = want ? practiceDir(repoDir, want) : null;
@@ -58,7 +74,7 @@ function practiceSection(repoDir: string, repo: string | undefined): PracticeSec
     // the job in hand, and the ones kept aside when a later one started
     for (const at of [dir, ...list(join(dir, "past")).map((p) => join(dir, "past", p))]) {
       const alone = new Set(readJson<PracticeJob>(join(at, "job.json"))?.unreviewed ?? []);
-      for (const file of list(at).filter((f) => /^\d+\.json$/.test(f))) {
+      for (const file of list(at).filter((f) => ROW_FILE.test(f))) {
         const row = readJson<PracticeRow>(join(at, file));
         if (!row) continue;
         if (mine && dir !== mine) other++;

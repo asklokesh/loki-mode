@@ -1,10 +1,10 @@
 // The Hub's answer to "which model builds this", behind the switch choose_model. New file: montrics.ts only reads and switches.ts only holds the switch;
 // no route recorded a pick. The decider is loki-ts/src/measures/choose.ts; the record of a pick is its audit row (choose.pick), read back by run.
 //
-//   POST /v1/choose { repo, run, usual, pinned, runnable, kind? }  -> { choice, say }
+//   POST /v1/choose { repo, run, usual, pinned, runnable, kind?, practice? }  -> { choice, say }
 //   GET  /v1/choose/of?run=                                 -> { choice | null, say }
 import type { Context } from "hono";
-import { builtByLine, chooseBuilder, type Choice, type ChooseIn } from "../../../../../loki-ts/src/measures/choose.ts";
+import { builtByLine, chooseBuilder, type Choice, type ChooseIn, type PracticeBuild } from "../../../../../loki-ts/src/measures/choose.ts";
 import { kindMatch, levels, scoped, type LevelRow } from "../../../../../loki-ts/src/measures/compute.ts";
 import { checkerModels } from "../../../../../loki-ts/src/runner/router/policy.ts";
 import { lastDays, type Scope } from "../../../../../loki-ts/src/measures/types.ts";
@@ -22,6 +22,11 @@ const pinOf = (v: unknown): ChooseIn["pinned"] => {
   const p = v && typeof v === "object" ? (v as { model?: unknown; by?: unknown }) : null;
   return p && text(p.model) ? { model: text(p.model), by: p.by === "project" ? "project" : "person" } : null;
 };
+
+/** The run's own practice builds, as the checkout holds them; anything else in the list is left out. */
+const builds = (v: unknown): PracticeBuild[] =>
+  (Array.isArray(v) ? (v as (Record<string, unknown> | null)[]) : []).flatMap((x) => (x && typeof x["change"] === "number" && text(x["model"]) && typeof x["built"] === "boolean"
+    ? [{ change: x["change"], model: text(x["model"]), built: x["built"], usd: typeof x["usd"] === "number" && x["usd"] > 0 ? x["usd"] : null }] : []));
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
@@ -51,7 +56,7 @@ export function mount(ctx: RouteCtx): void {
     }
     const runnable = Array.isArray(b["runnable"]) ? b["runnable"].filter((m): m is string => typeof m === "string") : [];
     const never = Object.values(checkerModels(process.env, "claude", "")).map((m) => m.model).filter(Boolean);
-    const choice = chooseBuilder({ on, pinned: pinOf(b["pinned"]), usual, runnable, never, repoRows, orgRows, kind, agreement });
+    const choice = chooseBuilder({ on, pinned: pinOf(b["pinned"]), usual, runnable, never, repoRows, orgRows, kind, agreement, practice: builds(b["practice"]) });
     if (on) audit(db, { kind: "choose.pick", target: run, result: "ok", org: org || undefined, detail: JSON.stringify({ goal: null, work: item, run: run || null, session: null, trace_id: traceOfAct(null, `choose.pick:${run}:${Date.now()}`), choice }) });
     return c.json({ choice, say: builtByLine(choice) });
   });

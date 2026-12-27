@@ -7,6 +7,9 @@ import type { Choice } from "../../measures/choose.ts";
 import { cachedRepoMap, repoCacheDir, repoKey } from "../../engine10/cache.ts";
 import { buildRepoMap } from "../../engine10/repomap.ts";
 import { safeGit } from "../../util/safe_git.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { policyRootDir } from "../../util/run_outputs.ts";
 import { categoryOf } from "../../ship/change.ts";
 import { footprintOf } from "../../ship/footprint.ts";
 import { sameModel, startSettings, withinCeiling, type ModelPolicy } from "./policy.ts";
@@ -36,6 +39,17 @@ function predictedKind(task: string, repoDir: string): string | null {
   return fp ? categoryOf(fp.files) : null;
 }
 
+/** The practice builds of this repository, from the person's own checkout (a run in a worktree of its own holds none). Nothing on record: none is sent. */
+async function practised(repoDir: string, repo: string): Promise<unknown[]> {
+  try {
+    const root = policyRootDir(repoDir);
+    if (!repo || !existsSync(join(root, ".loki", "practice"))) return [];
+    return (await import("../../measures/evidence.ts")).practiceBuilds(root, repo);
+  } catch {
+    return [];
+  }
+}
+
 export async function chooseAtStart(o: { env: Env; provider: string; repoDir: string; runId: string; runModel: string; policy: ModelPolicy; task?: string }): Promise<Chosen> {
   const { provider, policy, runModel } = o, env = o.env as NodeJS.ProcessEnv;
   const unchanged: Chosen = { policy, env: {}, choice: null };
@@ -50,9 +64,11 @@ export async function chooseAtStart(o: { env: Env; provider: string; repoDir: st
     return { policy: { ...policy, chosen: choice }, env: {}, choice };
   };
   const kind = !pinned && o.task ? predictedKind(o.task, o.repoDir) : null;
+  const repo = githubRepoFromUrl(readOriginUrl(o.repoDir)) ?? "", practice = pinned ? [] : await practised(o.repoDir, repo);
   const body = {
     ...(kind ? { kind } : {}),
-    repo: githubRepoFromUrl(readOriginUrl(o.repoDir)) ?? "",
+    ...(practice.length ? { practice } : {}),
+    repo,
     run: o.runId,
     usual,
     pinned,
