@@ -2199,7 +2199,7 @@ printf '{"schema":"loki.v10.receipt/1","run_id":"e10-first","verdict":"VERIFIED"
 pfe="$(cd "$T/pfr" && LOKI_DIR="$T/pfr/.loki" bun "$ROOT/loki-ts/src/cli.ts" receipt files e10-other --out "$T/pfout" 2>&1)"; pfrc=$?
 [ "$pfrc" = 1 ] && case "$pfe" in *TAMPERED*) true ;; *) false ;; esac && [ -z "$(ls -A "$T/pfout")" ] && [ ! -e "$T/pfr/.loki/runs/e10-other/proof" ] && ok "F849 a receipt that is not this run's own gets no proof page" || bad "F849 copied receipt: exit $pfrc: $pfe"
 # The workflow has no bun on PATH, so the command goes through autonomy/loki: it must know the subcommand.
-grep -Eq '^        list\|show\|.*\|files\)$' "$ROOT/autonomy/loki" && ok "F849 loki receipt files is known without bun on PATH" || bad "F849 autonomy/loki does not hand receipt files to the engine"
+grep -Eq '^        list\|show\|.*\|files(\|[a-z]+)*\)$' "$ROOT/autonomy/loki" && ok "F849 loki receipt files is known without bun on PATH" || bad "F849 autonomy/loki does not hand receipt files to the engine"
 grep -q 'name: loki-proof' "$ROOT/.github/workflows/loki-verify-pr.yml" && grep -q 'name: loki-proof' "$ROOT/.github/workflows/loki-issue-to-pr.yml" && ok "F849 both workflows upload the loki-proof artifact and never write it to the branch" || bad "F849 workflows lack the loki-proof upload"
 
 # D1 (honest label, one rule for every reader of a stored word): a receipt of the old shape (no proof key) whose word is VERIFIED and whose not_proven holds a
