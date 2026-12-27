@@ -7,9 +7,10 @@
 //   A file has a Read mark, generated and moved files fold, a tap on a line number opens a remark (a second tap makes a range), and ReviewEnd stands at the end.
 //   pr.short is the word on a phone ("Pull request"). Unified by default, side by side from 1440 px by a switch; quiet stretches fold ("Show 20 more lines").
 // PromiseList {items: {text, state: "proven"|"not"|"failed"|"unchecked"}[]}   the promises of a piece of work, the ones not proven first, each with its mark and word.
+// RunMarks {source, run, tick?}: why Loki was held, and a person's right or wrong on it and on each reviewer note. The same marks as `loki improve mark`; no mark moves a label.
 // TraceTimeline {source, run, tick?}, TraceView {t, runId}: the bars of a run's spans on one scale (agent, model call, outside act).
 import { Fragment, lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { getRunTrace, HttpError, type RunTrace } from "../api";
+import { getRunTrace, getRunWhy, HttpError, postRunMark, type RunTrace, type RunWhy } from "../api";
 import { useStops } from "../lib/data";
 import { getEnvOfRun } from "../lib/envs";
 import { safeHttpsHref } from "../lib/model";
@@ -449,4 +450,37 @@ export function TraceTimeline({ source, run, tick }: { source: string; run: stri
   if (error) return <ErrorNote title="The trace could not be read" what={error} />;
   if (!t) return <Loading what="Reading the trace" rows={2} />;
   return <>{env ? <p className="lk-sm lk-f2">{env}</p> : null}<TraceView t={t} runId={run} mayStop={mayStop} /></>;
+}
+
+/* ---------- marks ---------- */
+export function MarksView({ why, busy, onMark }: { why: RunWhy; busy: boolean; onMark: (item: "blame" | number, mark: "right" | "wrong") => void }) {
+  if (!why.local) return <p className="lk-f2 lk-sm">{why.say}</p>;
+  if (!why.blame && !why.findings.length) return <p className="lk-f2 lk-sm">There is nothing to mark: nothing held this run, and the reviewer left no note.</p>;
+  const press = (item: "blame" | number, now: "right" | "wrong" | null, about: string): ReactNode => why.can_mark ? (
+    <div className="lk-line">
+      {(["right", "wrong"] as const).map((m) => <Button key={m} small active={now === m} aria-pressed={now === m} disabled={busy} aria-label={`${m === "right" ? "Right" : "Wrong"}: ${about}`} onClick={() => onMark(item, m)}>{m === "right" ? "Right" : "Wrong"}</Button>)}
+      {now ? <span className="lk-f2 lk-sm">Marked {now}</span> : null}
+    </div>) : now ? <p className="lk-f2 lk-sm">Marked {now}</p> : null;
+  const a = why.agreement;
+  return (
+    <div data-testid="run-marks">
+      {why.blame ? <><p>{why.blame.say}</p>{press("blame", why.blame.mark, "why it was held")}</> : null}
+      {why.findings.map((f) => <Fragment key={f.n}><p className="lk-sm">Reviewer note {f.n}: {f.say}</p>{press(f.n, f.mark, `reviewer note ${f.n}`)}</Fragment>)}
+      <p className="lk-f3 lk-sm">Marked right in this repository: {a.blame.right} of {a.blame.n} reasons, {a.findings.right} of {a.findings.n} reviewer notes. A mark never changes a label.</p>
+    </div>
+  );
+}
+export function RunMarks({ source, run, tick }: { source: string; run: string; tick?: unknown }) {
+  const [why, setWhy] = useState<RunWhy | null>(null), [error, setError] = useState<string | null>(null), [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    getRunWhy(source, run).then((w) => { if (live) setWhy(w); }, (e: unknown) => { if (live && !(e instanceof HttpError && e.status === 404)) setError(sentence(e)); });
+    return () => { live = false; };
+  }, [source, run, tick]);
+  const onMark = (item: "blame" | number, mark: "right" | "wrong"): void => {
+    setBusy(true); setError(null);
+    postRunMark(source, run, item, mark).then(setWhy, (e: unknown) => setError(sentence(e))).finally(() => setBusy(false));
+  };
+  return <>{why ? <MarksView why={why} busy={busy} onMark={onMark} /> : null}{error ? <ErrorNote what={error} /> : null}</>;
 }
