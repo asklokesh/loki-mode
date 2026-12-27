@@ -4,6 +4,11 @@ import { catalogModelIds, catalogTierRank, roleModel } from "../../util/claude_m
 import { hubHeaders, namedHub } from "../../util/credential_env.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../../util/engine_origin.ts";
 import type { Choice } from "../../measures/choose.ts";
+import { cachedRepoMap, repoCacheDir, repoKey } from "../../engine10/cache.ts";
+import { buildRepoMap } from "../../engine10/repomap.ts";
+import { safeGit } from "../../util/safe_git.ts";
+import { categoryOf } from "../../ship/change.ts";
+import { footprintOf } from "../../ship/footprint.ts";
 import { sameModel, startSettings, withinCeiling, type ModelPolicy } from "./policy.ts";
 
 type Env = Record<string, string | undefined>;
@@ -18,7 +23,20 @@ function pinOf(env: Env, adapter: string, policy: ModelPolicy): { model: string;
   return byPerson ? { model, by: "person" } : null;
 }
 
-export async function chooseAtStart(o: { env: Env; provider: string; repoDir: string; runId: string; runModel: string; policy: ModelPolicy }): Promise<Chosen> {
+/** The kind this task is likely to make, from the files it points at; null when that cannot be read, and for a bare reference, which names no file.
+ *  The repository map is the one intake reads next (same cache, keyed by the HEAD tree), so it is walked once for both. No model call. */
+function predictedKind(task: string, repoDir: string): string | null {
+  if (!/\s/.test(task.trim())) return null;
+  let map: (() => ReturnType<typeof buildRepoMap>) | undefined;
+  try {
+    const tree = safeGit(repoDir, ["rev-parse", "HEAD^{tree}"], { stdio: ["ignore", "pipe", "ignore"] }).trim();
+    map = () => cachedRepoMap(repoCacheDir(repoKey(null, repoDir)), tree, () => buildRepoMap(repoDir));
+  } catch { /* no commit yet: walked without the cache */ }
+  const fp = footprintOf(task, repoDir, map);
+  return fp ? categoryOf(fp.files) : null;
+}
+
+export async function chooseAtStart(o: { env: Env; provider: string; repoDir: string; runId: string; runModel: string; policy: ModelPolicy; task?: string }): Promise<Chosen> {
   const { provider, policy, runModel } = o, env = o.env as NodeJS.ProcessEnv;
   const unchanged: Chosen = { policy, env: {}, choice: null };
   if (env["LOKI_CONTROL"] === "0" && !env["LOKI_CONTROL_URL"]) return unchanged;
@@ -31,7 +49,9 @@ export async function chooseAtStart(o: { env: Env; provider: string; repoDir: st
     const choice: Choice = { model: usual, chosen: false, from: "usual", because };
     return { policy: { ...policy, chosen: choice }, env: {}, choice };
   };
+  const kind = !pinned && o.task ? predictedKind(o.task, o.repoDir) : null;
   const body = {
+    ...(kind ? { kind } : {}),
     repo: githubRepoFromUrl(readOriginUrl(o.repoDir)) ?? "",
     run: o.runId,
     usual,

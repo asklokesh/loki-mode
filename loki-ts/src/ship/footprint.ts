@@ -5,9 +5,9 @@ import { selectRelevantFiles, MAX_RELEVANT_FILES } from "../engine10/relevant_fi
 export interface Footprint { files: string[] }
 
 /** null when nothing can be read or no file is picked: an unknown footprint never counts as "meets nothing". No model call. */
-export function footprintOf(task: string, repoDir: string): Footprint | null {
+export function footprintOf(task: string, repoDir: string, map: () => ReturnType<typeof buildRepoMap> = () => buildRepoMap(repoDir)): Footprint | null {
   try {
-    const files = selectRelevantFiles(task, buildRepoMap(repoDir), MAX_RELEVANT_FILES, repoDir);
+    const files = selectRelevantFiles(task, map(), MAX_RELEVANT_FILES, repoDir);
     return files.length ? { files: files.sort() } : null;
   } catch {
     return null;

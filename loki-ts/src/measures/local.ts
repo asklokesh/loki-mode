@@ -15,7 +15,7 @@ import { readResult } from "../../../packages/control-plane/src/server/integrity
 import { appFolders, groupOf, hiddenRun, waitingOf } from "../../../packages/control-plane/src/server/routes/work.ts";
 import { currentLabel } from "../engine10/types.ts";
 import { wideOfChange } from "../wide/types.ts";
-import { causeOf, kindOfRun, rowsOf } from "./compute.ts";
+import { causeOf, kindOfRun, routingOfRun, rowsOf } from "./compute.ts";
 import { settledOf, stayedOf } from "./kept.ts";
 import { runSpans, readerReads, stageRows, type PieceTimes, type RunStep, type RunTime, type StageCost, type StageSpan, type StagesAnswer } from "./stages.ts";
 import { lastDays, type Deploy, type Facts, type Piece, type Pr, type Try } from "./types.ts";
@@ -47,6 +47,8 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
       model: row.model, person: personOfRun(row), usd: row.costUsd, partial_usd: row.partialUsd, agent_sessions: row.totalSessions, trace_id: row.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null };
     piece.tries.push(t);
     piece.kind = kindOfRun(evs.filter((e) => e.stage === "verify").map((e) => e.data));
+    delete piece.predicted; delete piece.moved; // the newest run's own, like the kind
+    Object.assign(piece, routingOfRun(evs));
     piece.title = title ?? row.issueRef ?? row.runId;
     piece.goal_id = row.goalId ?? wideOfChange(row.changeId) ?? piece.goal_id;
     const app = appOf(here, row.originRepo);

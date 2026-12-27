@@ -65,6 +65,7 @@ const levelLines = (a: LevelsAnswer): string[] => [
   "",
   ...a.rows.map((r) => `${r.model}, ${kindName(r.kind)}: ${r.kept_text}${r.enough ? `; cost per kept change ${r.cost_per_kept}` : ""}${r.would_choose ? "; Loki would choose it" : ""}`),
   "",
+  ...(a.kind_match ? [a.kind_match] : []),
   a.note,
 ];
 
