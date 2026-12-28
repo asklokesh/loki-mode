@@ -2,7 +2,7 @@
 // Hermetic: a throwaway HOME, a throwaway database and repository, a stand-in `loki` that prints a plan. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun look-and-app.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
@@ -24,7 +24,19 @@ const leg = async (name: string, f: () => void | Promise<void>): Promise<void> =
 const bin = join(T, "loki-stand-in");
 mkdirSync(T, { recursive: true });
 writeFileSync(join(T, "plan.json"), "{}");
-writeFileSync(bin, `#!/usr/bin/env bash\necho "$*" >> "${T}/asked"; case "$2" in plan) cat "${T}/plan.json"; [ -f "${T}/next.json" ] && mv "${T}/next.json" "${T}/plan.json"; exit 0;; to) echo "Put build abc1234 in $3." ;; rollback) bun "${T}/held.ts"; echo "Rollback of staging: the repository was asked"; echo "  merge the change there"; exit 1 ;; esac\n`);
+writeFileSync(bin, `#!/usr/bin/env bash\necho "$*" >> "${T}/asked"; case "$2" in plan) cat "${T}/plan.json"; [ -f "${T}/next.json" ] && mv "${T}/next.json" "${T}/plan.json"; exit 0;; to) echo "Put build abc1234 in $3."; bun "${T}/moved.ts" "$3" "$7" "$9" ;; program) bun "${T}/program.ts" "$@" ;; rollback) echo "Rollback of staging: the repository was asked"; echo "  merge the change there"; bun "${T}/held.ts"; exit 1 ;; esac\n`);
+// The real command ends by naming its signed record. Exercise missing, unrelated and unsigned records too.
+writeFileSync(join(T, "moved.ts"), `const { appendShip, shipFile } = await import(${JSON.stringify(join(ROOT, "loki-ts/src/ship/ledger.ts"))}), { recordDir, repoId } = await import(${JSON.stringify(join(ROOT, "loki-ts/src/util/repo_record.ts"))});
+const fs = await import("node:fs"), dir = recordDir(repoId(process.cwd()).key), [environment, commit, who] = process.argv.slice(2);
+fs.mkdirSync(dir, { recursive: true });
+const what = fs.readFileSync("${T}/outcome", "utf8"), id = "ship-test-" + Date.now(), statement = "deploys/" + id + ".json";
+const line = { id, kind: "deploy", at: new Date().toISOString(), target: "web", environment, commit, by: null,
+  data: { end: what === "started" ? "started" : "accepted", asked_by: who, statement, rehearsal: what === "rehearsal", now: { state: "live", commit: what === "other" ? "badcafe" : commit, healthy: true, url: null } } };
+if (what === "unsigned") fs.appendFileSync(shipFile(dir), JSON.stringify({ v: 1, ...line }) + "\\n");
+else if (what !== "missing") appendShip(dir, line);
+console.log("  statement: " + dir + "/" + (what === "unrelated" ? "deploys/another.json" : statement));\n`);
+const outcome = (what: string): void => writeFileSync(join(T, "outcome"), what);
+outcome("accepted");
 chmodSync(bin, 0o755);
 const row = (extra: Record<string, unknown> = {}) => ({ target: "web", environment: "staging", provider: "standin", commit: "abc1234", keys_from: null, ok: true, changes: ["one file would change"], note: "", ...extra });
 const plan = (rows: unknown[]): void => writeFileSync(join(T, "plan.json"), JSON.stringify({ plans: rows }));
@@ -135,12 +147,99 @@ await leg("a plan that cannot work carries what is missing and the next step, wi
   const j = (await (await at("/v1/ship/plan?target=web&environment=staging")).json()) as { plans: { blocked: string[]; next: string }[] };
   eq([j.plans[0]!.blocked, j.plans[0]!.next], [["this build is not on preview yet"], "preview"], "blocked");
 });
+await leg("a command saying success needs its own signed end for this build, and a rehearsal never reports a live build", async () => {
+  plan([row()]);
+  const { digest } = await (await at("/v1/ship/plan?target=web&environment=staging")).json() as { digest: string };
+  const move = async () => {
+    const r = await at("/v1/ship/to", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: repositories(repo, null)[0]!.key, target: "web", environment: "staging", digest }) });
+    const j = await r.json() as { code?: string; say?: string };
+    return [r.status, j.code ?? j.say];
+  };
+  for (const what of ["missing", "unsigned", "started", "unrelated", "other"]) {
+    outcome(what);
+    eq(await move(), [409, "outcome_unknown"], what);
+  }
+  outcome("rehearsal");
+  eq(await move(), [200, "The rehearsal in staging went through. Nothing left this machine."], "local only");
+  outcome("accepted");
+});
+await leg("a cross-repository production move needs its own confirmation and respects a Hub stop", async () => {
+  const asked = (confirm?: string) => at("/v1/ship/program", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ repo: repositories(repo, null)[0]!.key, program: "orders", target: "web", environment: "production", confirm }) });
+  const before = readFileSync(join(T, "asked"), "utf8");
+  sq.query("insert into stops (id, kind, target, stopped_at, stopped_by) values ('ship-program', 'all', '', '2026-01-01', 'owner')").run();
+  try {
+    eq([(await asked()).status, (await asked("staging")).status], [400, 400], "confirmation");
+    const held = await asked("production");
+    eq([held.status, ((await held.json()) as { code: string }).code], [409, "stopped"], "Hub stop");
+    eq(readFileSync(join(T, "asked"), "utf8"), before, "no command was asked");
+  } finally { sq.query("delete from stops where id = 'ship-program'").run(); }
+});
+await leg("workspace moves bind the reviewed statement and confirm the exact signed result in each direction", async () => {
+  const { appendShip } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts")), { recordDir } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const key = repositories(repo, null)[0]!.key, proof = "b".repeat(64), program = "cart", dir = recordDir(key);
+  const base = { program, target: "web", environment: "staging", repo: key };
+  const ask = async (rollback: boolean, composite_sha256?: string) => {
+    let res = await at("/v1/ship/program", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...base, composite_sha256, rollback, reason: "Review" }) });
+    for (let i = 0; i < 100 && res.status === 202; i++) {
+      const { id } = await res.json() as { id: string };
+      await Bun.sleep(30); res = await at("/v1/ship/program/" + id);
+    }
+    return { status: res.status, body: await res.json() as { code?: string; error?: string; move?: { rehearsal?: boolean } } };
+  };
+  appendShip(dir, { id: "ship-workspace", at: new Date().toISOString(), kind: "program", commit: null, target: "web", environment: "staging", by: "owner",
+    data: { program, composite_sha256: proof, order: [".", "web"], moved: [], rolled_back: [], ok: true, reverse: false, rehearsal: true, waits: null } });
+  const before = readFileSync(join(T, "asked"), "utf8");
+  for (const back of [false, true]) for (const stale of [undefined, "", "a".repeat(64), proof.slice(0, 12)]) {
+    const r = await ask(back, stale);
+    eq([r.status, r.body.code], [409, "program_changed"], "the reviewed statement is required");
+  }
+  eq(readFileSync(join(T, "asked"), "utf8"), before, "no stale request started");
+  // Only the local test command runs. Its signed record and what it prints can disagree.
+  writeFileSync(join(T, "program.ts"), `const { appendShip } = await import(${JSON.stringify(join(ROOT, "loki-ts/src/ship/ledger.ts"))});
+const args = process.argv.slice(2), flag = (name) => args[args.indexOf(name) + 1], back = args.includes("--rollback");
+if (!args.includes("--require-workspace-digest") || flag("--sha256") !== "${proof}") process.exit(3);
+const what = (await import("node:fs")).readFileSync("${T}/outcome", "utf8"), id = "ship-p-" + Date.now();
+const order = back ? ["web", "."] : [".", "web"], steps = order.map((step, i) => ({ step, ship_id: "ship-" + i, end: back ? "rolled back" : "accepted", say: [] }));
+const facts = { program: args[2], composite_sha256: flag("--sha256"), order, rehearsal: true, ok: true, waits: null };
+if (what === "incomplete") steps.pop();
+if (what === "no-output") process.exit(0);
+const signed = steps.map((x) => ({ step: x.step, ship: x.ship_id, end: x.end }));
+const target = flag("--target"), environment = flag("--environment");
+if (what !== "missing") appendShip(${JSON.stringify(dir)}, { id, at: new Date().toISOString(), kind: "program", target, environment, commit: null, by: flag("--by"),
+  data: { ...facts, reverse: back, moved: back ? [] : signed, rolled_back: back ? signed : [], ...(what === "started" ? { end: "started" } : {}) } });
+if (what === "step") steps[0].ship_id = "other";
+console.log(JSON.stringify({ ...facts, target, environment, rehearsal: what !== "invented-live", move_id: what === "other" ? "ship-workspace" : id, moved: back ? [] : steps, rolled_back: back ? steps : [], refused: [] }));
+`);
+  for (const what of ["missing", "started", "other", "step", "invented-live", "incomplete", "no-output"]) {
+    outcome(what);
+    const r = await ask(false, proof);
+    eq([r.status, r.body.error?.includes("could not be confirmed"), r.body.move], [409, true, undefined], "no success for " + what);
+  }
+  outcome("accepted");
+  for (const back of [false, true]) {
+    const r = await ask(back, proof);
+    eq([r.status, r.body.move?.rehearsal], [200, true], "signed " + (back ? "rollback" : "move"));
+  }
+});
+await leg("even an unchanged plan cannot move the wrong build or a production build whose checks or approval are missing", async () => {
+  const count = () => readFileSync(join(T, "asked"), "utf8").split("\n").filter((s) => s.startsWith("deploy to")).length;
+  const before = count();
+  for (const changes of [{ target: "other" }, { environment: "staging" }, { next: "yes" }, { blocked: ["staging is not healthy"] }, { unsupported: true }, { there: true }, { ok: false }]) {
+    plan([row({ environment: "production", ...changes })]);
+    const { digest } = await (await at("/v1/ship/plan?target=web&environment=production")).json() as { digest: string };
+    const r = await at("/v1/ship/to", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: repositories(repo, null)[0]!.key, target: "web", environment: "production", digest, confirm: "production" }) });
+    eq([r.status, count()], [409, before], JSON.stringify(changes));
+  }
+});
 await leg("a move that waits for a person to look is no refusal: the page gets a yes that says what waits, and only a line of this move says so", async () => {
   const ledger = join(ROOT, "loki-ts/src/ship/ledger.ts"), rec = join(ROOT, "loki-ts/src/util/repo_record.ts"), who = "owner";
   const held = (unseen: boolean): void => writeFileSync(join(T, "held.ts"), `const { appendShip } = await import(${JSON.stringify(ledger)}), { recordDir, repoId } = await import(${JSON.stringify(rec)});
 const dir = recordDir(repoId(process.cwd()).key);
 (await import("node:fs")).mkdirSync(dir, { recursive: true });
-appendShip(dir, { id: "ship-back-" + Date.now(), kind: "rollback", at: new Date().toISOString(), target: "web", environment: "staging", commit: "abc1234", by: ${JSON.stringify(who)}, data: { end: "held", rolled_back: { ok: false, unseen: ${unseen} } } });\n`);
+const id = "ship-back-" + Date.now(), statement = "deploys/" + id + ".json";
+appendShip(dir, { id, kind: "rollback", at: new Date().toISOString(), target: "web", environment: "staging", commit: "abc1234", by: ${JSON.stringify(who)}, data: { statement, end: "held", rolled_back: { ok: false, unseen: ${unseen} } } });
+console.log("  statement: " + dir + "/" + statement);\n`);
   const take = async (): Promise<[number, unknown, unknown]> => { const r = await at("/v1/ship/rollback", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: repositories(repo, null)[0]!.key, target: "web", environment: "staging", reason: "the app is slow" }) }), j = (await r.json()) as Record<string, unknown>; return [r.status, j["waits"] ?? false, j["say"] ?? j["error"]]; };
   held(true); eq(await take(), [200, true, "Rollback of staging: the repository was asked. Merge the change there."], "waits for a merge");
   held(false); eq((await take()).slice(0, 2), [409, false], "one that did not work is still refused");
@@ -185,6 +284,70 @@ await leg("patch 13.23.1: a change that is not merged has no take back button, a
   const { doorsShown } = await import(join(ROOT, "packages/control-plane/ui/src/components/AppDoor.tsx"));
   const doors = [{ target: "web", open: null, actions: [{ id: "put_live" }, { id: "take_back" }] }], ids = (o: boolean, n: boolean) => doorsShown(doors, o, n)[0]!.actions.map((a: { id: string }) => a.id);
   eq([ids(false, true), ids(false, false), ids(true, false)], [["put_live"], ["put_live", "take_back"], []], "buttons");
+});
+await leg("recovery separates local service health from the current application's own report", async () => {
+  const { appendShip, newShipId, shipFile } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { deliveryIo } = await import(cp("server/routes/ship.ts"));
+  const { recordDir } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const key = repositories(repo, null)[0]!.key, dir = recordDir(key), run = deliveryIo.run;
+  const program = "checkout", environment = "staging", target = "orders", proof = "6".repeat(64), move = newShipId(new Date());
+  const row = (id: string, add: object = {}) => appendShip(dir, { id, at: new Date().toISOString(), kind: "program", commit: null,
+    target, environment, by: "owner", data: { program, composite_sha256: proof, order: ["."], moved: [], rolled_back: [],
+      ok: false, reverse: false, rehearsal: true, observations: [{ file: "private-path" }], ...add } });
+  row(move);
+  const url = "/v1/ship/plan?" + new URLSearchParams({ repo: key, target, environment, move });
+  const totals = { expected: 3, settled: 1, pending: 2, failed: 0, duplicate: 0, unknown: 0 };
+  const report = { environment, move_id: move, source: "operator_report", state: "outstanding", max_age_s: 60,
+    file: "private-path", reason: "private-log", observed_at: new Date().toISOString(), boundary_sha256: "c".repeat(64), totals };
+  const plan = { mode: "local_review", program, authorized: false, target, environment, signed_verdict: "VERIFIED",
+    outcome: "VERIFIED", rehearsal: true, ok: false, refused: ["private-log"], composite_sha256: proof, reconciliation: [report] };
+  let calls = 0, reply: Record<string, unknown> & { ok: boolean } = plan, interleave = false;
+  deliveryIo.run = async (argv: string[], folder: string) => {
+    calls++;
+    eq(folder, repo, "owner folder");
+    eq(argv, [bin, "deploy", "program", program, "--plan", "--target", target, "--environment", environment,
+      "--sha256", proof, "--require-workspace-digest", "--json"], "only a pinned review");
+    if (interleave) row(newShipId(new Date()), { end: "started" });
+    return { exit: reply.ok ? 0 : 1, stdout: JSON.stringify(reply), stderr: "private-log" };
+  };
+  try {
+    const history = await (await at("/v1/ship/history")).text();
+    eq([history.includes('"effects_required":true'), history.includes("private-path")], [true, false], "only a flag in history");
+    const programRow = (JSON.parse(history).repos as { repo: string; programs: { id: string; titles: Record<string, string> }[] }[])
+      .find(r => r.repo === key)?.programs.find(p => p.id === move);
+    eq(programRow?.titles["."], "repo", "the home step uses the local name");
+    for (const bad of [url + "&move=old", url.replace(move, "unknown"), url.replace("staging", "production")])
+      eq((await at(bad)).ok, false, "no fallback to a different plan");
+    eq(calls, 0, "no invalid call");
+    const res = await at(url), text = await res.text();
+    eq([res.status, res.headers.get("cache-control")?.includes("no-store"), text.includes("private-")], [200, true, false], "private result");
+    eq([JSON.parse(text).plan_passed, JSON.parse(text).totals], [false, totals], "two pending despite service rollback");
+    const clear = { ...report, state: "observed_clear", totals: { ...totals, settled: 3, pending: 0 } };
+    for (const bad of [{ target: "old" }, { authorized: true }, { composite_sha256: "0".repeat(64) },
+      { reconciliation: [report, report] }, { reconciliation: [{ ...clear, environment: "preview" }] },
+      { reconciliation: [{ ...report, move_id: newShipId(new Date()) }] }, { reconciliation: [{ ...report, observed_at: new Date(0).toISOString() }] },
+      { reconciliation: [{ ...report, boundary_sha256: null }] }, { ok: true, refused: [] },
+      { reconciliation: [{ ...report, totals: { ...totals, pending: 0 } }] }]) {
+      reply = { ...plan, ...bad };
+      eq((await at(url)).status, 409, "stale, contradictory or unrelated report");
+    }
+    reply = { ...plan, reconciliation: [clear] };
+    eq((await (await at(url)).json() as { plan_passed: boolean }).plan_passed, false, "a settled report cannot release a separate hold");
+    reply = { ...reply, ok: true, refused: [] };
+    eq((await (await at(url)).json() as { plan_passed: boolean }).plan_passed, true, "new plan read");
+    interleave = true;
+    eq((await at(url)).status, 409, "newer start during read");
+    const n = calls;
+    eq([(await at(url)).status, calls], [409, n], "no old result after a newer start");
+    interleave = false;
+    const log = shipFile(dir);
+    appendFileSync(log, JSON.stringify({ v: 1, id: newShipId(new Date()), at: new Date().toISOString(), kind: "program",
+      commit: null, target, environment, by: "unsigned", data: { program } }) + "\n");
+    const later = newShipId(new Date());
+    row(later);
+    const newer = url.replace(move, later);
+    eq([(await at(newer)).status, calls], [409, n], "an unsigned event invalidates a later read for that same target");
+  } finally { deliveryIo.run = run; }
 });
 void hub.stop(true);
 console.log(lines.join("\n"));

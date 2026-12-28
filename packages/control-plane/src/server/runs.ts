@@ -546,6 +546,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
   const sealAcc = evs.findLast((e) => e.type === "stage.completed" && e.stage === "seal")?.data as Record<string, unknown> | undefined;
   const proofEv = evs.findLast((e) => e.type === "proof.rerun")?.data as Record<string, unknown> | undefined;
   const intakeAcc = evs.find((e) => e.type === "stage.completed" && e.stage === "intake")?.data as Record<string, unknown> | undefined;
+  const accSource = sealAcc?.issue_acceptance_source ?? (intakeAcc?.spec_sha256 ? "spec" : proofEv?.source);
   const accRows: Record<string, unknown>[] = Array.isArray(sealAcc?.issue_acceptance) ? (sealAcc!.issue_acceptance as Record<string, unknown>[]) : Array.isArray(proofEv?.statuses) ? (proofEv!.statuses as Record<string, unknown>[]) : Array.isArray(intakeAcc?.issue_acceptance) ? (intakeAcc!.issue_acceptance as unknown[]).map((l): Record<string, unknown> => ({ line: String(l), status: "waiting" })) : [];
   const acceptance = accRows.map((x) => ({ line: String(x.line ?? ""), status: x.status === "met" ? "met" : x.status === "unmet" ? "unmet" : "waiting", checks: typeof x.checks === "number" ? x.checks : 0, reason: typeof x.reason === "string" ? x.reason : null }));
   const splitNote = splitNoteView(evs); // #815
@@ -564,7 +565,7 @@ export function runDetail(db: Db, sourceId: string, runId: string) {
     not_proven: notProven, not_proven_plain: textOnly ? textOnlyPlain(plainLines) : plainLines, // #746: one plain sentence per line, the raw line kept
     ...saidToPerson(db, sourceId, runId),
     ...(intakeAcc?.["source"] === "text" && typeof intakeAcc["task"] === "string" && intakeAcc["task"].trim() ? { asked: intakeAcc["task"].slice(0, 20_000) } : {}), // CLEAN-TITLE: a free-text run's whole request, shown under its title ("What was asked")
-    acceptance, acceptance_source: (sealAcc?.issue_acceptance_source ?? proofEv?.source) === "plan" ? "plan" : "issue", proof, ...(promise ? { promise } : {}), ...(reading ? { reading } : {}), ...(splitNote ? { split_note: splitNote } : {}),
+    acceptance, acceptance_source: accSource === "spec" || accSource === "plan" ? accSource : "issue", proof, ...(promise ? { promise } : {}), ...(reading ? { reading } : {}), ...(splitNote ? { split_note: splitNote } : {}),
     ...(() => { const cf = continuedFrom(intakeAcc); return cf ? { continued_from: cf } : {}; })(), // Hub: a continued attempt's carry-over (key only when recorded)
     reading_order: readingOrderView(evs),
     review_since: reviewSinceView(evs),

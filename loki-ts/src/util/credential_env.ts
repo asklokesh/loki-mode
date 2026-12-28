@@ -53,13 +53,13 @@ function hookRemoval(): void {
   }
 }
 /** A private folder (mkdtemp, mode 700) under the run's LOKI_RUN_TMP when that is a real directory, else the OS temp dir, removed by exact path
- *  when this process exits or takes SIGTERM (the same handlers as the gh config folder below). null on failure. */
-export function ownedTempDir(prefix: string, env: NodeJS.ProcessEnv = process.env): string | null {
+ *  when this process exits or takes SIGTERM. A caller that drains its worker on signals can defer removal to exit. null on failure. */
+export function ownedTempDir(prefix: string, env: NodeJS.ProcessEnv = process.env, removeAt: "signal" | "exit" = "signal"): string | null {
   const runTmp = env["LOKI_RUN_TMP"] ?? "", root = runTmp !== "" && isDir(runTmp) ? runTmp : tmpdir();
   let d: string;
   try { d = mkdtempSync(join(root, prefix)); } catch { return null; }
-  ownedDirs.add(d);
-  hookRemoval();
+  if (removeAt === "exit") process.once("exit", () => { try { rmSync(d, { recursive: true, force: true }); } catch { /* best effort */ } });
+  else { ownedDirs.add(d); hookRemoval(); }
   return d;
 }
 

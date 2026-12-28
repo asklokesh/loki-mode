@@ -17,9 +17,44 @@ From 11.4.0, `loki start`, `loki "<task>"`, `loki owner/repo#N` and `loki quick`
 
 ## Exit codes
 
-The exit code of every command is listed in `docs/exit-codes.md`. Two things are kept as they are for compatibility:
+Use the [command-specific exit codes](exit-codes.md). A durable engine run maps
+terminal failures to 20. Receipt checks, diff checks, fast scans and pull
+request reviews keep their own codes.
 
-- `loki run` (deprecated alias of `loki start <issue-ref>`) exits 1 on an unknown option, not 64.
-- `loki start` without `LOKI_DURABLE_STATE=1` has no finer run-outcome signal than 0 versus nonzero.
+Bare `loki verify` selects the latest run receipt when available. For a diff,
+use `loki verify --base REF --json`. An empty diff normally exits 3. For a
+receipt, use `loki verify e10-ID --json`. A named missing receipt exits 2,
+while `loki receipt verify e10-ID` returns 66 before checking it.
 
-An empty diff has a distinct exit code only for `loki verify` (3). `loki quick`, `loki start` and `loki run` do not define one.
+## A passing project can still miss a regression
+
+Use `loki verify --base main --no-llm --explain` on a clean checkout to see
+how many test files Loki considered. The standalone Node check compares
+supported, unchanged tests that directly import the changed code and run
+under the plain Node test runner. A newly failing assertion can block the
+change. A check that stops running, a comparison Loki cannot reproduce or
+more direct matches than it can check may require review.
+
+Two failures at the same assertion can have different causes. Indirect
+callers, custom runners and untested customer requirements may escape this
+check. Run the affected package suites and an independent example of the
+requested outcome. A test for a positive balance cannot establish that the
+balance equals the amount the customer is owed.
+
+## A requirements file can change outside Git
+
+A standalone `loki verify --base main` checks `.loki/spec/spec.lock` when
+present. The lock and its source can both be ignored by Git. Repeat the
+check after upgrading. Older evidence did not record their identity.
+A change to a tracked lock needs separate review.
+
+Use `loki spec status --json` to compare the reviewed file. In a new lock
+even a formatting edit can set `source_changed` to true while no named
+requirement changes. A null value means an older lock covers named
+requirements only. A failure to read the source, lock or comparison needs
+attention. A saved report can describe an earlier run.
+
+After confirming the intended requirements, `loki spec sync` records a new
+baseline. Keep the earlier record for audit. A local lock checks for drift
+between observations. It cannot establish authorship, detect every transient
+edit or prove that the software meets the requirement.

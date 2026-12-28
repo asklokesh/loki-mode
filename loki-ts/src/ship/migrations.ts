@@ -99,6 +99,7 @@ export interface MigrationProof {
   before: string;
   after_reversal: string | null;
   after?: string; // the copy with the migrations on it: the real database is the same only while nobody has written to it since the snapshot
+  catalog?: { before: string; after: string };
 }
 const rowsIn = (f: DatabaseFacts): number => Object.values(f).reduce((n, t) => n + t.rows, 0);
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
@@ -123,6 +124,7 @@ export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapsh
   const copy = await db.copyOf(p, snapshot);
   try {
     const start = await db.facts(p, copy);
+    const catalog = await db.catalog?.(p, copy);
     const proof: MigrationProof = { proven: false, sha256: migrationsSha(m), names: m.map((x) => x.name), forward: { ok: false, note: "" }, reversal: { ok: false, note: "not run" }, tables: Object.keys(start).length, rows: rowsIn(start), before: digest(start), after_reversal: null };
     const up = await runAll(db, p, copy, forward(m));
     proof.forward = { ok: up === null, note: up ?? "ran on the copy" };
@@ -131,8 +133,10 @@ export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapsh
     if (down) return { ...proof, reversal: { ok: false, note: down } };
     const back = await db.facts(p, copy);
     const diff = factsDiff(start, back);
+    if (catalog && catalog !== await db.catalog?.(p, copy)) diff.push("the database catalog changed");
     if (diff.length) return { ...proof, after_reversal: digest(back), reversal: { ok: false, note: `it does not bring the data back: ${diff.slice(0, 5).join("; ")}` } };
     const again = await runAll(db, p, copy, forward(m));
+    if (again === null && catalog && db.catalog) proof.catalog = { before: catalog, after: await db.catalog(p, copy) };
     const reversal = again ? { ok: false, note: `after it the migration does not run again: ${again}` } : { ok: true, note: `brought back ${proof.tables} tables and ${proof.rows} rows as they were` };
     return { ...proof, proven: again === null, after_reversal: digest(back), ...(again === null ? { after: digest(await db.facts(p, copy)) } : {}), reversal };
   } finally {
@@ -164,32 +168,42 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
 const otherColumns = (before: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys({ ...before, ...now }).filter((t) => before[t]?.schema !== now[t]?.schema);
 
 export interface DataBack { ok: boolean; how: "reversal" | "snapshot" | "none"; note: string; waits?: string[] /* the deploys whose data goes back only when a person accepts the rollback */ }
+export const NO_MIGRATION = "no migration was recorded for reversal";
 /** What went away with a reversal: a table the deploy had added, with its rows, or rows of a table that stays. */
 const goneRows = (had: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys(had).sort().flatMap((t) => {
   const less = had[t]!.rows - (now[t]?.rows ?? 0);
   return less > 0 ? [`${less} row${less === 1 ? "" : "s"} of ${t}`] : [];
 });
 
-/** Takes a deploy's data step back by its proven reversal. When that does not work the snapshot is put back only while the database still is what the
- *  proof ended with, so nothing anybody wrote since can be lost; else the data stays and a person decides. Data somebody wrote is copied first. */
+/** A snapshot fallback requires a current match against recorded facts. Concurrent writers must be paused separately. */
 export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: DataStep): Promise<DataBack> {
-  if (!step.applied) return { ok: true, how: "none", note: "the deploy changed no data" };
+  if (!step.applied) return { ok: true, how: "none", note: NO_MIGRATION };
   const before = await db.facts(p, step.snapshot);
+  if (digest(before) !== step.proof.before || (db.catalog && await db.catalog(p, step.snapshot) !== step.proof.catalog?.before))
+    return { ok: false, how: "none", note: "The snapshot differs from the signed proof or lacks its catalog. No data reversal ran." };
+  if (db.catalog && await db.catalog(p, step.database) !== step.proof.catalog?.after)
+    return { ok: false, how: "none", note: "The database catalog differs from the signed proof. No data reversal ran." };
   const had = await db.facts(p, step.database);
   const untouched = step.proof.after !== undefined && digest(had) === step.proof.after;
+  const catalogRestored = async (): Promise<boolean> => !db.catalog || step.proof.catalog?.before === await db.catalog(p, step.database);
   const copy = untouched ? "" : `; the data as it was before this rollback is kept as ${await db.snapshot(p, step.database)}`;
   const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations)) : "its reversal was never proven";
   if (!failed) {
     const now = await db.facts(p, step.database);
-    if (!otherColumns(before, now).length) {
+    if (!otherColumns(before, now).length && await catalogRestored()) {
       const gone = untouched ? [] : goneRows(had, now);
-      const said = digest(before) === digest(now) ? "the reversal ran and every table is as it was before the deploy" : "the reversal ran; rows written since the deploy are kept";
+      const said = digest(before) === digest(now) ? "the migration reversal matched the recorded tables from before deployment" : "the migration reversal finished without a drop in row counts. Verify later writes";
       return { ok: true, how: "reversal", note: `${gone.length ? `the reversal ran, and took ${gone.join(" and ")} with it` : said}${copy}` };
     }
   }
-  const reason = failed ?? "the reversal left other columns behind";
+  const reason = failed ?? "the reversal left a different schema";
   if (!untouched) return { ok: false, how: "none", note: `${reason}. The snapshot from before the deploy, ${step.snapshot}, was not put back, because that would lose what was written since${copy}` };
+  // A failed reversal may have run for minutes. Its first read cannot authorize replacing changes observed since then.
+  if (digest(await db.facts(p, step.snapshot)) !== step.proof.before ||
+      (db.catalog && (await db.catalog(p, step.snapshot) !== step.proof.catalog?.before || await db.catalog(p, step.database) !== step.proof.catalog?.after)) ||
+      digest(await db.facts(p, step.database)) !== step.proof.after)
+    return { ok: false, how: "none", note: `${reason}. The snapshot or database changed during rollback. Review them before recovery.` };
   await db.restore(p, step.database, step.snapshot);
-  const same = digest(await db.facts(p, step.database)) === digest(before);
-  return { ok: same, how: "snapshot", note: `${reason}, so the snapshot was restored; nothing had been written since` };
+  const same = digest(await db.facts(p, step.database)) === digest(before) && await catalogRestored();
+  return { ok: same, how: "snapshot", note: same ? `${reason}. The snapshot was restored and matched the recorded checks` : `${reason}. Loki could not verify the database after attempting to restore the snapshot. Check it before resuming` };
 }

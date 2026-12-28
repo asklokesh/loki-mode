@@ -15,7 +15,7 @@
 import { containerAccess, sessionIsolationTier } from "../runner/providers.ts";
 import { allowedHosts, listedHosts } from "../runner/container_network.ts";
 import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve as resolvePath, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -244,42 +244,43 @@ export function fallbackForPrimary(primary: string | undefined, allowHaiku?: boo
   }
 }
 
-// Per-process flag-support cache. Populated lazily on first call.
-let _claudeHelpCache: string | null = null;
+// Scope the help result to the selected executable. A different binary on PATH must never
+// lend the configured CLI a capability, notably the --settings hook required by the host guard.
+let helpCache: { key: string; flags: Set<string>; ready: Promise<void> } | undefined;
+
+function currentCli(): { exe: string; key: string } | null {
+  const exe = Bun.which(process.env["LOKI_CLAUDE_CLI"] || "claude", { PATH: process.env["PATH"] ?? "" });
+  if (!exe) return null;
+  try {
+    const stat = statSync(exe);
+    return { exe, key: JSON.stringify([exe, stat.ino, stat.ctimeMs]) };
+  } catch { return null; }
+}
+const supportedFlags = (text: string): Set<string> => {
+  const options = text.split("\n").filter((line) => /^\s*-/.test(line)).join("\n");
+  return new Set(options.match(/(?<!\S)--[A-Za-z][\w-]*(?=$|[\s,=])/g) ?? []);
+};
 
 export function claudeFlagSupported(flag: string, helpText?: string): boolean {
-  const txt = helpText ?? _claudeHelpCache;
-  if (txt === null || txt === undefined) {
-    // No cached help, no override -> conservative answer.
-    return false;
-  }
-  return txt.includes(flag);
+  if (helpText !== undefined) return supportedFlags(helpText).has(flag);
+  return !!helpCache && helpCache.key === currentCli()?.key && helpCache.flags.has(flag);
 }
 
-// One-shot async initializer for the help cache. The caller is responsible
-// for invoking this before calling claudeFlagSupported() (otherwise the cache
-// stays empty and all checks return false -> we never pass an unsupported flag).
 export async function ensureClaudeHelpCache(): Promise<void> {
-  if (_claudeHelpCache !== null) return;
-  try {
-    // Rule of Two (moat P9): Bun.spawn without an explicit `env` uses Bun's own
-    // env snapshot taken at process startup, NOT the live process.env -- so the
-    // sentinel/scoping withholdGithubTokens() (runner/github_token.ts) applies to
-    // process.env earlier would never reach this spawn and the real token
-    // could leak to this literal `claude` invocation. Pass a fresh copy
-    // explicitly, matching the convention every other claude/agent spawn in
-    // this codebase already uses (shell.ts run()).
-    const proc = Bun.spawn(["claude", "--help"], {
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { ...process.env },
-    });
-    const text = await new Response(proc.stdout).text();
-    await proc.exited;
-    _claudeHelpCache = text || "";
-  } catch {
-    _claudeHelpCache = "";
-  }
+  const cli = currentCli();
+  if (!cli) { helpCache = undefined; return; }
+  if (helpCache?.key === cli.key) return helpCache.ready;
+  const flags = new Set<string>();
+  const ready = (async (): Promise<void> => {
+    try {
+      // Pass the live, token-filtered environment. Bun's startup snapshot predates that filtering.
+      const proc = Bun.spawn([cli.exe, "--help"], { stdout: "pipe", stderr: "ignore", env: { ...process.env }, timeout: 10_000 });
+      const text = await new Response(proc.stdout).text();
+      if (await proc.exited === 0) for (const flag of supportedFlags(text)) flags.add(flag);
+    } catch { /* no successful probe means no capabilities */ }
+  })();
+  helpCache = { key: cli.key, flags, ready };
+  return ready;
 }
 
 export interface AutoFlagsArgs {

@@ -412,21 +412,52 @@ export function deliveredHeadOf(record: string, run: { start: { run_id: string; 
 }
 
 export interface OutcomeRow { run_id: string; pr: number; outcome: import("./repo_record.ts").RunOutcome | null }
-/** The record of this folder's repository and its runs with a pull request, newest first, one row per pull request (its latest run), with the stored
- *  outcome. null when there is no record (nothing is created). Never throws. */
-export async function outcomeRows(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<{ dir: string; host: string; repo: string; rows: OutcomeRow[]; runs: ReturnType<typeof import("./repo_record.ts").listRuns> } | null> {
+/** A GitHub pull request keeps its identity across repository case and URL spelling. */
+export function pullIdentity(url: string): string | null {
+  const ref = prRefOf(url);
+  return ref && ref.number > 0 ? `${ref.host}/${ref.repo.toLowerCase()}#${ref.number}` : null;
+}
+
+/** One row per pull request (its latest run), newest first. A reader can display a partial
+ * history, but only a complete, unambiguous history can grant unattended merges. */
+export async function outcomeRows(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<{ dir: string; host: string; repo: string; rows: OutcomeRow[]; runs: ReturnType<typeof import("./repo_record.ts").listRuns>; complete: boolean } | null> {
   try {
     const rr = await import("./repo_record.ts"), id = rr.repoId(repoDir);
     if (id.local || id.segments.length !== 2) return null;
     const dir = rr.recordDir(id, env);
     if (!existsSync(join(dir, "record.json"))) return null;
-    const runs = rr.listRuns(dir).filter((p) => p.end?.pr_url && prRefOf(p.end.pr_url)), stored = rr.readOutcomes(dir), seen = new Set<string>(), rows: OutcomeRow[] = [];
-    for (const p of [...runs].reverse()) {
-      const url = p.end!.pr_url!, ref = prRefOf(url)!;
-      if (seen.has(url) || ref.host !== id.host || ref.repo.toLowerCase() !== id.segments.join("/")) continue; // only this repository's own pull requests on its own host
-      seen.add(url); rows.push({ run_id: p.start.run_id, pr: ref.number, outcome: stored.get(p.start.run_id) ?? null });
+    const status = { complete: true, parse: parseOnce }, owners = new Map<string, string>(), takenBack = new Set<string>();
+    const runs = rr.listRuns(dir, status).filter((p) => {
+      if (!p.end?.pr_url) return false;
+      if (prRefOf(p.end.pr_url)) return true;
+      status.complete = false;
+      return false;
+    });
+    for (const p of runs) {
+      const key = pullIdentity(p.end!.pr_url!);
+      if (!key || owners.has(p.start.run_id)) status.complete = false;
+      else owners.set(p.start.run_id, key);
     }
-    return { dir, host: id.host, repo: id.segments.join("/"), rows, runs };
+    const stored = rr.readOutcomes(dir, status, (o) => {
+      const key = pullIdentity(o.pr_url);
+      if (!key || owners.get(o.run_id) !== key || !Number.isFinite(Date.parse(o.read_at)) ||
+          (o.state === "merged" && (!o.merged_at || !Number.isFinite(Date.parse(o.merged_at)))) ||
+          (o.after_deploy !== undefined && !Array.isArray(o.after_deploy))) { status.complete = false; return; }
+      if (o.reverted || o.after_deploy?.length) takenBack.add(key);
+      else if (takenBack.has(key)) status.complete = false;
+    });
+    const seen = new Set<number>(), rows: OutcomeRow[] = [];
+    for (const p of [...runs].reverse()) {
+      const ref = prRefOf(p.end!.pr_url!)!;
+      if (seen.has(ref.number) || ref.host !== id.host || ref.repo.toLowerCase() !== id.segments.join("/")) continue;
+      const outcome = stored.get(p.start.run_id) ?? null, key = owners.get(p.start.run_id);
+      // The earlier run of the same pull request can be the last one a follower
+      // re-read. Its reversion cannot disappear under a newer run's older reading.
+      if (key && takenBack.has(key) && !outcome?.reverted && !outcome?.after_deploy?.length) status.complete = false;
+      seen.add(ref.number);
+      rows.push({ run_id: p.start.run_id, pr: ref.number, outcome: outcome && key === pullIdentity(outcome.pr_url) ? outcome : null });
+    }
+    return { dir, host: id.host, repo: id.segments.join("/"), rows, runs, complete: status.complete };
   } catch { return null; }
 }
 
@@ -456,7 +487,7 @@ export async function refreshOutcomes(repoDir: string, o: { gh?: OutcomeGh; env?
   let read = 0;
   const { afterDeployOf } = await import("../ship/after_ship.ts"), later = (s: NonNullable<OutcomeRow["outcome"]>) => afterDeployOf(repoDir, rec.dir, s); // what happened to it in production
   for (const row of rec.rows) { // a rollback or an incident linked after the pull request was last read is recorded too, with no call to the forge
-    const s = row.outcome, now_ = s ? later(s) : []; if (!s || now_.length <= (s.after_deploy?.length ?? 0)) continue;
+    const s = row.outcome, now_ = s ? later(s) : []; if (!s || !now_.length || now_.length < (s.after_deploy?.length ?? 0) || JSON.stringify(now_) === JSON.stringify(s.after_deploy)) continue;
     row.outcome = { ...s, after_deploy: now_ }; try { rr.appendOutcome(rec.dir, row.outcome); await stored(s, row.outcome); } catch { /* an unwritable record: shown, not kept */ }
   }
   const isFinal = (s: OutcomeRow["outcome"]): boolean => !!s && (s.state === "closed" || (s.state === "merged" && !!s.merged_at && Date.parse(s.read_at) - Date.parse(s.merged_at) > REVERT_WINDOW_MS));
@@ -494,7 +525,10 @@ export function outcomeWords(o: import("./repo_record.ts").RunOutcome): { state:
   const reverted = o.reverted === null ? (o.state === "merged" ? "not read" : "-") : o.reverted === false ? "no" : `yes (${o.reverted.sha.slice(0, 12)})`;
   const said = (c: typeof o.checks): string => (c === null ? "not read" : c.passed + c.failed + c.pending + c.other === 0 ? "none" : `${c.passed} passed, ${c.failed} failed${c.pending ? `, ${c.pending} pending` : ""}${c.other ? `, ${c.other} other` : ""}`);
   const checks = `${said(o.checks)}${o.merge_checks === undefined || o.state !== "merged" ? "" : `; after the merge: ${said(o.merge_checks)}`}`;
-  const after = o.after_deploy?.length ? o.after_deploy.map((e) => `${e.kind} ${e.at.slice(0, 10)}${e.link ? ` ${e.link}` : ""}`).join(", ") : "none linked";
+  const after = o.after_deploy?.length ? o.after_deploy.map((e) => [
+    e.kind === "rollback" ? `rollback (${e.classification ?? "unknown"})` : "incident", e.at.slice(0, 10), e.target, e.link,
+    e.revert ? `revert ${e.revert.commit.slice(0, 12)} deployed` : null, e.later_edit ? `later edit ${e.later_edit.commit.slice(0, 12)} deployed` : null,
+  ].filter(Boolean).join(" ")).join(", ") : "none linked";
   const grade = RESULT_SAY[resultOf(settledOf(o, stayedOf(o, Date.parse(o.read_at))))];
   return { after, state: o.state === "closed" ? "closed unmerged" : o.state, edit, reverted, checks, grade };
 }

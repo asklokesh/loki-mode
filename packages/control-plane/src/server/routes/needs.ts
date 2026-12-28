@@ -4,6 +4,7 @@
 //
 // Nothing is answered here. A question is answered, and an item approved, on the routes team chat and the tracker use (POST .../answer, POST .../decisions,
 // loki-ts features/runner_entry.ts), so an answer reaches the run the same way from every place.
+import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry.ts";
 import { canStart } from "./start.ts";
 import { maySayYes, yesIsSaid } from "./providers.ts";
 import { awayStore } from "../actor.ts";
@@ -40,7 +41,7 @@ import { stationHold } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 import type { GoalView } from "./programs.ts";
 import type { QueueEnd } from "./queue.ts";
-import { deliveryFor, deliveryRole, repositories, signsAs, withRepairs } from "./ship.ts";
+import { batchDigest, batchHold, deliveryFor, deliveryRole, repositories, signsAs, withRepairs } from "./ship.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { createHash } from "node:crypto";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
@@ -110,7 +111,7 @@ export interface Need {
   cause_key?: string | null;
   repeats?: number;
   /** The pieces of work the row stands for when it stands for several, newest first. */
-  members?: { id: string; title: string; at: string | null }[];
+  members?: { id: string; title: string; at: string | null; run_id?: string }[];
   /** Who asked for the work; the page writes a person only when it is somebody else. */
   asked_by?: string | null;
   owner?: string | null;
@@ -226,14 +227,16 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
 /** A build that was put in an environment and that nobody accepted: the checks after the deploy left it for a person. Only the owner on this machine reads these (the ship records are files of this machine), so they may press the buttons. */
 export function needsOfDeploys(repo: string, lines: readonly ReadLine[]): Need[] {
   return standings(lines).filter((x) => x.state === "held").map((x) => {
-    const reason = text((lines.findLast((l) => l.id === x.deploy)?.data["decision"] as { reason?: unknown } | null | undefined)?.reason);
+    const held = lines.findLast((l) => l.trusted && l.id === x.deploy);
+    const reason = text((held?.data["decision"] as { reason?: unknown } | null | undefined)?.reason);
+    const unseen = (held?.data["rolled_back"] as { unseen?: boolean } | null | undefined)?.unseen;
     const body = { repo, target: x.target, environment: x.environment }, ask = [{ name: "reason", label: "Reason", required: true }];
     return {
       id: `deploy:${repo}:${x.target}:${x.environment}`, kind: "hold", title: `${x.target} in ${x.environment}`, repo, at: x.at, link: `#deploys?repo=${encodeURIComponent(repo)}`,
-      why: `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
+      why: unseen ? "Check which build is running before accepting the rollback. Acceptance may reverse pending migrations." : `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
       actions: [
         { id: "accept", label: "Accept it", primary: true, method: "POST", path: "/v1/ship/accept", body, ask, confirm: null, instead: null },
-        { id: "roll_back", label: "Take back", primary: false, method: "POST", path: "/v1/ship/rollback", body, ask: x.environment === "production" ? [...ask, { name: "confirm", label: "Type production to confirm", required: true }] : ask, confirm: "This takes the last deploy back, code and data.", instead: null },
+        { id: "roll_back", label: "Take back", primary: false, method: "POST", path: "/v1/ship/rollback", body, ask: x.environment === "production" ? [...ask, { name: "confirm", label: "Type production to confirm", required: true }] : ask, confirm: rollbackPrompt(`${x.target} in ${x.environment}`), instead: null },
       ],
     } satisfies Need;
   });
@@ -257,9 +260,11 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
   const act = (a: Pick<NeedAction, "id" | "label" | "primary" | "path" | "body"> & Partial<NeedAction>): NeedAction => ({ method: "POST", ask: [], confirm: null, instead: null, ...a });
   const batches = v.batches.map((b): Need => ({
     ...base, id: `delivery:${repo}:${b.target}:${b.commit}`, kind: "approval", at: since(b.changes), pr_url: null,
-    title: b.changes.length === 1 ? "1 change is healthy on staging" : `${b.changes.length} changes are healthy on staging`,
-    why: `${b.changes.length === 1 ? "Put it live?" : "Put them live?"} ${named(b.changes)}.`,
-    actions: [act({ id: "put_batch_live", label: b.changes.length === 1 ? "Put it live" : "Put them live", primary: true, path: "/v1/ship/delivery/yes", body: { repo, target: b.target, commit: b.commit }, ask: [{ name: "confirm", label: "Type production to confirm", required: true }], instead: notMine(b.approvers) })],
+    title: b.rehearsal ? `Staging rehearsal passed for ${b.target}` : b.changes.length === 1 ? "1 change is healthy on staging" : `${b.changes.length} changes are healthy on staging`,
+    why: `${b.rehearsal ? "Rehearse production locally?" : b.changes.length === 1 ? "Put it live?" : "Put them live?"} ${named(b.changes)}. Target ${b.target}, build ${b.commit.slice(0, 12)}.`,
+    actions: [act({ id: "put_batch_live", label: b.rehearsal ? "Rehearse production" : b.changes.length === 1 ? "Put it live" : "Put them live", primary: true,
+      path: "/v1/ship/delivery/yes", body: { repo, target: b.target, commit: b.commit, target_sha256: b.target_sha256, digest: batchDigest(b) },
+      ask: [{ name: "confirm", label: "Type production to confirm", required: true }], instead: notMine(b.approvers) ?? batchHold(v, b) })],
   }));
   const taken = v.taken_back.filter((t) => !t.answered).map((t): Need => ({
     ...base, id: `delivery:taken:${repo}:${t.change}`, kind: "hold", title: `${t.say.startsWith(NOT_ALL_BACK) ? "Not taken back" : "Taken back"}: ${named([t.change])}`, why: `A journey failed on the live app after this change. ${t.say}${t.repair ? ` ${t.repair.say}` : ""}`, at: t.at, pr_url: t.pr_url,
@@ -439,7 +444,7 @@ function shortOfRow(r: IndexRow, sig: SigState, missing?: string | null): string
   if (r.harm === "refused") return "asked for places it may not reach";
   if (r.harm === "secret") return "secret in the change";
   switch (r.waitingOn) {
-    case "answer": return "work is paused until you answer";
+    case "answer": return "paused for a decision";
     case "decide": return "items need your yes";
     case "review": case "look": {
       const said = [proofSaid(r.proofLabel, r.proofProven, r.proofTotal, sig, missing), r.risk ? TIER_WORDS[r.risk] : null].filter(Boolean).join(" · ");
@@ -469,7 +474,7 @@ function shortOfNeed(n: Need, now: number, due: string | null): string {
 }
 
 /** One row of the queue before it is drawn: the group it stands in, the keys it is ordered by, and, for a piece of work, its index row. Repeats are already folded. */
-export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; /** the starts behind the row: every attempt of every piece in it */ starts: number; members: { id: string; title: string; at: string | null }[]; row: IndexRow | null; need: Need | null; /** the sentence of a card Loki takes itself */ self?: string; /** why a card a restart cut waits for a person after all */ cut?: string }
+export interface NeedSlot { id: string; group: NeedGroup; at: string | null; due: string | null; risk: number; repo: string | null; by: string | null; cause: string | null; repeats: number; /** the starts behind the row: every attempt of every piece in it */ starts: number; members: NonNullable<Need["members"]>; row: IndexRow | null; need: Need | null; /** the sentence of a card Loki takes itself */ self?: string; /** why a card a restart cut waits for a person after all */ cut?: string }
 /** The title of a row that stands for several pieces: how many starts they took when that is more than their number. */
 export const stoppedTitle = (s: Pick<NeedSlot, "starts" | "repeats">): string => (s.starts > s.repeats ? `${s.starts} starts from ${s.repeats} tasks stopped` : `${s.repeats} starts stopped`);
 export interface NeedsQueue { /** every row, in the one order of the queue */ slots: NeedSlot[]; /** each group counts every item, a folded row for as many as it stands for */ groups: Record<NeedGroup, number>; /** the one number named Needs you: the badge, the sum of the groups, the tile of Montrics */ count: number }
@@ -489,7 +494,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const folded = f.person ? [] : goalPieces(goalsSeenBy(ctx, c)); // the goal's cards below stand for its parts
   for (const r of waitingRows(db, { view, repo: f.repo, person: f.person, folded }).filter((x) => x.waitingOn !== "paused").sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
     const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
-    const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, starts: r.attempts, members: [{ id: r.id, title: r.title, at: r.stateSince }], row: r, need: null };
+    const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, starts: r.attempts, members: [{ id: r.id, title: r.title, at: r.stateSince, run_id: r.latestRun }], row: r, need: null };
     const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;
     if (held) { held.repeats++; held.starts += slot.starts; held.members.push(...slot.members); continue; }
     if (key) one.set(key, slot);
@@ -590,7 +595,8 @@ function holeCards(sqlite: NonNullable<RouteCtx["sqlite"]>, view: ReturnType<typ
 }
 
 /** The ids a person may mark as seen at once: stopped or old pieces of work that still wait, never a harm and never a question or a yes. */
-export const markable = (r: IndexRow, now = Date.now()): boolean => (r.state === "waiting" || r.state === "ready") && !r.harm && (groupOfPiece(r) === "stopped" || now - Date.parse(r.stateSince) > OLD_MS);
+export const markable = (r: IndexRow, now = Date.now()): boolean => (r.state === "waiting" || r.state === "ready") && !r.harm &&
+  (groupOfPiece(r) === "stopped" || (groupOfPiece(r) === "review" && now - Date.parse(r.stateSince) > OLD_MS));
 
 /** The card of one piece of work that waits on a person, from its row of the list. What the sentence says, what state it is in and the first button are one decision: a change that holds a
  *  secret opens the change and offers nothing else (and says when it is not known whether it was pushed), and "review and merge" is said only when every promise is proven. */
@@ -838,22 +844,27 @@ export function mount(ctx: RouteCtx): void {
   });
 
   // Many pieces of work marked as seen at once, and the undo. Only stopped and old pieces may be (markable); each is marked for the attempt it stands on, as one at a time (POST /v1/work/:id/ack).
-  const body = async (c: { req: { header: (n: string) => string | undefined; json: () => Promise<unknown> } }): Promise<string[] | null> => {
+  const body = async (c: { req: { header: (n: string) => string | undefined; json: () => Promise<unknown> } }) => {
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return null;
-    const ids = ((await c.req.json().catch(() => null)) as { ids?: unknown } | null)?.ids;
-    return Array.isArray(ids) && ids.length > 0 && ids.every((x) => typeof x === "string" && x.length > 0 && x.length <= 300) ? [...new Set(ids as string[])] : null;
+    const { ids, runs, at } = ((await c.req.json().catch(() => null)) as { ids?: unknown; runs?: unknown; at?: unknown } | null) ?? {};
+    const names = (a: unknown): a is string[] => Array.isArray(a) && a.length > 0 && a.every((x) => typeof x === "string" && x.length > 0 && x.length <= 300);
+    if (!names(ids) || (at !== undefined && typeof at !== "string")) return null;
+    // Earlier clients supplied ids only. The page now pairs each id with the exact attempt on its row.
+    if (runs !== undefined && (!names(runs) || runs.length !== ids.length || new Set(ids).size !== ids.length)) return null;
+    return { ids: [...new Set(ids)], runs, at };
   };
   app.post("/v1/needs/seen", async (c) => {
     if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
     const no = actRefusal(db, "see", "needs");
     if (no) return c.json(no.body, no.status);
-    const ids = await body(c);
-    if (!ids) return c.json({ error: "send JSON with ids: the pieces of work to mark as seen", code: "bad_ids" }, 400);
+    const request = await body(c);
+    if (!request) return c.json({ error: "Send the work ids and their matching attempts.", code: "bad_ids" }, 400);
     syncWork(db);
     const view = ownView(), by = actorLabel(), at = new Date().toISOString(), marked: { id: string; run_id: string }[] = [], skipped: { id: string; why: string }[] = [];
-    for (const id of ids) {
+    for (const [i, id] of request.ids.entries()) {
       const r = db.select().from(workIndex).where(and(eq(workIndex.id, id), view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined)).get();
       if (!r) { skipped.push({ id, why: "No work with this id on this Hub." }); continue; }
+      if (request.runs && r.latestRun !== request.runs[i]) { skipped.push({ id, why: "A newer attempt arrived. Review it first." }); continue; }
       if (!markable(r)) { skipped.push({ id, why: "Only stopped and old work is marked as seen at once." }); continue; }
       const row = { workId: r.id, runId: r.latestRun, actor: by, at };
       db.insert(workAcks).values(row).onConflictDoUpdate({ target: workAcks.workId, set: row }).run();
@@ -869,14 +880,18 @@ export function mount(ctx: RouteCtx): void {
     if (!probeAllowed(ctx, c)) return c.json({ error: "this needs the Hub's token or a request from this machine", code: "ack_refused" }, 403);
     const no = actRefusal(db, "see", "needs");
     if (no) return c.json(no.body, no.status);
-    const ids = await body(c);
-    if (!ids) return c.json({ error: "send JSON with ids: the pieces of work to put back", code: "bad_ids" }, 400);
+    const request = await body(c);
+    if (!request || (request.runs && !request.at)) return c.json({ error: "Send the work ids and when these attempts were marked.", code: "bad_ids" }, 400);
     syncWork(db);
     const view = ownView(), back: string[] = [], runs: { s: string; r: string }[] = [];
-    for (const id of ids) {
+    for (const [i, id] of request.ids.entries()) {
       const r = db.select().from(workIndex).where(and(eq(workIndex.id, id), view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined)).get();
       if (!r) continue;
-      db.delete(workAcks).where(inArray(workAcks.workId, [r.id, `change:${r.changeId}`])).run();
+      if (request.runs) {
+        if (r.latestRun !== request.runs[i]) continue;
+        const removed = db.delete(workAcks).where(and(eq(workAcks.workId, r.id), eq(workAcks.runId, r.latestRun), eq(workAcks.actor, actorLabel()), eq(workAcks.at, request.at!))).returning().all();
+        if (!removed.length) continue;
+      } else db.delete(workAcks).where(inArray(workAcks.workId, [r.id, `change:${r.changeId}`])).run();
       back.push(r.id); runs.push({ s: r.latestSource, r: r.latestRun });
     }
     if (back.length) { audit(db, { kind: "work.unack", target: `${back.length} pieces of work`, result: "ok" }); refreshRuns(db, runs); }

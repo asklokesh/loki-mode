@@ -378,10 +378,13 @@ await leg("RN24 a Hub start names who started the run: the child env carries LOK
 });
 // Defects: fleet.ts counts every registry entry again (Projects reads 3); running reads the registered pid alone (Running reads 1 with no run.pid).
 await leg("RN25 the machine's project count skips folders that are gone or temporary, and running needs a live run.pid in the folder, not a recycled pid", async () => {
-  const F = await import(join(CP, "server/routes/fleet.ts")), reg = join(T, "reg-rn25.json"), real = join(ROOT, "packages");
-  mkdirSync(join(T, "tmp-proj"), { recursive: true });
-  writeFileSync(reg, JSON.stringify({ projects: { a: { path: join(T, "tmp-proj"), pid: process.pid }, b: { path: "/no/such/folder", pid: process.pid }, c: { path: real, pid: process.pid, status: "running" } } }));
-  const f = F.fleetSummary(true, reg);
+  const F = await import(join(CP, "server/routes/fleet.ts")), reg = join(T, "reg-rn25.json");
+  const real = join(T, "real-proj"), scratch = join(T, "tmp-proj");
+  for (const path of [real, scratch]) mkdirSync(path, { recursive: true });
+  // Roots written into the registry cannot override the OS temp guard. Model a distinct scratch root only in this call.
+  writeFileSync(reg, JSON.stringify({ tmpRoots: [scratch], projects: { a: { path: scratch, pid: process.pid }, b: { path: join(T, "gone"), pid: process.pid }, c: { path: real, pid: process.pid, status: "running" } } }));
+  eq(F.fleetEntries(reg).skipped, 3, "the entire fixture is under the OS temp root");
+  const f = F.fleetSummary(true, { file: reg, tmpRoots: [scratch] });
   eq([f.total_runs, f.running_runs, f.skipped_folders], [1, 0, 2], "counts");
 });
 

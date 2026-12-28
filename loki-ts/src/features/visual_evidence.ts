@@ -128,25 +128,33 @@ function freePort(): Promise<number> {
   });
 }
 /** The addresses the started command's own processes listen on. Empty when this computer cannot say. */
-const groupAddresses = (pgid: number): Promise<string[]> => new Promise((res) => {
-  execFile("lsof", ["-nP", "-a", "-g", String(pgid), "-iTCP", "-sTCP:LISTEN", "-Fn"], (_e, out) => res([...new Set([...String(out ?? "").matchAll(/^n(.+):(\d+)$/gm)].map((m) => `http://${m[1] === "*" ? "127.0.0.1" : m[1]}:${m[2]}`))]));
+const groupAddresses = (pgid: number, signal: AbortSignal, ms: number): Promise<string[]> => new Promise((res) => {
+  execFile("lsof", ["-nP", "-a", "-g", String(pgid), "-iTCP", "-sTCP:LISTEN", "-Fn"], { signal, timeout: Math.max(1, ms), killSignal: "SIGKILL" }, (e, out) => res(e ? [] : [...new Set([...String(out ?? "").matchAll(/^n(.+):(\d+)$/gm)].map((m) => `http://${m[1] === "*" ? "127.0.0.1" : m[1]}:${m[2]}`))]));
 });
 /** The address the app answers on: the port it was given, else the one it chose itself, when that one gives a page. A command that ended ends the wait.
  *  failing: an app that still answers 500 and up when the time is over counts as up, so its pages can be read. */
 async function waitUp(url: string, child: ReturnType<typeof spawn>, ms: number, signal?: AbortSignal, failing = false): Promise<string | null> {
   const end = Date.now() + ms;
-  let sick: string | null = null, ownAt = Date.now() + 1000;
-  while (Date.now() < end && !signal?.aborted) {
-    const ask = (u: string): Promise<Response> => fetch(u, { headers: { accept: "text/html,*/*" }, signal: AbortSignal.timeout(Math.max(1, Math.min(2000, end - Date.now()))) });
-    try { if ((await ask(url)).status < 500) return url; sick = url; } catch { /* not up yet */ }
-    if (child.exitCode !== null && !(child.pid && groupAlive(child.pid))) return null;
-    if (!sick && child.pid && Date.now() >= ownAt) {
-      for (const own of await groupAddresses(child.pid)) { try { const r = await ask(own); if (r.status < 500 && /html/.test(r.headers.get("content-type") ?? "")) return own; } catch { /* not a page */ } }
-      ownAt = Date.now() + 1000;
+  const stop = new AbortController(), done = signal ? AbortSignal.any([stop.signal, signal]) : stop.signal;
+  let sick: string | null = null, ownAt = Date.now() + 1000, addresses: string[] = [];
+  const ask = (u: string): Promise<Response> => fetch(u, { headers: { accept: "text/html,*/*" }, signal: AbortSignal.any([done, AbortSignal.timeout(Math.max(1, Math.min(2000, end - Date.now())))]) });
+  try {
+    while (Date.now() < end && !done.aborted) {
+      try { if ((await ask(url)).status < 500) return url; sick = url; } catch { /* not up yet */ }
+      if (done.aborted || (child.exitCode !== null && !(child.pid && groupAlive(child.pid)))) return null;
+      // A slow listing of other ports must not block the port we gave the app. Only one listing at a time.
+      if (!sick && child.pid && Date.now() >= ownAt) {
+        ownAt = Infinity;
+        void groupAddresses(child.pid, done, end - Date.now()).catch(() => []).then((found) => { addresses = found; ownAt = Date.now() + 1000; });
+      }
+      if (!sick) for (const own of addresses.splice(0)) {
+        if (done.aborted || Date.now() >= end) break;
+        try { const r = await ask(own); if (r.status < 500 && /html/.test(r.headers.get("content-type") ?? "")) return own; } catch { /* not a page */ }
+      }
+      await new Promise((r) => setTimeout(r, Math.max(1, Math.min(250, end - Date.now()))));
     }
-    await new Promise((r) => setTimeout(r, Math.max(1, Math.min(250, end - Date.now()))));
-  }
-  return failing && !signal?.aborted ? sick : null;
+    return failing && !done.aborted ? sick : null;
+  } finally { stop.abort(); }
 }
 const playwrightBin = (repoDir: string): string | null => {
   const bin = join(repoDir, "node_modules", ".bin", "playwright");

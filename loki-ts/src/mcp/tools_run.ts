@@ -1,12 +1,15 @@
 // The tools that start, follow, verify and seal a Loki 10 run, and the deterministic fast check. They call the same bin/loki a person runs, with argument
 // lists only (never a shell); every path is checked to sit inside the project the server was started in.
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { verifyFast as runFast } from "../verify/fast.ts";
-import { runHome } from "../util/repo_record.ts";
+import { isStrayRun, repoId, runHome } from "../util/repo_record.ts";
+import { isVerifyRunId, latestVerifyRun } from "../verify/command.ts";
+import { onlyWallPublish } from "../util/seal_drift.ts";
+import { safeGitRun } from "../util/safe_git.ts";
 import { maskForModel } from "../util/redact.ts";
 import { LokiToolError, validatePath, type ToolDef } from "./contract.ts";
 
@@ -52,7 +55,12 @@ export interface LokiExit {
  *  the last bytes of each stream are kept, so a run that prints a lot is never stopped for it. */
 export function runLokiBin(args: readonly string[], o: { cwd?: string; timeoutMs: number }): Promise<LokiExit> {
   return new Promise((done) => {
-    const proc = spawn(LOKI_BIN(), [...args], { cwd: o.cwd, env: runEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    const env = runEnv();
+    if (args[0] === "verify") {
+      delete env["LOKI_VERIFY_ALLOW_UNSIGNED"];
+      delete env["LOKI_VERIFY_ALLOW_HEAD_DRIFT"];
+    }
+    const proc = spawn(LOKI_BIN(), [...args], { cwd: o.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     const kept: Record<"stdout" | "stderr", Buffer> = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
     for (const name of ["stdout", "stderr"] as const) {
       proc[name].on("data", (chunk: Buffer) => {
@@ -246,49 +254,96 @@ async function receiptWords(receipt: unknown): Promise<{ words: { verdict: strin
   const { verdict, sealed_as, why, is_verified } = (await import("../commands/proof.ts")).sealedRead(receipt as Rec);
   return { words: { verdict, sealed_as, why: why === null ? null : maskForModel(why) }, is_verified };
 }
+const unchecked = (output: string, exit_code = 2): Rec => ({ exit_code, verified: false, verdict: null, sealed_as: null, why: null, output });
+
+/** Bare verify may grade a diff. Resolve a specific receipt instead, including a managed worktree or its archived copy. */
+function newestReceipt(repo: string) {
+  const here = join(repo, RUNS_REL);
+  if (inProject(here) !== here)
+    throw new Error("The repository's run directory is linked elsewhere");
+  const at = runHome(repo), id = at?.runId ?? latestVerifyRun(here);
+  if (!id || !isVerifyRunId(id))
+    return null;
+  const file = join(at ? join(at.loki, "runs") : here, id, "receipt.json");
+  return { file, id, checkout: at?.dir ?? repo };
+}
+
 export async function v10Verify(receiptPath: string, repoPath: string): Promise<Rec> {
-  const args: string[] = ["verify"];
-  let cwd: string;
-  let given = "";
+  let file: string, cwd: string, checkout: string | null, id: string | undefined, before: string;
   try {
+    const repo = repoPath ? inProject(repoPath) : null;
+    if (repo && (!existsSync(repo) || !statSync(repo).isDirectory()))
+      return { error: `repo_path is not a directory: ${repoPath}` };
     if (receiptPath) {
-      const receipt = inProject(receiptPath);
-      if (!existsSync(receipt) || !statSync(receipt).isFile())
+      file = inProject(receiptPath);
+      if (!existsSync(file) || !statSync(file).isFile())
         return { error: `receipt not found: ${receiptPath}` };
-      args.push(receipt);
-      given = receipt;
-      cwd = dirname(receipt);
+      if (basename(file) !== "receipt.json" || resolve(receiptPath) !== file)
+        return unchecked("Supply a receipt.json file directly");
+      // The CLI reads trusted_keys from its cwd. A nested file must not escape the enclosing checkout's policy.
+      const root = inProject("."), dir = dirname(file), runs = dirname(dir);
+      const owner = basename(runs) === "runs" && basename(dirname(runs)) === ".loki" ? dirname(dirname(runs)) : null;
+      id = owner ? basename(dir) : undefined;
+      cwd = dir;
+      while (cwd !== root && !existsSync(join(cwd, ".git")))
+        cwd = dirname(cwd);
+      if ((owner && owner !== cwd) || (repo && repo !== cwd))
+        return unchecked("Receipt and repository differ");
+      checkout = (repo || existsSync(join(cwd, ".git"))) ? cwd : null;
     }
-    else if (repoPath) {
-      cwd = inProject(repoPath);
-      if (!existsSync(cwd) || !statSync(cwd).isDirectory())
-        return { error: `repo_path is not a directory: ${repoPath}` };
+    else if (repo) {
+      const at = newestReceipt(repo);
+      if (!at || !existsSync(at.file) || !statSync(at.file).isFile())
+        return unchecked("No receipt for the newest Loki 10 run", 66);
+      ({ file, id, checkout } = at);
+      cwd = repo;
     }
     else
       return { error: "receipt_path or repo_path is required" };
+    if (realpathSync(file) !== file || isStrayRun(dirname(file)))
+      return unchecked("Receipt is outside its run directory");
+    before = readFileSync(file, "utf8");
   }
   catch (e) {
     return { error: (e as Error).message };
   }
-  const p = await runLokiBin(args, { cwd, timeoutMs: VERIFY_TIMEOUT_MS });
+  const p = await runLokiBin(["verify", file, "--json"], { cwd, timeoutMs: VERIFY_TIMEOUT_MS });
   if (p.timedOut)
     return { error: `loki verify timed out after ${VERIFY_TIMEOUT_MS / 1000}s` };
   if (p.error)
     return { error: `could not run loki verify: ${p.error}` };
-  const out = `${p.stdout}${p.stderr}`.trim();
-  let words: { verdict: string | null; sealed_as: string | null; why: string | null } = { verdict: null, sealed_as: null, why: null };
+  const output = maskForModel(p.stderr.trim().slice(-2000));
+  if (p.status !== 0 && p.status !== 4)
+    return unchecked(output || "Receipt check failed", p.status ?? 2);
   try {
-    // the run the command itself checked, by the name it printed
-    const id = given ? "" : /^run: ([A-Za-z0-9][\w.-]*)$/m.exec(p.stdout)?.[1] ?? "";
-    const path = given || (id ? join(runsRoot(cwd, id).root, id, "receipt.json") : "");
-    // 0: signed and verified; 4: whole, and it reads lower. Any other (edited, unsigned, unknown key) could have been typed in, so no word of it is repeated.
-    if (path && (p.status === 0 || p.status === 4))
-      words = (await receiptWords(JSON.parse(readFileSync(path, "utf8")))).words;
+    // Bind the CLI's verified signature to the exact receipt we quote. Neither exit zero nor displayed text is evidence.
+    const v = JSON.parse(p.stdout), r = JSON.parse(before);
+    const { computeReceiptHash, receiptAgreement } = await import("../engine10/verify_cmd.ts");
+    if (v.exit_code !== p.status || v.run_id !== file || !v.signing_kid || v.signing_kid !== r.verification?.kid ||
+      !r.verification?.jwt || v.signed_run_id !== r.run_id || typeof r.run_id !== "string" || !RUN_ID_RE.test(r.run_id) ||
+      (id && r.run_id !== id) || v.receipt_verdict !== r.verdict || v.head_sha !== r.head_sha || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(r.head_sha) ||
+      v.signed_sha256 !== r.receipt_sha256 || v.signed_sha256 !== computeReceiptHash(r))
+      return unchecked("The signed receipt identity could not be confirmed");
+    const { words } = await receiptWords(r);
+    const verified = receiptAgreement(v, words.verdict);
+    if (verified === null)
+      return unchecked("The signed run outcome could not be confirmed", p.status || 2);
+    if (checkout) {
+      const g = await safeGitRun(checkout, ["rev-parse", "--show-toplevel", "HEAD", `${r.head_sha}^{tree}`], { timeoutMs: 5000 });
+      const [dir, head, tree] = g.stdout.trimEnd().split("\n");
+      if (g.exitCode !== 0 || dir !== checkout || !head || (r.tree !== undefined && tree !== r.tree) ||
+        (checkout !== cwd && repoId(checkout).key !== repoId(cwd).key) ||
+        (head !== r.head_sha && !onlyWallPublish(checkout, r, r.head_sha, head)))
+        return unchecked("The sealed commit does not match the requested checkout");
+    }
+    if ((!receiptPath && newestReceipt(cwd)?.file !== file) || realpathSync(file) !== file || readFileSync(file, "utf8") !== before)
+      return unchecked("The selected receipt changed during verification");
+    return { exit_code: p.status, verified, ...words, run_id: r.run_id, head_sha: r.head_sha,
+      scope: !checkout ? "receipt" : checkout === cwd ? "head" : "managed_head", output };
   }
   catch {
-    // no receipt that can be read: the three words stay null
+    return unchecked("The signed receipt check was incomplete");
   }
-  return { exit_code: p.status, verified: p.status === 0, ...words, output: out.slice(-2000) };
 }
 
 // ---- loki_seal_diff ----
@@ -420,10 +475,10 @@ const v10Status_: ToolDef = {
 
 const v10Verify_: ToolDef = {
   name: "loki_v10_verify",
-  description: "Run `loki verify` on a receipt (or the newest run of a repo).\nUse it to re-verify a finished run's receipt through the same check as `loki verify`. Do not use it to follow a run in progress (use loki_v10_status) or to check changed files quickly (use loki_verify_fast). Returns exit_code, verified, verdict, sealed_as, why (all three null when the receipt does not check out) and an output summary.",
+  description: "Recheck a signed Loki 10 run receipt. A passing result has verified=true and an explicit VERIFIED or ALREADY_SATISFIED verdict. The scope is head, managed_head or receipt alone. It grants no authority to merge or deploy. Use loki_v10_status to follow a run and loki_verify_fast to check files.",
   params: [
-    { name: "receipt_path", type: "string", default: "", description: "Path to a receipt.json (takes priority)" },
-    { name: "repo_path", type: "string", default: "", description: "Repository directory; verifies its newest run" },
+    { name: "receipt_path", type: "string", default: "", description: "Path to a receipt.json in the project" },
+    { name: "repo_path", type: "string", default: "", description: "Repository directory. Without a receipt_path, checks its newest Loki 10 run." },
   ],
   untrusted: ["output", "why"],
   log: ["receipt_path", "repo_path"],

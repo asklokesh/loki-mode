@@ -1,9 +1,9 @@
 // Checks after a deploy (#1014): the health probe, the lines of the build's own app proof and the company's read-only scripts against the live address, and
 // a watch on the company's own error count. What each found is measured by code; whether to accept, hold or roll back is one question to a model that reads those findings, with a fixed
 // rule when no model answers. New file: record.ts has the health probe only.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { proofOfRun, rerunLine, type LineState } from "../features/app_proof.ts";
+import { APP_PROOF_DIR, proofOfRun, rerunLine, type LineState } from "../features/app_proof.ts";
 import { judge, type JudgeCtx } from "../features/opus_consult.ts";
 import { NO_BROWSER } from "../util/own_browser.ts";
 import { bindingReceipts } from "./gate.ts";
@@ -11,15 +11,17 @@ import type { Environment } from "./ledger.ts";
 import { probeHealth as probe } from "./record.ts";
 import { maskValues, runStep, secretsFor } from "./secrets.ts";
 import type { ErrorsSpec, TargetSpec } from "./targets.ts";
+import type { WriteLine } from "./preview_host.ts";
 
 export interface HealthResult { status: "healthy" | "FAILED_HEALTH" | "unchecked"; url: string | null; http: number | null; attempts: number; note: string }
 export interface ScriptResult { script: string; ok: boolean; exit: number; writes_refused: number; note: string }
 export interface ErrorsResult { state: "watched" | "not connected" | "not read"; before: number | null; after: number | null; new_errors: number | null; allowed: number | null; window_s: number | null; note: string }
 /** One line of the app proof on the live address. not_run: it says nothing about the live app, and why. */
 export interface LineAfter { n: number; line: string; state: LineState | "not_run"; reason: string }
-export interface LinesResult { run_id: string | null; lines: LineAfter[]; note: string }
+export interface LinesResult { run_id: string | null; lines: LineAfter[]; note: string; observation: "shown" | "partial" | "failed" | "unknown" }
 /** lines is missing in a record made before 13.1. */
-export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult }
+export interface PreviewWrites { state: WriteLine["state"]; lines: WriteLine[]; note: string; approved_by: string; target_sha256: string }
+export interface AfterDeploy { health: HealthResult; lines?: LinesResult; scripts: ScriptResult[]; errors: ErrorsResult; preview_writes?: PreviewWrites }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 /** Asks the address until it answers 2xx, a bounded number of times (record.ts probeHealth). With no address the health is unchecked, never healthy. */
@@ -33,8 +35,8 @@ export async function probeHealth(url: string | null, env: NodeJS.ProcessEnv = p
 const SCRIPT_MS = 300_000;
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 /** A door on this machine to the live address that only reads pass through. A script is given this address, so one that writes is refused by code. */
-export function readOnlyDoor(live: string): { url: string; refused: () => number; close: () => void } {
-  let refused = 0;
+export function readOnlyDoor(live: string): { url: string; refused: () => number; writes: () => number; reads: () => number; close: () => void } {
+  let refused = 0, writes = 0, reads = 0;
   const base = new URL(live);
   const under = base.pathname.replace(/\/$/, "");
   const server: ReturnType<typeof Bun.serve> = Bun.serve({
@@ -43,10 +45,13 @@ export function readOnlyDoor(live: string): { url: string; refused: () => number
     async fetch(req) {
       if (!READS.has(req.method)) {
         refused++;
+        writes++;
         return new Response("refused: only reads reach the live app from an acceptance script\n", { status: 405 });
       }
       const asked = new URL(req.url);
-      const to = new URL(under + asked.pathname + asked.search, base);
+      const to = new URL(base);
+      to.pathname = under + asked.pathname;
+      to.search = asked.search;
       const headers = new Headers(req.headers);
       headers.delete("host");
       try {
@@ -55,26 +60,36 @@ export function readOnlyDoor(live: string): { url: string; refused: () => number
         back.delete("content-encoding");
         back.delete("content-length");
         const location = back.get("location") ?? "";
-        const next = /^(https?:)?\/\//i.test(location) ? URL.parse(location, String(to)) : null;
-        if (next?.origin === base.origin) { // a redirect to the app itself stays behind the door
-          const path = under && next.pathname.startsWith(under) ? next.pathname.slice(under.length) : next.pathname;
-          back.set("location", `http://127.0.0.1:${server.port}${path}${next.search}`);
+        if (location) {
+          const next = URL.parse(location, String(to));
+          if (!next || next.origin !== base.origin || (under && next.pathname !== under && !next.pathname.startsWith(under + "/"))) {
+            refused++;
+            await r.body?.cancel();
+            return new Response("refused: the redirect leaves the checked app\n", { status: 403 });
+          }
+          // An origin-relative redirect can stay as it is. No redirect grants the script a direct address.
+          const path = next.pathname.slice(under.length) || "/";
+          if (under || !/^\/(?![\/\\])/.test(location)) back.set("location", `http://127.0.0.1:${server.port}${path}${next.search}`);
         }
+        reads++;
         return new Response(r.body, { status: r.status, headers: back });
       } catch {
         return new Response("the live app did not answer\n", { status: 502 });
       }
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, refused: () => refused, close: () => void server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, refused: () => refused, writes: () => writes, reads: () => reads, close: () => void server.stop(true) };
 }
 
 /** Runs each listed script with LOKI_LIVE_URL set to the read-only door. A script outside the repository, or one that tried to write, is not a pass. */
 export async function runReadOnly(repoDir: string, live: string | null, scripts: readonly string[], secrets: Record<string, string>, env: NodeJS.ProcessEnv = process.env): Promise<ScriptResult[]> {
   const out: ScriptResult[] = [];
   for (const script of scripts) {
-    const file = resolve(repoDir, script);
-    const inside = file.startsWith(`${resolve(repoDir)}/`) && existsSync(file) && statSync(file).isFile();
+    let file = "", inside = false;
+    try {
+      file = realpathSync(resolve(repoDir, script));
+      inside = file.startsWith(`${realpathSync(repoDir)}/`) && statSync(file).isFile();
+    } catch { /* no script in the checkout */ }
     if (!live || !inside) {
       out.push({ script, ok: false, exit: -1, writes_refused: 0, note: live ? "the script is not a file of this repository" : "no live address to run it against" });
       continue;
@@ -84,7 +99,8 @@ export async function runReadOnly(repoDir: string, live: string | null, scripts:
       const r = await runStep(["bash", file], { cwd: repoDir, secrets, extra: { LOKI_LIVE_URL: door.url }, timeoutMs: SCRIPT_MS, env });
       const refused = door.refused();
       const last = (r.stderr.trim() || r.stdout.trim()).split("\n").pop()!.slice(0, 200);
-      out.push({ script, ok: r.code === 0 && refused === 0, exit: r.code, writes_refused: refused, note: refused ? `it tried to write ${refused} time(s) and was refused` : r.code === 0 ? "passed" : last || `exit ${r.code}` });
+      const writes = door.writes();
+      out.push({ script, ok: r.code === 0 && refused === 0, exit: r.code, writes_refused: writes, note: writes ? `it tried to write ${writes} time(s) and was refused` : refused ? "a redirect outside the app was refused" : r.code === 0 ? "passed" : last || `exit ${r.code}` });
     } finally {
       door.close();
     }
@@ -111,13 +127,13 @@ export function proofAtReceipt(receipt: string): ProofAt | null {
 
 /** The browser of this computer is missing or ended (a kept look ends with 3): no word about the live app, so no reason to hold or take back a deploy. */
 const noBrowser = (kind: string, reason: string): boolean => kind === "browser" && (reason.startsWith(NO_BROWSER) || /^the script ended with exit code 3\b/.test(reason));
-const readsOnly = (route: string): boolean => READS.has(/^([A-Z]+)\s/.exec(route)?.[1] ?? "GET");
+const readsOnly = (route: string): boolean => /^(?:(?:GET|HEAD|OPTIONS)\s+)?\/\S*$/.test(route);
 /** Runs each kept line script of the build's app proof against the live address, behind the read-only door. The scripts were written by a model, so they get no
  *  secret and no write reaches the app. A line that has to write, or was not shown before the deploy, is not run and is never counted as passed. */
 export async function runLines(at: ProofAt | null, live: string | null, logs: string): Promise<LinesResult> {
   const proof = at ? proofOfRun(at.runDir, at.head) : null;
-  if (!at || !proof) return { run_id: null, lines: [], note: "this build has no app proof, so none of its own lines were checked (loki app-proof run)" };
-  if (!live) return { run_id: basename(at.runDir), lines: [], note: "no live address to check the app's own lines against" };
+  if (!at || !proof) return { run_id: null, lines: [], observation: "unknown", note: "this build has no app proof, so none of its own lines were checked (loki app-proof run)" };
+  if (!live) return { run_id: basename(at.runDir), lines: [], observation: "unknown", note: "no live address to check the app's own lines against" };
   const lines: LineAfter[] = [];
   for (const l of proof.lines) {
     const say = (state: LineAfter["state"], reason: string): void => void lines.push({ n: l.n, line: l.line, state, reason });
@@ -133,7 +149,9 @@ export async function runLines(at: ProofAt | null, live: string | null, logs: st
     try {
       door = readOnlyDoor(live);
       const r = await rerunLine(at.runDir, l, door.url, { dir: logs });
-      if (door.refused()) say("not_run", "it tried to write and was refused, so it says nothing about the live app");
+      if (door.writes()) say("not_run", "it tried to write and was refused, so it says nothing about the live app");
+      else if (door.refused()) say("not_run", "a redirect outside the app was refused");
+      else if (r.state === "shown" && !door.reads()) say("not_run", "the script made no observed request to the app");
       else say(r.state === "not_runnable" && noBrowser(l.kind, r.reason) ? "not_run" : r.state, r.reason);
     } catch (e) { // the build is out there already: its record must still be written
       say("not_runnable", (e as Error).message);
@@ -143,11 +161,37 @@ export async function runLines(at: ProofAt | null, live: string | null, logs: st
   }
   const ran = lines.filter((l) => l.state !== "not_run");
   const left = lines.length - ran.length;
-  return { run_id: basename(at.runDir), lines, note: `${ran.filter((l) => l.state === "shown").length} of ${ran.length} lines shown on the live address${left ? `; ${left} not run there` : ""}` };
+  const shown = ran.filter((l) => l.state === "shown").length;
+  const observation = ran.some((l) => l.state === "not_shown") ? "failed" : !shown ? "unknown" : shown === lines.length ? "shown" : "partial";
+  return { run_id: basename(at.runDir), lines, observation, note: `${shown} of ${ran.length} lines shown on the live address${left ? `; ${left} not run there` : ""}` };
 }
 /** The lines that ran and did not hold, or could not be run although they ran before the deploy. */
 export const failedLines = (r: LinesResult | undefined): LineAfter[] => (r?.lines ?? []).filter((l) => l.state === "not_shown" || l.state === "not_runnable");
 export const lineWords = (l: LineAfter): string => `line ${l.n} (${l.line.slice(0, 120)}) ${l.state === "not_shown" ? "does not hold on the live address" : l.state === "shown" ? "holds" : "could not be run on the live address"}: ${l.reason}`;
+
+/** A separate result, never counted as observation of the deployed app. Require a signed proof bound to a verified build and every approved check. */
+export async function checkPreviewWrites(repo: string, commit: string, approved: NonNullable<TargetSpec["preview_writes"]>, at: ProofAt | null, by: string, setup: string): Promise<PreviewWrites> {
+  const lines: WriteLine[] = [];
+  const result = (state: WriteLine["state"], note: string): PreviewWrites => ({ state, lines, approved_by: by, target_sha256: setup, note: `isolated preview fixture: ${note}` });
+  try {
+    const proof = at && proofOfRun(at.runDir, at.head);
+    if (!at || !proof) return result("unknown", "no signed app proof for this verified build");
+    const writes = proof.lines.filter((l) => l.routes.some((r) => !readsOnly(r)));
+    if (writes.length !== approved.checks.length || !approved.checks.every((k) => writes.some((l) => l.script_sha256 === k))) return result("unknown", "the write checks differ from those approved");
+    const { replayWrite } = await import("./preview_host.ts");
+    const until = Date.now() + 60_000;
+    for (const l of writes) {
+      if (l.kind !== "http" || !l.script_sha256 || l.local.state !== "shown" || l.stub_out.result !== "fails") return result("unknown", `line ${l.n} has no proven HTTP check`);
+      const script = readFileSync(join(at.runDir, APP_PROOF_DIR, `line-${l.n}.mjs`), "utf8");
+      const line = replayWrite(repo, commit, approved, script, l.script_sha256, l.n, l.routes.filter((r) => !readsOnly(r)), until);
+      lines.push(line);
+      if (line.state !== "shown" || line.check !== l.script_sha256) return result(line.state === "failed" ? "failed" : "unknown", `line ${l.n}, ${line.reason}`);
+    }
+    return result("shown", `${lines.length} approved check(s) passed and failed with writes refused`);
+  } catch {
+    return result("unknown", "the signed check could not be read");
+  }
+}
 
 /** One reading of the company's error count: a JSON answer and the field in it (dots go deeper). Null when it cannot be read as a whole number. */
 async function errorCount(spec: ErrorsSpec, secrets: Record<string, string>): Promise<number | null> {
@@ -157,7 +201,7 @@ async function errorCount(spec: ErrorsSpec, secrets: Record<string, string>): Pr
     if (!r.ok) return null;
     let v: unknown = await r.json();
     for (const k of spec.field.split(".")) v = (v as Record<string, unknown> | null)?.[k];
-    return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+    return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : null;
   } catch {
     return null;
   }
@@ -184,7 +228,7 @@ export function closingCheck(a: { live_at: string; now: string; window_h?: numbe
   const times = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
   if (a.fired_since > 0) return { state: "still_happening", say: `Still happening: the alert came ${times(a.fired_since, "time")} since the fix went live.` };
   if (Date.parse(a.now) < Date.parse(until)) return { state: "live", say: `The fix is live. Watching until ${until.slice(0, 16).replace("T", " ")} UTC.`, until };
-  if (!a.count_read) return { state: "stopped", say: `Stopped: no alert for it came again in ${h} hours.` };
+  if (!a.count_read) return { state: "cannot_tell", say: `No alert came again in ${h} hours. Without an error count, recovery is unconfirmed.` };
   if (a.after === null) return { state: "cannot_tell", say: "Cannot tell: the error count could not be read." };
   if (a.before !== null && a.after > 0 && a.after >= a.before) return { state: "still_happening", say: `Still happening: ${a.before} errors before the fix, ${a.after} after.` };
   if (a.before === null && a.after > 0) return { state: "cannot_tell", say: `Cannot tell: no alert for it came again, but there are ${a.after} errors and the count before the fix was not read.` };
@@ -203,7 +247,8 @@ export async function watchErrors(spec: ErrorsSpec | undefined, secrets: Record<
     await sleep(window_s * 1000);
     const after = await errorCount(spec, secrets);
     if (before === null || after === null) return { state: "not read", before, after, new_errors: null, allowed, window_s, note: "the error count could not be read, so nothing is known about new errors" };
-    const n = Math.max(0, after - before);
+    if (after < before) return { state: "not read", before, after, new_errors: null, allowed, window_s, note: "the counter fell during the watch, so the number of new errors is unknown" };
+    const n = after - before;
     return { state: "watched", before, after, new_errors: n, allowed, window_s, note: `${n} new errors in ${window_s} seconds (${allowed} allowed)` };
   };
 }
@@ -215,7 +260,7 @@ export const healthUrl = (t: TargetSpec, live: string | null): string | null => 
 export async function checkAfter(a: { repoDir: string; target: TargetSpec; live: string | null; proof: ProofAt | null; logs: string; secrets: Record<string, string>; errors: () => Promise<ErrorsResult>; env?: NodeJS.ProcessEnv }): Promise<AfterDeploy> {
   const env = a.env ?? process.env;
   const health = await probeHealth(healthUrl(a.target, a.live), env);
-  if (health.status === "FAILED_HEALTH") return { health, lines: { run_id: null, lines: [], note: "the app did not answer, so its own lines were not checked" }, scripts: [], errors: { ...NOT_CONNECTED, state: "not read", note: "the app did not answer, so errors were not watched" } };
+  if (health.status === "FAILED_HEALTH") return { health, lines: { run_id: null, lines: [], observation: "unknown", note: "the app did not answer, so its own lines were not checked" }, scripts: [], errors: { ...NOT_CONNECTED, state: "not read", note: "the app did not answer, so errors were not watched" } };
   const lines = await runLines(a.proof, a.live, a.logs);
   const scripts = await runReadOnly(a.repoDir, a.live, a.target.read_only_checks ?? [], a.secrets, env);
   return { health, lines, scripts, errors: await a.errors() };
@@ -230,6 +275,7 @@ export function ruleDecision(c: AfterDeploy): AfterDecision {
   const failed = c.scripts.filter((s) => !s.ok);
   const line = failedLines(c.lines)[0];
   if (c.health.status === "FAILED_HEALTH") return { action: "roll_back", reason: `the app ${c.health.note}`, by: "rule" };
+  if (c.preview_writes && c.preview_writes.state !== "shown") return { action: "hold", reason: c.preview_writes.note, by: "rule" };
   if (line) return { action: "hold", reason: lineWords(line), by: "rule" };
   if (failed.length) return { action: "hold", reason: `${failed[0]!.script}: ${failed[0]!.note}`, by: "rule" };
   if (c.errors.state === "watched" && c.errors.new_errors! > c.errors.allowed!) return { action: "roll_back", reason: c.errors.note, by: "rule" };
@@ -253,8 +299,7 @@ export async function decideAfter(ctx: JudgeCtx, c: AfterDeploy, env: NodeJS.Pro
     },
   }, env);
   if (!answer) return rule;
-  const failed = c.health.status === "FAILED_HEALTH" || failedLines(c.lines).length > 0 || c.scripts.some((s) => !s.ok) || (c.errors.new_errors ?? 0) > (c.errors.allowed ?? Infinity);
-  if (answer.action === "accept" && failed) return rule;
+  if (answer.action === "accept" && rule.action !== "accept") return rule;
   return { ...answer, by: "model" };
 }
 

@@ -34,8 +34,8 @@ const { routeModules } = await import(join(CP, "server/routes/index.ts"));
 const { openDb } = await import(join(CP, "db/migrate.ts"));
 const schema = await import(join(CP, "db/schema.ts"));
 const { Database } = await import("bun:sqlite");
-const { drizzle } = await import("drizzle-orm/bun-sqlite");
-const { migrate } = await import("drizzle-orm/bun-sqlite/migrator");
+const { drizzle } = await import(Bun.resolveSync("drizzle-orm/bun-sqlite", CP));
+const { migrate } = await import(Bun.resolveSync("drizzle-orm/bun-sqlite/migrator", CP));
 
 const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));
@@ -339,8 +339,14 @@ await leg("#991: stats, cost and fleet count a person's own organisation only; t
   eq([(await call(t, "GET", "/v1/stats?org=beta", { tok: tk.alice.token })).json.code, (await call(t, "GET", "/v1/stats", { tok: tk.svc.token })).json.code], ["org_not_found", "scope_missing"], "another organisation by name; a token without runs:read");
   eq((await call(t, "GET", "/v1/fleet/summary", { tok: tk.alice.token })).status, 200, "fleet");
   const F = await import(join(CP, "server/routes/fleet.ts")), reg = join(T, "reg-fleet.json");
-  writeFileSync(reg, JSON.stringify({ projects: { a: { path: join(ROOT, "packages") }, b: { path: join(ROOT, "docs") } } }));
-  eq(F.fleetRuns(true, reg, (p: string) => p.endsWith("docs")).map((r: { name: string }) => r.name), ["docs"], "only the folders the caller may see");
+  // The checkout can itself be temporary. Give the registry two real fixture folders and its own scratch root.
+  const packages = join(T, "fleet/packages"), docs = join(T, "fleet/docs"), scratch = join(T, "fleet/tmp");
+  for (const path of [packages, docs, scratch]) mkdirSync(path, { recursive: true });
+  writeFileSync(reg, JSON.stringify({ projects: { a: { path: packages }, b: { path: docs }, c: { path: scratch } } }));
+  const names = (only?: (path: string) => boolean) => F.fleetRuns(true, { file: reg, tmpRoots: [scratch] }, only).map((r: { name: string }) => r.name).sort();
+  eq(names(), ["docs", "packages"], "both real folders without the temporary one");
+  eq(names((path) => path === docs), ["docs"], "only the folders the caller may see");
+  eq(names(() => false), [], "no allowed folders");
 });
 await leg("threat: a revoked token, an expired token and a removed member's token are refused with a bare 401", async () => {
   const x = ten.createToken(t.db, { orgId: "acme", name: "temp", userId: "alice" });
@@ -657,10 +663,10 @@ await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN
 // the folder's chmod (the mode cell reads 755); ship_hook.ts back to env.LOKI_CONTROL_TOKEN (the run never arrives); session.ts childEnv keeps LOKI_CONTROL_TOKEN.
 const HOME = join(T, "hub-home"), bound = { pid: 0, url: "" };
 mkdirSync(join(HOME, ".loki/control"), { recursive: true, mode: 0o755 }); // as an older install could leave it: open to every user of the machine
-const henv = { PATH: process.env.PATH ?? "", HOME };
+const henv = { PATH: process.env.PATH ?? "", HOME, TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1" };
 // another Loki, first on the PATH, that only says it was run: what a machine with two installs looks like
 const otherBin = join(T, "other-loki"); mkdirSync(otherBin, { recursive: true }); writeFileSync(join(otherBin, "loki"), `#!/bin/sh\necho "$@" >> '${join(T, "other-loki-ran")}'\necho '{}'\n`, { mode: 0o755 });
-const hub = Bun.spawn(["bun", join(CP, "server/serve.ts")], { env: { ...henv, PATH: `${otherBin}:${henv.PATH}`, USER: "someone-else",PORT: "0", LOKI_CONTROL_DB: join(HOME, "control.db") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+const hub = Bun.spawn(["bun", "--no-env-file", join(CP, "server/serve.ts")], { env: { ...henv, PATH: `${otherBin}:${henv.PATH}`, USER: "someone-else",PORT: "0", LOKI_CONTROL_DB: join(HOME, "control.db") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
 for (const rd = hub.stdout.getReader(), dec = new TextDecoder(); !bound.url;) { const x = await rd.read(); if (x.done) break; bound.url = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(dec.decode(x.value))?.[1] ?? ""; }
 const cred = await import(join(ROOT, "loki-ts/src/util/credential_env.ts")), control = await import(join(ROOT, "loki-ts/src/commands/control.ts"));
 const tokFile = join(HOME, ".loki/control/token"), inst = join(HOME, ".loki/control/instance.json");

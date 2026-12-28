@@ -37,7 +37,7 @@ const rounds = [event(0, "run.started", null, { provider: "claude", model: "smal
   event(11, "stage.completed", "fix", {}), event(12, "run.completed", null, { verdict: "VERIFIED", not_proven: [] })];
 
 /** A change that is live in production of two repositories: Deploys draws it as one card that can be taken back. */
-const move = { id: "program-20261220T110000Z-a1", kind: "program", at: ago(22), target: "web", environment: "production", by: "ana", trusted: true, data: { program: GOAL, order: ["api", "."], moved: [{ step: "api", end: "accepted" }, { step: ".", end: "accepted" }], rolled_back: [], reverse: false, rehearsal: false, ok: true }, titles: { api: "acme/api", ".": "acme/shop" } };
+const move = { id: "program-20261220T110000Z-a1", kind: "program", at: ago(22), target: "web", environment: "production", by: "ana", trusted: true, data: { program: GOAL, composite_sha256: "a".repeat(64), order: ["api", "."], moved: [{ step: "api", end: "accepted" }, { step: ".", end: "accepted" }], rolled_back: [], reverse: false, rehearsal: false, ok: true }, titles: { api: "acme/api", ".": "acme/shop" } };
 /** The one button of an edited record asks for a sentence first; Needs you and the run's page both draw it from this. */
 const notTrusted = { id: "not_trusted", label: "Do not trust this run", primary: true, method: "POST", path: "/v1/runs/s/edited/distrust", body: {}, ask: [{ name: "why", label: "Why", required: true }], confirm: null, instead: null };
 const edited = { kind: "edited", say: "Its record was edited after it was signed.", record: "edited" };
@@ -79,7 +79,7 @@ const JOBS = [
   job("release-notes", "red", "The last start was refused: the folder is in use by another run.", { when: 'when a signed web call comes from the sender "jobs/build.key"', next_due: null, call: "http://127.0.0.1:47000/v1/jobs/release-notes/fire", runs: [{ firing: "f3", due_at: ago(2), fired_at: ago(2), cause: "webhook", late: false, state: "refused", note: "The folder is in use by another run.", by: null, run: null, label: null, usd: null }] }),
   job("old-nightly", "waits", "It was an old schedule. It is off and starts nothing until you turn it on.", { owner: "Nobody owns this job yet. Name an owner and a stand-in in its file.", stand_in: "", moved_from: "schedules.json:old-nightly" })];
 const DOOR = [{ target: "web", open: { environment: "production", url: "https://shop.example.com" }, actions: [act("put_staging", "Put it in staging", "/v1/ship/to", { body: { repo: "github.com/acme/shop", target: "web", environment: "staging" } }), act("put_live", "Put it live", "/v1/ship/to", { body: { repo: "github.com/acme/shop", target: "web", environment: "production" }, ask: [CONFIRM] }),
-  act("take_back", "Take back live", "/v1/ship/rollback", { body: { repo: "github.com/acme/shop", target: "web", environment: "production" }, ask: [{ name: "reason", label: "Reason", required: true }, CONFIRM], confirm: "This takes the last deploy in production back to build 9b8c7d6, code and data." })] }];
+  act("take_back", "Take back live", "/v1/ship/rollback", { body: { repo: "github.com/acme/shop", target: "web", environment: "production" }, ask: [{ name: "reason", label: "Reason", required: true }, CONFIRM], confirm: null })] }];
 const PLAN = { digest: "d".repeat(64), can_decide: true, plans: [{ target: "web", environment: "production", provider: "kubernetes", commit: "4f1c2ab9d0e8", keys_from: "the secret store", ok: true, changes: ["Replace build 9b8c7d6 with 4f1c2ab", "Run 1 migration: adds the column orders.note", "Keep 3 copies running"], note: "The old build stays until the new one answers.", blocked: [], next: null, tried: { adapter: "kubernetes", mark: "stand-in", words: "passed on a stand-in", against: "a local cluster", checked_at: ago(50) } }] };
 const CHOICE = { person: "ana", say: null, channels: ["slack", "email"], available: [["webhook", false], ["email", true], ["slack", true], ["teams", true]].map(([channel, set]) => ({ channel, set, off: false, where: set ? `LOKI_${String(channel).toUpperCase()} in this Hub's settings` : "", stand_in: false })),
   record: [{ question_key: "s/ask/1", channel: "slack", outcome: "failed", note: "It answered 500", stand_in: false, at: ago(3), run: { source_id: "s", run_id: "ask" } }, { question_key: "s/ask/1", channel: "email", outcome: "delivered", note: null, stand_in: true, at: ago(3), run: { source_id: "s", run_id: "ask" } }] };
@@ -129,7 +129,7 @@ export function pageAnswers(row: (o: Record<string, unknown>) => Record<string, 
       fact("2", "current", "Refunds over 200 need a manager", { source: "confluence:SHOP", kind: "page", commit: null, path: null, url: "https://acme.example.com/wiki/refunds" }), fact("3", "retired", "Prices are kept in cents", { why_stale: "its check failed: npm run check:prices" })] },
     "/v1/ship/history": { can_decide: true, repos: [{ repo: "github.com/acme/shop", door: DOOR, programs: [move], environments: [place("production"), place("production", { target: "api", state: "held", verified: false }), place("staging", { state: "held", verified: false }), place("preview", { state: "unknown", healthy: false, url: null })], history: [
       shipLine("ship-20261218T100000Z-a1", "deploy", "production", 72, { end: "accepted", statement: "deploys/ship-1.json", checks: checksOf(), decision: { action: "accept", reason: "the app answers and every check that ran passed", by: "rule" } }, { commit: "9b8c7d6e5f4a" }),
-      shipLine("ship-20261220T100000Z-b2", "deploy", "production", 24, { end: "rolled back", statement: "deploys/ship-2.json", checks: checksOf({ health: { status: "FAILED_HEALTH", url: null, note: "answered 500" }, scripts: [{ script: "checks/pay-by-card.sh", ok: false, note: "the pay button did nothing" }] }), decision: { action: "roll_back", reason: "the app answered 500 after the deploy", by: "model" }, rolled_back: { ok: true, to: "9b8c7d6e5f4a", data: { note: "the deploy changed no data" } } }),
+      shipLine("ship-20261220T100000Z-b2", "deploy", "production", 24, { end: "rolled back", statement: "deploys/ship-2.json", checks: checksOf({ health: { status: "FAILED_HEALTH", url: null, note: "answered 500" }, scripts: [{ script: "checks/pay-by-card.sh", ok: false, note: "the pay button did nothing" }] }), decision: { action: "roll_back", reason: "the app answered 500 after the deploy", by: "model" }, rolled_back: { ok: true, to: "9b8c7d6e5f4a", data: { note: "no migration was recorded for reversal" } } }),
       shipLine("ship-20261220T120000Z-c3", "yes", "production", 21, {}, { by: "ana" }), shipLine("ship-20261221T090000Z-e5", "deploy", "staging", 6, { end: "held", checks: checksOf({ errors: { state: "watched", note: "7 new errors in 300 seconds (2 allowed)", new_errors: 7, allowed: 2 } }), decision: { action: "hold", reason: "the error count rose after it", by: "model" } }),
       shipLine("ship-20261221T100000Z-f6", "approval", null, 4, { class: "production-data", note: "one new column, nothing is removed" }, { by: "sam" })] }] },
     "/v1/transforms": { unread: [{ repo: "crm", id: "mod-20261201T100000Z-abc124" }], moves: [{ id: "mod-20261220T100000Z-abc123", repo: "old-billing", to: "python3", branch: "loki/transform-mod-20261220T100000Z-abc123", old_commit: "4f1c2ab9d0e8", started_at: "2026-12-20T10:00:00Z", pr_url: "https://github.com/acme/billing/pull/4", slices: [
@@ -160,7 +160,7 @@ export const PAGES: readonly [name: string, hash: string, ready: string][] = [
   ["connections", "#settings/connections", "h1"],
 ];
 
-type Page = { click: (s: string) => Promise<void>; fill: (s: string, v: string) => Promise<void>; selectOption: (s: string, v: string) => Promise<unknown>; route: (url: string, answer: (r: { fulfill: (x: { json: unknown }) => Promise<void> }) => Promise<void>) => Promise<unknown> };
+type Page = { reload: () => Promise<unknown>; click: (s: string) => Promise<void>; fill: (s: string, v: string) => Promise<void>; selectOption: (s: string, v: string) => Promise<unknown>; route: (url: string, answer: (r: { fulfill: (x: { json: unknown }) => Promise<void> }) => Promise<void>) => Promise<unknown> };
 /** One text field: its file and the page it is on, how to reach it, what is typed, and then one of three: `sends`, what the server must be sent; `goes`, the
  *  address the page must open; or neither, for a search box, which must keep the words and show no error. refuses: typed into a field that holds a name or an
  *  amount, words are answered with this sentence and stay in the box; sending is then tried with `typed`. */
@@ -185,7 +185,7 @@ const HOLES = {
   "/v1/holes/groups": { groups: [] },
   "/v1/holes/rule": { rule: { fix_by_days: {}, open_at_once: null, use_list_date: false, rescan_hours: null, hold_new_at: null, private_prefixes: [], send_unknown: false } },
 };
-const DELIVERY = { "/v1/ship/delivery*": { repo: "github.com/acme/shop", state: { on: false, by: null, targets: [], until: null, limit_usd: null, spent_usd: 0 }, say: "Changes are not delivered here.", will: ["Merge"], still_yours: ["Deciding"], price: { per_change_usd: null, say: "No price is known yet." }, limit_say: "none", journeys: { confirmed: 0, shown_to_fail: 0, say: "No journey yet." }, host: { can_arm: true, say: "This code host is ready." }, changes: [], batches: [], taken_back: [], can: ["on"] } };
+const DELIVERY = { "/v1/ship/delivery*": { repo: "github.com/acme/shop", available_targets: [{ name: "staging", target_sha256: "a".repeat(64), rehearsal: true }, { name: "production", target_sha256: "b".repeat(64), rehearsal: false }], state: { on: false, by: null, targets: [], until: null, limit_usd: null, spent_usd: 0 }, say: "Changes are not delivered here.", will: ["Merge"], still_yours: ["Deciding"], price: { per_change_usd: null, say: "No price is known yet." }, limit_say: "none", journeys: { confirmed: 0, shown_to_fail: 0, say: "No journey yet." }, host: { can_arm: true, say: "This code host is ready." }, changes: [], batches: [], taken_back: [], can: ["on"] } };
 const NOTED = { "/v1/learning?*": { repo: "acme/shop", local: true, can_act: true, loop: null, loop_say: "", alone: null, alone_say: "", people: null, read: { say: "1 note waits for you." }, approved: [], review_notes: [{ id: "n-1", text: "Round money once", pr_url: "https://github.com/acme/shop/pull/7", number: 7, shown: "a".repeat(64), from: "review" }] } };
 const ASKING_JOB = { "/v1/jobs": { read_at: ago(0), keeper: { alive: true, last_tick_at: ago(0) }, bad: [], jobs: [{ ...JOBS[0], actions: [ACT("hand", "Hand to somebody", "/v1/jobs/nightly-tidy/hand", [{ name: "to", label: "Who takes it over", required: true }])] }] } };
 const SHARE = { "/v1/share": { on: true, port: 47000, addresses: [{ url: "http://10.0.0.2:47000", kind: "ip" }], names: [], encrypted: false, cert: null, sign_in: "invite", public_url: null } };
@@ -316,7 +316,7 @@ export const FIELDS: readonly Field[] = [
   { name: "Why a held build is accepted", file: "Deploys.tsx", at: "#deploys?open=github.com%2Facme%2Fshop%7Capi&at=production", reach: (p) => p.click('button:text-is("Accept this build")'), box: '[data-testid=decide] >> role=textbox[name="Reason"i]', typed: LINE, press: '[data-testid=decide] form button[type=submit]', sends: { path: "/v1/ship/accept", pick: (b) => b.reason, want: LINE } },
   { name: "Production, typed to roll back", file: "Deploys.tsx", at: "#deploys?open=github.com%2Facme%2Fshop%7Capi&at=production", reach: async (p) => { await p.click('[data-testid=decide] button:text-is("Take back")'); await p.fill('[data-testid=decide] >> role=textbox[name="Reason"i]', LINE); }, box: 'role=textbox[name="Type production to take back"i]', typed: "production", press: '[data-testid=decide] form button[type=submit]', sends: { path: "/v1/ship/rollback", pick: (b) => [b.confirm, b.reason], want: ["production", LINE] } },
   { name: "Why a change is taken back", file: "ProgramMoves.tsx", at: `#deploys?open=change%3A${GOAL}`, reach: async (p) => { await p.click('aside button:text-is("Take back")'); await p.fill('role=textbox[name="Type production to take back"i]', "production"); }, box: 'role=textbox[name="Why it is taken back"i]', typed: LINE, press: 'form[aria-label="Take this change back"] button[type=submit]', sends: { path: "/v1/ship/program", pick: (b) => [b.rollback, b.reason], want: [true, LINE] } },
-  { name: "Production, typed to take a change back", file: "ProgramMoves.tsx", at: `#deploys?open=change%3A${GOAL}`, reach: async (p) => { await p.click('aside button:text-is("Take back")'); await p.fill('role=textbox[name="Why it is taken back"i]', LINE); }, box: 'role=textbox[name="Type production to take back"i]', typed: "production", press: 'form[aria-label="Take this change back"] button[type=submit]', sends: { path: "/v1/ship/program", pick: (b) => b.confirm, want: "production" } },
+  { name: "Production, typed to take a change back", file: "ProgramMoves.tsx", at: `#deploys?open=change%3A${GOAL}`, reach: async (p) => { await p.click('aside button:text-is("Take back")'); await p.fill('role=textbox[name="Why it is taken back"i]', LINE); }, box: 'role=textbox[name="Type production to take back"i]', typed: "production", press: 'form[aria-label="Take this change back"] button[type=submit]', sends: { path: "/v1/ship/program", pick: (b) => [b.confirm, b.composite_sha256], want: ["production", "a".repeat(64)] } },
   { name: "What a button of Needs you asks for", file: "NeedsYou.tsx", at: "#needs", reach: async (p) => { await p.click('button:has-text("Do not trust this run") >> nth=0'); await p.click('aside button:has-text("Do not trust this run")'); }, box: 'aside >> role=textbox[name="Why"i]', typed: LINE, press: 'aside form button[type=submit]', sends: { path: "/v1/runs/s/edited/distrust", pick: (b) => b.why, want: LINE } },
   { name: "Production, typed to put an app live", file: "AppDoor.tsx", at: "#deploys?open=github.com%2Facme%2Fshop%7Cweb&at=production", reach: (p) => p.click('button:text-is("Put it live")'), box: '[data-testid=put] form input', typed: "production", press: '[data-testid=put] form button[type=submit]', sends: { path: "/v1/ship/to", pick: (b) => [b.confirm, b.digest], want: ["production", PLAN.digest] } },
   { name: "Why an app is taken back", file: "AppDoor.tsx", at: "#deploys?open=github.com%2Facme%2Fshop%7Cweb&at=production", reach: async (p) => { await p.click('button:text-is("Take back live")'); await p.fill('[data-testid=back] >> role=textbox[name="Type production to confirm"i]', "production"); }, box: '[data-testid=back] >> role=textbox[name="Reason"i]', typed: LINE, press: '[data-testid=back] form button[type=submit]', sends: { path: "/v1/ship/rollback", pick: (b) => [b.reason, b.confirm], want: [LINE, "production"] } },
@@ -345,7 +345,7 @@ export const FIELDS: readonly Field[] = [
   { name: "The money limit of delivery", file: "Learning.tsx", at: "#repo/acme%2Fshop/delivery", reach: (p) => serve(p, DELIVERY), box: 'role=spinbutton[name="Money limit in dollars (optional)"i]', typed: "25.5", press: 'role=switch[name="Deliver the changes of this repository"i]', sends: { path: "/v1/ship/delivery/on", pick: (b) => b.limit_usd, want: 25.5 } },
   { name: "When a note ends", file: "Learning.tsx", at: "#repo/acme%2Fshop/knowledge", reach: then((p) => serve(p, NOTED), (p) => p.click('summary:has-text("It replaces an older note, or has an end")')), box: 'role=textbox[name="Ends (you can leave this empty)"i]', typed: "@scope/round-money@19.2", keys: true, press: 'button:text-is("Yes, later runs may read it")', sends: { path: "/v1/learning/reviews/n-1/approve", pick: (b) => b.until, want: "@scope/round-money@19.2" } },
   { name: "The end date of delivery", file: "Learning.tsx", at: "#repo/acme%2Fshop/delivery", reach: (p) => serve(p, DELIVERY), box: 'internal:label="End date (optional)"i', typed: DAY, press: 'role=switch[name="Deliver the changes of this repository"i]', sends: { path: "/v1/ship/delivery/on", pick: (b) => String(b.until).slice(0, 10), want: DAY } },
-  { name: "Where delivery deploys to", file: "Learning.tsx", at: "#repo/acme%2Fshop/delivery", reach: (p) => serve(p, DELIVERY), box: 'role=textbox[name="Where to deploy (optional)"i]', typed: "staging, production", keys: true, press: 'role=switch[name="Deliver the changes of this repository"i]', sends: { path: "/v1/ship/delivery/on", pick: (b) => b.targets, want: ["staging", "production"] } },
+  { name: "Where delivery deploys to", file: "Learning.tsx", at: "#repo/acme%2Fshop/delivery", reach: (p) => serve(p, DELIVERY), box: 'role=textbox[name="Where to deploy (optional)"i]', typed: "staging, production", keys: true, press: 'role=switch[name="Deliver the changes of this repository"i]', sends: { path: "/v1/ship/delivery/on", pick: (b) => [b.targets, b.target_sha256], want: [["staging", "production"], ["a".repeat(64), "b".repeat(64)]] } },
   { name: "What a button of a recurring job asks for", file: "Lines.tsx", at: "#work/recurring", reach: then((p) => serve(p, ASKING_JOB), (p) => p.click('text=nightly-tidy'), (p) => p.click('button:text-is("Hand to somebody")')), box: 'dialog >> role=textbox[name="Who takes it over"i]', typed: LINE, press: 'dialog footer button:text-is("Hand to somebody")', sends: { path: "/v1/jobs/nightly-tidy/hand", pick: (b) => b.to, want: LINE } },
   { name: "The name of a new job", file: "Lines.tsx", at: "#work/recurring", reach: then((p) => p.click('button:has-text("Add a recurring job")'), (p) => p.fill('dialog textarea', MONDAYS), (p) => p.fill('dialog >> role=textbox[name="Repository"i]', "acme/api")), box: 'dialog >> role=textbox[name="Name"i]', typed: "Nightly tidy: docs", press: 'dialog[open] button:text-is("Make the job")', sends: { path: "/v1/jobs", pick: (b) => b.name, want: "nightly-tidy-docs" } },
   { name: "The repository of a new job", file: "Lines.tsx", at: "#work/recurring", reach: then((p) => p.click('button:has-text("Add a recurring job")'), (p) => p.fill('dialog >> role=textbox[name="Name"i]', "tidy"), (p) => p.fill('dialog textarea', MONDAYS)), box: 'dialog >> role=textbox[name="Repository"i]', typed: "acme/billing-api", press: 'dialog[open] button:text-is("Make the job")', sends: { path: "/v1/jobs", pick: (b) => b.repo, want: "acme/billing-api" } },
@@ -458,12 +458,18 @@ export const NOT_TYPED: readonly { file: string; n: number; why: string }[] = [
   { file: "Controls.tsx", n: 1, why: "the typed word of a confirm dialog: only the parts page of development draws it, no page of the Hub" },
 ];
 export interface HubStandIn { url: string; sent: { path: string; body: any }[]; stop: () => void }
+/** API misses are explicit 404s. Only files that Vite actually built are static responses. */
+export async function hubAsset(dist: string, path: string): Promise<Response> {
+  if (!path.startsWith("/") || path.split("/").includes("..") || /^\/(?:v1|auth|open)\//.test(path)) return Response.json({ error: "not found" }, { status: 404 });
+  const file = Bun.file(`${dist}${path === "/" ? "/index.html" : path}`);
+  return await file.exists() ? new Response(file) : new Response("Not found", { status: 404 });
+}
 /** more: the answers that depend on the query (Montrics), asked first. A Hub that answers with these pages' data, keeps what it was sent, and gives 404 for the rest, as an older server would. */
 export function serveHub(dist: string, row: (o: Record<string, unknown>) => Record<string, unknown>, more: (u: URL) => Response | null = () => null): HubStandIn {
   const answers = pageAnswers(row);
   const sent: HubStandIn["sent"] = [];
   const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(q) {
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, async fetch(q) {
     const u = new URL(q.url);
     const path = decodeURIComponent(u.pathname);
     if (path === "/v1/stream" || path.endsWith("/stream")) return new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode(": open\n\n")) }), { headers: { "content-type": "text/event-stream" } });
@@ -479,7 +485,7 @@ export function serveHub(dist: string, row: (o: Record<string, unknown>) => Reco
     if (said) return said;
     if (path === "/v1/work" && u.searchParams.get("state")) return json({ ...(answers[path] as object), facets: { repos: ["acme/shop", "acme/api"].map((value) => ({ value, n: 1 })), people: [] }, states: { all: 0 }, hidden: { count: 0 }, checking: false }); // asked by state, the real route answers with these (routes/work.ts)
     if (path in answers) return json(answers[path]);
-    return path.startsWith("/v1/") ? json({ error: "not found" }, 404) : new Response(Bun.file(`${dist}${path === "/" ? "/index.html" : path}`));
+    return hubAsset(dist, path);
   } });
   return { url: `http://127.0.0.1:${server.port}/`, sent, stop: () => void server.stop(true) };
 }
@@ -489,6 +495,12 @@ export async function tryField(p: any, f: Field, hub: HubStandIn): Promise<strin
   await f.reach?.(p);
   const box = p.locator(f.box).first();
   await box.waitFor();
+  if (f.sends?.path === "/v1/ship/rollback" || f.press?.includes("Take this change back")) {
+    const words = await box.evaluate((field: HTMLElement) => field.closest("form")?.innerText ?? "");
+    for (const phrase of ["build", "migrations", "later writes", "queued jobs", "actions already sent"])
+      if (!words.includes(phrase)) return `the rollback confirmation omits ${phrase}`;
+    if (words.includes("code and data")) return "the confirmation promises a complete recovery";
+  }
   const kept = async (want: string): Promise<boolean> => (await box.inputValue()) === want;
   if (f.refuses) {
     await box.fill(LINE);
@@ -528,7 +540,7 @@ export function serveDoor(dist: string, door: Record<string, unknown> = DOOR_OF(
   const json = (x: unknown, status = 200): Response => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
   const me = { name: "Local owner", kind: "owner", role: "owner", org: null, density: "comfortable", theme: "system" };
   const state = { down: false, asks: [] as unknown[], reads: 0 };
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(q) {
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 0, async fetch(q) {
     const path = decodeURIComponent(new URL(q.url).pathname);
     if (path === "/auth/door") return state.down ? json({}, 503) : json(door);
     if (path === "/health") return state.down ? json({}, 503) : json({ service: "loki-control" });
@@ -548,7 +560,7 @@ export function serveDoor(dist: string, door: Record<string, unknown> = DOOR_OF(
       if (path === "/v1/open/asks") return json({ asks: state.asks });
       return json({ error: "not found" }, 404);
     }
-    return new Response(Bun.file(`${dist}${path === "/" ? "/index.html" : path}`));
+    return hubAsset(dist, path);
   } });
   return Object.assign(state, { url: `http://127.0.0.1:${server.port}/`, sent, stop: () => void server.stop(true) });
 }

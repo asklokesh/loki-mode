@@ -58,8 +58,9 @@ const RULES: Record<HoldClass, Rule> = {
 };
 export const holdWords = (c: HoldClass): string => RULES[c].words;
 
-/** The one sentence about teams without engineers, with its exceptions. The documentation page and the command print this text. */
-export const NO_ENGINEERS = `No engineering team needed, with these exceptions: ${HOLD_CLASSES.map(holdWords).join(", ")}. A change that touches one of them waits for a person you name.`;
+/** Keep the list of decisions that need a person the same in the command and the documentation. */
+const topics = HOLD_CLASSES.map((c) => c === "permissions" ? c : holdWords(c));
+export const HOLD_NOTICE = `${topics.slice(0, -1).join(", ").replace(/^./, (c) => c.toUpperCase())} or ${topics.at(-1)} wait for a person you name.`;
 
 export interface Hold { class: HoldClass; why: string }
 

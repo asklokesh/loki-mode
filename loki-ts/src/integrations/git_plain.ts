@@ -344,10 +344,11 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
 }
 
 // ---- the stand-in forge (checks only) ----
-interface Change { id: string; branch: string; base: string; title: string; draft: boolean; state: "open" | "merged" | "closed"; head: string | null; armed: string | null; merge_commit: string | null; merged_by: string | null }
+export const STAND_IN_APP_ID = 314159;
+interface Change { id: string; branch: string; base: string; title: string; draft: boolean; state: "open" | "merged" | "closed"; head: string | null; armed: string | null; arm?: { base: string; commit: string; rules: string }; merge_commit: string | null; merged_by: string | null }
 interface ForgeFile {
   next: number; changes: Change[]; comments: { change: string; marker: string; body: string; /** the mark of the comment this one answers */ to?: string; resolved?: boolean }[];
-  statuses: { sha: string; context: string; state: string; description: string }[]; reviews: { change: string; by: string; state: "approved" | "changes" | "comment"; body: string }[];
+  statuses: { sha: string; context: string; state: string; description: string; integration_id?: number }[]; reviews: { change: string; by: string; state: "approved" | "changes" | "comment"; body: string }[];
   issues: { number: number; title: string; body: string; state: string }[]; checks: Record<string, "green" | "pending" | "red" | "none">;
   rules: Record<string, BranchRules>;
   arm: "ok" | "refuse" | "slow" | "cut";
@@ -370,29 +371,54 @@ export function standInForge(dir: string): StandInForge {
   const write = (f: ForgeFile): void => { const tmp = `${file}.tmp`; writeFileSync(tmp, JSON.stringify(f, null, 2)); renameSync(tmp, file); };
   const tip = (branch: string): string | null => { const r = spawnSync("git", ["--git-dir", bare, "rev-parse", "-q", "--verify", `refs/heads/${branch}`], { encoding: "utf8" }); return r.status === 0 ? r.stdout.trim() : null; };
   const find = (f: ForgeFile, id: string): Change | undefined => f.changes.find((c) => c.id === id);
-  const bad = (a: HostAsk): string | null => originRefusal(a.repoDir, a.pinnedOrigin) ?? (a.pinnedOrigin === bare ? null : "this stand-in forge only answers for its own bare repository");
+  const bad = (a: HostAsk): string | null => {
+    const refused = originRefusal(a.repoDir, a.pinnedOrigin);
+    if (refused || a.pinnedOrigin === bare) return refused;
+    // A local scorecard needs an owner and repository. Only recognize a test alias resolved by this checkout to this exact bare path.
+    if (/^https:\/\/standin\.test\/[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(a.pinnedOrigin)) {
+      const at = spawnSync("git", ["-C", a.repoDir, "remote", "get-url", "origin"], { encoding: "utf8" });
+      if (at.status === 0 && at.stdout.trim() === bare) return null;
+    }
+    return "this stand-in forge only answers for its own bare repository";
+  };
   const gone = (): AdapterResult<never> => ({ ok: false, reason: "no such change on this host", retryable: false });
-  /** The file as it stands, after disarming every armed change whose branch moved. */
+  const disarm = (c: Change): void => { c.armed = null; delete c.arm; };
+  /** A push invalidates checks and approvals. A new base, draft or new rule invalidates an arm, even if the head is unchanged. */
   const current = (): ForgeFile => {
     const f = read();
-    const moved = f.changes.filter((c) => c.armed && c.armed !== tip(c.branch));
-    if (moved.length) {
-      for (const c of moved) c.armed = null;
-      write(f);
+    let changed = false;
+    for (const c of f.changes) {
+      if (c.state !== "open") continue;
+      const head = tip(c.branch);
+      if (head !== c.head) {
+        c.head = head;
+        delete f.checks[c.id];
+        f.reviews = f.reviews.filter((r) => r.change !== c.id || r.state !== "approved");
+        changed = true;
+      }
+      if (c.armed && (head !== c.armed || c.draft || c.arm?.base !== c.base || c.arm.commit !== tip(c.base) || c.arm.rules !== JSON.stringify(f.rules[c.base]))) {
+        disarm(c);
+        changed = true;
+      }
     }
+    if (changed) write(f);
     return f;
   };
-  const forgeGit = (args: string[]): string | null => {
-    const r = spawnSync("git", ["--git-dir", bare, "-c", "user.name=forge", "-c", "user.email=forge@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+  const forgeGit = (args: string[], input?: string): string | null => {
+    const r = spawnSync("git", ["--git-dir", bare, "-c", "user.name=forge", "-c", "user.email=forge@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", input });
     return r.status === 0 ? r.stdout.trim() : null;
   };
   /** A merge commit of the change's head into its base, made in the bare repository. No base branch or a conflict: nothing is merged. */
   const merge = (c: Change, by: string | null): boolean => {
+    if (!BRANCH.test(c.branch) || !BRANCH.test(c.base) || c.branch === c.base) return false;
     const head = tip(c.branch), base = tip(c.base);
     if (!head || !base) return false;
+    if (by === null && (head !== c.armed || base !== c.arm?.commit || c.base !== c.arm.base || forgeGit(["merge-base", "--is-ancestor", base, head]) === null)) return false;
     const tree = forgeGit(["merge-tree", "--write-tree", base, head]);
     const made = tree ? forgeGit(["commit-tree", tree.split("\n")[0]!, "-p", base, "-p", head, "-m", `Merge change ${c.id}`]) : null;
-    if (!made || forgeGit(["update-ref", `refs/heads/${c.base}`, made, base]) === null) return false;
+    // Verify both tips in the same transaction that advances the target, including when another armed change just merged.
+    if (!made || forgeGit(["update-ref", "--stdin"], `verify refs/heads/${c.branch} ${head}\nupdate refs/heads/${c.base} ${made} ${base}\n`) === null) return false;
+    disarm(c);
     Object.assign(c, { state: "merged", head, armed: null, merge_commit: made, merged_by: by });
     return true;
   };
@@ -401,9 +427,12 @@ export function standInForge(dir: string): StandInForge {
     for (const c of f.changes) {
       if (c.state !== "open" || !c.armed || f.checks[c.id] !== "green") continue;
       const rules = f.rules[c.base];
-      const met = (rules?.required_statuses ?? []).every((n) => f.statuses.some((s) => s.sha === c.armed && s.context === n && s.state === "success"));
-      const approved = new Set(f.reviews.filter((r) => r.change === c.id && r.state === "approved").map((r) => r.by)).size;
-      if (met && approved >= (rules?.required_reviews ?? 0) && merge(c, null)) done.push(c.id);
+      if (!rules?.auto_merge || !rules.pull_request || c.draft) continue;
+      const met = rules.required_statuses.every((n) => f.statuses.some((s) => s.sha === c.armed && s.context.toLowerCase() === n.toLowerCase() && s.state === "success" &&
+        (rules.status_sources ?? []).every((pin) => pin.context.toLowerCase() !== n.toLowerCase() || (pin.integration_id !== null && pin.integration_id === s.integration_id))));
+      const last = new Map<string, string>();
+      for (const r of f.reviews) if (r.change === c.id && r.state !== "comment") last.set(r.by, r.state);
+      if (met && ![...last.values()].includes("changes") && last.size >= rules.required_reviews && merge(c, null)) done.push(c.id);
     }
     if (done.length) write(f);
     return done;
@@ -426,9 +455,10 @@ export function standInForge(dir: string): StandInForge {
     },
     async openOrUpdatePr(a) {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
+      if (a.pinnedOrigin !== bare) return { ok: false, reason: "a stand-in push requires its bare path", retryable: false };
       const p = pushBranch(a); if (!p.ok) return p;
-      const f = read(), have = f.changes.find((c) => c.branch === a.branch && c.state === "open");
-      if (have) { have.head = tip(a.branch); if (have.armed !== have.head) have.armed = null; write(f); return { ok: true, value: { url: `stand-in://${have.id}`, existing: true, local: false } }; }
+      const f = current(), have = f.changes.find((c) => c.branch === a.branch && c.state === "open");
+      if (have) return { ok: true, value: { url: `stand-in://${have.id}`, existing: true, local: false } };
       const main = forgeGit(["symbolic-ref", "--short", "HEAD"]);
       const base = a.base ?? (main && tip(main) ? main : "main");
       const c: Change = { id: String(f.next++), branch: a.branch, base, title: a.title, draft: a.draft, state: "open", head: tip(a.branch), armed: null, merge_commit: null, merged_by: null };
@@ -475,13 +505,13 @@ export function standInForge(dir: string): StandInForge {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
       if (!/^[0-9a-f]{40}$/.test(a.sha)) return { ok: false, reason: "the head is not a full commit id", retryable: false };
       const context = a.context ?? "loki/receipt";
-      const f = read(); f.statuses = f.statuses.filter((s) => s.sha !== a.sha || s.context !== context);
-      f.statuses.push({ sha: a.sha, context, state: a.state, description: a.description }); write(f);
+      const f = read(); f.statuses = f.statuses.filter((s) => s.sha !== a.sha || s.context.toLowerCase() !== context.toLowerCase());
+      f.statuses.push({ sha: a.sha, context, state: a.state, description: a.description, integration_id: STAND_IN_APP_ID }); write(f);
       return { ok: true, value: undefined };
     },
-    async checks(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = read(); return find(f, a.change) ? { ok: true, value: { state: f.checks[a.change] ?? "none" } } : gone(); },
-    async reviews(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = read(); return find(f, a.change) ? { ok: true, value: f.reviews.filter((r) => r.change === a.change).map(({ by, state, body }) => ({ by, state, body })) } : gone(); },
-    async mergeState(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const c = find(current(), a.change); return c ? { ok: true, value: { state: c.state, head: c.state === "open" ? (tip(c.branch) ?? c.head) : c.head, merge_commit: c.merge_commit ?? null, merged_by: c.merged_by ?? null, armed: !!c.armed } } : gone(); },
+    async checks(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = current(); return find(f, a.change) ? { ok: true, value: { state: f.checks[a.change] ?? "none" } } : gone(); },
+    async reviews(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = current(); return find(f, a.change) ? { ok: true, value: f.reviews.filter((r) => r.change === a.change).map(({ by, state, body }) => ({ by, state, body })) } : gone(); },
+    async mergeState(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const c = find(current(), a.change); return c ? { ok: true, value: { state: c.state, head: c.head, base: c.base, draft: c.draft, fork: false, merge_commit: c.merge_commit ?? null, merged_by: c.merged_by ?? null, armed: !!c.armed } } : gone(); },
     async branchRules(a) {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
       const r = read().rules[a.branch] ?? { required_statuses: [], pull_request: false, required_reviews: 0, auto_merge: true };
@@ -494,8 +524,10 @@ export function standInForge(dir: string): StandInForge {
       if (!c) return gone();
       if (f.arm === "refuse") return { ok: false, reason: "the host refused to arm this merge", retryable: false };
       if (c.state !== "open") return { ok: false, reason: "this change is not open", retryable: false };
-      if (f.rules[c.base]?.auto_merge === false) return { ok: false, reason: "this repository does not allow a merge to be armed", retryable: false };
-      if (a.head !== tip(c.branch)) return { ok: false, reason: "the head moved since it was read, so nothing was armed", retryable: false };
+      const rules = f.rules[c.base], base = tip(c.base);
+      if (c.draft || !rules?.auto_merge || !rules.pull_request || !base) return { ok: false, reason: "this change has no eligible pull request rule or target", retryable: false };
+      if (a.head !== c.head || forgeGit(["merge-base", "--is-ancestor", base, a.head]) === null) return { ok: false, reason: "the head or base moved since it was read, so nothing was armed", retryable: false };
+      c.arm = { base: c.base, commit: base, rules: JSON.stringify(rules) };
       c.armed = a.head; write(f);
       // cut: the host armed it and the answer was lost, so a caller has to look.
       return f.arm === "cut" ? { ok: false, reason: "the answer from the host was cut off, so it is not known whether the call took effect", retryable: true, unsure: true } : { ok: true, value: { armed: true } };
@@ -504,7 +536,7 @@ export function standInForge(dir: string): StandInForge {
       const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
       const f = read(), c = find(f, a.change);
       if (!c) return gone();
-      c.armed = null; write(f);
+      disarm(c); write(f);
       return { ok: true, value: { armed: false } };
     },
     async listChanges(a) {

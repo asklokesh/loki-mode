@@ -3,11 +3,13 @@
 // one JSON line per provider child session in <lokiDir>/metrics/child-sessions.jsonl with
 // phase, model, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, usd, source.
 // usd is OMITTED (never 0) when the cost is unknown; the reader then reports a lower bound.
-// cost_status "unmeasured" is an extra, reader-ignored marker on such lines.
+// cost_status "unmeasured" prevents a placeholder zero from counting as a reported charge.
 // Not for engine10 stage sessions (SessionRunner): those already write efficiency/iteration-N.json,
 // and a ledger line as well would count them twice.
 import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { run as runShell } from "./shell.ts";
 import { calculateCostFromRecords, pricedModel } from "../runner/budget.ts";
 import { neverRan, oddInput, type OddInput, oddInputText, UNMETERED } from "../providers/provider_cost.ts";
 
@@ -84,6 +86,38 @@ export function withCharsSent<T extends LedgerRecord>(rec: T, charsSent: number 
   return rec;
 }
 
+/** Tool-less reads can finish in the final seal, after the last stage boundary.
+ * Under a user cap serialize these calls per worker and settle each charge before another starts.
+ * The existing meter owns the ledger and its rerun seed. No cap leaves parallel reads alone. */
+const childBudget = new AsyncLocalStorage<{ remaining: () => number | null; tail: Promise<void>; lost?: true }>();
+export function withChildBudget<T>(remaining: () => number | null, run: () => Promise<T>): Promise<T> {
+  if (remaining() === null) return run();
+  return childBudget.run({ remaining, tail: Promise.resolve() }, async () => {
+    try { return await run(); }
+    finally { remaining(); }
+  });
+}
+export const childRemaining = (): number | null => childBudget.getStore()?.remaining() ?? null;
+export class ChildBudgetStop extends Error {}
+export async function budgetedChild<T>(run: (left: number | null) => Promise<T>, blocked?: () => T): Promise<T> {
+  const scope = childBudget.getStore();
+  if (!scope) return run(null);
+  let release!: () => void;
+  const prior = scope.tail;
+  scope.tail = new Promise<void>((resolve) => { release = resolve; });
+  await prior;
+  try {
+    const left = scope.remaining();
+    if (scope.lost || left === null || !(left > 0)) {
+      if (blocked) return blocked();
+      throw new ChildBudgetStop("No measured budget remains for this request.");
+    }
+    return await run(left);
+  } finally {
+    try { scope.remaining(); } finally { release(); }
+  }
+}
+
 /** Append one line. Best effort: a ledger failure never fails the child session it describes. Returns whether a line was written. */
 export function appendChildLedger(lokiDir: string, rec: LedgerRecord): boolean {
   try {
@@ -95,12 +129,28 @@ export function appendChildLedger(lokiDir: string, rec: LedgerRecord): boolean {
     // run_id is the FIRST key, so a line cut short mid-write still names its run (sumChildLedger fails closed on any line it cannot parse).
     appendFileSync(file, `${lead}${JSON.stringify(runId && !rec.run_id ? { run_id: runId, ...rec } : rec.run_id ? { run_id: rec.run_id, ...rec } : rec)}\n`);
     return true;
-  } catch { return false; }
+  } catch {
+    const scope = childBudget.getStore();
+    if (scope) scope.lost = true;
+    return false;
+  }
 }
+
+/** Only the Claude print readers, inside their queued turn. The advertised flag is
+ * an estimate for this invocation. A call can spend more before reporting a price. */
+export const runChildCli: typeof runShell = async (argv, opts) => {
+  const left = childRemaining();
+  if (left !== null && argv[1] === "-p" && argv[0] === (process.env["LOKI_CLAUDE_CLI"]?.trim() || "claude")) {
+    const flags = await import("../providers/claude_flags.ts");
+    await flags.ensureClaudeHelpCache();
+    if (flags.claudeFlagSupported("--max-budget-usd")) return runShell([...argv, "--max-budget-usd", String(left)], opts);
+  }
+  return runShell(argv, opts);
+};
 
 /** The shared spawn wrapper: runs a child runner and appends exactly one ledger line for it (result JSON cost if its stdout carries one, else unmeasured). A throwing child still gets its unmeasured line, then rethrows. */
 export function withChildLedger<A extends unknown[], R extends { stdout: string }>(run: (...a: A) => Promise<R>, lokiDir: string, phase: string, model = "", charsSent?: number, stage?: string): (...a: A) => Promise<R> {
-  return async (...a: A): Promise<R> => {
+  return (...a: A) => budgetedChild(async () => {
     let r: R;
     const started = Date.now();
     try { r = await run(...a); } catch (e) { appendChildLedger(lokiDir, { ...withCharsSent(unmeasuredRecord(phase, model, "ts-spawn"), charsSent), ...callTimes(started, stage) }); throw e; }
@@ -108,7 +158,7 @@ export function withChildLedger<A extends unknown[], R extends { stdout: string 
     try { parsed = JSON.parse(r.stdout); } catch { /* plain text stdout: no cost to read */ }
     appendChildLedger(lokiDir, { ...withCharsSent(recordFromClaudeResult(phase, parsed, "ts-spawn") ?? unmeasuredRecord(phase, model, "ts-spawn"), charsSent), ...callTimes(started, stage) });
     return r;
-  };
+  });
 }
 
 // Child sessions append to metrics/child-sessions.jsonl: the cross-review, reviewer, council, grill, docs and enrich calls and the SDK judge (see the appendChildLedger / withChildLedger / loki_child_ledger_append callers). Project-model and wall are NOT ledger writers.
@@ -135,7 +185,8 @@ export function sumChildLedger(lokiRoot: string, runId: string): ChildSums {
     total++; seenOwn = true;
     const usage = ["input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens"].reduce((t, k) => t + (isNum(r[k]) ? r[k] : 0), 0);
     inputTokens += isNum(r["input_tokens"]) ? r["input_tokens"] : 0; outputTokens += isNum(r["output_tokens"]) ? r["output_tokens"] : 0;
-    if (isNum(r["usd"]) && r["usd"] >= 0 && !(r["usd"] === 0 && usage === 0)) { partialUsd += r["usd"]; measured++; }
+    const usd = measuredDollars({ type: "cost", data: r });
+    if (usd !== null && !(usd === 0 && usage === 0)) { partialUsd += usd; measured++; }
   }
   return { usd: total === measured ? partialUsd : null, partialUsd, measured, total, inputTokens, outputTokens };
 }
@@ -178,11 +229,30 @@ export function withChildren<T extends { usd: number | null; partialUsd: number;
 }
 
 type CostEv = { type: string; data: Record<string, unknown> };
+export function measuredDollars(e: CostEv): number | null {
+  const amount = e.data["usd"];
+  return e.data["source"] !== UNMETERED && e.data["cost_status"] !== "unmeasured" && isNum(amount) && amount >= 0 ? amount : null;
+}
+/** Interpret a receipt once for queue output and the next start. A mixed bill may
+ *  still have priced children when every main-loop session was unmetered. */
+export function receiptDollars(cost: unknown) {
+  const c = (cost ?? {}) as Record<string, unknown>;
+  const measured = c["measured_sessions"], total = c["total_sessions"], known = c["partial_usd"], usd = c["usd"];
+  const counted = isNum(measured) && Number.isSafeInteger(measured) && measured >= 0 && isNum(total) && Number.isSafeInteger(total) && total >= measured;
+  const complete = (measured === undefined && total === undefined) || (counted && measured === total);
+  const partial = counted && measured > 0 && measured < total && isNum(known) && known >= 0 ? { usd: known, measured, total } : null;
+  return { costUsd: complete && c["source"] !== UNMETERED && isNum(usd) && usd >= 0 ? usd : null, partial };
+}
 /** Dollars of a set of cost events: null when there are none or any is unpriced. The ONE sum fold() and the run total share. */
 export function costUsdOf(events: CostEv[]): number | null {
   let usd = 0, saw = false;
-  for (const e of events) { if (e.type !== "cost") continue; saw = true; if (typeof e.data["usd"] !== "number") return null; usd += e.data["usd"]; }
-  return saw ? usd : null;
+  for (const e of events) {
+    if (e.type !== "cost") continue;
+    const amount = measuredDollars(e);
+    if (amount === null) return null;
+    saw = true; usd += amount;
+  }
+  return saw && Number.isFinite(usd) ? usd : null;
 }
 
 /** Cost events without the attempts that never ran. A quota rerun reuses its iteration id, so the Nth cost event of a session id is attempt N, whose result-cost file was archived as <id>-q<N> (archivePriorCost); an attempt whose archive has the never-ran shape (the receipt drops it too, via liveArchivedCosts) is not part of the run's cost. */
@@ -199,7 +269,7 @@ export function liveCostEvents<T extends CostEv>(events: T[], lokiRoot?: string,
 
 /** THE run cost from the event log: live stage cost events plus this run's children through addChildren. Receipt, run.completed, status, dashboard and the console Cost line all read it. */
 export function runCost(events: (CostEv & { run?: string })[], lokiRoot?: string): { usd: number | null; partialUsd: number; measuredCount: number; totalCount: number } {
-  const costs = liveCostEvents(events, lokiRoot).filter((e) => e.type === "cost"), priced = costs.filter((e) => typeof e.data["usd"] === "number");
+  const costs = liveCostEvents(events, lokiRoot).filter((e) => e.type === "cost"), priced = costs.filter((e) => measuredDollars(e) !== null);
   const stage = { usd: costUsdOf(costs), partialUsd: priced.reduce((t, e) => t + (e.data["usd"] as number), 0), measuredCount: priced.length, totalCount: costs.length };
   return addChildren(stage, lokiRoot && events[0]?.run ? sumChildLedger(lokiRoot, events[0].run) : null);
 }
@@ -213,15 +283,14 @@ export function sealedRunCost<T extends { usd: number | null; partialUsd: number
   return events.some((e) => e.type === "cost") ? { ...files, ...runCost(events, lokiRoot) } : files;
 }
 
-/** Child spend since this meter was created, for the dollar cap: pre-existing lines are already in the seeded prior spend. */
-export function childSpendMeter(lokiRoot: string, runId: string): () => number {
-  const base = sumChildLedger(lokiRoot, runId).partialUsd;
-  return () => Math.max(sumChildLedger(lokiRoot, runId).partialUsd - base, 0);
-}
-
-/** Child spend for the dollar cap, handed out once: each call returns what was added since the previous call (the first call, since creation). The cap meters it through the same private meter and shared ledger as stage cost. */
-export function childSpendDelta(lokiRoot: string, runId: string): () => number {
-  const total = childSpendMeter(lokiRoot, runId);
-  let seen = 0;
-  return () => { const d = total() - seen; if (!(d > 0)) return 0; seen += d; return d; };
+/** Read once per boundary. The seed already includes earlier charges. A new unknown charge or a ledger that shrank blocks a reserved share. */
+export function childSpendDelta(lokiRoot: string, runId: string): (onMissing?: () => void) => number {
+  let seen = sumChildLedger(lokiRoot, runId);
+  return (onMissing) => {
+    const now = sumChildLedger(lokiRoot, runId);
+    if (childBudget.getStore()?.lost || now.usd === null || now.total < seen.total || now.partialUsd < seen.partialUsd) onMissing?.();
+    const delta = Math.max(0, now.partialUsd - seen.partialUsd);
+    if (now.partialUsd >= seen.partialUsd) seen = now;
+    return delta;
+  };
 }

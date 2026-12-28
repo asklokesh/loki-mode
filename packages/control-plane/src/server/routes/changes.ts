@@ -308,6 +308,7 @@ export function mount(ctx: RouteCtx): void {
     }).finally(() => { keeping = false; });
   }, KEEP_MS);
   timer?.unref?.();
+  if (timer) ctx.onClose?.(() => clearInterval(timer));
   /** What the keep-up pass last did for a change; on false leaves the button as it was. */
   const keptUp = (r: ChangeRow): { on: boolean; last: { at: string; result: string; note: string | null } | null } => {
     const org = ownerOrgId();

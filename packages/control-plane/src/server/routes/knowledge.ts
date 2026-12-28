@@ -423,6 +423,7 @@ export function mount(ctx: RouteCtx): void {
     }
   }, INDEX_EVERY_MS);
   timer.unref();
+  ctx.onClose?.(() => clearInterval(timer));
   ctx.app.post("/v1/knowledge/mcp", async (c) => {
     if (!network && !mutationAllowed(ctx, c)) return c.json({ error: "loopback JSON requests only" }, 403);
     const from = asked(c);

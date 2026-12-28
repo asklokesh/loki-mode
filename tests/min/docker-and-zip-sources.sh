@@ -972,9 +972,9 @@ PY
 fh_left="$(fh_check "$ROOT/loki-ts/src")"
 [ -z "$fh_left" ] && ok "airgap fixed hosts: every literal outside host under loki-ts/src has a row" || bad "airgap fixed hosts: no row for: $fh_left"
 mkdir -p "$T/fhfx"
-printf 'const U = "https://const.planted.io/x";\nawait fetch("https://fetched.planted.io");\nawait fetch("https://bun.sh/x"); // https://comment.planted.io\n' > "$T/fhfx/a.ts"
+printf 'const U = "https://const.planted.io/x";\nawait fetch("https://fetched.planted.io");\nawait fetch("https://bun.sh/x");\nawait fetch("https://standin.test/demo/x"); // https://comment.planted.io\n' > "$T/fhfx/a.ts"
 fh_left="$(fh_check "$T/fhfx")"
-[ "$fh_left" = "bun.sh const.planted.io fetched.planted.io" ] && ok "airgap fixed hosts mutation: a new host, and a fetch of a not-called host, go red" || bad "airgap fixed hosts mutation: got '$fh_left'"
+[ "$fh_left" = "bun.sh const.planted.io fetched.planted.io standin.test" ] && ok "airgap fixed hosts mutation: a new host, and a fetch of a not-called host, go red" || bad "airgap fixed hosts mutation: got '$fh_left'"
 fa() { (cd "$T" && env -i PATH="$PATH" HOME="$T/home" "$@" bash "$LOKI_SH" doctor --airgap --json 2>/dev/null) || true; }
 fa LOKI_AIRGAP=true > "$T/fa-air.json"; fa > "$T/fa-plain.json"
 python3 -I - "$T/fa-air.json" "$T/fa-plain.json" > "$T/fa.res" 2>&1 <<'PY'

@@ -17,6 +17,8 @@ import { parseRemote, runsOfFolders } from "../../../../../loki-ts/src/util/repo
 import { verifyRunPid } from "../../../../../loki-ts/src/util/run_pid.ts";
 
 type Rec = Record<string, unknown>;
+// A fixture can model its own temporary root. Routes always use the OS roots, regardless of the registry contents.
+type Registry = string | { file: string; tmpRoots: string[] };
 const isObj = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 
 export const registryFile = () => join(process.env.HOME ?? homedir(), ".loki", "dashboard", "projects.json");
@@ -29,10 +31,11 @@ export function pidAlive(pid: unknown): boolean {
 /** RELEASE C: a registry entry counts only while its folder exists and is not a temp or test folder (discover.ts isThrowawayPath); the registry
  *  keeps every folder a run ever used, so test and bench temp repos piled up (1066 entries, 5 real). Running needs proof: a run.pid of one of its runs
  *  whose recorded process is alive with the same start time (a recycled pid is not a run). */
-export function fleetEntries(file = registryFile()): { kept: Rec[]; skipped: number } {
+export function fleetEntries(registry: Registry = registryFile()): { kept: Rec[]; skipped: number } {
+  const { file, tmpRoots } = typeof registry === "string" ? { file: registry, tmpRoots: undefined } : registry;
   let projects: Rec[] = [];
   try { const reg = JSON.parse(readFileSync(file, "utf8")); if (isObj(reg) && isObj(reg.projects)) projects = Object.values(reg.projects).filter(isObj); } catch { return { kept: [], skipped: 0 }; }
-  const kept = projects.filter((p) => { const path = typeof p.path === "string" ? p.path : ""; try { return !!path && existsSync(path) && !isThrowawayPath(path); } catch { return false; } });
+  const kept = projects.filter((p) => { const path = typeof p.path === "string" ? p.path : ""; try { return !!path && existsSync(path) && !isThrowawayPath(path, tmpRoots); } catch { return false; } });
   return { kept, skipped: projects.length - kept.length };
 }
 const isLive = (r: { id: string; dir: string }): boolean => readRun(r.dir).ended_at === null && existsSync(join(r.dir, "run.pid")) && verifyRunPid(r.dir, r.id).ok;
@@ -40,7 +43,7 @@ const sum = (usd: readonly number[]): number => Math.round(usd.reduce((a, b) => 
 
 /** One row per project of this machine, with every run of its repository counted, those in a worktree of their own included: how many, what they cost, and
  *  the stage and time of the newest. `only`: the folders the caller may see. */
-export function fleetRuns(includeInactive = true, file = registryFile(), only: (path: string) => boolean = () => true) {
+export function fleetRuns(includeInactive = true, file: Registry = registryFile(), only: (path: string) => boolean = () => true) {
   const kept = fleetEntries(file).kept;
   const projects = kept.filter((p) => (includeInactive || p.status === "active") && only(String(p.path)));
   const found = runsOfFolders(kept.map((p) => String(p.path)));
@@ -73,7 +76,7 @@ export function fleetRuns(includeInactive = true, file = registryFile(), only: (
 }
 
 /** total_runs is the number of projects, as it always was; every_run counts their runs. */
-export function fleetSummary(includeInactive = true, file = registryFile(), only?: (path: string) => boolean) {
+export function fleetSummary(includeInactive = true, file: Registry = registryFile(), only?: (path: string) => boolean) {
   const rows = fleetRuns(includeInactive, file, only);
   const costs = rows.map((r) => r.cost_usd).filter((c): c is number => c !== null);
   const running = rows.filter((r) => r.running).length;

@@ -2,10 +2,11 @@
 // lock. Each one adds a row that says what it ran and how it ended, and a finding for what it found. New file: it replaces the gates of
 // the shell verifier. The engine's own check stage (engine10/stages/verify.ts) works on a run's plan and sandbox; this works on any checkout.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEFAULT_SECRET_SCAN_SH } from "../engine10/stages/deep.ts";
 import { REPO_ROOT } from "../util/paths.ts";
+import { classifyCheck, packageTestEntry } from "../util/check_result.ts";
 import { findIsolatedPython3 } from "../util/python.ts";
 import { gateTimeoutS, lastLines, onPath, runGate, type GateRun } from "./gate_run.ts";
 import { holeProof } from "../supply/hole_proof.ts";
@@ -95,7 +96,7 @@ const COUNTED: Readonly<Record<string, RegExp>> = {
 };
 const ONE_RAN = /\b[1-9][0-9]* (?:passed|failed|errors?|xfailed|xpassed)\b|(?:pass|fail|cancelled) [1-9]/;
 
-/** A runner that ended well without running one test. Only an output that says so counts: a shape nobody knows stays a pass. */
+/** A runner that ended well without running one test. Only positive zero counts apply here. The gate separately checks for a measured pass. */
 export function ranNoTests(runner: string, out: string, tree: string): boolean {
   const said = out.replace(/\x1b\[[0-9;]*m/g, ""), has = (re: RegExp): boolean => re.test(said);
   const counts = COUNTED[runner] ? said.match(COUNTED[runner]) ?? [] : [];
@@ -105,6 +106,7 @@ export function ranNoTests(runner: string, out: string, tree: string): boolean {
       const named = [...said.matchAll(/^(?:ok|not ok) [0-9]+ - (.*)$/gm), ...said.matchAll(/^\s*[\u2714\u2716\ufe63\u26a0] (.*) \([0-9.]+ms\)/gm)];
       return named.every((m) => isFile(resolve(tree, m[1]!))) && /TAP version|^(?:#|\u2139) tests /m.test(said);
     }
+    case "vitest": return has(/^\s*No test files found\b/im);
     case "jest": return has(/no tests found/i) && !has(/^Tests:/m);
     case "go-test": return has(/\[no test(?: files|s to run)\]/) && !has(/^(?:ok(?!.*\[no tests to run\])|FAIL|--- FAIL)/m);
     case "mocha": return has(/^\s*0 passing/m) && !has(/^\s*([1-9][0-9]* passing|[0-9]+ failing)/m);
@@ -116,8 +118,8 @@ export function ranNoTests(runner: string, out: string, tree: string): boolean {
 /** scripts.test of package.json. An unreadable file gives none, never a guess. */
 function testScript(tree: string): string {
   try {
-    const s = (JSON.parse(read(join(tree, "package.json"))) as { scripts?: { test?: unknown } }).scripts?.test;
-    return typeof s === "string" ? s : "";
+    const scripts = (JSON.parse(read(join(tree, "package.json"))) as { scripts?: Record<string, unknown> }).scripts;
+    return typeof scripts?.test === "string" ? packageTestEntry(scripts).script || scripts.test : "";
   }
   catch {
     return "";
@@ -158,10 +160,12 @@ interface Suite {
 /** The project's own test command first: what `npm test` runs decides, never what happens to be installed. */
 function suiteOf(tree: string): Suite | null {
   const script = testScript(tree);
-  if (script.includes("vitest")) return { runner: "vitest", argv: ["npx", "vitest", "run"] };
-  if (script.includes("jest")) return { runner: "jest", argv: ["npx", "jest", "--passWithNoTests", "--forceExit"] };
-  if (script.includes("mocha")) return { runner: "mocha", argv: ["npx", "mocha"] };
-  if (script && !script.includes("no test specified")) return { runner: /node --test|node:test/.test(script) ? "node-test" : script.includes("pytest") ? "pytest" : "npm-test", argv: ["npm", "test"] };
+  if (script && !script.includes("no test specified")) {
+    // Identify the report parser without dropping the project's setup, config flags or test selection.
+    const tool = /(?:^|[\s/&|;:])(vitest|jest|mocha)(?=$|[\s&|;])/.exec(script)?.[1];
+    const runner = tool ?? (/\b(?:node|tsx)\s+(?:[^;&|]*\s)?--test(?:\s|$)|node:test/.test(script) ? "node-test" : /^bun\s+test(?:\s|$)/.test(script) ? "bun-test" : script.includes("pytest") ? "pytest" : "npm-test");
+    return { runner, argv: ["npm", "test"] };
+  }
   if (hasPythonTests(tree)) {
     if (onPath("pytest")) return { runner: "pytest", argv: ["pytest", "--tb=short"] };
     if (onPath("python3")) return { runner: "unittest", argv: ["python3", "-m", "unittest", "discover", "-p", "test_*.py"] };
@@ -183,6 +187,10 @@ export async function testsGate(c: Change, f: Findings): Promise<void> {
   const none = ranNoTests(s.runner, r.out, c.tree);
   if (none && r.code === 0) return f.gate("tests", "inconclusive", s.runner, "runner ran but executed zero tests (source_without_runnable_tests)");
   if (none && r.code === 5 && s.runner === "unittest") return f.gate("tests", "inconclusive", s.runner, "runner ran but discovered zero tests (source_without_runnable_tests)");
+  if (r.code === 0 && (s.argv[0] === "npm" || s.runner === "node-test")) {
+    const measured = classifyCheck({ kind: "test", ok: true, out: r.out });
+    if (measured.result !== "pass") return f.gate("tests", "inconclusive", s.runner, measured.reason ?? "No passing test result could be confirmed");
+  }
   if (r.code === 0) return f.gate("tests", "pass", s.runner, "tests passed");
   f.gate("tests", "fail", s.runner, `tests failed (rc=${r.code})`);
   f.finding("High", "tests", `deterministic:${s.runner}`, "", `Tests failed under ${s.runner} (exit ${r.code}). ${lastLines(r.out)}`);
@@ -290,20 +298,34 @@ export async function dependencyGate(c: Change, f: Findings): Promise<void> {
 }
 
 // ---- the spec against its lock ----
-/** `loki spec` owns the lock (autonomy/spec.sh); its hook prints one finding when the spec moved, and nothing when it did not. */
-export function specGate(tree: string, f: Findings): void {
-  const row = (status: GateStatus, summary: string): void => f.gate("spec_drift", status, "loki-spec", summary);
-  const dir = join(tree, ".loki", "spec");
-  if (!existsSync(join(dir, "spec.lock"))) return row("skipped", "no spec lock (.loki/spec/spec.lock); run 'loki spec lock' to enable");
-  const spec = join(REPO_ROOT, "autonomy", "spec.sh");
-  if (!existsSync(spec)) return row("inconclusive", "spec lock present but spec module not found");
-  const r = spawnSync("bash", ["-c", `. "$1" >/dev/null 2>&1 || exit 3; spec_verify_hook "$2" 2>/dev/null || true`, "spec", spec, dir], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  if (r.status !== 0) return row("inconclusive", "could not load spec module");
-  const lines = r.stdout.split("\n").filter(Boolean);
-  for (const l of lines) {
-    const [severity, category, source, file, , ...message] = l.split("\t");
-    f.finding((severity || "High") as Severity, category ?? "spec_drift", source ?? "deterministic:loki-spec", file ?? "", message.join(" "));
+const specDir = (tree: string): string => join(tree, ".loki", "spec");
+const specCmd = (tree: string, mode: "binding" | "check") => spawnSync("bash", ["-c",
+  '. "$1" >/dev/null 2>&1 || exit 3; if [ "$3" = binding ]; then _spec_reference "$2/$SPEC_LOCK_NAME" binding; else spec_verify_hook "$2"; fi',
+  "spec", join(REPO_ROOT, "autonomy", "spec.sh"), specDir(tree), mode],
+  { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30000, killSignal: "SIGKILL" });
+
+/** The lock and source often live in ignored files. Sample them before any
+ * project command, at the decision and when reusing evidence. */
+export function specBinding(tree: string): string | null {
+  try {
+    const lock = lstatSync(join(specDir(tree), "spec.lock"), { throwIfNoEntry: false });
+    if (!lock) return "absent";
+    if (!lock.isFile()) return null;
+    const r = specCmd(tree, "binding");
+    return r.status === 0 && /^[a-f0-9]{64}\n$/.test(r.stdout) ? r.stdout.trim() : null;
   }
-  if (lines.length > 0) row("fail", "spec has drifted from its lock (see SPEC_DRIFT finding)");
-  else row("pass", "spec is in sync with its lock");
+  catch { return null; }
+}
+
+export function specGate(tree: string, f: Findings, before: string | null): void {
+  const row = (status: GateStatus, summary: string): void => f.gate("spec_drift", status, "loki-spec", summary);
+  if (before === "absent" && specBinding(tree) === before)
+    return row("skipped", "no spec lock (.loki/spec/spec.lock); run 'loki spec lock' to enable");
+  const r = specCmd(tree, "check");
+  if (r.status !== 0) return row("inconclusive", "Could not compare the locked spec. Check the lock, source and report with 'loki spec status'.");
+  if (before && r.stdout === before + "\n") return row("pass", "spec is in sync with its lock");
+  const match = /^High\tspec_drift\tdeterministic:loki-spec\t([^\t\n]+)\tnull\t([^\t\n]+)\n$/.exec(r.stdout);
+  if (!match) return row("inconclusive", "The locked spec changed or no comparison could be confirmed.");
+  f.finding("High", "spec_drift", "deterministic:loki-spec", match[1]!, match[2]!);
+  row("fail", "spec has drifted from its lock (see SPEC_DRIFT finding)");
 }

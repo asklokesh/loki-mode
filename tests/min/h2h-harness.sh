@@ -297,6 +297,7 @@ g("init", "-q", "-b", "main"); g("config", "user.email", "t@example.invalid"); g
 (r / "benchmarks/h2h/results").mkdir(parents=True); (r / "benchmarks/h2h/results/x.json").write_text("{}")
 (r / "benchmarks/h2h/__pycache__").mkdir(); (r / "benchmarks/h2h/__pycache__/h2h.cpython-314.pyc").write_text("x")
 p = h2h.provenance(r)
+print("version", h2h._version(["sh", "-c", "echo failed >&2; exit 2"]), h2h._version(["sh", "-c", "echo 2.3.4 >&2"]))
 print("clean", p["citable"], p["engine_sha"] == g("rev-parse", "HEAD"), p["dirty_count"], h2h.provenance_gate(["loki-haiku"], p, False))
 (r / "engine.ts").write_text("2")
 p = h2h.provenance(r)
@@ -306,6 +307,7 @@ print("dirty", p["citable"], p["dirty"], h2h.provenance_gate(["loki-haiku"], p, 
 p = h2h.provenance(r)
 print("ignored", p["citable"], p["dirty"], h2h.provenance_gate(["loki-haiku"], p, False) is not None)
 ' "$T")"
+has "provenance: a failed probe has no version, successful stderr is usable" "$prov_out" "version None 2.3.4"
 has "provenance: a clean commit is citable, results files are not dirt, Loki may run" "$prov_out" "clean True True 0 None"
 has "provenance: an uncommitted change is not citable; Loki refuses unless --allow-dirty; raw runs" "$prov_out" "dirty False ['engine.ts'] True None None"
 has "provenance: a gitignored benchmark input is not citable (bytecode is not dirt); Loki refuses" "$prov_out" "ignored False ['benchmarks/h2h/fixtures/t/repo/internal/pkg.go (gitignored)'] True"
@@ -357,6 +359,135 @@ has "wilson: 0/10 and 5/10" "$verdict_out" "wilson [0.0, 0.2775] [0.2366, 0.7634
 # 2 of 4 accepted, $0.12 over 4 runs: $0.06 per accepted task; its interval is $ per task over the Wilson bounds of 2/4.
 has "accepted: count, Wilson interval, \$ per accepted task and its interval" "$verdict_out" "accepted 2 4 [0.15, 0.85] 0.06 [0.0353, 0.2]"
 has "accepted: test-edit runs counted, \$ per pass unchanged" "$verdict_out" "1 0.04"
+
+# Accounting and budget dispatch on synthetic records only. No contestant, auth command or task is run.
+check "h2h costs: preserve known charges, stop on unpriced work, and resume only complete sequences" python3 -I - "$T" <<'COSTPY'
+import json, pathlib, sys, tempfile
+sys.path.insert(0, "benchmarks/h2h")
+import h2h as h
+root = pathlib.Path(tempfile.mkdtemp(dir=sys.argv[1]))
+run = root/".loki/runs/toy"
+run.mkdir(parents=True)
+children = root/".loki/metrics/child-sessions.jsonl"
+children.parent.mkdir()
+def metrics(events, kids, end):
+    rows = [dict(type="cost",stage="build",data=e) for e in events]+[dict(type="run.completed",data={"cost_usd":end})]
+    (run/"events.jsonl").write_text("\n".join(map(json.dumps,rows)))
+    children.write_text("\n".join(json.dumps(dict(run_id="toy",**k)) if isinstance(k,dict) else k for k in kids))
+    return h.loki_metrics(root)
+positive = metrics([{"usd":1.5}], [{"usd":2}], 3.5)
+assert positive["cost_usd"] == 3.5 and positive["sessions"] == 2
+assert h.loki_metrics(root,{"toy"})["run_id"] is None  # a failed step must not claim its predecessor's bill
+(root/".loki/engine.json").write_text(json.dumps({"run_id":"toy"}))
+assert h.loki_metrics(root,{"toy"})["cost_usd"] is None
+(run/"events.jsonl").write_text(json.dumps(dict(type="cost",stage="build",data={"usd":1.5})))
+partial = h.loki_metrics(root)
+assert partial["cost_usd"] is None and partial["known_cost_usd"] == 3.5
+assert metrics([{"usd":0}], [{"usd":0,"input_tokens":1}], 0)["cost_usd"] == 0
+for child in [{}, {"usd":False}, {"usd":-1}, {"usd":0}, {"usd":2,"cost_status":"unmeasured"}, '{"run_id":"toy",']:
+    row = metrics([{"usd":1.5}], [child], None)
+    assert row["cost_usd"] is None and row["known_cost_usd"] == 1.5 and row["unpriced_sessions"] == 1
+for bad in [None,False,-1,float("inf"),float("nan")]:
+    assert metrics([{"usd":bad}],[{"usd":1}],None)["cost_usd"] is None
+assert metrics([{"source":"cli-invoker-unmetered","usd":0}],[],0)["cost_usd"] is None
+assert metrics([{"usd":2}],[],None)["cost_usd"] is None
+assert metrics([{"usd":1.5}],['{"run_id":"other","usd":'],1.5)["cost_usd"] == 1.5
+
+h.suite_task_ids = lambda suite: ["mock"]
+h.load_task = lambda name, folder: dict(id=name,kind="toy",lang="py")
+h.provenance = lambda: dict(engine_sha="1"*40,citable=True)
+h.auth_ok = lambda work: (True,"")
+h.SEQUENCES_DIR = root/"sequences"
+(h.SEQUENCES_DIR/"mock").mkdir(parents=True)
+(h.SEQUENCES_DIR/"mock/meta.json").write_text("{}")
+h.load_sequence = lambda name: dict(id=name,steps=[{},{}])
+started = []
+def record(c, rep, price):
+    return dict(config=c,task="mock",rep=rep,exit_code=0,files_changed=1,seconds=1,timed_out=False,accepted=1,
+                hidden_leaked_before_scoring=[],cost_usd=price,known_cost_usd=price if price is not None else 0.25,**{"pass":1})
+def fake(c,task,rep,*args):
+    started.append(rep)
+    return record(c,rep,prices[rep-1])
+h.run_one = fake
+def fake_steps(c,seq,rep,*args,laps,checkpoint):
+    for step in (1,2):
+        if not checkpoint():
+            break
+        started.append((rep,step))
+        checkpoint(dict(record(c,rep,prices[step-1]),step=step,run_index=step,sequence="mock",
+                        lessons_before=dict(worked_example=0,run=0)))
+h.run_sequence = fake_steps
+def invoke(*args):
+    started.clear()
+    out = root/"out.json"
+    try:
+        rc = h.main(["--configs","raw-sonnet","--tasks","mock","--out",str(out),*args])
+    except SystemExit as ex:
+        return ex.code, {}
+    return rc, json.loads(out.read_text())
+prices = [1,2,3]
+assert invoke("--reps","3","--budget","1")[1]["stopped"] and started == [1]
+assert invoke("--reps","3","--budget","7","--resume",str(root/"out.json"))[0] == 0 and started == [2,3]
+for limit in ["-1","nan","inf"]:
+    assert invoke("--budget",limit)[0] == 2 and not started
+def timeout(c,task,rep,*args):
+    started.append(rep)
+    return dict(record(c,rep,1.5),timed_out=True,exit_code=143)
+h.run_one = timeout
+rc, doc = invoke("--reps","3","--budget","10")
+assert rc == 5 and started == [1] and doc["spend"]["total_cost_usd"] is None and doc["spend"]["known_cost_usd"] == 1.5
+assert invoke("--budget","10","--resume",str(root/"out.json"))[0] == 5 and not started
+h.run_one = fake
+prices = [1,None,2]
+ledger = root/"ledger"
+rc, doc = invoke("--reps","3","--budget","10","--ledger",str(ledger))
+assert rc != 0 and started == [1,2] and "unpriced" in doc["stopped"]
+s = doc["summary"][0]
+assert s["known_cost_usd"] == 1.25 and s["total_cost_usd"] is None and s["cost_unmeasured"] == 1
+assert all(s[k] is None for k in ("cost_per_task_usd","cost_per_pass_usd","cost_per_accepted_usd"))
+assert invoke("--ledger",str(ledger),"--budget","10")[0] != 0 and not started
+for line in ['{"cost_usd":', '{"cost_usd":false}', '{"cost_usd":-2}', '{"cost_usd":null}', '{"cost_usd":0,"complete":false}', '{"cost_usd":1,"timed_out":true}', '{"cost_usd":2,"cost_usd":0}']:
+    ledger.write_text('{"cost_usd":1}\n'+line+'\n')
+    rc, doc = invoke("--ledger",str(ledger),"--budget","10")
+    assert rc != 0 and not started and doc["stopped"]
+ledger.write_text('{"cost_usd":2}')
+assert invoke("--ledger",str(ledger),"--budget","10")[0] == 5 and not started
+ledger.write_text('{"cost_usd":2,"known_cost_usd":0}\n')
+assert invoke("--ledger",str(ledger),"--budget","1")[1]["spend"]["known_cost_usd"] == 2 and not started
+import threading
+both, saved = threading.Barrier(2), threading.Event()
+original = h.write_results
+def after(*args):
+    original(*args)
+    saved.set()
+def concurrent(c,task,rep,*args):
+    started.append(rep)
+    both.wait(8)
+    if rep == 2:
+        assert saved.wait(8)
+    return record(c,rep,None if rep==1 else 2)
+h.write_results, h.run_one = after, concurrent
+rc, doc = invoke("--jobs","2","--reps","3","--budget","10")
+assert rc == 5 and sorted(started) == [1,2] and doc["spend"]["known_cost_usd"] == 2.25
+assert doc["spend"]["total_cost_usd"] is None and doc["spend"]["unpriced_runs"] == 1
+h.write_results, h.run_one = original, fake
+prices = [None,1]
+rc, doc = invoke("--sequences","mock","--budget","10")
+assert rc != 0 and started == [(1,1)] and doc["summary"][0]["known_cost_usd"] == 0.25
+assert invoke("--sequences","mock","--resume",str(root/"out.json"))[0] == 2 and not started
+prices = [0,1]
+assert invoke("--sequences","mock","--budget","2")[0] == 0 and started == [(1,1),(1,2)]
+assert invoke("--sequences","mock","--reps","2","--resume",str(root/"out.json"))[0] == 0 and started == [(2,1),(2,2)]
+import foreign
+assert foreign.model_spend(dict(cost_usd=None,sessions=0),"none") == 0
+assert foreign.model_spend(dict(cost_usd=None,sessions=0,unpriced_sessions=1),"none") is None
+assert foreign.model_spend(dict(cost_usd=None,sessions=1),"none") is None
+assert foreign.model_spend(dict(cost_usd=0.15,sessions=0),"none") == 0.15
+assert foreign.model_spend(dict(cost_usd=False,sessions=0),"none") is None
+assert foreign.model_spend(dict(cost_usd=None,sessions=1),"real") is None
+assert foreign.model_spend(dict(cost_usd=0,sessions=1),"real") == 0
+assert foreign.model_spend(dict(cost_usd=1.5,unpriced_sessions=1),"real") is None
+COSTPY
 
 # H2H_LOKI_ENV: extra LOKI_* variables for Loki contestants only; a model pin or learning-arm key is refused.
 knob() { H2H_LOKI_ENV="$1" python3 -I -c '
@@ -680,14 +811,17 @@ for s in s1 s2; do
   printf 'import { expect, test } from "bun:test";\nimport { multiply } from "./calc";\n\ntest("multiply", () => {\n  expect(multiply(3, 4)).toBe(12);\n});\n' > "$SD/steps/$s/hidden/mul.hidden.test.ts"
   printf 'export function add(a: number, b: number): number {\n  return a + b;\n}\n\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n' > "$SD/steps/$s/solution/calc.ts"
 done
+# Give both child reviewers priced replies. A missing reply or an empty zero-cost result has no measured bill.
+printf '%s\n' 'MET 1: multiply was checked by calc.test.ts' > "$T/learnseq.lines"
+E2E_STUB_REVIEW=PASS E2E_STUB_LINECHECK_FILE="$T/learnseq.lines" \
 H2H_SEQUENCES_DIR="$T/seqs" E2E_STUB_MODE=done E2E_STUB_USAGE=50 LOKI_TS_ENTRY="$ROOT/loki-ts/dist/loki.js" \
     H2H_LOKI_ENV="LOKI_E10_INVOKER=cli,LOKI_CLAUDE_CLI=$FIX/bin/claude,LOKI_E10_PLAN=1,LOKI_ALLOW_UNPINNED_AGENT=1" TMPDIR="$T" \
-    bash benchmarks/h2h/run.sh --sequences calc --configs raw-sonnet,loki-sonnet-learn --laps 2 --timeout 120 --allow-dirty \
+    bash benchmarks/h2h/run.sh --sequences calc --configs raw-sonnet,loki-sonnet-learn --laps 2 --timeout 300 --allow-dirty \
     --out "$T/learnseq.json" >"$T/learnseq.log" 2>&1
-J="$T/learnseq.json"
 check "learning arm on the stub: runner exits 0" test "$?" = 0
+J="$T/learnseq.json"
 check "learning arm on the stub: 4 raw and 4 Loki step records" test "$(runs '(sum(r["config"] == "raw-sonnet" for r in d["runs"]), sum(r["config"] == "loki-sonnet-learn" for r in d["runs"]))')" = "(4, 4)"
-check "learning arm on the stub: every Loki step has a run id and a numeric cost" test "$(runs 'all(r["run_id"] and isinstance(r["cost_usd"], (int, float)) for r in d["runs"] if r["config"].startswith("loki"))')" = True
+check "learning arm on the stub: every Loki step completes with a verified receipt and a measured bill" test "$(runs 'all(r["run_id"] and r["exit_code"] == 0 and not r["timed_out"] and r["receipt_verdict"] == "VERIFIED" and type(r["cost_usd"]) in (int, float) and r["cost_usd"] > 0 and r["unpriced_sessions"] == 0 for r in d["runs"] if r["config"].startswith("loki"))')" = True
 check "learning arm on the stub: lap-2 step 1 saw lap 1's worked example in its repo" test "$(runs '[r["lessons_before"]["worked_example"] >= 1 for r in d["runs"] if r["config"].startswith("loki") and r["lap"] == 2 and r["step"] == 1]')" = "[True]"
 check "learning arm on the stub: lap-2 step 1 was injected a worked example" test "$(runs '[bool(r["worked_example"]) for r in d["runs"] if r["config"].startswith("loki") and r["lap"] == 2 and r["step"] == 1]')" = "[True]"
 check "learning arm on the stub: lap-1 step 1 had nothing to inject" test "$(runs '[r["worked_example"] for r in d["runs"] if r["config"].startswith("loki") and r["run_index"] == 1]')" = "[None]"
@@ -992,6 +1126,31 @@ check "foreign score: a case version 2 did not read is not measured, and a sessi
 check "foreign score: the revert on the authors' own tests is counted on correct changes that have a reading" test "$(fgsc 'd["revert_on_author_tests"]')" = "{'of': 4, 'would_hold': 2}"
 mkdir -p "$FG/score-again"; cp -R "$FG/score/w2" "$FG/score-again/w2"
 check "foreign score: a second statement for one case is refused, so no case counts twice" grep -q "two statements for case w2" <<< "$(bash benchmarks/h2h/run.sh foreign score --cases "$FG/score/cases.json" "$FG/score" "$FG/score-again" 2>&1)"
+# A report may be partial. Count only actual labels, show absent roster rows and preserve real zeroes.
+check "foreign score: invalid labels and absent cases are unmeasured, and only finite nonnegative prices count" python3 -I - "$FG" <<'SCOREBAD'
+import json, pathlib, subprocess, sys
+d = pathlib.Path(sys.argv[1]) / "report-control"
+d.mkdir()
+cases = [{"id":str(i), "kind":"wrong", "stratum":"plausible_wrong"} for i in range(7)]
+(d/"cases.json").write_text(json.dumps(cases))
+for i, cost in enumerate([0, -2, True, float("inf"), 3, 1]):
+    sub = d/str(i)
+    sub.mkdir()
+    label = "TESTED" if i != 4 else "NO_LABEL"
+    v2 = {"label_definition_version":1 if i == 5 else 2, "cost_usd":cost, "combinations":{"one_writer":label}}
+    (sub/"statement.json").write_text(json.dumps({"schema":"loki.foreign-statement/1","task":str(i),"label":label,"label_definition_version":2 if i==3 else 1,"label_v2":v2}))
+cmd = ["bash","benchmarks/h2h/run.sh","foreign","score","--cases",str(d/"cases.json"),"--out",str(d/"counts.json"),str(d)]
+stdout = subprocess.check_output(cmd, text=True)
+doc = json.loads((d/"counts.json").read_text())
+row = doc["ways"]["one_writer"]
+assert row["false_verified"]["of"] == 4 and row["not_measured"] == 3, row
+assert row["blind_cost_usd"] == {"mean":0.0,"of":4,"priced":1}
+assert doc["ways"]["version 1"]["not_measured"] == 3
+assert doc["missing_cases"] == 1 and "4 of 7 measured" in stdout
+(d/"cases.json").write_text(json.dumps(cases+[cases[0]]))
+bad = subprocess.run(cmd, capture_output=True, text=True)
+assert bad.returncode == 2 and "duplicate case" in bad.stderr
+SCOREBAD
 
 # ---- HELD-OUT SET CUSTODY (GitHub issues 768 and 904; benchmarks/sets/custody.py) ----------------------------------------------------
 # A throwaway repository holds a copy of custody.py, a prediction file and a made-up held-out half. Asserts: split keeps one repository to at
@@ -1029,8 +1188,8 @@ mv "$CU/half" "$CK/half-plain"  # the plain half leaves the tree once sealed
 git -C "$CU" add -A; git -C "$CU" commit -q -m sealed
 check "custody check: a clean sealed set passes offline" cu check
 # run: refusals, one line each
-RUNCMD=(bash -c 'ls "$HELDOUT_DIR" | tr "\n" " " > "'"$T"'/custody-listing"; printf "{\"false_verified\": 0, \"correct_verified\": 2}" > "$HELDOUT_COUNTS"; echo "$HELDOUT_DIR" > "'"$T"'/custody-heldout-path"')
-cu_run() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="${KEYF-$CK/key.txt}" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision "${DEC:-d1}" -- "${RUNCMD[@]}" 2>&1 | tail -"${TAILN:-1}"); }
+RUNCMD=(bash -c 'ls "$HELDOUT_DIR" | tr "\n" " " > "'"$T"'/custody-listing"; printf "{\"false_verified\": 0, \"correct_verified\": 2, \"false_verified_of\": 4, \"correct_verified_of\": 4}" > "$HELDOUT_COUNTS"; echo "$HELDOUT_DIR" > "'"$T"'/custody-heldout-path"')
+cu_run() { (cd "$CU" && HOME="$CK" LOKI_HELDOUT_KEY_FILE="${KEYF-$CK/key.txt}" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision "${DEC:-d1}" -- "${RUNCMD[@]}" 2>&1 | tail -"${TAILN:-1}"); }
 check "custody run: refused outside a release tag" test "$(cu_run)" = "custody: refused: not started from a release tag (HEAD has no vX.Y.Z tag)"
 git -C "$CU" tag v9.9.9
 printf 'dirt\n' >> "$CU/benchmarks/sets/PREDICTIONS.json"
@@ -1055,7 +1214,8 @@ check "custody run: from a release tag the command sees both held-out files" tes
 check "custody run: the decrypted half is in a run-owned directory that is gone afterwards" test ! -e "$CT_PATH"
 check "custody run: the spent-sets list names the set, the decision and the release tag" grep -qE '^made-up	d1	[0-9-]+	v9.9.9	' "$CU/benchmarks/sets/SPENT.tsv"
 git -C "$CU" checkout -q -- benchmarks/sets/SPENT.tsv
-OUT30="$(cu_run_full() { (cd "$CU" && LOKI_HELDOUT_KEY_FILE="$CK/key.txt" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision d1 -- "${RUNCMD[@]}" 2>&1); }; cu_run_full)"
+OUT30="$(cu_run_full() { (cd "$CU" && HOME="$CK" LOKI_HELDOUT_KEY_FILE="$CK/key.txt" TMPDIR="$T" python3 -I benchmarks/sets/custody.py run --set made-up --decision d1 -- "${RUNCMD[@]}" 2>&1); }; cu_run_full)"
+check "custody run: measured miss exits 1" test "$?" = 1
 has "custody run: the report prints each bar beside the result" "$OUT30" "false_verified: bar <= 0 of 4, result 0 -> within the bar"
 has "custody run: a bar outside its limit is said so" "$OUT30" "correct_verified: bar >= 3 of 4, result 2 -> OUTSIDE the bar"
 check "custody run: the result is recorded with its counts and tag, and one missed bar is no pass" test "$(python3 -I -c 'import json; r=json.load(open("'"$CU"'/benchmarks/sets/RESULTS.json"))["results"][-1]; print(r["gate"], r["tag"], r["counts"]["correct_verified"], r["passed"])')" = "T1 v9.9.9 2 False"
@@ -1063,18 +1223,290 @@ git -C "$CU" checkout -q -- benchmarks/sets/SPENT.tsv
 printf 'made-up\tother\t2026-01-01\tv1.0.0\tabc\n' >> "$CU/benchmarks/sets/SPENT.tsv"; git -C "$CU" commit -q -am spent; git -C "$CU" tag v9.9.10
 check "custody run: a set spent for another decision is refused" test "$(cu_run)" = "custody: refused: set made-up was spent on 2026-01-01 for decision other"
 check "custody run: the plain half never reaches the repository" test -z "$(git -C "$CU" grep -l CUSTODY_HELDOUT_CANARY 2>/dev/null; grep -rl CUSTODY_HELDOUT_CANARY "$CU/benchmarks" 2>/dev/null)"
-# Planted fault: record_result() drops the "of" test (the first reading becomes True).
+# Planted faults: accepting a missing denominator, boolean count, or nonzero scorer exit must fail.
 check "custody run: bars met over fewer cases than they name are no pass" test "$(python3 -I - "$CU" "$T/custody-results.json" <<'PASSPY'
 import importlib.util, json, pathlib, sys
 spec = importlib.util.spec_from_file_location("custody", sys.argv[1] + "/benchmarks/sets/custody.py")
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 c.RESULTS = pathlib.Path(sys.argv[2])
-for n in (1, 4):
-    c.record_result("made-up", "d1", "v9.9.9", "2026-01-01", {"false_verified": 0, "false_verified_of": n, "correct_verified": 4, "correct_verified_of": 4})
-print([r["passed"] for r in json.loads(c.RESULTS.read_text())["results"]])
+import contextlib, io
+counts = dict(false_verified=0, false_verified_of=4, correct_verified=4, correct_verified_of=4)
+def record(changes, rc=0):
+    status = c.record_result("made-up", "d1", "v9.9.9", "2026-01-01", {**counts, **changes}, returncode=rc)
+    row = c.results()[-1]
+    assert row["returncode"] == rc and status == (rc or int(not row["passed"]))
+    return row["passed"]
+assert record({})
+assert not record({"correct_verified": 2})
+assert not record({"correct_verified_of": None})
+for changes in [{"false_verified_of":1}, {"false_verified_of":4.0}, {"false_verified":False},
+                {"false_verified":-1}, {"correct_verified":5}, {"correct_verified":True}]:
+    assert not record(changes)
+assert c.run_scorer([sys.executable, "-I", "-c", "pass"], {}) == 0
+assert c.run_scorer([str(c.RESULTS.with_name("missing-scorer"))], {}) == 127
+out = c.RESULTS.with_name("mock-counts.json")
+cmd = [sys.executable, "-I", "-c", "import sys,pathlib; pathlib.Path(sys.argv[1]).write_text(sys.argv[2]); sys.exit(9)",
+       str(out), json.dumps(counts)]
+rc = c.run_scorer(cmd, {})
+assert rc == 9 and c.load_counts(out) == counts and not record(c.load_counts(out), rc)
+assert not c.consistent(dict(counts, wrong_holds=1, wrong_holds_of=4))
+assert c.consistent(dict(counts, wrong_holds=0, wrong_holds_of=4))
+assert c.final_gates("made-up")
+assert c.final_bars(dict(gate="C2", bars={"false_verified":{"max":0,"of":4}, "correct_verified":{"min":1,"of":4}}))
+for weak in [{}, {"min":0,"of":4}, {"min":1}]:
+    assert not c.final_bars(dict(gate="C2", bars={"false_verified":{"max":0,"of":4}, "correct_verified":weak}))
+dup = c.RESULTS.with_name("duplicate-counts.json")
+dup.write_text('{"false_verified": 2, "false_verified": 0}')
+assert c.load_counts(dup) == {}
+assert "within the bar" not in c.fmt_bar("false_verified", {"max":0,"of":4}, {"false_verified":0})
+c.PREDICTIONS = c.RESULTS.with_name("toy-policy.json")
+for gate in [{"bars":{"n":{"min":1}},"owed":["yield"]}, {"bars":{"n":{"max":False}}}, {"bars":{}}]:
+    c.PREDICTIONS.write_text(json.dumps({"gates":[dict(gate,gate="T",half="heldout",set="toy")]}))
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            c.final_gates("toy")
+        except SystemExit as exc:
+            assert exc.code == 3
+        else:
+            raise AssertionError("unfinished gate accepted before scoring")
+print("complete counts only")
 PASSPY
-)" = "[False, True]"
+)" = "complete counts only"
+# A candidate never creates a tag or edits its own frozen checkout. Only made-up records and keys.
+check "custody candidate: explicit approval, exact inputs, one use and independent scoring" python3 -IB - "$ROOT" "$T" <<'CANDIDATE'
+import hashlib, io, json, os, pathlib, runpy, shutil, subprocess, sys, tarfile
+root, t = map(pathlib.Path, sys.argv[1:])
+repo = t / "cu-candidate"
+sets = repo / "benchmarks/sets"
+sets.mkdir(parents=True)
+(repo / "scripts").mkdir()
+for name in ("benchmarks/sets/custody.py", "scripts/release_evidence.py"):
+    shutil.copyfile(root / name, repo / name)
+evidence = runpy.run_path(str(repo / "scripts/release_evidence.py"))
+scorer = "benchmarks/score.py"
+(repo / scorer).write_text("""
+import hashlib, json, os, pathlib, sys
+env = os.environ
+assert 'LOKI_HELDOUT_KEY_FILE' not in env
+assert hashlib.sha256(pathlib.Path(env['CANDIDATE_PACKAGE']).read_bytes()).hexdigest() == env['CANDIDATE_PACKAGE_SHA256']
+case = (pathlib.Path(env['HELDOUT_DIR'])/'toy').read_text()
+print("PRIVATE_RESULT_PATH", env['HELDOUT_DIR'])
+print("PRIVATE_RESULT_PATH", file=sys.stderr)
+row = dict(set=case, sha=env['CANDIDATE_COMMIT'], package_sha256=env['CANDIDATE_PACKAGE_SHA256'], complete=True, cost_usd=0.125,
+           false_verified=0, false_verified_of=4, correct_verified=4, correct_verified_of=4)
+if case=='miss': row['correct_verified']=1
+if case=='partial': row['correct_verified_of']=2
+if case=='unpriced': del row['cost_usd']
+if case=='mismatch': row['sha']='0'*40
+if case=='drift': pathlib.Path('DRIFT_PATH').write_text('late')
+if case=='late': row['complete']=False
+if case=='mixed': row.update(false_verified=1, label_version=2)
+if case=='other': row['set']='good'
+if case=='wronglabel': row['label_version']=1
+if case=='duplicate': row['false_verified']=False
+if case=='payload': pathlib.Path(env['CANDIDATE_PACKAGE']).write_bytes(b'changed')
+pathlib.Path(env['HELDOUT_COUNTS']).write_text(json.dumps(row))
+sys.exit(9 if case=='broken' else 0)
+""".replace("DRIFT_PATH",str(repo/"drift")))
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+git("init", "-q", "-b", "main")
+git("config", "user.name", "Custody")
+git("config", "user.email", "nobody@example.invalid")
+home = t / "cu-owner"
+store = home / ".loki-dev/truth/custody"
+store.mkdir(parents=True, mode=0o700)
+key = home / "key"
+key.write_bytes(os.urandom(32).hex().encode())
+key.chmod(0o600)
+env = dict(os.environ, HOME=str(home), TMPDIR=str(t), LOKI_HELDOUT_KEY_FILE=str(key))
+tool = [sys.executable, "-IB", "benchmarks/sets/custody.py"]
+def call(args, expected):
+    p = subprocess.run(tool + args, cwd=repo, env=env, capture_output=True, text=True)
+    assert p.returncode == expected, (p.returncode, expected, p.stderr, p.stdout)
+    return p.stderr + p.stdout
+gate = dict(gate="toy", half="heldout", bars=dict(false_verified={"max":0, "of":4}, correct_verified={"min":3, "of":4}))
+cases = ["good", "miss", "partial", "broken", "unpriced", "mismatch", "duplicate", "drift", "payload", "late", "mixed", "other", "wronglabel", "legacy", "alias", "spent", "previous", "interrupted", "history"]
+gates = [dict(gate, gate=name, set=name) for name in cases]
+next(g for g in gates if g["set"]=="wronglabel")["label_version"]=2
+mixed = next(g for g in gates if g["set"]=="mixed")
+mixed.update(label_version=2, bars={**gate["bars"],"false_verified":{"max":1,"of":4}})
+policy = sets / "PREDICTIONS.json"
+policy.write_text(json.dumps({"gates":gates}))
+(sets / "SPENT.tsv").write_text("set\tdecision\tdate\ttag\tmanifest_sha256\n")
+(sets / "RESULTS.json").write_text('{"results":[]}')
+half = t / "toy-only"
+half.mkdir()
+for name in cases:
+    (half / "toy").write_text("good" if name=="alias" else name)
+    call(["seal", "--set", name, "--heldout-dir", str(half), "--key-file", str(key)], 0)
+with (sets / "SPENT.tsv").open("a") as ledger:
+    ledger.write("spent\tprior\t2026-01-02\tv8.0.0\t1234567890abcdef\n")
+pkg = dict(name="toy", version="9.9.9", bin={"toy":"bin/loki"}, files=["VERSION","bin/","loki-ts/dist/","packages/control-plane/dist/","packages/control-plane/ui/dist/"])
+files = {"package.json":json.dumps(pkg),"VERSION":pkg["version"],"bin/loki":"#!/bin/sh\nexit 0\n","loki-ts/dist/loki.js":'"9.9.9"',
+         "packages/control-plane/dist/server.js":"toy","packages/control-plane/dist/pg-worker.js":"toy","packages/control-plane/ui/dist/index.html":"toy"}
+tgz = home / "reviewed.tgz"
+with tarfile.open(tgz, "w:gz") as archive:
+    for name, value in files.items():
+        p=repo/name
+        p.parent.mkdir(parents=True,exist_ok=True)
+        p.write_text(value)
+        info=tarfile.TarInfo("package/"+name)
+        info.size=len(value)
+        if name=="bin/loki": info.mode=0o755
+        archive.addfile(info,io.BytesIO(value.encode()))
+git("add", "--", "scripts/release_evidence.py", "benchmarks/sets/custody.py", scorer,
+    *(str(p.relative_to(repo)) for p in sets.rglob("*") if p.is_file() and p.name!="custody.py"), *files)
+git("commit","-qm","synthetic candidate")
+head=git("rev-parse","HEAD")
+digest=lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+def review(name):
+    return dict(schema="loki.candidate-custody/1", approved=True, set=name, decision="pilot", commit=head,
+                package_sha256=digest(tgz), scorer=scorer, scorer_sha256=digest(repo/scorer))
+def approve(name, **changes):
+    p=store / ("approve-"+name+".json")
+    p.write_text(json.dumps({**review(name),**changes}))
+    p.chmod(0o600)
+    return p
+def run(name="good", status=3, sha=None, package=None):
+    return call(["candidate","--set",name,"--decision","pilot","--commit",sha or head,"--candidate-package",str(package or tgz),
+                 "--package-sha256",digest(package or tgz),"--scorer",scorer],status)
+assert "approval" in run()
+approve("good",approved=False)
+run()
+approve("good",scorer_sha256="a"*64)
+run()
+approval=approve("good")
+approval.chmod(0o644)
+run()
+approval.unlink()
+approval.symlink_to(key)
+run()
+approval.unlink()
+approve("good")
+key.chmod(0o644)
+run()
+key.chmod(0o600)
+safe = env["LOKI_HELDOUT_KEY_FILE"]
+other = home / "linked.key"
+other.symlink_to(key)
+env["LOKI_HELDOUT_KEY_FILE"] = str(other)
+run()
+env["LOKI_HELDOUT_KEY_FILE"] = safe
+run(sha=head[:9])
+run(sha="a"*40)
+link=home/"other.tgz"
+link.symlink_to(tgz)
+run(package=link)
+link.unlink()
+link.write_bytes(b"not an archive")
+approve("good",package_sha256=digest(link))
+run(package=link)
+approve("good")
+(repo/"untracked").touch()
+run()
+(repo/"untracked").unlink()
+old=policy.read_text()
+policy.write_text(old+"\n")
+run()
+policy.write_text(old)
+approve("spent")
+run("spent")
+# Even clean commits with unfinished predictions or an impossible population cannot consume a set.
+def change(path, data):
+    path.write_text(data)
+    git("commit","-qm","synthetic policy case","--",str(path.relative_to(repo)))
+    return git("rev-parse","HEAD")
+for unsuitable in [dict(gates[0], owed=["yield"]), dict(gates[0], bars={"false_verified":{"max":0,"of":4}})]:
+    head=change(policy,json.dumps({"gates":[unsuitable]+gates[1:]}))
+    approve("good")
+    run()
+head=change(policy,old)
+meta=sets/"MANIFEST.json"
+clean=meta.read_text()
+bad=json.loads(clean)
+bad["sets"]["good"]["built"]={"heldout":{"plausible_wrong":2,"correct":4}}
+head=change(meta,json.dumps(bad))
+approve("good")
+run()
+head=change(meta,clean)
+assert not list(store.glob("spent-*"))
+scores=store.parent/"scores"
+scores.mkdir(mode=0o700,exist_ok=True)
+# An unsigned archived score is never proof for this path, even if it looks green.
+previous=scores/"old-summary.json"
+previous.write_text(json.dumps(dict(set="previous",half="heldout",complete=True,cost_usd=0,
+    engine=dict(sha=head,dirty=False,package_sha256=digest(tgz),frozen_utc="2026-01-01T00:00:00Z"),
+    counts=dict(false_verified=0,correct_verified=4),totals=dict(false_verified=4,correct_verified=4))))
+previous.chmod(0o600)
+approve("previous")
+assert "earlier decision" in run("previous")
+assert not list(store.glob("spent-*"))
+assert "approval" in run("interrupted")
+approve("interrupted")
+(store/("spent-"+hashlib.sha256(b"interrupted").hexdigest()+".json")).touch(mode=0o600)
+run("interrupted")
+bound = runpy.run_path(str(sets/"custody.py"))["score_link"]
+for name in cases[:cases.index("legacy")]:
+    approve(name)
+    message=run(name, 0 if name in ("good","mixed") else 9 if name=="broken" else 1)
+    assert "PRIVATE_RESULT_PATH" not in message
+    if name=="mixed": assert "readiness still held" in message
+    if name=="drift": (repo/"drift").unlink()
+    rows=[json.loads(p.read_text()) for p in (store.parent/"scores").glob("*.json")]
+    result, = [r for r in rows if r["set"]==name]
+    assert result["complete"] == (name in ("good","miss","mixed")), (name,result)
+    assert result["returncode"] == (9 if name=="broken" else 0)
+    assert result["source"] == "candidate-custody/1" and result["approval"] == review(name)
+    assert not list(store.glob("loki-heldout.*"))
+    selected = next(g for g in gates if g["set"]==name)
+    assert (evidence["assess"](result, [selected],digest(tgz)) is None) == (name in ("good","mixed"))
+    assert result["committed_bars_passed"] == (name in ("good","mixed"))
+    assert result["engine"]["sha"] == head and not git("status","--porcelain")
+    if name in ("good","mixed","miss"):
+        actual = scores/f"candidate-{head}-{name}.json"
+        saved = actual.read_bytes()
+        prior_home = os.environ["HOME"]
+        try:
+            os.environ["HOME"] = str(home)
+            assert bound(repo, actual, result, "9.9.9", [selected])
+            substitute = dict(result, counts=dict(result["counts"], correct_verified=3))
+            actual.write_text(json.dumps(substitute))
+            assert not bound(repo, actual, substitute, "9.9.9", [selected])
+        finally:
+            os.environ["HOME"] = prior_home
+            actual.write_bytes(saved)
+    run(name)
+approve("alias")
+assert "earlier decision" in run("alias")
+assert not git("tag")
+git("tag","v9.9.9")
+def legacy(name):
+    return ["run","--set",name,"--decision","pilot","--",sys.executable,"-I","-c","pass"]
+call(legacy("good"),3)
+call(legacy("legacy"),1)
+git("restore","--","benchmarks/sets/SPENT.tsv","benchmarks/sets/RESULTS.json")
+# A real tagged record can be corroborated only against its actual main-line results.
+numbers = dict(false_verified=0, false_verified_of=4, correct_verified=4, correct_verified_of=4)
+archived = legacy("history")
+archived[-1] = "import pathlib, os; pathlib.Path(os.environ['HELDOUT_COUNTS']).write_text(" + repr(json.dumps(numbers)) + ")"
+call(archived, 0)
+git("commit","-qm","synthetic published results","--","benchmarks/sets/SPENT.tsv","benchmarks/sets/RESULTS.json")
+git("checkout","-q","--detach",head)
+history = dict(set="history", decision="pilot", tag="v9.9.9", engine={"sha":head},
+               counts=dict(false_verified=0, correct_verified=4), totals=dict(false_verified=4, correct_verified=4))
+published = [g for g in gates if g["set"]=="history"]
+assert bound(repo, None, history, "9.9.9", published)
+assert not bound(repo, None, dict(history,engine=dict(sha=head,package_sha256=digest(tgz))), "9.9.9", published, digest(tgz))
+for change in [dict(tag="v9.9.8"), dict(decision="new"), dict(returncode=9), dict(counts=dict(false_verified=0,correct_verified=3))]:
+    assert not bound(repo, None, dict(history, **change), "9.9.9", published)
+git("tag","-d","v9.9.9")
+assert not bound(repo, None, history, "9.9.9", published)
+approve("legacy")
+run("legacy")
+assert not git("status","--porcelain")
+CANDIDATE
 # check: a tracked key-like file, a bar that is not a count, a bar larger than the half built
 printf 'k\n' > "$CU/benchmarks/sets/leaked.key"; git -C "$CU" add benchmarks/sets/leaked.key
 check "custody check: a key-like file tracked in the sets directory fails" test "$(cu_err check)" = "custody: check failed: benchmarks/sets/leaked.key: a key-like file is tracked in the sets directory"
@@ -1199,15 +1631,29 @@ check "set v2 sources: the patch holds the code alone and the tests are named, n
 # GATE C2 AND THE DEFAULT LABEL (GitHub issue 939): the default version and the page's sentence follow RESULTS.json. A copy of the engine's constant and page.
 # Planted fault: label_gate_problems() returns [] (the three legs that expect a failure pass nothing and fail).
 CG="$T/custody-gate"; mkdir -p "$CG/benchmarks/sets" "$CG/loki-ts/src/engine10" "$CG/docs"; git -C "$CG" init -q
-cp benchmarks/sets/custody.py benchmarks/sets/MANIFEST.json benchmarks/sets/PREDICTIONS.json "$CG/benchmarks/sets/"
+cp benchmarks/sets/custody.py "$CG/benchmarks/sets/"
+printf '{"sets":{}}\n' >"$CG/benchmarks/sets/MANIFEST.json"
+printf '%s\n' '{"gates":[{"gate":"C2","label_version":2,"half":"heldout","set":"toy","bars":{"false_verified":{"max":0,"of":2},"correct_verified":{"min":1,"of":2}}}]}' >"$CG/benchmarks/sets/PREDICTIONS.json"
 cg() { printf 'export const LABEL_DEFINITION_VERSION = %s;\n' "$1" > "$CG/loki-ts/src/engine10/types.ts"; printf '%s\n' "$2" > "$CG/docs/PROOF-PASSPORT.md"; printf '%s\n' "$3" > "$CG/benchmarks/sets/RESULTS.json"; (cd "$CG" && python3 -I benchmarks/sets/custody.py check 2>&1 | tail -1); }
-CG_PASS='{"results": [{"gate": "C2", "label_version": 2, "tag": "v13.4.0", "passed": true}]}'; CG_FAIL='{"results": [{"gate": "C2", "label_version": 2, "tag": "v13.4.0", "passed": false}]}'
+CG_BARE='{"results": [{"gate": "C2", "label_version": 2, "tag": "v13.4.0", "passed": true}]}'; CG_FAIL='{"results": [{"gate": "C2", "label_version": 2, "tag": "v13.4.0", "passed": false}]}'
 check "gate C2: version 2 as the default with no passed result is refused" test "$(cg 2 'Gate C2: not run.' '{"results": []}')" = "custody: check failed: label definition version 2 is the default but no passed result of its gate is recorded in RESULTS.json"
 check "gate C2: version 2 as the default after a failed run is refused" grep -q "version 2 is the default but no passed result" <<< "$(cg 2 'Gate C2: failed (v13.4.0); version 1 stays.' "$CG_FAIL")"
-CG_BOTH='{"results": [{"gate": "C2", "label_version": 2, "tag": "v13.4.0", "passed": true}, {"gate": "C2", "label_version": 2, "tag": "v13.5.0", "passed": false}]}'
+CG_GOOD='{"gate":"C2","set":"toy","label_version":2,"tag":"v13.4.0","passed":true,"returncode":0,"owed":[],"bars":{"false_verified":{"max":0,"of":2},"correct_verified":{"min":1,"of":2}},"counts":{"false_verified":0,"false_verified_of":2,"correct_verified":1,"correct_verified_of":2}}'
+CG_PASS='{"results":['"$CG_GOOD"']}'
+CG_BOTH='{"results":['"$CG_GOOD"',{"gate":"C2","label_version":2,"tag":"v13.5.0","passed":false}]}'
+for invalid in "$CG_BARE" "$(echo "$CG_PASS" | sed 's/"returncode":0/"returncode":7/')" \
+    "$(echo "$CG_PASS" | sed 's/"false_verified_of":2/"false_verified_of":1/')" \
+    "$(echo "$CG_PASS" | sed 's/"set":"toy"/"set":"other"/')"; do
+    check "gate C2: recheck a claimed pass against the saved counts, exit and gate" grep -q "does not say" <<< "$(cg 2 'Gate C2: passed (v13.4.0).' "$invalid")"
+done
 check "gate C2: a later failed run takes an earlier pass back" grep -q "version 2 is the default but no passed result" <<< "$(cg 2 'Gate C2: failed (v13.5.0); version 1 stays.' "$CG_BOTH")"
 check "gate C2: after a failed run the page has to say that version 1 stays" test "$(cg 1 'Gate C2: not run.' "$CG_FAIL")" = 'custody: check failed: docs/PROOF-PASSPORT.md does not say "Gate C2: failed (v13.4.0); version 1 stays."'
 check "gate C2: with a passed result and the page saying so, version 2 may be the default" test "$(cg 2 'Gate C2: passed (v13.4.0).' "$CG_PASS")" = "custody: check ok: 0 set(s)"
+
+# Removing a yield floor from both the toy policy and the saved row must not authorize the default.
+sed -i.bak 's/"min":1/"min":0/' "$CG/benchmarks/sets/PREDICTIONS.json"
+without_floor="$(echo "$CG_PASS" | sed 's/"min":1/"min":0/')"
+check "gate C2: an all-hold bar cannot authorize a new default" grep -q "does not say" <<< "$(cg 2 'Gate C2: passed (v13.4.0).' "$without_floor")"
 
 # check: a bar larger than the held-out half actually built is refused until the gate is resized
 python3 -I - "$CU" <<'MANPY'

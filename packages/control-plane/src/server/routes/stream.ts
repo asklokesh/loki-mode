@@ -6,7 +6,7 @@ import { events, runs } from "../../db/schema.ts";
 import type { RouteCtx } from "./index.ts";
 import { currentActor } from "../actor.ts";
 import { within } from "../../db/company.ts";
-import { standingNow, viewNow, type ScopedActor } from "../../db/tenancy.ts";
+import { standingNow, tokenScopesNow, viewNow, type ScopedActor } from "../../db/tenancy.ts";
 import { browserEnded, runInOrg } from "../auth.ts";
 import { waitingBrowsers } from "./door.ts";
 
@@ -99,11 +99,11 @@ export function mount(ctx: RouteCtx): void {
   ctx.app.get("/v1/stream", (c) => {
     // tenancy: a scoped token hears of its organisation's runs only, and stops hearing when its access ends (as the stream of one run does)
     const actor = currentActor(), scoped = actor && actor.kind !== "owner" ? actor : null;
-    const snapshot = (): Map<string, string> => {
+    const snapshot = (who: ScopedActor | null): Map<string, string> => {
       const m = new Map<string, string>(), seqs = new Map<string, string>();
       for (const e of db.select({ s: events.sourceId, r: events.runId, m: sql<number>`max(${events.seq})` }).from(events).groupBy(events.sourceId, events.runId).all()) seqs.set(`${e.s}:${e.r}`, String(e.m));
       if (!scoped) for (const [k, v] of seqs) m.set(k, v); // the owner also hears of change streams, which have no runs row
-      for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.verdict, e: runs.endedAt }).from(runs).where(scoped ? within(viewNow(db, scoped.tokenId) ?? { orgs: [], repos: [] }, runs.orgId, runs.originRepo) : undefined).all()) {
+      for (const r of db.select({ s: runs.sourceId, r: runs.runId, v: runs.verdict, e: runs.endedAt }).from(runs).where(who ? within({ orgs: [who.orgId], repos: who.repos }, runs.orgId, runs.originRepo) : undefined).all()) {
         const k = `${r.s}:${r.r}`;
         m.set(k, `${seqs.get(k) ?? ""}|${r.v ?? ""}|${r.e ?? ""}`);
       }
@@ -111,11 +111,21 @@ export function mount(ctx: RouteCtx): void {
     };
     // The asks this caller may list (GET /v1/open/asks): the owner's browser asks. A person's computer ask is found only by its code, so nobody else hears of one.
     const asks = (): string => (actor?.kind === "owner" ? waitingBrowsers.get(ctx.app)?.() ?? "" : "");
-    let seen = snapshot(), asked = asks();
+    // A downgrade can leave every visible run unchanged. A removed repository leaves no row to announce.
+    // Tell the browser to discard its old view without sending any repository or person from it.
+    const access = (a: ScopedActor) => JSON.stringify([a.scopes, a.repos, a.company]);
+    let seen = snapshot(scoped), asked = asks(), rights = scoped ? access(scoped) : "";
     const tick = (): string[] | { frames: string[]; end: true } => {
-      if (browserEnded(db, actor) || (scoped && viewNow(db, scoped.tokenId) === null)) return { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true };
-      const now = snapshot();
+      const scopes = scoped && tokenScopesNow(db, scoped.tokenId);
+      if (browserEnded(db, actor) || (scoped && !scopes?.includes("runs:read"))) return { frames: ["event: end\ndata: {\"reason\":\"access ended\"}\n\n"], end: true };
+      const who = scoped && scopes ? { ...resolved(scoped), scopes } : null;
+      const now = snapshot(who);
       const out: string[] = [];
+      if (who) {
+        const next = access(who);
+        if (rights !== next) out.push("event: access\ndata: {}\n\n");
+        rights = next;
+      }
       for (const [k, sig] of now) {
         if (seen.get(k) === sig) continue;
         const i = k.indexOf(":");

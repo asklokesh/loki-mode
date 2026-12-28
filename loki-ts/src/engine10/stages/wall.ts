@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync,
 import { authorFolder } from "../../util/withheld.ts";
 import { goPackagePath } from "../../runner/repo_profile.ts";
 import { wallRequiredCases } from "../../features/self_review.ts";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { defaultBudgetsOn, type RunContext, type RunnerName, type Stage, type StageResult, type TestMap, type TestRef, taskBlock } from "../types.ts";
 import { clauseDroppedNote, extractClauses, untaggedClauses, type ClauseSet } from "../../util/spec_file.ts";
 import { unitSpec } from "../../features/speed/unit_mode.ts";
@@ -17,6 +17,7 @@ import { hasRelevantTests, isTinyGreenfield, WALL_TINY_BOUND, loadRepoMap, named
 import { sha256, wallGreenOnBaseOf } from "./seal.ts"; import { publishSealed, removeHoldout, sealStageDir, stashHoldout, wallHoldoutRatio } from "../../util/holdout.ts";
 import { clauseEvidenceBlock, evidenceOf, ingestWallCases, wallCasesBrief, wallCasesRunner, withUnreproducedEvidence, type WallEvidence } from "../../util/wall_cases.ts"; import { commandFor } from "./verify.ts"; import { guessRunner, harnessRunners, missingStackTool, projectInterpreter, type EngineTestMap } from "../testmap.ts";
 import type { ProjectApi } from "../../project_model/api.ts"; import { loadProjectApi } from "../../project_model/resolve.ts";
+import { type CaseBook, withCaseReport } from "../../util/test_report.ts";
 import { failIds } from "../failures.ts";
 import { baseFailureClass, type FailureClass, proofExcerpt, sealedWallDir, assertionFailure, proofGoPanicOn, reportedNeedsSource, type ReportedErrors, baseJobs, classify, plannedGoDir, goPackageBrief, goPackageClash, corroboratePass, corroborateGoPassSync, goRunner, harnessSkipCode, classifyCheck, mapPool, NO_RUNNER_REASON, notRunReason, plainTestEnv, spawnCollect, spawnGroupSync, stripAnsi } from "../../util/check_result.ts";
 import { conventionViolation, conventionsBrief, dotenvFileRead, outOfRepoReask, outOfRepoTarget, phantomReason, phantomRepoPaths, readPackageConventions, rustArities, rustCallClash, vacuousCheck } from "../../project_model/conventions.ts"; // FC-23
@@ -36,6 +37,8 @@ export const BASE_RUN_TIMEOUT_MS = 60_000; // same per-check budget as verify.ts
 export const baseRunTimeoutMs = (env: NodeJS.ProcessEnv = process.env): number => (defaultBudgetsOn(env) ? BASE_RUN_TIMEOUT_MS : Infinity);
 export { sealedWallCopy, sealedWallDir } from "../../util/check_result.ts";
 export { classify, notRunReason, pytestCollectionIsRed } from "../../util/check_result.ts"; // moved to util/check_result.ts (core line budget)
+/** Only the local diff verifier opts in after a matching package test gate. */
+export interface DiffRunner { oldCargo?: boolean; vitestConfig?: string; cases?: CaseBook }
 // One process per file, through verify's own interpreter resolution (E-98a) so a missing `python` is never misread as a failing test. env is explicit, matching verify.ts's runOnce (its default PATH lookup can otherwise resolve a
 // snapshot from process start, not the live env).
 export class RealBaseTestRunner implements BaseTestRunner {
@@ -43,13 +46,13 @@ export class RealBaseTestRunner implements BaseTestRunner {
   lastIds: Record<string, string[]> = {}; // #873: the failing cases each file printed; seal.ts measures the lines those cases run
   lastOut: Record<string, string> = {}; // #938: the end of each red file's own output; engine10/label_v2.ts compares its assertion between runs
   lastClass: Record<string, FailureClass> = {}; // #890: why each file that did not pass failed; a verdict input (util/mutation_proof.ts asks for a stub run by it)
-  constructor(private readonly api?: ProjectApi | null, private readonly timeoutMs: number = baseRunTimeoutMs(), private readonly extraEnv: Record<string, string> = {}, private readonly trustSystem = false, private readonly reported: ReportedErrors = { observed: [], wanted: [] }) {} // trustSystem: the repo declares no Python environment, so the system interpreter IS its interpreter and its base result counts (seal.ts failThenPass; the Wall path never sets it). FC-01: undefined = load the repo's cached Project Model per run
+  constructor(private readonly api?: ProjectApi | null, private readonly timeoutMs: number = baseRunTimeoutMs(), private readonly extraEnv: Record<string, string> = {}, private readonly trustSystem = false, private readonly reported: ReportedErrors = { observed: [], wanted: [] }, private readonly diff: DiffRunner = {}) {} // trustSystem: the repo declares no Python environment, so the system interpreter IS its interpreter and its base result counts (seal.ts failThenPass; the Wall path never sets it). FC-01: undefined = load the repo's cached Project Model per run
   /** The same runner with `env` added to its extra env (mutation_proof.ts editableBaseEnv). */
-  withEnv(env: Record<string, string>): RealBaseTestRunner { return new RealBaseTestRunner(this.api, this.timeoutMs, { ...this.extraEnv, ...env }, this.trustSystem, this.reported); }
+  withEnv(env: Record<string, string>): RealBaseTestRunner { return new RealBaseTestRunner(this.api, this.timeoutMs, { ...this.extraEnv, ...env }, this.trustSystem, this.reported, this.diff); }
   private given: { status: number | null; output: string } | null = null;
   /** run() of one file whose command somebody else ran, with the services the test needs: read exactly as run() reads its own. */
   async runServed(repoDir: string, f: TestRef, by: ServedRun, ms: number): Promise<ReturnType<RealBaseTestRunner["run"]>> {
-    const { cmd, args, cwd } = commandFor(f, repoDir, this.api === undefined ? loadProjectApi(repoDir) : this.api);
+    const { cmd, args, cwd } = commandFor(f, repoDir, this.api === undefined ? loadProjectApi(repoDir) : this.api, this.diff.vitestConfig);
     this.given = await by({ cmd, args: f.runner === "pytest" ? [...args, "-rfE"] : args, cwd, env: this.extraEnv, ms }); try { return this.run(repoDir, [f]); } finally { this.given = null; }
   }
   run(repoDir: string, files: TestRef[]): { pass: number; fail: number; not_run: number; assertFail: number } {
@@ -58,14 +61,19 @@ export class RealBaseTestRunner implements BaseTestRunner {
     this.lastIds = {};
     this.lastOut = {};
     let pass = 0, fail = 0, not_run = 0, assertFail = 0; const not_run_files: NotRunRow[] = []; const api = this.api === undefined ? loadProjectApi(repoDir) : this.api; for (const f of files) {
-      const { cmd, args, interpreter, cwd } = commandFor(f, repoDir, api);
-      const r = this.given ?? spawnGroupSync(cmd, f.runner === "pytest" ? [...args, "-rfE"] : args, { cwd, timeoutMs: Math.max(1000, this.timeoutMs), env: { ...plainTestEnv(), ...this.extraEnv } }); // FC-69: plain env in, ANSI stripped out; group-kill launcher reaps a grandchild runner
+      const { cmd, args, interpreter, cwd } = commandFor(f, repoDir, api, this.diff.vitestConfig);
+      const r = this.given ?? withCaseReport(this.diff.cases, f, repoDir, cwd, cmd, f.runner === "pytest" ? [...args, "-rfE"] : args,
+        (argv) => spawnGroupSync(cmd, argv, { cwd, timeoutMs: Math.max(1000, this.timeoutMs), env: { ...plainTestEnv(), ...this.extraEnv } })); // FC-69: plain env in, ANSI stripped out; group-kill launcher reaps a grandchild runner
       const status = r.status, out = stripAnsi(r.output), base = classify(f, status, out, repoDir, this.trustSystem ? undefined : interpreter);
       if (status !== 0) this.lastIds[f.path] = failIds(out);
       if (status !== 0) this.lastOut[f.path] = out.slice(-65536);
-      if (status !== 0) this.lastClass[f.path] = baseFailureClass(f.runner, out, status, this.reported, ((): string => { try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })());
+      if (status !== 0) {
+        const oldCargo = this.diff.oldCargo && f.runner === "cargo" && !this.given && cmd === "cargo" && cwd === repoDir &&
+          args.length === 3 && args[0] === "test" && args[1] === "--test" && args[2] === basename(f.path, ".rs");
+        this.lastClass[f.path] = baseFailureClass(f.runner, out, status, this.reported, ((): string => { try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })(), oldCargo ? f.path : undefined);
+      }
       const result = base === "not_run" && status === 0 && f.runner === "go" && interpreter !== "system" && corroborateGoPassSync(classifyCheck({ kind: "test", ok: true, out, ...goRunner(cmd, args) }), out, cmd, args.filter((a, k) => a !== "-run" && args[k - 1] !== "-run"), { cwd, env: plainTestEnv() }).result === "pass" ? "pass" : base; // same Go exit 0 corroboration as runEach, synchronous
-      if (result === "pass") pass++; else if (result === "fail") { fail++; this.lastFailLines[f.path] = proofExcerpt(out, [repoDir, (() => { try { return realpathSync(repoDir); } catch { return repoDir; } })()]); if (assertionFailure(f.runner, out, this.reported, reportedNeedsSource(this.reported) || (f.runner === "go" && proofGoPanicOn()) ? (() => { /* REPORTED-KIND: an observed type alone needs the test source too (pyjwt read src "" and never counted) */ try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })() : "")) { assertFail++; } } else { not_run++; not_run_files.push({ file: f.path, reason: notRunReason(status, interpreter), ...(interpreter === "system" ? { interpreter } : {}) }); }
+      if (result === "pass") pass++; else if (result === "fail") { fail++; this.lastFailLines[f.path] = proofExcerpt(out, [repoDir, (() => { try { return realpathSync(repoDir); } catch { return repoDir; } })()]); if ((f.runner === "cargo" && this.lastClass[f.path] === "assertion") || assertionFailure(f.runner, out, this.reported, reportedNeedsSource(this.reported) || (f.runner === "go" && proofGoPanicOn()) ? (() => { /* REPORTED-KIND: an observed type alone needs the test source too (pyjwt read src "" and never counted) */ try { return readFileSync(join(repoDir, f.path), "utf8"); } catch { return ""; } })() : "")) { assertFail++; } } else { not_run++; not_run_files.push({ file: f.path, reason: notRunReason(status, interpreter), ...(interpreter === "system" ? { interpreter } : {}) }); }
     }
     this.lastNotRunFiles = not_run_files; return { pass, fail, not_run, assertFail };
   }

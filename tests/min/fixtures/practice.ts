@@ -71,6 +71,16 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean; alone?: num
   put(join(w.dir, "8.json"), JSON.stringify({ number: 8, result: "blocked", usd: null, seconds: 60 }));
   const known = p.practicePrice(w.cwd, 3, w.deps.env);
   expect("P29 a price that is not known names the last known figure and what it is based on", known.usd === null && known.basis.endsWith("The last known figure is $4.00 to $4.00 for one change, from the 1 change practised here before."), known.basis);
+  for (const [i, row] of [{ usd: 0, seconds: 0 }, { seconds: 4 }, { usd: -10, seconds: 2 }, { usd: "1", seconds: 3 }].entries()) {
+    put(join(w.dir, `${10 + i}.json`), JSON.stringify({ number: 10 + i, result: "blocked", ...row }));
+  }
+  put(join(w.dir, "14.json"), "{");
+  put(join(w.dir, "15.json"), JSON.stringify({ number: 15, result: "built", usd: 0, seconds: 3 }));
+  const mix = p.practicePrice(w.cwd, 3, w.deps.env, []);
+  expect("P29a measured zero and priced runs count, never started, missing or corrupt rows do not", mix.basis.includes("$0.00 to $4.00 for one change, from the 2 changes"), mix.basis);
+  put(join(w.dir, "7.json"), JSON.stringify({ number: 7, result: "built", usd: 0, seconds: 60 }));
+  const zero = p.practicePrice(w.cwd, 3, w.deps.env, []);
+  expect("P29b two measured zeroes stay visible without predicting an unpriced build", zero.usd === null && zero.basis.includes("$0.00 to $0.00 for one change, from the 2 changes"), zero.basis);
   put(join(w.cwd, ".loki/runs/r1/events.jsonl"), events(2));
   put(join(w.cwd, ".loki/runs/r2/events.jsonl"), events(50));
   put(join(w.cwd, ".loki/runs/r2/receipt.json"), JSON.stringify({ cost: { usd: 50, odd_input: 1 } }));
@@ -144,6 +154,17 @@ function world(changes: Change[], o: { leak?: string; tty?: boolean; alone?: num
 }
 {
   const w = world([change(1)]);
+  const two = world([change(1), change(2)]);
+  const totals: (number | null)[] = [];
+  const build = two.deps.build;
+  two.deps.build = async (...args) => ({ ...await build(...args), usd: null });
+  two.deps.allowed = async (_dir, _change, spent) => {
+    totals.push(spent);
+    return spent === null ? "No price for the previous build." : null;
+  };
+  two.run("2", "--yes");
+  await two.job();
+  expect("P18a an unpriced build is never charged as zero to the next budget check", two.seen.built.length === 1 && totals.length === 2 && totals[0] === 0 && totals[1] === null, JSON.stringify(totals));
   w.deps.allowed = async () => "The spend limit set for this repository is reached, so this build was not started.";
   w.run("1", "--yes");
   await w.job();

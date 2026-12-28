@@ -46,8 +46,218 @@
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun; need git; need python3; need node
 
+# The walkthrough and the full suite use the same ordered evidence.
+journey_summary() {
+    python3 -I -u -c '
+import sys
+steps = [
+    ("workspace-verified", "The cart reaches 30 only with both service changes."),
+    ("price-merged", "The price change merged first."),
+    ("queue-drift-held", "A changed branch or check sender stopped the second merge."),
+    ("stock-merged", "With the checks restored, stock merged next."),
+    ("merged-release-verified", "Both merged versions passed together. The signed result identifies both builds."),
+    ("bad-release-held", "Changing the evidence stopped the rollout."),
+    ("preview-healthy", "Both services answered correctly in preview."),
+    ("staging-healthy", "Staging passed with the same builds."),
+    ("production-held", "A missing approval prevented the production rehearsal."),
+    ("production-approved", "Both simulated approvals matched the tested versions."),
+    ("production-rehearsed", "The local production rehearsal passed."),
+    ("rollback-healthy", "Both earlier versions were restored and healthy."),
+]
+def report(lines, show):
+    i, passed = 0, False
+    for line in lines:
+        if not passed and line.startswith(("HELD ", "QUEUE ")):
+            continue
+        if not passed and i < len(steps) and line == "MILESTONE " + steps[i][0]:
+            if show and i + 1 < len(steps):
+                print("%2d / %d  %s" % (i + 1, len(steps), steps[i][1]))
+            i += 1
+        elif not passed and i == len(steps) and line == "PASS J28 a signed workspace admits one local PR at a time, detects drift and rehearses a reversible rollout":
+            passed = True
+        else:
+            return False
+    return passed
+
+if sys.argv[1] == "check":
+    lines = [s for s in sys.stdin.read().splitlines() if s.startswith(("MILESTONE", "PASS J28", "SKIP J28", "FAIL J28"))]
+    if not report(lines, False):
+        sys.exit("Missing or unexpected steps in the two-service rehearsal.")
+    invalid = [lines[:-1], lines[1:], lines + lines[-1:], lines[:1] + lines,
+               lines[1:2] + lines[:1] + lines[2:], lines[:-1] + ["FAIL J28 failed"],
+               lines[:-1] + ["PASS J28 FAILED"], lines + ["SKIP J28 skipped"],
+               lines + ["HELD changed"], lines + ["QUEUE changed"],
+               lines[:2] + [lines[2] + " extra"] + lines[3:]]
+    if any(report(sample, False) for sample in invalid):
+        sys.exit("An incomplete rehearsal was accepted.")
+elif not report((line.rstrip("\r\n") for line in sys.stdin), True):
+    sys.exit("The local driver did not confirm all twelve steps in order.")
+# T is newly created for each run. A transcript without the final restored
+# release in this directory must never count as a successful rehearsal.
+from pathlib import Path
+import re
+witness = Path(sys.argv[2], "rehearsal.ok")
+if (witness.is_symlink() or not witness.is_file() or witness.stat().st_size != 65
+        or not re.fullmatch(b"[0-9a-f]{64}\\n", witness.read_bytes())):
+    sys.exit("No release was restored by this run.")
+if sys.argv[1] == "show":
+    print("%2d / %d  %s" % (len(steps), len(steps), steps[-1][1]), file=Path(sys.argv[2], "last-step").open("x"))
+' "$1" "$2"
+}
+
+# Exercise the same entry point a customer gets. Both cancellation and completion must leave the caller unchanged.
+delivery_tour() {
+    python3 -IB - "$ROOT" "$T" <<'TOUR'
+from pathlib import Path
+import json, os, re, select, signal, socket, subprocess, sys, time
+
+root, temp = map(Path, sys.argv[1:])
+exe = root / "bin/loki"
+work, scratch, home = [temp / s for s in ("my shop", "local tour", "customer")]
+for folder in work, scratch, home:
+    folder.mkdir()
+(work / "order").write_text("uncommitted\n")
+(home / "profile").write_text("unchanged\n")
+trap = home / "entry.mjs"
+trap.write_text('require("fs").writeFileSync("unexpected", "bad"); process.exit(73);\n')
+env = dict(os.environ, HOME=str(home), TMPDIR=str(scratch), LOKI_TS_ENTRY=str(trap), LOKI_E10_ISSUE_JSON=str(trap),
+           GIT_INDEX_FILE=str(work / "index"), GIT_TRACE2_EVENT=str(home / "trace"))
+def check(ok, message):
+    if not ok:
+        raise RuntimeError(message)
+def preserved():
+    check(list(work.iterdir()) == [work / "order"] and (work / "order").read_text() == "uncommitted\n", "caller changed")
+    check(set(home.iterdir()) == {home / "profile",trap} and (home / "profile").read_text() == "unchanged\n", "home changed")
+    check(not list(scratch.glob("loki-store.*")), "tour did not clean up")
+def listening(port):
+    with socket.socket() as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+def live_app(child):
+    # Inspect only this example's detached journey checkouts. app.pid can be the shell, so also check the listener.
+    end = time.monotonic()+720
+    while child.poll() is None and time.monotonic()<end:
+        for file in scratch.glob("loki-store.*/home/.loki/repos/*/*/*/deliver/app-*/.loki/app-runner/app.pid"):
+            try:
+                pid = int(file.read_text().strip())
+                record = json.loads(file.with_name("state.json").read_text())
+                port = record["port"]
+                if pid > 1 and record["main_pid"] == pid and type(port) is int and 0 < port < 65536 and listening(port):
+                    os.kill(pid, 0)
+                    return pid, port
+            except (KeyError, OSError, ValueError):
+                pass
+        time.sleep(0.05)
+    raise RuntimeError("no live worker to interrupt")
+def gone(pid):
+    try:
+        os.kill(pid, 0)
+        return False
+    except ProcessLookupError:
+        return True
+def run(cmd, stop=False):
+    with subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+        try:
+            if stop == "app":
+                pid, port = live_app(child)
+                child.terminate()
+            elif stop:
+                line, end = b"", time.monotonic()+90
+                while b"Building and testing inventory" not in line and time.monotonic() < end:
+                    if not select.select([child.stdout], [], [], 1)[0]:
+                        continue
+                    block = os.read(child.stdout.fileno(), 32768)
+                    if not block:
+                        break
+                    line += block
+                check(b"Building and testing inventory" in line, "no progress before interruption")
+                child.send_signal(signal.SIGINT)
+            out, err = child.communicate(timeout=240 if stop else 900)
+        finally:
+            if child.poll() is None:
+                child.terminate()
+                child.wait(timeout=240)
+        if stop == "app":
+            for _ in range(50):
+                if gone(pid) and not listening(port):
+                    break
+                time.sleep(0.1)
+            check(gone(pid) and not listening(port), "stopped walkthrough left a service running")
+        preserved()
+        return child.returncode, out, err
+
+for entry in [exe, root / "autonomy/loki"]:
+    for args in [("--delivery","--live"), ("--live","--delivery"), ("--delivery=store",), ("--delivery","--json","--yes"), ("--delivery","--attempts","1")]:
+        rc, out, err = run([entry, "tour", *args])
+        check(rc == 64 and not out and b"Usage: loki tour --delivery" in err, "mixed flags entered a different route")
+cmd = [exe, "tour", "--delivery"]
+rc, out, err = run(cmd + ["--help"])
+check(rc == 0 and all(k in out for k in (b"simulated",b"Git",b"Node",b"Python 3")) and not err, "missing local help")
+env["TMPDIR"] = str(trap)
+rc, out, err = run(cmd + ["--json"])
+failure = json.loads(out)
+check(rc == 1 and not err and not failure["ok"] and failure["events"] == [] and bytes(temp) not in out, "unreadable startup failure")
+env["TMPDIR"] = str(scratch)
+rc, out, err = run(cmd, stop=True)
+check(rc == 130 and b"stopped at your request" in err, "interruption did not drain")
+rc, out, err = run(cmd + ["--json"], stop="app")
+stopped = json.loads(out)
+check(rc == 143 and not err and stopped["ok"] is False and "stopped at your request" in stopped["error"] and
+      "complete" not in {r["step"] for r in stopped["events"]}, "incorrect result after stopping live app")
+rc, out, err = run(cmd + ["--json"])
+check(rc == 0 and not err and bytes(temp) not in out, "store run failed or leaked paths")
+data = json.loads(out)
+rows = data["events"]
+expected = "start building building building verified rules waiting merged merged merged rebuilt held tested tested production-held restored restored complete"
+check(data["ok"] is True and data["simulated"] == rows[0]["simulated"] and "code host" in data["simulated"], "missing disclosure")
+check([row["step"] for row in rows] == expected.split(), "missing, reordered or repeated step")
+for group in [rows[1:4], rows[7:10]]:
+    check([r["id"] for r in group] == ["inventory", "shelf", "catalog"], "wrong service order")
+for r in rows[7:10]:
+    ids = {r[k] for k in ("before", "head", "merged")}
+    check(len(ids)==3 and all(re.fullmatch("[a-f0-9]{40}",x) for x in ids), "missing local merge")
+artifacts = rows[10]["artifacts"]
+check(len(artifacts) == len(set(artifacts)) == 3 and all(re.fullmatch("[a-f0-9]{64}",x) for x in [*artifacts,rows[4]["workspace"],rows[10]["release"]]), "missing build identities")
+for n, stage in [(12,"preview"),(13,"staging"),(15,"staging"),(16,"preview")]:
+    check(rows[n]["environment"] == stage and rows[n]["examples"] == 6 and rows[n]["item"] == {"units":2,"label":"Only 2 left" if n<14 else None}, "incorrect store view")
+check(rows[14]["authorized"] is False and rows[-1]["healthChecks"] == 18, "incorrect boundary or incomplete health checks")
+print("Local store passed, three merges, preview, staging, retry, production hold, rollback, interruption and cleanup.")
+TOUR
+}
+if [ "$#" -eq 1 ] && [ "$1" = --tour ]; then
+    delivery_tour
+    exit $?
+fi
+
+if [ "$#" -ne 0 ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != --journey ]; then
+        echo "Usage: bash tests/min/delivery.sh [--journey|--tour]" >&2
+        exit 2
+    fi
+    if [ ! -f "$ROOT/loki-ts/dist/loki.js" ] || [ ! -d "$ROOT/loki-ts/node_modules" ] ||
+       [ ! -d "$ROOT/packages/control-plane/node_modules" ]; then
+        echo "Use a source checkout with local dependencies and the built CLI. See docs/DEPLOYMENT.md." >&2
+        exit 2
+    fi
+    cd "$ROOT" || exit 2
+    echo "Checkout rehearsal | Two local pull requests, no hosted actions"
+    echo "The plan, coding provider, code host and approvals are simulated. The tests, builds and Git merges run here."
+    # Only the fixed local example runs. Show each result as it arrives, but a
+    # successful ending requires the exact order, the final leg and a zero exit.
+    if env -i PATH="$PATH" HOME="$HOME" TMPDIR="$T" LOKI_RUN_TMP="${LOKI_RUN_TMP:-}" GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file \
+        GIT_TERMINAL_PROMPT=0 DO_NOT_TRACK=1 LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 \
+        npm_config_offline=true SHIP_LEGS=J28 bun --no-install --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T" 2>&1 \
+        | journey_summary show "$T" && cat "$T/last-step"; then
+        echo "Rehearsal complete. No production system changed."
+        exit 0
+    fi
+    echo "Stopped. See the full local delivery check in docs/DEPLOYMENT.md for diagnostics." >&2
+    exit 1
+fi
+
 echo "TEST: delivery stage (deploy on its Change, pipeline watch)"
 [ -f "$ROOT/loki-ts/dist/loki.js" ] || { echo "delivery: build loki-ts/dist first (cd loki-ts && bun run build)" >&2; exit 2; }
+if delivery_tour; then ok "tour: three services through rollback with clean cancellation"; else bad "tour: local delivery rehearsal"; fi
 # every Bun entry the deploy block makes is logged, so "nothing configured" can show it never asks for the delivery writer
 export LOKI_TS_ENTRY="$T/entry.mjs" C2_ENTRY_LOG="$T/entry.log"
 printf 'require("fs").appendFileSync(process.env.C2_ENTRY_LOG, process.argv.slice(2).join(" ") + (process.env.VERCEL_TOKEN ? " [VERCEL_TOKEN]" : "") + "\\n");\nif (process.env.C2_PID_LOG) require("fs").appendFileSync(process.env.C2_PID_LOG, process.pid + " " + process.argv.slice(2).join(" ") + "\\n");\nif (process.env.C2_IGNORE_TERM) process.on("SIGTERM", () => {});\nawait import(%s);\n' "\"$ROOT/loki-ts/dist/loki.js\"" > "$LOKI_TS_ENTRY"
@@ -389,21 +599,24 @@ has "D7 an intact performed deploy reads performed by Loki, signed" "$(st)" "per
 # Not yet planted (13.1): after_deploy.ts runLines: ignore door.refused() -> D5, run lines whose routes write -> D5; decideAfter without failedLines -> D6; environments.ts
 # acceptHeld: no health probe -> D7; layersOf: count deploys only -> D7; readOnlyDoor: leave location alone -> D8
 # Not yet planted (the join of 13.0 with deploy.ts): deploy.ts executeForTarget: call execute() directly -> P4; providerIo: mask never -> P4
-mkdir -p "$T/ship/home"
-res="$(HOME="$T/ship/home" bun "$ROOT/tests/min/fixtures/ship.ts" "$ROOT" "$T/ship" 2>&1)"
-while IFS= read -r l; do
-    case "$l" in PASS\ *) ok "ship ${l#PASS }" ;; FAIL\ *) bad "ship ${l#FAIL }" ;; esac
-done <<< "$res"
-case "$res" in *PASS*) ;; *) bad "ship driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
-# a change across repositories (ship/program_deploy.ts), the deploy and database adapters and the three open targets (ship/adapters); every pass is a stand-in pass, and the
-# Postgres leg runs only with LOKI_TEST_POSTGRES_URL
-for f in ship-program ship-adapters ship-open-targets deliver-line; do
+# Each driver must finish successfully as well as report its individual results.
+# The Postgres leg runs only with LOKI_TEST_POSTGRES_URL.
+for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
     mkdir -p "$T/$f/home"
-    res="$(HOME="$T/$f/home" bun "$ROOT/tests/min/fixtures/$f.ts" "$ROOT" "$T/$f" 2>&1)"
+    res="$(HOME="$T/$f/home" bun --no-install --no-env-file "$ROOT/tests/min/fixtures/$f.ts" "$ROOT" "$T/$f" 2>&1)"
+    rc=$?
     while IFS= read -r l; do
         case "$l" in PASS\ *) ok "$f ${l#PASS }" ;; SKIP\ *) printf '%s\n' "$l" ;; FAIL\ *) bad "$f ${l#FAIL }" ;; esac
     done <<< "$res"
-    case "$res" in *PASS*) ;; *) bad "$f printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+    [ "$rc" = 0 ] || bad "$f exited $rc"
+    grep -q '^PASS ' <<< "$res" || bad "$f printed no passing legs: $(head -3 <<< "$res" | tr '\n' ' ')"
+    if [ "$f" = ship ] && [ -z "${SHIP_LEGS:-}" ]; then
+        if journey_summary check "$T/$f" <<< "$res"; then
+            ok "ship completed the two-service journey and refused partial or reordered results"
+        else
+            bad "ship did not confirm the two-service journey"
+        fi
+    fi
 done
 
 # the words reach it through the real command, and the rest of loki deploy is unchanged
@@ -431,7 +644,7 @@ grep -q '^deploy ' "$C2_ENTRY_LOG" && ! grep '^engine10 verify\|^internal ' "$C2
 grep -q 'engine10 verify' "$C2_ENTRY_LOG" || bad "D14 no verify process was started, so the leg above proves nothing"
 [ -s "$R/.loki/deploys/$(ls "$R/.loki/deploys" | sed -n 1p)" ] && [ -s "$R/public/.well-known/loki-provenance.json" ] && ! grep -rq 's3cr3t-deploy-token' "$R/.loki/deploys" "$R/public/.well-known" && ! grep -q 's3cr3t-deploy-token' <<< "$OUT$ERR" && ok "D14 the credential is in no record, no provenance doc and no output" || bad "D14 credential leaked"
 # the front end: the build, the workspace run and the deploy step, as fake steps
-fx="$(cd "$T" && bun "$ROOT/tests/min/fixtures/ship-front.ts" "$ROOT" 2>&1)"
+fx="$(cd "$T" && bun --no-install --no-env-file "$ROOT/tests/min/fixtures/ship-front.ts" "$ROOT" 2>&1)" || bad "ship-front exited $?"
 while IFS= read -r l; do
     case "$l" in "PASS: "*) ok "${l#PASS: }" ;; "FAIL: "*) bad "${l#FAIL: }" ;; "") ;; *) bad "ship-front: $l" ;; esac
 done <<< "$fx"
@@ -511,8 +724,15 @@ R="$(mkapp d17n)"; run "$R" DEST=preview STUB_NEON_RC=1 "${HE[@]}"
 [ "$RC" = 1 ] && grep -q "project limit reached" <<< "$ERR" && ok "D17 no database, no preview: the provider's reason is shown" || bad "D17 neon refusal: rc $RC $ERR"
 R="$(mkapp d17d)"; : > "$STUB_SITE.down"; run "$R" DEST=preview "${HE[@]}"; rm -f "$STUB_SITE.down"
 [ "$RC" = 4 ] && grep -q "it does not answer (last status 500)" <<< "$OUT" && ! grep -q "Live preview:" <<< "$OUT" && ok "D17 an address that does not answer is not called a live preview (exit 4)" || bad "D17 down link: rc $RC $OUT"
+# A local boot failure and a hosted wall both withhold app health. Only the wall reached the host.
+R="$(mkapp d17exit)"; printf 'process.exit(7);\n' > "$R/server.js"; git -C "$R" add server.js && git -C "$R" commit -qm exit
+: > "$STUB_ARGS_LOG"; : > "$STUB_NEON_LOG"; run "$R" DEST=preview "${HE[@]}"
+[ "$RC" = 1 ] && [ ! -s "$STUB_ARGS_LOG" ] && grep -q "projects delete" "$STUB_NEON_LOG" && grep -q "the safety list has" <<< "$ERR" && ! grep -q "the host asks for a sign-in" <<< "$OUT" && [ ! -d "$R/.loki/deploys" ] \
+    && ok "D17 a failed local start removes its database without calling the host or reporting a wall" || bad "D17 local start: rc $RC"
 R="$(mkapp d17w)"; : > "$STUB_SITE.wall"; run "$R" DEST=preview "${HE[@]}"; rm -f "$STUB_SITE.wall"
-grep -q "the host asks for a sign-in first (HTTP 401)" <<< "$OUT" && ok "D17 a sign-in wall of the host is named as that" || bad "D17 wall: rc $RC $OUT"
+[ "$RC" = 0 ] && grep -q "the host asks for a sign-in first (HTTP 401)" <<< "$OUT" && grep -Eq '"health_status": *"unchecked"' "$R"/.loki/deploys/*.json && grep -Eq '"health_http_code": *401' "$R"/.loki/deploys/*.json \
+    && ok "D17 a sign-in wall of the host is named as that and app health stays unchecked" \
+    || bad "D17 wall: rc $RC $(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(s.state,s.health.status,s.safety?.findings.map(f=>f.check),s.steps.map(x=>x.name))' "$R"/.loki/previews/pv-*.json 2>/dev/null)"
 # a state file nobody here signed names a database: nothing is removed
 F="$(ls "$R"/.loki/previews/pv-*.json)"; sed -i.bak 's/quiet-moon-[0-9]*/the-real-database/' "$F"; rm -f "$F.bak"; : > "$STUB_NEON_LOG"; : > "$STUB_ARGS_LOG"
 o="$(cd "$R" && bun "$LOKI_TS_ENTRY" deploy down "$(basename "$F" .json)" 2>&1)"; rc=$?

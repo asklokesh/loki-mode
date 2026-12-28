@@ -7,7 +7,7 @@ import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const ROOT = resolve(import.meta.dir, "../../..");
+const ROOT = resolve(import.meta.dir, "../../.."), controlPlane = join(ROOT, "packages/control-plane");
 const [TMP, KEYFILE] = process.argv.slice(2) as [string, string];
 const ev = await import(join(ROOT, "loki-ts/src/engine10/events.ts"));
 const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
@@ -17,8 +17,8 @@ const { reconcileDeadRuns, mayGoOnCut, goOnCut, CUT_AGAIN, CUT_REASON, OFF_REASO
 const { pubkeysFromEnv } = await import(join(ROOT, "packages/control-plane/src/server/integrity.ts"));
 const { localRepos } = await import(join(ROOT, "packages/control-plane/src/db/schema.ts"));
 const { ensureOwnerTenant } = await import(join(ROOT, "packages/control-plane/src/db/tenancy.ts"));
-const { drizzle } = await import("drizzle-orm/bun-sqlite");
-const { migrate } = await import("drizzle-orm/bun-sqlite/migrator");
+const { drizzle } = await import(Bun.resolveSync("drizzle-orm/bun-sqlite", controlPlane));
+const { migrate } = await import(Bun.resolveSync("drizzle-orm/bun-sqlite/migrator", controlPlane));
 
 const out: string[] = [];
 const leg = async (name: string, f: () => void | Promise<void>) => { try { await f(); out.push(`PASS ${name}`); } catch (e) { out.push(`FAIL ${name}: ${(e as Error).message}`); } };

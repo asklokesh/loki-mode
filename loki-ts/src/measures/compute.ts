@@ -3,7 +3,7 @@
 import { CATEGORIES, categoryOf } from "../ship/change.ts";
 import { resolveClaudeModel } from "../util/claude_model.ts";
 import { chooseBuilder, kindAgrees, type KindMatch } from "./choose.ts";
-import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, SIX, STAY_DAYS } from "./defs.ts";
+import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, STAY_DAYS } from "./defs.ts";
 import { ALL_CHANGES, costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
@@ -219,7 +219,8 @@ const periodTitle = (f: Facts, p: Period): string => {
 /** The one sentence at the top of the page, built only from the six figures. */
 export function sentence(f: Facts, s: Scope, p: Period): string {
   if (f.pieces.length === 0 && f.deploys.length === 0) return "Nothing has been recorded yet, so there is nothing to count.";
-  const [del, , wait, nd] = SIX.map((id) => figure(id, f, s, p, () => "")) as [Figure, Figure, Figure, Figure];
+  const read = (id: MeasureId) => figure(id, f, s, p, () => "");
+  const del = read("delivered"), wait = read("waiting"), nd = read("not_delivered");
   const title = periodTitle(f, p);
   if (del.n === 0 && nd.n === 0 && wait.n === 0) return `Nothing was delivered in ${title}, and nothing is waiting.`;
   return `Loki delivered ${del.n} ${plural(del.n, "piece")} of work in ${title}, ${del.change}. `
@@ -232,12 +233,23 @@ export interface Week { from: string; to: string; delivered: number; not_deliver
 export function weeks(f: Facts, s: Scope, count = 13): Week[] {
   const sf = scoped(f, s), now = Date.parse(f.now), d = new Date(now);
   const thisMonday = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - ((d.getUTCDay() + 6) % 7) * DAY_MS;
-  const out: Week[] = [];
+  const span = 7 * DAY_MS, out: Week[] = [];
   for (let i = count - 1; i >= 0; i--) {
-    const from = thisMonday - i * 7 * DAY_MS, per = { from: new Date(from).toISOString(), to: new Date(from + 7 * DAY_MS).toISOString() };
-    const spent = MEASURES.spent.rows(sf, s, per);
-    out.push({ ...per, delivered: MEASURES.delivered.rows(sf, s, per).length, not_delivered: MEASURES.not_delivered.rows(sf, s, per).length, settled: MEASURES.settled.rows(sf, s, per).length, kept: MEASURES.kept.rows(sf, s, per).length, spent_usd: spent.length === 0 ? 0 : moneyOf(spent), so_far: from + 7 * DAY_MS > now });
+    const from = thisMonday - i * span;
+    out.push({ from: new Date(from).toISOString(), to: new Date(from + span).toISOString(),
+      delivered: 0, not_delivered: 0, settled: 0, kept: 0, spent_usd: 0, so_far: from + span > now });
   }
+  if (!out.length) return out;
+  // The same dated rows as the drill-down, read once over the whole range. Keep the
+  // cost rows together so a week with unpriced work stays distinct from an empty week.
+  const period = { from: out[0]!.from, to: out[out.length - 1]!.to }, start = Date.parse(period.from);
+  const week = (r: Row): number => Math.floor((Date.parse(r.at!) - start) / span);
+  for (const id of ["delivered", "not_delivered", "settled", "kept"] as const) {
+    for (const r of MEASURES[id].rows(sf, s, period)) out[week(r)]![id]++;
+  }
+  const costs = out.map((): Row[] => []);
+  for (const r of MEASURES.spent.rows(sf, s, period)) costs[week(r)]!.push(r);
+  costs.forEach((rows, i) => { if (rows.length) out[i]!.spent_usd = moneyOf(rows); });
   return out;
 }
 

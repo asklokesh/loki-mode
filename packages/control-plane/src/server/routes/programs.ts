@@ -31,6 +31,8 @@ import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked
 import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
 import { programRecordPath, programRunIds, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import { actIds } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { contractOf } from "../../../../../loki-ts/src/knowledge/change_order.ts";
+import { PROGRAM_COMPOSITE_SCHEMA, programHolds, workspaceHold, type WorkspaceEvidence } from "../../../../../loki-ts/src/util/composite_seal.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { registeredCheckouts } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
@@ -285,6 +287,43 @@ export function partWheres(db: Db, sqlite: RouteCtx["sqlite"], g: Rec, parts: Re
 const STILL = "Still reading this folder. It shows here when Loki answers.";
 const NOT_HERE = "This goal is not on this machine. Its folder may have been moved or removed, or it was started on another machine.";
 type Found = Checkout & { path: string; rec: Rec; complete: boolean };
+
+/** Give the UI only a known service and its role in the rollout. The script,
+ * assertion text, checkout names and output remain in the signed local record. */
+export function workspaceObservations(w: WorkspaceEvidence) {
+  const byKey = new Map(w.members.map((m) => [m.key, m]));
+  return w.observations.map(({ phase, step, without, exit, result, commits }) => {
+    const retirement = step ? contractOf(step) : null;
+    const member = step && (phase === "forward" || phase === "reverse") ? byKey.get(retirement ?? step) : null;
+    return { phase, without, exit, result, commits: Object.fromEntries(w.members.map(({ id }) => [id, commits[id]])),
+      ...(member ? { service: member.id, change: retirement ? "retire" : member.expanded ? "expand" : "update" } : {}) };
+  });
+}
+
+/** Only a goal's detail reads the signed workspace statement. Do not send the JWT, local paths, raw logs or a runner's unsigned copy of the observations. */
+async function workspaceChecks(f: Found, id: string) {
+  const saved = f.rec.workspace as ProgramRecord["workspace"];
+  if (!saved) return undefined;
+  const file = join(f.dir, ".loki", "milestones", `${id}.composite`, "composite.json");
+  const missing = (held: string) => ({ checked: false, held });
+  if (!existsSync(file)) return missing("No signed workspace record is available yet.");
+  try {
+    if (realpathSync(file) !== file || statSync(file).size > MAX_OUT) return missing("The workspace record cannot be read safely.");
+    const { readProgramBuilds } = await import("../../../../../loki-ts/src/ship/program_deploy.ts");
+    const { statement: c, refused, currentButHeld } = await readProgramBuilds(f.dir, { program: id }, process.env);
+    if (!c) return missing("The signed workspace record or one of its receipts could not be confirmed.");
+    if (refused.length && !currentButHeld) return missing("The signed record does not match the current workspace, goal or checkout.");
+    if (c.schema !== PROGRAM_COMPOSITE_SCHEMA || (c.run_id !== id && c.run_id !== `prog-${id}`) || !f.rec.spec_sha256 || c.goal_sha256 !== f.rec.spec_sha256 ||
+        !c.workspace || c.workspace.name !== saved.name || c.workspace.revision !== saved.revision) return missing("The workspace record does not match this goal and configuration.");
+    const w = c.workspace;
+    const ids = new Map([[".", saved.home], ...Object.entries(saved.members)] as [string, string][]);
+    if (ids.size !== w.members.length || w.members.some((m) => ids.get(m.key) !== m.id)) return missing("The repositories in the signed workspace record have changed.");
+    const held = workspaceHold(w) ?? programHolds(c)[0] ?? (c.verdict !== "VERIFIED" ? "The goal has not been proven." : null);
+    const members = w.members.map(({ id, base, head, expanded }) => ({ id, base, head, expanded }));
+    return { checked: true, name: w.name, held: held ? redactSecrets(held).slice(0, 300) : null, members,
+      observations: workspaceObservations(w), ...(w.compatibility ? { steps: c.steps.length } : {}) };
+  } catch { return missing("The workspace record could not be checked."); }
+}
 type Fail = { status: 404 | 409; code: string; error: string };
 /** The goal's record, found by its id in the folders this machine knows. The same goal text in two folders is two goals with one id: say which, never guess. */
 function locate(db: Db, repoDir: string, id: string, repo?: string): Found | Fail {
@@ -376,7 +415,7 @@ export function registerPrograms(ctx: RouteCtx): void {
     const g = goalOf(f, a.program), parts = Array.isArray(g.parts) ? g.parts as Rec[] : [], by = partRuns(db, parts.flatMap((p) => (typeof p.run_id === "string" ? [p.run_id] : [])), String(g.change_id));
     const where = partWheres(db, ctx.sqlite, g, parts);
     ctx.prs?.also?.((Array.isArray(g.repos) ? g.repos as Rec[] : []).flatMap((r) => (typeof r.pull_request === "string" ? [r.pull_request] : []))); // no run names these, and the page says whose turn it is from their state
-    return c.json({ ...g, read_at: a.read_at, parts: parts.map((p, i) => ({ ...p, where: where[i] ?? null, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
+    return c.json({ ...g, workspace_checks: await workspaceChecks(f, id), read_at: a.read_at, parts: parts.map((p, i) => ({ ...p, where: where[i] ?? null, run: (typeof p.run_id === "string" ? by.get(p.run_id) : undefined) ?? null })) });
   });
 
   type Acting = { c: Context; id: string; f: Found; body: Rec; done: (status: number, result: string, body: Rec, detail?: string) => Response };

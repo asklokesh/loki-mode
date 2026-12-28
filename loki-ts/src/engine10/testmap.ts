@@ -87,9 +87,30 @@ export function pytestImportable(root: string): boolean {
   const py = pytestPython(root); if (py === "python") return true;
   try { return spawnSync(py, ["-c", "import pytest"], { cwd: root, timeout: 15_000, stdio: "ignore" }).status === 0; } catch { return true; }
 }
+/** The old-test proof is limited to source changes after a full run in this
+ * root crate. A display name alone cannot distinguish a filtered invocation. */
+export const cargoSourceOnly = (paths: readonly string[]): boolean => paths.length > 0 && paths.every((f) => /^src\/.*\.rs$/.test(f));
+export function rootCargoPassed(c: { name?: unknown; result?: unknown; cwd?: unknown; argv?: unknown; sk?: unknown }, target?: string): boolean {
+  const argv = c.argv;
+  if (c.result !== "pass" || c.cwd !== "." || !Array.isArray(argv) || argv[0] !== "cargo" || argv[1] !== "test") return false;
+  if (!target) return c.name === "full suite: cargo" && argv.length === 2;
+  return /^tests\/[A-Za-z0-9_][A-Za-z0-9_-]*\.rs$/.test(target) && c.name === "cargo:" + target &&
+    c.sk === 0 && argv.length === 4 && argv[2] === "--test" && argv[3] === basename(target, ".rs");
+}
+/** An ordinary single crate can compare an integration test by exact target
+ *  name. Custom targets, workspaces and nested packages need an explicit target-to-file map. */
+function rootCargoTests(root: string, files: readonly string[]): boolean {
+  if (!files.includes("Cargo.toml") || files.some((f) => f.endsWith("/Cargo.toml")) || ["build.rs", ".cargo/config", ".cargo/config.toml"].some((p) => existsSync(join(root, p)))) return false;
+  try {
+    const c = Bun.TOML.parse(readText(join(root, "Cargo.toml"))) as { package?: { name?: string; autotests?: boolean; workspace?: unknown; build?: unknown }; test?: unknown; workspace?: unknown };
+    return !!c.package?.name && c.package.autotests !== false && !c.package.build && c.package.workspace === undefined && c.workspace === undefined && c.test === undefined;
+  } catch { return false; }
+}
 /** Synchronous core: scans `root`, returns the full detected map. `detect()` on TestMapProviderImpl just wraps this in a Promise per the interface. */
-export function buildTestMap(root: string): EngineTestMap {
+export function buildTestMap(root: string, options: { cargoProof?: boolean } = {}): EngineTestMap {
   const files = listProjectFiles(root);
+  // Compare individual targets only after the full test gate. Do not displace the engine's full-suite fallback.
+  const cargoProof = options.cargoProof && rootCargoTests(root, files);
   const evidence: Partial<Record<RunnerName, string>> = {};
   const marks: [RunnerName, string][] = []; // every proving file, per runner: package scoping reads all of them (EVIDENCE-PER-PACKAGE)
   const mark = (r: RunnerName, file: string): void => { marks.push([r, file]); if (!(r in evidence)) evidence[r] = file; };
@@ -129,6 +150,7 @@ export function buildTestMap(root: string): EngineTestMap {
     if (jsRunner) { tests.push({ runner: jsRunner, path: rel }); testPackages[rel] = pkgRoot; }
     else if (pyUnittest && PY_TEST_RE.test(name)) { tests.push({ runner: "unittest", path: rel }); testPackages[rel] = pkgRoot; } // PYTEST-FALLBACK: the stdlib runner the repo's own tests use
     else if (PY_TEST_RE.test(name) && (scope.includes("pytest") || PYTEST_IMPORT_RE.test(readText(join(root, rel))))) { tests.push({ runner: "pytest", path: rel }); testPackages[rel] = pkgRoot; }
+    else if (cargoProof && pkgRoot === "." && scope.includes("cargo") && /^tests\/[A-Za-z0-9_][A-Za-z0-9_-]*\.rs$/.test(rel)) { tests.push({ runner: "cargo", path: rel }); testPackages[rel] = pkgRoot; }
     else if (GO_TEST_RE.test(name) && scope.includes("go")) { tests.push({ runner: "go", path: rel }); testPackages[rel] = pkgRoot; }
     else if ((JAVA_TEST_RE.test(rel) || CS_TEST_RE.test(rel)) && (jr = (rel.endsWith(".cs") ? (["dotnet"] as const) : (["maven", "gradle", "javac"] as const)).find((r) => scope.includes(r)))) { tests.push({ runner: jr, path: rel }); testPackages[rel] = pkgRoot; } // R02: JUnit under the repo's build tool, C# under `dotnet test`
   }
@@ -141,6 +163,7 @@ export function buildTestMap(root: string): EngineTestMap {
   const known = pyOn ? new Set(files.flatMap((f) => (f.endsWith(".py") ? [f, ...ancestors(f)] : []))) : new Set<string>(), has = (p: string): boolean => known.has(p);
   const jsOn = jsImportResolveOn(), jsImports: Record<string, { files: string[]; open: string[] }> = Object.create(null), jsCfg = jsOn ? readJsResolve(root) : null, all = jsOn ? new Set(files) : new Set<string>();
   for (const t of tests) {
+    if (t.runner === "cargo") continue; // crate-scoped below, never a JS or Go file with the same stem
     const text = jsText.get(t.path) ?? readText(join(root, t.path));
     if (pyOn && t.path.endsWith(".py")) pyImports[t.path] = { files: [...new Set([...importTargets(t.path, text), ...dottedTargets(text)].filter(has))], open: openPyStems(t.path, text, has) };
     specs[t.path] = [...text.matchAll(JS_SPEC_RE)].map((m) => m[1] ?? "");
@@ -191,6 +214,7 @@ export function impactedRefs(map: TestMap, changedFiles: readonly string[]): Tes
     const js = JS_SRC_RE.test(rel) ? (map as EngineTestMap).jsImports : undefined; // JS-RESOLVE: present only when buildTestMap ran with it on
     const viaJs = (p: string, s: string): boolean => { if (!js) return true; if (!JS_SRC_RE.test(p)) return false; if (coveredStem(p) === s) return true; const r = js[p]; return !!r && (r.files.includes(rel) || r.open.includes(s)); };
     for (const s of stems) for (const p of sourceRefs[s] ?? []) if (viaImport(p, s) && viaJs(p, s)) add(map.tests.find((t) => t.path === p));
+    if (/^src\/.*\.rs$/.test(rel)) for (const t of map.tests) if (t.runner === "cargo") add(t);
     if (extname(rel) === ".go") { // Go is package-scoped: the package's own tests (same directory) and every test importing its directory
       for (const t of map.tests) if (t.runner === "go" && dirname(t.path) === dirname(rel)) add(t);
       for (const p of sourceRefs[`godir:${dirname(rel)}`] ?? []) add(map.tests.find((t) => t.path === p));

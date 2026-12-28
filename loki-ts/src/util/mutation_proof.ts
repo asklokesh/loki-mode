@@ -1,7 +1,8 @@
 // T2 mutation proof v1: after a VERIFIED verdict, re-run the recorded Wall tests on a temporary worktree of the base
 // (pre-fix) tree. The Wall test files are applied, the fix's source changes are not. Data-only helper (D42, lives in util/ to stay out of the e10ext and features line caps): the test
-// runner is injected by seal.ts, so this file imports nothing from stages/. A "no" downgrades only under LOKI_MUTATION_STRICT=1 with a declared behavior change (seal.ts). What each run showed is handed to the last rule for VERIFIED (label_gate.ts) as candidates (proof_facts.ts).
+// runner is injected by seal.ts, so this file imports nothing from stages/. proof_facts.ts passes the observed cases to label_gate.ts. With requireAssertion, only files in failed supply evidence.
 import { checkCommand } from "../runner/container_check.ts";
+import { randomBytes } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,7 @@ import { safeGit } from "./safe_git.ts";
 import { readScopeText } from "./run_cap.ts";
 import { type FailureClass, sameCode, sealedWallCopy, sealedWallDir } from "./check_result.ts";
 import { NO_STUB_LANGUAGE, type Stub, stubLanguage, stubsFor } from "./base_stubs.ts";
-import { langOf, type Span, symbolSpans } from "./context_pack.ts";
+import { langOf, maskCode, type Span, symbolSpans } from "./context_pack.ts";
 import { escapeRegex } from "./regex_escape.ts";
 
 export type MutationOutcome = "yes" | "no" | "inconclusive";
@@ -19,7 +20,7 @@ export type MutationOutcome = "yes" | "no" | "inconclusive";
 export interface FailBefore { test: string; class: FailureClass; with_stubs?: FailureClass | "passes" | "did not run" | typeof NO_STUB_LANGUAGE; counted: boolean }
 /** What one test file printed on the base commit, and with the stand-ins in place, with the temporary worktree's path taken off. */
 /** `there`: how the file did on the change's own code in that same worktree, with the base commit still checked out and without what the change made up (MutationInput.madeUp). */
-export interface BaseRun { first: string; stubbed?: string; there?: "did not run" | { passed: boolean; said: string } }
+export interface BaseRun { first: string; exactHead?: boolean; stubbed?: string; there?: "did not run" | { passed: boolean; said: string } }
 export interface MutationProof { /** per file that was red on the base commit: util/proof_facts.ts reads the failing statements out of it */ runs?: Record<string, BaseRun>; /** per failed file, the cases that failed on the base commit (#873) */ ids?: Record<string, string[]>; fail_before?: FailBefore[]; outcome: MutationOutcome; line: string; failed?: string[]; before?: ProofBefore[]; } // before (AWE-2): each failed file's own base-run output lines, for the proof card; display only, never a verdict input
 export interface ProofBefore { file: string; lines: string[]; } // failed: the files whose run failed on the base (serially confirmed), for a caller that must know WHICH test discriminates
 export interface MutationTest { runner: string; path: string; }
@@ -27,15 +28,108 @@ export interface MutationTest { runner: string; path: string; }
 export type ServedRun = (c: { cmd: string; args: string[]; cwd: string; env: Record<string, string>; ms: number }) => Promise<{ status: number | null; output: string }>;
 export interface MutationRunner { /** run() of one file, its command run by `by` */ runServed?(dir: string, file: MutationTest, by: ServedRun, ms: number): Promise<{ pass: number; fail: number; not_run?: number; assertFail?: number }>; lastIds?: Record<string, string[]>; lastOut?: Record<string, string>; lastClass?: Record<string, FailureClass>; lastFailLines?: Record<string, string[]>; run(dir: string, files: MutationTest[]): { pass: number; fail: number; not_run?: number; assertFail?: number }; withEnv?(env: Record<string, string>): MutationRunner; /* BASE-SEES-HEAD: the same runner with extra env (editableBaseEnv) */ runEach?(dir: string, files: MutationTest[], jobs: number, corroborate: boolean, remaining?: () => number): Promise<({ pass: number; fail: number; not_run?: number } | undefined)[]>; } // runEach: same per-file result, a few files at once
 const envJobs = (raw: string | undefined): number => { const n = Number.parseInt(raw ?? "", 10); return Number.isFinite(n) && n >= 1 ? Math.min(n, 8) : 1; }; // LOKI_MUTATION_PROOF_JOBS: default 1 = serial (as LOKI_E10_BASE_JOBS / LOKI_E10_VERIFY_JOBS). Opt-in >1 is faster but can give a false "yes" on a Wall test with side effects outside the worktree. Above 1 the files run at once and every file that failed there is run again alone (#737), so the proof list matches the serial run's.
+export interface AssertionProbe { source: string; text: string; marker: string }
+const guardCode = /\b(?:if|else|return|switch|match|try|catch|except|for|while|break|continue|yield|and|or|forEach|map|every|some|filter|reduce)\b|&&|\|\||\?/;
+const assertionSites = (py: boolean) => py ? /\b(?:self\.assert\w+\s*(?=\()|assert\b)/g : /(?<![\w$.])(?:assert(?:\.\w+)*|expect|strictEqual|deepStrictEqual|equal|ok)\s*(?=\()/g;
+const goSites = () => /\b([A-Za-z_]\w*)\.(?:Errorf?|Fatalf?|Fail(?:Now)?)\s*\(/g;
+/** An edited file has no recorded failure location. For conditional tests
+ * require a separate observation of each supported original comparison.
+ * No identifiable sites, ambiguous syntax or too many sites stays unknown. */
+export function priorAssertionLines(runner: string, source: string): number[] | null {
+  const py = runner === "pytest" || runner === "unittest", go = runner === "go", rust = runner === "cargo";
+  const code = maskCode(source, py ? "py" : go ? "go" : rust ? "rs" : "ts");
+  if (rust) return guardCode.test(code) || /\b(?:loop|break)\b/.test(code) ? null : [];
+  if (go ? goAssertionProbe(source, 0) === "straight" : !guardCode.test(code)) return [];
+  const lines: number[] = [];
+  for (const [i, row] of code.split("\n").entries()) {
+    if (!(go ? goSites() : assertionSites(py)).test(row)) continue;
+    if (lines.length >= 8) return null;
+    lines.push(i + 1);
+  }
+  return lines.length ? lines : null;
+}
+/** A Go comparison normally reports a failure inside an if. On the copy
+ * only, invert that one condition and stop on the same line when the guard
+ * evaluates to false. An earlier return or an empty loop cannot fire it. */
+function goAssertionProbe(source: string, line: number): AssertionProbe | "straight" | null {
+  const code = maskCode(source, "go");
+  const other = /\b(?:return|switch|select|for|break|continue|goto|defer|go)\b/.test(code);
+  if (!other && !/\bif\b/.test(code)) return "straight";
+  const rows = code.split("\n"), row = rows[line - 1];
+  if (!row || row.length > 4096) return null;
+  const calls = [...row.matchAll(goSites())];
+  if (calls.length !== 1) return null;
+  const call = rows.slice(0, line - 1).reduce((n, s) => n + s.length + 1, 0) + calls[0]!.index!;
+  const offset = Math.max(0, call - 4096), before = code.slice(offset, call), guard = /\bif\b[^{}\n]*\{\s*$/.exec(before);
+  if (!guard) return null;
+  const at = offset + Math.max(guard.index + 2, before.lastIndexOf(";") + 1), end = offset + before.lastIndexOf("{");
+  // A false conjunction might not have evaluated its second operand.
+  if (at >= end || code.slice(at, end).includes("&&")) return null;
+  if (!other && !/\bif\b/.test(code.slice(0, offset + guard.index))) return "straight";
+  const nonce = randomBytes(12).toString("hex");
+  const text = source.slice(0, at) + " !(" + source.slice(at, end) + ") " + source.slice(end, call) +
+    calls[0]![1] + '.Fatal("LOKI_CHECK_" + "' + nonce + '"); ' + source.slice(call);
+  return { source, text, marker: "LOKI_CHECK_" + nonce };
+}
+/** A named pass may skip its old failing statement. A direct synchronous
+ * assertion under control flow has to fire a second time in a disposable
+ * copy. Throw only AFTER it returns. No complete marker occurs in the source,
+ * so a traceback quoting the changed line cannot satisfy this control. */
+export function assertionProbe(runner: string, source: string | null, line: number): AssertionProbe | "straight" | null {
+  const py = runner === "pytest" || runner === "unittest";
+  if (!py && runner !== "go" && !/^(?:node|jest|vitest|bun)$/.test(runner)) return "straight";
+  if (!source || source.length > 1_000_000) return null;
+  if (runner === "go") return goAssertionProbe(source, line);
+  const code = maskCode(source, py ? "py" : "ts");
+  if (!guardCode.test(code)) return "straight";
+  const rows = code.split("\n"), row = rows[line - 1];
+  if (!row || row.length > 4096) return null;
+  const sites = [...row.matchAll(assertionSites(py))];
+  if (sites.length !== 1) return null;
+  const nonce = randomBytes(12).toString("hex"), marker = "LOKI_CHECK_" + nonce, message = '"LOKI_CHECK_" + "' + nonce + '"';
+  const start = sites[0]!.index!, lines = source.split("\n"), raw = lines[line - 1]!;
+  if (py && sites[0]![0] === "assert") {
+    if (/[;#\\]/.test(raw) || /\b(?:if|else|and|or)\b/.test(row.slice(start))) return null;
+    lines[line - 1] = raw + "; raise AssertionError(" + message + ")";
+  } else {
+    // Follow a wrapped call across a few lines without crossing an unclosed expression.
+    const span = rows.slice(line - 1, line + 31).join("\n").slice(0, 4096);
+    const endOfCall = (open: number) => {
+      let depth = 0;
+      for (let p = open; p < span.length; p++)
+        if (span[p] === "(") depth++; else if (span[p] === ")" && --depth === 0) return p + 1;
+      return -1;
+    };
+    let end = endOfCall(start + sites[0]![0].length);
+    if (end < 0) return null;
+    if (!py && sites[0]![0].trim() === "expect") {
+      const matcher = /^(?:\.not)?\.to\w+\s*\(/.exec(span.slice(end));
+      if (!matcher) return null;
+      end = endOfCall(end + matcher[0].length - 1);
+    }
+    if (end < 0 || /\b(?:if|else|and|or)\b|&&|\|\||\?/.test(span.slice(start, end))) return null;
+    const wrap = py ? "(lambda _: (_ for _ in ()).throw(AssertionError(" + message + ")))" : "void (()=>{throw new Error(" + message + ")})";
+    const count = span.slice(0, end).split("\n").length;
+    const block = lines.slice(line - 1, line - 1 + count).join("\n");
+    lines.splice(line - 1, count, block.slice(0, start) + wrap + "(" + block.slice(start, end) + ")" + block.slice(end));
+  }
+  return { source, text: lines.join("\n"), marker };
+}
 export interface MutationInput {
   repoDir: string; baseSha: string; runDir: string;
   /** Files written over the commit the tests run on. */
   overlay?: readonly { path: string; text: string }[];
+  /** A veto-only replay. Verify the detached head's exact test before replacing it. */
+  probe?: AssertionProbe;
   wallFiles: { path: string }[]; // sealed Wall files as recorded by wall.ts (absolute or repo-relative)
   checks: { name: string }[]; // verify's recorded checks, named `<runner>:<repo-relative path>`
   runner: MutationRunner | ((remainingMs: number) => MutationRunner); env?: NodeJS.ProcessEnv; timeoutS?: number;
   /** No Wall ran: the "wall files" are the run's own agent-authored test files, read byte-exact from this commit (never the sealed Wall copy or the working tree). */
   headSha?: string;
+  /** Record individual case results on the complete change, distinct from a stand-in or a stripped change. */
+  headRunner?: (remainingMs: number) => MutationRunner;
+  /** Shared deadline across all batches of existing tests. */
+  remainingMs?: () => number;
   /** Files that exist at the base: their BASE version must itself pass on the base tree first, else a red file (pre-existing, unrelated) would read as "fails without the fix". Such a file is dropped from the proof. */
   baseMustPass?: string[];
   /** A file counts in `failed` only when its base failure was an assertion (runner reports assertFail), never an import, collection or attribute error. */
@@ -162,7 +256,7 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
   if (tests.length !== rels.length) return np("a Wall file has no recorded test command"); // N1
   const env0 = i.env ?? process.env, compiled = compiledBudgetOn(env0) && tests.some((t) => COMPILED_RUNNERS.has(t.runner));
   const budgetS = proofBudgetS(tests, env0, i.timeoutS); // PROOF-COMPILED-BUDGET: a compiled stack gets the whole cap by default (a cold go build of the base worktree took 32 s of a 30 s budget on go-chi/chi); an explicit budget still wins
-  let deadline = Date.now() + budgetS * 1000; const remaining = (): number => deadline - Date.now();
+  let deadline = Date.now() + budgetS * 1000; const remaining = (): number => Math.min(deadline - Date.now(), i.remainingMs?.() ?? Infinity);
   let parent: string | null = null, wt: string | null = null, added = false;
   try {
     parent = mkdtempSync(join(tmpdir(), "loki-mutproof-")); wt = join(parent, "wt");
@@ -191,6 +285,14 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
       const pre = active.filter((t) => bmp.has(t.path)); if (pre.length > 0) { if (remaining() <= 0) return np("timeout"); const pr: (ReturnType<MutationRunner["run"]> | null)[] = []; for (const t of pre) pr.push(remaining() <= 0 ? null : await runIn(envd(typeof i.runner === "function" ? i.runner(remaining()) : i.runner), t)); if (pr.some((r) => !r)) return np("timeout"); const red = new Set(pre.filter((_, k) => !(pr[k]!.pass > 0 && pr[k]!.fail === 0 && (pr[k]!.not_run ?? 0) === 0)).map((t) => t.path)); active = active.filter((t) => !red.has(t.path)); if (active.length === 0) return np("the base version of each edited test file is not green on the base"); }
     }
     for (const rel of rels) { // sealed copy first (byte-exact what the run sealed), else the file in the working tree; headSha: the committed bytes
+      if (i.probe) {
+        const file = join(wt, rel), st = lstatSync(file);
+        if (rels.length !== 1 || i.baseSha !== i.headSha || !st.isFile() || st.nlink !== 1 || rel !== relative(wt, file) ||
+            realpathSync(file) !== join(realpathSync(wt), rel) || !readFileSync(file).equals(Buffer.from(i.probe.source))) return np("the test to observe changed");
+        rmSync(file);
+        writeFileSync(file, i.probe.text, { flag: "wx", mode: st.mode & 0o777 });
+        continue;
+      }
       if (i.headSha) { try { const buf = execFileSync("git", ["-C", i.repoDir, "show", `${i.headSha}:${rel}`], { maxBuffer: 16 << 20, timeout: 20_000 }); mkdirSync(dirname(join(wt, rel)), { recursive: true }); writeFileSync(join(wt, rel), buf); srcs.push([rel, buf]); continue; } catch { return np(`could not read ${rel} at the head commit`); } }
       const sealed = sealedWallCopy(i.runDir, rel);
       if (!existsSync(sealed) && existsSync(sealedWallDir(i.runDir))) return np(`sealed Wall copy missing: ${rel}`); // never substitute the working-tree file for a deleted sealed copy
@@ -264,12 +366,24 @@ export async function mutationProof(i: MutationInput): Promise<MutationProof> {
      *  (its check on the change may have run on a service somebody filled first), so one that does not pass here is no result at all. */
     let unfilled = false;
     const sameRuns = async (): Promise<void> => {
-      const todo = active.flatMap((t, k) => (rs[k]!.fail > 0 && (i.looks || i.served?.(t.path)) ? [k] : [])); if (!i.headSha || todo.length === 0) return;
-      const at = wt as string, laid = git(at, ["reset", "-q", "--hard", i.baseSha]).status === 0 && git(at, ["clean", "-fdxq", ...DEP_DIRS.flatMap((d) => ["-e", d])]).status === 0 && git(at, ["restore", `--source=${i.headSha}`, "--staged", "--worktree", "--", ":/"]).status === 0;
+      const todo = active.flatMap((t, k) => (rs[k]!.fail > 0 && (i.looks || i.headRunner || i.served?.(t.path)) ? [k] : [])); if (!i.headSha || todo.length === 0) return;
+      const restore = (args: string[]) => remaining() > 0 && git(wt as string, args, Math.min(30_000, Math.max(1, remaining()))).status === 0;
+      const at = wt as string, restoreHead = () => restore(["reset", "-q", "--hard", i.baseSha]) && restore(["clean", "-fdxq", ...DEP_DIRS.flatMap((d) => ["-e", d])]) && restore(["restore", `--source=${i.headSha}`, "--staged", "--worktree", "--", ":/"]);
+      const laidOnce = !i.headRunner && restoreHead();
       for (const k of todo) {
-        const t = active[k]!, r = mk();
+        const t = active[k]!, record = runs[t.path];
+        // Capture the exact head on a fresh copy per file. The normal same-folder
+        // replay suffices unless it will replace code to test what a check reads.
+        const exact = !i.madeUp?.length && i.headRunner;
+        if (i.headRunner && !exact && record) {
+          const x = restoreHead() && remaining() > 0 ? await runIn(envd(i.headRunner(remaining())), t) : null;
+          record.exactHead = !!x && x.pass > 0 && !x.fail && !x.not_run && remaining() > 0;
+        }
+        const laid = i.headRunner ? restoreHead() : laidOnce;
+        const r = exact && laid && remaining() > 0 ? envd(exact(remaining())) : mk();
         if (laid) for (const s of i.madeUp ?? []) writeFileSync(join(at, s.path), s.text);
         const x = laid && remaining() > 0 ? await runIn(r, t) : null, passed = !!x && x.pass > 0 && x.fail === 0 && (x.not_run ?? 0) === 0;
+        if (exact && record) record.exactHead = passed && remaining() > 0;
         if (i.looks && runs[t.path]) runs[t.path]!.there = !x || (!passed && x.fail === 0) ? "did not run" : { passed, said: roots.reduce((y, d) => y.split(`${d}/`).join(""), r.lastOut?.[t.path] ?? "") };
         if (!passed && i.served?.(t.path)) { rs[k] = { pass: 0, fail: 0, not_run: 1 }; unfilled = true; }
       }

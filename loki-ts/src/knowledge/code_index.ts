@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { repoCodeEnv } from "../util/credential_env.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { declaredBy, type Declared } from "./edges.ts";
+import { declaredBy, sourceModule, type Declared } from "./edges.ts";
 import { parseSymbol, readScip } from "./scip.ts";
 import { INDEX_FILE } from "./store.ts";
 import { builtInSearch, zoektSearch, SEARCH_INDEX, type Hit, type TextSearch } from "./text_search.ts";
@@ -129,7 +129,11 @@ export class CodeIndex {
     const old = now.filter((r) => this.read.get(r.source_id)?.commit !== r.commit_sha);
     const one = this.db.query("select declared from indexed where source_id = ?");
     for (const r of old) this.read.set(r.source_id, { commit: r.commit_sha, declared: JSON.parse((one.get(r.source_id) as { declared: string }).declared) as Declared });
-    return new Map(now.map((r) => [r.source_id, this.read.get(r.source_id)!.declared]));
+    // Older rows omitted source imports or collapsed catalogue namespaces. Fall back to the checkout until the next sync replaces this row.
+    return new Map(now.flatMap((r) => {
+      const d = this.read.get(r.source_id)!.declared;
+      return Array.isArray(d.imports) && Array.isArray(d.http?.operations) && Array.isArray(d.http?.requests) && (d.qualified || ![...d.provides, ...d.uses].some((n) => n.key.startsWith("service:"))) ? [[r.source_id, d] as const] : [];
+    }));
   }
 
   /** The built-in text index holds this repository; one that was indexed before text search was built in is not in it yet. */
@@ -164,7 +168,7 @@ export class CodeIndex {
     const before = o.since && scip.length === 0 ? this.report(sourceId) : null;
     // an index made before the text index was built in, or whose text was read at another commit, is read whole once
     const changed = before && this.textHeld(before) && !before.engine.some((e) => e.at) && before.commit === o.since ? changedFiles(dir, before.commit, commit) : null;
-    if (changed !== null && changed.length === 0) return this.unchanged(sourceId, before!, commit);
+    if (changed !== null && changed.length === 0 && this.declared(sourceId)) return this.unchanged(sourceId, before!, commit);
     const still = (ix: Indexer): EngineLine | undefined => (changed === null || changed.some((f) => ix.files.test(f) || ix.marks.test(f)) ? undefined : before!.engine.find((e) => e.part === ix.language && e.state === "indexed"));
     const reread: Indexer[] = [];
     const engine: EngineLine[] = [];
@@ -214,7 +218,7 @@ export class CodeIndex {
       rmSync(out, { force: true });
     }
     engine.push(this.textIndex(sourceId, dir, changed));
-    const declared = changed !== null && !changed.some((f) => DECLARES.test(f)) ? this.declared(sourceId) ?? declaredBy(dir) : declaredBy(dir);
+    const declared = changed !== null && !changed.some((f) => DECLARES.test(f) || sourceModule(f)) ? this.declared(sourceId) ?? declaredBy(dir) : declaredBy(dir);
     const add = this.db.query("insert into occurrences (source_id, pkg, name, tail, path, line, def) values (?, ?, ?, ?, ?, ?, ?)");
     let report: IndexReport = { commit, seconds: 0, engine };
     this.db.transaction(() => {
@@ -225,6 +229,7 @@ export class CodeIndex {
       this.db.query(`insert into indexed (source_id, commit_sha, report, declared) values (?, ?, ?, ?)
         on conflict (source_id) do update set commit_sha = excluded.commit_sha, report = excluded.report, declared = excluded.declared`).run(sourceId, commit, JSON.stringify(report), JSON.stringify(declared));
     })();
+    this.read.set(sourceId, { commit, declared });
     return report;
   }
 

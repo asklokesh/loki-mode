@@ -1,6 +1,7 @@
 // Work proposed from business signals, and the address that receives them. New file: no screen showed a signal.
 // Proposals self-reads GET /v1/proposals and draws incidents first, as cards. A start shows its text and expected cost before the yes. SignalDoor shows the sources, their addresses and the last signals.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { HttpError } from "../api";
 import { decideProposal, forgetSourceSecret, getLook, getProposals, getSources, pressChoice, startLook, type IncidentChoice, type Look, type LookKind, putSource, removeSource, testSource, type Proposal, type ProposalsAnswer, type SignalSourceRow, type SourcesAnswer } from "../lib/signals";
 import { Field, Button, ConfirmDialog, Dialog, Select, TextField, toast } from "./Controls";
 import { Empty, Loading, Note, plainTimes, Tag, Time, Unread } from "./Status";
@@ -14,9 +15,13 @@ const isOff = (e: string): boolean => /signals are off/i.test(e);
 function useProposals() {
   const [data, setData] = useState<ProposalsAnswer | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const load = useCallback(() => { getProposals().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); }, []);
+  const [hidden, setHidden] = useState(false);
+  const load = useCallback(() => { getProposals().then((d) => { setData(d); setErr(null); }).catch((e: unknown) => {
+    if (e instanceof HttpError && (e.status === 401 || e.status === 403)) { setData(null); setHidden(true); return; }
+    setErr(msg(e));
+  }); }, []);
   useEffect(load, [load]);
-  return { data, err, setData, setErr, load };
+  return { data, err, setData, setErr, load, hidden };
 }
 
 /** "Look into this first": one read-only model session in the repository, and its kept answer. The answer is text from a model, shown as text. */
@@ -126,12 +131,12 @@ export function IncidentCard({ p, can, busy, said, onChoice, onReject, onWithdra
 }
 
 export function Proposals() {
-  const { data, err, setData, setErr, load } = useProposals();
+  const { data, err, setData, setErr, load, hidden } = useProposals();
   const [accepting, setAccepting] = useState<{ p: Proposal; choice?: IncidentChoice } | null>(null);
   const [confirming, setConfirming] = useState<{ id: string; choice: IncidentChoice } | null>(null);
   const [pressing, setPressing] = useState<Record<string, IncidentChoice["id"] | null>>({});
   const [said, setSaid] = useState<Record<string, { say: string; bad: boolean } | null>>({});
-  if (err && isOff(err)) return null;
+  if (hidden || (err && isOff(err))) return null;
   if (!data) return <div className="lk-pad">{err ? <Unread what="Proposals could not be read." details={err} retry={load} /> : <Loading what="Reading the proposals" />}</div>;
   const decide = (id: string, act: "reject" | "withdraw"): void => { decideProposal(id, { act }).then((d) => { setData(d); setErr(null); }).catch((e: unknown) => setErr(msg(e))); };
   const press = (id: string, choice: IncidentChoice): void => {

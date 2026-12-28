@@ -2,7 +2,8 @@
 // D82-COSTCAP / NO-DEFAULT-BUDGET (founder 2026-11-18): there is no default dollar cap, with an API key or on a subscription; the run stops when it is done or
 // makes no progress. A cost limit the user sets (--max-cost, LOKI_BUDGET_LIMIT, loki.yaml budgets.per_run) is enforced exactly as before, and an unusable one fails closed.
 // Enforced in the worker (worker.ts -> machine.ts overCap): once priced cost reaches the cap no further stage starts and the
-// run ends BUDGET_STOP (exit 3). Unpriced sessions (usd null) never count, so an unmetered run is not stopped by a guess.
+// run ends BUDGET_STOP (exit 3). Unpriced sessions add no invented dollars. A reserved workspace share needs complete reporting to continue.
+import { measuredDollars } from "../util/child_ledger.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts"; import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts"; import { ledgerSum, loadDefaultMaxCostUsd } from "../runner/budget.ts"; export { ledgerSum };
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"; import { join, resolve } from "node:path"; import { capability } from "../providers/provider_guard.ts";
 export const DEFAULT_MAX_COST_USD = loadDefaultMaxCostUsd(); // LM-002: default per-run cap lives in loki-ts/data/model-pricing.json, read by runner/budget.ts
@@ -18,6 +19,10 @@ export function parseCapUsd(raw: unknown): number | null {
 }
 const isZeroCap = (raw: string): boolean => /^\$?(0+(\.0*)?|\.0+)$/.test(raw.trim()); // 0 stays a valid no-cap value, never an error
 /** budgets.per_run from loki.yaml text (a two-level read; no YAML dependency). */
+// Private child environments are populated by String(number), which uses exponents below 1e-6.
+// Keep the external CLI syntax unchanged and never discard a worker's reservation.
+const internalUsd = (raw: string | undefined) =>
+  raw && /^\d(?:\.\d+)?e[+-]?\d+$/i.test(raw) ? parseCapUsd(Number(raw)) : parseCapUsd(raw);
 export function yamlPerRun(text: string): number | null { return parseCapUsd(yamlKey(text, "budgets", "per_run")); }
 /** usd 0 means no dollar cap (subscription run). */
 export function resolveCap(cli: string | null, repoDir: string, env: NodeJS.ProcessEnv = process.env): { usd: number; source: CapSource } | { error: string } {
@@ -43,25 +48,36 @@ export function groupEnv(env: NodeJS.ProcessEnv, capUsd: number, repoDir?: strin
   if (repoDir && !out.LOKI_BUDGET_LEDGER) { try { const d = join(resolve(repoDir), ".loki", "runs"); mkdirSync(d, { recursive: true }); out.LOKI_BUDGET_LEDGER = join(d, `group-${process.pid}-${Date.now()}.ledger`); } catch (e) { out.LOKI_BUDGET_LEDGER = join(resolve(repoDir), ".loki", "runs", "unusable", "group.ledger"); /* deliberately unreachable path, used only when mkdir fails */ process.stderr.write(`budget: cannot create the shared ledger dir (${e instanceof Error ? e.message : String(e)}); units will stop, failing closed\n`); } } // P12-22s: a path under a non-directory, so capMeter fails closed on it
   return out;
 }
+export type CostStop = "cost" | "unpriced" | "ledger" | "share";
 export const BUDGET_THRESHOLDS = [0.5, 0.8, 1] as const;
 export interface BudgetCrossing { threshold_pct: number; threshold_usd: number; usd_so_far: number; cap_usd: number }
 /** Worker side: wraps the emit fn so every cost event feeds the meter; `over` is RunContext.overCap. Emits one `budget` event per 50/80/100 percent threshold of the cap. */
-export function capMeter<E extends (type: never, stage: never, data: Record<string, unknown>) => void>(raw: E, env: NodeJS.ProcessEnv, onBudget?: (b: BudgetCrossing) => void, childDelta?: () => number): { emit: E; over: () => boolean; remaining: () => number | null } {
-  const capUsd = parseCapUsd(env.LOKI_E10_MAX_COST_USD) ?? 0, seed = Number(env.LOKI_E10_SPENT_USD);
+export function capMeter<E extends (type: never, stage: never, data: Record<string, unknown>) => void>(raw: E, env: NodeJS.ProcessEnv, onBudget?: (b: BudgetCrossing) => void, childDelta?: (onMissing?: () => void) => number): { emit: E; over: () => boolean; costStop: () => CostStop | null; remaining: () => number | null } {
+  const capUsd = internalUsd(env.LOKI_E10_MAX_COST_USD) ?? 0, seed = Number(env.LOKI_E10_SPENT_USD);
+  const share = internalUsd(env.LOKI_PROGRAM_PART_LIMIT);
+  const part = costMeter(share ?? 0); // the new reservation excludes earlier spend, even with a large restart seed
   const m = costMeter(capUsd, seed); // LOKI_E10_SPENT_USD: prior spend on this task, so kill-and-rerun cannot reset the cap
   const ledger = env.LOKI_BUDGET_LEDGER ? resolve(env.LOKI_BUDGET_LEDGER) : "";
-  let broken = false; // P12-22r: a set but unusable ledger fails closed (stop), never a private ledger
+  let unpriced = false;
+  let broken = env.LOKI_PROGRAM_PART_LIMIT !== undefined && (share === null || !ledger); // P12-22r: a set but unusable ledger fails closed (stop), never a private ledger
   if (ledger) { try { appendFileSync(ledger, ""); readFileSync(ledger); } catch { broken = true; } }
   const base = Number.isFinite(seed) && seed > 0 ? seed : 0;
   if (ledger && !broken && base > 0) { try { if (!((ledgerSum(ledger) ?? 0) > 0)) appendFileSync(ledger, JSON.stringify({ pid: process.pid, usd: base, seed: true }) + "\n"); } catch { broken = true; } } // P12-22s: the rerun seed is recorded once in the ledger (first seed line counts), never added on top of spend it already holds
-  const sync = (): void => { const d = childDelta ? childDelta() : 0; if (!(d > 0)) return; m.add(d); if (ledger) { try { appendFileSync(ledger, JSON.stringify({ pid: process.pid, usd: d }) + "\n"); } catch { broken = true; } } };
+  const sync = (): void => { const d = childDelta?.(() => { if (share !== null) unpriced = true; }) ?? 0; if (!(d > 0)) return; m.add(d); part.add(d); if (ledger) { try { appendFileSync(ledger, JSON.stringify({ pid: process.pid, usd: d }) + "\n"); } catch { broken = true; } } };
   const spent = (): number | null => { sync(); return ledgerSum(ledger); };
   const so_far = (): number => { sync(); const l = ledger && !broken ? spent() : null; return l !== null ? l : m.total(); };
   const fired = new Set<number>(); // each threshold once; a rerun seeded past one does not repeat it
   const crossed = (s: number, t: number): boolean => capUsd > 0 && s >= capUsd * t - 1e-9;
   if (capUsd > 0) for (const t of BUDGET_THRESHOLDS) if (crossed(so_far(), t)) fired.add(t);
   const emit = ((type: string, stage: never, data: Record<string, unknown>) => {
-    if (type === "cost") { m.add(data.usd); if (ledger && typeof data.usd === "number" && data.usd > 0) { try { appendFileSync(ledger, JSON.stringify({ pid: process.pid, usd: data.usd }) + "\n"); } catch { broken = true; } } }
+    if (type === "cost") {
+      const usd = measuredDollars({ type, data });
+      if (share !== null && usd === null) unpriced = true;
+      m.add(usd); part.add(usd);
+      if (ledger && usd !== null && usd > 0) {
+        try { appendFileSync(ledger, JSON.stringify({ pid: process.pid, usd }) + "\n"); } catch { broken = true; }
+      }
+    }
     (raw as unknown as (...a: unknown[]) => void)(type, stage, data);
     if (type === "cost" && capUsd > 0) for (const t of BUDGET_THRESHOLDS) {
       const s = so_far(); if (fired.has(t) || !crossed(s, t)) continue; fired.add(t);
@@ -70,19 +86,35 @@ export function capMeter<E extends (type: never, stage: never, data: Record<stri
       try { onBudget?.(b); } catch { /* notification is best-effort */ }
     }
   }) as unknown as E;
-  if (!ledger) return { emit, over: () => { sync(); return m.over(); }, remaining: () => { sync(); return m.remaining(); } };
-  // no cap (0): nothing to compare, so an inherited ledger never stops the run, even an unusable one (founder rule: no cost stop unless the user set a cap)
-  const over = (): boolean => { if (!(capUsd > 0)) return false; if (broken) return true; const s = spent(); if (s === null) { broken = true; return true; } return capUsd > 0 && s >= capUsd; };
-  const remaining = (): number | null => { if (capUsd <= 0) return null; const s = broken ? null : spent(); return s === null ? 0 : Math.max(capUsd - s, 0); };
-  return { emit, over, remaining };
+  // No dollar stop without a user cap. A missing charge or an unreadable ledger is never proof the total was spent.
+  const costStop = (): CostStop | null => {
+    if (capUsd <= 0) return null;
+    if (!ledger) sync();
+    const s = broken ? null : ledger ? spent() : m.total();
+    if (s === null || broken) { broken = true; return "ledger"; }
+    if (unpriced) return "unpriced";
+    if (leftAfter(capUsd, s) === 0) return "cost";
+    return part.over() ? "share" : null;
+  };
+  const remaining = (): number | null => {
+    if (capUsd <= 0) return null;
+    if (!ledger) { sync(); return broken ? 0 : m.remaining(); }
+    const s = broken || unpriced ? null : spent();
+    if (s === null || broken || unpriced) return 0;
+    return Math.min(leftAfter(capUsd, s), part.remaining() ?? Infinity);
+  };
+  return { emit, over: () => costStop() !== null, costStop, remaining };
 }
+/** Ten 0.01 charges can sum just below 0.10. A rounding remainder buys no further call.
+ * Scale the tolerance to the cap so a genuine tiny reservation still works. */
+const leftAfter = (cap: number, spent: number): number => cap - spent > 16 * Number.EPSILON * cap ? cap - spent : 0;
 /** Running priced total for the worker; call with each emitted cost event's usd. */
 export function costMeter(capUsd: number, seedUsd = 0): { add(usd: unknown): void; total(): number; over(): boolean; remaining(): number | null } {
   let sum = Number.isFinite(seedUsd) && seedUsd > 0 ? seedUsd : 0;
-  return { total: () => sum, add: (u) => { if (typeof u === "number" && Number.isFinite(u) && u > 0) sum += u; }, over: () => capUsd > 0 && sum >= capUsd, remaining: () => (capUsd > 0 ? Math.max(capUsd - sum, 0) : null) };
+  return { total: () => sum, add: (u) => { if (typeof u === "number" && Number.isFinite(u) && u > 0) sum += u; }, over: () => capUsd > 0 && leftAfter(capUsd, sum) === 0, remaining: () => (capUsd > 0 ? leftAfter(capUsd, sum) : null) };
 }
 /** LOKI_BUDGET_LIMIT for one session child: what is left of the cap, floored so a spent cap still reads as a (tiny) limit. null = no dollar cap. */
-export function childBudgetLimit(remaining: number | null): string | null { return remaining === null ? null : String(Math.round(Math.max(remaining, 0.01) * 100) / 100); }
+export function childBudgetLimit(remaining: number | null): string | null { return remaining === null ? null : String(remaining > 0 ? remaining : 0.01); }
 /** Legacy runner default: an explicit limit wins, else the same resolveCap answer engine10 uses (env, loki.yaml; no default cap); undefined = no dollar cap. */
 export function runnerBudget(explicit: number | undefined, repoDir: string, env: NodeJS.ProcessEnv = process.env): { usd: number | undefined; note: string | null } {
   if (explicit !== undefined) return { usd: explicit, note: null };

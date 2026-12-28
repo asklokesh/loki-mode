@@ -81,7 +81,7 @@ function categoryOfRun(repoDir: string, folder: string, o: RunOutcome): CardRow[
 }
 
 /** One row per closed, labelled pull request, and how many closed or unread ones there are, so what was not read is visible. */
-export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<{ rows: CardRow[]; unread: number; open: number; loki: { shas: Set<string>; prs: Set<number> } } | null> {
+export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): Promise<{ rows: CardRow[]; complete: boolean; unread: number; open: number; loki: { shas: Set<string>; prs: Set<number> } } | null> {
   const rec = await outcomeRows(repoDir, env);
   if (!rec) return null;
   const all = listRuns(rec.dir);
@@ -89,7 +89,7 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
   const heads = all.flatMap((r) => deliveredHeadOf(rec.dir, r) ?? []);
   const merged = rec.rows.flatMap((r) => [r.outcome?.merge_sha, r.outcome?.final_head]).filter((s): s is string => typeof s === "string");
   const versions = new Map<CardRow, number>();
-  const out = { rows: [] as CardRow[], unread: 0, open: 0, loki: { shas: new Set([...heads, ...merged]), prs: new Set(rec.rows.map((r) => r.pr)) } };
+  const out = { rows: [] as CardRow[], complete: rec.complete, unread: 0, open: 0, loki: { shas: new Set([...heads, ...merged]), prs: new Set(rec.rows.map((r) => r.pr)) } };
   for (const row of rec.rows) {
     const o = row.outcome;
     if (!o) {
@@ -100,7 +100,7 @@ export async function cardRows(repoDir: string, env: NodeJS.ProcessEnv = process
       out.open++;
       continue;
     }
-    const mine = all.find((r) => r.start.run_id === row.run_id)!;
+    const mine = rec.runs.find((r) => r.start.run_id === row.run_id)!;
     const runs = all.filter((r) => r.end?.pr_url === o.pr_url || (mine.start.issue !== null && r.start.issue === mine.start.issue));
     let usd: number | null = 0;
     let asks = 0;

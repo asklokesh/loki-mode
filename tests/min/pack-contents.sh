@@ -32,7 +32,7 @@ npm pack --dry-run --json --ignore-scripts > "$T/pack.json" 2> "$T/pack.err" \
 out="$(python3 -I - "$T/pack.json" "$ROOT" <<'PY'
 import glob, json, os, re, sys
 pack, root = sys.argv[1:3]
-entries = [f["path"] for f in json.load(open(pack))[0]["files"]]
+entries = {f["path"]: f["size"] for f in json.load(open(pack))[0]["files"]}
 pkg = json.load(open(os.path.join(root, "package.json")))
 os.chdir(root)
 
@@ -62,8 +62,10 @@ res("every package.json files entry resolves on disk", not missing, " ".join(mis
 
 required = [
     "bin/loki", "bin/loki-mode.js", "SKILL.md", "VERSION", "package.json",
+    "LICENSE", "COMMERCIAL-TERMS.md",  # LICENSE incorporates these terms by reference.
     "loki-ts/dist/loki.js", "providers/model_catalog.json", "autonomy/loki",
-    "skills/fixtures/demo-receipt/receipt.json", "skills/fixtures/demo-receipt/pubkey.jwk",
+    "skills/fixtures/demo-receipt/receipt.json", "skills/fixtures/demo-receipt/events.jsonl",
+    "skills/fixtures/demo-receipt/pubkey.jwk",
     "benchmarks/seeded-defects/manifest.json",
     "scripts/verify-pr-sandbox.sh",
     "tests/detect-mock-problems.sh", "tests/detect-test-mutations.sh",
@@ -111,8 +113,8 @@ res("memory/, learning/ and the removed modules are not packed or listed (%d fil
     " ".join(gone_packed + gone_listed))
 
 have = set(entries)
-absent = [r for r in required if r not in have]
-res("required runtime entries are packed", not absent, " ".join(absent))
+missing_or_empty = [r for r in required if entries.get(r, 0) <= 0]
+res("required files are packed and nonempty", not missing_or_empty, " ".join(missing_or_empty))
 chunks = {n for e in have if re.match(r"loki-ts/dist/[^/]+\.js$", e) for n in re.findall(r"loki-[0-9a-f]{16}\.js", open(e, encoding="utf-8").read())}
 lost = sorted(n for n in chunks if "loki-ts/dist/" + n not in have)
 res("every chunk the packed dist names is packed (%d)" % len(chunks), chunks and not lost, " ".join(lost[:8]))
@@ -219,7 +221,7 @@ size = json.load(open(pack))[0]["size"]
 # 12 MB since the Ask tools start from the Hub server file: company sign-in, the signer and the protocol client are bundled into the Hub server and the engine (11086809 bytes measured 2026-12-24)
 res("tarball is under 12 MB (%d bytes)" % size, size < 12 * 1024 * 1024)
 PY
-)"
+)" || { bad "could not check the npm package contents"; finish; exit $?; }
 printf '%s\n' "$out" | while IFS= read -r l; do
     case "$l" in
         "OK "*) ok "${l#OK }" ;;

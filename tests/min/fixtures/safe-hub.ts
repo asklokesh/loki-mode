@@ -16,7 +16,7 @@ const { apiGuard, actorLabel, ROUTE_SCOPES } = await import(join(CP, "server/aut
 const { actorStore } = await import(join(CP, "server/actor.ts"));
 const { rebuildRun } = await import(join(CP, "server/runs.ts"));
 const { mintAgentToken } = await import(join(ROOT, "loki-ts/src/util/agent_identity.ts"));
-const { Hono } = await import("hono");
+const { Hono } = await import(Bun.resolveSync("hono", CP));
 void actorStore;
 
 let bad = 0;

@@ -1,20 +1,32 @@
-// Which repository calls which, and who owns what, read from what the repositories declare: package manifests, OpenAPI and protobuf contracts, a service
+// Which repository calls which, and who owns what, read from what the repositories declare: package declarations and imports, OpenAPI and protobuf contracts, a service
 // catalogue file (catalog-info.yaml) where there is one, and a traces file (service to service calls) where a person connected one. Nothing is inferred
 // from names alone, and every edge cites the file and line that declares it.
+import { createHash } from "node:crypto";
+import { duplicateKey } from "../util/knowledge.ts";
+import { isBuiltin } from "node:module";
+import { maskCode } from "../util/context_pack.ts";
+import { isTestSidePath } from "../util/test_file_text.ts";
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { safeGit } from "../util/safe_git.ts";
+import { redactSecrets } from "../util/redact.ts";
+import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 
 export interface RepoRef {
   name: string;
   dir: string;
+  /** In a program, name is the work order key (including "."). Keep the repository identity for resolving service names. */
+  identity?: string;
+  /** Undefined for a direct program read, null for an index that is not current. */
+  indexed?: string | null;
 }
-export type EdgeKind = "package" | "openapi" | "protobuf" | "catalogue" | "trace";
-/** `from` calls or uses `to`. */
+export type EdgeKind = "package" | "openapi" | "protobuf" | "catalogue" | "trace" | "unresolved";
+/** `from` calls or uses `to`. For unresolved observations, name explains the uncertainty, to is a possible affected repository. */
 export interface Edge {
   from: string;
   to: string;
   kind: EdgeKind;
+  /** A possible consumer from a direct literal request. Never a confirmed call. */
+  http?: "literal";
   /** The package, contract or service that joins them. */
   name: string;
   path: string;
@@ -25,10 +37,18 @@ interface Named {
   key: string;
   path: string;
   line: number;
+  imported?: "static" | "possible";
 }
 export interface Declared {
+  /** Older catalogue entries lost the namespace and must be read again. */
+  qualified?: true;
+  unavailable?: boolean;
   provides: Named[];
   uses: Named[];
+  /** Absent in an older index. Rebuild its declarations on the next read. */
+  imports?: Named[];
+  http?: HttpScan;
+  incomplete?: boolean;
   /** The owner a catalogue file names, if any. */
   catalogueOwner: string | null;
   /** The service names a catalogue file gives this repository. */
@@ -48,13 +68,189 @@ export function lineOf(content: string, needle: string): number {
   return i < 0 ? 1 : content.slice(0, i).split("\n").length;
 }
 
-function trackedFiles(dir: string): string[] {
+/** Read by object id. Do not follow links or let a staged deletion hide a caller of the current commit. */
+type Blob = { path: string; id: string; bytes: number };
+function trackedFiles(dir: string): Blob[] | null {
   try {
-    return safeGit(dir, ["ls-files", "-z"]).split("\0").filter((f) => f !== "" && !SKIP.test(f));
-  } catch {
-    return [];
+    const records = safeGit(dir, ["--no-replace-objects", "ls-tree", "-rlz", "HEAD"], { timeout: 10000 });
+    return records.split("\0").flatMap((r) => {
+      const m = /^100(?:644|755) blob ([a-f0-9]{40,64}) +(\d+)\t(.+)$/s.exec(r);
+      return m && !SKIP.test(m[3]!) ? [{ path: m[3]!, id: m[1]!, bytes: Number(m[2]) }] : [];
+    });
+  } catch { return null; }
+}
+
+function runtimePath(path: string): boolean {
+  return !isTestSidePath(path) && !SKIP.test(path) &&
+    !/(^|\/)(?:fixtures?|__fixtures__|mocks?|__mocks__|specs?|testing|examples?|demos?|docs?|samples?|generated|coverage|e2e|cypress|\.storybook|venv|\.venv)\/|\.(?:generated|gen|min|d|stories|fixture|mock)\.[cm]?[jt]sx?$|[\x00-\x1f\x7f\ufffd]/i.test(path);
+}
+
+export const sourceModule = (path: string): boolean => /\.[cm]?[jt]sx?$/.test(path) && runtimePath(path);
+
+/** Bun parses imports without running them. Match only parsed literals in code, retaining the line for the planner. */
+function npmImports(path: string, text: string): Named[] {
+  if (/@generated\b|DO NOT EDIT/.test(text.slice(0, 2000)) || !/\b(?:import|export|require)\b/.test(text)) return [];
+  const loader = /\.tsx$/.test(path) ? "tsx" : /\.[cm]?ts$/.test(path) ? "ts" : "jsx";
+  const imports = new Set(new Bun.Transpiler({ loader }).scanImports(text).map((i) => i.kind + ":" + i.path));
+  if (!imports.size) return [];
+  const code = maskCode(text, "ts"), shadow = /\brequire\b(?!\s*\()|\bfunction\s+require\b/.test(code);
+  const rows: Named[] = [];
+  let line = 1, start = 0, depth = 0, statement = 0;
+  for (const m of code.matchAll(/\b(from|require\s*\(|import(?:\s*\()?)\s*(["'])( +)\2/g)) {
+    const at = m.index + m[0].length - m[3]!.length - 1;
+    const prefix = code.slice(statement, m.index);
+    statement = m.index + m[0].length;
+    const spec = text.slice(at, at + m[3]!.length);
+    const name = /^((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:\/[\w-][\w.-]*)*$/.exec(spec)?.[1];
+    if (!name || name.length > 214 || isBuiltin(spec) || redactSecrets(name) !== name) continue;
+    const kind = m[1]!.startsWith("require") ? "require-call" : m[1]!.endsWith("(") ? "dynamic-import" : "import-statement";
+    if (!imports.has(kind + ":" + spec) || (kind === "require-call" && shadow)) continue;
+    for (; start < at; start++) {
+      if (code[start] === "\n") line++;
+      if (code[start] === "{") depth++;
+      if (code[start] === "}") depth--;
+    }
+    // A type import can precede a value import of the same package. Only the value line is evidence.
+    if (kind === "import-statement") {
+      const bindings = /\b(?:import|export)\s*\{([^}]*)\}/.exec(prefix)?.[1];
+      if (/\b(?:import|export)\s+type\b/.test(prefix) || (bindings && bindings.split(",").every(s => !s.trim() || /^\s*type\s/.test(s)))) continue;
+    }
+    const possible = kind === "dynamic-import" || (kind === "require-call" &&
+      (depth !== 0 || !/^\s*(?:(?:const|let|var)\s+(?:[\w$]+|\{[^;=]*\})\s*=\s*)?$/.test(code.slice(code.lastIndexOf("\n", m.index - 1) + 1, m.index))));
+    rows.push({ key: "npm:" + name, path, line, imported: possible ? "possible" : "static" });
+  }
+  return rows;
+}
+
+type HttpSite = Pick<Named, "path" | "line" | "key"> & { method: string };
+type HttpScan = { operations: HttpSite[]; requests: HttpSite[]; incomplete?: true };
+const HTTP_FILE = /^[a-zA-Z0-9_./-]{1,180}$/;
+const HTTP_METHOD = /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
+
+/** Compare a complete operation locally. No credentials, parameters, variable segments or URL material enter the dependency index. */
+function httpSite(method: string, address: string, path: string, line: number): HttpSite | null {
+  if (address.length > 1024 || redactSecrets(address) !== address || !HTTP_METHOD.test(method) ||
+      !/^https?:\/\/(?:[\w-]+\.)+[a-z]{2,}(?::[1-9]\d{0,4})?(?:\/[\w.-]+)+\/?$/i.test(address) || /\/\.{1,2}(?:\/|$)/.test(address)) return null;
+  try {
+    const u = new URL(address);
+    if (u.hostname.includes("_") || u.hostname.split(".").some(s => s.startsWith("-") || s.endsWith("-") || s.length > 63)) return null;
+    const key = createHash("sha256").update(method + " " + u.origin + u.pathname).digest("hex");
+    return { method, key, path, line };
+  } catch { return null; }
+}
+
+function operations(scan: HttpScan, path: string, content: string): void {
+  const json = content.trimStart().startsWith("{");
+  const spec = parsed(json ? JSON.parse : yaml, content);
+  if (!/^3\.[01]\.\d+$/.test(text(spec.openapi)) || !text(obj(spec.info).title) || !text(obj(spec.info).version) || list(spec.servers).length !== 1) return;
+  // Bun's parsers otherwise keep the last occurrence of a repeated key. Keep YAML to simple, literal declarations.
+  if (json) { if (duplicateKey(content) !== null) return; }
+  else {
+    const keys = [...content.matchAll(/^[\t -]*["']?(servers|url|paths)["']?\s*:/gm)].map(m => m[1]);
+    if (keys.length !== 3 || new Set(keys).size !== 3 || /(^|\s)[&*][\w-]+|<<\s*:|\\/.test(content)) return;
+  }
+  const server = obj(list(spec.servers)[0]), base = text(server.url).replace(/\/$/, "");
+  if (!base || server.variables || /@generated\b|DO NOT EDIT/.test(content.slice(0, 2000))) return;
+  const lines = new Map<string, number>();
+  for (const [n, row] of content.split("\n").entries()) for (const m of row.matchAll(/(?:^|[{,])\s*["']?(\/[\w./-]+)["']?\s*:/g)) {
+    lines.set(m[1]!, lines.has(m[1]!) ? 0 : n + 1);
+  }
+  let count = 0;
+  for (const [route, item] of Object.entries(obj(spec.paths))) {
+    const row = obj(item), line = lines.get(route);
+    if (!line || row.servers || row.$ref) continue;
+    for (const [method, value] of Object.entries(row)) {
+      const op = obj(value);
+      if (!HTTP_METHOD.test(method.toUpperCase()) || method !== method.toLowerCase() || op.servers || op.$ref || !Object.keys(obj(op.responses)).length) continue;
+      if (++count > 256 || scan.operations.length >= 256) { scan.incomplete = true; return; }
+      const hit = httpSite(method.toUpperCase(), base + route, path, line);
+      if (hit) scan.operations.push(hit);
+    }
   }
 }
+
+/** Tag only direct literal call sites. Bun resolves the global name, so imports, parameters and properties cannot impersonate fetch.
+ *  No project modules are loaded. Skip macros and escapes, and never evaluate the emitted code. */
+function httpRequests(scan: HttpScan, path: string, content: string): void {
+  if (!content.includes("fetch") || !content.includes("://") || /\\|macro|__loki_http_|@generated\b|DO NOT EDIT/i.test(content)) return;
+  const code = maskCode(content, "ts");
+  if (/\b(?:eval|with)\s*\(|\b(?:window|globalThis|self)\b|\bfetch\b(?!\s*\()/.test(code)) return;
+  const sites: HttpSite[] = [];
+  let start = 0, count = 0, tagged = "";
+  for (const m of content.matchAll(/(?<![\w$.?])fetch\s*\(\s*(["'])(https?:\/\/[\w./:-]{1,1024})\1(?:\s*,\s*\{\s*(?:method|"method"|'method')\s*:\s*(["'])([A-Z]+)\3\s*,?\s*\})?\s*,?\s*\)/g)) {
+    if (++count > 64) { scan.incomplete = true; return; }
+    if (!code.startsWith("fetch", m.index) || /\bnew\s*$/.test(code.slice(0, m.index))) continue;
+    const hit = httpSite(m[4] ?? "GET", m[2]!, path, content.slice(0, m.index).split("\n").length);
+    if (!hit) continue;
+    tagged += content.slice(start, m.index) + 'fetch("__loki_http_' + sites.length + '")';
+    start = m.index + m[0].length;
+    sites.push(hit);
+  }
+  if (!sites.length) return;
+  const loader = /\.tsx$/.test(path) ? "tsx" : /\.[cm]?ts$/.test(path) ? "ts" : "jsx";
+  const emitted = new Bun.Transpiler({ loader, define: { fetch: "__loki_http_global" } }).transformSync(tagged + content.slice(start));
+  for (const m of emitted.matchAll(/\b__loki_http_global\("__loki_http_(\d+)"\)/g)) {
+    if (scan.requests.length >= 256) { scan.incomplete = true; return; }
+    scan.requests.push(sites[Number(m[1])]!);
+  }
+}
+
+/** Batch by object id within a memory bound. Read package identities from the same revision as the imports. */
+function collectImports(dir: string, files: Blob[], out: Declared, specs: Set<string>): void {
+  const http = out.http!;
+  const safe = (path: string): boolean => HTTP_FILE.test(path) && redactSecrets(path) === path;
+  const take = files.filter(f => basename(f.path) === "package.json" && f.bytes <= MAX_BYTES);
+  let docs = 0, contracts = 0;
+  for (const f of files) if (specs.has(f.path) && runtimePath(f.path) && safe(f.path)) {
+    if (++contracts > 64 || f.bytes > 262144 || docs + f.bytes > MAX_BYTES) { http.incomplete = true; continue; }
+    docs += f.bytes;
+    take.push(f);
+  }
+  let sources = 0, count = 0;
+  for (const f of files) if (sourceModule(f.path)) {
+    if (f.bytes > 262144 || count >= 400 || sources + f.bytes > 8 * 1024 * 1024) { out.incomplete = true; continue; }
+    take.push(f);
+    sources += f.bytes;
+    count++;
+  }
+  const byPackage = new Map<string, Named>();
+  for (let i = 0; i < take.length;) {
+    const first = i;
+    let bytes = 0;
+    while (i < take.length && i - first < 400 && bytes + take[i]!.bytes <= 8 * 1024 * 1024) bytes += take[i++]!.bytes;
+    const batch = take.slice(first, i);
+    const got = safeGitSpawn(dir, ["--no-replace-objects", "cat-file", "--batch"], {
+      input: batch.map(f => f.id + "\n").join(""), timeout: 10000, maxBuffer: bytes + batch.length * 96,
+    });
+    if (got.status !== 0) { out.unavailable = true; return; }
+    const data = got.stdout;
+    let at = 0;
+    for (const f of batch) {
+      const end = data.indexOf(10, at), next = end + 1 + f.bytes;
+      if (end < 0 || data.toString("ascii", at, end) !== f.id + " blob " + f.bytes || data[next] !== 10) { out.unavailable = true; return; }
+      const text = data.toString("utf8", end + 1, next);
+      at = next + 1;
+      if (basename(f.path) === "package.json") { manifest(f.path, text, out); continue; }
+      if (text.includes("\0")) continue;
+      if (specs.has(f.path)) { operations(http, f.path, text); continue; }
+      try { if (text.includes("fetch") && safe(f.path)) httpRequests(http, f.path, text); } catch { http.incomplete = true; }
+      try {
+        for (const row of npmImports(f.path, text)) if (!byPackage.has(row.key) || byPackage.get(row.key)!.imported === "possible") byPackage.set(row.key, row);
+      } catch { out.incomplete = true; }
+    }
+  }
+  out.imports = [...byPackage.values()];
+}
+
+/** A disconnected, dirty or stale checkout cannot establish an import for the current revision. */
+export function cleanHead(dir: string): string | null {
+  try {
+    const lines = safeGit(dir, ["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--untracked-files=no"]).trimEnd().split("\n");
+    if (lines.every((s) => s.startsWith("# "))) return /^# branch\.oid ([a-f0-9]{40,64})$/.exec(lines[0]!)?.[1] ?? null;
+  } catch { /* no current revision */ }
+  return null;
+}
+
 function read(dir: string, path: string): string | null {
   try {
     const abs = join(dir, path);
@@ -73,6 +269,16 @@ const parsed = (parse: (s: string) => unknown, content: string): Obj => {
 };
 const yaml = (s: string): unknown => Bun.YAML.parse(s);
 const toml = (s: string): unknown => Bun.TOML.parse(s);
+
+/** Workspace suggestions also read untracked manifests at the root. Keep their identities identical to the indexed ones. */
+export function rootPackages(dir: string): { provides: string[]; uses: string[] } {
+  const out: Declared = { provides: [], uses: [], services: [], catalogueOwner: null };
+  for (const path of ["package.json", "go.mod", "pyproject.toml"]) {
+    const content = read(dir, path);
+    if (content) manifest(path, content, out);
+  }
+  return { provides: out.provides.map((p) => p.key), uses: out.uses.map((u) => u.key) };
+}
 
 function manifest(path: string, content: string, out: Declared): void {
   const provide = (key: string, needle: string): void => void out.provides.push({ key, path, line: lineOf(content, needle) });
@@ -129,15 +335,16 @@ const GENERATOR = /^(openapitools\.json|openapi-?generator[\w.-]*\.(ya?ml|json)|
 
 /** What one checkout declares: what it publishes, what it uses, and what a catalogue file says of it. Tracked files only. */
 export function declaredBy(dir: string): Declared {
-  const out: Declared = { provides: [], uses: [], catalogueOwner: null, services: [] };
+  const out: Declared = { provides: [], uses: [], catalogueOwner: null, services: [], qualified: true, imports: [], http: { operations: [], requests: [] } };
   const files = trackedFiles(dir);
+  if (!files) return { ...out, unavailable: true };
   const specs = new Map<string, string>();
   const generated = new Set<string>();
   const outside: { path: string; line: number; target: string }[] = [];
-  for (const path of files) {
+  for (const { path } of files) {
     const file = basename(path);
     const ext = file.slice(file.lastIndexOf(".") + 1);
-    if (/^(package\.json|go\.mod|pyproject\.toml|requirements[\w.-]*\.txt|Cargo\.toml|pom\.xml)$/.test(file)) {
+    if (/^(go\.mod|pyproject\.toml|requirements[\w.-]*\.txt|Cargo\.toml|pom\.xml)$/.test(file)) {
       manifest(path, read(dir, path) ?? "", out);
     } else if (/^catalog-info\.ya?ml$/.test(file)) {
       catalogue(path, read(dir, path) ?? "", out);
@@ -161,6 +368,11 @@ export function declaredBy(dir: string): Declared {
   // A contract the repository only generates a client from is a copy of somebody else's: it uses that contract. Any other one it publishes.
   for (const [path, key] of specs) (generated.has(path) ? out.uses : out.provides).push({ key, path, line: 1 });
   for (const o of outside) out.uses.push({ key: `spec-at:${o.target}`, path: o.path, line: o.line });
+  // Always consider the conventional committed documents, including compact JSON and a deleted local copy.
+  const contracts = new Set(specs.keys());
+  for (const { path } of files) if (/^(?:openapi|swagger)(?:[.-][\w-]+)*\.(?:ya?ml|json)$/i.test(basename(path))) contracts.add(path);
+  for (const path of generated) contracts.delete(path);
+  collectImports(dir, files, out, contracts);
   return out;
 }
 
@@ -182,15 +394,23 @@ function catalogue(path: string, content: string, out: Declared): void {
   }
   for (const d of Array.isArray(docs) ? docs : [docs]) {
     const spec = obj(obj(d).spec);
-    const name = text(obj(obj(d).metadata).name);
-    const bare = (v: unknown): string => text(v).replace(/^[\w-]+:/, "").replace(/^[\w-]+\//, "");
-    if (name) {
-      out.services.push(name);
-      out.provides.push({ key: `service:${name}`, path, line: lineOf(content, name) });
+    const meta = obj(obj(d).metadata), name = text(meta.name);
+    const namespace = (text(meta.namespace) || "default").toLowerCase();
+    const entity = (v: unknown, kind: string, into: Named[]): void => {
+      const match = /^(?:([\w.-]+):)?(?:([\w.-]+)\/)?([\w.-]+)$/.exec(text(v));
+      if (!match) return;
+      const ref = `${match[1] || kind}:${match[2] || namespace}/${match[3]}`.toLowerCase();
+      into.push({ key: `service:${ref}`, path, line: lineOf(content, text(v)) });
+    };
+    if (name && /^[\w.-]+$/.test(name) && /^[\w.-]+$/.test(namespace)) {
+      const kind = (text(obj(d).kind) || "component").toLowerCase();
+      if (kind === "component") out.services.push(name, `${namespace}/${name}`, `component:${namespace}/${name}`);
+      entity(name, kind, out.provides);
     }
     out.catalogueOwner = out.catalogueOwner ?? (OWNER.test(text(spec.owner)) ? text(spec.owner) : null);
-    for (const a of list(spec.providesApis)) out.provides.push({ key: `service:${bare(a)}`, path, line: lineOf(content, text(a)) });
-    for (const a of [...list(spec.dependsOn), ...list(spec.consumesApis)]) out.uses.push({ key: `service:${bare(a)}`, path, line: lineOf(content, text(a)) });
+    for (const a of list(spec.providesApis)) entity(a, "api", out.provides);
+    for (const a of list(spec.dependsOn)) entity(a, "component", out.uses);
+    for (const a of list(spec.consumesApis)) entity(a, "api", out.uses);
   }
 }
 
@@ -233,47 +453,195 @@ function provides(p: Named, use: string, repo: RepoRef): boolean {
   if (!use.startsWith("spec-at:") || !p.key.startsWith("openapi:")) return false;
   const target = use.slice("spec-at:".length);
   if (!target.includes("://")) return resolve(repo.dir, p.path) === target;
-  return target.endsWith(`/${p.path}`) && target.toLowerCase().includes(`/${repo.name.toLowerCase().replace(/^.*\/(?=[^/]+\/[^/]+$)/, "")}/`);
+  return target.endsWith(`/${p.path}`) && target.toLowerCase().includes(`/${(repo.identity ?? repo.name).toLowerCase().replace(/^.*\/(?=[^/]+\/[^/]+$)/, "")}/`);
 }
 
 /** One call seen in traces, in the form tracing systems export service dependencies: {"parent": "web", "child": "api"}. */
 export interface TraceCall {
   parent: string;
   child: string;
+  line?: number;
 }
-export function readTraces(file: string): TraceCall[] {
-  const j = JSON.parse(readFileSync(file, "utf8")) as unknown;
-  const rows = Array.isArray(j) ? j : list(obj(j).data);
-  return rows.map(obj).filter((r) => text(r.parent) && text(r.child)).map((r) => ({ parent: text(r.parent), child: text(r.child) }));
+export function readTraces(file: string, capture?: (events: unknown) => void): TraceCall[] {
+  const input = readFileSync(file, "utf8"), j: unknown = JSON.parse(input);
+  const rows = Array.isArray(j) ? j : obj(j).data;
+  if (!Array.isArray(rows)) throw new Error("Expected a list of trace rows with parent and child service names");
+  if (!Array.isArray(j) && Object.hasOwn(obj(j), "events")) capture?.(obj(j).events);
+  const starts = input.matchAll(/"parent"\s*:/g);
+  let cursor = 0, line = 1;
+  return rows.map((raw) => {
+    const row = obj(raw);
+    const index = Object.hasOwn(row, "parent") ? starts.next().value?.index : undefined;
+    if (index !== undefined) for (; cursor < index; cursor++) if (input[cursor] === "\n") line++;
+    return { parent: text(row.parent).trim(), child: text(row.child).trim(), line: index === undefined ? 0 : line };
+  });
 }
 
-/** Every call edge between the repositories, one per pair and joining name, with the line that declares it. */
-export function edgesBetween(repos: readonly RepoRef[], traces: { calls: readonly TraceCall[]; file: string } | null = null, given?: ReadonlyMap<string, Declared>): Edge[] {
+/** A joined delivery observation in a connected export. Kept apart from calls and never used to schedule work. */
+export interface EventObservation {
+  producer: string; consumer: string; topic: string; project: string;
+  producer_commit: string; consumer_commit: string; observed_at: string;
+  path: string; row: number;
+}
+export interface EventExport { path: string; owners: string[]; rows: unknown }
+export function eventEvidence(exports: EventExport[], current: (name: string) => string | null | undefined, now: number, ttl: number, unresolved: Edge[]): EventObservation[] {
+  const candidates = new Map<string, EventObservation>(), senders = new Map<string, Set<string>>();
+  const invalid = new Set<string>(), names = new Map<string, number>();
+  for (const { path } of exports) names.set(basename(path), (names.get(basename(path)) ?? 0) + 1);
+  for (const { path, rows, owners } of exports) {
+    const review = (name: string, row: number) => {
+      for (const repo of owners) unresolved.push({ from: repo, to: repo, kind: "unresolved", name: "Event evidence " + name + (row ? " at row " + row : ""), path, line: 0 });
+    };
+    if (!Array.isArray(rows)) { review("needs a list of deliveries", 0); invalid.add(""); continue; }
+    for (const [i, raw] of rows.entries()) {
+      const r = obj(raw), row = i + 1;
+      const producer = text(r.producer), consumer = text(r.consumer), topic = text(r.topic), project = text(r.project);
+      const producer_commit = text(r.producer_commit), consumer_commit = text(r.consumer_commit), observed_at = text(r.observed_at);
+      const at = Date.parse(observed_at);
+      if (![topic, project].every((s) => /^[\w][\w.-]{0,99}$/.test(s) && redactSecrets(s) === s) || producer === consumer ||
+          ![producer, consumer].every((s) => /^[\w.-]+(?:\/[\w.-]+)+$/.test(s)) || (!owners.includes(producer) && !owners.includes(consumer))) {
+        invalid.add(topic); review("needs a project, topic and exact producer and consumer from an endpoint's export", row); continue;
+      }
+      if (!/^[0-9a-f]{40}$/.test(producer_commit) || !/^[0-9a-f]{40}$/.test(consumer_commit) ||
+          current(producer) !== producer_commit || current(consumer) !== consumer_commit ||
+          !Number.isFinite(at) || new Date(at).toISOString() !== observed_at || at > now || now - at > ttl) {
+        invalid.add(topic); review("needs both current commits and a recent UTC observation", row); continue;
+      }
+      if (!senders.has(topic)) senders.set(topic, new Set());
+      senders.get(topic)!.add(project + "/" + producer);
+      const id = JSON.stringify([project, topic, producer, consumer, path]);
+      const prior = candidates.get(id);
+      const label = names.get(basename(path)) === 1 ? basename(path) : owners[0] + "/" + basename(path);
+      if (!prior || observed_at > prior.observed_at) candidates.set(id, { producer, consumer, producer_commit, consumer_commit, topic, project, path: redactSecrets(label), observed_at, row });
+    }
+  }
+  return [...candidates.values()].filter((event) => {
+    if (!invalid.has("") && !invalid.has(event.topic) && senders.get(event.topic)?.size === 1) return true;
+    unresolved.push({ from: event.consumer, to: event.producer, kind: "unresolved", name: "Event direction needs review. Check projects, producers and stale records for this topic", path: event.path, line: 0 });
+    return false;
+  });
+}
+
+interface TraceSource { file: string; repo: string; calls?: readonly TraceCall[] }
+/** Preserve the source and the possible target of uncertain evidence. The map exposes it separately from calls. */
+export function dependencyEvidence(repos: readonly RepoRef[], traces: readonly TraceSource[], given?: ReadonlyMap<string, Declared>, partial = false, events?: EventExport[]): Edge[] {
   const declared = new Map(repos.map((r) => [r.name, given?.get(r.name) ?? declaredBy(r.dir)]));
   const out = new Map<string, Edge>();
   const add = (e: Edge): void => {
-    const key = `${e.from}\0${e.to}\0${e.kind}\0${e.name}`;
-    if (e.from !== e.to && !out.has(key)) out.set(key, e);
+    const key = `${e.from}\0${e.to}\0${e.kind}\0${e.name}\0${e.path}`;
+    if ((e.kind === "unresolved" || e.from !== e.to) && !out.has(key)) out.set(key, e);
   };
+  // A literal HTTP call is a candidate for review only. Keep it out of the confirmed graph and all automatic workspace selections.
+  const routes = new Map<string, { to: RepoRef; operation: HttpSite }[]>();
+  for (const to of repos) for (const operation of declared.get(to.name)!.http?.operations ?? []) push(routes, operation.key, { to, operation });
   const provided = new Provided(repos, declared);
+  const checked = new Map<string, boolean>();
+  const current = (r: RepoRef): boolean => {
+    if (!checked.has(r.name)) {
+      const head = cleanHead(r.dir);
+      checked.set(r.name, !!head && (r.indexed === undefined || head === r.indexed));
+    }
+    return checked.get(r.name)!;
+  };
   for (const from of repos) {
-    for (const use of declared.get(from.name)!.uses) {
-      for (const { to, hit } of provided.of(use.key)) {
-        if (to !== from) add({ from: from.name, to: to.name, kind: kindOf(hit.key), name: hit.key.slice(hit.key.indexOf(":") + 1), path: use.path, line: use.line });
+    const d = declared.get(from.name)!;
+    if (d.unavailable) add({ from: from.name, to: from.name, kind: "unresolved", name: "Cannot read the checkout's tracked files", path: "git", line: 0 });
+    if (d.http?.incomplete) add({ from: from.name, to: "", kind: "unresolved", name: "HTTP scan incomplete. Check remaining operations and clients", path: "git", line: 0 });
+    if (d.incomplete) add({ from: from.name, to: "", kind: "unresolved", name: "Source import scan incomplete. Review remaining files", path: "git", line: 0 });
+    // A source import supplements declared dependencies. It cannot increase an existing pair's count.
+    const confirmed = new Set<string>(), declaredKeys = new Set(d.uses.map((u) => u.key));
+    for (const use of [...d.uses, ...(d.imports ?? [])]) {
+      const matches = provided.of(use.key);
+      for (const { to, hit } of matches) {
+        if (to === from) continue;
+        const name = hit.key.slice(hit.key.indexOf(":") + 1);
+        if (use.imported && (confirmed.has(to.name) || declaredKeys.has(use.key) || !runtimePath(hit.path))) continue;
+        const review = use.imported && (partial ? "A partial view cannot establish unique import ownership" :
+          use.imported === "possible" ? "Conditional import needs review" :
+          !current(from) || !current(to) ? "An import needs current, clean checkouts" : null);
+        const ambiguous = matches.length > 1;
+        if (!ambiguous && !review) confirmed.add(to.name);
+        add({ from: from.name, to: to.name, kind: ambiguous || review ? "unresolved" : kindOf(hit.key), name: review || (ambiguous ? `Several repositories provide ${name}` : name), path: use.path, line: use.line });
       }
     }
+    for (const request of d.http?.requests ?? []) {
+      const matches = routes.get(request.key) ?? [];
+      const match = matches[0];
+      if (!match || (matches.length === 1 && (from === match.to || confirmed.has(match.to.name)))) continue;
+      const { to, operation } = match;
+      const reason = partial ? "A partial view cannot establish HTTP operation ownership" :
+        matches.length !== 1 ? "Multiple OpenAPI declarations match this HTTP request. Review routing" :
+        d.http?.incomplete || declared.get(to.name)!.http?.incomplete || !current(from) || !current(to) ? "HTTP evidence needs complete scans and current, clean checkouts" : null;
+      if (reason) {
+        for (const target of matches) if (target.to !== from) add({ from: from.name, to: target.to.name, kind: "unresolved", name: reason, path: request.path, line: request.line });
+        continue;
+      }
+      add({ from: from.name, to: to.name, kind: "unresolved", http: "literal",
+        name: `Possible HTTP ${request.method} consumer. Check the route in ${basename(operation.path)}:${operation.line}`, path: request.path, line: request.line });
+    }
   }
-  const byService = new Map<string, string>();
+  const byService = new Map<string, Set<string>>();
+  const qualified = new Set<string>();
+  const alias = (id: string, repo: string): void => {
+    const key = id.toLowerCase();
+    if (!byService.has(key)) byService.set(key, new Set());
+    byService.get(key)!.add(repo);
+  };
   for (const r of repos) {
-    byService.set(basename(r.name).toLowerCase(), r.name);
-    for (const s of declared.get(r.name)!.services) byService.set(s.toLowerCase(), r.name);
+    const id = r.identity ?? r.name;
+    if (id.includes("/")) qualified.add(id.toLowerCase());
+    for (const s of [id, basename(id), ...declared.get(r.name)!.services]) alias(s, r.name);
   }
-  for (const c of traces?.calls ?? []) {
-    const from = byService.get(c.parent.toLowerCase());
-    const to = byService.get(c.child.toLowerCase());
-    if (from && to) add({ from, to, kind: "trace", name: `${c.parent} to ${c.child}`, path: traces!.file, line: 1 });
+  // A hidden checkout may publish the same catalogue alias under an entirely different repository name.
+  // Never open it to settle the question. Require an exact repository identity for traces in a partial view.
+  const files = new Map<string, TraceSource[]>();
+  for (const source of traces) push(files, source.file, source);
+  for (const [path, sources] of files) {
+    const incomplete = (name: string, line: number): void => {
+      for (const { repo } of sources) add({ from: repo, to: repo, kind: "unresolved", name, path, line });
+    };
+    let calls: readonly TraceCall[];
+    try {
+      calls = sources[0]!.calls ?? readTraces(path, events && ((rows) => {
+        if (partial) {
+          if (!Array.isArray(rows) || rows.length) for (const { repo } of sources) add({ from: repo, to: repo, kind: "unresolved", name: "Event evidence needs a complete view of the connected sources", path: "event exports", line: 0 });
+        } else events.push({ path, owners: sources.map((s) => s.repo), rows });
+      }));
+    }
+    catch {
+      incomplete("Cannot read the configured trace file as a list of calls", 0);
+      if (events) events.push({ path, owners: [], rows: null });
+      continue;
+    }
+    for (const c of calls) {
+      const from = [...(byService.get(c.parent.toLowerCase()) ?? [])];
+      const to = [...(byService.get(c.child.toLowerCase()) ?? [])];
+      const line = c.line ?? 1;
+      const unqualified = partial && (!qualified.has(c.parent.toLowerCase()) || !qualified.has(c.child.toLowerCase()));
+      if (!unqualified && from.length === 1 && to.length === 1 && from[0] && to[0]) {
+        add({ from: from[0], to: to[0], kind: "trace", name: `${c.parent} to ${c.child}`, path, line });
+        continue;
+      }
+      const reason = !c.parent || !c.child ? "Trace row needs both parent and child service names" :
+        unqualified ? "Use owner/name for both trace services. This view cannot establish unique aliases" :
+        from.length > 1 || to.length > 1 ? "Ambiguous trace service name. Use owner/name or a unique catalogue name" : "Trace service has no matching connected repository";
+      if (to.length) {
+        for (const target of to) add({ from: from.length === 1 ? from[0]! : "", to: target, kind: "unresolved", name: reason, path, line });
+      } else if (from.length && c.child) {
+        for (const caller of from) add({ from: caller, to: "", kind: "unresolved", name: reason, path, line });
+      } else if (!c.parent || !c.child) incomplete(reason, line);
+    }
   }
-  return [...out.values()];
+  const rows = [...out.values()];
+  if (!routes.size) return rows;
+  const pair = (e: Edge) => e.from + "\0" + e.to;
+  const linked = new Set(rows.filter((e) => e.kind !== "unresolved").map(pair));
+  return rows.filter((e) => !e.http || !linked.has(pair(e)));
+}
+
+/** Confirmed edges only, for callers that do not consume uncertainty. */
+export function edgesBetween(repos: readonly RepoRef[], traces: { calls: readonly TraceCall[]; file: string } | null = null, given?: ReadonlyMap<string, Declared>): Edge[] {
+  return dependencyEvidence(repos, traces ? [{ ...traces, repo: "" }] : [], given).filter((e) => e.kind !== "unresolved");
 }
 
 export interface Owner {

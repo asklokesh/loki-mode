@@ -223,6 +223,10 @@ function executionOf(recorded: Execution["recorded"], repo: string): Execution {
     out.status = "stale";
     out.reason = `HEAD moved: recorded ${short(recorded.head_sha)}, now ${short(head)}`;
   }
+  else if (recorded.dirty) {
+    out.status = "stale";
+    out.reason = "the base, HEAD and checkout were not confirmed clean and stable throughout verification";
+  }
   else if (recorded.tree_sha256) {
     const now = treeDigest(repo) || null;
     out.current.tree_sha256 = now;
@@ -233,12 +237,12 @@ function executionOf(recorded: Execution["recorded"], repo: string): Execution {
       out.reason = "working tree differs from the tree the checks ran against";
     }
   }
-  else if (!recorded.dirty && dirty === false) out.status = "fresh";
-  else if (!recorded.dirty && dirty === true) {
+  else if (dirty === false) out.status = "fresh";
+  else if (dirty === true) {
     out.status = "stale";
     out.reason = "working tree modified since the checks ran";
   }
-  else out.reason = "same HEAD, but the checks ran on a dirty tree and no tree digest was recorded, so the tree cannot be compared";
+  else out.reason = "could not confirm the working tree";
   return out;
 }
 

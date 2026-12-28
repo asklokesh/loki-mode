@@ -1,7 +1,7 @@
 // SPEC-FIRST-INTENT: the intent card's acceptance criteria as an editable file, .loki/specs/<slug>.md.
 // L0: the model emits schema-checked JSON; this module only renders it and reads the edited file back.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { taskBlock } from "../engine10/types.ts";
 import { stripTemplate } from "./intent_card.ts";
@@ -255,7 +255,8 @@ export function parseSpec(text: string, file?: string): ParsedSpec {
 /** Reads and parses a spec file; the sha256 is over the exact bytes read. Throws SpecError (line 1 for an unreadable file). */
 export function loadSpecFile(path: string): LoadedSpec {
   let raw: string;
-  try { raw = readFileSync(path, "utf8"); } catch { throw new SpecError(1, "cannot read the spec file", path); }
+  try { raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path)); }
+  catch { throw new SpecError(1, "cannot read the spec file as UTF-8", path); }
   return { ...parseSpec(raw, path), sha256: sha256Hex(raw), path, raw };
 }
 
@@ -326,6 +327,20 @@ export function specBriefBlock(s: LoadedSpec | null | undefined): string | null 
     ...s.criteria.map((c) => `- ${c}`),
   ].join("\n");
 }
+
+/** Bind a run to the original specification, never a later edit of the user's file. */
+export function specSnapshot(runDir: string, sha: string): LoadedSpec | null {
+  try {
+    const path = join(runDir, "spec.snapshot.md");
+    if (!lstatSync(path).isFile()) return null;
+    const spec = loadSpecFile(path);
+    return spec.sha256 === sha ? spec : null;
+  } catch { return null; }
+}
+
+/** Match repeat work and ask every role about the same task, including the owner's criteria. */
+export const specRequest = (task: string, spec: LoadedSpec | null): string =>
+  spec ? `${task}\n\n${specBriefBlock(spec)}` : task;
 
 /** Additive receipt block; empty (key omitted, receipt hashes stay stable) unless a spec drove the run. */
 export function specReceiptBlock(env: NodeJS.ProcessEnv): { spec?: { path: string; sha256: string } } {

@@ -20,7 +20,7 @@ function Fact({ children, aside }: { children: React.ReactNode; aside?: React.Re
 
 function MergeRow({ m }: { m: MergeState }) {
   const behind = typeof m.behind === "number" && m.behind > 0 ? ` ${m.target} has ${m.behind} commit${m.behind === 1 ? "" : "s"} this branch does not.` : "";
-  if (m.state === true) return <Fact aside="no conflicts"><b>Merges into {m.target}.</b>{behind}</Fact>;
+  if (m.state === true) return <Fact><b>No conflicts with {m.target}.</b>{behind}</Fact>;
   if (m.state === false) {
     const shown = m.conflicts.slice(0, 5);
     return (
@@ -39,7 +39,7 @@ function PrRow({ url, draft, state, checking }: { url: string; draft: boolean | 
   if (!state) return <Fact aside={link}>{checking ? `Reading this pull request's state from ${at ?? "GitHub"}.` : at ? `Loki has not read this pull request on ${at}. It is read when this Hub's machine has a checkout of the repository and a key for that host.` : "Loki has not read this pull request's state from GitHub yet."}</Fact>;
   if (state.state === "merged") return <Fact aside={link}><b>Merged</b>{state.merged_at ? ` ${ago(state.merged_at)}` : ""}.</Fact>;
   if (state.state === "closed") return <Fact aside={link}><b>Closed without merging.</b></Fact>;
-  return <Fact aside={link}><b>Open{draft ? ", as a draft" : ""}.</b> Waiting for a person to review and merge it.</Fact>;
+  return <Fact aside={link}><b>Open{draft ? ", as a draft" : ""}.</b></Fact>;
 }
 
 /** Nothing to say (no merge record and no pull request): no part. */

@@ -295,11 +295,39 @@ this checkout and the others, with one pull request per repository. When a part
 changes an interface another repository uses, the work follows a fixed order:
 expand (add the new interface beside the old one), migrate each caller, contract
 (remove the old one). Which repository calls which is read from package
-manifests, OpenAPI and protobuf contracts, `catalog-info.yaml`, and a traces
-file connected with `loki knowledge add <folder> --traces <file>`; owners come
+manifests, OpenAPI and protobuf contracts, `catalog-info.yaml` and each trace
+file connected with `loki knowledge add <folder> --traces <file>`. Owners come
 from CODEOWNERS or the catalogue. The contract step gets a branch and a draft
 pull request of its own, because merging it before the callers are deployed
 would break them, and it waits while any caller has not migrated.
+
+Trace files are optional. Each file contains a JSON list of calls, for
+example `[{"parent":"shop/checkout","child":"price/api"}]`, or an object
+with the list in `data`. If both `price/api` and `stock/api` are connected,
+the short name `api` needs review. `loki knowledge sources` and the Hub's
+Service dependencies section show the evidence. Supply a qualified name or
+a unique catalogue name and check the map again. When a view or program
+includes only some connected repositories, use `owner/name` on both sides
+of the trace because an alias may also exist elsewhere. A configured file that
+cannot be read also needs review. An affected removal waits for the
+uncertainty to be resolved. An addition or an independent change can proceed
+through its usual checks.
+
+For an optional event report, use the same file with an array in
+`data` (empty for no calls) and an array in `events`. Each event describes a
+delivery already matched by your tracing system. Supply the `project` and
+`topic`, the exact repository names in `producer` and `consumer`, the full
+`producer_commit` and `consumer_commit` values, and `observed_at` in UTC with
+milliseconds. Connect the file to either endpoint. The export is operator
+input. Loki cannot authenticate it or confirm that other deliveries are absent.
+
+When a wide change is unsure, a recent report at both indexed commits can
+suggest which repositories to inspect. The request must include the entire
+topic as words, including any version and at least two meaningful terms.
+For example, “a cancelled order” matches `order.cancelled`. Check the event
+in Service dependencies or `loki knowledge sources`. A partial view, changed
+checkout, observation older than 24 hours or conflicting producer or project
+needs review. Event hints never select work, set order or authorize a release.
 
 Each repository keeps its own proof. A caller's lines are checked with the other
 repositories beside it, once with the old interface still there and once without

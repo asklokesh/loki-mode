@@ -7,7 +7,7 @@ import { compositeVerdict, dirNames, ID_RE, isObj, readJson, sha, text, type Rec
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import type { VerifyDeps } from "../engine10/verify_cmd.ts";
-import { type Facts, label, notCounted, openFindings, partsOf, readVerdict, type ProofBlock, proofBlock, type Verified } from "./label_gate.ts";
+import { type Facts, label, notCounted, openFindings, partsOf, readProof, readVerdict, type ProofBlock, proofBlock, type Verified } from "./label_gate.ts";
 
 // Composite receipt: one signed artifact over every child repo receipt of a workspace run.
 // Layout (written by `loki verify --seal-composite <run_dir>`): <run_dir>/composite.json next to integration.json,
@@ -171,7 +171,95 @@ export interface ProgramStep {
   owners: string[];
   proofs: { part: string; phase: string | null; verdict: string | null; receipt: string; receipt_sha256: string; /** the last rule's record in that receipt, null when it has none */ proof?: ProofBlock | null }[];
 }
+/** The signed statement keeps the exact commit vector with each observation. Local checkout paths and raw output stay on the machine. */
+export interface WorkspaceMember {
+  id: string; key: string; base: string; head: string; expanded?: string;
+}
+export interface WorkspaceObservation {
+  phase: "base" | "expanded" | "final" | "without" | "command" | "forward" | "reverse"; without?: string; step?: string;
+  commits: Record<string, string>; exit: number; output_sha256: string; result: "assertion" | "pass" | "unknown";
+}
+export interface WorkspaceEvidence {
+  name: string; revision: string; members: WorkspaceMember[]; command_sha256?: string;
+  /** Only an explicit, signed intent can authorize retrying a missing pull request after a crash. */
+  pull_requests?: boolean;
+  /** Project-level acceptance and inventory, evaluated before the additional joint checks. */
+  goal_verdict?: "VERIFIED" | "NOT_PROVEN" | "FAILED";
+  proof?: { script_sha256: string; assertion: string; essential: string[] };
+  compatibility?: { script_sha256: string; path_sha256: string; assertion: string; order: string[] };
+  observations: WorkspaceObservation[]; held?: string;
+}
+const shaOk = (s: string) => /^[a-f0-9]{64}$/.test(s);
+const retirementOf = (m: WorkspaceMember): string => `${m.key === "." ? "home" : m.key}~contract`;
+const MISSING_COMPATIBILITY = "the phased workspace needs fresh compatibility checks before and after each step";
+
+/** Build every serving state, including old consumers on the expanded API, then retrace each undo.
+ * The same pure schedule binds the runner and offline verifier to the exact ordered step names. */
+export function compatibilityPath(members: WorkspaceMember[], order: readonly string[]) {
+  const changed = members.filter((m) => m.base !== m.head), expanded = changed.filter((m) => m.expanded);
+  const count = changed.length + expanded.length;
+  if (!expanded.length || !Array.isArray(order) || order.length !== count || new Set(order).size !== count) return null;
+  const at = new Map(order.map((name, i) => [name, i]));
+  if (changed.some((m) => (at.get(m.key) ?? count) >= changed.length) ||
+      expanded.some((m) => at.get(m.key)! >= expanded.length || (at.get(retirementOf(m)) ?? -1) < changed.length)) return null;
+  const steps = new Map(changed.map((m) => [m.key, { id: m.id, sha: m.expanded ?? m.head }]));
+  for (const m of expanded) steps.set(retirementOf(m), { id: m.id, sha: m.head });
+  if (steps.size !== count) return null;
+  const commits = Object.fromEntries(members.map((m) => [m.id, m.base]));
+  const forward = [{ phase: "forward" as const, step: undefined as string | undefined, commits }];
+  for (const name of order) {
+    const next = steps.get(name)!;
+    forward.push({ phase: "forward", step: name, commits: { ...forward.at(-1)!.commits, [next.id]: next.sha } });
+  }
+  const reverse = order.map((_, i) => ({ phase: "reverse" as const, step: order[count - 1 - i], commits: forward[count - 1 - i]!.commits }));
+  return [...forward, ...reverse];
+}
+
+/** Check identities before preparing any detached checkouts. */
+export function workspaceMembersHold(w: WorkspaceEvidence): string | null {
+  const gitOk = (s: string) => /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(s);
+  if (!w.name || !shaOk(w.revision) || !w.members.length || new Set(w.members.map((m) => m.id)).size !== w.members.length ||
+      new Set(w.members.map((m) => m.key)).size !== w.members.length || !w.members.some((m) => m.key === ".") ||
+      w.members.some((m) => !m.id || !m.key || !gitOk(m.base) || !gitOk(m.head) || (m.expanded !== undefined && (!gitOk(m.expanded) || m.base === m.head || m.expanded === m.base || m.expanded === m.head)))) return "the workspace identities or commits are incomplete";
+  return null;
+}
+/** Recompute the gate from signed rows. A successful shell command alone is only a regression check. */
+export function workspaceHold(w: WorkspaceEvidence): string | null {
+  const malformed = w.held || workspaceMembersHold(w);
+  if (malformed) return malformed;
+  let i = 0;
+  const saw = (phase: WorkspaceObservation["phase"], without?: string, transition?: { step?: string; commits: Record<string, string> }): boolean => {
+    const r = w.observations[i++], red = phase === "base" || phase === "without";
+    const test = transition ? w.compatibility : w.proof;
+    if (phase !== "command" && test) {
+      const marker = `${red ? "FAIL" : "PASS"} ${test.assertion}`;
+      if (!["", "\n", "\r\n"].some((end) => r?.output_sha256 === sha(JSON.stringify([marker + end, ""])))) return false;
+    }
+    return !!r && r.phase === phase && r.without === without && r.step === transition?.step && r.exit === (red ? 1 : 0) && r.result === (red ? "assertion" : "pass") &&
+      shaOk(r.output_sha256) && Object.keys(r.commits).length === w.members.length && w.members.every((m) =>
+        r.commits[m.id] === (transition ? transition.commits[m.id] : phase === "base" || m.id === without ? m.base : phase === "expanded" ? m.expanded ?? m.head : m.head));
+  };
+  if (w.proof) {
+    const { script_sha256, assertion, essential } = w.proof;
+    if (!shaOk(script_sha256) || !assertion || !Array.isArray(essential) || !essential.length || new Set(essential).size !== essential.length || !w.members.some((m) => m.base !== m.head)) return "the workspace proof lacks a changed candidate or a fixed assertion";
+    if (!saw("base")) return "the workspace base did not fail the expected assertion";
+    if (w.members.some((m) => m.expanded) && !saw("expanded")) return "the workspace assertion failed before the old contract was removed";
+    if (!saw("final")) return "the workspace assertion did not pass on the final commits";
+    for (const id of essential) if (!w.members.some((m) => m.id === id && m.head !== m.base) || !saw("without", id)) return `the workspace assertion did not show that the change to ${id} was needed`;
+  }
+  if (w.command_sha256 !== undefined && (!shaOk(w.command_sha256) || !saw("command"))) return "the workspace integration command did not pass on the final commits";
+  if (w.compatibility !== undefined) {
+    const { script_sha256, path_sha256, assertion, order } = w.compatibility;
+    const path = compatibilityPath(w.members, order);
+    if (!path || !w.proof || !shaOk(script_sha256) || !shaOk(path_sha256) || typeof assertion !== "string" || !assertion || assertion !== assertion.trim() || /[\r\n\0]/.test(assertion) || assertion.length > 256)
+      return "the compatibility check or delivery order is incomplete";
+    for (const r of path) if (!saw(r.phase, undefined, r)) return `compatibility not shown ${r.step ? "after " + (r.phase === "reverse" ? "undoing " : "") + r.step : "at the starting revisions"}`;
+  }
+  if (w.observations.length !== i) return "unexpected workspace evidence";
+  return w.members.some((m) => m.expanded) && !w.compatibility ? MISSING_COMPATIBILITY : null;
+}
 export interface ProgramComposite {
+  workspace?: WorkspaceEvidence;
   schema: typeof PROGRAM_COMPOSITE_SCHEMA;
   run_id: string;
   goal_sha256: string;
@@ -184,23 +272,64 @@ export interface ProgramComposite {
   label_definition_version: number;
 }
 /** Why the statement is not VERIFIED, from its own rows; [] when it is. */
-export function programHolds(c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests">): string[] {
+export function programHolds(c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests" | "workspace">): string[] {
   const out = c.steps.filter((s) => s.label !== "VERIFIED").map((s) => `${s.title} is ${labelWords(s.label)}`);
   if (c.steps.length === 0) out.push("no repository was changed");
   for (const s of c.steps) if (s.proofs.length === 0) out.push(`${s.title} has no proof of its own`);
   for (const s of c.steps) for (const p of s.proofs) if (p.verdict !== "VERIFIED") out.push(`the proof of part ${p.part} in ${s.title} is ${typeof p.verdict === "string" ? labelWords(p.verdict) : "not judged"}`);
     else if (p.proof !== undefined) { const why = notCounted(p); if (why) out.push(`the proof of part ${p.part} in ${s.title} is not counted: ${why}`); }
-  for (const t of c.interface_tests) if (!t.passed) out.push(`${t.line} did not pass with ${t.needs.join(" and ")} side by side`);
+  for (const t of c.interface_tests) if (t.passed !== true) out.push(`${t.line} did not pass with ${t.needs.join(" and ")} side by side`);
   const changed = new Set(c.steps.map((s) => s.name));
+  if (c.workspace) {
+    if (changed.size !== c.steps.length) out.push("a workspace delivery step was repeated");
+    const w = c.workspace, hold = workspaceHold(w);
+    if (hold) out.push(hold);
+    if (w.goal_verdict !== "VERIFIED") out.push("the full goal has not been proven");
+    const parts = new Set<string>(), files = new Set<string>(), hashes = new Set<string>();
+    for (const p of c.steps.flatMap((s) => s.proofs)) {
+      if (!p.part || !p.receipt || !p.receipt_sha256 || !p.proof || parts.has(p.part) || files.has(p.receipt) || hashes.has(p.receipt_sha256))
+        out.push("each workspace part needs its own receipt and proof");
+      parts.add(p.part); files.add(p.receipt); hashes.add(p.receipt_sha256);
+    }
+    const byKey = new Map(w.members.map((m) => [m.key, m]));
+    if (w.compatibility && (!Array.isArray(w.compatibility.order) || w.compatibility.order.length !== c.steps.length || c.steps.some((s, i) => s.name !== w.compatibility!.order[i])))
+      out.push("the compatibility checks used a different delivery order");
+    const retire = new Map(w.members.filter((m) => m.expanded).map((m) => [retirementOf(m), m]));
+    for (const t of c.interface_tests) {
+      if (!t.line || !t.needs.length || t.needs.some((n) => !byKey.has(n) && !retire.has(n)) || new Set(t.needs).size !== t.needs.length)
+        out.push("an interface check names a missing or repeated service");
+    }
+    const checksTogether = (key: string) => c.interface_tests.some((t) => t.passed === true && t.needs.includes(key) &&
+      t.needs.some((n) => n !== key && byKey.has(n) && (changed.size === 1 || changed.has(n))));
+    let retiring = false;
+    for (const step of c.steps) {
+      const m = byKey.get(step.name), removal = retire.get(step.name);
+      if (m && retiring) out.push(`the contract was retired before ${m.id} migrated`);
+      if (removal) retiring = true;
+      if (step.head !== (m?.expanded ?? m?.head ?? removal?.head) || !step.head)
+        out.push(`the workspace did not check the recorded head of ${step.name}`);
+    }
+    for (const m of w.members) {
+      if ((m.base !== m.head) !== changed.has(m.key)) out.push(`the delivery step for ${m.id} differs from the workspace change`);
+      if (!!m.expanded !== changed.has(retirementOf(m))) out.push(`the contract step of ${m.id} differs from its recorded commits`);
+      if (m.expanded && !w.proof) out.push(`the expanded version of ${m.id} needs an observed check before retirement`);
+      if (changed.has(m.key) && !w.proof?.essential.includes(m.id) && !checksTogether(m.key))
+        out.push(`${m.key} has no passing check with another workspace member`);
+    }
+  }
   const covered = (e: { from: string; to: string }): boolean => c.interface_tests.some((t) => t.needs.includes(e.from) && t.needs.includes(e.to));
-  const open = c.calls.filter((e) => changed.has(e.from) && changed.has(e.to) && !covered(e)).map((e) => `no check ran with ${e.from} and ${e.to} side by side, and ${e.from} uses ${e.name}`);
+  const removals = new Set(c.steps.filter((s) => s.name.endsWith("~contract") || s.proofs.some((p) => p.phase === "contract"))
+    .map((s) => s.name === "home~contract" ? "." : s.name.replace(/~contract$/, "")));
+  for (const e of c.calls) if (e.kind === "unresolved" && removals.has(e.to))
+    out.push(`review the dependencies of ${e.to} before removing the old interface. ${e.name} (${e.path}${e.line ? `:${e.line}` : ""})`);
+  const open = c.calls.filter((e) => e.kind !== "unresolved" && changed.has(e.from) && changed.has(e.to) && !covered(e)).map((e) => `no check ran with ${e.from} and ${e.to} side by side, and ${e.from} uses ${e.name}`);
   return [...out, ...new Set(open)];
 }
-const programWord = (c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests">): "VERIFIED" | "NOT_PROVEN" | "FAILED" => {
+const programWord = (c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests" | "workspace">): "VERIFIED" | "NOT_PROVEN" | "FAILED" => {
   if (programHolds(c).length === 0) return "VERIFIED";
   return c.steps.length > 0 && c.steps.some((s) => s.label !== "FAILED") ? "NOT_PROVEN" : "FAILED";
 };
-export const programVerdict = (c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests">): ProgramComposite["verdict"] => label(programWord(c), partsOf(c.steps.flatMap((s) => s.proofs)));
+export const programVerdict = (c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests" | "workspace">): ProgramComposite["verdict"] => label(programWord(c), partsOf(c.steps.flatMap((s) => s.proofs)));
 /** The statement as it is written: hashed, and signed with the key every receipt of this machine is signed with. */
 export function sealProgramComposite(body: Omit<ProgramComposite, "schema" | "verdict" | "label_definition_version">): Record<string, unknown> & ProgramComposite {
   const full: ProgramComposite = { schema: PROGRAM_COMPOSITE_SCHEMA, ...body, verdict: programVerdict(body), label_definition_version: LABEL_DEFINITION_VERSION };
@@ -216,9 +345,29 @@ function verifyProgramComposite(path: string, receipt: Record<string, unknown>, 
   const c = receipt as unknown as ProgramComposite;
   const bad = (reason: string) => ({ problem: { verdict: "TAMPERED" as const, reason: `composite: ${reason}` }, verdict: "FAILED" });
   if (!programShapeOk(c)) return bad("body malformed");
-  const expect: string = c.steps.some((s) => s.proofs.some((p) => p.proof !== undefined)) ? programVerdict(c) : programWord(c); // a statement sealed before its rows recorded their proof is read by the rule it was sealed under
-  if (c.verdict !== expect) return bad(`recorded verdict ${text(c.verdict, 20)} differs from its own rows (${expect})`);
-  let missing = 0, finding = false; // finding: a receipt it names leaves a reviewer finding open
+  if (c.workspace !== undefined) {
+    try {
+      if (!isObj(c.workspace) || !Array.isArray(c.workspace.members) || !Array.isArray(c.workspace.observations)) return bad("workspace malformed");
+      if (c.rollback_order.length !== c.steps.length || c.rollback_order.some((name, i) => name !== c.steps[c.steps.length - 1 - i]!.name)) return bad("rollback order does not reverse delivery");
+      workspaceHold(c.workspace);
+    } catch { return bad("workspace malformed"); }
+  }
+  let expect: string;
+  try {
+    // Older, non-workspace statements may predate proof blocks.
+    expect = c.workspace || c.steps.some((s) => s.proofs.some((p) => p.proof !== undefined)) ? programVerdict(c) : programWord(c);
+  } catch { return bad("body malformed"); }
+  // An older signed expansion can be intact while lacking intermediate checks. Keep its historical
+  // signature readable, report NOT_PROVEN today and never excuse another missing or inconsistent row.
+  if (c.verdict !== expect) {
+    const holds = programHolds(c);
+    if (!c.workspace || c.workspace.held !== undefined || c.workspace.compatibility !== undefined ||
+        c.verdict !== "VERIFIED" || expect !== "NOT_PROVEN" || holds.length !== 1 || holds[0] !== MISSING_COMPATIBILITY ||
+        label("VERIFIED", partsOf(c.steps.flatMap((s) => s.proofs))) !== c.verdict)
+      return bad(`recorded verdict ${text(c.verdict, 20)} differs from its own rows (${expect})`);
+  }
+  // Older statements can have an intact signature and no proof to count today.
+  let missing = 0, unproven = openFindings(c).length > 0;
   for (const p of c.steps.flatMap((s) => s.proofs)) {
     let bytes: Buffer;
     try {
@@ -228,17 +377,23 @@ function verifyProgramComposite(path: string, receipt: Record<string, unknown>, 
       continue;
     }
     if (sha(bytes) !== p.receipt_sha256) return bad(`the receipt of part ${text(p.part, 80)} does not match its recorded hash (swapped or edited)`);
-    const own = readJson(join(dirname(path), p.receipt));
+    // Parse the exact bytes just measured, even if another process replaces the file now.
+    let own: unknown;
+    try { own = JSON.parse(bytes.toString("utf8")); } catch { return bad("a child receipt is not JSON"); }
     if (!isObj(own) || (own["verdict"] !== p.verdict && readVerdict(own).verdict !== p.verdict)) return bad(`the receipt of part ${text(p.part, 80)} does not say ${text(p.verdict, 20)}`);
     if (jsonTooDeep(own) || (own["receipt_sha256"] !== undefined && rh(own) !== own["receipt_sha256"])) return bad(`the receipt of part ${text(p.part, 80)} does not recompute to its own hash`);
-    if (openFindings(own).length > 0) finding = true;
+    if (((c.workspace || p.proof !== undefined) && canonicalJson(readProof(own)) !== canonicalJson(readProof(p))) ||
+        (c.workspace && c.verdict === "VERIFIED" && readVerdict(own).verdict !== "VERIFIED"))
+      return bad(`the proof of part ${text(p.part, 80)} differs from its receipt`);
+    if (!p.proof || readVerdict(own).verdict !== "VERIFIED") unproven = true;
   }
-  return { problem: missing > 0 ? { verdict: "UNCHECKED", reason: `composite: ${missing} of the receipts it names ${missing === 1 ? "is" : "are"} not on this machine` } : null, verdict: finding ? label(expect as string, { children: [] }) : expect };
+  return { problem: missing > 0 ? { verdict: "UNCHECKED", reason: `composite: ${missing} of the receipts it names ${missing === 1 ? "is" : "are"} not on this machine` } : null, verdict: unproven ? label(expect, { children: [] }) : expect };
 }
 export function programCompositeLines(c: ProgramComposite): string[] {
   return [
-    `Composite statement: ${labelWords(text(c.verdict, 20))} over ${c.steps.length} pull request${c.steps.length === 1 ? "" : "s"}, in merge and deploy order`,
+    `Composite statement: ${labelWords(text(c.verdict, 20))} over ${c.steps.length} change${c.steps.length === 1 ? "" : "s"}, in merge and deploy order`,
     ...c.steps.map((s, i) => `  ${i + 1}. ${text(s.title, 120)}: ${text(s.branch, 80)} at ${text(s.head, 12)}: ${labelWords(text(s.label, 20))}${s.owners.length > 0 ? `; owned by ${s.owners.map((o) => text(o, 60)).join(" ")}` : ""}`),
+    ...(c.workspace ? [`  Workspace ${text(c.workspace.name, 80)}: ${c.workspace.members.length} repositories, ${c.workspace.observations.length} recorded checks`] : []),
     `  Roll back in this order: ${c.rollback_order.map((n) => text(c.steps.find((s) => s.name === n)?.title ?? n, 120)).join(", then ")}`,
     ...programHolds(c).map((h) => `  Held: ${text(h, 240)}`),
   ];

@@ -4,7 +4,7 @@ import { RepoUnknown, Shell } from "./components/Shell";
 import { Button, Dialog, toast, useMedia } from "./components/Controls";
 import { ErrorNote, FactList, Loading } from "./components/Status";
 import { Home } from "./components/Home";
-import { authToken, getService, getWorkCaps, signOut } from "./api";
+import { authToken, getService, getWorkCaps, scopedSignIn, signOut } from "./api";
 import { recentWork, useAfterContent, useAsks, useData, useDoor, readGoals, useGoals, useNeeds, useRepoKnown, useSide, useStops, useTenancy, useViewer } from "./lib/data";
 import { MEDIA, useLive } from "./lib/touch";
 import { goalTitle, mayAdminister, releaseLine, repoName, runKey, runTitle, tabTitle, TITLES, VIEWS, type ListView, type View } from "./lib/model";
@@ -83,7 +83,7 @@ function useWarmParts(drawn: boolean): void {
 export function App() {
   const d = useData();
   // the shell's own reads (release, start rights, runners, views, stops) and the warming of parts come after the page's content
-  const later = useAfterContent(!d.loading && !d.signedOut && !d.forbidden);
+  const later = useAfterContent(!d.loading && !d.signedOut && !d.forbidden && !d.accessChanged);
   useWarmParts(later);
   const route = useRoute();
   const { me, theme, setTheme, toggleTheme, density, setDensity } = useViewer();
@@ -101,9 +101,9 @@ export function App() {
   };
   useLive(readRelease, 3_600_000, later);
   // may this viewer start work here? read once; an older server (or a failed read) says nothing, and Start is drawn as before
-  const [canStart, setCanStart] = useState(true);
+  const [canStart, setCanStart] = useState(() => !scopedSignIn());
   const canStartRef = useRef(true); canStartRef.current = canStart;
-  useEffect(() => { if (!later) return; let live = true; getWorkCaps().then((c) => { if (live) setCanStart(c?.start !== false); }, () => undefined); return () => { live = false; }; }, [later]);
+  useEffect(() => { if (!later) return; let live = true; getWorkCaps().then((c) => { if (live) setCanStart(c?.start ?? !scopedSignIn()); }, () => undefined); return () => { live = false; }; }, [later]);
   const [newOpen, setNewOpenRaw] = useState(false);
   const setNewOpen = (v: boolean): void => { if (!v || canStartRef.current) setNewOpenRaw(v); };
   const [newRepo, setNewRepo] = useState<string | null>(null); // a repository page's "Hand in work" names its repository for the dialog
@@ -185,7 +185,7 @@ export function App() {
   const selRow = sel ? d.runs.find((r) => runKey(r) === sel) ?? null : null;
   const hub = route.hub === "goals" ? null : route.hub ?? null; // a goal opens beside its list, as a piece of work does
   const page = d.signedOut ? "Sign in" : hub === "repo" ? route.repo ?? HUB_TITLES.repo : hub ? HUB_TITLES[hub] : menu === "work" ? "Work" : TITLES[listView];
-  useEffect(() => { document.title = tabTitle(needs, page); }, [needs, page]);
+  useEffect(() => { document.title = d.signedOut ? tabTitle(0, "Sign in") : d.accessChanged || d.forbidden ? "Loki Hub" : tabTitle(needs, page); }, [needs, page, d.accessChanged, d.signedOut, d.forbidden]);
   // The door (GET /auth/door) is read only where it is drawn: a tab that is signed out, the sign-in page, the first-visit set-up. Questions other browsers and computers ask wait here for an answer.
   const door = useDoor(d.signedOut || route.hub === "signin" || route.hub === "setup");
   const asks = useAsks(!d.loading && !d.signedOut && !d.restarting, route.hub === "connect" ? route.code ?? null : null);
@@ -196,6 +196,7 @@ export function App() {
 
   if (route.hub === "join" && route.code) return alone(<Join token={route.code} />);
   if (route.hub === "link" && route.code) return alone(<LinkIn token={route.code} />);
+  if (d.accessChanged && !d.signedOut) return alone(<NoRights changed />);
   // No answer, 502 and 503 are the Hub starting again: that page comes back by itself and nobody is signed out for it.
   if ((d.restarting && d.runs.length === 0) || door.restarting) return alone(<Restarting />);
   if (d.forbidden) return alone(<NoRights role={me?.role ?? null} org={me?.org_name ?? me?.org ?? null} />);

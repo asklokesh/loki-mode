@@ -2,6 +2,7 @@
 // (missing/unreadable is an empty plan, never a crash). NO-LIMITS (#827): every plan line reaches the implementer (planForBrief); 10 lines only with LOKI_E10_DEFAULT_BUDGETS=1.
 import { readEvents } from "../events.ts";
 import { fullSpecText } from "../../util/spec_file.ts"; import { safeGit } from "../../util/safe_git.ts";
+import { orderContextBlock } from "../../util/context_pack.ts";
 import { preflightBriefBlock } from "../../features/issue_preflight.ts";
 import { stderrIsTty } from "../../util/term_width.ts";
 import { wallOnLeanOn } from "../../util/wall_knobs.ts";
@@ -301,7 +302,7 @@ export const planStage: Stage = {
     { const known = [...new Set([...relevantFiles, ...(readUnderstand(ctx.runDir)?.files ?? [])])].slice(0, 200); if (known.length) process.env[GUIDANCE_PATHS_ENV] = JSON.stringify(known); } // RELEASE A: the plan session reads CLAUDE.md and AGENTS.md on the path to the files it is given and the understand call named (runner/providers.ts projectGuidanceRead)
     const session = await ctx.sessions.run({
       stage: "plan",
-      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + preflightBriefBlock(prior.intake).map((b) => `\n\n${b}`).join(""),
+      brief: buildPlanBrief(task, relevantFiles, outputPath, join(ctx.runDir, PLAN_SCOPE_FILE), cardOn, true, true, understoodAssumptions(prior.intake, und.data) ?? prior.intake?.assumptions, issueAcceptanceOf(prior.intake).length > 0) + [...preflightBriefBlock(prior.intake), ...orderContextBlock(ctx.runDir, prior.intake)].map((b) => `\n\n${b}`).join(""),
       tier: "fast",
       iterationId,
       limitS: planStage.limitS,

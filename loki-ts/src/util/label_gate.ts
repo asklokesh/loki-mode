@@ -15,7 +15,13 @@ export type Verified = "VERIFIED" & { readonly [minted]: true };
 export const READINGS = ["old-test", "own-test", "own-step", "separate-step", "wall", "task-check", "app-script", "scan"] as const;
 export type Reading = (typeof READINGS)[number];
 
+export interface ProofObligation {
+  source: string; owner: string; counterexample: string;
+  observation: string | null; unresolved?: string;
+}
 export interface Candidate {
+  /** A check of the requested behavior, with the actual counterexample it was run against. */
+  obligations?: ProofObligation[];
   id: string;
   reading: Reading;
   /** Who wrote the check. old: it was there before the change and the change did not touch it. separate: a session that did not write the change. task: the task itself. */
@@ -24,7 +30,7 @@ export interface Candidate {
   before: "assertion" | "missing name" | "crash" | "timeout" | "pass" | "not run";
   standin: "assertion" | "passes" | "looks" | "did not run" | "not supported" | "not needed";
   /** How it ended on the change. not there: it passed on the change in the checkout, and not in the folder of the run without it, or not without what the change made up beside it. */
-  after: "pass" | "fail" | "not there" | "not run";
+  after: "pass" | "fail" | "not there" | "not run" | "case unconfirmed" | "inputs unconfirmed" | "unsupported case";
   /** The statement that failed, and the line of the check it stands on. */
   statement: { text: string; line: number } | null;
   /** The names the failure rests on: `kept` is declared by the code before the change or written as a code name by the task, `invented` is neither. `beside`: a kept
@@ -83,6 +89,9 @@ const STANDIN_WHY: Readonly<Record<Candidate["standin"], string>> = {
   "not supported": "the names it needs cannot be given a stand-in in its language",
 };
 const AFTER_WHY: Readonly<Record<Candidate["after"], string>> = {
+  "case unconfirmed": "Loki could not confirm that the same individual test failed before and passed after the change while still reaching the original check",
+  "inputs unconfirmed": "Loki could not confirm that the test setup and expected result were independent of the change",
+  "unsupported case": "this runner cannot confirm individual test results for this comparison",
   pass: "",
   fail: "it does not pass on the change",
   "not there": "it does not pass on the change in the folder of the run without it, with what the change made up beside it taken out",
@@ -110,7 +119,7 @@ export function showsNot(c: Candidate): string {
   if (c.before !== "assertion") return BEFORE_WHY[c.before] ?? "how it ended without the change is not known";
   if (c.standin !== "assertion" && c.standin !== "not needed") return STANDIN_WHY[c.standin] ?? "how it ended with stand-ins is not known";
   const kept = c.rests_on?.kept ?? [], beside = c.rests_on?.beside ?? [], invented = c.rests_on?.invented ?? [];
-  if (c.author !== "old" && c.author !== "task" && invented.length > 0) return `it rests on ${invented.join(", ")}, which the change made up and the task does not name`;
+  if (c.author !== "old" && c.author !== "task" && invented.length > 0) return `Loki could not trace ${invented.join(", ")} to an earlier declaration or a name in the task. The check may rely on a name the change made up`;
   if (c.author !== "task" && kept.length === 0 && beside.length > 0) return `it rests on ${beside.join(", ")}, and that says nothing of what was asked`;
   if (independent) return "";
   if (c.author !== "change") return "who wrote it is not known";
@@ -127,12 +136,26 @@ function openWhy(open: readonly string[], standing: readonly Candidate[]): strin
 /** The rule: the first check that stands, or why none does. Pure. */
 export function proofStands(cs: readonly Candidate[]): { ok: boolean; by: string | null; why: string } {
   if (cs.length === 0) return { ok: false, by: null, why: "no check was run both without the change and with it" };
-  const read = cs.map((c) => ({ id: c.id, why: whyNot(c) }));
+  const read = cs.map((c) => {
+    const why = whyNot(c), other = c.rests_on?.beside;
+    // A passing baseline can also identify the unrelated API the check exercised.
+    const detail = c.before === "pass" && other?.length && !c.rests_on?.kept.length
+      ? `. It rests on ${other.join(", ")}, and that says nothing of what was asked` : "";
+    // The comparison can be incomplete even when the stand-in already removed the failure.
+    const standin = c.before === "assertion" && c.standin === "looks" && (c.after === "case unconfirmed" || c.after === "inputs unconfirmed")
+      ? ". The failure also disappeared with a stand-in that only looks like the change" : "";
+    return { id: c.id, why: why + detail + standin };
+  });
   const by = read.find((r) => r.why === ""), standing = cs.filter((c) => whyNot(c) === ""), measured = standing.flatMap((c) => (Array.isArray(c.unentered) ? [[...c.unentered, ...(Array.isArray(c.left) ? c.left.map((x) => x.fn) : [])]] : [])), open = [...new Set(measured[0] ?? [])].filter((b) => measured.every((l) => l.includes(b))), named = standing.flatMap((c) => (Array.isArray(c.unasked) ? [c.unasked] : [])), skipped = [...new Set(named[0] ?? [])].filter((n) => named.every((l) => l.includes(n))); // a branch one outside check enters is entered, and a function one of them calls is asked
   if (by && open.length > 0) return { ok: false, by: null, why: openWhy(open, standing) };
   if (by && skipped.length > 0) return { ok: false, by: null, why: `the request asks for ${skipped.slice(0, 3).join(", ")}${skipped.length > 3 ? ` and ${skipped.length - 3} more` : ""}, which the change leaves as before, and no check from outside the session that wrote the change calls ${skipped.length > 1 ? "them" : "it"}` };
   const besides = standing.flatMap((c) => (Array.isArray(c.alike) ? [c.alike] : [])), alike = [...new Set(besides[0] ?? [])].filter((n) => besides.every((l) => l.includes(n)));
   if (by && alike.length > 0) { const free = alike.filter((n) => standing.some((c) => Array.isArray(c.undecided) && c.undecided.includes(n))), not = alike.filter((n) => !free.includes(n)); return { ok: false, by: null, why: not.length > 0 ? `No check tells this change from one that ${not.join(", or from one that ")}. Add a value where they differ.` : `The request does not say whether this change is right or one that ${free.join(", or one that ")}, and no check tells them apart.` }; }
+  if (standing.some((c) => c.obligations !== undefined && (!Array.isArray(c.obligations) || c.obligations.some((o) => ![o?.source, o?.owner, o?.counterexample, o?.unresolved ?? o?.observation].every((s) => typeof s === "string" && s.trim()))))) return { ok: false, by: null, why: "An obligation has no observation or explanation." };
+  const obligations = standing.flatMap((c) => c.obligations ?? []);
+  if (obligations.some((o) => o.unresolved !== undefined && o.observation !== null)) return { ok: false, by: null, why: "An obligation has inconsistent evidence." };
+  const missing = obligations.find((o) => o.unresolved && !obligations.some((w) => w.source === o.source && w.counterexample === o.counterexample && !w.unresolved && !!w.observation));
+  if (missing) return { ok: false, by: null, why: missing.unresolved + ' Requested by "' + missing.source + '".' };
   const unread = [...new Set(standing.flatMap((c) => (Array.isArray(c.unread) ? c.unread : [])))];
   if (by && measured.length === 0 && standing.some((c) => c.unentered === null)) return { ok: false, by: null, why: `${by.id} fails without the change and passes with it, but Loki could not measure whether it enters every branch the change adds${unread.length > 0 ? ` (${unread.slice(0, 3).join("; ")})` : ""}` };
   if (by) return { ok: true, by: by.id, why: `${by.id} fails without the change on what it checks and passes with it` };

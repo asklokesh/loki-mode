@@ -26,14 +26,14 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy environments` | What is in preview, staging and production of each target |
 | `loki deploy to` | Move a build to preview, staging or production |
 | `loki deploy yes` | Say yes to a target, by a named person |
-| `loki deploy program` | Deploy a change across repositories in its order, or take it back in reverse |
+| `loki deploy program` | Review a change locally with --plan, deploy across repositories in order or roll back in reverse |
 | `loki deploy holds` | What a named person must answer for in a change |
 | `loki deploy approve` | Answer a hold, as the approver named for it |
 | `loki deploy accept` | Take a build that is held in an environment, by a named person with a reason |
 | `loki deploy secrets` | Values a deploy needs, kept outside every agent session |
 | `loki deploy plan` | What a deploy would change; it changes nothing |
 | `loki deploy database` | Create the database of an environment |
-| `loki deploy rollback` | Take the last deploy of an environment back, code and data |
+| `loki deploy rollback` | Try to restore the previous healthy build, then reverse any migrations Loki applied |
 | `loki deploy incident` | Link an incident to the build that caused it |
 | `loki deploy history` | Every deploy, check and rollback |
 | `loki deploy watch` | Say what looking after this app is doing now, or turn it on or off (asks the Hub) |

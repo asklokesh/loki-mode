@@ -25,6 +25,7 @@ import { withheldKey } from "../util/withheld.ts";
 import { installRoot, REPO_ROOT } from "../util/paths.ts";
 import { suggestWord } from "../cli/registry.ts";
 import { partialCostText } from "../engine10/output.ts";
+import { receiptDollars } from "../util/child_ledger.ts";
 import { armTimer } from "../engine10/types.ts";
 import { printForecast, readingFromGovernorJson, recordWindowDelta, type UsageReading } from "../contrib/forecast.ts";
 import { runnerIdentity, runnerReportsOn, startWorkerReports } from "../e10ext/runner_report.ts";
@@ -472,10 +473,7 @@ export function newestRecord(lokiDir: string, since: number): { verdict: string 
       }
       if (!best) continue;
       const d = JSON.parse(readFileSync(best.p, "utf8")) as { verdict?: unknown; base_sha?: unknown; head_sha?: unknown; cost?: { usd?: unknown; source?: unknown; partial_usd?: unknown; measured_sessions?: unknown; total_sessions?: unknown } };
-      const usd = d.cost?.usd;
-      const unmetered = d.cost?.source === "cli-invoker-unmetered";
-      const costUsd = !unmetered && typeof usd === "number" && Number.isFinite(usd) ? usd : null, c = d.cost, num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-      const partial = costUsd === null && !unmetered && num(c?.partial_usd) !== null && (num(c?.measured_sessions) ?? 0) > 0 ? { usd: num(c?.partial_usd) as number, measured: num(c?.measured_sessions) as number, total: Math.max(num(c?.total_sessions) ?? 0, num(c?.measured_sessions) as number) } : null;
+      const { costUsd, partial } = receiptDollars(d.cost);
       return {
         verdict: typeof d.verdict === "string" ? d.verdict : null,
         costUsd,
@@ -550,6 +548,7 @@ export async function handTo(fd: unknown, handed: Record<string, string>, gone: 
 }
 export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_ROOT, "bin", "loki")): QueueDeps["runner"] {
   return async (ref, opts) => {
+    if (opts.signal?.aborted) return { rc: 130, output: "Stopped before starting the queued work.", didWork: false };
     const since = Date.now();
     const argv = [bin, ...(opts.argv ?? [...queueStartArgs(ref, !!opts.pr), ...(opts.startFlags ?? [])])];
     // A per-issue worktree gets its own .loki so parallel runs never share run state (autonomy/loki refuses that).
@@ -564,6 +563,8 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
     // review 2 item 3: the group gets SIGTERM, then SIGKILL after a grace (LOKI_QUEUE_KILL_GRACE_SEC, default 20 s); after the SIGKILL the runner
     // stops waiting on the pipes (a process that left the group, or holds them in another session, cannot keep the worker), and the item timeout
     // stops the group as well. A process that started its own session (setsid) is outside the group and is not stopped.
+    let escalationDue = 0;
+    let escalation: ReturnType<typeof setTimeout> | undefined, releaseTimer: ReturnType<typeof setTimeout> | undefined;
     let gaveUp: Promise<void> = new Promise(() => {}), stopGroup = (): void => { proc.kill(); };
     if (opts.signal) {
       const graceMs = queueKillGraceMs((opts.env ?? process.env).LOKI_QUEUE_KILL_GRACE_SEC);
@@ -574,9 +575,10 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
         if (stopping) return;
         stopping = true;
         try { process.kill(-proc.pid, "SIGTERM"); } catch { proc.kill(); }
-        setTimeout(() => {
+        escalationDue = performance.now() + graceMs + 1000;
+        escalation = setTimeout(() => {
           try { process.kill(-proc.pid, "SIGKILL"); } catch { try { proc.kill("SIGKILL"); } catch { /* gone */ } }
-          setTimeout(release, 1000);
+          releaseTimer = setTimeout(release, 1000);
         }, graceMs);
       };
       if (opts.signal.aborted) stopGroup(); else opts.signal.addEventListener("abort", stopGroup, { once: true });
@@ -590,9 +592,19 @@ export function makeDefaultRunner(lokiDir: string, bin: string = resolve(REPO_RO
       return (got[k] += dec.decode());
     };
     const done = Promise.all([read(proc.stdout, process.stdout, "so"), read(proc.stderr, process.stderr, "se")]).then(async ([a, b]) => ({ so: a, se: b, rc: await proc.exited }));
-    const r0 = await Promise.race([done, gaveUp.then(() => ({ so: got.so, se: got.se, rc: proc.exitCode ?? 137 }))]);
+    const r0 = await Promise.race([done, gaveUp.then(() => ({ so: got.so, se: got.se, rc: proc.exitCode ?? 137 }))]).finally(async () => {
+      timer?.clear();
+      opts.signal?.removeEventListener("abort", stopGroup);
+      // A child can ignore TERM and close both pipes. Its leader ending is not proof the group stopped.
+      // Drain that group through the same bounded escalation, cancelling the timer as soon as it is gone.
+      while (escalation && performance.now() < escalationDue) {
+        try { process.kill(-proc.pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ESRCH") break; }
+        await new Promise(r => setTimeout(r, 50));
+      }
+      clearTimeout(escalation);
+      clearTimeout(releaseTimer);
+    });
     const { so, se } = r0, rc = r0.rc;
-    timer?.clear();
     const output = so + se;
     try {
       const logDir = join(lokiDir, "queue-logs");
@@ -979,8 +991,9 @@ export interface PartPrep { wt: string; runId: string; fetched: string; slice: s
 export async function preparePart(item: { id: string; ref: string; request: Record<string, unknown> | null }, lokiDir: string, env: NodeJS.ProcessEnv): Promise<PartPrep | { fail: string }> {
   const { PART_REF_RE, partOriginOk } = await import("../../../packages/control-plane/src/server/routes/queue.ts");
   const ir = await import("./issues_run.ts"), gi = await import("../util/group_integrate.ts"), { partRunEnv } = await import("../plan/driver.ts"), rq = item.request ?? {}, m = PART_REF_RE.exec(item.ref);
-  const issue = rq.issue as { title?: unknown; body?: unknown } | undefined, runId = rq.run_id, origin = rq.origin;
-  if (!m || !partOriginOk(origin) || typeof runId !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(runId) || typeof rq.slice !== "string" || typeof issue?.title !== "string" || typeof issue.body !== "string" || typeof rq.provider !== "string") return { fail: "not a part item this worker can run (its ref or request is malformed); not run" };
+  const { validOrderContext } = await import("../util/context_pack.ts");
+  const issue = rq.issue as { title?: unknown; body?: unknown; order_context?: unknown } | undefined, runId = rq.run_id, origin = rq.origin;
+  if (!m || !partOriginOk(origin) || typeof runId !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(runId) || typeof rq.slice !== "string" || typeof issue?.title !== "string" || typeof issue.body !== "string" || (issue.order_context !== undefined && !validOrderContext(issue.order_context, issue.title, m[2])) || typeof rq.provider !== "string") return { fail: "not a part item this worker can run (its ref or request is malformed); not run" };
   const bc = await import("../e10ext/budget_cap.ts"), limit = bc.parseCapUsd(rq.budget), ownLimit = bc.parseCapUsd(env.LOKI_BUDGET_LIMIT);
   if (rq.budget !== undefined && limit === null) return { fail: "the part's cost limit cannot be read; not run" };
   const names = gi.attemptNames(m[1]!, m[2]!, Number(m[3])), clone = join(lokiDir, "parts", createHash("sha256").update(origin).digest("hex").slice(0, 16));
@@ -1001,7 +1014,7 @@ export async function preparePart(item: { id: string; ref: string; request: Reco
   if (!idn.ok) return { fail: idn.error };
   let wt: string; try { wt = ir.makeWorktrees(clone, { managed: mb }).create(runId, fetched); } catch (e) { return { fail: `could not make the part's worktree: ${(e instanceof Error ? e.message : String(e)).split("\n")[0]}` }; }
   const file = join(mb.record, "parts", `${runId}.json`);
-  try { mkdirSync(join(mb.record, "parts"), { recursive: true }); writeFileSync(file, JSON.stringify({ title: issue.title, body: issue.body }, null, 2) + "\n"); } catch (e) { return { fail: `could not write the part's issue file: ${e instanceof Error ? e.message : String(e)}` }; }
+  try { mkdirSync(join(mb.record, "parts"), { recursive: true }); writeFileSync(file, JSON.stringify({ title: issue.title, body: issue.body, order_context: issue.order_context }, null, 2) + "\n"); } catch (e) { return { fail: `could not write the part's issue file: ${e instanceof Error ? e.message : String(e)}` }; }
   // what is left of the goal's cost limit, or this worker's own limit when that is lower
   const partEnv = { ...partRunEnv(bc.groupEnv({ ...idn.env }, limit === null ? 0 : Math.min(limit, ownLimit ?? limit)), { progId: `prog-${m[1]}`, key: m[1]!, provider: rq.provider }), [ir.PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file };
   return { wt, runId, fetched, slice: rq.slice, logName: `program-${m[1]}-${m[2]}-${m[3]}`, env: partEnv, origin, names, ident: ["-c", `user.name=${idn.name}`, "-c", `user.email=${idn.email}`], record: mb.record, git: mb.git };

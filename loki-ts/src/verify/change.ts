@@ -1,6 +1,7 @@
 // `loki verify [<base>]`: the change in this folder, merge-base(base, HEAD)..HEAD, checked by programs and written down as one verdict with its evidence
 // (.loki/verify/evidence.json and report.md). Exit: 0 VERIFIED, 1 CONCERNS, 2 BLOCKED, 3 it could not be completed, 64 usage. New file: it replaces
 // the shell verifier; engine10/verify_cmd.ts checks the signed receipt of a run, which is another question.
+import type { ChangeSearch } from "../engine10/stages/seal.ts";
 import { plainOf } from "../runner/crash.ts";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -12,11 +13,11 @@ import { lokiDir, REPO_ROOT } from "../util/paths.ts";
 import { getVersion } from "../version.ts";
 import { bootGate } from "./boot_gate.ts";
 import { onPath } from "./gate_run.ts";
-import { buildGate, dependencyGate, Findings, mockDataGate, secretGate, specGate, staticGate, testsGate, type Finding } from "./gates.ts";
+import { buildGate, dependencyGate, Findings, mockDataGate, secretGate, specBinding, specGate, staticGate, testsGate, type Finding } from "./gates.ts";
 import { CHANGE_HELP } from "./help.ts";
-import { recordLines, verificationRecord, type VerificationRecord } from "./record.ts";
+import { recordLines, treeDirty, verificationRecord, type VerificationRecord } from "./record.ts";
 
-const EXIT = { VERIFIED: 0, CONCERNS: 1, BLOCKED: 2, ERROR: 3, USAGE: 64 } as const;
+export const EXIT = { VERIFIED: 0, CONCERNS: 1, BLOCKED: 2, ERROR: 3, USAGE: 64 } as const;
 type Verdict = Verified | "CONCERNS" | "BLOCKED";
 
 const log = (m: string): void => void process.stderr.write(`[verify] ${m}\n`);
@@ -55,7 +56,7 @@ function parse(args: readonly string[]): Options | number {
     if (a === "--") break;
     if (a === "--base" || a === "--out" || a === "--block-on") {
       const v = args[++i];
-      if (!v) return usage(`${a} needs a value`);
+      if (!v || v.startsWith("--")) return usage(`${a} needs a value`);
       if (a === "--base") o.base = v;
       else if (a === "--out") o.out = v;
       else o.blockOn = v.toLowerCase().split(",").map((s) => s.trim()).filter(Boolean);
@@ -65,7 +66,6 @@ function parse(args: readonly string[]): Options | number {
     else if (a === "--explain") o.explain = true;
     else if (a === "--check-fresh") o.checkFresh = true;
     else if (a === "--hosted") o.hosted = true;
-    else if (a === "--allow-unsigned") continue; // about a run's receipt; a change has none
     else if (a.startsWith("-")) {
       err(`unknown option: ${a}`);
       process.stdout.write(CHANGE_HELP);
@@ -82,6 +82,7 @@ interface Diff {
   resolved: boolean;
   inGit: boolean;
   base: string;
+  baseTip: string;
   head: string;
   mergeBase: string;
   names: string[];
@@ -89,11 +90,12 @@ interface Diff {
   deletions: number;
 }
 
-const exists = (ref: string): boolean => git(["rev-parse", "--verify", "--quiet", ref]) !== null;
+const tip = (ref: string): string | null => git(["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"]);
+const exists = (ref: string): boolean => tip(ref) !== null;
 
 /** What a pull request would show: every commit since the branch left its base, whichever of origin/<base> and <base> is here. */
 function diffAgainst(base: string): Diff {
-  const d: Diff = { resolved: false, inGit: false, base, head: "", mergeBase: "", names: [], insertions: 0, deletions: 0 };
+  const d: Diff = { resolved: false, inGit: false, base, baseTip: "", head: "", mergeBase: "", names: [], insertions: 0, deletions: 0 };
   if (git(["rev-parse", "--is-inside-work-tree"]) === null) {
     log("not a git repository; diff base unresolved (inconclusive)");
     return d;
@@ -111,14 +113,15 @@ function diffAgainst(base: string): Diff {
     return d;
   }
   d.base = at;
-  d.mergeBase = git(["merge-base", at, "HEAD"]) ?? "";
+  d.baseTip = tip(at) ?? "";
+  d.mergeBase = d.baseTip && (git(["merge-base", d.baseTip, d.head]) ?? "");
   if (!d.mergeBase) {
     log(`no merge-base between ${at} and HEAD; diff base unresolved (inconclusive)`);
     return d;
   }
   const diff = ["-c", "diff.relative=false", "diff"];
-  d.names = (git([...diff, "--name-only", "-z", d.mergeBase, "HEAD"]) ?? "").split("\0").filter(Boolean); // -z: no name is put in quotes, so every file is found
-  for (const l of (git([...diff, "--numstat", d.mergeBase, "HEAD"]) ?? "").split("\n")) {
+  d.names = (git([...diff, "--name-only", "-z", d.mergeBase, d.head]) ?? "").split("\0").filter(Boolean); // -z: no name is put in quotes, so every file is found
+  for (const l of (git([...diff, "--numstat", d.mergeBase, d.head]) ?? "").split("\n")) {
     const [ins, del] = l.split("\t").map(Number);
     d.insertions += ins || 0;
     d.deletions += del || 0;
@@ -130,8 +133,11 @@ function diffAgainst(base: string): Diff {
 
 const usualBase = (): string => ["main", "master"].find((b) => exists(`origin/${b}`) || exists(b)) ?? "main";
 
-/** Loki's own .loki folder does not count: this command writes there. A git that does not answer is not a clean tree. */
-const dirtyFiles = (): boolean => (git(["status", "--porcelain"]) ?? "?? unknown").split("\n").some((l) => l !== "" && !/(^|\s)"?\.loki\//.test(l));
+/** Use the same repository-wide check as the evidence record, including when called in a subfolder. */
+function dirtyFiles(): boolean {
+  const root = git(["rev-parse", "--show-toplevel"]);
+  return !root || treeDirty(root) !== false;
+}
 
 // ---- how large it is ----
 /** A label for people and tools to act on; it never changes the verdict. A hard limit is only there when somebody set one. */
@@ -159,12 +165,13 @@ function verdictOf(d: Diff, f: Findings, blockOn: readonly string[]): { verdict:
 }
 
 /** The tests of the change and the ones around it, each run on the change and on the code before it. Nothing could be run reads as no check. */
-async function checksOf(d: Diff): Promise<ProofBlock> {
+async function checksOf(d: Diff, report: (scope: ChangeSearch) => void, passedRunner?: string): Promise<ProofBlock> {
   const top = git(["rev-parse", "--show-toplevel"]);
-  if (!top) return proofBlock([]);
+  // A suite selected from a subdirectory cannot attest to tests discovered from the repository root.
+  if (!top || !passedRunner || git(["rev-parse", "--show-cdup"]) !== "") return proofBlock([]);
   const { changeChecks, maskProof } = await import("../engine10/stages/seal.ts");
   try {
-    return maskProof(proofBlock(await changeChecks(top, d.mergeBase, d.head, join(top, ".loki"))));
+    return maskProof(proofBlock(await changeChecks(top, d.mergeBase, d.head, join(top, ".loki"), report, passedRunner)));
   }
   catch (e) {
     log(`the tests could not be run on ${d.mergeBase.slice(0, 12)}: ${(e as Error).message}`);
@@ -232,15 +239,36 @@ async function review(d: Diff, o: Options): Promise<Review> {
 interface Evidence {
   verdict: Verdict;
   exit_code: number;
-  subject: { repo: string; pr_number: null; head_sha: string; worktree_clean_at_grade: boolean; base_branch: string; merge_base_sha: string; diff_stats: { files_changed: number; insertions: number; deletions: number } };
+  subject: { repo: string; pr_number: null; head_sha: string; worktree_clean_at_grade: boolean; spec_binding: string | null; base_branch: string; base_sha: string; merge_base_sha: string; diff_stats: { files_changed: number; insertions: number; deletions: number } };
   produced_by: { tool: string; tool_version: string; run_started_at: string; run_completed_at: string; runner: string; key_source: string };
   deterministic_gates: Findings["rows"];
   llm_review: Review;
   findings: (Finding & { id: string; blocking: boolean })[];
   /** The last rule's record: which test fails on the merge base and passes on the change, or why none shows it. Null when the gates already decided. */
   proof: ProofBlock | null;
+  proof_search?: ChangeSearch;
   verification: VerificationRecord | { schema_version: "1.0"; error: string; label: string };
   [more: string]: unknown;
+}
+
+function searchLines(e: Evidence): string[] {
+  const s = e.proof_search;
+  if (!s) return [];
+  const text = `Proof search considered ${s.considered} of ${s.existing} related unchanged test files and ${s.changed_considered} of ${s.changed} changed test files.` +
+    (s.prior_unconfirmed?.length ? " Could not confirm the original checks in " + s.prior_unconfirmed.join(", ") + ". Restore the checks or review the changed expectation separately." : "");
+  if (s.direct) {
+    const lines = [text];
+    if (s.direct.failed.length) lines.push("A previously passing assertion now fails in " + s.direct.failed.join(", ") + ".");
+    if (s.direct.unconfirmed.length) lines.push("Could not confirm comparable results for directly related tests in " + s.direct.unconfirmed.join(", ") + ".");
+    if (s.direct.missing.length) lines.push("A different test passed, but Loki could not confirm that a previously active check still ran in " + s.direct.missing.join(", ") + ".");
+    if (s.direct.remaining) lines.push("The search limit left " + s.direct.remaining + " directly related test " + (s.direct.remaining === 1 ? "file" : "files") + " unchecked.");
+    if (s.direct.existing.length) lines.push("The base had a failure at the same assertion site in " + s.direct.existing.join(", ") + ".");
+    return lines;
+  }
+  if (e.proof?.stands) return [text];
+  if (s.considered < s.existing) return [text, "The search reached its limit before checking all related unchanged files. Review the remaining tests before merging."];
+  if (!s.existing) return [text, "No related unchanged test was found. Check test discovery and whether the base commit contains an independent test for this behavior."];
+  return [text];
 }
 
 function reportOf(e: Evidence, path: string): string {
@@ -252,11 +280,11 @@ function reportOf(e: Evidence, path: string): string {
     "# Autonomi Verify report", "",
     `Verdict: **${e.verdict}** (exit ${e.exit_code})`, "",
     `Verification: ${e.verification.label}`, "",
-    ...(e.proof ? [`Shown by: ${e.proof.why}`, ""] : []),
+    ...(e.proof ? [`Shown by: ${e.proof.why}`, ...searchLines(e), ""] : []),
     `Tool: loki verify ${e.produced_by.tool_version}  |  LLM review: ${r.status === "reviewed" ? `${r.finding_count} finding(s)` : r.status}`, "",
     "## Subject", "",
     `- Repo: ${s.repo}`,
-    `- Base: ${s.base_branch || "(unresolved)"}`,
+    `- Base: ${s.base_branch || "(unresolved)"} at ${s.base_sha || "(unresolved)"}`,
     `- Head: ${s.head_sha || "(none)"}`,
     `- Merge base: ${s.merge_base_sha || "(none)"}`,
     `- Diff: ${s.diff_stats.files_changed} files, +${s.diff_stats.insertions} / -${s.diff_stats.deletions}`, "",
@@ -289,14 +317,14 @@ function explain(e: Evidence): string[] {
     "=== Why you can trust this (loki verify --explain) ===",
     `Diff graded: ${s.merge_base_sha.slice(0, 12)}..${s.head_sha.slice(0, 12)} (${s.diff_stats.files_changed} files, +${s.diff_stats.insertions}/-${s.diff_stats.deletions}) vs ${s.base_branch || "?"}`,
     `Evidence freshness: run ${e.produced_by.run_started_at} -> ${e.produced_by.run_completed_at} (this run; gates re-executed now)`,
-    `Graded tree: HEAD ${s.head_sha.slice(0, 12)}, worktree ${s.worktree_clean_at_grade ? "clean" : "had uncommitted changes"}. Re-check later with: loki verify --check-fresh`,
+    `Graded tree: HEAD ${s.head_sha.slice(0, 12)}, worktree ${s.worktree_clean_at_grade ? "clean" : "was not confirmed clean and stable"}. Re-check later with: loki verify --check-fresh`,
     "",
     row("GATE", "STATUS", "RUNNER", "REPRO", "EVIDENCE"),
     row("----", "------", "------", "-----", "--------"),
     ...e.deterministic_gates.map((g) => row(g.gate, g.status, g.runner ?? g.scanner ?? "-", String(g.reproducible), short(g.summary ?? ""))),
     "",
-    "Verdict is computed ONLY from these gate rows above -- pass = independent",
-    "evidence (a real runner/scanner exit), never a self-assessment.",
+    "VERIFIED also requires independent proof. An unchanged test must show the failure",
+    "before the change and pass afterward. A test supplied with the change cannot do that alone.",
     "",
   ];
 }
@@ -352,14 +380,25 @@ function checkFresh(out: string): number {
   if (!existsSync(path)) return no(`no evidence at ${path}; run 'loki verify' first`, "no evidence");
   const head = git(["rev-parse", "HEAD"]);
   if (!head) return no("not inside a git repository; cannot check freshness", "no git HEAD");
-  let graded: unknown;
+  let subject: Partial<Evidence["subject"]> | undefined;
   try {
-    graded = (JSON.parse(readFileSync(path, "utf8")) as { subject?: { head_sha?: unknown } }).subject?.head_sha;
+    subject = (JSON.parse(readFileSync(path, "utf8")) as Partial<Evidence>).subject;
   }
   catch {
-    return no(`evidence.json unparseable at ${path}`, "unparseable evidence");
+    return no("evidence.json is unreadable", "unparseable evidence");
   }
-  if (typeof graded !== "string" || !graded) return no("evidence.json has no subject.head_sha", "evidence records no graded head_sha");
+  const graded = subject?.head_sha;
+  if (!subject || typeof graded !== "string" || !graded || typeof subject.base_branch !== "string" ||
+      !subject.base_branch || typeof subject.base_sha !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(subject.base_sha))
+    return no("Run loki verify again to record the base and head commits", "incomplete revision evidence");
+  if (!subject.spec_binding || subject.spec_binding !== specBinding(".")) {
+    process.stdout.write("VERDICT: STALE (the locked spec or its record changed or could not be confirmed)\n");
+    return EXIT.BLOCKED;
+  }
+  if (subject.worktree_clean_at_grade !== true || tip(subject.base_branch) !== subject.base_sha) {
+    process.stdout.write("VERDICT: STALE (the checks need the same base and a clean checkout at grading)\n");
+    return EXIT.BLOCKED;
+  }
   const [was, is] = [graded.slice(0, 12), head.slice(0, 12)];
   if (graded !== head) {
     log(`freshness: HEAD drifted ${was} -> ${is}`);
@@ -371,7 +410,7 @@ function checkFresh(out: string): number {
     process.stdout.write(`VERDICT: STALE (worktree modified since ${was}) -- re-run loki verify\n`);
     return EXIT.BLOCKED;
   }
-  process.stdout.write(`VERDICT: FRESH (evidence matches HEAD ${is}, clean worktree)\n`);
+  process.stdout.write(`VERDICT: FRESH (same base, HEAD ${is} and clean worktree)\n`);
   return EXIT.VERIFIED;
 }
 
@@ -381,6 +420,7 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
   if (o.checkFresh) return checkFresh(o.out);
   const base = o.base || usualBase();
   if (git(["rev-parse", "--is-inside-work-tree"]) === null) err("not inside a git repository; cannot resolve a PR diff");
+  const spec = specBinding(".");
   const clean = git(["rev-parse", "--verify", "HEAD"]) !== null && !dirtyFiles();
   const started = now();
   log(`loki verify starting; base=${base} out=${o.out}`);
@@ -402,16 +442,50 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     await dependencyGate(c, f);
     await bootGate(".", o.out, f);
   }
-  specGate(".", f);
-  const gates = verdictOf(d, f, o.blockOn);
+  // A patch cannot use its own replacement (or deletion) of a tracked
+  // requirements lock as independent evidence. Include renames out of the slot.
+  const lockChange = d.resolved && git(["diff", "--no-renames", "--name-only", d.mergeBase, d.head, "--", ":(top,literal).loki/spec/spec.lock"]);
+  if (lockChange === null || lockChange)
+    f.gate("spec_drift", "inconclusive", "loki-spec", "Cannot confirm the original spec lock. Review a lock change separately from the implementation.");
+  else specGate(".", f, spec);
+  const sameCommit = () => clean && !dirtyFiles() && tip("HEAD") === d.head && tip(d.base) === d.baseTip && spec !== null && spec === specBinding(".");
+  let stable = d.resolved && sameCommit();
+  const stale = () => f.gate("checkout", "inconclusive", "git", "Keep the checkout clean and its base, HEAD and locked requirements fixed. Review git status and any spec lock before retrying.");
+  if (d.resolved && !stable) stale();
+  let gates = verdictOf(d, f, o.blockOn);
   if (gates.verdict === "VERIFIED") log("every gate holds; running the tests on the code before the change");
-  const proof = gates.verdict === "VERIFIED" ? await checksOf(d) : null;
-  const verdict = label(gates.verdict, proof?.candidates ?? [], "CONCERNS"), exit = verdict === "CONCERNS" && proof ? EXIT.CONCERNS : gates.exit;
+  let search: ChangeSearch | undefined;
+  const proof = gates.verdict === "VERIFIED" ? await checksOf(d, (s) => { search = s; }, f.rows.find((g) => g.gate === "tests" && g.status === "pass")?.runner) : null;
+  const direct = search?.direct;
+  if (search?.prior_unconfirmed?.length) {
+    f.gate("existing_cases", "inconclusive", "existing tests", "A test was removed or its original assertions could not be confirmed on the change.");
+    gates = verdictOf(d, f, o.blockOn);
+  }
+  if (direct) {
+    for (const file of direct.failed)
+      f.finding("High", "regression", "deterministic:node-test", file, `An unchanged test in ${file} passed on the base and failed on the change.`);
+    for (const file of direct.existing)
+      f.finding("Info", "existing_failure", "deterministic:node-test", file, `The same location in ${file} also failed on the base. That alone does not establish a new regression.`);
+    if (direct.failed.length) f.gate("regression", "fail", "node-test", "An unchanged test regressed.");
+    if (direct.unconfirmed.length || direct.remaining)
+      f.gate("direct_tests", "inconclusive", "node-test", `The comparison is incomplete for ${direct.unconfirmed.length + direct.remaining} directly related test ${direct.unconfirmed.length + direct.remaining === 1 ? "file" : "files"}.`);
+    if (direct.missing.length && !search?.prior_unconfirmed?.length)
+      f.gate("existing_cases", "inconclusive", "existing tests", "A previously active comparison was not confirmed on the change.");
+    gates = verdictOf(d, f, o.blockOn);
+  }
+  const reviewResult = await review(d, o);
+  if (stable && !sameCommit()) {
+    stable = false;
+    stale();
+    gates = verdictOf(d, f, o.blockOn);
+  }
+  let verdict = label(gates.verdict, proof?.candidates ?? [], "CONCERNS");
+  let exit: number = verdict === "CONCERNS" && proof ? EXIT.CONCERNS : gates.exit;
   const human = o.json ? process.stderr : process.stdout; // with --json, stdout is the document and nothing else
   human.write("receipt: not checked by this verifier (a run's receipt is checked by: loki verify <run id>)\n");
   const completed = now();
   const subject: Evidence["subject"] = {
-    repo: repoName(), pr_number: null, head_sha: d.head, worktree_clean_at_grade: clean, base_branch: d.base, merge_base_sha: d.mergeBase,
+    repo: repoName(), pr_number: null, head_sha: d.head, worktree_clean_at_grade: stable, spec_binding: spec, base_branch: d.base, base_sha: d.baseTip, merge_base_sha: d.mergeBase,
     diff_stats: { files_changed: d.names.length, insertions: d.insertions, deletions: d.deletions },
   };
   let verification: Evidence["verification"];
@@ -421,6 +495,12 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
   catch (e) {
     verification = { schema_version: "1.0", error: `verification record unavailable: ${(e as Error).message}`, label: `${verdict} (verification record unavailable)` };
   }
+  if (verdict === "VERIFIED" && (!("checks" in verification) || verification.execution.status !== "fresh" || !verification.complete || !sameCommit())) {
+    verdict = "CONCERNS";
+    exit = EXIT.CONCERNS;
+    subject.worktree_clean_at_grade = false;
+    verification.label = "CONCERNS (could not confirm a complete, current record for this checkout)";
+  }
   const evidence: Evidence = {
     schema_version: "1.0",
     verdict,
@@ -428,11 +508,12 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
     subject,
     produced_by: { tool: "loki verify", tool_version: getVersion(), run_started_at: started, run_completed_at: completed, runner: "self-hosted", key_source: "none" },
     deterministic_gates: f.rows,
-    llm_review: await review(d, o),
+    llm_review: reviewResult,
     findings: f.found.map((x) => ({ id: `${x.source}::${x.message.slice(0, 80)}`, ...x, blocking: o.blockOn.includes(x.severity.toLowerCase()) })),
     suppressed: [],
     scope,
     proof,
+    ...(search ? { proof_search: search } : {}),
     verification,
   };
   const path = join(o.out, "evidence.json");
@@ -450,8 +531,9 @@ export async function verifyChange(args: readonly string[]): Promise<number> {
   const lines = [
     ...(o.explain ? explain(evidence) : []),
     ...("checks" in verification ? recordLines(verification, path) : []),
+    ...f.rows.filter((r) => r.gate === "checkout").map((r) => r.summary ?? ""),
     `VERDICT: ${verification.label}`,
-    ...(proof ? [`Shown by: ${proof.why}`] : []),
+    ...(proof ? [`Shown by: ${proof.why}`, ...searchLines(evidence)] : []),
     `Evidence: ${o.out}/evidence.json`,
     `Report:   ${o.out}/report.md`,
     ...(extra ? [extra] : []),

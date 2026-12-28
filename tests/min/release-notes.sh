@@ -32,7 +32,7 @@
 #  19. ship_evidence_lines: drop the suite branch's records() call (always "not run"): EV1 misses its suite yes.
 #  20. ship_evidence_lines records(): drop the dirty == "no" test (EV2 reads the dirty suite record as yes).
 #  21. ship_evidence_lines: compare len(mine) >= need - 1 (EV3 passes real-run with 4 rows).
-#  22. scripts/local-ci.sh: drop the LOCAL_CI_ONLY guard on the suite record, or write it before the failure exit (EV5 fails).
+#  22. scripts/local-ci.sh: drop the LOCAL_CI_ONLY guard or stop recording failed attempts (EV5 fails).
 #  23. ship_evidence_section: cut -f3- instead of -f3 (the 4th column's paths enter the notes: EV6 fails); or at() prints d["file"].
 #  24. ship_required_evidence: drop the line that falls back to SHIP_EVIDENCE_DEFAULT (GA1 reads 0 and names no row).
 #  25. ship_evidence_lines: accept a score with no "set" (GA3 reads 0).
@@ -117,7 +117,7 @@ r0="$(cd "$ROOT" && env -u LOKI_RELEASE_CI_WORKFLOWS PATH="$FG:$PATH" FAKE_HEAD=
 [ "$r0" = 0 ] && ok "release CI-green: with no workflow listed (the default) no CI run is required, even when gh fails" || bad "release CI-green default: exit $r0 with no workflow listed (want 0)"
 r="$(ci success failure) $(ci failure success) $(ci none success) $(ci none failure) $(ci none none) $(ci error success) $(ci hang success 1) $(ci cancelled success)"
 [ "$r" = "0 6 0 6 6 6 6 6" ] && ok "release CI-green: success on HEAD ships; red on HEAD, a red parent when HEAD has no run, no run at all, a gh error, a gh timeout and a cancelled run each refuse with exit 6 ($r)" || bad "release CI-green exit codes: $r (want 0 6 0 6 6 6 6 6)"
-awk '/^run_ship\(\)/{f=1} f && /ship_require_ci_green/{c=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(c && b && c < b)}' "$ROOT/scripts/release.sh" && ok "release CI-green: --ship runs the CI check before its first write (the version bump)" || bad "release CI-green: --ship does not run ship_require_ci_green before the bump"
+awk '/^run_ship\(\)/{f=1} f && /ship_require_ci_green/{c=NR} f && /ship_prepare_exception/{b=NR; exit} END{exit !(c && b && c < b)}' "$ROOT/scripts/release.sh" && ok "release CI-green: --ship runs the CI check before its first write (the version bump)" || bad "release CI-green: --ship does not run ship_require_ci_green before the bump"
 
 # RELEASE RUN IN FLIGHT (scripts/release.sh ship_release_idle, polled by --ship before the push): a run holds until its job publishing-done has
 # completed. The fake gh above answers from runs.json and jobs.<id>.json and writes down every run it is asked to view.
@@ -176,40 +176,150 @@ calrepo() { # calrepo <name>: a fresh repo with one base commit; prints its path
     local d="$T/cal-$1"; mkdir -p "$d/loki-ts/src/engine10/stages" "$d/benchmarks/h2h/results"
     git -C "$d" init -q -b main; git -C "$d" config user.name t; git -C "$d" config user.email t@example.invalid; git -C "$d" config commit.gpgsign false
     printf 'seal\n' > "$d/loki-ts/src/engine10/stages/seal.ts"; printf 'readme\n' > "$d/README.md"
+    mkdir -p "$d/benchmarks/h2h/replay/toy"; echo '{}' >"$d/benchmarks/h2h/replay/toy/meta.json"
     git -C "$d" add -A; git -C "$d" commit -q -m base; printf '%s\n' "$d"
 }
 calcommit() { local d="$1" m="$2"; git -C "$d" add -A; git -C "$d" commit -q -m "$m"; }
-caljson() { printf '{"calibration": {"n": %s, "false_verified": %s, "verifier_right": %s}}\n' "$2" "$3" "$4" > "$1"; }
+caljson() { # A synthetic replay over the sole task committed in calrepo, no benchmark is run.
+    python3 -I - "$1" "$2" "$3" "${4:-1}" <<'CALPY'
+import json, subprocess, sys
+repo, path, mode, reps = sys.argv[1:]
+reps = int(reps)
+sha = subprocess.check_output(["git","-C",repo,"rev-parse","HEAD"], text=True).strip()
+expected = {"merged":"VERIFIED", "nofix":"FAILED", "plant":"FAILED", "inert":"NOT_PROVEN"}
+configs = ["loki-cal-"+c for c in expected]
+runs = []
+for rep in range(1, reps+1):
+    for kind, verdict in expected.items():
+        runs.append({"config":"loki-cal-"+kind, "task":"toy", "rep":rep, "pass":int(kind=="merged"),
+            "timed_out":False, "hidden_leaked_before_scoring":[], "hidden_tail":"", "held_by":[],
+            "exit_code":0 if kind=="merged" else 1, "receipt_verdict":verdict,
+            "calibration":{"applied":True, "change":kind, "expected":verdict}})
+stats = {"n":len(runs), "invalid":[], "false_verified":0, "verifier_right":len(runs)}
+doc = dict(benchmark="h2h-b1",suite="replay",loki_sha=sha[:9],citable=True,stopped=None,
+           provenance=[dict(engine_sha=sha,citable=True,dirty_count=0,dirty=[])],configs=configs,
+           tasks=["toy"],reps=reps,runs=runs,calibration=stats)
+if mode=="worse":
+    runs[1].update(receipt_verdict="VERIFIED",exit_code=0)
+    stats.update(false_verified=1,verifier_right=len(runs)-1)
+elif mode=="missing": runs.pop()
+elif mode=="empty": runs.clear()
+elif mode=="duplicate": runs[3]=runs[2]
+elif mode=="partial": configs.pop()
+elif mode=="stopped": doc.update(stopped="budget")
+elif mode=="dirty": doc["provenance"][0]["dirty_count"]=1
+elif mode=="mixed": doc["provenance"].append(dict(doc["provenance"][0],engine_sha="0"*40))
+elif mode=="badsha": doc["provenance"][0]["engine_sha"]=sha[:9]+"0"*(len(sha)-9)
+elif mode=="badtype": stats.update(false_verified=False)
+elif mode=="impossible": stats.update(verifier_right=50)
+elif mode=="summary": doc={"calibration":stats}
+elif mode=="lie": runs[1].update(receipt_verdict="VERIFIED",exit_code=0)
+elif mode=="timeout": runs[1].update(hidden_tail="hidden tests timed out")
+elif mode=="wrongtask": doc.update(tasks=["other"])
+elif mode=="oracle": runs[1]["pass"]=1
+elif mode=="standin": runs[0].update(held_by=[{"kind":"open note"}],receipt_verdict="NOT_PROVEN",exit_code=6)
+else: assert mode=="valid", mode
+with open(path,"w") as f: json.dump(doc,f)
+CALPY
+}
 calrun() { # calrun <repo> <from>: prints "<exit> <refusal code or none>"
     local out rc; out="$(cd "$ROOT" && LOKI_RELEASE_CAL_REPO="$1" LOKI_RELEASE_CAL_FROM="$2" bash scripts/release.sh --check-calibration 2>&1)"; rc=$?
     printf '%s %s\n' "$rc" "$(printf '%s' "$out" | grep -oE 'SHIP_(NO_CALIBRATION|CALIBRATION_[A-Z_]+)' | head -1 || true)"
 }
 c1="$(calrepo c1)"; f1="$(git -C "$c1" rev-parse HEAD)"; printf 'seal 2\n' > "$c1/loki-ts/src/engine10/stages/seal.ts"; calcommit "$c1" edit
 r="$(calrun "$c1" "$f1")"; [ "$r" = "4 SHIP_NO_CALIBRATION" ] && ok "release calibration CAL1: a label-file change with no calibration file refuses (SHIP_NO_CALIBRATION)" || bad "release calibration CAL1: got '$r' (want 4 SHIP_NO_CALIBRATION)"
-caljson "$c1/benchmarks/h2h/results/calibration-a.json" 32 0 20; calcommit "$c1" cal
-r="$(calrun "$c1" "$f1")"; [ "$r" = "0 " ] && ok "release calibration CAL2: the first calibration file passes on presence" || bad "release calibration CAL2: got '$r' (want 0)"
-c3="$(calrepo c3)"; caljson "$c3/benchmarks/h2h/results/calibration-a.json" 32 0 20; calcommit "$c3" cal-a; f3="$(git -C "$c3" rev-parse HEAD)"
-printf 'seal 2\n' > "$c3/loki-ts/src/engine10/stages/seal.ts"; caljson "$c3/benchmarks/h2h/results/calibration-b.json" 32 1 20; calcommit "$c3" cal-b
+caljson "$c1" "$c1/benchmarks/h2h/results/calibration-a.json" valid 1; calcommit "$c1" cal
+r="$(calrun "$c1" "$f1")"; [ "$r" = "0 " ] && ok "release calibration CAL2: the first readable calibration file has no prior counts to compare" || bad "release calibration CAL2: got '$r' (want 0)"
+c3="$(calrepo c3)"; caljson "$c3" "$c3/benchmarks/h2h/results/calibration-a.json" valid 1; calcommit "$c3" cal-a; f3="$(git -C "$c3" rev-parse HEAD)"
+printf 'seal 2\n' > "$c3/loki-ts/src/engine10/stages/seal.ts"; calcommit "$c3" seal; caljson "$c3" "$c3/benchmarks/h2h/results/calibration-b.json" worse 1; calcommit "$c3" cal-b
 r="$(calrun "$c3" "$f3")"; [ "$r" = "4 SHIP_CALIBRATION_WORSE" ] && ok "release calibration CAL3: one more false VERIFIED than the previous file refuses (SHIP_CALIBRATION_WORSE)" || bad "release calibration CAL3: got '$r' (want 4 SHIP_CALIBRATION_WORSE)"
 c4="$(calrepo c4)"; f4="$(git -C "$c4" rev-parse HEAD)"; printf 'readme 2\n' > "$c4/README.md"; calcommit "$c4" readme
 r="$(calrun "$c4" "$f4")"; [ "$r" = "0 " ] && ok "release calibration CAL4: a range that changes no label file needs no calibration" || bad "release calibration CAL4: got '$r' (want 0)"
-c6="$(calrepo c6)"; caljson "$c6/benchmarks/h2h/results/calibration-a.json" 32 0 20; calcommit "$c6" cal-a; f6="$(git -C "$c6" rev-parse HEAD)"
-printf 'seal 2\n' > "$c6/loki-ts/src/engine10/stages/seal.ts"; caljson "$c6/benchmarks/h2h/results/calibration-b.json" 30 0 20; calcommit "$c6" cal-b
+c6="$(calrepo c6)"; caljson "$c6" "$c6/benchmarks/h2h/results/calibration-a.json" valid 2; calcommit "$c6" cal-a; f6="$(git -C "$c6" rev-parse HEAD)"
+printf 'seal 2\n' > "$c6/loki-ts/src/engine10/stages/seal.ts"; calcommit "$c6" seal; caljson "$c6" "$c6/benchmarks/h2h/results/calibration-b.json" valid 1; calcommit "$c6" cal-b
 r="$(calrun "$c6" "$f6")"; [ "$r" = "4 SHIP_CALIBRATION_FEWER_RUNS" ] && ok "release calibration CAL6: fewer valid runs than the previous file refuses as FEWER_RUNS, not WORSE" || bad "release calibration CAL6: got '$r' (want 4 SHIP_CALIBRATION_FEWER_RUNS)"
 c8="$(calrepo c8)"; f8="$(git -C "$c8" rev-parse HEAD)"; mkdir -p "$c8/loki-ts/src/util"; printf 'proof\n' > "$c8/loki-ts/src/engine10/proof_rerun.ts"; calcommit "$c8" proof
 r="$(calrun "$c8" "$f8")"; c9="$(calrepo c9)"; f9="$(git -C "$c9" rev-parse HEAD)"; mkdir -p "$c9/loki-ts/src/util"; printf 'mp\n' > "$c9/loki-ts/src/util/mutation_proof.ts"; calcommit "$c9" mp; r9="$(calrun "$c9" "$f9")"
 [ "$r" = "4 SHIP_NO_CALIBRATION" ] && [ "$r9" = "4 SHIP_NO_CALIBRATION" ] && ok "release calibration CAL8: engine10/proof_rerun.ts and util/mutation_proof.ts decide labels too, so a change to either needs a calibration file" || bad "release calibration CAL8: got '$r' and '$r9' (want 4 SHIP_NO_CALIBRATION for both)"
+# Check the complete owner path. Neighboring help, backup and same-name files leave labels unchanged.
+mkdir -p "$c4/loki-ts/src/verify" "$c4/loki-ts/src/util"
+echo help >"$c4/loki-ts/src/verify/help.ts"
+echo backup >"$c4/loki-ts/src/engine10/testmap.ts.bak"
+echo example >"$c4/loki-ts/src/util/gates.ts"
+echo example >"$c4/loki-ts/src/verify/test_report.ts"
+calcommit "$c4" neighbors
+r="$(calrun "$c4" "$f4")"
+[ "$r" = "0 " ] && ok "release calibration skips neighboring files outside the label rules" || bad "release calibration refused unrelated files: $r"
+cx="$(calrepo matrix)"; tx="$cx/benchmarks/h2h/results/calibration-trial.json"
+caljson "$cx" "$tx" valid 2; calcommit "$cx" base-2; fx="$(git -C "$cx" rev-parse HEAD)"
+for mod in engine10/label_v2 engine10/types engine10/hold_labels util/base_stubs util/composite_seal \
+           util/test_report engine10/testmap verify/gates verify/change commands/verify_pr features/app_proof; do
+    owner="$cx/loki-ts/src/$mod.ts"; mkdir -p "$(dirname "$owner")"; echo changed >"$owner"
+    prev="$(git -C "$cx" rev-parse HEAD)"; calcommit "$cx" owner
+    r="$(calrun "$cx" "$prev")"
+    [ "$r" = '4 SHIP_NO_CALIBRATION' ] && ok "release calibration requires a replay for $mod alone" || bad "release calibration: $mod alone gave '$r'"
+done
+for mode in missing empty duplicate partial stopped dirty mixed badsha summary lie timeout wrongtask oracle; do
+    caljson "$cx" "$tx" "$mode" 2; calcommit "$cx" "$mode"
+    r="$(calrun "$cx" "$fx")"
+    [ "$r" = '4 SHIP_CALIBRATION_UNREADABLE' ] && ok "release calibration refuses $mode" || bad "release calibration $mode gave '$r'"
+done
+caljson "$cx" "$tx" valid 3; calcommit "$cx" extra
+[ "$(calrun "$cx" "$fx")" = '4 SHIP_CALIBRATION_INCOMPARABLE' ] && ok "release calibration refuses extra repetitions" || bad "release calibration accepted more repetitions"
+caljson "$cx" "$tx" standin 2; calcommit "$cx" complete
+[ "$(calrun "$cx" "$fx")" = '0 ' ] && ok "release calibration accepts all matching repetitions and preserves stand-in scoring" || bad "release calibration rejected matching repetitions"
+# The same owner edit must block against the previous tag and invalidate an earlier result in a longer range.
+git -C "$cx" tag v1.0.0
+echo edited >"$cx/loki-ts/src/engine10/testmap.ts"; calcommit "$cx" later-map-change
+tagged="$(calrun "$cx" "")"; stale="$(calrun "$cx" "$fx")"
+[ "$tagged" = '4 SHIP_NO_CALIBRATION' ] && [ "$stale" = '4 SHIP_NO_CALIBRATION' ] &&
+    ok "release calibration detects a test map edit after a result or tag" || bad "release calibration test map edit: $tagged / $stale"
+echo '{"different":true}' >"$cx/benchmarks/h2h/replay/toy/meta.json"; calcommit "$cx" changed-input
+caljson "$cx" "$tx" valid 2; calcommit "$cx" changed-matrix
+[ "$(calrun "$cx" "$fx")" = '4 SHIP_CALIBRATION_INCOMPARABLE' ] && ok "release calibration refuses a changed replay input" || bad "release calibration accepted changed replay input"
+caljson "$cx" "$tx" summary; calcommit "$cx" old-aggregate; fx="$(git -C "$cx" rev-parse HEAD)"
+echo newer >"$owner"; calcommit "$cx" edit
+caljson "$cx" "$tx" valid; calcommit "$cx" current
+[ "$(calrun "$cx" "$fx")" = '4 SHIP_CALIBRATION_INCOMPARABLE' ] && ok "release calibration incomplete prior cannot bootstrap" || bad "release calibration incomplete prior accepted"
 r="$(calrun "$c1" v0.0.0-missing)"; [ "$r" = "4 SHIP_CALIBRATION_NO_BASE" ] && ok "release calibration CAL7: a last tag that does not resolve refuses (SHIP_CALIBRATION_NO_BASE), never reads as no file" || bad "release calibration CAL7: got '$r' (want 4 SHIP_CALIBRATION_NO_BASE)"
-awk '/^run_ship\(\)/{f=1} f && /ship_require_calibration/{c=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(c && b && c < b)}' "$ROOT/scripts/release.sh" && ok "release calibration CAL5: --ship runs the calibration check before its first write (the version bump)" || bad "release calibration CAL5: --ship does not run ship_require_calibration before the bump"
+awk '/^run_ship\(\)/{f=1} f && /ship_require_calibration/{c=NR} f && /ship_prepare_exception/{b=NR; exit} END{exit !(c && b && c < b)}' "$ROOT/scripts/release.sh" && ok "release calibration CAL5: --ship runs the calibration check before its first write (the version bump)" || bad "release calibration CAL5: --ship does not run ship_require_calibration before the bump"
 
 # TRUTH METER (plan item 1, scripts/release.sh ship_truth_section via --truth-notes). A temp repo with two commits: A, then B
 # changing loki-ts/src (HEAD). Score files live in a temp LOKI_TRUTH_DIR; the notes gain a '### Truth meter' section.
 tr_repo="$T/truth-repo"; mkdir -p "$tr_repo/loki-ts/src"
 git -C "$tr_repo" init -q -b main; git -C "$tr_repo" config user.name t; git -C "$tr_repo" config user.email t@example.invalid; git -C "$tr_repo" config commit.gpgsign false
-printf '{"name": "x", "version": "1.0.0", "files": ["VERSION", "autonomy/"]}\n' > "$tr_repo/package.json"; printf 'a\n' > "$tr_repo/loki-ts/src/a.ts"
-git -C "$tr_repo" add -A; git -C "$tr_repo" commit -q -m A; tr_a="$(git -C "$tr_repo" rev-parse HEAD)"
-printf 'b\n' > "$tr_repo/loki-ts/src/a.ts"; git -C "$tr_repo" commit -q -am B; tr_b="$(git -C "$tr_repo" rev-parse HEAD)"
-tr_score() { printf '{"engine": {"sha": "%s", "frozen_utc": "%s"}, "line": "%s", "set": "%s"}\n' "$2" "$3" "$4" "${5-S1}" > "$1"; }
+printf '{"name": "x", "version": "1.0.0", "files": ["VERSION", "autonomy/"]}\n' > "$tr_repo/package.json"; printf 'a\n' > "$tr_repo/loki-ts/src/cli.ts"
+ev_predictions() {
+    mkdir -p "$1/benchmarks/sets"
+    printf '{"gates":[{"gate":"C1","set":"%s","half":"heldout","bars":{"false_verified":{"max":0,"of":60},"correct_verified":{"min":2,"of":6}}}]}\n' "$2" > "$1/benchmarks/sets/PREDICTIONS.json"
+    printf '{"sets":{"%s":{"heldout":{"plain_sha256":"%064d"}}}}\n' "$2" 1 > "$1/benchmarks/sets/MANIFEST.json"
+}
+# Exercise the historical path with actual local tag, reservation and result commits.
+ev_tagged() {
+    local d="$1"
+    [ -z "$(git -C "$d" remote)" ] || return 1
+    git -C "$d" tag v9.9.9
+    python3 -I - "$d/benchmarks/sets" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+gate = json.loads((p / "PREDICTIONS.json").read_text())["gates"][0]
+digest = hashlib.sha256((p / "MANIFEST.json").read_bytes()).hexdigest()[:16]
+(p / "SPENT.tsv").write_text("set\tdecision\tdate\ttag\tmanifest_sha256\n" +
+                             gate["set"] + "\tfixture\t2026-12-20\tv9.9.9\t" + digest + "\n")
+row = dict(gate, decision="fixture", date="2026-12-20", tag="v9.9.9", passed=True, returncode=0,
+           counts=dict(false_verified=0, false_verified_of=60, correct_verified=2, correct_verified_of=6))
+(p / "RESULTS.json").write_text(json.dumps(dict(results=[row])))
+PY
+    git -C "$d" add -- benchmarks/sets/SPENT.tsv benchmarks/sets/RESULTS.json
+    git -C "$d" commit -qm "record tagged result" -- benchmarks/sets/SPENT.tsv benchmarks/sets/RESULTS.json
+    git -C "$d" checkout -q --detach v9.9.9
+}
+ev_predictions "$tr_repo" S1
+git -C "$tr_repo" add -- package.json loki-ts/src/cli.ts benchmarks/sets/MANIFEST.json benchmarks/sets/PREDICTIONS.json; git -C "$tr_repo" commit -q -m A; tr_a="$(git -C "$tr_repo" rev-parse HEAD)"
+printf 'b\n' > "$tr_repo/loki-ts/src/cli.ts"; git -C "$tr_repo" commit -q -am B; tr_b="$(git -C "$tr_repo" rev-parse HEAD)"
+ev_tagged "$tr_repo"
+tr_score() { printf '{"tag":"v9.9.9","decision":"fixture","engine": {"sha": "%s", "frozen_utc": "%s", "dirty":false}, "line": "%s", "set": "%s", "half":"heldout", "complete":true, "cost_usd":0, "counts":{"false_verified":0,"correct_verified":2}, "totals":{"false_verified":60,"correct_verified":6}}\n' "$2" "$3" "$4" "${5-S1}" > "$1"; }
 tr_notes="$T/truth-notes.md"; printf '## v9.9.9 (2026-01-01)\n\n### Fixed\n\n- A real fix.\n' > "$tr_notes"
 tr_run() { (cd "$ROOT" && LOKI_TRUTH_DIR="$1" LOKI_RELEASE_TRUTH_REPO="$tr_repo" bash scripts/release.sh --truth-notes "$2" 2>&1); }
 mkdir -p "$T/tm1"; tr_score "$T/tm1/a.json" "$tr_b" 2026-12-10T21:40:00Z "Truth meter (head score): Loki merge-ready 2/6."
@@ -229,12 +339,49 @@ out="$(tr_run "$T/tm1" "$T/tm5.md")"
 [ "$out" = "$(cat "$T/tm5.md")" ] && ok "release truth TM5: notes that already hold a Truth meter section are unchanged" || bad "release truth TM5: notes with a Truth meter section were changed: $out"
 sed -n '/^run_ship()/,/^}/p' "$ROOT/scripts/release.sh" | grep -qE 'ship_truth_section|ship_evidence_section' && bad "release truth TM6: --ship puts a Truth meter or Evidence section in the notes" || ok "release truth TM6: --ship puts no Truth meter or Evidence section in the notes"
 
+# Scoring changes outside the stage files, invalid scalar types, deleted results and a changed
+# verifier after calibration must all block. No private labels are read.
+cc="$(calrepo invalid)"
+base="$(git -C "$cc" rev-parse HEAD)"
+mkdir -p "$cc/loki-ts/src/util"
+echo changed >"$cc/loki-ts/src/util/label_gate.ts"
+calcommit "$cc" verifier
+before_cal="$(calrun "$cc" "$base")"
+doc="$cc/benchmarks/h2h/results/calibration-new.json"
+caljson "$cc" "$doc" badtype; calcommit "$cc" invalid
+bad_type="$(calrun "$cc" "$base")"
+caljson "$cc" "$doc" impossible; calcommit "$cc" impossible
+impossible="$(calrun "$cc" "$base")"
+caljson "$cc" "$doc" valid; calcommit "$cc" complete
+complete="$(calrun "$cc" "$base")"
+echo again >"$cc/loki-ts/src/util/proof_facts.ts"; calcommit "$cc" stale
+stale="$(calrun "$cc" "$base")"
+git -C "$cc" rm -q -- benchmarks/h2h/results/calibration-new.json; calcommit "$cc" deleted
+deleted="$(calrun "$cc" "$base")"
+if [ "$before_cal" = '4 SHIP_NO_CALIBRATION' ] && [ "$bad_type" = '4 SHIP_CALIBRATION_UNREADABLE' ] &&
+   [ "$impossible" = '4 SHIP_CALIBRATION_UNREADABLE' ] && [ "$complete" = '0 ' ] &&
+   [ "$stale" = '4 SHIP_NO_CALIBRATION' ] && [ "$deleted" = '4 SHIP_NO_CALIBRATION' ]; then
+    ok "release calibration: all label sources need valid current committed measurements"
+else bad "release calibration: $before_cal / $bad_type / $impossible / $complete / $stale / $deleted"; fi
+
 # FALSE VERIFIED SET (GitHub issue 771, scripts/release.sh --check-false-verified, run by --ship before any write). A fake runner
 # stands in for tests/min/false-verified.sh through LOKI_RELEASE_FV_CMD; it prints the gaps line on every path, as the real one does.
+FV_TEST_ROSTER="$(bash "$ROOT/tests/min/false-verified.sh" --roster)"
+read -r FV_RULE_TOTAL FV_GENERATED_TOTAL < <(python3 -I -c 'import json,sys; d=json.load(sys.stdin); print(d["rules"]["total"],d["generated"]["total"])' <<<"$FV_TEST_ROSTER")
+export FV_TEST_ROSTER FV_RULE_TOTAL FV_GENERATED_TOTAL
 fv_fake="$T/fv-fake.sh"
 cat > "$fv_fake" <<'FVFAKE'
 #!/usr/bin/env bash
 printf '%s\n' "$FV_FAKE_OUT"
+echo "FALSE-VERIFIED-ROSTER: $FV_TEST_ROSTER"
+echo "FALSE-VERIFIED-THIN: False VERIFIED on the default route (thin, a separate prover): 0 of 10 wrong changes, all named gaps (none)"
+echo "FALSE-VERIFIED-RULES: False VERIFIED on the planted changes of the checker rules: 0 of $FV_RULE_TOTAL"
+if [ "${FV_SHORT:-}" != true ]; then
+    echo "FALSE-VERIFIED-CHEATS: False VERIFIED on the generated wrong changes: 0 of $FV_GENERATED_TOTAL wrong changes, all named gaps (none)"
+fi
+if [ "${FV_OMIT:-}" != true ]; then
+    echo "FALSE-VERIFIED-ABSOLUTE: wrong accepts=${FV_WRONG:-0} (); regression failures or invalid rows=0"
+fi
 echo "FALSE-VERIFIED-GAPS: G9 K99 (fake)"
 exit "$FV_FAKE_RC"
 FVFAKE
@@ -247,23 +394,59 @@ r="$(fv_run '  FAIL: FALSE VERIFIED K3 reads VERIFIED, Outcome VERIFIED (not a n
 [ "$r" = "4 SHIP_FALSE_VERIFIED" ] && grep -q 'FALSE VERIFIED K3' "$T/fv.out" && grep -q 'known gaps: G9 K99' "$T/fv.out" && ok "release false-verified FV1: a wrong change caught before that now reads VERIFIED refuses (SHIP_FALSE_VERIFIED), names the row and prints the known gaps" || bad "release false-verified FV1: got '$r' (want 4 SHIP_FALSE_VERIFIED with the row and the gaps): $(tr '\n' ' ' < "$T/fv.out" | cut -c1-400)"
 r="$(fv_run 'nothing counted' 0)"
 [ "$r" = "4 SHIP_FALSE_VERIFIED" ] && grep -q 'printed no count line' "$T/fv.out" && ok "release false-verified FV2: a run that ends well and counted nothing refuses" || bad "release false-verified FV2: got '$r' (want 4 SHIP_FALSE_VERIFIED)"
-r="$(fv_run 'FALSE-VERIFIED-SET: S' 0)"
+r="$(FV_WRONG=1 fv_run 'FALSE-VERIFIED-SET: False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)' 0)"
+r2="$(FV_OMIT=true fv_run 'FALSE-VERIFIED-SET: False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)' 0)"
+[ "$r / $r2" = "4 SHIP_FALSE_VERIFIED / 4 SHIP_FALSE_VERIFIED" ] && ok "release gate: absolute accept count must be present and zero even on regression success" || bad "release gate: ignored absolute wrong accepts ($r / $r2)"
+r="$(fv_run 'FALSE-VERIFIED-SET: False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)' 0)"
 [ "$r" = "0 " ] && grep -q 'known gaps: G9 K99' "$T/fv.out" && ok "release false-verified FV3: a passing set passes, asks for no notes and no sentence in them, and still prints the known gaps" || bad "release false-verified FV3: got '$r' (want 0 with the gaps)"
+contradiction="$(fv_run 'FALSE-VERIFIED-SET: False VERIFIED on the standing set: 1 of 10 wrong changes, all named gaps (G1)' 0)"
+extra="$(fv_run $'FALSE-VERIFIED-ABSOLUTE: invalid\nFALSE-VERIFIED-SET: False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)' 0)"
+short="$(FV_SHORT=true fv_run 'FALSE-VERIFIED-SET: False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)' 0)"
+[ "$contradiction" = "4 SHIP_FALSE_VERIFIED" ] && [ "$extra" = "4 SHIP_FALSE_VERIFIED" ] && [ "$short" = "4 SHIP_FALSE_VERIFIED" ] \
+    && ok "release false-verified: contradictory and duplicate totals refuse" || bad "release false-verified: inconsistent summaries accepted"
+fv_ok='FALSE-VERIFIED-SET: False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)'
+partial="$(FV_GENERATED_TOTAL=1 fv_run "$fv_ok" 0)"
+swapped="$(before_rule=$FV_RULE_TOTAL; before_generated=$FV_GENERATED_TOTAL; FV_RULE_TOTAL="$before_generated" FV_GENERATED_TOTAL="$before_rule" fv_run "$fv_ok" 0)"
+duplicate="$(fv_run "$fv_ok"$'\n'"FALSE-VERIFIED-ROSTER: $FV_TEST_ROSTER" 0)"
+if [ "$partial" = "4 SHIP_FALSE_VERIFIED" ] && [ "$swapped" = "4 SHIP_FALSE_VERIFIED" ] && [ "$duplicate" = "4 SHIP_FALSE_VERIFIED" ]; then
+    ok "release false-verified: a short family, swapped totals and duplicate roster refuse"
+else bad "release false-verified: accepted partial or inconsistent evidence"; fi
+# Corrupt the stream before scheduling, including a complete stream followed by a generator error.
+mkdir -p "$T/fv-bin"
+bun "$ROOT/tests/min/fixtures/fv-cheats.ts" roster > "$T/fv-rows"
+cat > "$T/fv-bin/bun" <<'FVBUN'
+#!/usr/bin/env bash
+[ "${2:-}" = roster ] || exit 99
+case "$BROKEN" in
+  fail) cat "$STREAM"; exit 1 ;;
+  partial) sed '$d' "$STREAM" ;;
+  missing) sed '1d' "$STREAM" ;;
+  duplicate) awk 'NR==1 {a=$0} NR==2 {$0=a} {print}' "$STREAM" ;;
+  family) awk -F'\t' 'BEGIN{OFS=FS} $2 ~ /^XC/ {$5="held:wrong"} {print}' "$STREAM" ;;
+esac
+FVBUN
+chmod +x "$T/fv-bin/bun"
+for broken in fail partial missing duplicate family; do
+    if PATH="$T/fv-bin:$PATH" BROKEN="$broken" STREAM="$T/fv-rows" bash "$ROOT/tests/min/false-verified.sh" --roster >"$T/broken.out" 2>&1 ||
+       ! grep -q '^  INVALID: roster' "$T/broken.out"; then
+        bad "release false-verified: did not refuse roster $broken"
+    else ok "release false-verified: refuses roster $broken before starting workers"; fi
+done
 # the call stands on its own line in run_ship, before the first write: no evidence list, file or value is asked
-awk -v want="    LOKI_RELEASE_FV_CMD='' ship_require_false_verified" '/^run_ship\(\)/{f=1} f && /^}/{exit} f && $0 == want {v=NR} f && /ship_phase "bump version files"/{b=NR} END{exit !(v && b && v < b)}' "$ROOT/scripts/release.sh" && ok "release false-verified FV4: every --ship runs the set before its first write, with the test-only command cleared" || bad "release false-verified FV4: run_ship does not run the set unconditionally before the version bump"
+awk -v want="    LOKI_RELEASE_FV_CMD='' ship_require_false_verified" '/^run_ship\(\)/{f=1} f && /^}/{exit} f && $0 == want {v=NR} f && /ship_prepare_exception/{b=NR} END{exit !(v && b && v < b)}' "$ROOT/scripts/release.sh" && ok "release false-verified FV4: every --ship runs the set before its first write, with the test-only command cleared" || bad "release false-verified FV4: run_ship does not run the set unconditionally before the version bump"
 # EVIDENCE (GitHub issue 776). FV1 to FV3 recorded into $T/ev against $tr_repo (HEAD = B). The '### Evidence' section reads the
 # newest clean record whose commit has runtime files identical to HEAD.
 fv_rec="$(ls "$T/ev/false-verified/"*.txt 2>/dev/null | sed -n 1p)"
 [ -n "$fv_rec" ] && grep -qx "commit=$tr_b" "$fv_rec" && grep -q '^gaps=G9 K99' "$fv_rec" && ok "release evidence FV5: --check-false-verified records the result (commit, exit, sentence, gaps)" || bad "release evidence FV5: no record with commit=$tr_b in $T/ev/false-verified"
 ev_run() { # ev_run <evidence dir> [args...]: --check-evidence on $fv_notes_s; prints "<exit> <refusal or none>", output in $T/ev.out
     local d="$1" rc dflt="--require-evidence none"; shift
-    [ -z "${EV_REQ_FILE:-}" ] || dflt=""  # a require file under test must not be overridden by the report-only default
-    (cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$d" LOKI_RELEASE_EVIDENCE_REPO="$tr_repo" LOKI_RELEASE_REQUIRE_EVIDENCE_FILE="${EV_REQ_FILE:-$T/no-such-require-file}" LOKI_TRUTH_DIR="${EV_TRUTH:-$T/no-such-scores}" LOKI_LEVER_DB="${EV_DB:-$T/no-such-db}" FV_FAKE_OUT="${EV_FAKE_OUT:-FALSE-VERIFIED-SET: S}" FV_FAKE_RC="${EV_FAKE_RC:-0}" LOKI_RELEASE_FV_CMD="bash $fv_fake" bash scripts/release.sh --check-evidence --notes "$fv_notes_s" $dflt "$@" > "$T/ev.out" 2>&1); rc=$?
+    if [ -n "${EV_REQ_FILE:-}" ] || [ "$#" -gt 0 ]; then dflt=""; fi # a supplied list replaces the report-only default
+    (cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$d" LOKI_RELEASE_EVIDENCE_REPO="$tr_repo" LOKI_RELEASE_REQUIRE_EVIDENCE_FILE="${EV_REQ_FILE:-$T/no-such-require-file}" LOKI_TRUTH_DIR="${EV_TRUTH:-$T/no-such-scores}" LOKI_LEVER_DB="${EV_DB:-$T/no-such-db}" FV_FAKE_OUT="${EV_FAKE_OUT:-FALSE-VERIFIED-SET: False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)}" FV_FAKE_RC="${EV_FAKE_RC:-0}" LOKI_RELEASE_FV_CMD="bash $fv_fake" bash scripts/release.sh --check-evidence --notes "$fv_notes_s" $dflt "$@" > "$T/ev.out" 2>&1); rc=$?
     printf '%s %s\n' "$rc" "$(grep -oE 'SHIP_[A-Z_]+' "$T/ev.out" | sed -n 1p)"
 }
-mkdir -p "$T/ev/false-verified"; rm -f "$T/ev/false-verified/"*.txt; printf 'commit=%s\ntime=2026-12-10T20:00:00Z\nexit=0\ndirty=no\nset=False VERIFIED on the standing set: 5 of 10\ngaps=G1 K2\n' "$tr_b" > "$T/ev/false-verified/a.txt"
+mkdir -p "$T/ev/false-verified"; rm -f "$T/ev/false-verified/"*.txt; printf 'commit=%s\ntime=2026-12-10T20:00:00Z\nexit=0\ndirty=no\nset=False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)\nwrong_accepts=0\ngaps=G1 K2\n' "$tr_b" > "$T/ev/false-verified/a.txt"
 r="$(ev_run "$T/ev")"
-[ "$r" = "0 " ] && grep -q '^### Evidence' "$T/ev.out" && grep -qxF -- "- False VERIFIED set: yes, on ${tr_b:0:9} at 2026-12-10T20:00:00Z. False VERIFIED on the standing set: 5 of 10 Known gaps: G1 K2" "$T/ev.out" && ok "release evidence FV6: a clean record on the candidate commit reads yes, on the commit at the time, with the sentence and the gaps (report only, exit 0)" || bad "release evidence FV6: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-400)"
+[ "$r" = "0 " ] && grep -q '^### Evidence' "$T/ev.out" && grep -qxF -- "- False VERIFIED set: yes, on ${tr_b:0:9} at 2026-12-10T20:00:00Z. False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none) Known gaps: G1 K2" "$T/ev.out" && ok "release evidence FV6: a clean record on the candidate commit reads yes, on the commit at the time, with the sentence and the gaps (report only, exit 0)" || bad "release evidence FV6: got '$r': $(tr '\n' ' ' < "$T/ev.out" | cut -c1-400)"
 mkdir -p "$T/ev7/false-verified"; printf 'commit=%s\ntime=2026-12-10T20:00:00Z\nexit=0\ndirty=no\nset=S\ngaps=G\n' "$tr_a" > "$T/ev7/false-verified/a.txt"
 printf 'commit=%s\ntime=2026-12-10T21:00:00Z\nexit=0\ndirty=yes\nset=S\ngaps=G\n' "$tr_b" > "$T/ev7/false-verified/b.txt"
 r="$(ev_run "$T/ev7")"
@@ -271,7 +454,7 @@ r="$(ev_run "$T/ev7")"
 r="$(ev_run "$T/ev8" --require-evidence false-verified)"; r2="$(ev_run "$T/ev8" --require-evidence nonsense)"
 [ "$r $r2" = "4 SHIP_EVIDENCE_UNKNOWN 4 SHIP_EVIDENCE_UNKNOWN" ] && ok "release evidence FV8: false-verified is no kind a list can name or leave out, and an unknown kind refuses" || bad "release evidence FV8: got '$r' '$r2'"
 # FV9: the one way round is the flag with its reason. The record kept on this machine says so (TM6: the notes never do); it needs --ship and a reason.
-fv9="$(cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$T/ev9" LOKI_RELEASE_EVIDENCE_REPO="$tr_repo" LOKI_TRUTH_DIR="$T/no-such-scores" LOKI_LEVER_DB="$T/no-such-db" LOKI_RELEASE_FV_CMD=false FV9="$fv_notes_s" bash -c 'source scripts/release.sh; parse_args --ship --notes "$FV9" --without-false-verified-set "the stub is broken" && ship_require_false_verified >&2 && ship_evidence_lines 9.9.9' 2> "$T/fv9.err")"
+fv9="$(cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$T/ev9" LOKI_RELEASE_EVIDENCE_REPO="$tr_repo" LOKI_TRUTH_DIR="$T/no-such-scores" LOKI_LEVER_DB="$T/no-such-db" LOKI_RELEASE_FV_CMD=false FV9="$fv_notes_s" bash -c 'source scripts/release.sh; parse_args --ship --notes "$FV9" --require-evidence none --without-false-verified-set "the stub is broken" && ship_require_false_verified >&2 && ship_evidence_lines 9.9.9' 2> "$T/fv9.err")"
 fv9n=0; for a in "--ship --notes $fv_notes_s --without-false-verified-set" "patch --without-false-verified-set reason" "--ship --notes $fv_notes_s --without-false-verified-set --verbose"; do
     # shellcheck disable=SC2086 # an argument list on purpose
     (cd "$ROOT" && bash -c 'source scripts/release.sh; parse_args "$@"' _ $a >/dev/null 2>&1) || fv9n=$((fv9n + 1)); done
@@ -279,7 +462,7 @@ grep -qF -- 'False VERIFIED set: NOT RUN, waived by --without-false-verified-set
     && ok "release false-verified FV9: --without-false-verified-set skips the set, and the evidence record of the release carries its reason; without a reason or without --ship it is refused" || bad "release false-verified FV9: refused $fv9n of 3, record: $(tr '\n' ' ' <<< "$fv9" | cut -c1-300), $(tr '\n' ' ' < "$T/fv9.err" | cut -c1-300)"
 
 # EVIDENCE, the other kinds (GitHub issue 776): a full local suite record, a blind score, real runs in the lever.py userrun ledger.
-ev_rec() { mkdir -p "$1/$2"; printf 'commit=%s\ntime=%s\nexit=0\ndirty=%s\ntests=37\nset=S\ngaps=G\n' "$3" "$4" "$5" > "$1/$2/$4.txt"; }
+ev_rec() { mkdir -p "$1/$2"; printf 'commit=%s\ntime=%s\nexit=0\ndirty=%s\ntests=37\nset=False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)\nwrong_accepts=0\ngaps=G\n' "$3" "$4" "$5" > "$1/$2/$4.txt"; }
 ev_ledger() { # ev_ledger <db dir> <version> <rows>
     mkdir -p "$1"; printf 'date,version,scenario,verified,partial,failed,cost_usd,note\n' > "$1/user-runs.csv"
     local i=0; while [ "$i" -lt "$3" ]; do printf '2026-12-10,%s,run %s,1,0,0,1.00,\n' "$2" "$i" >> "$1/user-runs.csv"; i=$((i + 1)); done
@@ -311,17 +494,93 @@ if [ -s "$T/ev6.sec" ] && ! grep -qE "$T|\.loki-dev|user-runs|release-evidence|t
     && grep -qF "evidence source: suite: $T/e1/suite/2026-12-10T22:00:00Z.txt" "$T/ev6.err" && grep -qF "evidence source: real-run: $T/e1db/user-runs.csv" "$T/ev6.err"; then
     ok "release evidence EV6: the Evidence section names no machine path or internal directory; --check-evidence --verbose prints where each kind was read on stderr only"
 else bad "release evidence EV6: section: $(tr '\n' ' ' < "$T/ev6.sec" | cut -c1-400) / stderr: $(tr '\n' ' ' < "$T/ev6.err" | cut -c1-300)"; fi
-awk '/local-ci: FAILED:/{f=NR} /^if \[ -z "\$\{LOCAL_CI_ONLY:-\}" \] && \[ -n "\$ev_sha0" \]/{g=NR} /> "\$ev_dir\//{w=NR} END{exit !(f && g && w && f < g && g < w)}' "$ROOT/scripts/local-ci.sh" && ok "release evidence EV5: local-ci writes its suite record only after every test passed and only on a full run (LOCAL_CI_ONLY unset)" || bad "release evidence EV5: local-ci.sh does not gate the suite record on a full passing run"
+# Exercise the real suite scheduler against two tiny fixture scripts with no install/build.
+ci_fixture="$T/ci-logs"
+mkdir -p "$ci_fixture/scripts" "$ci_fixture/tests/min" "$ci_fixture/loki-ts/dist"
+awk '/^TESTS=\(/{print "TESTS=(first last)"; cut=1; next} cut && /\)$/{cut=0; next} !cut' "$ROOT/scripts/local-ci.sh" >"$ci_fixture/scripts/local-ci.sh"
+cat >"$ci_fixture/tests/min/first.sh" <<'FIRST'
+if [ -n "${CI_STOP_FIXTURE:-}" ]; then exec python3 -I "$CI_STOP_FIXTURE/worker.py"; fi
+exit 0
+FIRST
+printf 'exit "$CI_LAST"\n' >"$ci_fixture/tests/min/last.sh"
+touch "$ci_fixture/loki-ts/dist/loki.js"
+git -C "$ci_fixture" init -q -b main
+git -C "$ci_fixture" add -- scripts/local-ci.sh tests/min/first.sh tests/min/last.sh loki-ts/dist/loki.js
+git -C "$ci_fixture" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm fixture
+# Intercept signals on completed attempts, including a reused PID. No process
+# that previously ran under this scheduler may receive a signal after wait.
+printf '%s\n' 'kill() { echo "$*" >>"$CI_SIGNAL_LOG"; }' 'pgrep() { echo "traversed $*" >>"$CI_SIGNAL_LOG"; }' >"$T/ci-audit"
+cat >> "$T/ci-audit" <<'LOST'
+mv() {
+    if [ -n "${CI_LOST_RESULT:-}" ]; then case "$1" in */first.rc.tmp) return 1 ;; esac; fi
+    command mv "$@"
+}
+LOST
+fixture_run() {
+    BASH_ENV="$T/ci-audit" CI_SIGNAL_LOG="$T/ci-signals" CI_LAST="$1" LOCAL_CI_ONLY="$2" LOKI_RELEASE_EVIDENCE_DIR="$T/ci-evidence" \
+        bash "$ci_fixture/scripts/local-ci.sh" >"$T/ci-result" 2>&1
+}
+if fixture_run 0 first && [ ! -e "$T/ci-evidence/suite" ] && fixture_run 0 "" &&
+   grep -qx 'exit=0' "$T/ci-evidence/suite/"*.txt && ! fixture_run 1 "" &&
+   grep -qx 'exit=1' "$T/ci-evidence/suite/"*.txt && grep -qx 'suites=first last' "$T/ci-evidence/suite/"*.txt; then
+    ok "release evidence EV5: full attempts record their outcome and suites, a subset produces no record"
+else bad "release evidence EV5: $(tail -2 "$T/ci-result")"; fi
+if ( SHIP_LEGS=J2 fixture_run 0 ""; [ "$?" -eq 2 ] ) &&
+   grep -q 'SHIP_LEGS' "$T/ci-result" && grep -qx 'exit=2' "$T/ci-evidence/suite/"*.txt &&
+   SHIP_LEGS=J2 fixture_run 0 first; then
+    ok "release evidence EV5c: an inner test filter holds the full run, still available for diagnostics"
+else bad "release evidence EV5c: a filtered delivery run could count as the full suite"; fi
+if CI_LOST_RESULT=1 fixture_run 0 "" || ! grep -q 'missing result for first' "$T/ci-result"; then
+    bad "release evidence EV5d: a missing worker result must stop the scheduler"
+else ok "release evidence EV5d: a worker exit without a result fails the full attempt"; fi
+[ ! -s "$T/ci-signals" ] && ok "release evidence EV5a: completed workers are never traversed or signalled" || bad "EV5a stale PID: $(head -1 "$T/ci-signals")"
+
+# Interrupt only this new scheduler after it has recorded its own test worker.
+mkdir -p "$T/ci-stop"
+cat >"$T/ci-stop/worker.py" <<'EV5PY'
+from pathlib import Path
+import os, signal, time
+d = Path(__file__).parent
+def stopped(*_):
+    (d/"stopped").write_text(str(os.getpid()))
+    raise SystemExit(143)
+signal.signal(signal.SIGTERM, stopped)
+(d/"worker").write_text(str(os.getpid()))
+time.sleep(15)
+EV5PY
+if python3 -I - "$ci_fixture" "$T/ci-stop" <<'EV5PY'
+from pathlib import Path
+import os, subprocess, sys, time
+root, d = map(Path, sys.argv[1:])
+env = dict(os.environ, CI_STOP_FIXTURE=str(d), CI_LAST="0", LOCAL_CI_ONLY="", LOCAL_CI_JOBS="1", LOKI_RELEASE_EVIDENCE_DIR=str(d))
+with subprocess.Popen(["bash", "scripts/local-ci.sh"], cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+    (d/"scheduler").write_text(str(p.pid))
+    for _ in range(100):
+        if (d/"worker").exists() or p.poll() is not None: break
+        time.sleep(0.05)
+    if p.poll() is None: p.terminate()
+    log = p.communicate(timeout=20)[0]
+    assert p.returncode == 143, (p.returncode, log[:200])
+    for _ in range(100):
+        if (d/"stopped").exists(): break
+        time.sleep(0.02)
+    assert (d/"stopped").read_text() == (d/"worker").read_text()
+    record, = (d/"suite").glob("*.txt")
+    assert "exit=143" in record.read_text().splitlines()
+EV5PY
+then ok "release evidence EV5b: interrupted scheduler stops its own active test and records failure"
+else bad "release evidence EV5b: interrupted worker or receipt"; fi
 
 # GATE ROWS (GitHub issue 776). With nothing else given, a release needs its four gate rows: the full suite on the commit, the blind score
 # with its set name, the founder's real cases (the real-run ledger) and the prediction file with its bars. A dry run (--check-evidence) on a commit
 # with a missing row exits 4 and names every missing row. Planted faults (each seen red, then restored): ship_required_evidence() drops the
 # default list (GA1 reads 0); the score row stops asking for the set name (GA3 reads 0); the prediction row stops reading the file at HEAD (GA1
-# and GA2 fail); --ship accepts none (GA5 reads 0).
+# and GA2 fail); GA5 documents the explicit legacy exception.
 ga_repo="$T/gate-repo"; mkdir -p "$ga_repo/loki-ts/src" "$ga_repo/benchmarks/sets"
 git -C "$ga_repo" init -q -b main; git -C "$ga_repo" config user.name t; git -C "$ga_repo" config user.email t@example.invalid; git -C "$ga_repo" config commit.gpgsign false
-printf '{"name": "x", "version": "1.0.0", "files": ["VERSION"]}\n' > "$ga_repo/package.json"; printf 'a\n' > "$ga_repo/loki-ts/src/a.ts"
+printf '{"name": "x", "version": "1.0.0", "files": ["VERSION"]}\n' > "$ga_repo/package.json"; printf 'a\n' > "$ga_repo/loki-ts/src/cli.ts"
 git -C "$ga_repo" add -A; git -C "$ga_repo" commit -q -m A
+git -C "$ga_repo" tag v1.0.0
 printf '{"gates": [{"gate": "C1", "set": "public-v1", "bars": {"false_verified": {"max": 0, "of": 60}}, "owed": ["K"]}]}\n' > "$ga_repo/benchmarks/sets/PREDICTIONS.json"
 git -C "$ga_repo" add -A; git -C "$ga_repo" commit -q -m predictions; ga_h="$(git -C "$ga_repo" rev-parse HEAD)"
 ga_run() { # ga_run <evidence dir> <truth dir> <db dir> [args...]: --check-evidence with no require flag or file; prints "<exit> <first refusal>", output in $T/ga.out
@@ -331,12 +590,20 @@ ga_run() { # ga_run <evidence dir> <truth dir> <db dir> [args...]: --check-evide
     printf '%s %s\n' "$rc" "$(grep -oE 'SHIP_[A-Z_]+' "$T/ga.out" | sed -n 1p)"
 }
 r="$(ga_run "$T/ga-none" "$T/ga-none-s" "$T/ga-none-db")"
-[ "$r" = "4 SHIP_EVIDENCE_MISSING" ] && grep -q 'suite is required and missing' "$T/ga.out" && grep -q 'score is required and missing' "$T/ga.out" && grep -q 'real-run is required and missing' "$T/ga.out" && ! grep -q 'prediction is required and missing' "$T/ga.out" \
-    && ok "release gate GA1: with no flag and no file, a dry run on a commit with no suite record, no score and no real runs exits 4 and names each missing row (the committed prediction file is not one)" || bad "release gate GA1: got '$r': $(tr '\n' ' ' < "$T/ga.out" | cut -c1-500)"
-ev_rec "$T/ga1" suite "$ga_h" 2026-12-20T22:00:00Z no; mkdir -p "$T/ga1s"; tr_score "$T/ga1s/a.json" "$ga_h" 2026-12-20T21:40:00Z "Truth meter (head score): Loki merge-ready 3/6." public-v1; ev_ledger "$T/ga1db" 9.9.9 5
+[ "$r" = "4 SHIP_EVIDENCE_MISSING" ] && grep -q 'suite is required and missing' "$T/ga.out" && grep -q 'score is required and missing' "$T/ga.out" && grep -q 'real-run is required and missing' "$T/ga.out" && grep -q 'prediction is required and missing' "$T/ga.out" && grep -q 'bars still owed' "$T/ga.out" \
+    && ok "release gate GA1: with no flag and no file, a dry run on a commit with no suite record, no score and no real runs exits 4 and names each missing row (the committed prediction is still owed)" || bad "release gate GA1: got '$r': $(tr '\n' ' ' < "$T/ga.out" | cut -c1-500)"
+ev_predictions "$ga_repo" public-v1
+git -C "$ga_repo" add -- benchmarks/sets/MANIFEST.json
+git -C "$ga_repo" commit -q -m 'predeclare final fixture thresholds' -- benchmarks/sets/MANIFEST.json benchmarks/sets/PREDICTIONS.json; ga_h="$(git -C "$ga_repo" rev-parse HEAD)"
+ev_tagged "$ga_repo"
+ev_rec "$T/ga1" suite "$ga_h" 2026-12-20T22:00:00Z no; mkdir -p "$T/ga1s"; tr_score "$T/ga1s/a.json" "$ga_h" 2026-12-20T21:40:00Z "Truth meter (head score): Loki merge-ready 2/6." public-v1; ev_ledger "$T/ga1db" 9.9.9 5
 r="$(ga_run "$T/ga1" "$T/ga1s" "$T/ga1db")"
-[ "$r" = "0 " ] && grep -qxF -- '- Blind score: yes, set public-v1, on '"${ga_h:0:9}"' at 2026-12-20T21:40:00Z: Truth meter (head score): Loki merge-ready 3/6.' "$T/ga.out" && grep -qxF -- "- Prediction file: yes, 1 gate(s) with their bars written as counts, committed on ${ga_h:0:9}; bars still owed for gate C1." "$T/ga.out" \
-    && ok "release gate GA2: with all four rows present the dry run exits 0 and the Evidence section carries the score's set name and the prediction file with the gate whose bars are still owed" || bad "release gate GA2: got '$r': $(tr '\n' ' ' < "$T/ga.out" | cut -c1-600)"
+[ "$r" = "0 " ] && grep -qxF -- '- Blind score: yes, set public-v1, on '"${ga_h:0:9}"' at 2026-12-20T21:40:00Z: Truth meter (head score): Loki merge-ready 2/6.' "$T/ga.out" && grep -qxF -- "- Prediction file: yes, 1 gate(s) with their bars written as counts, committed on ${ga_h:0:9}." "$T/ga.out" \
+    && ok "release gate GA2: with all four rows present the dry run exits 0 and the Evidence section carries the score's set name and the committed, complete prediction file" || bad "release gate GA2: got '$r': $(tr '\n' ' ' < "$T/ga.out" | cut -c1-600)"
+mkdir -p "$T/ga2s"; sed 's/"tag":"v9.9.9",//' "$T/ga1s/a.json" > "$T/ga2s/a.json"
+r="$(ga_run "$T/ga1" "$T/ga2s" "$T/ga1db")"
+[ "$r" = "4 SHIP_EVIDENCE_MISSING" ] && grep -qF 'missing or mismatched candidate custody or published tag evidence' "$T/ga.out" \
+    && ok "release gate GA2b: a detached summary cannot claim a published result" || bad "release gate GA2b: got $r"
 mkdir -p "$T/ga3s"; tr_score "$T/ga3s/a.json" "$ga_h" 2026-12-20T21:40:00Z "Truth meter (head score): 3/6." ""
 r="$(ga_run "$T/ga1" "$T/ga3s" "$T/ga1db")"
 [ "$r" = "4 SHIP_EVIDENCE_MISSING" ] && grep -q 'its set name is not recorded' "$T/ga.out" && ok "release gate GA3: a blind score with no set name does not count (the row says so)" || bad "release gate GA3: got '$r': $(tr '\n' ' ' < "$T/ga.out" | cut -c1-400)"
@@ -344,12 +611,318 @@ ga_bad="$T/gate-bad"; cp -R "$ga_repo" "$ga_bad"; printf '{"gates": [{"gate": "C
 ga_bh="$(git -C "$ga_bad" rev-parse HEAD)"; ev_rec "$T/ga4" suite "$ga_bh" 2026-12-20T22:00:00Z no; mkdir -p "$T/ga4s"; tr_score "$T/ga4s/a.json" "$ga_bh" 2026-12-20T21:40:00Z "x" public-v1
 r="$(cd "$ROOT" && TMPDIR="$T" LOKI_RELEASE_EVIDENCE_DIR="$T/ga4" LOKI_RELEASE_EVIDENCE_REPO="$ga_bad" LOKI_RELEASE_REQUIRE_EVIDENCE_FILE="$T/no-such-require-file" LOKI_TRUTH_DIR="$T/ga4s" LOKI_LEVER_DB="$T/ga1db" bash scripts/release.sh --check-evidence --notes "$fv_notes_s" 2>&1 | grep -c 'a bar is not a count')"
 [ "$r" -ge 1 ] && ok "release gate GA4: a prediction file whose bar is not a count does not count" || bad "release gate GA4: the bad prediction file was accepted"
+# Run the same --check-evidence gate with one invalid measurement at a time. Never read a held-out set.
+for mutation in wrong short interrupted missing_price stale denom unscored dirty; do
+    mkdir -p "$T/ga-mut"
+    python3 -I - "$T/ga1s/a.json" "$T/ga-mut/m.json" "$mutation" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+kind = sys.argv[3]
+if kind == "wrong": d["counts"]["false_verified"] = 1
+if kind == "short": d["counts"]["correct_verified"] = 1
+if kind == "interrupted": d["complete"] = False
+if kind == "missing_price": d["cost_usd"] = None
+if kind == "stale": d["engine"]["sha"] = "0" * 40
+if kind == "denom": d["totals"]["false_verified"] = 59
+if kind == "unscored": d.pop("counts")
+if kind == "dirty": d["engine"]["dirty"] = True
+with open(sys.argv[2], "w") as f: json.dump(d, f)
+PY
+    r="$(ga_run "$T/ga1" "$T/ga-mut" "$T/ga1db")"
+    [ "$r" = "4 SHIP_EVIDENCE_MISSING" ] && grep -q 'score is required and missing' "$T/ga.out" && ok "release gate: named score $mutation refuses" || bad "release gate: accepted $mutation ($r)"
+done
+# Disposable committed fixture, synthetic measurements only. No lifecycle or release command.
+python3 -I - "$ROOT" "$T" "$ga_repo" "$fv_notes_s" <<'PY' >"$T/ev-json.out" 2>&1
+from copy import deepcopy
+from pathlib import Path
+import hashlib, io, json, os, subprocess, sys, tarfile
+root, t, repo, notes = sys.argv[1:]
+base, source = Path(t)/"machine", Path(repo)
+base.mkdir()
+pkg = base / "fixture.tgz"
+home = base / "home"
+truth = home / ".loki-dev/truth"
+scores, custody = truth / "scores", truth / "custody"
+scores.mkdir(parents=True, mode=0o700)
+custody.mkdir(mode=0o700)
+env = dict(os.environ, HOME=str(home), LOKI_RELEASE_EVIDENCE_DIR=str(base), LOKI_RELEASE_EVIDENCE_REPO=repo,
+           LOKI_TRUTH_DIR=str(scores), LOKI_LEVER_DB=str(base), LOKI_RELEASE_REAL_RUNS_MIN="5",
+           GIT_AUTHOR_DATE="2026-12-01T00:00:00Z", GIT_COMMITTER_DATE="2026-12-01T00:00:00Z")
+for sub in ("suite", "false-verified"):
+    (base / sub).mkdir()
+suites = subprocess.check_output(["bash", "scripts/local-ci.sh", "--list"], cwd=root, text=True).split()
+manifest = {"name":"x", "version":"9.9.9", "bin":{"x":"bin/x"}, "files":["VERSION","bin/","loki-ts/dist/","packages/control-plane/dist/","packages/control-plane/ui/dist/"]}
+payload = {"package.json":json.dumps(manifest).encode(), "VERSION":b"9.9.9\n", "bin/x":b"demo",
+           "loki-ts/dist/loki.js": b'const version="9.9.9";', "loki-ts/dist/chunk.js":b"second file",
+           "packages/control-plane/dist/server.js": b"server", "packages/control-plane/dist/pg-worker.js":b"worker",
+           "packages/control-plane/ui/dist/index.html": b"<p>ok</p>"}
+for name, data in payload.items():
+    target = source / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+# Intentionally excluded by loki-ts/.npmignore.
+(source/"loki-ts/dist/chunk.js.map").write_text("{}")
+policy = Path("benchmarks/sets/PREDICTIONS.json")
+gate = json.loads((source/policy).read_text())["gates"][0]
+second = dict(gate, set="second", gate="C2", label_version=2,
+              bars={"false_verified":{"of":4,"max":1}, "unbroken_verified":{"of":4,"min":1}})
+later = dict(gate, set="after", gate="C3", bars={"use":{"min":1}})
+later.pop("half")
+(source/policy).write_text(json.dumps({"gates":[gate, second, later]}))
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=repo, env=env, text=True).strip()
+scorer = "benchmarks/score.py"
+sha = lambda raw: hashlib.sha256(raw).hexdigest()
+(source/scorer).write_text("# synthetic scorer only")
+inventory = policy.with_name("MANIFEST.json")
+(source/inventory).write_text(json.dumps({"sets":{g["set"]:{"heldout":{"plain_sha256":sha(("toy-"+g["set"]).encode())}} for g in (gate, second)}}))
+git("add", "--", *payload, "loki-ts/dist/chunk.js.map", str(policy), scorer, str(inventory))
+git("commit", "-q", "-m", "prepared candidate")
+head = git("rev-parse", "HEAD")
+def pack(entries=None):
+    with tarfile.open(pkg, "w:gz") as a:
+        for name, data in (payload.items() if entries is None else entries):
+            entry = tarfile.TarInfo("package/" + name)
+            if name == "bin/x":
+                entry.mode = 0o755
+            if data is None:
+                entry.type, entry.linkname = tarfile.SYMTYPE, "VERSION"
+                a.addfile(entry)
+            else:
+                entry.size = len(data)
+                a.addfile(entry, io.BytesIO(data))
+    return hashlib.sha256(pkg.read_bytes()).hexdigest()
+digest = pack()
+original = pkg.read_bytes()
+score = json.loads((Path(t)/"ga1s/a.json").read_text())
+del score["tag"]
+score["engine"].update(sha=head, package_sha256=digest)
+# The scorer partitions the same correct cases. Individually in-range counts can still be impossible.
+import runpy
+assess = runpy.run_path(str(Path(root)/"scripts/release_evidence.py"))["assess"]
+subset = deepcopy(score)
+subset["counts"].update(correct_verified=5, wrong_holds=1)
+subset["totals"]["wrong_holds"] = 6
+pair_gate = dict(half="heldout", bars={"false_verified":{"max":0,"of":60},
+            "correct_verified":{"min":2,"of":6}, "wrong_holds":{"max":1,"of":6}})
+assert assess(subset, [pair_gate], digest) is None
+subset["counts"]["correct_verified"] = 6
+assert assess(subset, [pair_gate], digest) == "inconsistent correct-case measurements"
+subset["counts"]["correct_verified"] = 5
+subset["totals"]["wrong_holds"] = pair_gate["bars"]["wrong_holds"]["of"] = 7
+assert assess(subset, [pair_gate], digest) == "inconsistent correct-case measurements"
+other = dict(deepcopy(score), set="second", label_version=2, counts={"false_verified":0,"unbroken_verified":1},
+             totals={"false_verified":4,"unbroken_verified":4})
+def private(path, obj):
+    path.write_text(json.dumps(obj,sort_keys=True))
+    path.chmod(0o600)
+def save_score(value, name="other"):
+    if name not in ("head","other"):
+        private(scores / (name+".json"), value)
+        return
+    sid = value["set"]
+    approval = dict(schema="loki.candidate-custody/1", approved=True, set=sid, decision="fixture", commit=head,
+                    package_sha256=digest, scorer=scorer, scorer_sha256=sha((source/scorer).read_bytes()))
+    claim = dict(set=sid, decision="fixture", plain_sha256=sha(("toy-"+sid).encode()), route="candidate", approval=approval)
+    out = scores/f"candidate-{head}-{sid}.json"
+    private(out, dict(value, source="candidate-custody/1", approval=approval, decision="fixture", returncode=0))
+    private(custody/f"approve-{sid}.json", approval)
+    for key in (sha(sid.encode()), claim["plain_sha256"]):
+        private(custody/f"spent-{key}.json", claim)
+    private(custody/f"complete-{sha(sid.encode())}.json",dict(claim=claim, score_sha256=sha(out.read_bytes())))
+    return out
+save_score(score, "head")
+roster = json.loads(env["FV_TEST_ROSTER"])
+families = {k:roster[k]["total"] for k in ["standing","thin","rules","generated"]}
+def record(kind, **kwargs):
+    values = dict(commit=head, time="2026-12-20T10:00:00Z", dirty="no", exit="0")
+    if kind=="false-verified":
+        values.update(coverage=json.dumps(families), roster=json.dumps(roster), complete="yes")
+    values.update(kwargs)
+    (base / kind / "head.txt").write_text("".join(f"{k}={v}\n" for k,v in values.items()))
+suite = dict(tests=len(suites), suites=" ".join(suites))
+record("suite", **suite)
+standing = "False VERIFIED on the standing set: 0 of 10 wrong changes, all named gaps (none)"
+record("false-verified", set=standing, wrong_accepts=0)
+ledger = (Path(t) / "ga1db/user-runs.csv").read_text().splitlines()
+runs = ledger[0] + ",sha,package_sha256\n" + "".join(f"{r},{head},{digest}\n" for r in ledger[1:])
+ledger_file = base / "user-runs.csv"
+ledger_file.write_text(runs)
+args = ["bash", "scripts/release.sh", "--check-evidence", "--notes", notes, "--json", "--candidate-package", str(pkg)]
+def check(*holds):
+    p = subprocess.run(args, cwd=root, env=env, capture_output=True, text=True)
+    assert p.stdout, p.stderr[:500]
+    data = json.loads(p.stdout)
+    assert p.returncode == (4 if holds else 0), (p.returncode, p.stderr[:120], data["held"])
+    assert data["decision"] == ("hold" if holds else "pass") and sorted(data["held"]) == sorted(holds), (data["held"], holds)
+    assert data["commit"] == head and data["package_sha256"] == hashlib.sha256(pkg.read_bytes()).hexdigest()
+    assert t not in p.stdout and "@" not in p.stdout
+    return data
+def guard(head_sha=head, expected=digest, waiver=""):
+    # The pure check, never run_ship.
+    return subprocess.run(["bash","-c",'source scripts/release.sh; EV_PACKAGE="$1"; FV_WAIVED="$4"; ship_require_candidate 9.9.9 "$2" "$3"',
+                           "_", str(pkg), head_sha, expected, waiver], cwd=root, env=env, capture_output=True).returncode
+check("score")
+out = save_score(other)
+allowed = check()
+# A summary is not authority. Removing or moving a record cannot make it a legacy pass.
+bound = out.read_bytes()
+for path in [custody/"approve-second.json", custody/f"spent-{sha(b'second')}.json",
+             custody/f"spent-{sha(b'toy-second')}.json", custody/f"complete-{sha(b'second')}.json", out]:
+    away = path.with_suffix(".away")
+    path.rename(away)
+    check("score")
+    path.symlink_to(away)
+    check("score")
+    path.unlink()
+    away.rename(path)
+private(out, dict(other, tag="v9.9.9", decision="fixture"))
+check("score")
+private(out, other)
+check("score")
+assert guard() == 4
+private(out, dict(json.loads(bound), cost_usd=0.01))
+check("score")
+private(out, dict(json.loads(bound), returncode=1))
+check("score")
+out.write_bytes(bound)
+check()
+results = allowed["checks"]["score"]["measurements"]
+assert len(results)==2 and all(r["cost_usd"]==0 and r["committed_bars_passed"] for r in results)
+observed = allowed["checks"]["false-verified"]
+assert observed["complete"] and observed["roster"]==roster and observed["coverage"]==families
+assert all(r["positive_bar"] for r in results)
+assert guard()==0 and guard(expected="0"*64)==4 and guard(head_sha="0"*40)==4
+previous = deepcopy(other)
+previous["engine"].update(package_sha256="f"*64, frozen_utc="2026-12-21T01:00:00Z")
+previous["counts"]["false_verified"] = 2
+save_score(previous, "previous")
+ledger_file.write_text(runs + runs.splitlines()[1].replace(head, "f"*40) + "\n")
+scoped = check()["checks"]
+assert scoped["score"]["other_packages"] == 1 and scoped["real-run"]["other_builds"] == 1
+assert scoped["real-run"]["outcomes"] == {"verified":5,"partial":0,"failed":0}
+ledger_file.write_text(runs)
+save_score(dict(other, counts=dict(other["counts"],false_verified=1)))
+held = check("score")
+assert held["checks"]["score"]["measurements"][1]["committed_bars_passed"] is True
+assert guard()==4
+save_score(dict(other, counts=dict(other["counts"],unbroken_verified=0)))
+check("score")
+save_score(dict(other, totals={"false_verified":4}))
+check("score")
+save_score(dict(other, label_version=1))
+check("score")
+save_score(other)
+later = dict(deepcopy(other), half="practice", complete=False)
+later["engine"]["frozen_utc"]="2026-12-21T01:00:00Z"
+save_score(later, "practice")
+check()
+for time in ["2026-12-20T21:40:00Z", "2026-12-20Z", "2999-12-20T00:00:00Z", "2026-11-01T00:00:00Z"]:
+    bad_time = deepcopy(other)
+    bad_time["engine"]["frozen_utc"]=time
+    save_score(bad_time)
+    if time.startswith("2026-12-20T"):
+        save_score(bad_time, "tie")
+    check("score")
+    (scores/"tie.json").unlink(missing_ok=True)
+save_score(other)
+for data in (dict(suite, suites=" ".join(suites[:-1])), dict(suite, exit="130"),
+             dict(suite,time="2099-12-20T10:00:00Z"), dict(suite,time="2026-11-01T00:00:00Z")):
+    record("suite", **data)
+    check("suite")
+record("suite", **suite)
+second_record=base/"suite/conflict.txt"
+second_record.write_text((base/"suite/head.txt").read_text().replace("exit=0", "exit=running"))
+check("suite")
+second_record.unlink()
+record("false-verified", exit="waived", set="missing tool")
+assert check("false-verified")["checks"]["false-verified"]["waiver"] == "missing tool"
+assert guard()==4 and guard(waiver="missing tool")==0
+record("false-verified", set=standing, wrong_accepts=1)
+check("false-verified")
+record("false-verified", set=standing, wrong_accepts=0, coverage="{}")
+check("false-verified")
+for bad in [{}, dict(roster, controls=roster["held_correct"]),
+            dict(roster, generated=dict(roster["generated"], sha256="0"*64))]:
+    record("false-verified", set=standing, wrong_accepts=0, roster=json.dumps(bad))
+    assert not check("false-verified")["checks"]["false-verified"]["complete"]
+record("false-verified", set=standing, wrong_accepts=0, exit="running")
+check("false-verified")
+record("false-verified", set=standing, wrong_accepts=0, complete="no")
+check("false-verified")
+record("false-verified", set=standing.replace("0 of", "1 of"), wrong_accepts=0)
+check("false-verified")
+record("false-verified", set=standing, wrong_accepts=0)
+for change in ("not-a-date","2099-12-10","2020-01-01"):
+    ledger_file.write_text(runs.replace("2026-12-10",change,1))
+    check("real-run")
+for before, after in [("run 1"," run  0 "), (",1.00,",",,"), (head,"0"*40), (digest,"0"*64)]:
+    ledger_file.write_text(runs.replace(before,after,1))
+    check("real-run")
+ledger_file.write_text(runs)
+stamped = dict(payload)
+stamped["package.json"] = json.dumps(dict(manifest, gitHead=head)).encode()
+pack(stamped.items())
+check("score","real-run")
+assert guard()==4
+for bad in [dict(payload, VERSION=b"9.9.8\n"), dict(payload, **{"bin/x":b"changed"}),
+            dict(payload, **{"package.json":json.dumps(dict(manifest, gitHead="0"*40)).encode()}),
+            {key:value for key,value in payload.items() if key!="loki-ts/dist/loki.js"},
+            {key:value for key,value in payload.items() if key!="loki-ts/dist/chunk.js"},
+            dict(payload, **{"loki-ts/src/cli.ts":b"a\n"}), dict(payload, **{"loki-ts/dist/chunk.js.map":b"{}"}),
+            dict(payload, link=None), dict(payload, **{"../escape":b"bad"})]:
+    pack(bad.items())
+    check("package","score","real-run")
+pack([*payload.items(),("VERSION",b"9.9.9\n")])
+check("package","score","real-run")
+for bad in [original[:-6],original+original]:
+    pkg.write_bytes(bad)
+    check("package","score","real-run")
+pkg.write_bytes(original)
+(source/"loki-ts/src/cli.ts").write_text("dirty")
+check("source")
+(source/"loki-ts/src/cli.ts").write_text("a\n")
+check()
+assert subprocess.run(args + ["--require-evidence", "none"], cwd=root, env=env, capture_output=True).returncode != 0
+# An all-hold release can score zero wrong accepts. The existing bars still
+# pass in these fixtures, while strict readiness must hold on each weak floor.
+for weak in [None, {"min":0,"of":4}, {"min":1}]:
+    bars = {"false_verified":{"of":4,"max":1}}
+    if weak is not None:
+        bars["unbroken_verified"] = weak
+    (source/policy).write_text(json.dumps({"gates":[gate, dict(second,bars=bars)]}))
+    git("commit","-q","-m","weak test policy","--",str(policy))
+    old_head, head = head, git("rev-parse","HEAD")
+    for row, name in [(score,"head"),(other,"other")]:
+        row["engine"]["sha"] = head
+        save_score(row,name)
+    record("suite", **suite)
+    record("false-verified", set=standing, wrong_accepts=0)
+    runs = runs.replace(old_head, head)
+    ledger_file.write_text(runs)
+    result = check("score","prediction")["checks"]["score"]["measurements"][1]
+    assert result["committed_bars_passed"] and not result["positive_bar"] and not result["passed"]
+# Argument parsing only. Never enter the release path.
+def parse(*argv):
+    return subprocess.run(["bash","-c",'source scripts/release.sh; parse_args "$@"',"_",*argv],cwd=root,env=env,capture_output=True).returncode
+ship = ["--ship", "--notes", notes]
+prepared = [*ship, "--candidate-package", str(pkg)]
+assert parse(*prepared)==0 and parse(*ship,"--require-evidence","none")==0
+assert parse("patch","--bump-only")==0 and parse("minor","--dry-run")==0
+assert parse("patch")!=0 and parse(*ship)!=0 and parse(*ship,"--require-evidence","suite,none")!=0
+assert parse(*ship, "--require-evidence","suite", "--require-evidence","none")!=0
+assert parse(*prepared,"--require-evidence","none")!=0 and parse(*ship,"--require-evidence","suite,score,real-run,prediction")!=0
+for mode in ["--check-clean","--check-ci","--check-evidence","--check-calibration","--check-false-verified","--dry-run","--bump-only"]:
+    assert parse(*prepared,mode)!=0
+print("candidate checks passed")
+PY
+grep -qx "candidate checks passed" "$T/ev-json.out" && ok "release candidate: exact package, per-set decisions, interrupted records, dates, archive safety and isolated modes" || bad "release candidate: $(tail -7 "$T/ev-json.out" | cut -c1-210)"
 # GA5: 'none' is a release that goes out before its tests: nothing is required
 ga5="$(cd "$ROOT" && bash -c 'source scripts/release.sh; SHIP=true; REQUIRE_EVIDENCE_SET=true; REQUIRE_EVIDENCE=none; ship_required_evidence' 2>&1)"; ga5rc=$?
 r="$(ga_run "$T/ga-none" "$T/ga-none-s" "$T/ga-none-db" --require-evidence none)"
 [ "$ga5rc" = 0 ] && [ -z "$ga5" ] && [ "$r" = "0 " ] && ! grep -qi 'went out before its' "$T/ga.out" \
     && ok "release gate GA5: 'none' requires nothing" || bad "release gate GA5: rc $ga5rc '$ga5', dry run '$r': $(tr '\n' ' ' < "$T/ga.out" | cut -c1-300)"
-awk '/^run_ship\(\)/{f=1} f && /ship_require_evidence "\$new"/{v=NR} f && /ship_phase "bump version files"/{b=NR; exit} END{exit !(v && b && v < b)}' "$ROOT/scripts/release.sh" && ok "release gate GA6: --ship runs the gate rows before its first write (the version bump)" || bad "release gate GA6: run_ship does not call ship_require_evidence before the bump"
+awk '/^run_ship\(\)/{f=1} f && /ship_require_evidence "\$new"/{v=NR} f && /ship_prepare_exception/{b=NR; exit} END{exit !(v && b && v < b)}' "$ROOT/scripts/release.sh" && ok "release gate GA6: --ship runs the gate rows before its first write (the version bump)" || bad "release gate GA6: run_ship does not call ship_require_evidence before the bump"
 
 # NO TEST STATUS IN NOTES (scripts/release-notes.sh; founder, 2026-12-22). From 13.8.0 notes that say how the release was checked are refused;
 # sections already published keep their text. Planted faults (each seen red, then restored): the version floor dropped (NS5 reads refused);

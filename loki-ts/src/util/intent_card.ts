@@ -137,7 +137,7 @@ export const CONSOLE_ACCEPTANCE_ENV = "LOKI_E10_CONSOLE_ACCEPTANCE";
 export const printedCard = (shown: string[] | null, issueLines: readonly string[], env: NodeJS.ProcessEnv = process.env): string[] | null => {
   if (!shown || issueLines.length === 0) return shown;
   const head = shown.filter((l) => l.startsWith(INTENT_HEADER)), rest = shown.filter((l) => !l.startsWith(INTENT_HEADER) && !/^\s*(Acceptance:|Also \()/.test(l)), n = issueLines.length;
-  return [...head, ...(env[CONSOLE_ACCEPTANCE_ENV] === "1" ? [] : [`${n} thing${n === 1 ? "" : "s"} to prove, from the issue (list: loki status)`]), ...rest];
+  return [...head, ...(env[CONSOLE_ACCEPTANCE_ENV] === "1" ? [] : [`${n} thing${n === 1 ? "" : "s"} to prove, from the ${env.LOKI_E10_SPEC_SHA256 ? "specification" : "issue"} (list: loki status)`]), ...rest];
 };
 /** Plan-session hook: parse and print the plan's card (stderr, before implement). card off or an empty plan is silent and changes nothing. */
 export async function applyIntent(raw: string, on: boolean, runDir: string, emit: (data: Record<string, unknown>) => void, issueLines: string[] = []): Promise<{ rest: string; data: Record<string, unknown> }> {

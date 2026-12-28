@@ -169,7 +169,17 @@ is_wall=0; case "$prompt" in *"Loki 10 Wall author"*) is_wall=1 ;; esac
 # line per call, until the file is empty; the understand question answers E2E_STUB_UNDERSTAND (JSON text) when it is set; E2E_STUB_NEXT_PROMPTS keeps each question asked. A leg that scripts an answer wraps this stub (the FIX IN RUN wrapper in
 # tests/min/engine10-e2e-stub.sh). E2E_STUB_JUDGE_LOG gets the question's key per call. The reply carries usage: a $0 reply with no usage reads as
 # unmeasured (util/child_ledger.ts), which would leave the run's cost total unknown.
-if [ "$stage" = reader ]; then trap - EXIT; echo '{"type":"result","subtype":"success","is_error":false,"result":"LOKI_DONE","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'; exit 0; fi # it answers no call, and no leg counts it
+if [ "$stage" = reader ]; then
+  trap - EXIT
+  # The CLI reads its cost file. A measured free read still needs its usage,
+  # or a fully priced run is indistinguishable from an incomplete bill.
+  if [ -n "${E2E_STUB_USAGE:-}" ] && [ -n "${LOKI_ITERATION:-}" ]; then
+    mkdir -p .loki/metrics
+    printf '%s\n' '{"total_cost_usd":0,"input_tokens":1,"output_tokens":1,"cache_read_tokens":0,"cache_creation_tokens":0,"model":"stub","source":"e2e-stub"}' > ".loki/metrics/result-cost-$LOKI_ITERATION.json"
+  fi
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"LOKI_DONE","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1}}'
+  exit 0
+fi
 if [ "$stage" = judge ]; then
   trap - EXIT
   if [ -n "${E2E_STUB_JUDGE_LOG:-}" ]; then printf '%s\n' "$prompt" | sed -n '1s/^Question (\([^)]*\)).*/\1/p' >> "$E2E_STUB_JUDGE_LOG"; fi

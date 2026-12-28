@@ -3,7 +3,7 @@
 // with the rehearsal pair that implements them on this machine only. A real host or database joins by implementing the interface.
 import { Database as Sqlite } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
-import { accessSync, constants, copyFileSync, existsSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { accessSync, constants, copyFileSync, existsSync, lstatSync, readFileSync, readdirSync, statSync, unlinkSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { canonicalJson } from "../util/receipt_signer.ts";
 import { ensureSub, writeAtomic } from "../util/repo_record.ts";
@@ -64,6 +64,7 @@ export function provenanceRoot(dir: string, type: string): string {
 // ---------- the interfaces of the deploy step ----------
 
 export interface DeployRequest {
+  rehearsalGuard?: () => boolean; // recheck the local owner after any simulated provider delay
   id: string; // the deploy's own id, so a watched pipeline run can be told from any other
   repoDir: string;
   recordDir: string;
@@ -118,6 +119,8 @@ export interface DatabaseProvider {
   drop(p: DatabasePlace, id: string): Promise<void>;
   run(p: DatabasePlace, id: string, sql: string): Promise<void>;
   facts(p: DatabasePlace, id: string): Promise<DatabaseFacts>;
+  /** A catalog witness, when available, also covers constraints, views and triggers outside the table facts. */
+  catalog?(p: DatabasePlace, id: string): Promise<string>;
   restore(p: DatabasePlace, id: string, snapshot: string): Promise<void>;
 }
 
@@ -155,9 +158,17 @@ async function drawFaults(recordDir: string): Promise<Drawn> {
 }
 const told = (waited: number): string => (waited ? ` (the stand-in waited ${waited} ms)` : "");
 
+// Only this adapter knows the check preceded the actual write. Matching text or
+// a similar result from another adapter does not establish that it did nothing.
+const beforeWrite = Object.freeze({ ok: false, ref: null, url: null, unsure: true, note: "The local deployment changed before the write. Reconcile this rehearsal." } as const);
+const installRehearsal = (r: DeployRequest) => place(r, `rehearsed ${r.commit.slice(0, 12)} in ${r.environment}: nothing left this machine`);
+export function refusedBeforeWrite(provider: DeployProvider, result: DeployResult): boolean {
+  return provider === rehearsalDeploy && provider.deploy === installRehearsal && result === beforeWrite;
+}
 async function place(r: DeployRequest, note: string): Promise<DeployResult> {
   const d = await drawFaults(r.recordDir);
   if (d.failed) return { ok: false, ref: null, url: null, note: `${d.failed}${told(d.waited)}` };
+  if (r.rehearsalGuard && !r.rehearsalGuard()) return beforeWrite;
   writeAtomic(siteFile(r), `${JSON.stringify({ commit: r.commit, id: r.id })}\n`);
   if (d.forget) unlinkSync(siteFile(r));
   return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${note}${told(d.waited)}` };
@@ -165,7 +176,7 @@ async function place(r: DeployRequest, note: string): Promise<DeployResult> {
 export const rehearsalDeploy: DeployProvider = {
   name: "rehearsal",
   rehearsal: true,
-  deploy: (r) => place(r, `rehearsed ${r.commit.slice(0, 12)} in ${r.environment}: nothing left this machine`),
+  deploy: installRehearsal,
   rollback: (r) => place(r, `rehearsed going back to ${r.commit.slice(0, 12)} in ${r.environment}: nothing left this machine`),
   async plan(r) {
     const there = rehearsedCommit(r.recordDir, r.target.name, r.environment);
@@ -200,8 +211,8 @@ const copied = (p: DatabasePlace, from: string, to: string): string => {
 const mark = (): string => randomBytes(3).toString("hex");
 
 function sqliteFacts(db: Sqlite): DatabaseFacts {
-  const out: DatabaseFacts = {};
-  const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string }[];
+  const out: DatabaseFacts = Object.create(null) as DatabaseFacts;
+  const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name").all() as { name: string }[];
   for (const { name } of tables) {
     const quoted = `"${name.replace(/"/g, '""')}"`;
     const columns = (db.query(`PRAGMA table_info(${quoted})`).all() as Record<string, unknown>[]).map(({ cid: _cid, ...c }) => canonicalJson(c)).sort();
@@ -210,6 +221,25 @@ function sqliteFacts(db: Sqlite): DatabaseFacts {
     out[name] = { schema: digest({ columns, indexes }), rows: rows.length, data: digest(rows) };
   }
   return out;
+}
+
+const sqliteCatalog = (db: Sqlite): string => digest({
+  objects: db.query("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all(),
+  version: db.query("PRAGMA user_version").get(),
+  application: db.query("PRAGMA application_id").get(),
+});
+
+/** Read an existing rehearsal without the adapter's fault injection, provisioning or write access. */
+export function rehearsalDigest(recordDir: string, id: string): string | null {
+  if (!/^[A-Za-z0-9._-]+$/.test(id)) return null;
+  const dir = join(recordDir, "rehearsal"), file = join(dir, `${id}.sqlite`);
+  try {
+    const stat = lstatSync(file);
+    if (!lstatSync(dir).isDirectory() || !stat.isFile() || stat.nlink !== 1) return null;
+    const db = new Sqlite(file, { readonly: true });
+    try { return db.transaction(() => digest({ catalog: sqliteCatalog(db), data: digest(sqliteFacts(db)) }))(); }
+    finally { db.close(); }
+  } catch { return null; }
 }
 
 /** One call of the database stand-in: it may fail, wait, or lose the file it kept. */
@@ -255,5 +285,6 @@ export const rehearsalDatabase: DatabaseProvider = {
   drop: (p, id) => drawn(p, null, () => rehearsalDatabaseCalls.drop(p, id)),
   run: (p, id, sql) => drawn(p, id, () => rehearsalDatabaseCalls.run(p, id, sql)),
   facts: (p, id) => drawn(p, id, () => rehearsalDatabaseCalls.facts(p, id)),
+  catalog: async (p, id) => withDb(p, id, sqliteCatalog),
   restore: (p, id, snapshot) => drawn(p, null, () => rehearsalDatabaseCalls.restore(p, id, snapshot)),
 };

@@ -18,7 +18,7 @@
 //   the goal page has no way back to the list it came from (G7); Escape on a goal page stays there (G11).
 // Usage: bun control-goals.ts <repo root>   (LOKI_GOALS_SHOTS=<dir> also writes screenshots, desktop and 375 px, light and dark)
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -82,6 +82,14 @@ const one = (g: O, o: O = {}): string => draw({ list: read(answer([g])), id: g["
 /** A section of the page, by its name. */
 const block = (html: string, title: string): string => { const i = html.indexOf(`<section class="lk-sect" aria-label="${title}"`); ok(i >= 0, `no section "${title}"`); return html.slice(i, html.indexOf("</section>", i)); };
 const li = (html: string, text: string): string => { const m = [...html.matchAll(/<li[\s>][\s\S]*?<\/li>|<tr data-row[\s\S]*?<\/tr>/g)].find((x) => x[0].includes(text.replace(/'/g, "&#x27;"))); ok(m, `no row "${text}"`); return m![0]; };
+
+await leg("workspace: a failed refresh hides the old commit and leaves the goal's own status alone", () => {
+  const head = "a".repeat(40), g = { ...G.finished, workspace_checks: { checked: true, name: "shop", held: null, members: [{ id: "acme/docs", base: "b".repeat(40), head }], observations: [] } };
+  const fresh = one(g), stale = one(g, { one: read(g, { error: "Not available", status: 503 }) });
+  has(fresh, head); has(fresh, "No workspace test was recorded.");
+  hasNot(stale, head); has(stale, "The workspace checks could not be refreshed."); hasNot(stale, "Review the pull request when you are ready.");
+  hasNot(one(G.finished), "Workspace checks");
+});
 
 await leg("G1 one row per goal: its first sentence, its repository, a chip in words and one plain sentence for every state", () => {
   const say = (k: keyof typeof G): string => gp.sentenceOf(G[k]);
@@ -180,6 +188,21 @@ await leg("G18 a part says where it runs, a part that waits is listed, and each 
   const page = one(out); has(words(block(page, "Parts")), say); has(words(block(page, "Waiting on you")), `Part Show who joined and when: ${say}`); // the phone summary draws only in a browser
   const url = (n: number): string => `https://github.com/acme/r/pull/${n}`, repos = [{ name: ".", parts_done: 1, parts: 1, pull_request: url(1), draft: false }, { name: "acme/api", parts_done: 1, parts: 1, pull_request: url(2), draft: false }];
   const two = goal("g2", { state: "finished", repos, merge_order: [".", "acme/api"] });
+  // Finishing a goal proves no merge. The host can already have merged one or all of its pull requests.
+  const merged = { prs: { checking: false, states: { [url(1)]: { state: "merged" }, [url(2)]: { state: "merged" } } } };
+  const single = one(G.finished, { prs: { checking: false, states: { "https://github.com/acme/docs/pull/31": { state: "merged", checked_at: at(0), merged_at: at(1) } } } });
+  has(single, ">View pull request</a>"); hasNot(single, ">Draft</a>"); has(words(single), "Merged");
+  const wasDraft = { ...two, repos: [{ ...repos[0]!, draft: true }, repos[1]!] };
+  const rows = block(one(wasDraft, merged), "Repositories of this goal");
+  has(words(rows), "Merged."); has(rows, ">View pull request</a>"); hasNot(rows, ">Draft</a>"); hasNot(rows, ">Open</a>");
+  has(words(block(one(wasDraft, { prs: { checking: false, states: { [url(1)]: { state: "closed" } } } }), "Repositories of this goal")), "Closed without merging.");
+  has(words(one(G.finished)), "This goal is finished. Check the pull request on the code host to see whether it merged.");
+  has(words(one(two, merged)), "This goal is finished. Check each pull request on the code host to see whether it merged.");
+  has(gp.nextOf({ ...two, workspace_checks: { held: "missing proof" } }), "Check the workspace record");
+  has(gp.nextOf({ ...G.changed, repos }), "Look at the lines marked Check this");
+  has(gp.nextOf({ ...G.finished, pull_request: null }), "Each finished part below carries its own proof.");
+  has(words(rows), "Planned merge order"); hasNot(words(rows), "merge and deploy each pull request");
+  has(words(one(wasDraft, { prs: { checking: false, states: { [url(1)]: { state: "open" } } } })), "Check whether the pull request is still a draft.");
   const turns = (first: string): string => words(block(one(two, { prs: { checking: false, states: { [url(1)]: { state: first }, [url(2)]: { state: "open" } } } }), "Repositories of this goal"));
   has(turns("open"), "Merge this one now."); has(turns("open"), "Merge after web (this folder)."); has(turns("merged"), "Merged."); has(turns("merged"), "Merge this one now."); hasNot(turns("merged"), "Merge after");
   hasNot(words(one(two)), "Merge this one now.");
@@ -256,6 +279,7 @@ try {
   browser = await launch();
   if (!browser) console.log(process.env["CI"] ? "FAIL G9 to G16: no Chrome on this machine, and this is CI" : "SKIP G9 to G16: no Chrome on this machine");
   else {
+    cpSync(join(UI, "public/fonts"), join(dir, "fonts"), { recursive: true });
     const built = await Bun.build({ entrypoints: [join(UI, "src/main.tsx")], outdir: dir, target: "browser", external: ["/fonts/*"], define: { "process.env.NODE_ENV": '"production"' } });
     ok(built.success, `the UI did not build: ${built.logs.join(" ").slice(0, 300)}`);
     writeFileSync(join(dir, "index.html"), '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Loki Hub</title><link rel="icon" href="data:,"><link rel="stylesheet" href="main.css"></head><body><div id="root"></div><script type="module" src="main.js"></script></body></html>');
@@ -323,7 +347,18 @@ try {
         programs = [...ps];
         const { page, errors, close } = await open(size, scheme, hash, name === 'none' ? '[data-testid=startbox] textarea' : name === 'list' ? '[data-row^="goal:"], [data-testid=list-row]' : name === 'asking' ? '[aria-label="Answers to choose from"]' : '[data-testid=goal-page] h1'), where = `${size} ${scheme} ${name}`;
         try {
-          if (shots) { await page.screenshot({ path: join(shots, `${size}-${scheme}-${name}.png`) }); if (name !== "none" && !(name === "list" && size === "phone")) { const h = (await page.evaluate("document.querySelector('[data-testid=goal-page]').scrollHeight")) as number; await page.setViewportSize({ width: SIZES[size].width, height: Math.min(4000, h + 130) }); await page.screenshot({ path: join(shots, `${size}-${scheme}-${name}-whole.png`) }); await page.setViewportSize(SIZES[size]); } }
+          if (shots) {
+            await page.screenshot({ path: join(shots, `${size}-${scheme}-${name}.png`) });
+            if (name !== "none" && !(name === "list" && size === "phone")) {
+              // The desktop list no longer opens a goal alongside its rows.
+              const h = await page.locator(name === "list" ? "main" : "[data-testid=goal-page]").evaluate((el) => el.scrollHeight);
+              await page.setViewportSize({ width: SIZES[size].width, height: Math.min(4000, h + 130) });
+              // Wait for a resized viewport to paint before the browser captures its lower edge.
+              await page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))");
+              await page.screenshot({ path: join(shots, `${size}-${scheme}-${name}-whole.png`) });
+              await page.setViewportSize(SIZES[size]);
+            }
+          }
           await page.evaluate("document.querySelectorAll('details').forEach((d) => { d.open = true; })"); await page.evaluate(axeSrc);
           const found = (await page.evaluate("axe.run(document.querySelector('main')).then((r) => r.violations.map((v) => v.id + ': ' + v.nodes.slice(0, 3).map((n) => n.html.slice(0, 90) + ' ' + (n.any[0] ? n.any[0].message : '')).join(' | ')))")) as string[];
           bad.push(...found.map((f) => `${where}: ${f}`));

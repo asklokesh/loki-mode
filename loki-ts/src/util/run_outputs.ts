@@ -6,6 +6,7 @@
 //   plan.plan / plan.relevant_files <- plan stage.completed, else plan-output.txt
 //   verify.changed_files / checks   <- verify stage.completed (the diff and the evidence)
 //   wall.files / wall.base_run      <- wall stage.completed
+import { specSnapshot } from "./spec_file.ts";
 import { joinUnderstood } from "./intent_card.ts";
 import { type Gauge, gaugeLine, type GaugeSide } from "./gauge.ts";
 import type { Receipt } from "../engine10/types.ts";
@@ -24,7 +25,7 @@ import { ALIVE_BEAT_MS, readAliveBeat, runOwnerAlive } from "./run_pid.ts";
 import { editsWhileStopped, withStoppedEdits, type StoppedEdits } from "../e10ext/preexisting_dirty.ts";
 import { diffAgainstBase, safeGit } from "./safe_git.ts";
 import { currentBranch, resumeOrigBranch } from "../e10ext/stop_restore.ts";
-import { notOpenedNote, plainLine, publishableNote, type Outcome } from "../engine10/output.ts";
+import { budgetHold, notOpenedNote, plainLine, publishableNote, type Outcome } from "../engine10/output.ts";
 import { LAST_CHECK_FILE, readAdvice, readMergeState, readReceiptJson, readRunResult, resultBlock, runResultOf, writeRunResult, type LastCheck, type RunResult } from "../engine10/hold_labels.ts";
 import { applyArbitrations, wallFilesBack } from "./conflict_resume.ts";
 import { deepPid } from "./base_guard.ts";
@@ -36,8 +37,10 @@ import { REPO_ROOT } from "./paths.ts";
 import { actorOf, policyWords, type Actor } from "./run_identity.ts"; import { runIsolation } from "../providers/claude_flags.ts";
 import { getVersion } from "../version.ts";
 import { label, partsOf } from "./label_gate.ts";
-import { resolveClaudeModel } from "./claude_model.ts";
-import { currentLabel, LABEL_DEFINITION_VERSION, PR_STAGE_EVENTS, type EventEnvelope, type PushRefusal, type Verdict } from "../engine10/types.ts"; import { adapterIdentity } from "../runner/providers.ts";
+import { canonicalSessionPin, EXPLICIT_MODEL_ENV, PROVIDER_DEFAULT_MODEL, resolveClaudeModel, ROLE_FLAG_ENV, VALID_TIERS } from "./claude_model.ts";
+import { agentModelVar, VALID_PROVIDERS } from "../runner/types.ts";
+import { CHECKER_ROLES, type ModelPolicy } from "../runner/router/policy.ts";
+import { currentLabel, LABEL_DEFINITION_VERSION, PR_STAGE_EVENTS, type EventEnvelope, type PushRefusal, type Verdict } from "../engine10/types.ts"; import { adapterIdentity, adapterNameOf, modelEndpoint } from "../runner/providers.ts";
 
 /** Receipt field (A04): the operator intent revisions this run consumed. Omitted when none so other receipts stay byte-stable. */
 export function intentRevisionsBlock(revs: readonly IntentRevision[] | undefined): { intent_revisions?: { rev: number; source: string | null; actor: string | null; sha: string }[] } {
@@ -322,6 +325,8 @@ export function resumePoint(allEvents: readonly EventEnvelope[], rawLog?: string
   const ev = effectiveEvents(events, answering);
   if (!events.some((e) => e.type === "run.started")) return { ok: false, reason: "no run.started event" };
   if (events.some((e) => e.type === "tamper.detected")) return { ok: false, reason: "event log was flagged as tampered" };
+  if (rawLog !== undefined && events.some((e) => e.type === "run.completed") && !events.some((e) => e.type === "log.sealed"))
+    return { ok: false, reason: "the stopped run has no signed checkpoint (log.sealed). Its work stays on its branch. Start a new run" };
   if (rawLog !== undefined) { const bad = verifyLogSeals(rawLog, events, { sealLast: true }); if (bad) return { ok: false, reason: `event log failed its seal check (${bad})` }; } // FC-RESUME-TRUSTS-UNSEALED-LOG: a resumed supervisor re-hashes the file, so an edit made while stopped would otherwise be signed
   if (ev.some((e) => e.type === "run.completed" && !isCancelDone(e))) return { ok: false, reason: "run already completed; nothing to resume" };
   const intake = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake");
@@ -405,6 +410,75 @@ function findBlocked(repoDir: string, runId?: string): Interrupted | null {
   return events.length ? { runId, phase: "implement", events, task: taskOf(events) } : null;
 }
 
+// The launcher's effective settings belong to the signed start, just like the worker's model argument.
+// Store the selector and a digest, never endpoint URLs, flags or environment values from the person's shell.
+const CLAUDE_SELECTORS = ["LOKI_MODEL_OVERRIDE", "LOKI_SESSION_MODEL", "LOKI_CLAUDE_MODEL_DEVELOPMENT", "LOKI_MODEL_DEVELOPMENT"];
+const MODEL_CONTROLS = [...new Set([...EXPLICIT_MODEL_ENV, ...ROLE_FLAG_ENV.values(), "LOKI_MAX_TIER", "LOKI_ALLOW_HAIKU", "LOKI_TIER_ROUTING",
+  "LOKI_LEGACY_TIER_SWITCHING", "LOKI_FAILOVER", "LOKI_FAILOVER_PROVIDERS", "LOKI_OPENCODE_FLAGS", "LOKI_E10_ROLE_MODEL",
+  "LOKI_E10_ISSUE_ACCEPTANCE_MODEL", "LOKI_E10_WALL_TIER", "LOKI_E10_ATTEMPT_MODELS", "LOKI_MODEL_CATALOG",
+  "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"])];
+export function resumeModelInputs(provider: string, env: NodeJS.ProcessEnv = process.env) {
+  const own = agentModelVar(provider);
+  const key = own ?? CLAUDE_SELECTORS.find((k) => env[k]?.trim()) ?? null;
+  const pin = key === "LOKI_SESSION_MODEL" ? canonicalSessionPin(env[key]) ?? null : null;
+  const values = [...MODEL_CONTROLS, ...(own ? [own] : [])].sort().flatMap((k) => env[k]?.trim() ? [[k, k === key && pin ? pin : env[k]]] : []);
+  const sha256 = createHash("sha256").update(JSON.stringify([provider, adapterNameOf(provider, env), modelEndpoint(provider, env), values])).digest("hex");
+  return { key, pin, sha256 };
+}
+
+/** A resumed worker must send the original choice to the adapter. Never take a variable name or command from the log. */
+export async function resumeModelEnv(st: Record<string, unknown>, current: NodeJS.ProcessEnv): Promise<{ provider: string; model: string; env: NodeJS.ProcessEnv } | { error: string }> {
+  const invalid = { error: "the run's provider or model record is incomplete or invalid" } as const;
+  const changed = { error: "the model or its routing changed. Resume with the original settings or start a new run" } as const;
+  if (!st || typeof st !== "object") return invalid;
+  const provider = st.provider, model = st.model, policy = st.model_policy as ModelPolicy | undefined;
+  if (typeof provider !== "string" || !VALID_PROVIDERS.has(provider)) return invalid;
+  if (current.LOKI_PROVIDER && current.LOKI_PROVIDER !== provider) return { error: "the provider changed. Resume with the original provider or start a new run" };
+  const id = (m: unknown): m is string => typeof m === "string" && (m === PROVIDER_DEFAULT_MODEL && provider === "claude" || /^[a-z0-9][\w.@/:[\]+-]{0,511}$/i.test(m));
+  // A malformed policy would silently make the worker choose another one from the current shell.
+  if (policy !== undefined && (!policy || policy.adapter !== provider || !Array.isArray(policy.build) || !policy.build.length || !policy.build.every(id) ||
+      !CHECKER_ROLES.every((role) => id(policy.checker?.[role]?.model)))) return invalid;
+  if (!id(model) || (provider === "opencode" && !/^[^/]+\/[^/]/.test(model)) || (st.requested_model !== undefined && st.requested_model !== model) ||
+      (st.model_override_applied !== undefined && typeof st.model_override_applied !== "boolean")) return invalid;
+  const env: NodeJS.ProcessEnv = { ...current, LOKI_PROVIDER: provider }, own = agentModelVar(provider);
+  const saved = st.model_inputs as ReturnType<typeof resumeModelInputs> | undefined;
+  if (saved !== undefined && (!saved || typeof saved !== "object" || typeof saved.sha256 !== "string")) return invalid;
+  const legacy = own ?? (st.model_override_applied ? "LOKI_MODEL_OVERRIDE" : VALID_TIERS.has(model) ? "LOKI_SESSION_MODEL" : null);
+  const key = saved === undefined ? legacy : saved.key;
+  if (own ? key !== own : key !== null && !CLAUDE_SELECTORS.includes(key)) return invalid;
+  if ((key === "LOKI_MODEL_OVERRIDE") !== (st.model_override_applied === true)) return invalid;
+  try {
+    if (key) {
+      const pin = key === "LOKI_SESSION_MODEL" ? saved === undefined ? model : saved.pin : model;
+      if (typeof pin !== "string" || (key === "LOKI_SESSION_MODEL" && !VALID_TIERS.has(pin)) || pin === PROVIDER_DEFAULT_MODEL) return invalid;
+      if (env[key]?.trim() && (key === "LOKI_SESSION_MODEL" ? canonicalSessionPin(env[key]) : env[key]) !== pin) return changed;
+      env[key] = pin;
+    }
+    const now = resumeModelInputs(provider, env);
+    // Older starts had no digest. Restore an explicit model or the recorded provider default without accepting extra selectors.
+    if (saved ? saved.key !== now.key || saved.pin !== now.pin || saved.sha256 !== now.sha256
+      : MODEL_CONTROLS.some((k) => k !== key && env[k]?.trim())) return changed;
+    if (st.adapter !== undefined && st.adapter !== adapterNameOf(provider, env)) return changed;
+    if (st.endpoint !== undefined && st.endpoint !== (modelEndpoint(provider, env).replace(/:\d+$/, "") || "unknown")) return changed;
+    if ((await import("../engine10/session.ts")).resolveModel(provider, env) !== model) return changed;
+    return { provider, model, env };
+  } catch { return changed; }
+}
+
+/** Restore only the signed intake and the matching snapshot, never today's file or a shell override. */
+export function restoreSpecEnv(runDir: string, road: unknown, intake: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv): boolean {
+  delete env.LOKI_E10_SPEC_SHA256;
+  delete env.LOKI_E10_SPEC_PATH;
+  const sha = intake?.["spec_sha256"], path = intake?.["spec_path"];
+  if (road !== "spec") return sha === undefined && path === undefined;
+  if (typeof path !== "string" || !path || typeof sha !== "string") return false;
+  const spec = specSnapshot(runDir, sha);
+  if (!spec || JSON.stringify(spec.criteria) !== JSON.stringify(intake?.["issue_acceptance"])) return false;
+  env.LOKI_E10_SPEC_PATH = path;
+  env.LOKI_E10_SPEC_SHA256 = sha;
+  return true;
+}
+
 /** `loki start --resume [run-id]`. The publish phase resumes through resumePublish; an earlier phase re-enters the machine at the resume
  *  point under a fresh supervisor (run.resumed, restored stages not rerun). Exit 2 on a refusal: unreadable state is never a success. Exit 4 when a measured property says the run cannot resume (branch or base commit gone, torn log, nothing settled, provider or model changed). */
 /** Exit 4: a measured property of the run says it cannot be resumed. Never a timer. The work stays on its branch; the user starts a new run. */
@@ -414,9 +488,13 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   const out = deps.out ?? ((s: string) => { process.stderr.write(s); });
   let repoDir: string;
   try { repoDir = safeGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); } catch { out("loki: --resume: not inside a git repository\n"); return 2; }
-  const id = runId && /^e10-[A-Za-z0-9-]+$/.test(runId) ? runId : undefined;
+  if (runId !== undefined && !/^e10-[A-Za-z0-9-]+$/.test(runId)) { out("loki: invalid resume id\n"); return 2; }
+  const id = runId;
   const why: { reason?: string } = {}, it = answer === undefined ? findInterrupted(repoDir, id, true, why) : findBlocked(repoDir, id); // `loki answer`: a BLOCKED run is complete, so it is not "interrupted"
-  if (!it && id && answer === undefined) { const p = await publishFinished(repoDir, id, deps); if (p !== null) return p; } // DELIVER-ENG B: a finished run whose pull request was not opened is published, never rebuilt
+  if (!it && id && answer === undefined && noPr && readEvents(join(repoDir, eventsRelPath(id))).some(e => e.type === "run.completed")) {
+    out("loki: --resume refused: --no-pr was given and this run is already complete\n"); return 2;
+  }
+  if (!it && id && answer === undefined && !noPr) { const p = await publishFinished(repoDir, id, deps); if (p !== null) return p; } // DELIVER-ENG B: a finished run whose pull request was not opened is published, never rebuilt
   if (!it) { out(answer === undefined ? `loki: --resume: no stopped run${why.reason ? ` (${plainLine(why.reason, 400)})` : ""}\n` : "loki: answer: no such run\n"); return 3; }
   let raw = "";
   try { raw = readFileSync(join(repoDir, eventsRelPath(it.runId)), "utf8"); } catch { return cannotResume(out, it.runId, "its event log is unreadable"); }
@@ -427,18 +505,31 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
   if (!rp.ok) { out(`loki: --resume refused: ${plainLine(rp.reason, 400)}\n`); return 2; }
   if (it.phase === "publish" && noPr) { out("loki: --resume refused: --no-pr was given and this run is in its publish phase\n"); return 2; }
   if (it.phase === "publish") return resumePublish(repoDir, it, deps);
-  const st1 = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>, wantProv = process.env["LOKI_PROVIDER"], wantModel = process.env["LOKI_MODEL_OVERRIDE"];
-  if (wantProv && typeof st1["provider"] === "string" && wantProv !== st1["provider"]) return cannotResume(out, it.runId, `the provider changed since the kill: the run used ${st1["provider"]}, LOKI_PROVIDER is ${wantProv}`);
-  if (wantModel && st1["model_override_applied"] !== true && typeof st1["model"] === "string" && wantModel !== st1["model"]) return cannotResume(out, it.runId, `the model changed since the kill: the run used ${st1["model"]}, LOKI_MODEL_OVERRIDE is ${wantModel}`);
+  const starts = tl.events.filter((e) => e.type === "run.started");
+  if (starts.length !== 1) return cannotResume(out, it.runId, "the run has no unique start");
+  const st = starts[0]!.data as Record<string, unknown>, route = await resumeModelEnv(st, process.env);
+  if ("error" in route) return cannotResume(out, it.runId, route.error);
   if (rp.skip.length === 0) return cannotResume(out, it.runId, "no stage had settled, so there is nothing to resume from");
-  const baseSha = tl.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data["base_sha"];
+  const runDir = join(repoDir, ".loki", "runs", it.runId);
+  const intake = tl.events.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data;
+  if (!restoreSpecEnv(runDir, st.road, intake, route.env))
+    return cannotResume(out, it.runId, "the frozen specification is missing, changed or does not match the original request");
+  const baseSha = intake?.["base_sha"];
   if (typeof baseSha === "string" && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(baseSha)) { try { safeGit(repoDir, ["cat-file", "-e", `${baseSha}^{commit}`]); } catch { return cannotResume(out, it.runId, `its base commit ${baseSha.slice(0, 12)} is gone from this repo`); } }
   out(`loki: resume from stage ${rp.stage} (settled: ${rp.skip.join(", ") || "none"})\n`);
   const br = `loki/${it.runId}`, curBranch = currentBranch(repoDir), origBranch = resumeOrigBranch(repoDir, br, tl.events), pc = partialCost(it.events, false, join(repoDir, ".loki")), st0 = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>;
-  if (it.events.some((e) => e.type === "cap.hit")) { out(`loki: --resume refused: run ${it.runId} already hit its cost or time cap\n`); return 2; }
+  const capHit = it.events.findLast((e) => e.type === "cap.hit");
+  if (capHit) {
+    const hold = budgetHold(capHit.data["reason"]);
+    out(`loki: --resume refused: ${hold ? `${hold.what}. ${hold.next}` : `run ${it.runId} already hit its cost or time cap`}\n`);
+    return 2;
+  }
   let activeS = 0; for (let i = 1; i < it.events.length; i++) { const g = (Date.parse(it.events[i]!.ts) - Date.parse(it.events[i - 1]!.ts)) / 1000; if (g <= 0) continue; const ev = it.events[i]!; if (g <= 120 || ev.type !== "run.resumed") activeS += g; else { const alive = Date.parse(String(ev.data["last_alive_ts"] ?? "")), since = (alive - Date.parse(it.events[i - 1]!.ts)) / 1000; if (since > 0) activeS += Math.min(since, g); } } // P12-07l: a long gap is downtime only when it ends in run.resumed; a long verify (or any quiet running stage) that ends in its own event counts in full; P12-07n: a gap ending in run.resumed counts up to the supervisor's last heartbeat (last_alive_ts) as active, only the rest as downtime
   const capS = Number(st0["cap_s"]) > 0 ? Number(st0["cap_s"]) - activeS : undefined, ceilS = Number(st0["cap_ceiling_s"]) > 0 ? Number(st0["cap_ceiling_s"]) - activeS : undefined;
   if (capS !== undefined && capS < 60) { out(`loki: --resume refused: run ${it.runId} has under 60s of its time cap left\n`); return 2; }
+  // The adapter preflight needs the restored model to check its allowed endpoint. Do this only after log and budget checks, before checkout.
+  const refusal = await deps.prepareAgent?.(route.provider, route.env);
+  if (typeof refusal === "number") return refusal;
   if (rp.skip.includes("intake") && curBranch !== br) {
     const dirty = safeGit(repoDir, ["status", "--porcelain", "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
     if (dirty.length) { out(`loki: --resume refused: ${dirty.length} uncommitted or untracked file(s) in your working tree would ride onto ${br}; commit or stash them first\n`); return 2; }
@@ -453,9 +544,9 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
     const n = Object.keys(outside.tracked).length + Object.keys(outside.untracked).length;
     out(`loki: ${n} file${n === 1 ? "" : "s"} changed in this folder while the run was stopped; the run does not take ${n === 1 ? "it" : "them"} in as its own work\n`);
   }
-  const st = (it.events.find((e) => e.type === "run.started")?.data ?? {}) as Record<string, unknown>, provider = String(st["provider"] ?? "claude"), model = String(st["model"] ?? ""), deep = st["deep"] === true;
-  const env: NodeJS.ProcessEnv = { ...process.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
-  const runDir = join(repoDir, ".loki", "runs", it.runId), eventsPath = join(repoDir, eventsRelPath(it.runId));
+  const { provider, model } = route, deep = st["deep"] === true;
+  const env: NodeJS.ProcessEnv = { ...route.env, ...(capS !== undefined ? { LOKI_E10_CAP_S: String(Math.floor(capS)) } : {}), ...(pc.usd > 0 ? { LOKI_E10_SPENT_USD: String(pc.usd) } : {}), ...(Number(st["max_cost_usd"]) >= 0 && st["max_cost_usd"] !== undefined ? { LOKI_E10_MAX_COST_USD: String(st["max_cost_usd"]) } : {}) };
+  const eventsPath = join(repoDir, eventsRelPath(it.runId));
   const pr = noPr ? undefined : async ({ pushEnv, verdict, notProven, recordScan, recordAct }: { pushEnv: { _LOKI_PINNED_ORIGIN: string }; verdict: Verdict; notProven: string[]; recordScan?: (check: Record<string, unknown>) => void; recordAct?: (type: string, data: Record<string, unknown>) => void }) => {
     const gate = await prGate(repoDir, it.runId), policy = gate.policy ? { policy: gate.policy } : {};
     if ("deny" in gate) return { url: null, draft: false, existing: null, notProven: [gate.deny], ...policy };
@@ -472,7 +563,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
 }
 
 export type RunPrFn = (ctx: Record<string, unknown>, signal: AbortSignal) => Promise<{ status: string; reason?: string; data: Record<string, unknown> }>;
-export interface ResumeDeps { fresh?: boolean; tty?: boolean; ask?: (q: string) => Promise<string | null>; runPr?: RunPrFn; out?: (s: string) => void; supervise?: (o: import("../engine10/supervisor.ts").SupervisorOptions) => Promise<{ outcome: Outcome }> }
+export interface ResumeDeps { prepareAgent?: (provider: string, env: NodeJS.ProcessEnv) => Promise<number | null>; fresh?: boolean; tty?: boolean; ask?: (q: string) => Promise<string | null>; runPr?: RunPrFn; out?: (s: string) => void; supervise?: (o: import("../engine10/supervisor.ts").SupervisorOptions) => Promise<{ outcome: Outcome }> }
 
 /** The facts a publish resume trusts, taken from the receipt file after its hash, its binding to the log and its signature check out. The log only locates the receipt:
  *  a forged receipt.sealed line (a second one, or one appended after a cancel seal) is refused, never believed. Fails closed: a missing, unsigned-while-a-key-exists or unverifiable receipt is a problem. */

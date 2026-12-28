@@ -125,6 +125,10 @@ verdict() { # verdict <receipt> [extra args] -> prints "<rc> <verdict line>"
 r="$(verdict --pubkey "$W/pubkey.jwk" "$W/receipt.json")"
 [ "$r" = "0 VERIFIED" ] && ok "untouched receipt: VERIFIED rc 0" || bad "untouched receipt gave: $r"
 
+r="$(verdict --require-prior-test --pubkey "$W/pubkey.jwk" "$W/receipt.json")"
+[ "$r" = "4 NOT VERIFIED (prior test required)" ] && ok "a valid earlier receipt without a prior comparison is held only when requested" || bad "prior-test requirement on old receipt: $r"
+r="$(verdict --require-prior-test --export-dsse "$W/receipt.json")"
+[ "$r" = "2 " ] && ok "prior-test requirement cannot silently turn into an export" || bad "unsupported export request: $r"
 r="$(verdict "$W/receipt.json")"
 [ "$r" = "2 UNCHECKED" ] && ok "no key available: UNCHECKED rc 2 (never VERIFIED)" || bad "keyless verify gave: $r"
 
@@ -319,6 +323,28 @@ HEAD_SHA="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["
 mkdir -p "$PP/good" "$PP/bad" "$PP/leak" "$PP/off" "$PP/other"
 mk "$PP/good" "$PP/k.pem"; mk "$PP/bad" "$PP/k.pem" MK_VERDICT=NOT_PROVEN; mk "$PP/leak" "$PP/k.pem" "MK_LEAK=ran in $HOME/work"; mk "$PP/other" "$PP/k2.pem"
 
+# A valid deployment or transform record can point to a signed run without a prior comparison.
+# Selecting a strict run check must never switch to the record verifier, even for a file named receipt.json.
+mkdir -p "$PP/prior-docs/.loki/deploys"
+cp -R "$PP/good/.loki/runs" "$PP/prior-docs/.loki/"
+(cd "$ROOT/loki-ts" && env LOKI_RECEIPT_SIGNING_KEY_FILE="$PP/k.pem" bun -e '
+import { signDeployRecord, DEPLOY_SCHEMA, TRANSFORM_SCHEMA } from "./src/util/receipt_signer.ts";
+const root = process.env.PP + "/prior-docs/.loki", { receipt_sha256 } = await Bun.file(root + "/runs/e10-fr08-r1/receipt.json").json();
+for (const schema of [DEPLOY_SCHEMA, TRANSFORM_SCHEMA]) {
+  const name = schema === DEPLOY_SCHEMA ? "deploy" : "transform";
+  await Bun.write(root + "/deploys/" + name + ".json", JSON.stringify(signDeployRecord({ schema, receipt_sha256 })));
+}')
+for kind in deploy transform; do
+    doc="$PP/prior-docs/.loki/deploys/$kind.json"
+    r="$(verdict --pubkey "$PP/pub.jwk" "$doc")"
+    [ "$r" = "0 VERIFIED" ] && ok "normal verification of a signed $kind record" || bad "invalid $kind control: $r"
+    r="$(verdict --require-prior-test --pubkey "$PP/pub.jwk" "$doc")"
+    [ "$r" = "2 " ] && ok "$kind is not a prior-test request for a run" || bad "$kind verification ignored the prior-test requirement: $r"
+    cp "$doc" "$PP/prior-docs/.loki/deploys/receipt.json"
+    r="$(verdict --require-prior-test --pubkey "$PP/pub.jwk" "$PP/prior-docs/.loki/deploys/receipt.json")"
+    [ "$r" = "1 TAMPERED" ] && ok "a $kind record named receipt.json cannot count as a run" || bad "strict check on renamed $kind record: $r"
+done
+
 r="$(pp "$PP/good" "$PP/k.pem")"
 case "$r" in "OK n=1 head=$HEAD_SHA") ok "passport: built for a VERIFIED run, one block parsed back out of the rendered comment" ;; *) bad "passport leg gave: $r" ;; esac
 r="$(verdict --pubkey "$PP/good/pubkey.jwk" "$PP/good/receipt.dsse.json")"
@@ -504,7 +530,12 @@ for x in "$@"; do if [ "$skip" = 1 ]; then skip=0; continue; fi; if [ "$x" = --r
 set -- "${args[@]}"
 case "$1 $2" in
     "pr list") cat "$G/list.json" ;;
-    "pr checks") rc="$(cat "$G/checks-$3" 2>/dev/null || echo 0)"; [ "$rc" = 1 ] && echo "ci fail"; exit "$rc" ;;
+    "pr checks")
+        if [ -s "$G/next-trust" ]; then
+            mv "$G/next-trust" "$PP/registered/loki.yaml" || exit 1
+            exit 8
+        fi
+        rc="$(cat "$G/checks-$3" 2>/dev/null || echo 0)"; [ "$rc" = 1 ] && echo "ci fail"; exit "$rc" ;;
     "pr diff") cat "$G/diff-$3.patch" ;;
     "pr view") case "$*" in *comments*) cat "$G/comments-$3.txt" 2>/dev/null ;; *headRefOid*) cat "$G/head-$3" ;; *isDraft*) echo false ;; *headRefName*) cat "$G/branch-$3" 2>/dev/null ;; *mergeStateStatus*) cat "$G/mstate-$3" 2>/dev/null ;; esac ;;
     "pr update-branch") [ -s "$G/head-after-$3" ] && cp "$G/head-after-$3" "$G/head-$3"; exit 0 ;;
@@ -606,6 +637,61 @@ nomerge "merge queue: Loki pull request with no receipt"
 out="$(qrun "$PP/bad" loki/e10-q3)"
 has "merge queue: a Loki pull request whose run is NOT PROVEN is refused at gate: verdict" "$out" "gate: verdict"
 nomerge "merge queue: Loki pull request with a NOT PROVEN receipt"
+# A CLI success is not by itself a signed VERIFIED run for this exact head.
+mk "$PP/already" "$PP/k.pem" MK_VERDICT=ALREADY_SATISFIED
+mk "$PP/unsigned" "$PP/k.pem"
+python3 -I - "$PP/unsigned/.loki/runs/e10-fr08-r1/receipt.json" <<'PY'
+import json,sys
+with open(sys.argv[1]) as f:
+    r=json.load(f)
+r["verification"]={"jwt": None, "kid": None}
+with open(sys.argv[1],"w") as f:
+    json.dump(r,f)
+PY
+out="$(LOKI_VERIFY_ALLOW_UNSIGNED=1 qrun "$PP/unsigned" loki/e10-q3)"
+has "merge queue: allowing unsigned inspection cannot authorize a merge" "$out" "gate: verdict"
+nomerge "merge queue: unsigned"
+out="$(qrun "$PP/already" loki/e10-q3)"
+has "merge queue: ALREADY_SATISFIED is distinct from a VERIFIED change" "$out" "gate: verdict"
+nomerge "merge queue: already satisfied"
+out="$(LOKI_DIR="$PP/good/.loki" qrun "$PP/bad" loki/e10-q3)"
+has "merge queue: a receipt in another run store cannot verify the local receipt" "$out" "gate: verdict"
+nomerge "merge queue: different run store"
+mkdir -p "$PP/copied/.loki/runs"
+cp -R "$PP/good/.loki/runs/e10-fr08-r1" "$PP/copied/.loki/runs/e10-copy"
+out="$(qrun "$PP/copied" loki/e10-q3)"
+has "merge queue: the signed run must match the folder" "$out" "gate: verdict"
+nomerge "merge queue: copied receipt"
+mkdir -p "$PP/linked/.loki/runs"
+ln -s "$PP/good/.loki/runs/e10-fr08-r1" "$PP/linked/.loki/runs/e10-fr08-r1"
+out="$(qrun "$PP/linked" loki/e10-q3)"
+has "merge queue: a link to another run store cannot verify a local receipt" "$out" "gate: verdict"
+nomerge "merge queue: linked receipt"
+out="$(LOKI_DIR="$PP/bad/.loki" qrun "$PP/good" loki/e10-q3)"
+has "merge queue: another store does not displace the actual local receipt" "$out" "#1: merged"
+cp -R "$PP/good/.loki/runs/e10-fr08-r1" "$PP/copied/.loki/runs/"
+out="$(qrun "$PP/copied" loki/e10-q3)"
+has "merge queue: a good receipt cannot hide a conflicting receipt" "$out" "disagree"
+nomerge "merge queue: conflicting local receipts"
+mkdir -p "$PP/registered"
+cp -R "$PP/good/.loki" "$PP/registered/"
+printf 'receipts:\n  trusted_keys:\n    - %s\n' "$(cat "$PP/pub2.jwk")" > "$PP/registered/loki.yaml"
+out="$(qrun "$PP/registered" loki/e10-q3)"
+has "merge queue: signature outside the repository trust list" "$out" "gate: verdict"
+nomerge "merge queue: unregistered key"
+printf 'receipts:\n  trusted_keys:\n    - %s\n' "$(cat "$PP/pub.jwk")" > "$PP/registered/loki.yaml"
+out="$(qrun "$PP/registered" loki/e10-q3)"
+has "merge queue: the registered signing key counts" "$out" "#1: merged"
+# Pending once, then green. The registered key changed during the wait.
+printf 'receipts:\n  trusted_keys:\n    - %s\n' "$(cat "$PP/pub2.jwk")" > "$PP/gh/next-trust"
+out="$(LOKI_MERGE_POLL_S=0 LOKI_MERGE_MAX_POLLS=2 qrun "$PP/registered" loki/e10-q3)"
+[ "$(grep -c '^pr checks 1$' "$GH_LOG")" = 2 ] && ok "merge queue: the fixture observed pending then green" || bad "merge queue: missing pending check"
+has "merge queue: signer removed while the checks were pending" "$out" "gate: verdict"
+nomerge "merge queue: authority changed while waiting"
+mkdir -p "$PP/onmain/inside"
+out="$(gate "$PP/onmain/inside" "$HEAD_SHA")"
+has "merge gate: a subdirectory still uses the repository root" "$out" "1: merged"
+
 out="$(qrun "$PP/norcpt" '')"
 has "merge queue: a branch that cannot be read is treated as Loki's and refused" "$out" "gate: head"
 nomerge "merge queue: unreadable branch"
@@ -951,6 +1037,22 @@ has "SIGHT-1 the named browser comes first, then an installed one; none says the
 has "SIGHT-3 a run's picture calls no tool of the repository and no download, and the driver imports node builtins only" "$R2OUT" "SIGHT-3 false,false,false,0"
 has "SIGHT-4 the driver counts another port and another host as foreign, writes a changing part as :id, and is written once" "$R2OUT" "SIGHT-4 true,false,false,true,true"
 has "SIGHT-5 the browser is started without Loki's keys and tokens and may save no file" "$R2OUT" "SIGHT-5 PATH+HOME,true,true"
+# An immediately closed debugger pipe used to leave Bun alive after every result was printed.
+if (cd "$ROOT/loki-ts" && python3 -I - <<'PY'
+import subprocess
+try:
+    subprocess.run(["bun", "-e", """
+        import { visit } from "./src/util/own_browser.ts";
+        for (let i = 0; i < 5; i++) {
+            let why = "";
+            const page = await visit({ path: "false", from: "named" }, "http://127.0.0.1:1/", null, 2000, undefined, undefined, (w) => { why = w; });
+            if (page || !why.includes("failed twice")) throw Error(why || "unexpected reading");
+        }
+    """], timeout=8, check=True)
+except subprocess.TimeoutExpired:
+    raise SystemExit("the browser helper did not exit")
+PY
+); then ok "SIGHT-6 the browser helper exits on its own when the browser immediately closes its pipes"; else bad "SIGHT-6 browser helper did not finish cleanly"; fi
 has "R2-7 Before / After cells carry each side video; with no video the table bytes are unchanged" "$R2OUT" "R2-7 with-video unchanged"
 
 # ---- PAGE: a changed page is opened after the build and before the fix stage (loki-ts/src/integrations/before_after.ts withPageCheck) ----
@@ -1002,10 +1104,18 @@ cp -R "$PG/stub" "$PG/unbuilt"; echo dist/ > "$PG/unbuilt/.gitignore"; echo 'ser
 # Apps that are started for real, with no browser: one that never answers, and one that answers and starts a server of its own outside its process group.
 mkdir "$PG/slow" "$PG/away"; echo '{"name":"slow","scripts":{"start":"echo x >> \"$PAGE_STARTS\"; exec sleep 60"}}' > "$PG/slow/package.json"
 echo '{"name":"away","scripts":{"start":"node server.cjs"}}' > "$PG/away/package.json"
+# Detached children with an empty environment can outlive their parent. They
+# exit on their own when this test removes its marker. Never signal an old PID.
+export PAGE_CHILD="$T/page-child.cjs"
+cat > "$PAGE_CHILD" <<'JS'
+const fs = require("node:fs");
+setInterval(() => { if (!fs.existsSync(__filename)) process.exit(0); }, 100);
+JS
 cat > "$PG/away/server.cjs" <<'JS'
-const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => 0, 1000)"], { detached: true, stdio: "ignore" }); c.unref();
+const c = require("node:child_process").spawn(process.execPath, [process.env.PAGE_CHILD], { detached: true, stdio: "ignore" }); c.unref();
 require("node:fs").appendFileSync(process.env.PAGE_STARTS, `${c.pid}\n${process.pid}\n`);
-if (!process.env.PAGE_HANG) require("node:http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1"); else setInterval(() => 0, 1000);
+require(process.env.PAGE_CHILD);
+if (!process.env.PAGE_HANG) require("node:http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1");
 JS
 for d in slow away; do echo a > "$PG/$d/index.html"; git -C "$PG/$d" init -q -b main; git -C "$PG/$d" config user.name t; git -C "$PG/$d" config user.email t@example.invalid; git -C "$PG/$d" add .; git -C "$PG/$d" commit -q -m base; echo b > "$PG/$d/index.html"; done
 # A secret in a committed .env that the change puts on a page: cut in a narrow box, in the title, in an address and in the console.
@@ -1023,10 +1133,11 @@ cp -R "$PG/secret" "$PG/shown"; git -C "$PG/shown" checkout -q -- .
 # Three programs the app leaves in sessions of their own: one that sets a title of its own, one started with an empty one, and one that has also gone to another folder.
 mkdir "$PG/odd"; cp "$PG/away/package.json" "$PG/odd/"
 cat > "$PG/odd/server.cjs" <<'JS'
-const run = (code, o) => { const c = require("node:child_process").spawn(process.execPath, ["-e", `${code}; setInterval(() => 0, 1000)`], { detached: true, stdio: "ignore", ...o }); c.unref(); return c.pid; };
+const run = (code, o) => { const c = require("node:child_process").spawn(process.execPath, ["-e", `${code}; require(${JSON.stringify(process.env.PAGE_CHILD)})`], { detached: true, stdio: "ignore", ...o }); c.unref(); return c.pid; };
 require("node:fs").appendFileSync(process.env.PAGE_STARTS, [run("process.title = 'odd'", {}), run("0", { env: {} }), ...(process.env.PAGE_LOSE ? [] : [run("0", { env: {}, cwd: "/" })])].join(" ") + "\n");
-if (process.env.PAGE_LOSE) require("node:child_process").spawn(process.execPath, ["-e", `const c = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => 0, 1000)"], { detached: true, stdio: "ignore", env: {}, cwd: "/" }); require("node:fs").appendFileSync(process.env.PAGE_LOSE, c.pid + "\\n"); process.exit(0)`], { stdio: "ignore" }); require("node:fs").writeFileSync(`${process.env.PAGE_STARTS}.app`, String(process.pid));
-if (!process.env.PAGE_HANG) require("node:http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1"); else setInterval(() => 0, 1000);
+if (process.env.PAGE_LOSE) require("node:child_process").spawn(process.execPath, ["-e", `const c = require("node:child_process").spawn(process.execPath, [process.env.PAGE_CHILD], { detached: true, stdio: "ignore", env: {}, cwd: "/" }); require("node:fs").appendFileSync(process.env.PAGE_LOSE, c.pid + "\\n"); process.exit(0)`], { stdio: "ignore" }); require("node:fs").writeFileSync(`${process.env.PAGE_STARTS}.app`, String(process.pid));
+require(process.env.PAGE_CHILD);
+if (!process.env.PAGE_HANG) require("node:http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1");
 JS
 echo a > "$PG/odd/index.html"; git -C "$PG/odd" init -q -b main; git -C "$PG/odd" config user.name t; git -C "$PG/odd" config user.email t@example.invalid; git -C "$PG/odd" add .; git -C "$PG/odd" commit -q -m base; echo b > "$PG/odd/index.html"
 cat > "$PG/rows.ts" <<'TS'
@@ -1105,7 +1216,10 @@ if (process.argv[2] === "stub") {
     const file = `${pg}/starts-${name}`, c = { ...ctxOf(app, `one-${name}`), ...at }, notes = new Set<string>(), n = () => (existsSync(file) ? rd(file, "utf8").trim().split("\n").length : 0); process.env.PAGE_STARTS = file;
     const r = (await m.withPageCheck(c, verify(["index.html"]), never, deps)).data, after = n(); between(); const t = Date.now();
     await vis.sealEvidence(c.repoDir, c.runDir, { verify: { changed_files: ["index.html"] } }, notes, never, undefined, "HEAD"); await m.captureBeforeAfter(c.repoDir, c.runDir, ["index.html"], "HEAD", { deps });
-    console.log("PAGE-40", name, after, n() - after, Date.now() - t < 1500 ? "no wait" : "waited", "|", [...notes].join(), "|", (r.not_applicable ?? []).join());
+    // PAGE-47 checks process ownership. Keep its diagnostic visible without making unrelated starts change PAGE-40.
+    const warning = vis.leftLine(["a program whose parent ended before Loki saw whose child it was, if it is the app's"]);
+    console.log("PAGE-40", name, after, n() - after, Date.now() - t < 1500 ? "no wait" : "waited", "|", [...notes].filter((n) => n !== warning).join(), "|", (r.not_applicable ?? []).join());
+    if (notes.has(warning)) console.log("PAGE-40 process observation", name, warning);
   };
   await one("never", {}); await one("stopped", { verifyDeadlineMs: Date.now() + 5000 + 1500 }); await one("no time", { lookUntilMs: Date.now() - 1 });
   await one("changed", {}, () => writeFileSync(`${pg}/away/index.html`, "c"), "away"); // two lines for each start
@@ -1152,6 +1266,7 @@ if (process.argv[2] === "stub") {
   for (const l of r.not_applicable) console.log("NOT", l);
   console.log("LINE", r.page_check.line);
   const poll = (await m.withPageCheck(ctxOf("app", "poll"), verify(["public/poll.html"]), never)).data; console.log("POLL", poll.page_check.found.length, poll.not_applicable?.length ?? 0, poll.page_check.seconds < 25);
+  console.log("POLL-DETAIL", JSON.stringify([poll.page_check.seconds, poll.not_applicable, poll.page_check.line]));
   { // a browser that ends by itself the first time (a busy computer), and the real one the second
     const real = own.findBrowser().browser, mark = `${pg}/first`, shim = `${pg}/shim`; writeFileSync(shim, `#!/bin/sh\nif [ ! -e "${mark}" ]; then : > "${mark}"; exit 1; fi\nexec "${real.path}" "$@"\n`, { mode: 0o755 });
     const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("<p>shop</p><script>console.error('cart total is missing')</script>", { headers: { "content-type": "text/html" } }) });
@@ -1166,7 +1281,11 @@ if (process.argv[2] === "stub") {
 }
 TS
 # LOKI_IN_CONTAINER=1: these rows are about the look, which Loki takes only where it may start the app (START-1 to START-7).
-pgrow() { (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" LOKI_IN_CONTAINER=1 bun "$PG/rows.ts" "$1" 2>&1); }
+pgrow() {
+    local -a runner=(bun)
+    if [ "$1" = real ] && command -v timeout >/dev/null; then runner=(timeout 240 bun); fi
+    (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" LOKI_IN_CONTAINER=1 "${runner[@]}" "$PG/rows.ts" "$1" 2>&1)
+}
 PG1="$(pgrow stub)"
 has "PAGE-1 a new console error is found, the same one on the version before is not, and a page too wide for a phone is; each new one goes to the fix stage and none adds a check" "$PG1" "PAGE-1 the browser console shows an error: cart 7 is missing | none | the page is wider than the window at phone width: the window is 390 pixels wide and the page 900 (table reaches furthest) | 0 1 0"
 has "PAGE-2 a problem one of two readings shows does not count, nor does one the version before shows in one of its two; each version starts once" "$PG1" "PAGE-2 none 1 0 | none 0 | before+after"
@@ -1218,21 +1337,21 @@ has "PAGE-40 with no time to spare nothing is started, by verify or by the seal,
 has "PAGE-40 files changed after the look: the app is not started again" "$PG3" "PAGE-40 changed 4 0 no wait | visual evidence skipped: the files changed after Loki looked at the pages, and it looks once in a run |"
 # What an app starts outside its own process group, found by the mark the look gave it; a process of the same program that is not the look's stays.
 gone() { local n=0 p; for p in $(cat "$1"); do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done; echo "$(grep -c . "$1") $n"; }
-node -e 'setInterval(() => 0, 1000)' & otherpid=$!
+node "$PAGE_CHILD" & otherpid=$!
 pgrow away > "$PG/away.out"; r="$(gone "$PG/pids-away")"; kill -0 "$otherpid" 2>/dev/null && r="$r kept"
 [ "$r" = "4 0 kept" ] && ok "PAGE-42 a server the app put in a session of its own ends with the look, and another program like it is left alone" || bad "PAGE-42 gave: $r $(cat "$PG/away.out")"
 (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" killed) > "$PG/killed.out" 2>&1 & killedpid=$!
-for _ in $(seq 1 200); do [ -s "$PG/pids-killed" ] && break; sleep 0.05; done; sleep 0.2; kill -KILL "$killedpid"; wait "$killedpid" 2>/dev/null; r="$(gone "$PG/pids-killed")"
+for _ in $(seq 1 200); do [ -s "$PG/pids-killed" ] && break; sleep 0.05; done; sleep 0.2; _min_signal_job "$killedpid" KILL; wait "$killedpid" 2>/dev/null; r="$(gone "$PG/pids-killed")"
 pgrow clean; r="$r then $(gone "$PG/pids-killed") $(find "$PG/runs/killed/before_after" -maxdepth 1 \( -name '*-tree' -o -name started.json \) | wc -l | tr -d ' ')"; kill -0 "$otherpid" 2>/dev/null && r="$r kept"
 [ "$r" = "2 2 then 2 0 0 kept" ] && ok "PAGE-42 what a killed run left running is ended at the next start, and its copy is gone" || bad "PAGE-42 after a kill gave: $r $(cat "$PG/killed.out")"
 has "PAGE-46 what an app leaves in its copy folder ends with the look, also with its environment gone; what has left that folder too is not ended, and the line and the receipt name it" "$(pgrow odd)" "PAGE-46 001,001 | 001,001 true | 001,001"
 has "PAGE-47 a server started through a parent that ends at once, with an empty environment in another folder: nothing is guessed or ended, and the line says something may still run" "$(pgrow lost)" "PAGE-47 2 true false"
 kill -0 "$otherpid" 2>/dev/null && ok "PAGE-46 a program like it in another folder is left alone" || bad "PAGE-46 ended a program that is not the look's"
 (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" killed odd) > "$PG/killed.out" 2>&1 & killedpid=$!
-at="$PG/runs/killed-odd/before_after"; for _ in $(seq 1 200); do grep -q '"seen"' "$at/started.json" 2>/dev/null && break; sleep 0.05; done; sleep 0.7; kill -KILL "$killedpid"; wait "$killedpid" 2>/dev/null; kill -KILL "$(cat "$PG/pids-killed-odd.app")"; sleep 0.2; pgrow clean # with the app gone too, nothing says whose child they were
+at="$PG/runs/killed-odd/before_after"; for _ in $(seq 1 200); do grep -q '"seen"' "$at/started.json" 2>/dev/null && break; sleep 0.05; done; sleep 0.7; _min_signal_job "$killedpid" KILL; wait "$killedpid" 2>/dev/null; kill -KILL "$(cat "$PG/pids-killed-odd.app")"; sleep 0.2; pgrow clean # with the app gone too, nothing says whose child they were
 r=""; for p in $(cat "$PG/pids-killed-odd"); do kill -0 "$p" 2>/dev/null && r="$r up" || r="$r ended"; grep -q "pid $p)" "$at/look.json" && r="$r named"; done
 [ "$r" = " ended ended up named" ] && ok "PAGE-46 after a killed run the next start does the same, and the record of the look names the one that may still run" || bad "PAGE-46 after a kill gave: $r $(cat "$PG/killed.out")"
-for p in $(cat "$PG/pids-away" "$PG/pids-killed" "$PG/pids-odd" "$PG/pids-killed-odd" "$PG/pids-lost"); do kill -KILL "$p" 2>/dev/null; done; kill "$otherpid"; wait "$otherpid" 2>/dev/null
+rm -f -- "$PAGE_CHILD"; wait "$otherpid" 2>/dev/null; unset PAGE_CHILD
 has "PAGE-3 with no browser the page reads not looked at, with the reason, and nothing is held" "$(pgrow nobrowser)" "PAGE-3 page / not looked at before the fix stage: no browser on this computer 0 0 0"
 # Which pages a change reaches (features/page_routes.ts, no browser). Defects planted to prove the rows (each reverted): the router file's import of a page is
 # followed like any other (PAGE-14 vars); a shared file opens every page it reaches (PAGE-15 frame, PAGE-16 globals); the address search takes any test line (PAGE-15 999); filled gives "1" when nothing is found (PAGE-15 team).
@@ -1325,7 +1444,8 @@ row "PAGE-16 a change of server code reaches no page" server "- | -"
 row "PAGE-34 the look opens just those pages, each version started once and the older one first; a later round starts only the change" starts "before: / /admin/logs, after: / /admin/logs, after: /about / /admin/logs"
 row "PAGE-34 and the line names the pages of a shared file it left out" said "/; /admin/logs. Not looked at: /products/[slug], /about, /admin, /blog/[id] ($ALIKE)."
 row "PAGE-34 a page the later round added is named with the reason" later "Opened, but nothing can be said of: /about (the version before the change: it ran before the change did, without this page, and is not started again). Not looked at: /products/[slug], /admin, /blog/[id] ($ALIKE)."
-PG2="$(pgrow real)"
+# A worker can print every expected line and then hang. The process must finish too.
+PG2="$(pgrow real)" || bad "real browser checks exited with status $?"
 case "$PG2" in NOBROWSER) echo "  not run: PAGE-6 to PAGE-10, PAGE-23 and PAGE-24, no browser on this computer" ;; *)
     want="REAL / the browser console shows an error: cart total is missing
 REAL /wide the page is wider than the window at phone width: the window is 390 pixels wide and the page 908 (table reaches furthest)
@@ -1340,6 +1460,7 @@ REAL /added the page did not load: the app answered 500"
     has "PAGE-32 a browser that ends by itself once is opened again, and the page's problem is seen" "$PG2" "AGAIN cart total is missing"
     has "PAGE-33 the reviewer's pictures of both versions are still there when the look, the seal and the pull request are over" "$PG2" "KEPT 5 10 10"
     has "PAGE-27 a page with a request the server never answers is read like any other, not waited out" "$PG2" "POLL 0 0 true"
+    printf '%s\n' "$PG2" | grep -E '^POLL(-DETAIL)? ' | cut -c1-800
     has "PAGE-13 the line of a real look: the pages that broke first, the worst before the others, then the fine ones, then those that cannot be judged with the reason" "$(printf '%s\n' "$PG2" | grep '^LINE')" "LINE /broken: the page does not load; /added: the page does not load; /call: a request that fails; and 4 more pages (seen, not proven). Opened too, with nothing new: /same; /once; /list; /poll (a request was still open). Opened, but nothing can be said of: /host (it needs cdn.invalid, which Loki's browser does not open)."
     has "PAGE-17 a change of one stylesheet opens the pages that use it and finds what it broke on them, and leaves the page that does not use it" "$PG2" "CSS /cart,/ | wider than the window (seen, not proven)."
     has "PAGE-8 the fix stage's brief carries the finding" "$PG2" "BRIEF true"
@@ -1418,6 +1539,20 @@ if (vis.openCopy) {
   const [c, rc] = shop("c"), first = said(await m.captureBeforeAfter(c, rc, ["word"], await headOf(c), { deps })); await Bun.write(`${c}/package.json`, JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } })); await Bun.$`git -C ${c} commit -qam plain`; rmSync(`${rc}/before_after`, { recursive: true });
   console.log("COPY-3", first, "|", said(await m.captureBeforeAfter(c, rc, ["word"], await headOf(c), { deps })), "|", whole(c), existsSync(`${rc}/before_after/base-tree`), existsSync(`${rc}/before_after/head-tree`));
 }
+{ // The app starts answering on its assigned port while the optional search for other listeners is stuck.
+  const [d, run] = shop("ports"), path = process.env.PATH!, file = cp + "/scanning";
+  await Bun.write(d + "/package.json", JSON.stringify({ name: "shop", scripts: { start: "node server.cjs" } }));
+  await Bun.write(d + "/server.cjs", 'const t = setInterval(() => { if (require("node:fs").existsSync(process.env.SCAN)) { clearInterval(t); require("node:http").createServer((q, s) => s.end("ok")).listen(process.env.PORT, "127.0.0.1"); } }, 20);');
+  await Bun.write(cp + "/lsof", '#!/bin/sh\necho $$ > "$SCAN"\nexec sleep 8\n');
+  await Bun.$`chmod +x ${cp}/lsof`;
+  process.env.PATH = cp + ":" + path; process.env.SCAN = file;
+  try {
+    const r = await vis.captureVisualEvidence(d, run, ["word"], { budgetMs: 5000 });
+    let running = true;
+    try { process.kill(Number(readFileSync(file, "utf8")), 0); } catch (e) { if (e.code === "ESRCH") running = false; }
+    console.log("PAGE-53", r.http, r.skipped, running ? "still listed" : "ended");
+  } finally { process.env.PATH = path; delete process.env.SCAN; }
+}
 // The switch: the start script writes a file outside the copy, which only a start can do. `at` is the loki.yaml of the base commit, `change` the one the change brings.
 const start = async (n: string, at: string | null, change: string | null, env: Record<string, string> = {}) => {
   const [d, run] = shop(n), out = `${cp}/${n}.outside`, notes = new Set<string>(), old = { ...process.env };
@@ -1465,7 +1600,9 @@ TS
 CP1="$(cd "$ROOT/loki-ts" && ROOT="$ROOT" CP="$CP" bun "$CP/rows.ts" 2>&1)"
 has "COPY-1 a start script that empties node_modules and sets up git hooks runs in a copy of each version: both answer, and the person's folder is as it was" "$CP1" "COPY-1 dep lib-1 old / dep lib-1 new | true true true true true"
 has "COPY-2 the receipt's own pictures are taken in a copy too" "$CP1" "COPY-2 none | true true true true true"
+printf '%s\n' "$CP1" | grep '^COPY-2 ' | cut -c1-800
 has "COPY-3 a disk that cannot copy: an app whose start cleans is not started and it is said why; another one runs on links and empties only them" "$CP1" "COPY-3 the app was not started: its start command installs, cleans or generates files, and this disk cannot give it a copy of node_modules of its own | dep lib-1 new / dep lib-1 new | true true true true true false false"
+has "PAGE-53 a slow search for other listeners ends as soon as the assigned port answers" "$CP1" "PAGE-53 true null ended"
 has "START-1 without verify.start_app Loki starts nothing: a start script that writes outside the copy wrote nothing, and both places name the setting" "$CP1" "START-1 not started, pull request says it, receipt says it"
 has "START-2 with verify.start_app: true at the base commit the app starts as before, once for each version" "$CP1" "START-2 started 2, -, -"
 has "START-3 a change that turns the setting on does not turn it on for itself" "$CP1" "START-3 not started, pull request says it, receipt says it | not started, pull request says it, receipt says it"

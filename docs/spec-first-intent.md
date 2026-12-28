@@ -7,12 +7,29 @@ The intent card (`LOKI_INTENT_CARD`, `LOKI_CONFIRM`) shows what the plan model t
 ```bash
 loki plan "add search ranking" --spec     # or: loki start --spec-first "add search ranking"
 # edit .loki/specs/add-search-ranking.md
+loki start --spec .loki/specs/add-search-ranking.md --no-pr --dry-run --json
 loki start --spec .loki/specs/add-search-ranking.md
 ```
 
 1. `loki plan <task> --spec` runs one model session. The model writes the intent sentence and 2 to 6 criteria as JSON; the engine checks that JSON against a schema and renders `.loki/specs/<slug>.md`. The model never writes the markdown itself. An existing spec is never overwritten unless you pass `--force`.
 2. You edit the file. Keep the marker comment on line 1 and the three headings (`## Task`, `## Intent`, `## Acceptance criteria`). Task lines start with `> `; criteria are `- ` bullets.
-3. `loki start --spec FILE` parses the file and treats it as the authoritative intent: the implement brief carries the intent and every criterion, and wins over the task text where they differ. A positional task, if given, replaces the task text but not the spec.
+3. Preview the edited file with `--dry-run` before starting work. The text preview numbers the criteria. The JSON preview returns `spec_sha256` and the ordered `acceptance` rows with source `spec`. Check the file again if you edit it after previewing.
+4. `loki start --spec FILE` takes the intent and criteria from that file. A positional task can supply context. The edited criteria still decide what is required. The plan, the implementation and the independent checker receive the same requirements.
+
+## Example
+
+An invoice normally charges unit price times quantity. The customer also sets a ceiling of 50 per invoice. Checking that three units at four cost twelve cannot establish that the ceiling works. Add a separate condition such as `total(7,10) returns 50` and check the actual return value. Test values below and above the ceiling and at the boundary. Keep an independent customer test on the reviewed base when possible.
+
+The receipt must have evidence for each condition. Supplying only a passing example for the first line can leave the second unresolved. A file hash establishes which request the run used. It cannot establish that the implementation obeyed it. Free-form prose can still be misunderstood.
+
+When a criterion names a literal call and expected answer, the checker needs to show which value it observed. For example, a numbered check for `total(7,10) returns 50` can use one of these commands against the changed module.
+
+```sh
+node -e 'const {total}=require("./src/price");const got=total(7,10);console.log(got);if(got!==50)process.exit(1)'
+python3 -c 'from price import total; got=total(7,10); print(got); assert got==50'
+```
+
+Use only synthetic, non-sensitive values. Keep a separate invocation for each criterion. Printing the example and testing a different calculation does not prove the example. The direct comparison check recognizes a narrow set of JavaScript and Python commands. An indirect helper, another language or even a valid but unrecognized comparison can leave the change on hold. The full approval also needs evidence beyond the exact example.
 
 ## Refusals
 
@@ -21,6 +38,9 @@ A spec that does not parse exits 2 before any run state is created, naming the f
 ## Evidence
 
 - The receipt gains an additive `spec` block: `{ "path": ".loki/specs/<slug>.md", "sha256": "<hex>" }`. The hash covers the exact bytes the run started from (the engine snapshots them into the run directory), so later edits to the file do not change what the receipt vouches for. Runs without `--spec` have no `spec` key and their receipt hashes are unchanged.
+- To resume interrupted work, use `loki start --resume RUN_ID --no-pr` with the recorded ID. Loki reads the saved snapshot. Editing the original file does not update the run. A missing or altered snapshot stops recovery. If you want different conditions, start a fresh run and supply the new file there. Passing `--spec` to `loki resume` is an error.
+- An independent script must cover the criteria. A check for each line and a failing-to-passing test for the change are different requirements. The latter need not be demonstrated separately for every line.
+- If Wall has supplied test files and the run has no independent script, the criteria remain unproved. An unchanged project can also need review even when it already meets the request. Neither case authorizes an automatic merge.
 - The PR body gains a `Spec:` line linking the file with the first 12 hex characters of its hash, next to the `## Intent` section.
 
 ## Unchanged without the flags

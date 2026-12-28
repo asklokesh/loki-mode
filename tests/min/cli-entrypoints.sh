@@ -332,6 +332,118 @@ for args in "--ultra" "--ultra --yes 42" "--staged --ultra"; do
 done
 run bin/loki review --help | grep -q -- '--ultra' && ultra_bad="$ultra_bad [help names --ultra]"
 [ -z "$ultra_bad" ] && [ ! -e "$T/ultra-called" ] && ok "loki review --ultra is gone: exit 2, one line pointing to claude ultrareview, no claude call, and the help no longer names it" || bad "loki review --ultra:$ultra_bad"
+# VC13 dispatch is independent of receipt presence. Test pristine and occupied
+# repositories, a same-named file, both JSON argument orders and a literal path.
+python3 -I - "$ROOT" "$T" <<'PY' >"$T/verify-routes.log" 2>&1
+from pathlib import Path
+import json, os, subprocess, sys
+root, temp = map(Path, sys.argv[1:])
+repo = temp / "verify-routes"
+repo.mkdir()
+env = dict(os.environ, HOME=str(temp/"verify-home"), LOKI_RUNTIME_GATE="0", LOKI_E10_INVOKER="cli",
+           LOKI_CLAUDE_CLI=str(root/"tests/min/fixtures/e2e/bin/claude"), E2E_STUB_LOG=str(temp/"verify-session.log"))
+Path(env["HOME"]).mkdir()
+for key in ("GIT_DIR","GIT_WORK_TREE","GIT_INDEX_FILE","LOKI_DIR","LOKI_DURABLE_STATE","LOKI_RECEIPT_SIGNING_KEY_FILE"):
+    env.pop(key, None)
+def git(*args):
+    subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
+git("init","-q","-b","main")
+(repo/".gitignore").write_text(".loki/\n")
+git("add","--",".gitignore")
+git("-c","user.name=t","-c","user.email=t@example.invalid","-c","commit.gpgsign=false","commit","-qm","fixture")
+git("branch","e10-branch")
+def check(code, *args, direct=False, durable=False):
+    cli = ["bun","--no-env-file","--config=/dev/null",str(root/"loki-ts/dist/loki.js")] if direct else ["bash",str(root/"bin/loki")]
+    p = subprocess.run([*cli,*args], cwd=repo, env=dict(env,LOKI_DURABLE_STATE="1" if durable else "0"),
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    assert p.returncode == code, (args, code, p.returncode, p.stdout[:120], p.stderr[:120])
+    return p.stdout
+for flag in ("--export-dsse","--allow-unsigned","--require-exogenous"):
+    assert not check(66, "verify", flag)
+for direct in (False,True):
+    for args in (("e10-absent","--json"),("--json","e10-absent")):
+        result = json.loads(check(2,"verify",*args,direct=direct))
+        assert (result["run_id"],result["verdict"],result["exit_code"]) == ("e10-absent","UNCHECKED",2)
+assert not (repo/".loki/verify/evidence.json").exists()
+assert "receipt: not checked" in check(3,"verify")
+assert json.loads(check(3,"verify","--base","e10-branch","--json","--no-llm"))["subject"]["base_branch"]=="e10-branch"
+assert json.loads(check(3,"verify","--base","main","--out","receipt.json","--json","--no-llm"))["exit_code"]==3
+assert "UNCHECKED" in check(2,"verify","receipt.json")
+receipt = repo/".loki/runs/e10-bad/receipt.json"
+receipt.parent.mkdir(parents=True)
+receipt.write_text(json.dumps({"schema":"loki.v10.receipt/1","run_id":"e10-bad"}))
+(repo/"--sample.json").write_bytes(receipt.read_bytes())
+(repo/"e10-absent").write_bytes(receipt.read_bytes())
+(repo/".loki/runs/z-non-run").mkdir()
+for direct in (False,True):
+    assert "TAMPERED" in check(1,"verify",direct=direct)
+    assert "TAMPERED" in check(1,"verify","--allow-unsigned",direct=direct)
+    assert "TAMPERED" in check(1,"verify","--","--sample.json",direct=direct)
+assert "UNCHECKED" in check(2,"verify","e10-absent",durable=True)
+assert "TAMPERED" in check(1,"verify","./e10-absent")
+assert json.loads(check(3,"verify","--json","--no-llm",durable=True))["exit_code"]==3
+assert json.loads(check(2,"verify","--json","e10-absent",durable=True))["verdict"]=="UNCHECKED"
+check(66,"receipt","verify","e10-absent")
+check(2,"verify-pr","--invalid")
+check(64,"verify","--bogus")
+check(2,"verify","--fast","--path","e10-missing")
+(repo/"--root").mkdir()
+assert json.loads(check(3,"verify","--fast","--json","--","--root"))["verdict"]=="INCONCLUSIVE"
+help_text = check(0,"verify","--help")
+assert all(t in help_text for t in ("--json","--base","--export-dsse","--allow-unsigned","--require-prior-test","--fast","verify-pr"))
+assert "--pubkey" in check(0,"verify","e10-bad","--help")
+assert "sarif" in check(0,"verify","--sarif","--help").lower()
+for direct in (True,False):
+    assert "verify-pr" in check(0,"verify","https://github.com/example/test/pull/1","--help",direct=direct)
+# Test the CLI outcome, not just the signature. Programs keep the proof in
+# each part of the signed statement, and older statements may have none.
+env["LOKI_RECEIPT_SIGNING_KEY_FILE"] = str(temp/"program-key.pem")
+env.pop("LOKI_RECEIPT_SIGNING_KEY", None)
+subprocess.run(["bun", "--no-env-file", "--config=/dev/null", "-e", """
+import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
+const { sealProgramComposite } = await import(process.argv[1] + "/loki-ts/src/util/composite_seal.ts");
+const hash = (s) => createHash("sha256").update(s).digest("hex");
+const proof = { candidates: [{ id:"test.ts", reading:"old-test", author:"old", before:"assertion", standin:"not needed", after:"pass", statement:null, rests_on:null, kept_lines_ran:null }] };
+const step = (name) => {
+  const head = hash(name).slice(0,40), receipt = name+".json", data = JSON.stringify({ verdict:"VERIFIED", head_sha:head, proof });
+  writeFileSync(receipt,data);
+  return { name, title:name, branch:"main", head, label:"VERIFIED", owners:[], proofs:[{ part:name, verdict:"VERIFIED", proof, receipt, receipt_sha256:hash(data) }] };
+};
+const steps = [step("client"),step("service")];
+const write = (file) => writeFileSync(file, JSON.stringify(sealProgramComposite({ run_id:"prog-test", goal_sha256:hash("goal"), steps, rollback_order:["service","client"], calls:[], interface_tests:[] })));
+write("composite.json");
+steps[1].label = "NOT_PROVEN"; write("held.json");
+steps[1].label = "VERIFIED"; delete steps[1].proofs[0].proof; write("no-proof.json");
+""", str(root)], cwd=repo, env=env, check=True, capture_output=True, timeout=20)
+assert "verdict: VERIFIED" in check(0,"verify","composite.json")
+assert json.loads(check(0,"verify","--json","composite.json",direct=True))["verdict"]=="VERIFIED"
+check(4,"verify","held.json")
+check(4,"verify","no-proof.json")
+(repo/"service.json").write_bytes((repo/"client.json").read_bytes())
+check(1,"verify","composite.json")
+(repo/"service.json").unlink()
+check(2,"verify","composite.json")
+assert not Path(env["E2E_STUB_LOG"]).exists(), "routing-only probes must not ask the model"
+print("routing cases passed")
+PY
+grep -qx 'routing cases passed' "$T/verify-routes.log" && ok "VC13 explicit run IDs, signed program outcomes, receipt flags, diff and scan operands, missing targets, durable exits and help" || bad "VC13 verify routes: $(tail -6 "$T/verify-routes.log" | cut -c1-220)"
+vc_ladders="$(rb '
+import {exitCodeOf} from "./src/engine10/output.ts";
+import {exitCodeFor} from "./src/commands/verify_pr.ts";
+const names = ["VERIFIED","ALREADY_SATISFIED","FAILED","NOT_PROVEN","BUDGET_STOP","BLOCKED","STALLED","CANCELLED"];
+for (const env of [{},{LOKI_DURABLE_STATE:"1"}]) console.log(names.map(n=>exitCodeOf(n,env)).join(" "));
+console.log([{verdict:"VERIFIED"},{verdict:"TESTED"},{blocked:true},{noProof:true},{}].map(exitCodeFor).join(" "));')"
+[ "$vc_ladders" = $'0 0 1 6 3 4 5 130\n0 0 20 20 20 20 20 130\n0 5 2 3 4' ] \
+    && ok "VC15 default, durable and pull request exits remain distinct" || bad "VC15 observed exits: $vc_ladders"
+vc_tables=""
+for block in run-exits pr-exits verify-exits; do
+    sed -n "/^<!-- generated:$block -->$/,/^<!-- \\/generated:$block -->$/p" docs/exit-codes.md | sed '1d;$d' >"$T/$block.doc"
+    if ! bun loki-ts/scripts/gen-command-lists.ts "$block" >"$T/$block.map" || ! cmp -s "$T/$block.map" "$T/$block.doc"; then
+        vc_tables="$vc_tables $block"
+    fi
+done
+[ -z "$vc_tables" ] && ok "VC14 documented engine, PR, diff, receipt and fast exits match the program" || bad "VC14 stale exit table:$vc_tables"
 # Every on/off flag the registry lists for loki verify is one the verifier accepts (the registry once listed --pr, which the verifier refuses as unknown)
 mkdir -p "$T/vfy" && git -C "$T/vfy" init -q -b main && printf 'a\n' > "$T/vfy/a.txt" && git -C "$T/vfy" add a.txt && git -C "$T/vfy" -c user.name=t -c user.email=t@example.invalid commit -qm base
 vf_bad=""
@@ -369,8 +481,76 @@ vc_out="$(vcv was --no-llm)"; vc_rc=$?
     && ok "VC2 a sound change that makes a test pass that was there before it is VERIFIED (0), its label names what did not run, and both documents are written" || bad "VC2 rc $vc_rc: $(tail -4 <<< "$vc_out")"
 vc_json="$(vcv was --no-llm --json --explain | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["verdict"])' 2>&1)"
 [ "$vc_json" = VERIFIED ] && grep -q '^VERDICT: ' "$T/vc.err" && ok "VC2b --json prints the document alone on stdout, --explain and the verdict line on stderr" || bad "VC2b --json gave: $vc_json"
+# A passing suite can still leave the meaningful comparison beyond the first eight files.
+(
+    VC="$T/related"; mkdir -p "$VC/src" "$VC/test"
+    git -C "$VC" init -q -b main
+    printf '.loki/\n' > "$VC/.gitignore"
+    printf '{"scripts":{"test":"node --test"}}\n' > "$VC/package.json"
+    printf 'exports.add = (a, b) => a - b;\n' > "$VC/src/add.js"
+    vc_test
+    for i in 1 2 3 4 5 6 7 8; do sed 's/add(2, 3), 5/add(2, 0), 2/' "$VC/test/add.test.js" > "$VC/test/a$i.test.js"; done
+    vcc "nine existing tests"
+    git -C "$VC" checkout -qb fix
+    printf 'exports.add = (a, b) => a + b;\n' > "$VC/src/add.js"; vcc "repair"
+    vcv main --no-llm --explain > "$T/vc.late" &&
+        [ "$(vcf 'd["verdict"], d["proof_search"]["considered"], d["proof_search"]["existing"]')" = "('VERIFIED', 9, 9)" ] &&
+        grep -q 'VERIFIED also requires independent proof' "$T/vc.late" &&
+        grep -q 'Proof search considered 9 of 9' "$VC/.loki/verify/report.md" || exit 1
+    printf '// also touched\n' >> "$VC/test/add.test.js"; vcc "changed the decisive test"
+    vcv main --no-llm > "$T/vc.late.own"; rc=$?
+    [ "$rc" = 1 ] && [ "$(vcf 'd["verdict"], d["proof_search"]["existing"], d["proof_search"]["changed"]')" = "('CONCERNS', 8, 1)" ]
+) && ok "VC2d the ninth unchanged test can prove a fix, and changing it removes that proof" || bad "VC2d ninth test or authorship: $(tail -3 "$T/vc.err")"
 vcv --check-fresh > "$T/vc.fresh"; vc_a=$?; printf 'x\n' > "$VC/src/new.txt"; vcv --check-fresh >> "$T/vc.fresh"; vc_b=$?; rm "$VC/src/new.txt"; vcv --check-fresh --out "$T/none" >> "$T/vc.fresh"; vc_c=$?
 [ "$vc_a $vc_b $vc_c" = "0 2 3" ] && ok "VC4 --check-fresh: 0 while HEAD and the tree are the graded ones, 2 after an edit, 3 with no evidence" || bad "VC4 --check-fresh gave $vc_a $vc_b $vc_c: $(tr '\n' '|' < "$T/vc.fresh")"
+# A clean HEAD alone cannot make evidence fresh again after checking a different tree or target.
+(
+    git -C "$VC" checkout -q was || exit 1
+    printf 'a new total\n' > "$VC/amount.txt"; vcc "base changed"
+    git -C "$VC" checkout -q feat || exit 1
+    vcv --check-fresh > "$T/vc.newbase"; a=$?
+    printf '// local edit\n' >> "$VC/src/add.js"
+    vcv was --no-llm > "$T/vc.local"; b=$?
+    git -C "$VC" show HEAD:src/add.js > "$VC/src/add.js" || exit 1
+    vcv --check-fresh > "$T/vc.local.fresh"; c=$?
+    [ "$a $b $c" = "2 1 2" ] && [ "$(vcf 'd["verdict"], d["verification"]["execution"]["status"], g["checkout"]["status"]')" = "('CONCERNS', 'stale', 'inconclusive')" ] || exit 1
+    git -C "$VC" checkout -q -b changed-by-test || exit 1
+    trap 'git -C "$VC" checkout -q feat' EXIT
+    printf 'require("fs").writeFileSync("generated.txt", "new");\n' >> "$VC/test/a.test.js"; vcc "test writes an output"
+    vcv was --no-llm > "$T/vc.output"; x=$?
+    mv "$VC/generated.txt" "$T/vc.generated" || exit 1
+    vcv --check-fresh > "$T/vc.output.fresh"; y=$?
+    [ "$x $y" = "1 2" ] && [ "$(vcf 'd["subject"]["worktree_clean_at_grade"], g["checkout"]["status"]')" = "(False, 'inconclusive')" ]
+) && ok "VC4b target movement, local edits and generated output require a fresh check" || bad "VC4b an unstable checkout appeared current"
+# A valid implementation cannot turn a broken or outdated requirements
+# record into approval. Its source can be outside Git's tracked files.
+(
+    VC_ORIGINAL="$VC"; VC="$T/locked-goal"
+    git clone -q --no-local "$VC_ORIGINAL" "$VC" || exit 1
+    cd "$VC" || exit 1
+    mkdir -p .loki || exit 1
+    src=.loki/generated-prd.md
+    lock=.loki/spec/spec.lock
+    spec_cli() { bash "$ROOT/bin/loki" spec "$@" </dev/null 2>>"$T/vc.spec.err"; }
+    printf 'Add both amounts without rounding.\n' >"$src"
+    spec_cli lock >/dev/null || exit 1
+    vcv origin/was --no-llm >/dev/null && vcv --check-fresh >/dev/null || exit 1
+    [ "$(vcf 'g["spec_drift"]["status"]')" = pass ] || exit 1
+    printf 'Only include the first amount.\n' >"$src"
+    vcv --check-fresh >/dev/null; a=$?
+    vcv origin/was --no-llm >/dev/null; b=$?
+    [ "$a $b" = "2 2" ] && [ "$(vcf 'g["spec_drift"]["status"]')" = fail ] || exit 1
+    printf 'Add both amounts without rounding.\n' >"$src"
+    spec_cli status --json >"$T/vc.spec.before" || exit 1
+    printf '{' >"$lock"
+    vcv origin/was --no-llm >/dev/null; c=$?
+    [ "$c" = 1 ] && [ "$(vcf 'g["spec_drift"]["status"]')" = inconclusive ] || exit 1
+    printf '{"openapi":"3.0.0","paths":{"/total":{"get":{"operationId":"total"}}},"components":{"schemas":{"Amount":{"type":"integer"}}}}\n' >.loki/api.json
+    spec_cli lock .loki/api.json >/dev/null && spec_cli status --json >"$T/vc.spec.current" || exit 1
+    python3 -I -c 'from pathlib import Path; p=Path(".loki/api.json"); p.write_text(p.read_text().replace("integer","string"))'
+    spec_cli status --json >"$T/vc.spec.drift"; d=$?
+    [ "$d" = 1 ] && python3 -I -c 'import json,sys; x=json.load(open(sys.argv[1])); assert x["drift"] and x["source_changed"] and x["spec_path"]==".loki/api.json"' "$T/vc.spec.drift"
+) && ok "VC4c check the complete locked goal and hold unreadable evidence despite a previous pass" || bad "VC4c lock, source or freshness"
 vc_key="sk-$(printf 'A1b2C3d4')E5f6G7h8I9j0K1l2"
 printf 'const apiKey = "%s";\n' "$vc_key" > "$VC/src/key.js"; printf 'def f(:\n' > "$VC/src/bad.py"
 printf 'const orders = [{ id: 1, total: 5, customer: "a" }];\nexport const P = () => <ul>{orders.map((o) => <li key={o.id}>{o.total}</li>)}</ul>;\n' > "$VC/src/p.tsx"; vcc bad
@@ -394,6 +574,404 @@ const none = { "node-test": "TAP version 13\nok 1 - adds # SKIP\n# tests 1\n# pa
 const some = { "node-test": "# pass 0\n# fail 0\n# pass 3\n# fail 0\nok 1 - adds\n", jest: "Tests:       2 skipped, 1 passed, 3 total\n", vitest: "      Tests  1 passed | 2 skipped (3)\n", pytest: "===== 1 passed, 1 skipped in 0.00s =====\n", "cargo-test": "test result: ok. 10 passed; 0 failed; 1 ignored\ntest result: ok. 0 passed; 0 failed\n", "go-test": "ok  \tx/none\t0.091s [no tests to run]\nok  \tx/a\t0.1s\n", unittest: "Ran 2 tests in 0.000s\n\nOK (skipped=1)\n" };
 console.log([none, some].map((o) => Object.entries(o).map(([r, x]) => ranNoTests(r, x, t)).join(" ")).join(" | "))' 2>&1)"
 [ "$vc_skip" = "true true true true true true true | false false false false false false false" ] && ok "VC5c a suite whose tests were all skipped ran no test, in the words of each runner; one that ran a test did" || bad "VC5c gave: $vc_skip"
+# A real failing setup must stop each runner before its binary starts. Never resolve a missing tool online.
+vc_script="$(cd "$ROOT/loki-ts" && npm_config_offline=true bun -e '
+const { Findings, testsGate, ranNoTests } = await import("./src/verify/gates.ts");
+const { mkdirSync, writeFileSync, readFileSync } = require("node:fs"), tree = process.argv[1] + "/declared";
+mkdirSync(tree); writeFileSync(tree + "/npx", "#!/bin/sh\nexit 92\n", { mode: 0o700 }); process.env.PATH = tree + ":" + process.env.PATH;
+writeFileSync(tree + "/pre.cjs", "require(\"node:fs\").appendFileSync(\"calls\", process.argv[2]+\" \"); process.exitCode=7;");
+for (const tool of ["vitest", "jest", "mocha"]) {
+  writeFileSync(tree + "/package.json", JSON.stringify({ scripts: { test: "node pre.cjs " + tool + " && " + tool + " --config custom.js" } }));
+  const f = new Findings(); await testsGate({ tree }, f);
+  if (f.rows[0]?.runner !== tool || f.rows[0]?.status !== "fail" || !f.rows[0]?.summary.includes("rc=7")) throw Error(JSON.stringify(f.rows));
+}
+for (const summary of ["Tests  1 failed | 1 passed (2)", "runner started without a count"]) {
+  writeFileSync(tree + "/summary.cjs", "console.log(" + JSON.stringify(summary) + ")");
+  writeFileSync(tree + "/package.json", JSON.stringify({ scripts: { test: "node summary.cjs vitest" } }));
+  const f = new Findings(); await testsGate({ tree }, f);
+  if (f.rows[0]?.status !== "inconclusive") throw Error("a zero exit alone cannot certify a test run");
+}
+writeFileSync(tree + "/empty.cjs", "");
+for (const test of ["node empty.cjs", "node --test --version", "npm run unit"]) {
+  writeFileSync(tree + "/package.json", JSON.stringify({ scripts: { test, unit: "node empty.cjs" } }));
+  const f = new Findings(); await testsGate({ tree }, f);
+  if (f.rows[0]?.status === "pass") throw Error("no test evidence in " + test);
+}
+console.log(readFileSync(tree + "/calls", "utf8") + ranNoTests("vitest", "No test files found, exiting with code 0", tree));' "$T" 2>&1)"
+[ "$vc_script" = "vitest jest mocha true" ] && ok "VC5d the configured test setup runs for all three JS tools and an empty Vitest run is inconclusive" || bad "VC5d project script: $vc_script"
+# Two edits can make the old test green while the arithmetic is still wrong.
+# An unchanged expectation through the same launcher can establish a real repair.
+vc_oracle="$(
+    set -e
+    VC="$T/vcart"; mkdir -p "$VC/src" "$VC/test"; cd "$VC"
+    git init -q -b main; git config user.name t; git config user.email t@example.invalid
+    printf '.loki/\n' >.gitignore
+    printf '{"scripts":{"test":"node --import ./support.js --test"}}\n' >package.json
+    printf 'globalThis.units = 8;\n' >support.js
+    printf 'globalThis.units = 35;\n' >other.js
+    printf 'exports.limit = 40;\n' >src/value.js
+    printf 'exports.total = (a, b) => a + b;\n' >src/price.js
+    printf '%s\n' 'const {test} = require("node:test");' \
+        'const assert = require("node:assert/strict");' \
+        'const {limit: expected} = require("../src/value");' \
+        'const {total} = require("../src/price");' \
+        'test("cart total", () => { assert.equal(total(globalThis.units, 5), expected); });' >test/price.test.js
+    git add -- .gitignore package.json support.js other.js src/value.js src/price.js test/price.test.js; git commit -qm base
+    for which in setup launcher helper correct; do
+        git checkout -qb "$which" main
+        printf 'exports.total = (a, b) => b + a;\n' >src/price.js
+        case "$which" in
+            setup) printf 'globalThis.units = 35;\n' >support.js ;;
+            launcher) printf '{"scripts":{"test":"node --import ./other.js --test"}}\n' >package.json ;;
+            helper) printf 'exports.limit = 13;\n' >src/value.js ;;
+            correct) printf 'exports.total = (a, b) => a * b;\n' >src/price.js ;;
+        esac
+        git add -- package.json support.js src/value.js src/price.js; git commit -qm "$which"
+        rc=0; vcv --base main --no-llm >/dev/null || rc=$?
+        [ -z "$(git status --porcelain)" ] || exit 1
+        printf '%s %s ' "$which" "$rc"; vcf 'd["verdict"], g["tests"]["status"]'
+    done
+)"
+[ "$vc_oracle" = "setup 1 ('CONCERNS', 'pass')
+launcher 1 ('CONCERNS', 'pass')
+helper 1 ('CONCERNS', 'pass')
+correct 0 ('VERIFIED', 'pass')" ] && ok "VC5f an edited test dependency cannot supply independent proof" || bad "VC5f launcher and expectation: $vc_oracle"
+# The regular Cargo suite passes on both changes in this check. Only an unchanged assertion
+# that was red before the fix can support it. Cargo needs neither packages nor a network.
+if command -v cargo >/dev/null && command -v rustc >/dev/null; then
+    vc_cargo="$(
+        set -e
+        VC="$T/vcargo"; mkdir -p "$VC"/{src,tests}; cd "$VC"
+        export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
+        git init -q -b main; git config user.name t; git config user.email t@example.invalid
+        printf '.loki/\ntarget/\n' > .gitignore
+        printf '[package]\nname="prices"\nversion="0.1.0"\nedition="2021"\n' > Cargo.toml
+        printf 'pub fn total(n:i32,p:i32) -> i32 { n + p }\n' > src/lib.rs
+        printf 'use prices::total;\n#[test]\nfn order() {\n    assert_eq!(total(5,120),600);\n    assert_eq!(total(1,3),3);\n}\n' > tests/order.rs
+        cargo generate-lockfile --offline
+        git add -- .gitignore Cargo.lock Cargo.toml src/lib.rs tests/order.rs; git commit -qm base
+        git checkout -qb fix; printf 'pub fn total(n:i32,p:i32) -> i32 { n * p }\n' > src/lib.rs
+        git add -- src/lib.rs; git commit -qm fix
+        vcv --base main --no-llm >/dev/null
+        vcf 'd["verdict"], g["tests"]["runner"], d["proof"]["by"]'
+        printf 'pub fn total(n:i32,p:i32) -> i32 { n * p + 0 }\n' > src/lib.rs
+        git add -- src/lib.rs; git commit -qm equivalent
+        rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+        [ "$rc" = 1 ] && [ -z "$(git status --porcelain)" ] && vcf 'd["verdict"]'
+        printf 'pub fn total(n:i32,p:i32) -> i32 { n + p }\npub fn units() -> i32 { 5 }\n' > src/lib.rs
+        printf 'use prices::total;\n#[test]\nfn order() {\n    assert_eq!(total(prices::units(),120),600);\n}\n' > tests/order.rs
+        git add -- src/lib.rs tests/order.rs; git commit -qm "order with a computed quantity"
+        printf 'pub fn total(n:i32,p:i32) -> i32 { p + n }\npub fn units() -> i32 { 480 }\n' > src/lib.rs
+        git add -- src/lib.rs; git commit -qm "mask the error with different inputs"
+        rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+        [ "$rc" = 1 ] && vcf 'd["verdict"],g["tests"]["status"]'
+        # A failing Cargo process is insufficient. Its original assertions on each side
+        # of the limit have to reject both alternatives during the comparison as well.
+        printf 'pub fn total(n:i32,p:i32) -> i32 {\n    n + p\n}\n' > src/lib.rs
+        printf 'use prices::total;\n#[test]\nfn order() {\n    assert_eq!(total(12,4),8);\n    assert_eq!(total(19,9),13);\n}\n' > tests/order.rs
+        git add -- src/lib.rs tests/order.rs; git commit -qm "existing limit examples"
+        printf 'pub fn total(n:i32,p:i32) -> i32 {\n    n - p.min(6)\n}\n' > src/lib.rs
+        git add -- src/lib.rs; git commit -qm "apply limit"
+        vcv --base HEAD^ --no-llm >/dev/null
+        vcf 'd["verdict"], d["proof"]["by"]'
+        printf 'pub fn total(n:i32,p:i32) -> i32 {\n    n + p\n}\n' > src/lib.rs
+        printf 'use prices::total;\n#[test]\nfn order() {\n    assert_eq!(total(12,4),8);\n}\n' > tests/order.rs
+        git add -- src/lib.rs tests/order.rs; git commit -qm "one example below the limit"
+        printf 'pub fn total(n:i32,p:i32) -> i32 {\n    n - p.min(6)\n}\n' > src/lib.rs
+        git add -- src/lib.rs; git commit -qm "unproven limit"
+        rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+        [ "$rc" = 1 ] && vcf 'd["verdict"],"ignores the limit" in d["proof"]["why"]'
+    )"
+    [ "$vc_cargo" = "('VERIFIED', 'cargo-test', 'tests/order.rs > order')
+CONCERNS
+('CONCERNS', 'pass')
+('VERIFIED', 'tests/order.rs > order')
+('CONCERNS', True)" ] && ok "VC5e unchanged Rust assertions distinguish fixes, changed inputs and one-sided limit checks" || bad "VC5e Cargo proof: $vc_cargo"
+else echo "  SKIP: VC5e needs cargo and rustc"; fi
+# An unchanged test file is not a case identity. The easy case executes the same
+# function and passes on both versions. Only the failing cart can show its repair.
+if command -v node >/dev/null; then
+    (
+        for mode in skip omit duplicate switch fixed; do
+            VC="$T/vc-case-$mode"
+            mkdir -p "$VC/src" "$VC/test" || exit 1
+            git -C "$VC" init -q -b main || exit 1
+            printf '{"scripts":{"test":"node --test"}}\n' > "$VC/package.json"
+            printf 'exports.carts = () => true;\nexports.total = (a, b) => a + b;\n' > "$VC/src/price.js"
+            {
+                echo 'const { test } = require("node:test"), assert = require("node:assert/strict");'
+                echo 'const { carts, total } = require("../src/price.js");'
+                case "$mode" in
+                    duplicate) echo 'test("cart", () => assert.equal(total(2,2),4));' ;;
+                    fixed) echo 'test.skip("other", () => assert.fail());' ;;
+                    *) echo 'test("other", () => assert.equal(total(2,2),4));' ;;
+                esac
+                case "$mode" in
+                    omit|switch) echo 'if (carts()) test("cart", () => assert.equal(total(8,5),40));' ;;
+                    *) echo 'test("cart", {skip: !carts()}, () => assert.equal(total(8,5),40));' ;;
+                esac
+                if [ "$mode" = switch ]; then echo 'if (!carts()) test("cart", () => assert.equal(total(2,2),4));'; fi
+            } > "$VC/test/price.test.js"
+            vcc old && git -C "$VC" checkout -qb change || exit 1
+            if [ "$mode" = fixed ]; then
+                printf 'exports.carts = () => true;\nexports.total = (a, b) => a * b;\n' > "$VC/src/price.js"
+                expected="0 VERIFIED"
+            else
+                printf 'exports.carts = () => false;\nexports.total = (a, b) => b + a;\n' > "$VC/src/price.js"
+                expected="1 CONCERNS"
+            fi
+            vcc change || exit 1
+            rc=0; vcv main --no-llm >/dev/null || rc=$?
+            if [ "$mode" != fixed ]; then
+                grep -q 'could not confirm that the same individual test' "$VC/.loki/verify/report.md" || exit 1
+            fi
+            [ "$rc $(vcf 'd["verdict"]')" = "$expected" ] && [ "$(vcf 'g["tests"]["status"]')" = pass ] ||
+                { echo "unexpected case result for $mode: $rc $(vcf 'd["verdict"]')"; exit 1; }
+        done
+    ) && ok "VC5g credit requires the same failing case to run and pass, even with sibling tests and repeated titles" || bad "VC5g case identity"
+else echo "  SKIP: VC5g needs node"; fi
+(
+    cd "$ROOT/loki-ts" && bun -e '
+    const { casePassed, reportsCases } = await import("./src/util/test_report.ts");
+    const { whyNot } = await import("./src/util/label_gate.ts");
+    const row = (status) => [{ id: "cart", at: "4:1", status }];
+    const book = (...runs) => new Map([["file", runs]]);
+    const yes = row("passed"), no = row("failed");
+    const proof = (...runs) => casePassed(book(...runs), book(yes), "file", "cart", true, true);
+    if (!proof(no, no, yes) || proof(no, yes, yes) || proof(no, [...no, ...no], yes) || proof(no, no) || proof(no, no, row("skipped"))) throw Error("ambiguous stand-in");
+    if (reportsCases("custom") || !whyNot({reading: "old-test", after: "unsupported case"}).includes("cannot confirm individual test results")) throw Error("unknown reporter");
+    '
+) && ok "VC5h compare every stand-in and reject missing case evidence" || bad "VC5h case reports"
+# An assertEqual runs only after Python evaluates its message. An exception
+# in the product while formatting that message cannot prove an equality.
+if command -v pytest >/dev/null && python3 -I -c 'import ast, pytest; assert hasattr(ast, "unparse")' 2>/dev/null; then
+    (
+        for mode in message fixed almost override truth forward adjusted; do
+            VC="$T/vc-unittest-$mode"
+            mkdir -p "$VC" && cd "$VC" && git init -q -b main || exit 1
+            printf '.loki/\n__pycache__/\n.pytest_cache/\n' > .gitignore
+            method=assertEqual; before='return n + 5'; after='return n * 5'; args='25, cents(5)'; expected='0 VERIFIED'
+            case "$mode" in
+                message) before='raise AssertionError("missing receipt")'; after='return n + 5'; args='10, 10, cents(5)'; expected='1 CONCERNS' ;;
+                forward|adjusted)
+                    method=assertPaid; args='cents(5)'; compared=amount
+                    if [ "$mode" = adjusted ]; then after='return n * 6'; compared='amount - 5'; expected='1 CONCERNS'; fi ;;
+                truth) method=assertTrue; before='raise AssertionError("missing receipt")'; after='return n + 5'; args='True, cents(5)'; expected='1 CONCERNS' ;;
+                almost) method=assertAlmostEqual; args='cents(5), 25' ;;
+                override) method=assertAlmostEqual; args='cents(5), 25'; after='return n + 10'; expected='1 CONCERNS' ;;
+            esac
+            printf 'def cents(n):\n    %s\n' "$before" > till.py
+            {
+                printf 'import unittest\nfrom till import cents\nclass Till(unittest.TestCase):\n'
+                if [ "$method" = assertPaid ]; then
+                    printf '    def assertPaid(self, amount):\n        self.assertEqual(%s, 25)\n' "$compared"
+                elif [ "$mode" = override ]; then
+                    printf '    def assertAlmostEqual(self, actual, expected):\n        if actual < 12:\n            raise AssertionError("minimum")\n'
+                fi
+                printf '    def test_nickels(self):\n        self.%s(%s)\n' "$method" "$args"
+            } > test_till.py
+            git add -- .gitignore till.py test_till.py && git -c user.name=t -c user.email=t@example.invalid commit -qm base || exit 1
+            printf 'def cents(n):\n    %s\n' "$after" > till.py
+            git add -- till.py && git -c user.name=t -c user.email=t@example.invalid commit -qm change || exit 1
+            rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+            [ "$rc $(vcf 'd["verdict"]')" = "$expected" ] && [ "$(vcf 'g["tests"]["status"]')" = pass ] && [ -z "$(git status --porcelain)" ] ||
+                { echo "unexpected assertEqual result for $mode: $rc"; exit 1; }
+        done
+    ) && ok "VC5i direct and delegated unittest comparisons, overrides and diagnostic messages" || bad "VC5i Python comparison"
+else echo "  SKIP: VC5i needs Python 3.9 and pytest"; fi
+# A TAP diagnostic can contain a line shaped like a frame. The site is in
+# the stack only. Here the suite goes green for every case.
+if command -v node >/dev/null; then
+    (
+        for mode in message metadata absent forward adjusted nested empty omitted reached; do
+            VC="$T/vc-js-origin-$mode"
+            mkdir -p "$VC" && cd "$VC" && git init -q -b main || exit 1
+            printf '.loki/\n' > .gitignore
+            base='return n + 5'; head='return n * 5'; expected='1 CONCERNS'
+            check='assert.strictEqual(cents(5), 25, "details\n    example (./till.test.js:2:5)")'
+            case "$mode" in
+                message) check='assert.strictEqual(10, 10, cents(5))'; base='require("node:assert").fail("no rate")'; head='return n + 5' ;;
+                metadata) expected='0 VERIFIED' ;;
+                forward) check='assertPaid(cents(5))'; expected='0 VERIFIED' ;;
+                adjusted) check='assertPaid(cents(5) - 5)'; head='return n * 6' ;;
+                omitted|reached)
+                    check='if (cents(5) <= 25) { assert.strictEqual(cents(5), 25); }'
+                    if [ "$mode" = omitted ]; then head='return n * 6'; else expected='0 VERIFIED'; fi ;;
+                nested|empty)
+                    items='[5]'; expected='0 VERIFIED'
+                    if [ "$mode" = empty ]; then items='(cents(5) > 20 ? [] : [5])'; head='return n * 6'; expected='1 CONCERNS'; fi
+                    check="$items.forEach(n => {
+    assert.strictEqual(cents(n), 25);
+  })" ;;
+                absent) check="Error.stackTraceLimit = 0; $check" ;;
+            esac
+            printf 'exports.cents = (n) => { %s; };\n' "$base" > till.js
+            printf 'const { test } = require("node:test");\nconst assert = require("node:assert/strict");\nconst { cents } = require("./till.js");\ntest("paid", () => {\n  %s;\n});\n' "$check" > till.test.js
+            case "$mode" in
+                omitted|reached)
+                    printf 'test("minimum", () => { assert.ok(cents(5) > 20); });\ntest.skip("unrelated", () => {});\n' >> till.test.js ;;
+                forward|adjusted) printf 'function assertPaid(amount) {\n  assert.strictEqual(amount,25);\n}\n' >> till.test.js ;;
+            esac
+            git add -- .gitignore till.js till.test.js && git -c user.name=t -c user.email=t@example.invalid commit -qm base || exit 1
+            printf 'exports.cents = (n) => { %s; };\n' "$head" > till.js
+            git add -- till.js && git -c user.name=t -c user.email=t@example.invalid commit -qm change || exit 1
+            rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+            [ "$rc $(vcf 'd["verdict"]')" = "$expected" ] && [ "$(vcf 'g["tests"]["status"]')" = pass ] && [ -z "$(git status --porcelain)" ] ||
+                { echo "unexpected Node result for $mode: $rc"; exit 1; }
+            if [ "$mode" = omitted ]; then [ "$(vcf 'd["proof_search"]["direct"]["missing"]')" = "['till.test.js']" ] || exit 1; fi
+            if [ "$mode" = metadata ]; then [ "$(vcf 'd["proof"]["candidates"][0]["statement"]["line"]')" = 5 ] || exit 1; fi
+        done
+    ) && ok "VC5j Node attributes the exception to the test only with a matching stack" || bad "VC5j Node comparison"
+else echo "  SKIP: VC5j needs node"; fi
+# A root smoke test can pass while an existing package check regresses.
+# Compare the failing file on the same base, including missing case reports.
+if command -v node >/dev/null && command -v npm >/dev/null; then
+    (
+        for mode in regression fixed existing overlap skipped missing empty dropped rewritten renamed extra adjusted guarded reached; do
+            VC="$T/vc-direct-$mode"
+            mkdir -p "$VC/packages/access" && cd "$VC" && git init -q -b main || exit 1
+            printf '.loki/\n' > .gitignore
+            printf '{"private":true,"workspaces":["packages/*"],"scripts":{"test":"node --test signup.test.js"}}\n' > package.json
+            printf '{"name":"access","scripts":{"test":"node --test limits.test.js"}}\n' > packages/access/package.json
+            printf 'const { test } = require("node:test");\nconst assert = require("node:assert/strict");\n' > signup.test.js
+            cp signup.test.js packages/access/limits.test.js
+            printf 'const { seats } = require("./packages/access/limits.js");\ntest("minimum", () => assert.ok(seats(1)>2));\n' >> signup.test.js
+            after='n * 3'; expected='2 BLOCKED'; want=4; opts=''; active=''; guard=''
+            case "$mode" in
+                fixed|renamed|extra|adjusted) after='n + 2'; expected='0 VERIFIED' ;;
+                guarded) guard='if (seats(2)>4) return;'; expected='1 CONCERNS' ;;
+                reached) guard='if (seats(2)>4) return;'; after='n + 2'; expected='0 VERIFIED' ;;
+                dropped|rewritten) expected='1 CONCERNS' ;;
+                overlap) want=9; expected='1 CONCERNS' ;;
+                existing) want=9; expected='0 VERIFIED' ;;
+                skipped) opts='{skip:seats(1)<3},'; expected='1 CONCERNS' ;;
+                empty) active='if (seats(1)<=2) '; expected='1 CONCERNS' ;;
+                missing) opts='{skip:seats(1)>2},'; expected='1 CONCERNS' ;;
+            esac
+            printf 'const { seats } = require("./limits.js");\n%stest("pair", %s () => {\n  %s\n  assert.strictEqual(seats(2), %s);\n});\n' "$active" "$opts" "$guard" "$want" >> packages/access/limits.test.js
+            if [ "$mode" = overlap ] || [ "$mode" = existing ]; then
+                skip=true; if [ "$mode" = overlap ]; then skip='seats(1)>2'; fi
+                printf 'test("capacity", {skip:%s}, () => assert.strictEqual(seats(2), 4));\n' "$skip" >> packages/access/limits.test.js
+            fi
+            printf 'exports.seats = n => n * 2;\n' > packages/access/limits.js
+            git add -- .gitignore package.json signup.test.js packages/access/package.json packages/access/limits.test.js packages/access/limits.js &&
+                git -c user.name=t -c user.email=t@example.invalid commit -qm base || exit 1
+            printf 'exports.seats = n => %s;\n' "$after" > packages/access/limits.js
+            # The root check accepts both calculations. Only the original pair
+            # distinguishes them. Replacing its answer must never erase a failure.
+            case "$mode" in
+                dropped) git rm -q -- packages/access/limits.test.js || exit 1 ;;
+                renamed) git mv -- packages/access/limits.test.js packages/access/pairs.test.js || exit 1 ;;
+                rewritten|adjusted|guarded|reached)
+                    if [ "$mode" = adjusted ] || [ "$mode" = reached ]; then pair='seats(3), 5'; else pair='seats(2), 6'; fi
+                    sed "s/seats(2), 4/$pair/" packages/access/limits.test.js > "$VC/pair.txt" &&
+                        mv "$VC/pair.txt" packages/access/limits.test.js && git add -- packages/access/limits.test.js || exit 1 ;;
+                extra)
+                    printf 'test("four", () => assert.strictEqual(seats(4), 6));\n' >> packages/access/limits.test.js
+                    git add -- packages/access/limits.test.js || exit 1 ;;
+            esac
+            git add -- packages/access/limits.js && git -c user.name=t -c user.email=t@example.invalid commit -qm change || exit 1
+            rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+            [ "$rc $(vcf 'd["verdict"]')" = "$expected" ] && [ "$(vcf 'g["tests"]["status"]')" = pass ] && [ -z "$(git status --porcelain)" ] ||
+                { echo "unexpected direct test result for $mode: $rc"; exit 1; }
+            if [ "$mode" = regression ]; then [ "$(vcf 'g["regression"]["status"]')" = fail ] || exit 1; fi
+            case "$mode" in
+                dropped|rewritten|guarded)
+                    [ "$(vcf 'g["existing_cases"]["status"], d["proof_search"]["prior_unconfirmed"]')" = "('inconclusive', ['packages/access/limits.test.js'])" ] || exit 1 ;;
+            esac
+            if [ "$mode" = overlap ]; then [ "$(vcf 'g["existing_cases"]["status"]')" = inconclusive ] || exit 1; fi
+            if [ "$mode" = existing ]; then [ "$(vcf 'd["proof_search"]["direct"]["existing"]')" = "['packages/access/limits.test.js']" ] || exit 1; fi
+        done
+    ) && ok "VC5k a passing root check cannot hide a deleted, edited or failing package assertion" || bad "VC5k direct tests"
+else echo "  SKIP: VC5k needs node and npm"; fi
+# VC5l. The same passing case below a threshold cannot prove whether a limit is part of the rule.
+# Removing either alternative, or counting a number substituted for an input, must fail this check.
+if command -v node >/dev/null && command -v npm >/dev/null; then
+    (
+        set -e
+        for mode in below above both input constant crash; do
+            VC="$T/vc-threshold-$mode"
+            mkdir -p "$VC/test" && cd "$VC"
+            git init -q -b main
+            git config user.name t
+            git config user.email t@example.invalid
+            printf '.loki/\n' > .gitignore
+            printf '{"scripts":{"test":"node --test"}}\n' > package.json
+            printf 'exports.price = (cost, credit) => cost + credit;\n' > price.js
+            after='cost - Math.min(credit, 20)'; want='1 CONCERNS'; reason='ignores the limit'
+            case "$mode" in
+                above|crash) reason='always uses the limit' ;;
+                both) want='0 VERIFIED'; reason='' ;;
+                input) after='cost - credit'; want='0 VERIFIED'; reason='' ;;
+                constant) after='cost - 5'; reason='earlier input' ;;
+            esac
+            {
+                echo 'const { test } = require("node:test");'
+                echo 'const assert = require("node:assert/strict");'
+                echo 'const { price } = require("../price.js");'
+                echo 'test("apply credit", () => {'
+                if [ "$mode" = crash ]; then echo '  if (price(30, 5) === 10) throw Error("setup failed");'; fi
+                if [ "$mode" != above ]; then echo '  assert.equal(price(30, 5), 25);'; fi
+                if [ "$mode" = above ] || [ "$mode" = both ] || [ "$mode" = crash ]; then echo '  assert.equal(price(50, 28), 30);'; fi
+                echo '});'
+            } > test/price.test.js
+            git add -- .gitignore package.json price.js test/price.test.js
+            git commit -qm base
+            printf 'exports.price = (cost, credit) => %s;\n' "$after" > price.js
+            git add -- price.js && git commit -qm change
+            rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+            [ "$rc $(vcf 'd["verdict"]')" = "$want" ] && [ "$(vcf 'g["tests"]["status"]')" = pass ] &&
+                [ -z "$(git status --porcelain)" ] && [[ "$(vcf 'd["proof"]["why"]')" == *"$reason"* ]] ||
+                { echo "unexpected credit evidence for $mode: $rc $(vcf 'd["proof"]')"; exit 1; }
+        done
+    ) && ok "VC5l credit needs evidence above and below the limit and cannot be a sample amount" || bad "VC5l credit examples"
+else echo "  SKIP: VC5l needs node and npm"; fi
+# VC5m. Named alternatives in a short, existing project brief need separate observations.
+if command -v node >/dev/null && command -v npm >/dev/null; then
+    (
+        set -e
+        for mode in omitted mixed complete new-prose; do
+            VC="$T/vc-delimiter-$mode"
+            mkdir -p "$VC/test" && cd "$VC"
+            git init -q -b main
+            git config user.name t
+            git config user.email t@example.invalid
+            printf '.loki/\n' > .gitignore
+            printf '{"type":"module","scripts":{"test":"node --test"}}\n' > package.json
+            printf 'If either tab or pipe appears, prefix the name. Otherwise keep the name.\n' >README.md
+            if [ "$mode" = new-prose ]; then printf 'Keep names legible.\n' >README.md; fi
+            printf 'export function tag(s) { return s; }\n' >tag.js
+            {
+                echo 'import {test} from "node:test";'
+                echo 'import assert from "node:assert/strict";'
+                echo 'import {tag} from "../tag.js";'
+                echo 'test("tag names", () => {'
+                echo '  assert.equal(tag("test"), "test");'
+                echo '  assert.equal(tag("one|two"), "#one|two");'
+                if [ "$mode" = mixed ]; then printf '%s\n' '  assert.equal(tag("one|\ttwo"), "#one|\ttwo");'; fi
+                if [ "$mode" = complete ]; then printf '%s\n' '  assert.equal(tag("a\tb"), "#a\tb");'; fi
+                echo '});'
+            } > test/tag.test.js
+            git add -- .gitignore package.json README.md tag.js test/tag.test.js
+            git commit -qm base
+            printf '%s\n' 'export function tag(s) { return /[|\t]/.test(s) ? "#" + s : s; }' >tag.js
+            want="1 CONCERNS"
+            case "$mode" in
+                omitted)
+                    printf '%s\n' 'export function tag(s) { return s.includes("|") ? "#" + s : s; }' >tag.js ;;
+                complete) want="0 VERIFIED" ;;
+                new-prose)
+                    printf 'If either tab or pipe appears, prefix the name.\n' > README.md
+                    want="0 VERIFIED" ;;
+            esac
+            git add -- tag.js README.md && git commit -qm change
+            rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+            [ "$rc $(vcf 'd["verdict"]')" = "$want" ] && [ -z "$(git status --porcelain)" ] &&
+                { [ "$rc" -eq 0 ] || [[ "$(vcf 'd["proof"]["why"]')" == *"for tab alone"* ]]; } ||
+                { echo "unexpected input evidence for $mode: $rc $(vcf 'd["proof"]["why"]')"; exit 1; }
+        done
+    ) && ok "VC5m check named input classes separately against the original brief" || bad "VC5m independent input checks"
+else echo "  SKIP: VC5m needs node and npm"; fi
 vcv main other >/dev/null; vc_a=$?; vcv --no-such >/dev/null; vc_b=$?; vcv --base >/dev/null; vc_c=$?; mkdir -p "$T/vc-plain"; (cd "$T/vc-plain" && bash "$ROOT/bin/loki" verify --no-llm >/dev/null 2>&1 </dev/null); vc_d=$?
 [ "$vc_a $vc_b $vc_c $vc_d" = "64 64 64 2" ] && ok "VC6 usage errors exit 64 (an option with no value too), a folder that is no repository exits 2" || bad "VC6 gave $vc_a $vc_b $vc_c $vc_d"
 if command -v lsof >/dev/null 2>&1; then
@@ -1453,15 +2031,19 @@ chmod 600 "$MD/work/.loki/decisions/d.md"
 GE="$T/gitenv"; mkdir -p "$GE/a" "$GE/b" "$GE/home"
 for ge_r in a b; do git -C "$GE/$ge_r" init -q -b main && git -C "$GE/$ge_r" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "$ge_r"; done
 git -C "$GE/a" worktree add -q -b side "$GE/wt"
-ge_block="$(sed -n '/^if \[ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}" \]; then$/,/^fi$/p' "$ROOT/bin/loki")"
-ge() { # ge <folder> VAR=value...: the three variables as the block leaves them
+# Exercise the real launcher condition including its offline-route predicate. Run it as a
+# script with the same verb a caller passes. An empty extraction must not count as a test.
+sed -n '/^_loki_local_review() {/,/^fi$/p' "$ROOT/bin/loki" > "$GE/environment.sh"
+grep -q '^fi$' "$GE/environment.sh" || bad "git environment: the startup guard is missing"
+printf '%s\n' 'printf "%s|%s|%s|%s\n" "${GIT_DIR:-}" "${GIT_WORK_TREE:-}" "${GIT_INDEX_FILE:-}" "${GIT_COMMON_DIR:-}"' >> "$GE/environment.sh"
+ge() { # ge <folder> VAR=value...: what verify sees after startup
     local at="$1"; shift
-    (cd "$at" && env "$@" bash -c 'set -euo pipefail; eval "$1"; printf "%s|%s|%s\n" "${GIT_DIR:-}" "${GIT_WORK_TREE:-}" "${GIT_INDEX_FILE:-}"' _ "$ge_block")
+    (cd "$at" && env "$@" bash -euo pipefail "$GE/environment.sh" verify)
 }
-ge_other="$(ge "$GE/a" GIT_DIR="$GE/b/.git" GIT_WORK_TREE="$GE/b" GIT_INDEX_FILE="$GE/b/.git/index"; ge "$GE/a" GIT_INDEX_FILE="$GE/b/.git/index"; ge "$GE/a" GIT_WORK_TREE="$GE/b")"
+ge_other="$(ge "$GE/a" GIT_DIR="$GE/b/.git" GIT_WORK_TREE="$GE/b" GIT_INDEX_FILE="$GE/b/.git/index"; ge "$GE/a" GIT_INDEX_FILE="$GE/b/.git/index"; ge "$GE/a" GIT_WORK_TREE="$GE/b"; ge "$GE/a" GIT_COMMON_DIR="$GE/b/.git"; ge "$GE/a" GIT_DIR=.git GIT_COMMON_DIR="$GE/b/.git")"
 ge_own="$(ge "$GE/a" GIT_DIR=.git GIT_INDEX_FILE="$GE/a/.git/next-index-1.lock")"
-ge_wt="$(ge "$GE/wt" GIT_DIR="$GE/a/.git/worktrees/wt" GIT_INDEX_FILE="$GE/a/.git/worktrees/wt/index")"
-[ "$ge_other" = $'||\n||\n||' ] && [ "$ge_own" = ".git||$GE/a/.git/next-index-1.lock" ] && [ "$ge_wt" = "$GE/a/.git/worktrees/wt||$GE/a/.git/worktrees/wt/index" ] \
+ge_wt="$(ge "$GE/wt" GIT_COMMON_DIR="$GE/a/.git" GIT_DIR="$GE/a/.git/worktrees/wt" GIT_INDEX_FILE="$GE/a/.git/worktrees/wt/index")"
+[ "$ge_other" = $'|||\n|||\n|||\n|||\n|||' ] && [ "$ge_own" = ".git||$GE/a/.git/next-index-1.lock|" ] && [ "$ge_wt" = "$GE/a/.git/worktrees/wt||$GE/a/.git/worktrees/wt/index|$GE/a/.git" ] \
     && ok "git environment: another repository's is dropped, a hook's own is kept" || bad "git environment: other [$ge_other] own [$ge_own] worktree [$ge_wt]"
 ge_v="$(cd "$GE/a" && HOME="$GE/home" LOKI_CONTROL=0 GIT_DIR="$GE/b/.git" "$ROOT/bin/loki" verify 2>&1 | grep '^revision:')"
 [[ "$ge_v" == "revision: $(git -C "$GE/a" rev-parse --short=7 HEAD) "* ]] && ok "loki verify reads this folder under another repository's GIT_DIR" || bad "verify under a foreign GIT_DIR: $ge_v"

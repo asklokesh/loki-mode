@@ -215,6 +215,71 @@ await row("E10 the record of one kind does not count for another", async () => {
   eq([r.ok, (await kindOf(dir, "code")).record.settled], [false, 0], r.say);
 });
 
+await row("E16 two spellings of one pull request do not earn two changes", async () => {
+  const dir = mkRepo(), os = made(dir, "docs", times(10, "kept")), rec = record.repoRecord(dir).dir;
+  const alias = os[0]!.pr_url.replace("/acme/", "/AcMe/") + "/";
+  for (const name of ["runs.jsonl", "outcomes.jsonl"]) {
+    const file = join(rec, name);
+    writeFileSync(file, readFileSync(file, "utf8").replace(os[9]!.pr_url, alias));
+  }
+  const grant = await merge.allowAlone(dir, "docs", "Lee");
+  eq([grant.ok, (await kindOf(dir, "docs")).record.settled], [false, 9], "only nine distinct changes");
+  made(dir, "docs", ["kept"]);
+  eq((await merge.allowAlone(dir, "docs", "Lee")).ok, true, "a tenth distinct change suffices");
+});
+await row("E17 a mismatched pull request cannot supply another change's outcome", async () => {
+  const dir = mkRepo(), os = made(dir, "docs", times(10, "kept"));
+  later(dir, os[0]!, { pr_url: os[1]!.pr_url });
+  const grant = await merge.allowAlone(dir, "docs", "Lee");
+  eq(grant.ok, false, "the run and outcome must name the same pull request");
+  eq(JSON.parse(readFileSync(join(dir, ".loki/policies.json"), "utf8")).production.merge_without_review, [], "no grant written");
+});
+await row("E18 an incomplete run or outcome history stops an existing grant without hiding readable history", async () => {
+  const { dir } = await allowed(), rec = record.repoRecord(dir).dir;
+  for (const name of ["runs.jsonl", "outcomes.jsonl"]) {
+    const file = join(rec, name), saved = readFileSync(file, "utf8");
+    for (const damage of [saved + '{"v":1', saved.slice(0, -1), "{}\n" + saved]) {
+      writeFileSync(file, damage);
+      const grant = await merge.allowAlone(dir, "docs", "Lee");
+      eq([grant.ok, /history/.test(grant.say), (await kindOf(dir, "docs")).record.meets], [false, true, false], name);
+    }
+    const why = await reasons(dir);
+    eq(/history/.test(why), true, why);
+    eq([record.listRuns(rec).length, record.readOutcomes(rec).size], [10, 10], "display remains readable");
+    writeFileSync(file, saved);
+  }
+  eq((await kindOf(dir, "docs")).record.meets, true, "clean history usable again");
+});
+await row("E19 a newer reading with a URL alias still takes the kind back and never counts twice", async () => {
+  const { dir, os } = await allowed();
+  const prev = os[0]!, bad = later(dir, prev, { pr_url: prev.pr_url + "/", reverted: { sha: prev.final_head } });
+  eq((await kindOf(dir, "docs")).record.taken_back, 1, "latest confirmed reversion");
+  eq(await merge.takeBackOnBad(dir, { ...bad, pr_url: prev.pr_url }), ["docs"], "canonical revocation");
+  later(dir, prev, { reverted: false });
+  eq((await merge.allowAlone(dir, "docs", "Lee")).ok, false, "contradictory later reading cannot erase reversion");
+});
+await row("E20 a late revert of the earlier run of a pull request cannot be hidden by its next run", async () => {
+  const dir = mkRepo(), os = made(dir, "docs", times(11, "kept")), rec = record.repoRecord(dir).dir;
+  for (const name of ["runs.jsonl", "outcomes.jsonl"]) {
+    const file = join(rec, name);
+    writeFileSync(file, readFileSync(file, "utf8").replace(os[10]!.pr_url, os[0]!.pr_url));
+  }
+  later(dir, os[0]!, { reverted: { sha: os[0]!.final_head } });
+  eq((await merge.allowAlone(dir, "docs", "Lee")).ok, false, "all observations must agree on a reversion");
+});
+await row("E21 repeated readings, resumed runs and a missing run are distinct", async () => {
+  const dir = mkRepo(), os = made(dir, "docs", times(10, "kept")), rec = record.repoRecord(dir).dir;
+  const file = join(rec, "runs.jsonl"), saved = readFileSync(file, "utf8"), lines = saved.trim().split("\n");
+  appendFileSync(file, lines[1] + "\n");
+  later(dir, os[0]!, { pr_url: os[0]!.pr_url + "/" });
+  eq((await merge.allowAlone(dir, "docs", "Lee")).ok, true, "resuming an existing run and re-reading the same PR is allowed");
+  writeFileSync(file, saved.replace('{"ev":"start"', '{"ev":"end","ev":"start"'));
+  eq((await merge.allowAlone(dir, "docs", "Lee")).ok, false, "a repeated field makes history ambiguous");
+  writeFileSync(file, lines.slice(2).join("\n") + "\n");
+  made(dir, "docs", ["kept"]);
+  eq((await merge.allowAlone(dir, "docs", "Lee")).ok, false, "an outcome with no matching run");
+});
+
 const NO_JOURNEY = "No journey is confirmed for this repository, so a person merges every change.";
 await row("J1 an allowed kind above the bar with no confirmed journey is no, with the one sentence", async () => {
   const { dir } = await allowed();

@@ -206,6 +206,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export function mount(ctx: RouteCtx): void {
   const deps = hubDeps(ctx);
   const driver = startDriver(ctx, deps);
+  ctx.onClose?.(driver.stop);
   const base = ctx.app;
   const refuse = (c: Context, status: 400 | 403 | 404 | 409 | 413 | 500, code: string, error: string, extra: Record<string, unknown> = {}, target?: string, say = true): Response => {
     if (say && status !== 404 && status !== 400) audit(ctx.db, { kind: "wide.refused", ...(target ? { target } : {}), result: "refused", detail: `${code}: ${error}`.slice(0, 500) });

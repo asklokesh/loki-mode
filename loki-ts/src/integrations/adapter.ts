@@ -75,7 +75,15 @@ export interface ClosedRow { id: string; text: string }
  *  line_from and line_to are null when the host gives no line. loki: the text starts with Loki's mark, so it is not a person's words. */
 export interface HostRemark { id: string; thread: string | null; path: string; side: "+" | "-"; line_from: number | null; line_to: number | null; by: string; loki: boolean; body: string; at: string; resolved: boolean | null; url: string | null; replies: { by: string; body: string; at: string; loki: boolean }[] }
 /** What the host itself asks of a change before it merges into one branch. auto_merge: the host may be told to merge once those are met. */
-export interface BranchRules { branch: string; required_statuses: string[]; pull_request: boolean; required_reviews: number; auto_merge: boolean }
+/** Only a positive GitHub App ID is a specific sender. Omitted IDs and wildcard values are unbound. */
+export const githubAppId = (id: unknown): number | null => typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : null;
+export interface BranchRules {
+  branch: string; required_statuses: string[]; pull_request: boolean; required_reviews: number; auto_merge: boolean;
+  /** Required checks for which the host also requires the latest base. */
+  strict_statuses?: string[];
+  /** Every active check requirement, including duplicates and unbound sources. A name alone never proves the expected sender. */
+  status_sources?: { context: string; integration_id: number | null }[];
+}
 export interface SourceControlAdapter {
   readonly system: string;
   /** True for a test double that stands in for a host; never for a real one. */
@@ -108,7 +116,7 @@ export interface SourceControlAdapter {
   /** ignore: the names of the statuses that are Loki's own answers, which are not checks of the change. */
   checks(a: HostAsk & { change: string; ignore?: readonly string[] }): Promise<AdapterResult<{ state: "green" | "pending" | "red" | "none"; /** by name, where the host gives names */ red?: string[]; running?: string[] }>>;
   reviews(a: HostAsk & { change: string }): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
-  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; /** the branch it merges into */ base?: string | null }>>;
+  mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; draft?: boolean; fork?: boolean; /** the branch it merges into */ base?: string | null }>>;
   branchRules(a: HostAsk & { branch: string }): Promise<AdapterResult<BranchRules>>;
   /** Ask the host to merge the change itself once its own rules are met. head: a full commit; the host must refuse when the head moved. */
   armMerge(a: HostAsk & { change: string; head: string }): Promise<AdapterResult<{ armed: boolean }>>;

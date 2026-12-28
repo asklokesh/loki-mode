@@ -1,17 +1,6 @@
 # Cost controls
 
-You set the ceiling. We stop at it, and the receipt tells you where the money
-went.
-
-## Why this page exists
-
-"I paid for the AI's own mistakes" is one of the sharpest complaints in this
-category, and it is worth being precise about how our model differs.
-
-**Our model is different in kind: you bring your own provider credentials.** We
-never bill you, because we are never in the payment path. What we owe you
-instead is a hard ceiling and an honest account of what was spent -- which is
-what this page describes.
+Loki can limit further work using the prices reported by your provider. Your provider bills you directly. Treat a local limit as a spending control. In-flight work and missing prices can leave the eventual invoice above the amount shown.
 
 ## The caps
 
@@ -110,33 +99,29 @@ Every start prints the active cap and where it came from.
 
 ### Enforcement point and overshoot
 
-engine10 checks the cap before each stage starts (`machine.ts`, `capReached`), using
-the cost events recorded so far, and each session is handed what is left of the cap
-(`engine10/session.ts`, `childBudgetLimit`, exported as `LOKI_BUDGET_LIMIT` and passed to
-Claude Code as `--max-budget-usd` by `loki-ts/src/providers/claude_flags.ts`). So a session that is
-already running is bounded by the remaining cap, with a floor of $0.01, and the overshoot is
-bounded per session. The plan and wall stages can run together, so up to two sessions can
-be in flight when the cap is crossed. Time caps and the per-session time limit still apply
-inside a stage. A provider that reports no cost (opencode) has no dollar enforcement; the
-start line warns about it.
+Loki checks the cost recorded before each stage. It passes the remaining allowance to the session when the provider supports that control. The planner and the independent test writer can run at the same time. Both can incur costs before Loki receives their prices. Missing prices also limit what Loki can detect. Time and progress controls still apply.
+
+Claude Code checks a client-side estimate. In print mode `--max-budget-usd` can stop a session, and the Agent SDK exposes `maxBudgetUsd` for a query. The estimate can pass the threshold and differ from the invoice. Leave room for charges in progress. Check the [CLI reference](https://code.claude.com/docs/en/cli-reference) for version requirements and the [SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript) for what counts after a restart.
+
+### Shared workspace budgets
+
+A workspace applies one limit to the whole goal. The planner and parallel workers share what remains. Workers receive shares of the available amount. A retry still counts the recorded cost of earlier attempts. A capped workspace stops assigning new work if the shared spending record is lost, goes down unexpectedly, or cannot account for a charge. A provider that cannot enforce a requested limit can be refused before a workspace starts. The operator can review the saved record before deciding whether to start a fresh period with `--fresh`.
 
 ### What you keep at the cap
 
-When the cap is reached no later stage starts, but the closing stages (commit and seal)
-still run, so the work done so far is kept and the run ends with a receipt that names the
-cap:
+At a limit, the engine stops starting more development work. It can still commit
+and seal partial work. The outcome depends on the evidence it could keep.
 
-- The edits are committed on `loki/<runId>` and your checkout returns to the branch you
-  started on, untouched. The run prints where the work is.
-- If the cap is crossed while implement is running or after it, the outcome is `NOT_PROVEN`
-  (exit 6) with `Reason: cost/time cap reached`. If it is crossed before any change exists,
-  the outcome is `FAILED` (exit 1) with the same reason and there is nothing to keep.
-  `tests/min/engine10-e2e-stub.sh` pins the first case.
-- `BUDGET_STOP` (exit 3) is reserved for a run that ended without sealing a receipt.
-  Then `.loki/runs/<id>/budget.json` records the cap, the amount spent and the source,
-  and the next step reads "raise with --max-cost". A rerun of the same task starts from
-  that spend (see "A budget stop survives a rerun").
-- To continue after a cap, raise it with `--max-cost` and rerun.
+- With a partial change, look for the saved branch `loki/<runId>` and a
+  `NOT_PROVEN` result (exit 6). The original branch is unchanged.
+- A failed attempt can exit 1. A stop without a sealed receipt can end in
+  `BUDGET_STOP` (exit 3). Inspect the reason before making a new spending decision.
+- A worker that uses its share can stop while the whole goal still has funds.
+  Review the allocation. If charges are missing or the shared record cannot
+  be verified, reconcile the charges first. Increasing the limit cannot
+  recover missing prices.
+- For a measured dollar stop, a rerun counts the charges already recorded,
+  including when a partial change was sealed. See [retry behavior](#a-budget-stop-survives-a-rerun).
 
 ### Missing prices
 
@@ -150,11 +135,8 @@ one that only ran the open checks again, did cost nothing: it reads `$0.00 (no m
   `cost_basis: "unpriced"` and an `unmeasured_reason` naming the model.
 - The bash iteration record omits `cost_usd` and writes `cost_unmeasured_reason`
   instead of `"cost_usd": 0`.
-- Unmeasured sessions never count toward the cap, so a run with unpriced models is not
-  stopped by a guess. The run summary says `not measured`, or `partial: $X for N of M
-  sessions` when only some sessions were priced. It never prints `$0.00` for a run
-  whose cost is unknown. The cap is only as good as the prices behind it: a run on a
-  model the table does not know is effectively uncapped, and the summary says so.
+- With a mixture of known and unknown prices, `partial_usd` is the sum of the known charges. Read it alongside `measured_sessions` and `total_sessions`. The issue summary shows a lower bound, preserving small amounts and rounding down when necessary. A measured zero is different from a missing price.
+- An unpriced session provides no dollar amount to count against a normal run's limit. A capped workspace takes the additional precautions described above. Compare the recorded charges to provider billing before treating them as a final cost.
 
 ### Cancellation
 
@@ -181,12 +163,10 @@ provider that sleeps.
 
 ## Hitting a cap is not a success
 
-A run that reaches a cap before it seals ends with the outcome `BUDGET_STOP` and
-exits **3** (`loki-ts/src/engine10/output.ts`), so a CI job or a Kubernetes Job
-never reads it as finished. The run summary prints `Outcome: BUDGET_STOP`, the
-cap is recorded at `.loki/runs/<run id>/budget.json`, and the work done so far
-is kept as a commit on the run's branch. Exit 0 always means VERIFIED or
-ALREADY_SATISFIED.
+Reaching a limit does not satisfy an acceptance check. An unsealed budget
+stop exits 3 in the default CLI. A saved partial result can exit 6. A job
+using durable state can remap unsuccessful exits. Inspect the actual
+outcome when deciding whether a change may proceed.
 
 See [exit codes](./exit-codes.md) for the full contract.
 
@@ -237,18 +217,7 @@ can confirm your caps are actually set before a real run.
 
 ## What you are charged for, stated plainly
 
-Every iteration calls your provider, including iterations spent re-running
-after a quality gate fails. **We do not exempt our own gate failures from your
-budget**, and pretending otherwise would be dishonest -- those calls really do
-consume your tokens.
-
-What we do instead:
-
-- the caps above bound the total, so a doom loop has a hard ceiling
-- the receipt records the run's cost, tokens and sessions, so a re-run is visible
-  rather than buried
-- reaching a cap reports as a failure with the reason named, so you know whether
-  to raise the ceiling or narrow the spec
+A model request counts even if Loki's own checks led to the retry. Repeating a local check without a model call incurs no model charge. Receipts distinguish measured spend from missing prices and record the reason when a run stops. Before raising a limit, check whether the next attempt needs a narrower task, a repaired test or an accounting correction.
 
 If a run cost more than you expected, `loki receipt show <run id> --json` prints
 its `cost` block (dollars, tokens and measured sessions).
@@ -282,16 +251,17 @@ alias of `budgets.per_run_usd` in `loki.yaml`.
 
 ## A budget stop survives a rerun
 
-When the Bun engine stops a run on its dollar cap it writes
-`.loki/runs/<id>/budget.json` with the cap, the amount spent, where the cap
-came from, and the outcome `budget_stopped`. `loki status` shows the latest
-stop, and the run summary's next step reads "raise with --max-cost, then rerun
-the same task".
+When the engine records that a run reached its dollar limit, it saves
+`.loki/runs/<id>/budget.json` with the task, cap, recorded spend, source and
+`budget_stopped` outcome. When only part of the bill is available, the
+recorded spend is a lower bound. An unreported session never adds an invented charge.
 
-Rerunning the same task does not reset the meter. The supervisor finds the
-newest budget stop for that exact task text and hands its spend to the worker
-as `LOKI_E10_SPENT_USD`, so the cap counts the earlier spend too. To continue,
-raise the cap with `--max-cost`.
+The supervisor uses the latest matching record for the same task text in
+the same checkout. With a dollar limit set, the next worker counts that
+earlier spend through `LOKI_E10_SPENT_USD`. If the limit is already exhausted,
+the worker starts no new paid session. This relies on intact local records.
+A different checkout or changed task text may have no matching history.
+Workspace programs also retain the shared spending record described above.
 
 When a dollar cap is set but the provider reports no cost, the start output
 adds a warning: the cap cannot be enforced, because unmeasured sessions never

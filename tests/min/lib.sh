@@ -35,6 +35,23 @@ _min_cleanup() {
     esac
 }
 trap _min_cleanup EXIT
+
+# Only a test job that still belongs to this shell may be stopped. Completed
+# jobs can lose their PID to another process. FV also records a nested timeout.
+_min_signal_job() {
+    local pid="$1" signal="${2:-TERM}" root="$1" parent
+    case "$pid" in ''|0|1|*[!0-9]*) return 0 ;; esac
+    while :; do
+        parent="$(ps -p "$root" -o ppid= 2>/dev/null)" || return 0
+        parent="${parent//[[:space:]]/}"
+        [ "$parent" = "$$" ] && break
+        case "$parent" in ''|0|1|*[!0-9]*) return 0 ;; esac
+        [ "${3:-}" = nested ] && [ "$parent" != "$root" ] || return 0
+        root="$parent"
+    done
+    jobs -rp | grep -qx "$root" || return 0
+    kill "-$signal" "$pid" 2>/dev/null || true
+}
 mkdir -p "$T/home"
 # npm reuses the real cache (captured before HOME is replaced): a cold cache in the throwaway HOME made real-tool installs miss their time limit and
 # skip their legs (run-safety's 18 real-vitest legs, twice on 2026-11-19). Only the download cache is shared; no npm config or credentials are.

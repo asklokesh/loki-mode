@@ -394,7 +394,7 @@ for (const [who, token] of askers) {
 // ---- counts-since: a lowered run is counted by the word every page uses, and the count says from which day ----
 // Planted fault: a reader in computeStats that drops `reread` -> "counts-since one word" fails on rule.lowered.
 {
-  const { a: h } = hub(), sql = h.db.$client, stats = await import(`${cp}/server/routes/stats.ts`), { readFileSync } = await import("node:fs");
+  const { a: h, tokens } = hub(), sql = h.db.$client, stats = await import(`${cp}/server/routes/stats.ts`), { readFileSync } = await import("node:fs");
   await ingest(h, "src-since", "since-1", eventsOf("since-1", "red/api", "verified_no_pr", 1));
   await call(h, "GET", "/v1/work", "owner-token"); // the work index makes work_meta
   const quiet = (await call(h, "GET", "/v1/stats", "owner-token")).body;
@@ -402,6 +402,12 @@ for (const [who, token] of askers) {
   sql.query("update runs set verdict = 'NOT_PROVEN', reread = 'sealed VERIFIED; its receipt says NOT_PROVEN: a reviewer finding is still open' where run_id = 'since-1'").run(); // as underReceipt leaves it
   sql.query("insert into work_meta (k, v) values ('receipts_lowered_since', '2026-12-24') on conflict(k) do update set v = excluded.v").run();
   const got = (await call(h, "GET", "/v1/stats", "owner-token")).body;
+  const ended = sql.query("select ended_at from runs where run_id = 'since-1'").get() as { ended_at: string };
+  const lowered = async (token: string, query = "") => (await call(h, "GET", "/v1/montrics" + query, token)).body.rule?.lowered;
+  const visible = [await lowered(tokens.ann!, "?from=" + ended.ended_at), await lowered(tokens.ann!, "?to=" + ended.ended_at), await lowered(tokens.cat!)];
+  sql.query("update runs set tampered = 1 where run_id = 'since-1'").run();
+  visible.push(await lowered(tokens.ann!));
+  say("counts-since respects tenant, time boundaries and tamper evidence", JSON.stringify(visible) === "[1,0,0,0]", visible);
   const want = "A run with an open reviewer finding, or without a check that stands, no longer counts as verified, a rule since 2026-12-24. 1 earlier run reads lower because of it.";
   say("counts-since one word: a lowered run is in no VERIFIED count and is named with its day", !Object.keys(got.by_verdict).some((k) => k.startsWith("VERIFIED")) && got.rule?.lowered === 1 && got.rule?.since === "2026-12-24" && stats.ruleSay(got.rule) === want, [got.by_verdict, got.rule]);
   const text = (f: string): string => readFileSync(join(root, f), "utf8"), SERVER = "packages/control-plane/src/server";
@@ -486,6 +492,8 @@ for (const [who, token] of askers) {
   await call(big.a, "GET", "/v1/montrics", "owner-token");
   console.log(`TIME GET /v1/montrics on 10000 runs: ${ms} ms first answer, ${Math.round(performance.now() - t1)} ms with the facts kept`);
   say("M5 the page answers a store of 10,000 runs under its 300 ms target (the time is printed above)", page.status === 200 && ms < 300, { status: page.status, ms });
+  say("M5 the timed response retains all sessions and their known cost", page.body.activity?.sessions?.n === rows.length &&
+    page.body.weeks?.reduce((sum: number, w: { spent_usd: number }) => sum + w.spent_usd, 0).toFixed(2) === "4000.00");
 }
 // patch 13.23.1: the sentence over the tiles and the Needs you tile are one number
 {

@@ -1,12 +1,10 @@
 ---
 description: Check whether the spec has drifted from its lock using Loki's living-spec drift detection, and summarize the report.
-argument-hint: "[spec-path] (default: prd.md / .loki/generated-prd.md)"
+argument-hint: "[spec-path] (defaults to the source recorded in the lock)"
 allowed-tools: Bash(loki spec:*), Read
 ---
 
-Check whether the spec is still true: the spec is the contract; Loki keeps it
-true. This runs deterministic drift detection (no LLM cost) comparing the
-current spec against its lock.
+Compare the requirements file with its reviewed lock. Check product behavior separately.
 
 Steps:
 
@@ -19,7 +17,7 @@ Steps:
 
    The lock (`.loki/spec/spec.lock`) is a deterministic map of spec
    requirements (checklist items and headings) to content hashes, plus repo
-   HEAD at lock time.
+   HEAD at lock time. New locks also cover the entire source file.
 
 2. Run the drift check:
 
@@ -27,13 +25,14 @@ Steps:
    loki spec status $ARGUMENTS
    ```
 
-   Exit 0 means in sync (SPEC-TRUE); exit 1 means drift detected
-   (SPEC-DRIFTED). It writes `.loki/spec/drift-report.json`.
+   Exit 0 means in sync. Exit 1 means drift detected. On another exit, report
+   why the check did not complete. Do not rely on an older report.
 
-3. Read `.loki/spec/drift-report.json` and summarize for the user:
-   - The verdict: SPEC-TRUE or SPEC-DRIFTED.
-   - Counts of ADDED, REMOVED, and CHANGED requirements, then list each one.
-   - Whether code changed since the locked HEAD (files, insertions, deletions).
+3. Summarize the current report from `.loki/spec/drift-report.json`.
+   Include the source path, verdict, added, removed and changed requirements,
+   and changes to code since the lock. If `source_changed` is true the source
+   file changed even if the named requirements matched. If it is null the old
+   lock only covered named requirements.
 
 4. If drifted, explain the choice clearly:
    - If the code is the source of truth and the spec should follow, the human

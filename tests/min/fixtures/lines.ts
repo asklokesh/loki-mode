@@ -69,7 +69,7 @@ check(say({ after: null }).state === "cannot_tell" && say({ after: null }).say =
 check(say({ before: 5, after: 5 }).say === "Still happening: 5 errors before the fix, 5 after.", "errors not below the count before are still happening");
 check(say({}).state === "stopped" && say({}).say === "The alert stopped: it did not come again in 24 hours. 2 errors still counted, 5 before the fix.", "a stop with errors left says the errors that are left");
 check(say({ after: 0 }).say === "Stopped: not seen again in 24 hours (5 errors before, 0 after).", "no errors left is stopped");
-check(say({ count_read: false, before: null, after: null }).say === "Stopped: no alert for it came again in 24 hours.", "with no count, no alert again is stopped");
+check(say({ count_read: false, before: null, after: null }).state === "cannot_tell", "with no count, no further alert is insufficient to declare recovery");
 check(no({ owner: "" }) && no({ stand_in: "" }), "a missing owner or stand-in without moved_from is refused");
 check(parseLine(JSON.stringify({ ...good, owner: "", stand_in: "", moved_from: "schedules.json:x" }), "nightly.json").ok === true, "an empty owner is allowed with moved_from");
 check(no({ what: "--dangerous" }), "a leading dash in what is refused");

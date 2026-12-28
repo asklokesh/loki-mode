@@ -2,13 +2,14 @@
 // this checkout needs to continue: the frozen goal lines, the product and technical plan, the rounds of work orders, the inventory, the sealed old behaviour, what
 // a person was asked and answered, and what was spent. New file: it was the second half of features/speed/run_group.ts, which owns group and milestone runs.
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { hostname } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { verifyReceipt as VerifyReceiptFn } from "../engine10/verify_cmd.ts";
 import { atomicWriteJson, isRecord, readRecord as readJson, readState } from "../util/atomic.ts";
 import { processStartTime } from "../util/run_pid.ts";
-import { safeGitSpawn } from "../util/safe_git.ts";
+import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
+import { contractOf } from "../knowledge/change_order.ts";
 import { consumeSteer, type IntentRevision } from "../util/steer.ts";
 
 const git = (dir: string, args: string[]): string => {
@@ -55,7 +56,7 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
    *  hands over to the orders after it. */
   inputs?: OrderInput[]; hands_over?: string[];
   /** #967: the checks its receipt recorded as passed, each with the folder it ran in, and the tree they were last run on together with everything before it. */
-  commands?: { cmd: string; cwd: string }[]; checked_on?: string | null;
+  commands?: import("./integrate.ts").OrderCommand[]; checked_on?: string | null;
   /** #968: the context pack its last attempt started with: sha256 of the pack file beside the record. */
   pack?: { sha256: string; file: string } | null;
   /** What each attempt cost, in order; null: not measured. `usd` above is the sum, or null when one attempt was not measured. */
@@ -103,6 +104,14 @@ export interface ProgramRecord extends MilestoneRecord {
   goal: string; waves: RecordWave[]; acceptance: AcceptanceLine[]; inventory: ProgramInventory | null; oracle: ProgramOracle | null; answers: ProgramAnswer[];
   opened_by: { host: string; pid: number; pid_start: string | null; at: string }; complete: boolean; best: { open: number; counted: number } | null;
   /** Set by the program driver: the branch the program works on, each planner session's cost (null when unmeasured) and when it was first opened. */
+  /** Workspace membership and constraints stay attached to this goal, even through a bare restart. Never store credentials here. */
+  workspace?: { name: string; revision: string; home: string; members: Record<string, string>; initial_home?: string };
+  workspace_result?: import("../util/composite_seal.ts").WorkspaceEvidence;
+  constraints?: { provider: string; no_pr: boolean; cap_usd: number; model_sha256: string; ledger_sha256?: string };
+  cap_error?: string;
+  /** A restart cannot spend the ledger's opening balance, or any later charge, a second time. */
+  ledger_open_usd?: number;
+  ledger_high_usd?: number;
   branch?: string | null; plan_usd?: (number | null)[]; first_opened?: string;
   /** The sealed old-behaviour tests run on the final tree with the inventoried old files removed: the command, its exit code and the HEAD it ran on. */
   final_check?: { command: string; exit_code: number; head: string } | null;
@@ -137,6 +146,12 @@ export const programRecordPath = (repoDir: string, goal: string): string => join
 export const programWorktreeRoot = (p: Program): string => p.path.replace(/\.json$/, ".worktrees");
 export const programOracleRef = (rec: ProgramRecord): string => `refs/loki/program/${rec.spec_sha256.slice(0, 16)}/oracle`;
 export function isProgram(r: unknown): r is ProgramRecord { const x = r as Partial<ProgramRecord> | null; return !!x && typeof x === "object" && Array.isArray(x.waves) && Array.isArray(x.acceptance) && typeof x.goal === "string"; }
+/** Cross-check the shared ledger against the prices saved by the planner and workers. */
+export function spentFloor(rec: ProgramRecord): number {
+  const charges = [...(rec.plan_usd ?? []), ...rec.waves.flatMap((w) => Object.values(w.parts).flatMap((p) => p.spent ?? []))];
+  const known = charges.reduce<number>((total, n) => n !== null && Number.isFinite(n) && n >= 0 ? total + n : Infinity, rec.ledger_open_usd ?? 0);
+  return Math.max(rec.ledger_high_usd ?? 0, known);
+}
 /** The folder beside the goal record that keeps the goal's own judgment calls (their answers, and what they cost). */
 export const judgeDir = (recordPath: string): string => recordPath.replace(/\.json$/, ".judge");
 export const nowIso = (): string => new Date().toISOString();
@@ -171,7 +186,65 @@ export function readProgram(repoDir: string, goal: string, planText?: string): P
 function newProgram(goal: string): ProgramRecord {
   return { spec_sha256: programKey(goal), spec_path: null, milestones: [], goal: goal.trim(), waves: [], acceptance: [], inventory: null, oracle: null, answers: [], opened_by: opener(), complete: false, best: null };
 }
-/** Reads or creates (and writes) the record for this goal. The opener (host, pid) is stamped on every open. */
+/** Archive the program record last. If a rename fails, undo our own moves. After a crash,
+ *  the pending stamp lets --fresh finish the same archive without mixing two runs. */
+export function setAsideProgram(repoDir: string, goal: string, old: Program | null, fresh: boolean, sharedLedger?: string): { path: string; branch?: string } | null {
+  const file = programRecordPath(repoDir, goal), base = file.slice(0, -5), pending = base + ".set-aside.pending";
+  const present = (path: string) => !!lstatSync(path, { throwIfNoEntry: false });
+  const retry = present(pending);
+  if (!retry && (!fresh || !old)) return null;
+  let stamp = new Date().toISOString().replace(/[-:.]/g, "");
+  if (retry) {
+    const saved = readJson(pending);
+    if (saved?.spec_sha256 !== programKey(goal) || typeof saved.stamp !== "string" || !/^\d{8}T\d{9}Z$/.test(saved.stamp))
+      throw new ProgramWriteError(`cannot read interrupted archive ${pending}`);
+    stamp = saved.stamp;
+  }
+  const suffix = `-set-aside-${stamp}`, archive = base + "." + suffix.slice(1);
+  if (!old) {
+    if (!present(file) && readJson(archive + ".json")?.spec_sha256 === programKey(goal)) { unlinkSync(pending); return null; }
+    throw new ProgramWriteError("the interrupted archive has no readable goal record");
+  }
+  if (!fresh) throw new ProgramWriteError("an interrupted archive must finish before this goal can restart. Repeat the start with --fresh");
+  const branch = "loki/prog-" + programKey(goal).slice(0, 16);
+  const moves: { forward: () => void; back: () => void }[] = [];
+  const plan = (from: boolean, to: boolean, name: string, forward: () => void, back: () => void) => {
+    if (to && (!retry || from)) throw new ProgramWriteError(`archive destination already exists for ${name}`);
+    if (from) moves.push({ forward, back });
+  };
+  const members = [[".", repoDir], ...Object.entries(old.rec.repos ?? {}).map(([k,r]) => [k, r.path] as const)] as const;
+  let home: string | undefined;
+  for (const [key, dir] of members) {
+    // Derive both ref names. A mutable record cannot choose another branch to rename.
+    const from = branch + (contractOf(key) === null ? "" : "-contract"), to = from + suffix;
+    const refs = safeGit(dir, ["for-each-ref", "--format=%(refname)", "refs/heads/" + from, "refs/heads/" + to]).split("\n");
+    const have = refs.includes("refs/heads/" + from), moved = refs.includes("refs/heads/" + to);
+    if (key === "." && (have || moved)) home = to;
+    if (have && safeGit(dir, ["worktree", "list", "--porcelain"]).split("\n").includes("branch refs/heads/" + from))
+      throw new ProgramWriteError(`switch off ${from} in ${key} before starting fresh`);
+    plan(have, moved, key, () => safeGit(dir, ["branch", "-m", from, to]), () => safeGit(dir, ["branch", "-m", to, from]));
+  }
+  const extras = readdirSync(dirname(file)).filter((n) => n.startsWith(basename(base) + ".")).map((n) => n.slice(basename(base).length))
+    .filter((ext) => /^\.(?:parts|ledger|account\.txt|composite|close-\d+\.json|pr-body(?:-[A-Za-z0-9_.-]+)?\.md)$/.test(ext));
+  for (const ext of [...extras, ".json"]) {
+    const from = base + ext, to = archive + ext;
+    if (sharedLedger && ext === ".ledger" && resolve(sharedLedger) === resolve(from)) continue;
+    plan(present(from), present(to), ext, () => renameSync(from, to), () => renameSync(to, from));
+  }
+  if (!retry) atomicWriteJson(pending, { spec_sha256: old.rec.spec_sha256, stamp });
+  const done: typeof moves = [];
+  try {
+    for (const move of moves) { move.forward(); done.push(move); }
+  } catch (e) {
+    let undone = !retry;
+    for (const move of done.reverse()) { try { move.back(); } catch { undone = false; } }
+    if (undone) unlinkSync(pending);
+    throw new ProgramWriteError(`--fresh could not set aside the program. ${undone ? "Restored the previous run" : "Retry with --fresh to finish the archive"} (${(e as Error).message.split("\n")[0]})`);
+  }
+  unlinkSync(pending);
+  return { path: archive + ".json", branch: home };
+}
+/** Read or create the goal record and stamp the current process. */
 export function openProgram(repoDir: string, goal: string, planText?: string): Program & { created: boolean } {
   const at = programRecordPath(repoDir, goal), why = readState(at, isRecord).why;
   if (why === "unreadable" || why === "wrong shape") throw new ProgramWriteError(`the record of this goal (${at}) cannot be read, so nothing was run. It was left as it is. Fix it, or move it aside to start this goal fresh, then run this again`);

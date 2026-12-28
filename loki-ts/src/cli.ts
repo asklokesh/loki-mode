@@ -77,7 +77,11 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     case "resume":
     case "cancel": {
       const { runControlVerb } = await import("./commands/run_status.ts");
-      return runControlVerb(cmd, process.env);
+      if (cmd === "resume" && rest.length && (rest.length !== 1 || !/^e10-[A-Za-z0-9-]+$/.test(rest[0]!))) {
+        process.stderr.write("loki: resume takes only an optional run id, never a replacement specification.\n");
+        return 2;
+      }
+      return runControlVerb(cmd, process.env, undefined, cmd === "resume" ? rest[0] : undefined);
     }
 
     case "stats": {
@@ -455,11 +459,19 @@ async function dispatch(argv: readonly string[]): Promise<number> {
     }
 
     case "verify": {
-      const { isReceiptForm, runVerify } = await import("./verify/command.ts");
-      if (!isReceiptForm(rest)) return runVerify(rest);
-      const asked = ["engine10", "verify", ...rest];
+      if (rest[0]?.startsWith("https://")) {
+        const { parsePrRef, runVerifyPr } = await import("./commands/verify_pr.ts");
+        if (parsePrRef(rest[0])) return runVerifyPr(rest);
+      }
+      const { latestVerifyRun, isReceiptForm, runVerify, verifyArgs } = await import("./verify/command.ts");
+      const args = verifyArgs(rest);
+      const sarif = args.includes("--sarif");
+      if (args.length && !sarif && !isReceiptForm(args)) return runVerify(args);
+      const asked = sarif ? ["engine10", "export-sarif", ...args.filter((a) => a !== "--sarif")] : ["engine10", "verify", ...args];
       await followRun(asked);
-      return dispatch(asked);
+      if (args.length) return dispatch(asked);
+      const latest = latestVerifyRun();
+      return latest ? dispatch([...asked, latest]) : runVerify(args);
     }
 
     case "practice": {
@@ -535,6 +547,35 @@ async function dispatch(argv: readonly string[]): Promise<number> {
   }
 }
 
+// These two operations must not follow a run, make a kept copy or activate any live route.
+// The installed launcher applies the same guard before its first startup writes.
+const [direct, ...options] = Bun.argv.slice(2);
+if (direct === "tour" && options.some(a => a === "--delivery" || a.startsWith("--delivery="))) {
+  const usage = "Usage: loki tour --delivery [--json]";
+  if (options[0] !== "--delivery" || options.length > 2 || (options.length === 2 && !["--json", "--help", "-h"].includes(options[1]!))) {
+    process.stderr.write(usage + "\n"); process.exit(64);
+  }
+  if (options[1] === "--help" || options[1] === "-h") {
+    process.stdout.write(usage + "\nRun the local store example in disposable repositories with a scripted provider and a simulated code host. Needs Git, Node, Python 3 and loopback access. No model account or external service.\n"); process.exit(0);
+  }
+  try { process.exit(await (await import("./ship/tour.ts")).runDeliveryTour(options[1] === "--json")); }
+  catch {
+    const error = "Unable to start the local delivery tour. Check temporary folder access, Git, Node and Python 3.";
+    if (options[1] === "--json") console.log(JSON.stringify({ ok: false, events: [], error }));
+    else process.stderr.write("loki: " + error + "\n");
+    process.exit(1);
+  }
+}
+if (direct === "deploy" && options.some((a, i) => (a === "--plan" || a.startsWith("--plan=")) &&
+    !(options[0] === "secrets" && options[1] === "run" && options.slice(0, i).includes("--")))) {
+  process.env["GIT_OPTIONAL_LOCKS"] = "0";
+  process.env["GIT_ALLOW_PROTOCOL"] = "";
+  process.env["GIT_NO_LAZY_FETCH"] = "1";
+  process.env["GIT_TERMINAL_PROMPT"] = "0";
+  try { process.exit(await (await import("./ship/cli.ts")).runDeployCli(options)); }
+  catch { process.stderr.write("loki: could not read the local deployment plan.\n"); process.exit(1); }
+}
+
 // Crash handlers go in before dispatch: a scrubbed local report, then log and exit 1. Nothing leaves the machine.
 { // ONE VERSION PER RUN: a command that does a run, or stays up and starts them, goes on from a kept copy of this package, so an install over it changes nothing under it
   const { handOverToKeptCopy } = await import("./util/engine_copy.ts"), kept = await handOverToKeptCopy(Bun.argv.slice(2));
@@ -560,7 +601,7 @@ async function followRun(argv: readonly string[]): Promise<void> {
   if (argv[0] === "verify") return; // the change in this folder; a run's receipt is asked for as `engine10 verify`
   const [first, ...rest] = argv, args = first === "engine10" || first === "internal" ? rest : argv, verb = args[0] ?? "";
   const isRun = (a: string | undefined): boolean => /^e10-[A-Za-z0-9-]+$/.test(a ?? ""), back = args.indexOf("--resume");
-  const goesOn = back >= 0 && ["engine10", "start", "quick"].includes(first ?? "") ? [args[back + 1], args[back - 1]].find(isRun) : undefined; // `loki start --resume <run>`, the command a finished run names when its pull request was not opened; bin/loki passes it on as `engine10 <run> --resume`
+  const goesOn = back >= 0 && ["engine10", "start", "quick"].includes(first ?? "") ? [first === "engine10" ? args[0] : undefined, args[back + 1], args[back - 1]].find(isRun) : undefined; // `loki start --resume <run>`, the command a finished run names when its pull request was not opened; bin/loki passes it on as `engine10 <run> --resume`
   const asks = RUN_VERBS.has(verb) || goesOn !== undefined || (verb === "runner" && args[1] === "give"); // the run to hand over is where it worked
   if (verb === "app-proof" && ["safety", "accept"].includes(args[1] ?? "")) return; // about this folder's app, not about a run
   if (!asks || args.includes("--help") || args.includes("-h") || args.includes("--audit")) return; // --audit takes a commit range of this checkout, not a run

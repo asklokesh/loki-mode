@@ -2,12 +2,14 @@
 // over. New file: it is built from the program mode commands/issues_epic.ts parsed as one more kind of split, and from the workspace rules of
 // autonomy/lib/workspace.py (which repositories belong together, and which comes after which). A model makes the cut; the checks here are code.
 import { existsSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { isPhase, PHASES, type Phase } from "../knowledge/change_order.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { workspaceRootOk } from "../util/knowledge.ts";
-import { lokiYamlTexts } from "../util/yaml_key.ts";
+import { ghHost, slugOnHost } from "../util/code_host.ts";
+import { loadWorkspaces, workspaceEnabled, type Workspace as Declared, type WorkspaceConfig, type WorkspaceSource } from "../workspace/config.ts";
+import { checkoutOf, orderRepos } from "../workspace/select.ts";
 import type { OrderInput, ProductPlan, TechnicalPlan } from "./record.ts";
 
 // ---------- one slice of a split, or the shared fields of a work order (commands/issues_epic.ts splits one issue with these too) ----------
@@ -281,41 +283,72 @@ export function scopesOverlap(a: readonly string[], b: readonly string[]): boole
 }
 
 // ---------- the repositories that belong together (loki.yaml workspaces) ----------
-export interface WorkspaceRepo { name: string; dir: string; after: string[] }
+export interface WorkspaceRepo { name: string; dir: string; after: string[]; id?: string }
 const real = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
-/** The workspace this checkout is a member of (loki.yaml `workspaces:`, the block `loki workspace` reads), as the other member repositories a goal may change
- *  and what each comes after. Null: no workspace names this checkout, or two do (then --repo says which). Members with no checkout here are left out, and so is
- *  one whose folder is outside this repository's parent folder and ~/.loki/repos: loki.yaml is committed, so whoever wrote the repository would choose what else
- *  on this machine a goal reads and changes. The person names such a folder themselves, with --repo. */
-export interface Workspace { name: string; /** The loki.yaml `repo` value of this checkout. */ home: string; after: string[]; repos: WorkspaceRepo[]; missing: string[]; outside: string[] }
-export function workspaceOf(repoDir: string, env: NodeJS.ProcessEnv = process.env): Workspace | null {
-  const here = real(repoDir);
-  const slug = /[:/]([^/:]+\/[^/]+?)(?:\.git)?\/?$/.exec(readOriginUrl(repoDir) ?? "")?.[1]?.toLowerCase() ?? "";
-  const found: Workspace[] = [];
-  for (const text of lokiYamlTexts(repoDir)) {
-    let doc: unknown;
-    try { doc = Bun.YAML.parse(text); } catch { continue; }
-    const all = (doc as { workspaces?: unknown } | null)?.workspaces;
-    if (!all || typeof all !== "object" || Array.isArray(all)) continue;
-    for (const [name, ws] of Object.entries(all as Record<string, { repos?: unknown } | null>)) {
-      const entries = (rows(ws?.repos) ?? []).map((e) => {
-        const repo = str(e["repo"]);
-        const path = str(e["path"]).replace(/^~(?=\/|$)/, homedir());
-        const dir = path ? resolve(repoDir, path) : join(homedir(), ".loki", "repos", repo.replace("/", "__"));
-        return { repo, dir, after: strList(e["after"], Infinity) ?? [] };
-      }).filter((e) => e.repo);
-      const isHome = (e: { repo: string; dir: string }): boolean => real(e.dir) === here || (slug !== "" && e.repo.toLowerCase() === slug);
-      const home = entries.find(isHome);
-      if (!home) continue;
-      const nameOf = (repo: string): string => (repo === home.repo ? "." : repo.split("/").pop()!);
-      const others = entries.filter((e) => e !== home);
-      const here0 = others.filter((e) => existsSync(join(e.dir, ".git")));
-      const inside = here0.filter((e) => workspaceRootOk(repoDir, e.dir, env));
-      found.push({ name, home: home.repo, after: home.after.map(nameOf), outside: here0.filter((e) => !inside.includes(e)).map((e) => `${e.repo} (${e.dir})`), repos: inside.map((e) => ({ name: nameOf(e.repo), dir: e.dir, after: e.after.map(nameOf) })), missing: others.filter((e) => !existsSync(join(e.dir, ".git"))).map((e) => e.repo) });
-    }
-  }
-  return found.length === 1 ? found[0]! : null;
+/** Use one checked configuration for discovery, ordering and the closing command. A digest pins the file, host and real checkouts on resume. */
+export interface Workspace {
+  name: string; home: string; after: string[]; repos: WorkspaceRepo[]; missing: string[]; outside: string[];
+  config: Declared; source: WorkspaceSource; revision: string;
 }
+export function workspaceOf(repoDir: string, env: NodeJS.ProcessEnv = process.env, selected?: string, read?: WorkspaceConfig): Workspace | null {
+  if (!workspaceEnabled(env)) return null;
+  const cfg = read ?? loadWorkspaces(undefined, repoDir, null);
+  if (cfg.errors.length) throw new Error(cfg.errors.join("; "));
+  if (!cfg.source) return null;
+  const here = real(repoDir), host = ghHost(env), slug = slugOnHost(readOriginUrl(here), env)?.toLowerCase();
+  const found: Workspace[] = [];
+  for (const [name, config] of Object.entries(cfg.workspaces)) {
+    if (selected !== undefined && name !== selected) continue;
+    const entries = orderRepos(config);
+    const matches = entries.filter((e) => real(checkoutOf(e)) === here || (!e.path && slug === e.repo.toLowerCase()));
+    if (!matches.length) continue;
+    if (matches.length !== 1) throw new Error(`workspace ${name}: more than one member names the current checkout`);
+    const home = matches[0]!;
+    const names = new Map<string, string>();
+    for (const e of entries) {
+      const short = e.repo.split("/")[1]!;
+      // Keep short names from old records only when they are unambiguous. "home" also names the contract step of the root.
+      const unique = entries.filter((r) => r.repo.split("/")[1]!.toLowerCase() === short.toLowerCase()).length === 1;
+      const key = unique && short !== "home" && !Object.hasOwn(Object.prototype, short) && REPO_NAME_RE.test(short) ? short : e.repo;
+      if (!REPO_NAME_RE.test(key)) throw new Error(`workspace ${name}: ${e.repo} cannot be used as a work order name`);
+      names.set(e.repo, e === home ? "." : key);
+    }
+    const byId = (id: string): string => names.get(id)!;
+    const repos: WorkspaceRepo[] = [], outside: string[] = [], missing: string[] = [], roots = new Set<string>();
+    const hash = createHash("sha256").update(JSON.stringify([cfg.source, host, name, home.repo]));
+    for (const e of entries) {
+      const dir = e === home ? here : real(checkoutOf(e));
+      if (roots.has(dir)) throw new Error(`workspace ${name}: more than one member uses ${dir}`);
+      roots.add(dir);
+      hash.update(JSON.stringify([e.repo, dir]));
+      if (!existsSync(join(dir, ".git"))) { missing.push(e.repo); continue; }
+      if (e !== home && !workspaceRootOk(here, dir, env)) { outside.push(`${e.repo} (${dir})`); continue; }
+      const origin = readOriginUrl(dir), who = slugOnHost(origin, env);
+      if ((who && who.toLowerCase() !== e.repo.toLowerCase()) || (!who && origin && /^(?:https?:\/\/|ssh:\/\/|git@)/i.test(origin)))
+        throw new Error(`workspace ${name}: the origin at ${dir} does not match ${host}/${e.repo}`);
+      hash.update(JSON.stringify([origin, byId(e.repo)]));
+      if (e !== home) repos.push({ id: e.repo, name: byId(e.repo), dir, after: (e.after ?? []).map(byId) });
+    }
+    found.push({ name, config, source: cfg.source, revision: hash.digest("hex"), home: home.repo, after: (home.after ?? []).map(byId), repos, outside, missing });
+  }
+  if (found.length > 1) throw new Error("this checkout belongs to several workspaces. Choose one with --workspace NAME");
+  return found[0] ?? null;
+}
+/** Both an unambiguous shorthand and owner/name become the same order key, including in cross-repository obligations. */
+export function workspaceOrders(ws: Workspace, orders: readonly WorkOrder[]): WorkOrder[] {
+  const names = new Map<string, string>([[".", "."], [ws.home.toLowerCase(), "."]]);
+  for (const r of ws.repos) {
+    names.set(r.name.toLowerCase(), r.name);
+    if (r.id) names.set(r.id.toLowerCase(), r.name);
+  }
+  const key = (v: string): string => {
+    const k = names.get(v.toLowerCase());
+    if (k === undefined) throw new Error(`workspace ${ws.name}: "${v}" is not an unambiguous member with a checkout. Use an owner/name listed in the workspace`);
+    return k;
+  };
+  return withWorkspaceOrder(orders.map((o) => ({ ...o, ...(o.repo ? { repo: key(o.repo) } : {}), ...(o.needs ? { needs: [...new Set(o.needs.map(key))] } : {}) })), ws.repos, ws.after);
+}
+
 /** The workspace's own rule on the graph: an order in a repository waits for every order of the repositories that repository comes after, unless that order
  *  already waits for it. Pure. */
 export function withWorkspaceOrder(orders: readonly WorkOrder[], repos: readonly WorkspaceRepo[], home: readonly string[] = []): WorkOrder[] {

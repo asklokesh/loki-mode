@@ -1,54 +1,93 @@
 // Which changes a rolled back build, an incident or a signal belongs to (#772). A build carries every change merged since the build before it, so a change is linked
-// to the first production build that held it, by git ancestry; an event names the build, and a signal names one change only when its build carried no other.
+// to the first production build that held it by git ancestry. A deployment timeline alone cannot establish the cause of a signal.
 import { maskForModel } from "../util/redact.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import type { AfterDeployEvent, RunOutcome } from "../util/repo_record.ts";
 import { pressable, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
 import { isMove, nowOf, readShip, settled, type ReadLine } from "./ledger.ts";
 
-const holds = (repoDir: string, change: string, build: string): boolean => change === build || safeGitSpawn(repoDir, ["merge-base", "--is-ancestor", change, build]).status === 0;
+const sha = (s: unknown): s is string => typeof s === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
+const holds = (repoDir: string, change: string, build: string): boolean | null => {
+  if (!sha(change) || !sha(build)) return null;
+  if (change === build) return true;
+  const status = safeGitSpawn(repoDir, ["merge-base", "--is-ancestor", change, build]).status;
+  return status === 0 ? true : status === 1 ? false : null;
+};
+const liveBuild = (l: ReadLine): string | null => {
+  const n = nowOf(l);
+  return isMove(l) && (l.data["end"] === "accepted" || l.data["end"] === "rolled back") && n?.state === "live" && n.healthy === true && sha(n.commit) ? n.commit : null;
+};
+const production = (recordDir: string, until = Infinity): ReadLine[] => settled(readShip(recordDir).filter((l) => l.trusted && l.data["rehearsal"] !== true && l.environment === "production" && Date.parse(l.at) <= until));
+const deployed = (l: ReadLine, commit: string): boolean => l.kind === "deploy" && l.commit === commit && ["held", "accepted", "rolled back"].includes(String(l.data["end"]));
 
-/** The production build that was live before a commit was first put there; null when it was the first, undefined when nothing here put it there. */
+/** The production build live before this target first received the commit. A missing baseline never proves that every ancestor was new. */
 function buildBefore(lines: readonly ReadLine[], target: string | null, commit: string): string | null | undefined {
-  const moves = lines.filter((l) => isMove(l) && l.environment === "production" && (target === null || l.target === target));
-  const first = moves.findIndex((l) => l.commit === commit);
+  const first = lines.findIndex((l) => l.target === target && deployed(l, commit));
   if (first < 0) return undefined;
-  return moves.slice(0, first).flatMap((l) => nowOf(l)?.commit ?? []).findLast((c) => c !== commit) ?? null;
+  return lines.slice(0, first).filter((l) => l.target === target).map(liveBuild).findLast((c) => !!c && c !== commit) ?? null;
 }
 
-const taken = (l: ReadLine): boolean => l.kind === "rollback" || (l.kind === "deploy" && l.data["end"] === "rolled back");
-
-const shasOf = (o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">): string[] => [o.merge_sha, o.final_head, o.delivered_head].filter((s): s is string => typeof s === "string");
-
-/** Whether this build was the first to carry one of these commits. before: what buildBefore answers. */
+const changeOf = (o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">): string | null => o.merge_sha ?? o.final_head ?? o.delivered_head;
 export function firstCarried(repoDir: string, shas: readonly string[], build: string, before: string | null | undefined): boolean {
-  // a build Loki did not put there: which changes it was the first to carry is not known, so only the change that is that commit is linked
-  return before === undefined ? shas.includes(build) : shas.some((s) => holds(repoDir, s, build) && !(before && holds(repoDir, s, before)));
+  if (!sha(build)) return false;
+  return !before ? shas.includes(build) : shas.some((s) => holds(repoDir, s, build) === true && holds(repoDir, s, before) === false);
 }
 
-/** Rollbacks and incidents in production of builds that first carried this change, oldest first. Never throws. */
-export function afterDeployOf(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head" | "state">): AfterDeployEvent[] {
-  const lines = settled(readShip(recordDir)).filter((l) => l.trusted && l.data["rehearsal"] !== true); // a rehearsal happened to nobody
-  const bad = lines.filter((l) => l.environment === "production" && l.commit !== null && (l.kind === "incident" || taken(l)));
-  const shas = shasOf(o);
-  if (!bad.length || !shas.length) return [];
-  return bad.flatMap((l): AfterDeployEvent[] => {
-    const before = buildBefore(lines, l.target, l.commit!);
-    const mine = firstCarried(repoDir, shas, l.commit!, before);
-    if (!mine) return [];
-    return [{ kind: l.kind === "incident" ? "incident" : "rollback", at: l.at, id: l.id, environment: l.environment, commit: l.commit!, link: typeof l.data["link"] === "string" ? l.data["link"] : null }];
+/** An interrupted, failed or still-held rollback is not a completed outcome. A later acceptance names exactly which rollback finished. */
+function completed(lines: readonly ReadLine[], l: ReadLine, i: number): ReadLine | null {
+  if (l.kind === "incident") return l;
+  const rollback = (r: ReadLine) => (r.kind === "rollback" || r.kind === "deploy") && r.target === l.target;
+  if (rollback(l) && l.data["end"] === "rolled back" && (l.data["rolled_back"] as { ok?: boolean } | null)?.ok === true) return l;
+  if (l.kind !== "accept" || l.data["end"] !== "accepted") return null;
+  return lines.slice(0, i).findLast((r) => rollback(r) && r.id === l.data["accepts"] && r.data["end"] === "held" && (r.data["rolled_back"] as { to?: string } | null)?.to === l.commit) ?? null;
+}
+
+/** Link a subsequent revert or overlapping edit only when it was observed in a later healthy build on this same target. */
+function followUp(repo: string, later: readonly ReadLine[], target: string | null, prior: string, edit: RunOutcome["later_fix"]): AfterDeployEvent["later_edit"] {
+  if (!target || !edit || !sha(edit.sha) || holds(repo, edit.sha, prior) !== false) return;
+  for (const l of later) {
+    if (l.target !== target || l.data["end"] !== "accepted") continue;
+    const build = liveBuild(l);
+    if (build && holds(repo, edit.sha, build) === true) return { commit: edit.sha, build, deploy_id: l.id };
+  }
+  return undefined;
+}
+
+/** Rollbacks and incidents of builds that first carried this merged change. A declared incident is evidence of a link, never proof of cause. */
+export function afterDeployOf(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head" | "state"> & Partial<Pick<RunOutcome, "later_fix" | "reverted">>): AfterDeployEvent[] {
+  const change = changeOf(o);
+  if (o.state !== "merged" || !sha(change)) return [];
+  const lines = production(recordDir);
+  return lines.flatMap((l, i): AfterDeployEvent[] => {
+    if (!sha(l.commit)) return [];
+    const source = completed(lines, l, i);
+    if (!source || !sha(source.commit)) return [];
+    const build = source.commit;
+    const earlier = lines.slice(0, i + 1);
+    const matches = earlier.filter((x) => (source.target === null || x.target === source.target) && deployed(x, build));
+    const target = source.target ?? (new Set(matches.map((m) => m.target)).size === 1 ? matches[0]!.target : null);
+    const deploy = target ? matches.findLast((x) => x.target === target && (!source.data["rolled_back_deploy"] || source.data["rolled_back_deploy"] === x.id)) : null;
+    if (!firstCarried(repoDir, [change], build, buildBefore(earlier, target, build))) return [];
+    const event: AfterDeployEvent = { kind: source.kind === "incident" ? "incident" : "rollback", at: l.at, id: l.id, environment: l.environment, target,
+      commit: build, change_commit: change, deploy_id: deploy?.id ?? null, link: typeof source.data["link"] === "string" ? source.data["link"] : null };
+    const why = source.data["classification"];
+    if (event.kind === "rollback") event.classification = why === "policy" || why === "defect" ? why : "unknown";
+    const later = lines.slice(i + 1);
+    const edit = followUp(repoDir, later, target, build, o.later_fix), revert = followUp(repoDir, later, target, build, o.reverted);
+    if (edit) event.later_edit = edit;
+    if (revert) event.revert = revert;
+    return [event];
   });
 }
 
-/** When the change first reached production: the first trusted live production deploy (not a rehearsal, and of the named target when one is given) whose build holds it, by the same ancestry rule. Null when none has. */
+/** The first signed healthy acceptance in production that contains the landed change. */
 export function liveSince(repoDir: string, recordDir: string, o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">, target: string | null = null): { at: string; commit: string } | null {
-  const shas = shasOf(o);
-  if (!shas.length) return null;
-  const lines = settled(readShip(recordDir)).filter((l) => l.trusted && l.data["rehearsal"] !== true && l.kind === "deploy" && l.environment === "production" && (target === null || l.target === target));
-  for (const l of lines) {
-    const n = nowOf(l);
-    if (n?.state !== "live" || !n.commit) continue;
-    if (shas.some((s) => holds(repoDir, s, n.commit!))) return { at: l.at, commit: n.commit };
+  const change = changeOf(o);
+  if (!sha(change)) return null;
+  for (const l of production(recordDir)) {
+    if (l.data["end"] !== "accepted" || (target !== null && l.target !== target)) continue;
+    const commit = liveBuild(l);
+    if (commit && holds(repoDir, change, commit) === true) return { at: l.at, commit };
   }
   return null;
 }
@@ -57,25 +96,30 @@ export interface CauseChange { change: string; title: string; pr_url: string; ru
 export interface Cause { build: string | null; live_at: string | null; target: string | null; named_by: "release" | "time" | null; changes: CauseChange[]; evidence: string[]; say: string }
 
 const CANNOT = "Loki cannot tell which change this belongs to:";
-const noCause = (): Cause => ({ build: null, live_at: null, target: null, named_by: null, changes: [], evidence: [], say: `${CANNOT} no deploy to production is in the record before the signal.` });
+const noCause = (why = "no deploy to production is in the record before the signal."): Cause => ({ build: null, live_at: null, target: null, named_by: null, changes: [], evidence: [], say: `${CANNOT} ${why}` });
 
-/** The move that put the build a signal is about into production: the one the sender's release names when the record holds it, else the newest live at `t`.
- *  A release is only compared as a string with recorded commits. */
-function causeMove(moves: readonly ReadLine[], t: number, release: string): { move: ReadLine; build: string; named_by: "release" | "time" } | null {
+/** A recognized release must exist at the time of the signal. Without one, the time must identify a single healthy target. */
+function causeMove(moves: readonly ReadLine[], release: string): { move: ReadLine; build: string; named_by: "release" | "time" } | null {
   const live = moves.flatMap((move) => {
-    const n = nowOf(move);
-    return n?.state === "live" && n.commit ? [{ move, build: n.commit }] : [];
+    const build = liveBuild(move);
+    return build ? [{ move, build }] : [];
   });
-  if (release) {
-    const named = [...new Set(live.map((x) => x.build))].filter((c) => c === release || (/^[0-9a-f]{7,}$/.test(release) && c.startsWith(release)));
-    const first = named.length === 1 ? live.find((x) => x.build === named[0]) : undefined;
-    if (first) return { ...first, named_by: "release" };
+  if (/^[0-9a-f]{7,64}$/.test(release)) {
+    const matches = live.filter((x) => x.build.startsWith(release));
+    return new Set(matches.map((x) => x.move.target + "/" + x.build)).size === 1 ? { ...matches.at(-1)!, named_by: "release" } : null;
   }
-  if (Number.isNaN(t)) return null;
-  const last = new Map<string, ReadLine>();
-  for (const l of moves) if (Date.parse(l.at) <= t) last.set(l.target!, l);
-  const there = live.filter((x) => last.get(x.move.target!) === x.move).sort((a, b) => Date.parse(a.move.at) - Date.parse(b.move.at)).at(-1);
-  return there ? { ...there, named_by: "time" } : null;
+  const last = new Map(moves.map((l) => [l.target, l]));
+  const there = live.filter((x) => last.get(x.move.target) === x.move);
+  return there.length === 1 ? { ...there[0]!, named_by: "time" } : null;
+}
+
+/** Walk at most one more first-parent commit than we have matching records, ending at the observed previous build. */
+function coverage(repo: string, before: string, build: string, recorded: Set<string>): string {
+  const result = safeGitSpawn(repo, ["rev-list", "--first-parent", `--max-count=${recorded.size + 1}`, build, "--"], { encoding: "utf8" });
+  if (result.status !== 0) return "The commit history is unavailable.";
+  const chain = result.stdout.trim().split("\n"), stop = chain.indexOf(before);
+  if (chain.slice(0, stop < 0 ? undefined : stop).some((c) => !recorded.has(c))) return "Some commits have no matching delivery record.";
+  return stop < 1 ? "The previous build is missing from the first-parent history." : "Every new first-parent commit has a matching delivery record.";
 }
 
 const span = (ms: number): string => {
@@ -90,10 +134,10 @@ const titleOf = (title: string): string => maskForModel(title.replace(/\s+/g, " 
 /** The production build that was live when a signal came, and the changes it was the first to carry. Reads only. Never throws. */
 export function causeOf(repoDir: string, recordDir: string, records: readonly DeliveryRecord[], at: string, release?: string | null): Cause {
   try {
-    const lines = settled(readShip(recordDir)).filter((l) => l.trusted && l.data["rehearsal"] !== true);
     const t = Date.parse(at);
-    const found = causeMove(lines.filter((l) => isMove(l) && l.environment === "production"), t, release?.trim().toLowerCase() ?? "");
-    if (!found) return noCause();
+    const lines = production(recordDir, t).filter(isMove);
+    const found = causeMove(lines, release?.trim().toLowerCase() ?? "");
+    if (!found) return lines.length ? noCause("the signal cannot be matched to one healthy build and target.") : noCause();
     const { build, named_by } = found;
     const { target, at: live_at } = found.move;
     const went = t - Date.parse(live_at);
@@ -101,15 +145,14 @@ export function causeOf(repoDir: string, recordDir: string, records: readonly De
     const cause: Cause = { build, live_at, target, named_by, changes: [], evidence, say: `${CANNOT} the build that was live is not in this copy of the repository.` };
     if (safeGitSpawn(repoDir, ["cat-file", "-e", `${build}^{commit}`]).status !== 0) return cause;
     const before = buildBefore(lines, target, build);
-    cause.changes = records
-      .filter((r) => firstCarried(repoDir, [r.merge_commit, r.head].filter((s): s is string => typeof s === "string"), build, before))
+    const matched = records.filter((r) => !!target && r.targets.includes(target) && r.merge_commit && firstCarried(repoDir, [r.merge_commit], build, before));
+    cause.changes = matched
       .sort((a, b) => (a.merged_at ?? "").localeCompare(b.merged_at ?? "") || a.change.localeCompare(b.change))
       .map((r) => ({ change: r.change, title: titleOf(r.title), pr_url: r.pr_url, run_id: r.run_id, state: r.state, live_at: r.live_at, undo_step: pressable(r) }));
     const count = cause.changes.length;
-    if (count === 1) evidence.push("Nothing else was new in that build.");
-    if (count > 1) evidence.push(`${count} changes were new in that build.`);
-    if (before === null) evidence.push("It is the first production build in the record.");
-    cause.say = count === 1 ? `Most likely cause: "${cause.changes[0]!.title}".` : count > 1 ? `One of these ${count} changes; Loki cannot tell which.` : `${CANNOT} the build that was live holds no change Loki delivered.`;
+    if (before) evidence.push(coverage(repoDir, before, build, new Set(matched.map((r) => r.merge_commit!))));
+    else evidence.push("There is no earlier healthy build in the record to compare against.");
+    cause.say = count === 1 ? `One recorded change, "${cause.changes[0]!.title}". The cause is unknown.` : count > 1 ? `${count} recorded changes reached production in this build. The cause is unknown.` : `${CANNOT} no delivered change could be matched to this build.`;
     return cause;
   } catch {
     return noCause();

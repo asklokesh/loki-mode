@@ -1,0 +1,457 @@
+// No fixture owns a runnable cancellation race across three service histories and two wire formats.
+// From a source checkout with Bun, Git and the local dependencies, run: bash tests/min/workspace.sh --cancellation
+// The script freezes local and joint checks on the base commits, then runs real code in disposable repositories.
+// Inputs, service implementations and delivery schedules are examples. No model, network, real queue, database or deployment.
+// The real program seal binds measured local test records, not receipts for model runs. All files and the signing key are temporary.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { checkEnv, runWorkspaceCheck, verifyWorkspace, workspacePolicyHold, type RunCheck } from "../../../loki-ts/src/plan/integrate.ts";
+import { workspaceOf } from "../../../loki-ts/src/plan/orders.ts";
+import { signReceipt } from "../../../loki-ts/src/util/receipt_signer.ts";
+import { compositeHash, sealProgramComposite, workspaceHold, type ProgramStep, type WorkspaceEvidence } from "../../../loki-ts/src/util/composite_seal.ts";
+import { proofBlock, label, type Candidate } from "../../../loki-ts/src/util/label_gate.ts";
+import { verifyReceipt } from "../../../loki-ts/src/engine10/verify_cmd.ts";
+
+const tmp = realpathSync(process.argv[2]!);
+assert.equal(realpathSync(process.env.HOME!), join(tmp, "home"), "use bash tests/min/workspace.sh --cancellation");
+const root = join(tmp, "cancel order");
+mkdirSync(root);
+const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+const git = (cwd: string, ...args: string[]) => {
+  const p = Bun.spawnSync(["git", ...args], { cwd });
+  assert.equal(p.exitCode, 0, p.stderr.toString());
+  return p.stdout.toString().trim();
+};
+const commit = (dir: string, message: string, files: Record<string, string>): string => {
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+  git(dir, "add", "--", ...Object.keys(files));
+  git(dir, "commit", "-qm", message);
+  return git(dir, "rev-parse", "HEAD");
+};
+
+const goal = "Cancellation wins once, keeps the original actor and prevents shipping while other orders still ship once";
+const known = (rule: string, source: string) => `
+import assert from "node:assert/strict";
+try {
+${source}
+} catch (err) {
+  if (!(err instanceof assert.AssertionError)) throw err;
+  if (process.env.CANCELLATION_TRACE) await Bun.write(process.env.CANCELLATION_TRACE, JSON.stringify({ actual: err.actual, expected: err.expected }));
+  console.log("FAIL ${rule}");
+  process.exit(1);
+}
+console.log("PASS ${rule}");
+`;
+
+// The entire assertion is inside the tracked shell file so the workspace pins its bytes, including the event schedule.
+const joint = `set -eu
+exec bun --no-install --no-env-file - <<'SCENARIO'
+${known(goal, `
+const { orders } = await import(process.env.LOKI_WS_DIR_EXAMPLE_ORDERS + "/service.mjs");
+const { cancel } = await import(process.env.LOKI_WS_DIR_EXAMPLE_STORE + "/service.mjs");
+const { consume } = await import(process.env.LOKI_WS_DIR_EXAMPLE_FULFILLMENT + "/service.mjs");
+for (const [first, second] of [["Lee", "Dana"], ["Dana", "Lee"]]) {
+  const order = orders("A"), sent = [];
+  const queued = { ...order.events[0] };
+  const retry = { ...queued, attempt: 2 };
+  let resume, waiting = false;
+  const pause = new Promise(resolve => { resume = resolve; });
+  // A delivery timed out. Its retry read the ready order before cancellation but reaches dispatch afterwards.
+  const pending = consume(order, retry, id => sent.push(id), () => { waiting = true; return pause; });
+  const answers = await Promise.all([cancel(order, first), cancel(order, second), cancel(order, first)]);
+  resume();
+  await pending;
+  for (const event of [queued, retry, ...order.events]) await consume(order, event, id => sent.push(id));
+  assert.deepEqual(sent, [], "the pending retry shipped a cancelled order");
+  assert.equal(waiting, true, "the race was exercised");
+  for (const answer of answers) assert.deepEqual(answer, { status: "cancelled", by: first });
+  assert.deepEqual(order.events, [{ kind: "ready", id: "A", attempt: 1 }, { kind: "cancelled", id: "A", by: first }]);
+  assert.equal(order.read().status, "cancelled");
+  assert.equal(order.read().by, first);
+
+  // A worker that drops every event would otherwise appear correct.
+  const live = orders("B"), send = id => sent.push(id);
+  await Promise.all([consume(live, live.events[0], send), consume(live, { ...live.events[0], attempt: 2 }, send)]);
+  assert.deepEqual(sent, ["B"]);
+  assert.deepEqual(await cancel(live, first), { status: "shipped", by: null });
+  assert.deepEqual(live.events, [{ kind: "ready", id: "B", attempt: 1 }, { kind: "shipped", id: "B" }]);
+}
+`)}
+SCENARIO
+`;
+
+// Compatibility has to stay green while the new assertion is still red. In particular the
+// previous worker consumes "ready", which the replacement worker never reads.
+const ordinary = "An ordinary order ships once and a cancelled order stays cancelled";
+const compatibility = `set -eu
+exec bun --no-install --no-env-file - <<'SCENARIO'
+${known(ordinary, `
+const { orders } = await import(process.env.LOKI_WS_DIR_EXAMPLE_ORDERS + "/service.mjs");
+const { cancel } = await import(process.env.LOKI_WS_DIR_EXAMPLE_STORE + "/service.mjs");
+const { consume } = await import(process.env.LOKI_WS_DIR_EXAMPLE_FULFILLMENT + "/service.mjs");
+const sent = [], send = id => sent.push(id), live = orders("B"), stopped = orders("A");
+assert.equal((await cancel(stopped, "Lee")).status, "cancelled");
+for (const row of [stopped, live, live]) await consume(row, row.events[0], send);
+assert.deepEqual(sent, ["B"]);
+`)}
+SCENARIO
+`;
+
+// A synchronous claim or cancellation is the serialization point of this in-memory order. The shared event is a snapshot.
+const api = (version: "old" | "expand" | "final") => `
+export function orders(id) {
+  let status = "ready", by = null;
+  const events = [{ kind: "ready", id, attempt: 1 }];
+  return {
+    events,
+    read: () => ({ id, ${version === "final" ? "" : 'ready: status === "ready",'} ${version === "old" ? "" : "status, by"} }),
+    async cancel(actor) {
+      await Promise.resolve();
+      if (status === "ready") {
+        status = "cancelled";
+        ${version === "old" ? "" : "by = actor;"}
+        events.push({ kind: "cancelled", id, by });
+      }
+      return { status, by };
+    },
+    claim() {
+      if (status !== "ready") return false;
+      status = "shipped";
+      events.push({ kind: "shipped", id });
+      return true;
+    }
+  };
+}
+`;
+const store = (showActor: boolean) => `
+export async function cancel(order, actor) {
+  const { status, by } = await order.cancel(actor);
+  return { status, by: ${showActor ? "by" : "null"} };
+}
+`;
+const worker = (version: "old" | "bug" | "fixed") => `
+export async function consume(order, event, send, reserve = async () => {}) {
+  const snapshot = order.read();
+  if (event.kind !== "ready" || snapshot.id !== event.id || ${version === "old" ? "!snapshot.ready" : 'snapshot.status !== "ready"'}) return;
+  await reserve();
+  if (${version === "bug" ? 'event.attempt > 1 ? snapshot.status === "ready" : ' : ""}order.claim()) send(event.id);
+}
+`;
+const config = `workspaces:
+  checkout:
+    repos:
+      - {repo: example/orders, path: .}
+      - {repo: example/store, path: ../store, after: [example/orders]}
+      - {repo: example/fulfillment, path: ../fulfillment, after: [example/orders]}
+    integration:
+      compatibility:
+        script: compat.sh
+        assertion: "${ordinary}"
+      proof:
+        script: cancel.sh
+        assertion: "${goal}"
+`;
+const apiTest = known("first actor", `
+const { orders } = await import("./service.mjs");
+const db = orders("A");
+await db.cancel("Lee"); await db.cancel("Dana");
+assert.equal(db.read().by, "Lee");
+assert.equal(db.events.length, 2);
+assert.equal(db.claim(), false);`);
+const retireTest = known("retire ready", `
+const { orders } = await import("./service.mjs");
+assert.equal("ready" in orders("A").read(), false);`);
+const storeTest = known("show actor", `
+const { cancel } = await import("./service.mjs");
+const view = await cancel({ cancel: async () => ({ status: "cancelled", by: "Lee" }) }, "Dana");
+assert.deepEqual(view, { status: "cancelled", by: "Lee" });`);
+const workerTest = known("handle current format", `
+const { consume } = await import("./service.mjs");
+const sent = [];
+for (const status of ["ready", "cancelled"]) {
+  const db = { read: () => ({ id: "A", status }), claim: () => status === "ready" };
+  await consume(db, { kind: "ready", id: "A", attempt: 1 }, id => sent.push(id));
+}
+assert.deepEqual(sent, ["A"]);`);
+
+const create = (repo: string, source: string, unit: string, extra: Record<string, string> = {}) => {
+  const dir = join(root, repo);
+  mkdirSync(dir);
+  git(dir, "init", "-q", "-b", "main");
+  const base = commit(dir, "Freeze assertions and original behavior", { "service.mjs": source, "test.mjs": unit, ...extra });
+  return { id: "example/" + repo, dir, base };
+};
+const orders = create("orders", api("old"), apiTest, { "loki.yaml": config, "cancel.sh": joint, "compat.sh": compatibility, "twin.sh": compatibility, "retire.mjs": retireTest });
+const ui = create("store", store(false), storeTest);
+const fulfillment = create("fulfillment", worker("old"), workerTest);
+const ws = workspaceOf(orders.dir, process.env, "checkout");
+assert(ws && !ws.missing.length && !ws.outside.length);
+// Keep diagnostics separate from the one-line marker. A crash or a different assertion must not count as finding the planted bug.
+let failure: unknown, checks = 0;
+const run: RunCheck = async (cwd, cmd) => {
+  failure = undefined;
+  const trace = join(root, "trace-" + ++checks + ".json");
+  const env = { ...checkEnv(process.env), CANCELLATION_TRACE: trace };
+  const proc = Bun.spawnSync(["sh", "-c", cmd], { cwd, env, timeout: 10000 });
+  if (proc.exitCode === 1) failure = JSON.parse(readFileSync(trace, "utf8"));
+  return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+};
+
+const original = Object.fromEntries([orders, ui, fulfillment].map(repo => [repo.id, repo.dir]));
+const baseline = await runWorkspaceCheck({ repos: ws.config.repos, integration: { command: "sh ./cancel.sh" } }, original, run);
+assert.deepEqual([baseline?.exitCode, baseline?.marker], [1, "FAIL " + goal]);
+assert.deepEqual(failure, { actual: { status: "cancelled", by: null }, expected: { status: "cancelled", by: "Lee" } });
+console.log("  Original orders lost the identity of the first person who cancelled.");
+
+// A local proof comes from exercising the same pre-existing test on both revisions. A test crash never becomes an assertion.
+async function test(dir: string, name: string, file = "test.mjs") {
+  const r = await run(dir, "bun --no-install --no-env-file " + file);
+  assert.equal(r.stderr, "", r.stderr);
+  const outcome = r.exitCode === 0 ? "PASS" : "FAIL";
+  assert.equal(r.stdout, outcome + " " + name + "\n");
+  assert.equal(r.exitCode, outcome === "PASS" ? 0 : 1);
+  return { commit: git(dir, "rev-parse", "HEAD"), file, sha256: digest(readFileSync(join(dir, file), "utf8")), outcome };
+}
+const oldApi = await test(orders.dir, "first actor");
+const oldUi = await test(ui.dir, "show actor");
+const oldWorker = await test(fulfillment.dir, "handle current format");
+function step(repo: typeof orders, before: Awaited<ReturnType<typeof test>>, after: typeof before, phase: string | null = null): ProgramStep {
+  assert.deepEqual([before.outcome, after.outcome, before.sha256, before.file], ["FAIL", "PASS", after.sha256, after.file]);
+  const key = repo === orders ? "." : ws!.repos.find(r => r.id === repo.id)!.name;
+  const name = phase === "contract" ? "home~contract" : key;
+  const testCase: Candidate = {
+    id: before.file, reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass",
+    statement: null, rests_on: null, kept_lines_ran: null,
+  };
+  const proof = proofBlock([testCase]), verdict = label("VERIFIED", [testCase]);
+  assert.equal(verdict, "VERIFIED", proof.why);
+  const part = repo.id.split("/")[1]! + (phase ? "-" + phase : "");
+  const receipt = part + "-" + after.commit + ".json";
+  const bytes = JSON.stringify({ fixture: "local service test", before, after, proof, verdict });
+  writeFileSync(join(root, receipt), bytes);
+  return { name, title: repo.id, origin: null, branch: "main", base: before.commit, head: after.commit, owners: [], label: verdict,
+    proofs: [{ part, phase, verdict, proof, receipt, receipt_sha256: digest(bytes) }] };
+}
+const expanded = commit(orders.dir, "Add cancellation actor and keep ready for old workers", { "service.mjs": api("expand") });
+const expandStep = step(orders, oldApi, await test(orders.dir, "first actor"), "expand");
+const storeHead = commit(ui.dir, "Show who cancelled the order on every retry", { "service.mjs": store(true) });
+const storeStep = step(ui, oldUi, await test(ui.dir, "show actor"));
+const observe = async (apiHead: string, workerHead: string, includeExpanded = false, advance = expanded) => {
+  const members = [
+    { ...orders, key: ".", head: apiHead, ...(includeExpanded ? { expanded: advance } : {}) },
+    { ...ui, key: storeStep.name, head: storeHead },
+    { ...fulfillment, key: ws.repos.find(r => r.id === fulfillment.id)!.name, head: workerHead },
+  ];
+  const order = [".", storeStep.name, members[2]!.key, "home~contract"];
+  const result = await verifyWorkspace(ws, members, join(root, "checks"), run, undefined, order);
+  assert.equal(result.evidence.proof?.script_sha256, digest(joint));
+  assert.equal(workspacePolicyHold(orders.dir, ws.config, result.evidence), null);
+  return result.evidence;
+};
+const mixed = await observe(expanded, fulfillment.base);
+assert.equal(workspaceHold(mixed), null, mixed.held);
+assert.deepEqual(mixed.observations.map(o => o.result), ["assertion", "pass", "assertion", "assertion"]);
+console.log("  Older worker still ships ordinary orders once and honors cancellation against the expanded API.");
+
+const bug = commit(fulfillment.dir, "Reuse the saved decision when retrying delivery", { "service.mjs": worker("bug") });
+const badWorker = step(fulfillment, oldWorker, await test(fulfillment.dir, "handle current format"));
+const beforeRetire = await test(orders.dir, "retire ready", "retire.mjs");
+const final = commit(orders.dir, "Remove ready after all consumers use status", { "service.mjs": api("final") });
+const retireStep = step(orders, beforeRetire, await test(orders.dir, "retire ready", "retire.mjs"), "contract");
+assert.equal((await test(orders.dir, "first actor")).outcome, "PASS");
+
+const seal = async (name: string, workspace: WorkspaceEvidence, consumer: ProgramStep) => {
+  const steps = [expandStep, storeStep, consumer, retireStep];
+  workspace.goal_verdict = steps.every(s => s.label === "VERIFIED") ? "VERIFIED" : "NOT_PROVEN";
+  const signed = sealProgramComposite({ run_id: "prog-" + digest(goal + consumer.head).slice(0, 16), goal_sha256: digest(goal), steps, workspace,
+    rollback_order: steps.map(s => s.name).reverse(), calls: [],
+    interface_tests: [{ line: goal, needs: workspace.members.map(m => m.key), passed: workspaceHold(workspace) === null }] });
+  const file = join(root, name + ".json");
+  writeFileSync(file, JSON.stringify(signed));
+  const integrity = await verifyReceipt(file);
+  assert.equal(integrity.verdict, "VERIFIED", integrity.reasons.join(", ")); // the signature, even for a held result
+  return { file, signed };
+};
+const broken = await observe(final, bug, true);
+assert(workspaceHold(broken));
+assert.deepEqual(broken.observations.map(o => [o.phase, o.exit]), [["base", 1], ["expanded", 1]]);
+assert.deepEqual(failure, { actual: ["A"], expected: [] });
+assert.equal((await seal("bug", broken, badWorker)).signed.verdict, "NOT_PROVEN");
+console.log("  All three local suites passed. The delayed retry shipped cancelled order A. The joint assertion held the rollout.");
+const fixed = commit(fulfillment.dir, "Require the atomic claim for every attempt", { "service.mjs": worker("fixed") });
+const goodWorker = step(fulfillment, oldWorker, await test(fulfillment.dir, "handle current format"));
+// The new interface works, but an old worker can no longer ship ordinary orders on the expanded API.
+git(orders.dir, "switch", "-q", "-c", "bad-expansion", orders.base);
+const damaged = commit(orders.dir, "Break only the old ready signal", { "service.mjs": api("expand").replace('ready: status === "ready"', "ready: false") });
+const recovered = commit(orders.dir, "Keep the intended final interface", { "service.mjs": api("final") });
+const oldTrees = { ...original, [ui.id]: join(root, "old-store"), [fulfillment.id]: join(root, "old-worker"), [orders.id]: join(root, "bad-api") };
+for (const [svc, commit] of [[ui, ui.base], [fulfillment, fulfillment.base], [orders, damaged]] as const)
+  git(svc.dir, "worktree", "add", "-q", "--detach", oldTrees[svc.id]!, commit);
+const independent = await runWorkspaceCheck({ repos: ws.config.repos, integration: { command: "sh ./compat.sh" } }, oldTrees, run);
+assert.deepEqual([independent?.exitCode, independent?.marker, failure], [1, "FAIL " + ordinary, { actual: [], expected: ["B"] }]);
+for (const svc of [orders, ui, fulfillment]) git(svc.dir, "worktree", "remove", oldTrees[svc.id]!);
+git(orders.dir, "switch", "-q", "main");
+const badMixed = await observe(recovered, fixed, true, damaged);
+assert(workspaceHold(badMixed), "the complete joint proof passed but the old worker stopped shipping at expansion");
+assert.deepEqual(failure, { actual: [], expected: ["B"] });
+assert.match(badMixed.held!, /compatibility assertion failed after example\/orders/);
+assert.deepEqual(badMixed.observations.slice(-2).map(o => [o.phase, o.step, o.result]), [["forward", undefined, "pass"], ["forward", ".", "unknown"]]);
+console.log("  Breaking the old ready signal passed the final checks but stopped the first move. An old worker could no longer ship an ordinary order.");
+const good = await observe(final, fixed, true);
+assert.equal(workspaceHold(good), null, good.held);
+assert.deepEqual(good.observations.map(o => o.result), ["assertion", "pass", "pass", "assertion", "assertion", "assertion", ...Array(9).fill("pass")]);
+const order = [expandStep.name, storeStep.name, goodWorker.name, retireStep.name];
+assert.deepEqual(good.compatibility, { path_sha256: digest("compat.sh"), script_sha256: digest(compatibility), assertion: ordinary, order });
+const vectors = [
+  [orders.base, ui.base, fulfillment.base], [expanded, ui.base, fulfillment.base], [expanded, storeHead, fulfillment.base],
+  [expanded, storeHead, fixed], [final, storeHead, fixed],
+];
+const walk = good.observations.slice(6);
+assert.deepEqual(walk.map(r => [r.phase, r.step]), [
+  ["forward", undefined], ...order.map(n => ["forward", n]), ...[...order].reverse().map(n => ["reverse", n]),
+]);
+assert.deepEqual(walk.map(r => [r.commits[orders.id], r.commits[ui.id], r.commits[fulfillment.id]]), [...vectors, ...vectors.slice(0, -1).reverse()]);
+assert.equal(mixed.compatibility, undefined, "no walk for an ordinary, single-phase workspace");
+const pinned = good.members.map(m => ({ ...m, dir: original[m.id]! }));
+const never = async (): Promise<never> => { throw new Error("an invalid compatibility plan started a check"); };
+for (const badOrder of [[], order.slice(1), [...order].reverse(), [".", ".", ...order.slice(2)],
+  [storeStep.name, ".", goodWorker.name, retireStep.name], [".", storeStep.name, retireStep.name, goodWorker.name]]) {
+  const result = await verifyWorkspace(ws, pinned, join(root, "checks"), never, undefined, badOrder);
+  assert.match(result.evidence.held!, /complete expansion/);
+  assert.equal(result.evidence.observations.length, 0);
+}
+for (const wrong of [{ expanded: damaged }, { base: final, head: orders.base }]) {
+  const invalidHistory = await verifyWorkspace(ws, pinned.map(m => m.expanded ? { ...m, ...wrong } : m), join(root, "checks"), never, undefined, order);
+  assert.match(invalidHistory.evidence.held!, /declared history/);
+}
+// A copied success line plus a diagnostic on stderr is insufficient, even after a clean forward run.
+let checksSeen = 0;
+const interrupted = await verifyWorkspace(ws, pinned, join(root, "checks"), async (cwd, cmd) => {
+  const row = await run(cwd, cmd);
+  return row.stdout === "PASS " + ordinary + "\n" && ++checksSeen === 7 ? { ...row, stderr: "setup incomplete\n" } : row;
+}, undefined, order);
+assert.match(interrupted.evidence.held!, /after undoing fulfillment/);
+assert.equal(checksSeen, 7);
+assert.equal(interrupted.evidence.observations.at(-1)!.result, "unknown");
+// A setup step alters the owner's check just before the second undo. Do not run that script or the remaining moves.
+let completed = 0, changes = 0;
+const altered = await verifyWorkspace(ws, pinned, join(root, "checks"), async (cwd, cmd) => {
+  const row = await run(cwd, cmd);
+  if (row.stdout === "PASS " + ordinary + "\n") completed++;
+  return row;
+}, async (dir, source) => {
+  if (source === orders.dir && completed === 6) {
+    changes++;
+    writeFileSync(join(dir, "compat.sh"), "echo 'PASS " + ordinary + "'\n");
+  }
+}, order);
+assert.match(altered.evidence.held!, /setup changed/);
+assert.deepEqual([changes, completed, altered.evidence.observations.at(-1)!.step], [1, 6, retireStep.name]);
+const noCompat = structuredClone(ws);
+delete noCompat.config.integration!.compatibility;
+const absent = await verifyWorkspace(noCompat, pinned, join(root, "checks"), never, undefined, order);
+assert.match(absent.evidence.held!, /integration.compatibility/);
+assert.match(workspacePolicyHold(orders.dir, noCompat.config, good)!, /compatibility/);
+for (const alteration of [{ script: "twin.sh" }, { assertion: "different assertion" }]) {
+  const config = structuredClone(ws.config);
+  Object.assign(config.integration!.compatibility!, alteration);
+  assert.match(workspacePolicyHold(orders.dir, config, good)!, /compatibility/);
+}
+const changedScript = commit(orders.dir, "Attempt to replace the owner's check", { "compat.sh": "echo 'PASS " + ordinary + "'\n" });
+const changed = await verifyWorkspace(ws, pinned.map(m => m.key === "." ? { ...m, head: changedScript } : m), join(root, "checks"), never, undefined, order);
+assert.match(changed.evidence.held!, /fixed, tracked file/);
+const { file, signed } = await seal("fixed", good, goodWorker);
+assert.equal(signed.verdict, "VERIFIED");
+for (const row of good.observations) {
+  const used = Object.entries(row.commits).map(([id, sha]) => id.split("/")[1] + "@" + sha.slice(0, 10)).join(" ");
+  console.log("  " + (row.without ? "Without " + row.without : row.phase) + " | " + used + " | " + (row.result === "assertion" ? "expected failure" : row.result));
+}
+// A valid signature does not excuse contradictory rows. Exercise the same reader used by a consumer.
+const accepted: string[] = [];
+let challenged = 0;
+const checkHeld = async (name: string, change: (candidate: typeof signed) => void) => {
+  challenged++;
+  const copy = structuredClone(signed);
+  change(copy);
+  const body = { run_id: copy.run_id, goal_sha256: copy.goal_sha256, steps: copy.steps, workspace: copy.workspace,
+    rollback_order: copy.rollback_order, calls: copy.calls, interface_tests: copy.interface_tests };
+  const altered = sealProgramComposite(body);
+  const testFile = join(root, "substitution.json");
+  writeFileSync(testFile, JSON.stringify(altered));
+  if (altered.verdict === "VERIFIED" && (await verifyReceipt(testFile)).verdict === "VERIFIED") accepted.push(name);
+};
+await checkHeld("incomplete overall goal", s => { s.workspace!.goal_verdict = "NOT_PROVEN"; });
+await checkHeld("duplicate service proof", s => {
+  const [a,b] = s.steps;
+  b!.proofs = structuredClone(a!.proofs);
+});
+await checkHeld("same receipt under two names", s => {
+  const [a, b] = s.steps.map(r => r.proofs[0]!);
+  writeFileSync(join(root, b!.receipt + ".extra"), readFileSync(join(root, a!.receipt)));
+  Object.assign(b!, { ...a!, part: b!.part, receipt: b!.receipt + ".extra" });
+});
+await checkHeld("copied candidates differ", s => {
+  s.steps[1]!.proofs[0]!.proof!.candidates[0]!.id += " changed";
+});
+await checkHeld("lost proof", s => { for (const row of s.steps) delete row.proofs[0]!.proof; });
+await checkHeld("wrong assertion hash", s => { s.workspace!.observations[0]!.output_sha256 = digest("some setup error"); });
+await checkHeld("contract retired first", s => {
+  s.steps.reverse();
+  s.rollback_order = s.steps.map(step => step.name).reverse();
+});
+await checkHeld("rollback in forward order", s => { s.rollback_order.reverse(); });
+await checkHeld("retired before the consumer migrated", s => {
+  s.steps.splice(1, 0, s.steps.pop()!);
+  s.rollback_order = s.steps.map(step => step.name).reverse();
+});
+await checkHeld("no check before retirement", s => {
+  delete s.workspace!.proof;
+  s.workspace!.observations = [];
+});
+await checkHeld("malformed interface result", s => { Object.assign(s.interface_tests[0]!, { passed: "no" }); });
+for (const second of [null, "missing"]) await checkHeld(second ? "unknown second service" : "empty evidence", s => {
+  s.workspace!.observations = [];
+  delete s.workspace!.proof;
+  s.interface_tests = second ? [{ line: goal, needs: [storeStep.name, second], passed: true }] : [];
+  s.steps = s.steps.filter(step => step.name === storeStep.name);
+  s.rollback_order = [storeStep.name];
+  for (const m of s.workspace!.members) if (m.key !== storeStep.name) { delete m.expanded; m.head = m.base; }
+});
+await checkHeld("missing rollback observation", s => { s.workspace!.observations.pop(); });
+await checkHeld("compatibility rows absent", s => { s.workspace!.observations.splice(6); });
+await checkHeld("wrong marker", s => { s.workspace!.observations[7]!.output_sha256 = digest("unrelated pass"); });
+await checkHeld("mixed versions skipped", s => { s.workspace!.observations[8]!.commits[fulfillment.id] = fixed; });
+await checkHeld("wrong step", s => { s.workspace!.observations[11]!.step = goodWorker.name; });
+await checkHeld("last rollback stale", s => { s.workspace!.observations.at(-1)!.commits[orders.id] = expanded; });
+await checkHeld("callers swapped", s => {
+  [s.steps[1], s.steps[2]] = [s.steps[2]!, s.steps[1]!];
+  s.rollback_order = s.steps.map(step => step.name).reverse();
+});
+await checkHeld("duplicate step", s => { s.workspace!.compatibility!.order[1] = goodWorker.name; });
+await checkHeld("missing compatibility check", s => { delete s.workspace!.compatibility; s.workspace!.observations.splice(6); });
+assert.deepEqual(accepted, [], "invalid signed statements accepted: " + accepted.join(", "));
+console.log(`  Rejected ${challenged} internally inconsistent signed statements.`);
+// Reproduce the old wire format with a real signature. The six original rows are intact,
+// but this statement alone cannot clear a move and is not a fresh VERIFIED result.
+const legacy = structuredClone(signed);
+delete legacy.workspace!.compatibility;
+legacy.workspace!.observations.splice(6);
+assert.match(workspacePolicyHold(orders.dir, ws.config, legacy.workspace!)!, /compatibility/);
+const signedAgain = async () => {
+  const hash = compositeHash(legacy), sig = signReceipt(legacy.run_id, hash), path = join(root, "older.json");
+  writeFileSync(path, JSON.stringify({ ...legacy, composite_sha256: hash, verification: { jwt: sig.jwt, kid: sig.kid } }));
+  return verifyReceipt(path);
+};
+const read = await signedAgain();
+assert.deepEqual([read.verdict, read.programOutcome], ["VERIFIED", "NOT_PROVEN"]);
+legacy.workspace!.observations.pop();
+assert.equal((await signedAgain()).verdict, "TAMPERED", "an old format must still require the original rows");
+const wrongHead = structuredClone(good);
+wrongHead.observations.find(o => o.phase === "final")!.commits[fulfillment.id] = bug;
+assert(workspaceHold(wrongHead));
+writeFileSync(file, JSON.stringify({ ...signed, workspace: wrongHead }));
+assert.equal((await verifyReceipt(file)).verdict, "TAMPERED");
+for (const repo of Object.values(original)) assert.equal(git(repo, "status", "--porcelain"), "");
+console.log("  Signed local result checked. Substituting the earlier worker commit was rejected.");

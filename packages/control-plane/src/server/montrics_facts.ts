@@ -1,7 +1,7 @@
 // The one read of the Hub's runs that every number on the Montrics page is counted from. It reads the runs of the caller's view once, groups them into pieces of work
 // with the same key GET /v1/work uses (routes/work.ts groupOf), joins what became of each pull request once, and hands the result to the pure measures module
 // (loki-ts/src/measures), which counts it. Nothing here counts a measure: a figure and the rows behind it come from the same rowsOf call (routes/montrics.ts).
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
 import type { CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { settledOf, STAY_DAYS } from "../../../../loki-ts/src/measures/kept.ts";
 import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
@@ -239,8 +239,12 @@ export function removedRuns(db: Db, view: View | undefined, period?: { from: str
 
 /** The rule line of the page: the caller's runs that ended in the period, or all of them when none is given. */
 export function ruleFor(db: Db, view: View | undefined, period?: { from: string; to: string }): Rule {
-  const rows = db.select().from(runs).where(view ? within(view, runs.orgId, runs.originRepo) : undefined).all();
-  return ruleOf(db, period ? rows.filter((r) => r.endedAt !== null && r.endedAt >= period.from && r.endedAt < period.to) : rows);
+  // Only a recorded reread can lower a label. Retain the verdict reader's tamper and signature checks.
+  const rows = db.select({ endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested,
+    sigChecked: runs.sigChecked, reread: runs.reread }).from(runs).where(and(isNotNull(runs.reread),
+      view ? within(view, runs.orgId, runs.originRepo) : undefined,
+      period ? and(gte(runs.endedAt, period.from), lt(runs.endedAt, period.to)) : undefined)).all();
+  return ruleOf(db, rows);
 }
 
 const cache = new WeakMap<object, Map<string, { at: number; facts: Facts }>>();

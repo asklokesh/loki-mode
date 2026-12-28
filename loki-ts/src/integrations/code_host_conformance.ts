@@ -150,7 +150,9 @@ async function armRows(rig: Rig, can: HostCan, base: { repoDir: string; pinnedOr
   const stale = await green(second), after = m.settle(), now = await state();
   row("a push after arming disarms", rearm.ok && stale && after.length === 0 && now?.state === "open" && now.armed === false && now.head === third, "a change was merged or still armed after a push");
   const last = await arm(third); keep(last);
-  const ready = await green(third), merged = m.settle(), end = await state();
+  const ready = await green(third);
+  m.green(change); // checks on the previous tip do not carry over to this one
+  const merged = m.settle(), end = await state();
   row("once the status is success the host merges, with a merge commit", last.ok && ready && merged.includes(change) && end?.state === "merged" && /^[0-9a-f]{40}$/.test(end.merge_commit ?? ""), "the armed change was not merged");
 }
 
@@ -190,7 +192,7 @@ export async function runCodeHostConformance(kind: "git" | "stand-in" | "company
     if (forge) git(["push", "--quiet", "origin", "main"], work); // the branch a change is merged into
     let pushes = 0;
     const merges: Rig["merges"] = forge ? {
-      require: (status) => { const f = forge.read(); f.rules["main"] = { branch: "main", required_statuses: [status], pull_request: true, required_reviews: 0, auto_merge: true }; forge.write(f); },
+      require: (status) => { const f = forge.read(); f.rules["main"] = { branch: "main", required_statuses: [status], strict_statuses: [status], pull_request: true, required_reviews: 0, auto_merge: true }; forge.write(f); },
       green: (change) => { const f = forge.read(); f.checks[change] = "green"; forge.write(f); },
       settle: () => forge.settle(),
       push: () => { writeFileSync(join(work, `more-${++pushes}.txt`), "more\n"); git(["add", `more-${pushes}.txt`], work); git(["commit", "--quiet", "-m", "more"], work); git(["push", "--quiet", "origin", "loki/conf"], work); return git(["rev-parse", "HEAD"], work); },

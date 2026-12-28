@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { readEvents } from "./events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
 import { closeProcView, GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
-import { costTotalsOf, liveArchivedCosts, sumRunCosts, UNMETERED } from "./cost.ts"; import { childSpendDelta, sealedRunCost } from "../util/child_ledger.ts";
-import { capMeter, type BudgetCrossing } from "../e10ext/budget_cap.ts";
+import { costTotalsOf, liveArchivedCosts, sumRunCosts, UNMETERED } from "./cost.ts"; import { childSpendDelta, sealedRunCost, withChildBudget } from "../util/child_ledger.ts";
+import { capMeter, type BudgetCrossing, type CostStop } from "../e10ext/budget_cap.ts";
 import { resizeCap } from "../util/run_cap.ts"; import { loadProjectApi } from "../project_model/resolve.ts"; import { parseCapUsd } from "../e10ext/budget_cap.ts";
 import { FLOW, runMachine } from "./machine.ts";
 import { withFailover, type FailoverRecord } from "../runner/provider_failover.ts";
@@ -56,7 +56,7 @@ export function costCapture(rawEmit: WorkerEmit, runId: string, repoDir: string,
 }
 
 /** The worker's one emit composition (main uses only this): the cap meter wraps the cost capture, so each cost event feeds the meter and the receipt's reader. */
-export function workerEmits(rawEmit: WorkerEmit, runId: string, repoDir: string, lokiRoot: string, env: NodeJS.ProcessEnv = process.env, onBudget?: (b: BudgetCrossing) => void): { emit: WorkerEmit; over: () => boolean; remaining: () => number | null; cost: RunContext["cost"] } { const c = costCapture(rawEmit, runId, repoDir, env); return { ...capMeter(c.emit, env, onBudget, childSpendDelta(lokiRoot, runId)), cost: c.cost }; }
+export function workerEmits(rawEmit: WorkerEmit, runId: string, repoDir: string, lokiRoot: string, env: NodeJS.ProcessEnv = process.env, onBudget?: (b: BudgetCrossing) => void): { emit: WorkerEmit; over: () => boolean; costStop: () => CostStop | null; remaining: () => number | null; cost: RunContext["cost"] } { const c = costCapture(rawEmit, runId, repoDir, env); return { ...capMeter(c.emit, env, onBudget, childSpendDelta(lokiRoot, runId)), cost: c.cost }; }
 /** `engine10 worker <run-id> <provider> <model> <fast|deep>`, spawned by the supervisor through cli.ts. */
 export async function main(args: string[]): Promise<number> {
   holdHubToken(); // before anything is started: a check or a session inherits this environment
@@ -72,7 +72,7 @@ export async function main(args: string[]): Promise<number> {
   // A supervisor that is gone leaves no one to read this worker's events: end the session's group the way a stop does, and exit without another event
   watchParent(() => { cancelProve(); cancelReviews(); void cancelSessions().finally(() => process.exit(143)); });
   const work = runWorker(async (rawEmit) => {
-    const { emit, over, remaining, cost } = workerEmits(rawEmit, runId, repoDir, lokiRoot, process.env, (b) => { void import("../util/slack_events.ts").then((m) => m.notifyEvent(process.env, "budget", { cost: `$${b.usd_so_far.toFixed(2)} of $${b.cap_usd.toFixed(2)} (${b.threshold_pct}% of cap)`, cap: `$${b.cap_usd.toFixed(2)}`, summary: `Budget: ${b.threshold_pct}% of the $${b.cap_usd.toFixed(2)} cap reached ($${b.usd_so_far.toFixed(2)} spent)` })).catch(() => {}); });
+    const { emit, over, costStop, remaining, cost } = workerEmits(rawEmit, runId, repoDir, lokiRoot, process.env, (b) => { void import("../util/slack_events.ts").then((m) => m.notifyEvent(process.env, "budget", { cost: `$${b.usd_so_far.toFixed(2)} of $${b.cap_usd.toFixed(2)} (${b.threshold_pct}% of cap)`, cap: `$${b.cap_usd.toFixed(2)}`, summary: `Budget: ${b.threshold_pct}% of the $${b.cap_usd.toFixed(2)} cap reached ($${b.usd_so_far.toFixed(2)} spent)` })).catch(() => {}); });
     const base = createSessionRunner({ provider, model, emit: emit as EmitFn, lokiRoot, remaining });
     const failovers: FailoverRecord[] = [];
     const sessions = withFailover({
@@ -96,7 +96,7 @@ export async function main(args: string[]): Promise<number> {
       externalPatch, runId, repoDir, runDir: join(lokiRoot, "runs", runId), branch: `loki/${runId}`, provider, model, deep,
       baseSha: safeGit(repoDir, ["rev-parse", "HEAD"]).trim(),
       capS: workerCapS(deep, process.env),
-      emit, overCap: over,
+      emit, overCap: over, costStop,
       sessions, failovers: () => failovers,
       tests: new RealTestMapProvider(),
       cost,
@@ -121,7 +121,7 @@ export async function main(args: string[]): Promise<number> {
     process.env["LOKI_E10_BASE_SHA"] = ctx.baseSha; // READ PATH (ADR-0007 section 5): every session reads CLAUDE.md and the rules files at this base (runner/providers.ts projectGuidanceRead), never the run branch
     const rr = await import("../util/repo_record.ts"), record = ((): string | null => { try { return rr.recordDir(rr.repoId(repoDir)); } catch { return null; } })();
     closeRecords(repoDir, runId, record);
-    const { stopped, usageLimit } = await runMachine(ctx, { flow, ...(restored ? { restored } : {}), ...(resize ? { resize } : {}) });
+    const { stopped, usageLimit } = await withChildBudget(remaining, () => runMachine(ctx, { flow, ...(restored ? { restored } : {}), ...(resize ? { resize } : {}) }));
     if (stopped) emit("escalated", null, { stop: stopped, ...(usageLimit ? { usage_limit: { ...usageLimit } } : {}) }); // A-110: the supervisor maps the stop reason to an outcome; USAGE-LIMIT: the limit rides on the stop
   });
   try { await work; } catch (e) { await cancelSessions().catch(() => {}); return endPlainly(e, "the run"); } // one plain sentence, never a stack; non-zero, so the supervisor never reads it as done

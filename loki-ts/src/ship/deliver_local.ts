@@ -1,14 +1,16 @@
 // The real parts of the delivery line: the code host, the deploy targets, the app and the record on this machine. New file: no module holds the real deps
 // of the line, as wide/local_deps.ts does for wide. ship/deliver.ts decides what happens; nothing here decides, it asks or does one thing.
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { basename, isAbsolute, join } from "node:path";
 import { endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
-import { STATUS_NAME, allowedKinds, answeredFor, deliverLine, deliverOff, deliverSay, deliverState, mergeAnswer, takeBackAlone, type DeliverState, type HeadChecks } from "./merge_policy.ts";
+import { STATUS_NAME, answeredFor, customerHold, deliverLine, deliverOff, deliverSay, deliverState, historyHold, mergeAnswer, takeBackAlone, trustedApp, type DeliverState, type HeadChecks } from "./merge_policy.ts";
+import { STAND_IN_APP_ID, type StandInForge } from "../integrations/git_plain.ts";
 import { codeHost } from "../integrations/code_hosts.ts";
-import { unsupported, type AdapterResult } from "../integrations/adapter.ts";
+import { unsupported, type AdapterResult, type SourceControlAdapter } from "../integrations/adapter.ts";
 import { appendDeliveryEvent, originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
 import { appProbe, stopApp } from "../util/app_probe.ts";
@@ -22,11 +24,11 @@ import { createExclusive, ensureSub, holderLive, listRuns, recordDir, repoId, wi
 import { processStartTime, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { liveUrl } from "./after_deploy.ts";
-import { actAt, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, type Place } from "./environments.ts";
-import type { TargetSpec } from "./targets.ts";
-import { liveBefore, readShip, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
-import { JOURNEYS_EVERY, ended, endUnknown, liveFails, mayBeArmed, mayKey, newRecord, notAllBack, readRecords, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveFail } from "./deliver.ts";
-import { NONE_CONFIRMED, checkJourneys, journeysAnswer, journeysState, livedOn, passedIn } from "./journeys.ts";
+import { actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
+import { productionPolicy, type TargetSpec } from "./targets.ts";
+import { liveBefore, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
+import { AUTO_OVER, BY_PERSON, JOURNEYS_EVERY, approvedArm, automaticArms, automaticRequests, deliveryJournal, UNREADABLE_DELIVERIES, ended, endUnknown, liveFails, mayBeArmed, mayKey, newRecord, notAllBack, programMergeTurn, type ProgramActIds, type ProgramPull, readRecords, rehearsalOnly, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveFail } from "./deliver.ts";
+import { NONE_CONFIRMED, checkBuildJourneys, checkJourneys, journeysAnswer, journeysState, livedOn, passedIn } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
 /** Refused for good: asking again changes nothing. */
@@ -53,6 +55,13 @@ const tryGit = (repoDir: string, ...args: string[]): string | null => {
 const fetched = (repoDir: string, ref: string): void => {
   if (/^[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/.test(ref)) tryGit(repoDir, "fetch", "--quiet", "origin", ref);
 };
+/** A cached tracking ref cannot attest to the target after a failed fetch. Ask for the branch, never a tag of the same name. */
+function currentBase(repoDir: string, branch: string): string | null {
+  if (!/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(branch)) return null;
+  if (tryGit(repoDir, "fetch", "--quiet", "--no-tags", "origin", `refs/heads/${branch}`) === null) return null;
+  const tip = tryGit(repoDir, "rev-parse", "--verify", "FETCH_HEAD^{commit}");
+  return tip && tip === tryGit(repoDir, "rev-parse", "--verify", `refs/remotes/origin/${branch}^{commit}`) ? tip : null;
+}
 /** A fast-forward merge has no commit of its own: git on this machine, not the host, says the head was once the tip of the base. A head that came in under a merge
  *  commit is in the base too, but that build never was the base, so being an ancestor is not enough. */
 const wasTip = (repoDir: string, head: string, base: string): boolean => {
@@ -73,7 +82,7 @@ const holds = (repoDir: string, big: string, small: string): boolean | null => {
   return tryGit(repoDir, "merge-base", "--is-ancestor", small, big) !== null;
 };
 /** What is in a place, as the record counts for the target the way it is set up now: a rehearsal put nothing in a real place. */
-const thereIn = (p: Place, t: TargetSpec, environment: Environment): Standing | undefined => standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === environment);
+const thereIn = (p: Place, t: TargetSpec, environment: Environment): Standing | undefined => standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === environment && atSetup(p.lines, t, s));
 /** The place runs this commit: this very build, or a later healthy one that contains it. One yes for a batch covers every change in the build it names. */
 const carries = (repoDir: string, there: Standing | undefined, commit: string): boolean =>
   there?.state === "live" && !!there.commit && (there.commit === commit || (there.healthy && holds(repoDir, there.commit, commit) === true));
@@ -121,7 +130,8 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
       continue;
     }
     const build = there?.commit ?? null;
-    const answer = await checkJourneys(repoDir, { at: "live", url, target: t.name, build }, env);
+    const site = { target: t.name, environment: where, setup: yesTo(t).setup };
+    const answer = await checkJourneys(repoDir, { at: "live", url, ...site, build }, env);
     if (answer.reasons.length === 1 && answer.reasons[0] === NONE_CONFIRMED) {
       unsure = `No journey counts here, so Loki cannot tell whether ${t.name} works. Confirm one with: loki journeys confirm ID --by NAME`;
       continue;
@@ -130,10 +140,17 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
     const merged = readRecords(shipRecordDir(repoDir, env));
     const inBuild = (c: string): boolean => build !== null && (holds(repoDir, build, c) === true || merged.some((r) => r.head === c && r.merge_commit !== null && holds(repoDir, build, r.merge_commit) === true));
     const counting = journeysState(repoDir, env).journeys.filter((j) => j.state === "confirmed" && j.counts && !j.flaky);
-    const failed = counting.filter((j) => j.live?.ok === false && j.live.at >= looked_at); // a result kept from an earlier look is not this one
-    const bad = failed.filter((j) => passedIn(repoDir, j.id, inBuild, env));
+    const failed = counting.filter((j) => j.live?.ok === false && j.live.target === t.name && j.live.at >= looked_at); // a result kept from an earlier look is not this one
+    const bad = failed.filter((j) => passedIn(repoDir, j.id, inBuild, env, site));
     const early = failed.filter((j) => !bad.includes(j));
-    if (bad.length) fails.push(blamable(repoDir, env, p, t, where, build!, bad.map((j) => j.id), new Set(bad.filter((j) => j.live!.dropped).map((j) => j.id))));
+    if (bad.length) {
+      const fail = blamable(repoDir, env, p, t, where, build!, bad.map((j) => j.id), new Set(bad.filter((j) => j.live!.dropped).map((j) => j.id)));
+      // Reusing a commit or journey name after its deployment or checks changed starts a new pair of observations.
+      if (there?.deploy) fail.scope = createHash("sha256").update(JSON.stringify([
+        yesTo(t).setup, there.deploy, counting.map((j) => [j.id, j.confirmation]),
+      ])).digest("hex");
+      fails.push(fail);
+    }
     if (bad.length) failing.push(`On ${t.name}, where build ${build!.slice(0, 12)} is live, this fails: ${bad.map((j) => j.words.replace(/[.\s]+$/, "")).join("; ")}.`); // not the words of the script: they change, and the sentence is posted
     else if (early.length && !first) unsure = `${early[0]!.words}: fails on ${t.name}, and it never passed on a build that is there, so Loki cannot tell whether something broke`;
     else if (answer.reasons.length > early.length) unsure = answer.reasons.find((x) => x !== NONE_CONFIRMED && !early.some((j) => x.startsWith(`${j.words}: fails`))) ?? `the journeys on ${t.name} could not all be told`;
@@ -149,7 +166,8 @@ function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSp
   const before = liveBefore(linesFor(p.lines, t), t.name, environment, build);
   if (before === null) return not(`No build was live on ${t.name} before this one.`);
   if (tryGit(repoDir, "rev-parse", "--verify", "--quiet", `${build}^1`) !== before) return not(`More than this change arrived on ${t.name} with this build.`);
-  const lived = failing.map((id) => ({ id, on: livedOn(repoDir, id, env) }));
+  const site = { target: t.name, environment, setup: yesTo(t).setup };
+  const lived = failing.map((id) => ({ id, on: livedOn(repoDir, id, site, env) }));
   const passedBefore = lived.filter((j) => j.on.includes(before));
   if (!passedBefore.length) return not(`It never passed on the build that was live on ${t.name} before.`);
   const ids = passedBefore.filter((j) => !j.on.some((c) => holds(repoDir, c, build) !== false)).map((j) => j.id);
@@ -159,7 +177,7 @@ function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSp
 
 /** Takes one change's build out of a place, for Loki or for a person. A later build that holds it is taken back too; a build that does not hold it is left
  *  alone, and nothing goes back to an earlier build that still holds it. */
-export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: { environment: Environment; target: string; commit: string; by: string; reason: string }): Promise<AdapterResult<{ say: string; moved?: false }>> {
+export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: { environment: Environment; target: string; commit: string; by: string; reason: string; deliveryOn?: () => boolean }): Promise<AdapterResult<{ say: string; moved?: false }>> {
   const p = placeOf(repoDir, env);
   const where = `${a.environment} of ${a.target}`;
   const t = p.policy.targets.find((x) => x.name === a.target);
@@ -171,7 +189,7 @@ export async function takeBackBuild(repoDir: string, env: NodeJS.ProcessEnv, a: 
   if (held === null) return never(`Loki cannot tell whether this change is in ${where}, so a person takes it back`);
   const to = goesBackTo(p.lines, t, a.environment);
   if (to !== null && holds(repoDir, to, a.commit) !== false) return never(`the earlier build of ${where} may hold this change too, so a person takes it back`);
-  const m = await rollBack(p, { target: a.target, environment: a.environment, by: a.by, reason: a.reason });
+  const m = await rollBack(p, { target: a.target, environment: a.environment, by: a.by, reason: a.reason, ...(a.deliveryOn ? { deliveryOn: a.deliveryOn } : {}) });
   const say = [...m.refused, ...m.say].join("; ");
   if (m.ok) return yes({ say });
   if (m.refused.length) return / is moving a build to /.test(say) ? no(say) : never(say);
@@ -273,14 +291,13 @@ export function addressCost(record: string, root: string, before: ReadonlySet<st
 
 // ---------- merge one: a person's yes for one change at one commit ----------
 
-const BY_PERSON = "by_person";
 /** The arm is over without anybody taking it back: the change merged or closed, or the host refused. */
 const ARM_OVER = "by_person_over";
 const UNCHECKED = "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again.";
 /** The changes a person armed and nobody took back, each with the commit the yes was for. */
 export function personArms(record: string): Map<string, string> {
   const out = new Map<string, string>();
-  for (const l of readShip(record)) {
+  for (const l of deliveryJournal(record).lines) {
     const change = l.data["change"], head = l.data["head"];
     if (l.kind !== "deliver" || !l.trusted || typeof change !== "string" || (l.data["about"] !== BY_PERSON && l.data["about"] !== ARM_OVER)) continue;
     if (l.data["act"] === "arm" && typeof head === "string") out.set(change, head);
@@ -334,6 +351,8 @@ async function checkedByLoki(repoDir: string, change: string, head: string, env:
 /** The code host is asked to merge this one change at this one commit when the branch's rules pass. Delivery need not be on; Loki never merges itself. */
 export async function armByPerson(repoDir: string, change: string, head: string, by: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {
   const refused = (say: string) => ({ ok: false, say });
+  const record = shipRecordDir(repoDir, env);
+  if (readRecords(record).unreadable) return refused(UNREADABLE_DELIVERIES);
   const { stopMarkerPath } = await import("../commands/control.ts");
   if (existsSync(stopMarkerPath(env))) return refused("Stop everything is in force on this machine, so nothing was armed. Lift it with: loki control unattended resume");
   const pinnedOrigin = originOf(repoDir);
@@ -344,13 +363,14 @@ export async function armByPerson(repoDir: string, change: string, head: string,
   const seen = await host.mergeState(ask);
   if (!seen.ok) return refused(seen.reason);
   if (seen.value.state !== "open") return refused(`This pull request is ${seen.value.state}, so there is nothing to arm.`);
+  if (seen.value.draft) return refused("This pull request is a draft. Mark it ready before arming a merge.");
   if (seen.value.head !== head) return refused(UNCHECKED);
   const loki = await checkedByLoki(repoDir, change, head, env);
   if ("refuse" in loki) return refused(loki.refuse);
   const checks = await headChecks(repoDir, change, env); // a branch with no rules merges at once, so a red check is asked for here too; a host that does not answer is left to its rules
   if (checks.ok && checks.value.red.length) return refused(`A check is red: ${checks.value.red[0]!.split(/[\r\n]/)[0]}. Do not merge yet.`);
   const unchecked = loki.checked ? "" : " Loki did not build or check this pull request.";
-  const record = shipRecordDir(repoDir, env);
+  if (readRecords(record).unreadable) return refused(UNREADABLE_DELIVERIES);
   const had = personArms(record).has(change); // a second press the host refuses does not end the first
   const over = (): void => deliverLine(repoDir, "Loki", { act: "disarm", change, head, about: ARM_OVER }, env);
   // written before the host is asked: when this process dies, or the answer is cut off, Stop everything and a later push still find the merge
@@ -361,9 +381,10 @@ export async function armByPerson(repoDir: string, change: string, head: string,
     if (!had) over();
     return refused(got.ok ? "the host did not arm the merge" : got.reason);
   }
-  if (personArms(record).get(change) !== head || existsSync(stopMarkerPath(env))) {
+  const damaged = readRecords(record).unreadable;
+  if (damaged || personArms(record).get(change) !== head || existsSync(stopMarkerPath(env))) {
     const back = await disarmByPerson(repoDir, change, "Loki", env);
-    return refused(`This was stopped or taken back while the code host was being asked. ${back.say}`);
+    return refused(`${damaged ? UNREADABLE_DELIVERIES : "This was stopped or taken back while the code host was being asked."} ${back.say}`);
   }
   const now = await host.mergeState(ask);
   if (now.ok && now.value.state === "merged") {
@@ -383,8 +404,10 @@ export async function disarmByPerson(repoDir: string, change: string, by: string
   const got = await host.disarmMerge(ask);
   if (!got.ok) {
     const now = await host.mergeState(ask);
-    if (!now.ok || now.value.state === "open") return { ok: false, say: got.reason };
-    if (personArms(shipRecordDir(repoDir, env)).has(change)) deliverLine(repoDir, "Loki", { act: "disarm", change, about: ARM_OVER }, env);
+    if (!now.ok || (now.value.state !== "merged" && now.value.state !== "closed")) return { ok: false, say: got.reason };
+    const record = shipRecordDir(repoDir, env);
+    if (personArms(record).has(change)) deliverLine(repoDir, "Loki", { act: "disarm", change, about: ARM_OVER }, env);
+    if (automaticArms(deliveryJournal(record).lines).has(change)) deliverLine(repoDir, "Loki", { act: "disarm", change, about: AUTO_OVER }, env);
     return { ok: false, over: true, say: `Change ${change} is ${now.value.state} already, so there is nothing to take back.` };
   }
   deliverLine(repoDir, by, { act: "disarm", change, about: BY_PERSON }, env);
@@ -406,9 +429,9 @@ export async function disarmAllByPerson(repoDir: string, by: string, env: NodeJS
 }
 
 /** The host's own checks of a change as they are now. Loki's own answer is not one of them. */
-export async function headChecks(repoDir: string, change: string, env: NodeJS.ProcessEnv): Promise<AdapterResult<NonNullable<HeadChecks>>> {
+export async function headChecks(repoDir: string, change: string, env: NodeJS.ProcessEnv, host?: SourceControlAdapter): Promise<AdapterResult<NonNullable<HeadChecks>>> {
   const pinnedOrigin = originOf(repoDir);
-  const seen = await codeHost(pinnedOrigin, env).checks({ repoDir, pinnedOrigin, env, change, ignore: [STATUS_NAME] });
+  const seen = await (host ?? codeHost(pinnedOrigin, env)).checks({ repoDir, pinnedOrigin, env, change, ignore: [STATUS_NAME] });
   if (!seen.ok) return seen;
   const { state, red, running } = seen.value;
   const unnamed = "its name was not read"; // a host that gives no names
@@ -421,28 +444,58 @@ const OWN_STATUSES = [STATUS_NAME, "loki/receipt"];
 export const onlyBehind = (repoDir: string, seen: { behind: boolean; head: string | null }, base: string): boolean =>
   seen.behind && !(seen.head !== null && mergeState(repoDir, seen.head, `origin/${base}`).state === false);
 
-export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env): DeliverDeps {
+/** Before local admission there is no delivery record yet. Check the same branch rules and signed App binding. */
+async function localRules(ask: { repoDir: string; env: NodeJS.ProcessEnv; pinnedOrigin: string }, host: SourceControlAdapter,
+    r: DeliveryRecord | Pick<DeliveryRecord, "base" | "repo" | "category">): ReturnType<DeliverDeps["rules"]> {
+  const { repoDir, env } = ask;
+  const blocked = (say: string) => yes({ requires_status: false, auto_merge: false, say });
+  if (r.repo !== repoId(repoDir).key) return blocked("The repository differs from the one reviewed. A person reviews this change.");
+  if (typeof host.branchRules !== "function") return unsupported((host.title ?? host.system) + " cannot read branch rules.");
+  const b = await host.branchRules({ ...ask, branch: r.base });
+  if (!b.ok) return blocked("The host's branch rules could not be confirmed. A person reviews this change.");
+  if (b.value.branch !== r.base || !b.value.pull_request) return blocked(`No pull request rule was confirmed for ${r.base}.`);
+  if (!b.value.required_statuses.includes(STATUS_NAME)) return blocked(`The rule of ${r.base} does not require the status "${STATUS_NAME}".`);
+  if (!b.value.strict_statuses?.includes(STATUS_NAME)) return blocked(`The rule for "${STATUS_NAME}" must require an up-to-date branch on ${r.base}.`);
+  const app = trustedApp(repoDir, r.category, env);
+  if (!app) return blocked("No trusted GitHub App ID is signed for this kind of change. A person reviews and merges it.");
+  // GitHub's commit status context is case-insensitive. A differently cased second source counts too.
+  const pins = b.value.status_sources?.filter((s) => s.context.toLowerCase() === STATUS_NAME.toLowerCase());
+  if (!pins?.length || pins.some((s) => s.integration_id !== app)) return blocked(`Every rule for "${STATUS_NAME}" must require GitHub App ${app}. A person reviews this change.`);
+  if ("done" in r && r.done.includes(mayKey(r)) && r.status_app_id !== app) return blocked("The previous status was not approved for this GitHub App. A person reviews this change.");
+  return yes({ requires_status: true, auto_merge: b.value.auto_merge, say: b.value.auto_merge ? `${r.base} merges when its required statuses pass.` : "Auto-merge is off for this repository." });
+}
+
+export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env, host = codeHost(originOf(repoDir), env)): DeliverDeps {
   const pinnedOrigin = originOf(repoDir);
-  const host = codeHost(pinnedOrigin, env);
   const ask = { repoDir, pinnedOrigin, env };
   const record = shipRecordDir(repoDir, env);
-  const on = (): boolean => deliverState(repoDir, env).on; // rule 0d: read from the ledger again before an outside act
-  const lacks = (call: "branchRules" | "armMerge" | "disarmMerge", words: string) => (typeof host[call] === "function" ? null : unsupported(`${host.title ?? host.system} cannot ${words}.`));
+  const on = (): boolean => deliverState(repoDir, env).on && !readRecords(record).unreadable; // recheck before an outside act
+  const noConflict = (matches: (other: DeliveryRecord) => boolean): boolean => {
+    const rows = readRecords(record);
+    return !rows.unreadable && !rows.some(matches);
+  };
+  const lacks = (call: "armMerge" | "disarmMerge", words: string) => (typeof host[call] === "function" ? null : unsupported(`${host.title ?? host.system} cannot ${words}.`));
   const comment = async (change: string, marker: string, body: string): Promise<void> => void (await host.comment({ ...ask, change, marker, body: cleanQuoted(body, 2000) }));
   const look: DeliverDeps["look"] = async (r) => {
     const m = await host.mergeState({ ...ask, change: r.change });
     if (!m.ok) return m;
+    if (m.value.state === "open" && (host.system === "github" || host.system === "stand-in")) {
+      if (m.value.draft) return no("This pull request is a draft. Loki waits for it to be ready.");
+      if (m.value.fork) return no("This branch belongs to another repository. A person reviews it there.");
+      if (!m.value.base || m.value.draft !== false || m.value.fork !== false) return no("The target, draft status or source repository of this pull request could not be confirmed.");
+    }
     const [checks, reviews] = [await host.checks({ ...ask, change: r.change, ignore: OWN_STATUSES }), await host.reviews({ ...ask, change: r.change })];
     if (m.value.state === "open" && !checks.ok) return checks;
     if (m.value.state === "open" && !reviews.ok) return reviews;
     const base = m.value.base ?? r.base;
-    fetched(repoDir, base);
+    const tip = currentBase(repoDir, base);
+    if (m.value.state === "open" && !tip) return no(`The latest commit of the target branch ${base} could not be read.`);
     fetched(repoDir, r.branch);
     const last = new Map<string, string>();
     for (const v of reviews.ok ? reviews.value : []) if (v.state !== "comment") last.set(v.by, v.state);
-    const forward = m.value.state === "merged" && !m.value.merge_commit && m.value.head !== null && wasTip(repoDir, m.value.head, `origin/${base}`);
+    const forward = m.value.state === "merged" && !m.value.merge_commit && m.value.head !== null && tip !== null && wasTip(repoDir, m.value.head, tip);
     const commit = forward ? m.value.head : (m.value.merge_commit ?? null);
-    const behind = m.value.state === "open" && m.value.head !== null && tryGit(repoDir, "merge-base", "--is-ancestor", `origin/${base}`, m.value.head) === null;
+    const behind = m.value.state === "open" && m.value.head !== null && tip !== null && tryGit(repoDir, "merge-base", "--is-ancestor", tip, m.value.head) === null;
     let armed = m.value.armed === true;
     // a person's yes is for one commit, and the host does not promise to drop it on a later push: a pass that sees a moved head takes it back
     const theirs = armed && r.armed_head === null ? personArms(record).get(r.change) : undefined;
@@ -454,11 +507,13 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     }
     return yes({ state: m.value.state, head: m.value.head, merge_commit: commit, merged_by: r.armed_head !== null ? null : (m.value.merged_by ?? null) /* an armed merge is the host's: GitHub names the account that armed it */, checks: checks.ok ? checks.value.state : "none", behind, open_remarks: [...last.values()].filter((s) => s === "changes").length, armed, base });
   };
+  const rules: DeliverDeps["rules"] = r => localRules(ask, host, r);
   return {
     now: () => new Date(),
     state: () => deliverState(repoDir, env),
     save: (r) => {
-      const kept = readRecords(record).find((x) => x.change === r.change);
+      const rows = readRecords(record), kept = rows.find((x) => x.change === r.change);
+      if (rows.unreadable && !kept) throw new Error(UNREADABLE_DELIVERIES);
       // a disarm written while this pass held an older copy (needReviewer takes no pass lock): the step and the no that came with it stay
       const missed = kept?.steps.filter((s) => s.act === "disarm" && !r.steps.some((x) => x.at === s.at && x.act === s.act)) ?? [];
       if (missed.length && mayBeArmed(r) && !r.steps.some((s) => s.act === "arm" && s.ok && s.at > missed.at(-1)!.at)) {
@@ -474,20 +529,16 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     },
     emit: (r, s) => {
       appendDeliveryEvent(repoDir, { repo: r.repo, change: r.change, pr_url: r.pr_url, state: s.state, act: s.act, by: s.by, say: s.say, ok: s.ok, n: s.n, ids: s.ids, trace_id: s.trace_id }, () => new Date(), "delivery.step");
-      if (s.ok && (s.act === "arm" || s.act === "disarm" || s.act === "answer" || s.act === "revert")) deliverLine(repoDir, s.by, { act: s.act, change: r.change, head: r.head, ids: s.ids, trace_id: s.trace_id }, env);
+      if (s.ok && (s.act === "arm" || s.act === "disarm" || s.act === "answer" || s.act === "revert"))
+        deliverLine(repoDir, s.by, { act: s.act, change: r.change, head: r.head, ids: s.ids, trace_id: s.trace_id,
+          ...(s.act === "arm" && r.customer_pin && r.customer_base && r.status_app_id ?
+            { customer_pin: r.customer_pin, customer_base: r.customer_base, status_app_id: r.status_app_id, targets: r.targets } : {}) }, env);
     },
     // two changes that are both answered would hold each other for ever: the one opened first goes first
-    mergeTurn: (r) => !readRecords(record).some((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
-    newest: (r) => !readRecords(record).some((o) => o.repo === r.repo && o.change !== r.change && (o.state === "live" || o.state === "watching") && `${o.merged_at ?? ""} ${o.change}` > `${r.merged_at ?? ""} ${r.change}`),
+    mergeTurn: (r) => noConflict((o) => o.repo === r.repo && o.change !== r.change && (o.state === "armed" || (o.state === "answered" && `${o.opened_at} ${o.change}` < `${r.opened_at} ${r.change}`))),
+    newest: (r) => noConflict((o) => o.repo === r.repo && o.change !== r.change && (o.state === "live" || o.state === "watching") && `${o.merged_at ?? ""} ${o.change}` > `${r.merged_at ?? ""} ${r.change}`),
     look,
-    rules: async (r) => {
-      const lack = lacks("branchRules", "read branch rules");
-      if (lack) return lack;
-      const b = await host.branchRules({ ...ask, branch: r.base });
-      if (!b.ok) return b;
-      const requires = b.value.required_statuses.includes(STATUS_NAME);
-      return yes({ requires_status: requires, auto_merge: b.value.auto_merge, say: !requires ? `The rule of ${r.base} does not require the status "${STATUS_NAME}".` : b.value.auto_merge ? `${r.base} merges when its required statuses pass.` : "Auto-merge is off for this repository." });
-    },
+    rules,
     answer: async (r) => {
       if (!on()) return no(OFF);
       const slug = originRepo(repoDir);
@@ -532,29 +583,54 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
         const none = journeysAnswer(repoDir, at, env); // nothing to run, so the app is not started
         return yes({ may: none.may, reasons: none.reasons });
       }
-      const ran = await withAppAt(repoDir, at, env, (url) => checkJourneys(repoDir, { at, url, prove: true }, env));
+      const ran = await checkBuildJourneys(repoDir, at, env);
       return ran.ok ? yes({ may: ran.value.may, reasons: ran.value.reasons }) : ran;
     },
     mergeAnswer: async (r, head) => {
       try {
-        fetched(repoDir, r.base);
+        const base = currentBase(repoDir, r.base);
+        if (!base) return no(`The latest commit of the target branch ${r.base} could not be read.`);
         fetched(repoDir, head);
-        const checks = await headChecks(repoDir, r.change, env);
+        const checks = await headChecks(repoDir, r.change, env, host);
         if (!checks.ok) return checks;
         // the answer is given once the checks have ended: a no because one still runs would send the change to a person for good. An armed merge waits for them on the host.
         if (checks.value.running.length && !checks.value.red.length && r.armed_head === null) return no("The checks on the code host are still running.");
-        const a = await mergeAnswer(placeOf(repoDir, env), git(repoDir, "rev-parse", `origin/${r.base}`), head, { red: checks.value.red, running: [] });
+        const a = await mergeAnswer(placeOf(repoDir, env), base, head, { red: checks.value.red, running: [] });
         if (!on()) return no(OFF);
-        const answer = { may: a.may, category: a.category as string, reasons: a.reasons };
-        if (a.may && r.done.includes(mayKey(r))) return yes(answer); // the commit says so already
+        if (a.may && r.done.includes(mayKey(r)) && (r.customer_pin !== a.customer_pin || (a.customer_pin && r.customer_base !== base))) {
+          a.may = false;
+          a.reasons.push("The confirmed customer examples changed after the merge status. A person reviews this change.");
+        }
+        const app = a.may ? trustedApp(repoDir, a.category, env) : null;
+        const answer = { may: a.may, category: a.category as string, reasons: a.reasons, ...(a.customer_pin ? { customer_pin: a.customer_pin, customer_base: base } : {}), ...(app ? { status_app_id: app } : {}) };
+        const manual = (why: string) => yes({ may: false, category: a.category, reasons: [why] });
+        // The status is scoped to a commit. Never let a cached yes or an in-flight post transfer to a new sender, target or head.
+        const changed = async (): Promise<string | null> => {
+          const gate = await rules({ ...r, category: a.category });
+          if (!gate.ok) return "The host's branch rules could not be confirmed. A person reviews this change.";
+          if (!gate.value.requires_status || !gate.value.auto_merge) return gate.value.say;
+          const pr = await host.mergeState({ ...ask, change: r.change });
+          if (!pr.ok || pr.value.state !== "open" || pr.value.head !== head || pr.value.base !== r.base || pr.value.fork !== false || pr.value.draft !== false || currentBase(repoDir, r.base) !== base)
+            return "The pull request changed or could not be confirmed while checking the merge status.";
+          const hold = await historyHold(repoDir, a.category, env);
+          if (hold) return hold;
+          if (!app || trustedApp(repoDir, a.category, env) !== app) return againSay(a.category);
+          return on() ? customerHold(repoDir, base, head, a.customer_pin, env) : OFF;
+        };
+        if (a.may) {
+          const why = await changed();
+          if (why) return manual(why);
+          if (r.done.includes(mayKey(r))) return yes(answer);
+        }
         const post = (state: "success" | "failure", description: string) => host.setStatus({ repoDir, sha: head, state, context: STATUS_NAME, description: description.slice(0, 139), pinnedOrigin, env });
         const told = await post(a.may ? "success" : "failure", a.may ? `${a.category}: VERIFIED, no reviewer needed` : a.reasons[0]!);
+        if (!told.ok && told.unsupported && a.may) return manual("This code host cannot post the merge policy check. A person reviews and merges this change.");
         if (!told.ok && !told.unsupported) return no(told.reason); // the same status again changes nothing, so this act may be tried again
-        if (a.may && !allowedKinds(repoDir, env).includes(a.category)) {
-          // taken back while the host was being told yes: the last word on the commit is the no
-          const why = againSay(a.category);
+        const why = a.may ? await changed() : null;
+        if (why) {
+          // Withdraw the yes on the original commit only. The host remains responsible for enforcing the matching sender.
           const last = await post("failure", why);
-          return last.ok || last.unsupported ? yes({ ...answer, may: false, reasons: [why] }) : no(last.reason);
+          return last.ok ? manual(why) : no(last.reason);
         }
         return yes(answer);
       } catch (e) {
@@ -565,6 +641,21 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       if (!on()) return no(OFF);
       const lack = lacks("armMerge", "arm a merge");
       if (lack) return lack;
+      // Re-read after the policy calculation. The host also needs to match this exact head and enforce the current base when it merges.
+      const now = await look(r);
+      if (!now.ok) return now;
+      if (now.value.state !== "open" || now.value.head !== head || now.value.base !== r.base || now.value.behind || now.value.open_remarks || now.value.checks === "red" || now.value.checks === "pending") return no("The pull request changed before arming. Nothing was armed.");
+      const gate = await rules(r);
+      if (!gate.ok) return gate;
+      if (!gate.value.requires_status || !gate.value.auto_merge) return no(gate.value.say);
+      const hold = await historyHold(repoDir, r.category, env);
+      if (hold) return no(hold);
+      if (!r.status_app_id || trustedApp(repoDir, r.category, env) !== r.status_app_id) return no("The GitHub App trusted for this change could not be confirmed. A person reviews it.");
+      if (!on()) return no(OFF);
+      const base = currentBase(repoDir, r.base);
+      if (!base || (r.customer_pin && r.customer_base !== base)) return no("The approved base could not be confirmed before arming.");
+      const customer = customerHold(repoDir, base, head, r.customer_pin, env);
+      if (customer) return no(customer);
       const got = await host.armMerge({ ...ask, change: r.change, head });
       return !got.ok ? got : got.value.armed ? done : no("the host did not arm the merge");
     },
@@ -574,10 +665,10 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
       const got = await host.disarmMerge({ ...ask, change: r.change });
       return got.ok ? done : got;
     },
-    deploy: async (environment, target, commit) => {
+    deploy: async (environment, target, commit, delivery) => {
       try {
         const now = deliverState(repoDir, env);
-        if (!now.on) return no(OFF);
+        if (!now.on) return no(deliverSay(repoDir, env));
         if (!now.targets.includes(target)) return no(`${target} is not a target of delivery any more`);
         fetched(repoDir, commit);
         const p = placeOf(repoDir, env);
@@ -588,13 +679,38 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
         if (carries(repoDir, there, commit)) return yes({ end: "accepted" as const, say: `${commit.slice(0, 12)} is already in ${environment} of ${target}.` }); // nothing moves
         // rule 0e: production moves only on a signed yes for this target and build, whatever step asked for
         if (environment === "production" && !yesLine(p.lines, t, "production", commit)) return no(`production needs a yes for ${target} and build ${commit.slice(0, 12)} from a named person`);
-        const m = await moveTo(p, { target, environment, commit, by: null });
+        const customer = (): string | null => {
+          if (!delivery) return null;
+          const journal = deliveryJournal(record);
+          if (!journal.complete) return UNREADABLE_DELIVERIES;
+          const request = automaticRequests(journal.lines).get(delivery.change);
+          if (request ? !approvedArm(request, delivery) || !delivery.targets.includes(target) : delivery.customer_pin)
+            return "The delivery record does not match the signed automatic merge. Review the original approval before deployment.";
+          if (!request && !delivery.status_app_id && !delivery.done.includes(mayKey(delivery))) return null; // a manual release
+          const head = delivery.head, parent = tryGit(repoDir, "rev-parse", "--verify", commit + "^1");
+          const base = delivery.customer_pin ? delivery.customer_base : parent;
+          if (!head || !base || !holds(repoDir, head, base) || (commit !== head && parent !== base) ||
+              tryGit(repoDir, "rev-parse", commit + "^{tree}") !== tryGit(repoDir, "rev-parse", head + "^{tree}"))
+            return "This build does not match the approved customer checks.";
+          return customerHold(repoDir, base, head, delivery.customer_pin, env);
+        };
+        const stale = customer();
+        if (stale) return no(stale);
+        const deliveryOn = () => deliverState(repoDir, env).targets.includes(target) && !readRecords(record).unreadable && !customer();
+        if (!deliveryOn()) return no("Review delivery status. This target is no longer enabled.");
+        const m = await moveTo(p, { target, environment, commit, by: null, deliveryOn });
         if (m.refused.length || !m.end) return no(m.refused.join("; ") || "the deploy did not start");
         if (m.unsure) return no(m.say.join("; "), true);
         return yes({ end: m.end, say: m.say.join("; ") });
       } catch (e) {
         return no(said(e), true);
       }
+    },
+    rehearsed: (environment, target, commit) => {
+      const p = placeOf(repoDir, env);
+      const t = p.policy.targets.find((x) => x.name === target);
+      const there = t && thereIn(p, t, environment);
+      return there?.rehearsal === true && carries(repoDir, there, commit);
     },
     yes: (target, commit) => {
       const p = placeOf(repoDir, env);
@@ -608,7 +724,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     takeBack: async (environment, target, commit, why) => {
       try {
         if (!on()) return no(OFF);
-        return await takeBackBuild(repoDir, env, { environment, target, commit, by: "Loki", reason: why.slice(0, 300) });
+        const deliveryOn = () => deliverState(repoDir, env).targets.includes(target) && !readRecords(record).unreadable;
+        if (!deliveryOn()) return no(`${target} is not a target of delivery any more`);
+        return await takeBackBuild(repoDir, env, { environment, target, commit, by: "Loki", reason: why.slice(0, 300), deliveryOn });
       } catch (e) {
         return no(said(e), true);
       }
@@ -625,6 +743,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env)
     takeKindBack: async (r, why) => {
       if (!r.category) return done;
       const got = await takeBackAlone(repoDir, r.category, { by: null, why, pr_url: r.pr_url }, env);
+      // Report uncertain cancellation, but do not keep retrying the policy instead of pausing.
+      if (got.reach_complete === false) return { ok: false, reason: got.say, retryable: false };
       return got.ok || / already needs a reviewer\./.test(got.say) ? done : no(got.say);
     },
     pause: (why) => {
@@ -643,21 +763,28 @@ const againSay = (category: string): string => `${category} changes need a revie
  *  then the merge is disarmed, then the yes is dropped. Works while delivery is off. Returns a sentence for each thing that could not be done. */
 export async function needReviewer(repoDir: string, category: string, by: string | null, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
   const record = shipRecordDir(repoDir, env);
-  const due = readRecords(record).filter((r) => !ended(r) && r.merge_commit === null && r.category === category && (mayBeArmed(r) || r.done.includes(mayKey(r))));
-  if (!due.length) return [];
+  const rows = readRecords(record), failed: string[] = rows.unreadable ? [UNREADABLE_DELIVERIES] : [];
+  const due = rows.filter((r) => !ended(r) && r.merge_commit === null && r.category === category && (mayBeArmed(r) || r.done.includes(mayKey(r))));
+  if (!due.length) return failed;
   const deps = localDeps(repoDir, env), pinnedOrigin = originOf(repoDir), host = codeHost(pinnedOrigin, env);
-  const why = againSay(category), failed: string[] = [];
+  const why = againSay(category);
   const because = (reason: string): string => redactSecrets(reason).replace(/\.$/, "");
   for (const r of due) {
     try {
       for (const sha of new Set([r.head, r.armed_head])) {
         if (sha === null) continue;
-        const post = await host.setStatus({ repoDir, sha, state: "failure", context: STATUS_NAME, description: why.slice(0, 139), pinnedOrigin, env });
-        if (!post.ok && !post.unsupported) failed.push(`The code host was not told about ${r.pr_url}: ${because(post.reason)}.`);
+        try {
+          const post = await host.setStatus({ repoDir, sha, state: "failure", context: STATUS_NAME, description: why.slice(0, 139), pinnedOrigin, env });
+          if (!post.ok) failed.push(`The code host was not told about ${r.pr_url}: ${because(post.reason)}.`);
+        } catch (e) {
+          failed.push(`The code host was not told about ${r.pr_url}: ${said(e)}.`); // still attempt the disarm
+        }
       }
       const off = mayBeArmed(r) ? await deps.disarm(r) : null;
       if (off && !off.ok) failed.push(`${r.pr_url} may still merge by itself, because it could not be disarmed: ${because(off.reason)}. Disarm it on the code host.`);
-      const now = readRecords(record).find((x) => x.change === r.change); // the host took a while, and a pass may have gone on meanwhile
+      const current = readRecords(record); // the host took a while, and a pass may have gone on meanwhile
+      if (current.unreadable && !failed.includes(UNREADABLE_DELIVERIES)) failed.push(UNREADABLE_DELIVERIES);
+      const now = current.find((x) => x.change === r.change);
       if (!now || ended(now) || now.merge_commit !== null) continue;
       now.done = now.done.filter((k) => k !== mayKey(now)); // with no yes the next pass disarms what could not be disarmed here
       if (off?.ok) {
@@ -778,21 +905,24 @@ export async function undoStep(repoDir: string, env: NodeJS.ProcessEnv, a: { cha
 export type PassStep = DeliverStep & { change: string; pr_url: string };
 
 /** New open pull requests of Loki's get a record. */
-async function takeIn(repoDir: string, env: NodeJS.ProcessEnv, record: string): Promise<string | null> {
+async function takeIn(repoDir: string, env: NodeJS.ProcessEnv, record: string, host: SourceControlAdapter): Promise<string | null> {
   const pinnedOrigin = originOf(repoDir);
-  const host = codeHost(pinnedOrigin, env);
   const open = await host.listChanges({ repoDir, pinnedOrigin, env, branchPrefix: "loki/" });
   if (!open.ok) return open.reason;
-  const known = new Set(readRecords(record).map((r) => r.change));
+  const rows = readRecords(record);
+  if (rows.unreadable) return UNREADABLE_DELIVERIES;
+  const known = new Set(rows.map((r) => r.change));
   const base = (tryGit(repoDir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD") ?? "origin/main").replace(/^origin\//, "");
   const p = placeOf(repoDir, env);
   for (const c of open.value) {
     if (known.has(c.change) || c.fork || !isLokiPrBranch(c.head) || !c.url) continue;
     const state = await host.mergeState({ repoDir, pinnedOrigin, env, change: c.change });
     if (!state.ok || !state.value.head) continue;
+    if (readRecords(record).unreadable) return UNREADABLE_DELIVERIES;
     fetched(repoDir, c.head);
     const act = actAt(p, state.value.head);
-    writeRecord(record, newRecord({ repo: repoId(repoDir).key, change: c.change, pr_url: c.url, branch: c.head, base: state.value.base ?? base, title: c.title, head: state.value.head, run_id: act.ids.run ?? (c.head.startsWith("loki/e10-") ? c.head.slice("loki/".length) : null), ids: act.ids, trace_id: act.trace_id, targets: deliverState(repoDir, env).targets, now: new Date() }));
+    writeRecord(record, newRecord({ repo: repoId(repoDir).key, change: c.change, pr_url: c.url, branch: c.head, base: state.value.base ?? base, title: c.title, head: state.value.head, run_id: act.ids.run ?? (c.head.startsWith("loki/e10-") ? c.head.slice("loki/".length) : null), ids: act.ids, trace_id: act.trace_id, targets: deliverState(repoDir, env).targets, now: new Date() }), "create");
+    known.add(c.change);
   }
   return null;
 }
@@ -828,9 +958,11 @@ export function liveNowAndThen(repoDir: string, env: NodeJS.ProcessEnv, record: 
     const p = placeOf(repoDir, env);
     const builds = deliverState(repoDir, env).targets.map((n) => {
       const t = p.policy.targets.find((x) => x.name === n);
-      return [n, t ? (thereIn(p, t, t.environments.includes("production") ? "production" : "staging")?.commit ?? null) : null];
+      if (!t) return [n, null];
+      const there = thereIn(p, t, t.environments.includes("production") ? "production" : "staging");
+      return [n, yesTo(t).setup, there?.commit ?? null, there?.deploy ?? null];
     });
-    const key = JSON.stringify([builds, journeysState(repoDir, env).journeys.map((j) => [j.id, j.sha256, j.state, j.counts])]);
+    const key = JSON.stringify([builds, journeysState(repoDir, env).journeys.map((j) => [j.id, j.confirmation, j.state, j.counts])]);
     const had = read()[slot];
     const age = had ? Date.now() - had.at : -1;
     if (had && had.key === key && age >= 0 && age < every) return had.answer;
@@ -850,9 +982,9 @@ export function inTurn(due: readonly DeliveryRecord[], now: number): DeliveryRec
   return due.filter((r) => !waiting.includes(r) || turn.has(r.change));
 }
 
-/** One pass at a time per repository; each record that has not ended gets one step. */
-export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string; steps: PassStep[] }> {
-  const record = shipRecordDir(repoDir, env);
+const sharedRecord = (r: DeliveryRecord): boolean => !!r.ids && typeof r.ids === "object" && "composite_sha256" in r.ids;
+const SHARED_PASS = "A workspace release must check all its pull requests together. Resume the local rehearsal.";
+function claimPass(record: string): (() => void) | null {
   const lock = lockOf(record);
   const mine = JSON.stringify({ host: rawHostId(), pid: process.pid, start: processStartTime(process.pid) ?? "", at: Date.now() });
   const taken = withGate(`${lock}.gate`, () => {
@@ -860,19 +992,212 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
     rmSync(lock, { force: true });
     return createExclusive(lock, mine);
   });
-  if (!taken) return { ok: false, say: "Another delivery pass of this repository is running.", steps: [] };
+  return !taken ? null : () => withGate(`${lock}.gate`, () => {
+    if (existsSync(lock) && readFileSync(lock, "utf8") === mine) rmSync(lock);
+  });
+}
+
+/** One disposable, single-writer forge and its dedicated delivery worker. Pins come from
+ * the verified program and its recorded publication, never from an unattended watcher. */
+export interface LocalRehearsalEntry {
+  sourceDir: string; workerDir: string; forge: StandInForge; pin: ProgramPull["pin"];
+  branch: string; base: string; head: string; run: string;
+}
+
+type LocalRehearsal = import("./program_deploy.ts").LocalHost & {
+  workers: ReadonlyMap<string, { dir: string; host: SourceControlAdapter }>;
+};
+
+/** The stand-in must retain the actual successful statuses for a completed merge.
+ * Its summary flag alone cannot prove the result or the sender. */
+function rehearsalStatuses(data: ReturnType<StandInForge["read"]>, entry: LocalRehearsalEntry, merged: boolean) {
+  const rules = data.rules[entry.base], required = rules?.required_statuses;
+  if (!rules || rules.branch !== entry.base || rules.pull_request !== true || rules.auto_merge !== true ||
+      !Array.isArray(required) || !required.includes(STATUS_NAME) || !required.includes("ci") ||
+      rules.status_sources?.some(s => !required.includes(s.context) || s.integration_id !== STAND_IN_APP_ID) ||
+      new Set(required.map(x => x.toLowerCase())).size !== required.length) return false;
+  const statuses = data.statuses.filter(s => s.sha === entry.head);
+  const seen = new Set<string>();
+  for (const s of statuses) {
+    const key = s.context.toLowerCase();
+    if (s.context !== s.context.trim() || seen.has(key) || s.state !== "success" || s.integration_id !== STAND_IN_APP_ID ||
+        !required.includes(s.context)) return false;
+    seen.add(key);
+  }
+  return { app: seen.has(STATUS_NAME.toLowerCase()) ? STAND_IN_APP_ID : null,
+    complete: !merged || required.every(name => seen.has(name.toLowerCase())) };
+}
+
+/** A fresh view for each admission, merge or rollout. Empty observations or an invalid
+ * stamp mean stop. Capture the raw journal too, so a broken tail cannot disappear. */
+export function localRehearsalHost(queue: readonly LocalRehearsalEntry[], env: NodeJS.ProcessEnv) {
+  const workers = new Map(queue.map(({ pin, workerDir: dir, forge }) => [pin.name, { dir, host: forge.adapter }]));
+  const entries = queue.map(e => ({ ...e, pin: { ...e.pin }, record: shipRecordDir(e.workerDir, env),
+    receipt: join(e.workerDir, ".loki", "runs", e.run, "receipt.json") }));
+  const digest = (file: string, run?: string) => {
+    if (!lstatSync(file).isFile()) throw new Error("Invalid rehearsal file");
+    const bytes = readFileSync(file);
+    if (run && JSON.parse(bytes.toString("utf8")).run_id !== run) throw new Error("The original worker receipt changed.");
+    return createHash("sha256").update(bytes).digest("hex");
+  };
+  const take = () => entries.map(e => {
+    const { pin, workerDir, sourceDir, forge, record } = e, host = workers.get(pin.name)?.host;
+    if (!host || host !== forge.adapter || host.system !== "stand-in" || host.standIn !== true ||
+        !isAbsolute(forge.bare) || forge.bare !== pin.origin || !host.owns(pin.origin) || !lstatSync(forge.bare).isDirectory() ||
+        !isAbsolute(workerDir) || !isAbsolute(sourceDir) || workerDir === sourceDir ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(e.run) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(e.head) ||
+        ![e.branch,e.base].every(ref => /^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(ref)) ||
+        pin.app !== STAND_IN_APP_ID) throw new Error("Only dedicated local stand-ins can rehearse a merge.");
+    const journal = readShipJournal(record), records = readRecords(record);
+    if (!journal.complete || !journal.lines.length || records.unreadable) throw new Error("Incomplete worker history");
+    const [branch_tip, base_tip] = git(forge.bare, "rev-parse", "refs/heads/"+e.branch, "refs/heads/"+e.base).split("\n");
+    const accepted = records[0];
+    if (accepted?.done.includes(mayKey(accepted))) {
+      const base = accepted.customer_base ?? (accepted.merge_commit ? git(forge.bare,"rev-parse",accepted.merge_commit+"^1") : base_tip);
+      if (!base || accepted.head !== e.head || customerHold(workerDir, base, e.head, accepted.customer_pin, env))
+        throw new Error("The workspace customer checks could not be confirmed.");
+    }
+    if (!branch_tip || !base_tip) throw new Error("No local tips");
+    return { records, branch_tip, base_tip, receipt_file_sha256: digest(e.receipt, e.run), lines: journal.lines,
+      files: [forge.file, shipFile(record), join(workerDir,".git","config"), join(sourceDir,".git","config"),
+        join(workerDir,".loki","policies.json")].map(file => digest(file)), pin };
+  });
+  const snapshot = () => {
+    try { return createHash("sha256").update(JSON.stringify(take())).digest("hex"); }
+    catch { return ""; }
+  };
+  const observe = async (): Promise<ProgramPull[]> => {
+    try {
+      const view = take(), rows: ProgramPull[] = [];
+      for (const [i, e] of entries.entries()) {
+        const { forge, workerDir, pin, base } = e, host = forge.adapter;
+        const { records, branch_tip, base_tip, receipt_file_sha256, lines } = view[i]!;
+        const repo = repoId(workerDir).key, pinnedOrigin = originOf(workerDir);
+        if (repo !== pin.repo || pinnedOrigin !== "https://" + repo + ".git" || originOf(e.sourceDir) !== pin.origin ||
+            ![workerDir,e.sourceDir].every(dir => tryGit(dir,"remote","get-url","--all","origin") === pin.origin &&
+              tryGit(dir,"remote","get-url","--push","--all","origin") === pin.origin &&
+              tryGit(dir,"config","--get","protocol.allow") === "never" && tryGit(dir,"config","--get","protocol.file.allow") === "always")) return [];
+        const ask = { repoDir: workerDir, pinnedOrigin, env };
+        const pr = await host.mergeState({ ...ask, change: pin.change });
+        const data = forge.read(), c = data.changes[0];
+        if (!pr.ok || !c || data.changes.length !== 1 || c.id !== pin.change || c.branch !== e.branch || c.head !== e.head ||
+            c.base !== base || c.state !== pr.value.state || data.checks[c.id] !== "green") return [];
+        const status = rehearsalStatuses(data, e, c.state === "merged");
+        if (!status || !status.complete) return [];
+        const r = records[0], category = r?.category ?? "code", on = deliverState(workerDir, env);
+        const rules = await localRules(ask, host, r?.category ? r : { repo, base, category });
+        const tree = (commit: string) => git(forge.bare,"rev-parse",commit+"^{tree}");
+        rows.push({ ...pr.value, pin: { ...pin }, repo, origin: forge.bare, change: c.id, url: "stand-in://" + c.id,
+          branch: c.branch, base: pr.value.base ?? null, armed: pr.value.armed === true, base_tip, branch_tip,
+          parents: git(forge.bare,"rev-list","--parents","-n1",base_tip).split(" ").slice(1),
+          tree: tree(base_tip), head_tree: tree(e.head), receipt_file_sha256, merge_only: on.on && on.targets.length === 0,
+          strict: rules.ok && rules.value.requires_status && rules.value.auto_merge, trusted_app: trustedApp(workerDir,category,env),
+          status_app: status.app, records, arms: lines.filter(l => l.kind === "deliver" && (l.data["act"] === "arm" || l.data["act"] === "disarm")) });
+      }
+      return rows;
+    } catch { return []; }
+  };
+  return { observe, snapshot, workers } satisfies LocalRehearsal;
+}
+
+
+/** Local workspace coordinator. A trusted fixture supplies the file-only host and its observations.
+ * Reconstruct the next turn from the signed workspace and the saved per-service records every time.
+ * An admission creates one row. An advance performs at most one worker step. The host owns the merge. */
+export async function rehearseMergePass(home: string, ask: { program: string; composite_sha256: string },
+    local: LocalRehearsal,
+    mode: "plan" | "admit" | "advance", env: NodeJS.ProcessEnv): Promise<ReturnType<typeof programMergeTurn>> {
+  const held = (why: string) => ({ kind: "held" as const, why });
+  const { readProgramBuilds } = await import("./program_deploy.ts");
+  const read = async () => {
+    const proof = await readProgramBuilds(home, { ...ask, require_workspace_digest: true }, env);
+    const stamp = local.snapshot(), pulls = await local.observe();
+    const decide = () => programMergeTurn(proof, ask.composite_sha256, proof.workspace ? proof.workspace.hold() : SHARED_PASS, pulls);
+    const current = () => /^[a-f0-9]{64}$/.test(stamp) && stamp === local.snapshot() && !proof.workspace?.hold();
+    return { current, pulls, decide };
+  };
+  try {
+    if ([...local.workers.values()].some(w => !w.host.standIn || w.host.system !== "stand-in")) return held("Use only local rehearsal workers.");
+    const view = await read(), turn = view.decide();
+    if (turn.kind === "held") return turn;
+    const fileOnly = (p: ProgramPull) => {
+      const worker = local.workers.get(p.pin.name);
+      return !!worker && isAbsolute(p.origin) &&
+        p.url === "stand-in://" + p.change && worker.host.owns(p.origin) && repoId(worker.dir).key === p.repo &&
+        tryGit(worker.dir, "remote", "get-url", "origin") === p.origin && tryGit(worker.dir, "config", "protocol.allow") === "never";
+    };
+    if (local.workers.size !== view.pulls.length || !view.pulls.every(fileOnly)) return held("Use a dedicated local host for every service.");
+    if (!view.current()) return held(SHARED_PASS);
+    if (turn.kind === "complete" || turn.kind === "wait" || mode === "plan" || (mode === "admit" && turn.kind !== "open")) return turn;
+    const { host, dir } = local.workers.get(turn.name)!, pull = view.pulls.find(p => p.pin.name === turn.name)!;
+    const record = shipRecordDir(dir, env), leave = claimPass(record);
+    if (!leave) return held("Another delivery pass is running.");
+    try {
+      const rows = readRecords(record), before = rows[0];
+      if (rows.unreadable || !isDeepStrictEqual(rows, pull.records) || !view.current()) return held(SHARED_PASS);
+      if (turn.kind === "open") {
+        if (mode !== "admit" || rows.length) return held("Admit this pull request before advancing.");
+        const act = actAt(placeOf(dir, env), turn.head);
+        if (act.ids.run !== turn.run) return held(SHARED_PASS);
+        const ids: ProgramActIds = { ...act.ids, goal: ask.program, composite_sha256: ask.composite_sha256, github_app_id: pull.pin.app, repo: pull.repo };
+        if (!view.current()) return held(SHARED_PASS);
+        writeRecord(record, newRecord({ repo: pull.repo, change: turn.change, pr_url: pull.url, branch: turn.branch, base: turn.base,
+          title: turn.name, head: turn.head, run_id: turn.run, ids, trace_id: act.trace_id, targets: [], now: new Date() }), "create");
+        return turn;
+      }
+      if (mode !== "advance" || !before || !sharedRecord(before)) return held(SHARED_PASS);
+      // A persisted unfinished intent is never accepted. Only this step can temporarily own a single in-flight write.
+      const check = async (act: "arm" | "post_answer", head: string): Promise<void> => {
+        const fresh = await read(), p = fresh.pulls.find(x => x.pin.name === turn.name), row = p?.records[0];
+        const key = (act === "arm" ? "arm:" + head : "post_answer:" + head + ":" + before.answers) + ":" + before.steps.length;
+        if (!row || !p || head !== turn.head || row.intent?.act !== act || row.intent.key !== key ||
+            !isDeepStrictEqual({ ...row, intent: null }, before)) throw new Error(SHARED_PASS);
+        if (act === "arm" && await historyHold(dir, before.category, env)) throw new Error(SHARED_PASS);
+        p.records[0] = before;
+        if (!fresh.pulls.every(fileOnly) || !isDeepStrictEqual(fresh.decide(), turn) || !fresh.current()) throw new Error(SHARED_PASS);
+      };
+      const deps = localDeps(dir, { ...env, GIT_ALLOW_PROTOCOL: "file" }, { ...host,
+        setStatus: async a => { await check("post_answer", a.sha); return host.setStatus(a); },
+        armMerge: async a => { await check("arm", a.head); return host.armMerge(a); },
+      });
+      const after = await step(before, { ...deps, answer: async () => never("The reviewed change must be rebuilt.") });
+      return after.waits || after.intent ? held(after.waits || SHARED_PASS) : turn;
+    } finally { leave(); }
+  } catch { return held(SHARED_PASS); }
+}
+
+/** One pass at a time per repository; each record that has not ended gets one step. */
+export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process.env, host = codeHost(originOf(repoDir), env)): Promise<{ ok: boolean; say: string; steps: PassStep[] }> {
+  const record = shipRecordDir(repoDir, env);
+  const initial = readRecords(record);
+  if (initial.unreadable && (!initial.length || deliverState(repoDir, env).on)) return { ok: false, say: UNREADABLE_DELIVERIES, steps: [] };
+  const leave = claimPass(record);
+  if (!leave) return { ok: false, say: "Another delivery pass of this repository is running.", steps: [] };
   const steps: PassStep[] = [];
   const failed: string[] = [];
   try {
+    if (deliverState(repoDir, env).on && readRecords(record).some(sharedRecord))
+      return { ok: false, say: SHARED_PASS, steps: [] };
     await endLeftClones(join(record, "deliver", "address")); // of a pass whose process died
-    const real = localDeps(repoDir, env);
+    const real = localDeps(repoDir, env, host);
     const deps: DeliverDeps = { ...real, journeys: liveNowAndThen(repoDir, env, record, real.journeys) };
     if (deps.state().on) {
-      const why = await takeIn(repoDir, env, record);
+      const why = await takeIn(repoDir, env, record, host);
       if (why) failed.push(`The open pull requests could not be read: ${why}`);
     }
+    // A damaged queue cannot authorize new work. With delivery off, keep retrying known disarms.
+    const pending = (): DeliveryRecord[] => {
+      const rows = readRecords(record);
+      if (deps.state().on && rows.some(sharedRecord)) {
+        if (!failed.includes(SHARED_PASS)) failed.push(SHARED_PASS);
+        return [];
+      }
+      if (!rows.unreadable) return rows;
+      if (!failed.some((s) => s.includes(UNREADABLE_DELIVERIES))) failed.push(UNREADABLE_DELIVERIES);
+      return deps.state().on ? [] : rows.filter(mayBeArmed);
+    };
     const named = (after: DeliveryRecord, before: number): PassStep[] => after.steps.slice(before).map((s) => ({ ...s, change: after.change, pr_url: after.pr_url }));
-    for (const r of readRecords(record)) {
+    for (const r of pending()) {
       if (!r.intent?.press || pressLive(r.intent)) continue; // a person's undo whose process died is finished first
       try {
         const got = await undoStep(repoDir, env, { change: r.change, n: r.intent.press.n, by: r.intent.press.by, finish: true });
@@ -882,9 +1207,9 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
       }
     }
     // the change merged last goes first: it is the one that speaks about what is live
-    const due = inTurn(readRecords(record).filter((x) => !ended(x)), Date.now()).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at)).map((x) => x.change);
+    const due = inTurn(pending().filter((x) => !ended(x)), Date.now()).sort((a, b) => (b.merged_at ?? "").localeCompare(a.merged_at ?? "") || a.opened_at.localeCompare(b.opened_at)).map((x) => x.change);
     for (const change of due) {
-      const r = readRecords(record).find((x) => x.change === change); // read again: a pass is long, and a person may have undone it meanwhile
+      const r = pending().find((x) => x.change === change); // read again: a pass is long, and a person may have undone it meanwhile
       if (!r || ended(r) || r.intent?.press) continue;
       const before = r.steps.length;
       try {
@@ -896,15 +1221,15 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
     }
     await sendShip([record], env);
   } finally {
-    rmSync(lock, { force: true });
+    leave();
   }
   return { ok: failed.length === 0, say: failed.join(" ") || (steps.length ? `${steps.length} step(s) were taken.` : "Nothing was due."), steps };
 }
 
-export interface DeliveryChangeView { change: string; pr_url: string; title: string; state: DeliverStateName; say: string; waits: string | null; run_id: string | null; trace_id: string | null; steps: (DeliverStep & { can_undo: boolean })[] }
-export interface DeliveryView { repo: string; state: DeliverState; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; /** a journey fails on what is live: the change that says so, and the step whose undo takes it back */ failing: { change: string; pr_url: string; at: string; say: string; step: number | null }[]; can: ("on" | "off")[] }
+export interface DeliveryChangeView { change: string; pr_url: string; title: string; state: DeliverStateName; say: string; waits: string | null; run_id: string | null; trace_id: string | null; head?: string | null; armed_head?: string | null; merge_commit?: string | null; merged_at?: string | null; live_at?: string | null; rehearsal?: boolean; steps: (DeliverStep & { can_undo: boolean })[] }
+export interface DeliveryView { unreadable?: number; repo: string; state: DeliverState; available_targets?: { name: string; target_sha256: string; rehearsal: boolean }[]; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; target_sha256?: string; rehearsal?: boolean; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; /** a journey fails on what is live: the change that says so, and the step whose undo takes it back */ failing: { change: string; pr_url: string; at: string; say: string; step: number | null }[]; can: ("on" | "off")[] }
 /** What delivery asks of a person, read from this machine alone: no code host and no cost of past runs. */
-export type DeliveryAsks = Pick<DeliveryView, "repo" | "state" | "say" | "changes" | "batches" | "taken_back" | "failing" | "can">;
+export type DeliveryAsks = Pick<DeliveryView, "unreadable" | "repo" | "state" | "available_targets" | "say" | "changes" | "batches" | "taken_back" | "failing" | "can">;
 
 export const WILL: readonly string[] = [
   "Answer review comments and failed checks on the pull requests Loki opened, and keep their branches up to date.",
@@ -964,26 +1289,33 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
   const state = deliverState(repoDir, env);
   const records = readRecords(record).sort((a, b) => b.opened_at.localeCompare(a.opened_at));
   const answered = answeredFor(repoDir, env);
+  // Unreadable policy omits the list. An empty list is an explicit, readable repository with no destinations.
+  let available: DeliveryView["available_targets"];
+  try {
+    available = productionPolicy(repoDir).targets.map((t) => ({ name: t.name, target_sha256: yesTo(t).setup, rehearsal: t.provider === "rehearsal" }));
+  } catch { /* the operator must repair the policy before enabling delivery */ }
   let batches: DeliveryView["batches"] = [];
   const waiting = records.filter((r) => r.state === "waiting_for_yes");
-  if (waiting.length) {
+  if (state.on && !records.unreadable && waiting.length) {
     const p = placeOf(repoDir, env);
     // only what a yes would put live: this target has a production, staging runs the build and is healthy, and the build holds the change
-    batches = p.policy.targets.filter((t) => t.environments.includes("production")).flatMap((t) => {
+    batches = p.policy.targets.filter((t) => state.targets.includes(t.name) && t.environments.includes("production")).flatMap((t) => {
       const there = thereIn(p, t, "staging");
       if (there?.state !== "live" || !there.healthy || !there.commit) return [];
       const changes = waiting.filter((r) => r.targets.includes(t.name) && r.merge_commit !== null && !r.done.includes(`deploy_production:${t.name}:${r.merge_commit}`) && carries(repoDir, there, r.merge_commit)).map((r) => r.change);
-      return changes.length ? [{ target: t.name, commit: there.commit, changes, approvers: p.policy.approvers.map((x) => x.name), say: changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
+      return changes.length ? [{ target: t.name, commit: there.commit, target_sha256: yesTo(t).setup, rehearsal: there.rehearsal, changes, approvers: p.policy.approvers.map((x) => x.name), say: there.rehearsal ? `The staging rehearsal of ${t.name} passed. A named approval is required for the production rehearsal.` : changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
     });
   }
   return {
     repo: repoId(repoDir).key,
     state,
-    say: deliverSay(repoDir, env),
-    changes: records.map((r) => ({ change: r.change, pr_url: r.pr_url, title: r.title, state: r.state, say: stateSay(r), waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, steps: r.steps.map((s) => ({ ...s, can_undo: !s.undone && undoOf(r, s.n) !== null })) })),
+    say: deliverSay(repoDir, env) + (records.unreadable ? " " + UNREADABLE_DELIVERIES : ""),
+    ...(records.unreadable ? { unreadable: records.unreadable } : {}),
+    ...(available ? { available_targets: available } : {}),
+    changes: records.map((r) => ({ change: r.change, pr_url: r.pr_url, title: r.title, state: r.state, say: stateSay(r), waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, head: r.head, armed_head: r.armed_head, merge_commit: r.merge_commit, merged_at: r.merged_at, live_at: r.live_at, rehearsal: rehearsalOnly(r), steps: r.steps.map((s) => ({ ...s, can_undo: !s.undone && undoOf(r, s.n) !== null })) })),
     batches,
     taken_back: records.filter((r) => r.state === "taken_back" || notAllBack({ state: r.state, say: r.waits })).map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(record, r.change), answered: (r.state === "taken_back" && !!r.steps.at(-1)?.by) /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
     failing: records.flatMap((r) => { const f = liveFails(r); return f ? [{ change: r.change, pr_url: r.pr_url, ...f, merged_at: r.merged_at ?? "" }] : []; }).sort((a, b) => b.merged_at.localeCompare(a.merged_at)).slice(0, 1).map(({ merged_at: _, ...f }) => f),
-    can: state.on ? ["off"] : ["on"],
+    can: state.on ? ["off"] : records.unreadable ? [] : ["on"],
   };
 }

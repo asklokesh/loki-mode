@@ -3,7 +3,7 @@
 // lib/data.ts useWorkIndex); this file only draws it. The whole view lives in the address (WORK_QUERY_KEYS): filters, sort, columns and the table switch.
 // GET /v1/work takes one state, so Needs you is two reads (waiting, then ready), joined in that order.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ackWork, getViews, getWorkCsv, ownsHub, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkSort } from "../api";
+import { ackWork, downloadWorkCsv, getViews, ownsHub, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkSort } from "../api";
 import { ageText, AsOf, Bar, countText, durText, Empty, Loading, Money, Note, NotAllowed, Person, proofSay, proofWord, Quiet, RepoName, STATE_WORD, StillReading, Tag, Time } from "./Status";
 import { LabelWord, StateWord } from "./LabelWord";
 import { Mark } from "./Mark";
@@ -65,12 +65,6 @@ export const goalSummary = (g: GoalRow) => ({ state: GOAL_STATE[g.bucket], mark:
 const sealOf = (i: WorkItem) => <Mark state={workState(i)} label={i.proof?.label} proven={i.proof?.proven} total={i.proof?.total} />;
 const labelOf = (i: WorkItem) => <LabelWord label={i.proof?.label} proven={i.proof?.proven} total={i.proof?.total} />;
 
-/** One file of every row of the list. Two states are two reads: the file is made only when both answered, under one header line. */
-async function saveCsv(q: WorkIndexQuery, states: readonly (PieceState | "all")[]): Promise<void> {
-  const [first, ...rest] = await Promise.all(states.map((state) => getWorkCsv({ ...q, state })));
-  const url = URL.createObjectURL(new Blob([first!, ...rest.map((t) => t.slice(t.indexOf("\n") + 1))], { type: "text/csv" }));
-  try { const a = document.createElement("a"); a.href = url; a.download = "work.csv"; document.body.appendChild(a); a.click(); a.remove(); } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-}
 const said = (e: unknown): string => (e instanceof Error && e.message ? e.message : "It did not work.");
 const sameView = (a: string, b: string): boolean => {
   const split = (h: string): [string, string] => { const [p, q = ""] = h.split("?"), sp = new URLSearchParams(q); sp.delete("open"); sp.sort(); return [p!, sp.toString()]; };
@@ -221,7 +215,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const views = saved.map((v) => { const l = viewLink(v); return { id: v.id, label: l.label, href: l.href }; });
   const current = views.find((v) => sameView(v.href, here));
   const copyLink = (): void => { void copyText(location.href); };
-  const exporter = (): void => { saveCsv(ask, states).then(() => toast({ text: "Saved a CSV with every row of this list" }), (e) => toast({ text: said(e), error: true })); };
+  const exporter = (): void => { downloadWorkCsv(ask, states).then(() => toast({ text: "Saved a CSV with every row of this list" }), (e) => toast({ text: said(e), error: true })); };
   const sortBy = (k: string): void => { const s = SORT_OF[k]; if (s) put(s === sort ? { dir: dir === "desc" ? "asc" : "desc" } : { sort: s, dir: "desc" }); };
 
   const chosen = rows.filter((r) => r.item && sel.has(r.id)).map((r) => r.item!), waiting = chosen.filter((i) => workState(i) === "waiting");
@@ -240,7 +234,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
         search={{ value: qText, onChange: setQText }}
         right={<>
           <Checkbox label="Table view" checked={table} onChange={(on) => put({ table: on ? "1" : null }, true)} />
-          <a href={href.state("recurring")}>Recurring work</a>
+          <Button kind="plain" href={href.state("recurring")}>Recurring work</Button>
           {table ? <><ColumnsMenu columns={[{ key: "repo", label: "Repository", on: show("repo") }, { key: "proof", label: "Proof", on: show("proof") }, { key: "by", label: "Asked by", on: show("by") }, { key: "cost", label: "Cost", on: show("cost") }, ...OPTIONAL.map(([key, label]) => ({ key, label, on: show(key) }))]} onToggle={choose} /><Button kind="plain" icon="get" onClick={exporter}>Export</Button></> : null}
         </>} />;
 

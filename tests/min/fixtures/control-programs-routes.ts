@@ -48,7 +48,7 @@ const LOG = join(T, "asked.log"), BIN = join(T, "loki-stub");
 writeFileSync(BIN, `#!/bin/sh\necho "+ $PWD $*" >> "${LOG}"\necho "$LOKI_TELEMETRY_DISABLED" > usage-off\n[ -f wait ] && sleep "$(cat wait)"\n[ -f said ] && cat said >&2\n[ -f answer.txt ] && cat answer.txt\necho "- $PWD" >> "${LOG}"\n[ -f code ] && exit "$(cat code)"\nexit 0\n`); chmodSync(BIN, 0o755);
 const REAL = join(T, "loki-real"); writeFileSync(REAL, `#!/bin/sh\nexec bun --no-env-file --config=/dev/null "${join(LK, "cli.ts")}" "$@"\n`); chmodSync(REAL, 0o755);
 const asked = (): string[] => (existsSync(LOG) ? readFileSync(LOG, "utf8").split("\n").filter(Boolean) : []);
-const register = (dirs: string[]) => writeFileSync(join(T, "home", ".loki", "dashboard", "projects.json"), JSON.stringify({ projects: Object.fromEntries(dirs.map((d, i) => [`p${i}`, { path: d }])) }));
+const register = (dirs: string[], home = join(T, "home")) => writeFileSync(join(home, ".loki", "dashboard", "projects.json"), JSON.stringify({ projects: Object.fromEntries(dirs.map((d, i) => [`p${i}`, { path: d }])) }));
 const folder = (path: string): string => { const d = join(T, "work", path); mkdirSync(d, { recursive: true }); execFileSync("git", ["init", "-q", d]); return d; };
 const GOAL = "Give every list page a filter. Keep the choice after a reload.";
 type Prog = { path: string; rec: any };
@@ -123,6 +123,113 @@ await leg("P2 a folder with no goal is left out and not asked; one that fails is
   writeFileSync(join(odd, "wait"), "5"); const at = Date.now(), slow = await P.askStatus(BIN, odd, 300);
   ok(Date.now() - at < 3000 && /did not answer there within/.test(slow.why), `a folder that never answers ends at the limit: ${JSON.stringify(slow)}`);
   t.close(); t2.close();
+});
+
+await leg("P3w workspace observations require this goal, current checkouts, signature and all child receipts", async () => {
+  const { createHash } = await import("node:crypto");
+  const { sealProgramComposite } = await import(join(LK, "util/composite_seal.ts"));
+  const { workspaceOf } = await import(join(LK, "plan/orders.ts"));
+  const d = folder("joint/api"), other = folder("joint/web"), p = goalIn(d, "Verify the API and web together.");
+  // Reading a workspace records its checkout for later Hub sessions. Keep that registry private to this leg.
+  const home = join(T, "workspace-home"), before = process.env.HOME!;
+  mkdirSync(join(home, ".loki", "dashboard"), { recursive: true });
+  register([d], home);
+  process.env.HOME = home;
+  let t: App | undefined;
+  try {
+    const hub = t = mk();
+    const file = join(d, "loki.yml"), config = `workspaces:
+  shop:
+    repos:
+      - {repo: acme/api, path: .}
+      - {repo: acme/web, path: ../web}
+    integration:
+      proof:
+        script: check.sh
+        assertion: private assertion
+        essential: [acme/api, acme/web]
+`;
+    const script = 'if [ -f api ] && [ -f "$LOKI_WS_DIR_ACME_WEB/web" ]; then echo "PASS private assertion"; else echo "FAIL private assertion"; exit 1; fi\n';
+    writeFileSync(file, config); writeFileSync(join(d, "check.sh"), script);
+    const member = (dir: string, key: string, name: string) => {
+      const git = (...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], { encoding: "utf8" }).trim();
+      if (key === ".") git("add", "loki.yml", "check.sh");
+      git("commit", "-qm", "base", "--allow-empty");
+      const base = git("rev-parse", "HEAD");
+      git("branch", "-M", "main"); git("checkout", "-qb", "feature");
+      writeFileSync(join(dir, name), "present"); git("add", name); git("commit", "-qm", "change");
+      return { id: `acme/${name}`, key, base, head: git("rev-parse", "HEAD") };
+    };
+    const members = [member(d, ".", "api"), member(other, "web", "web")];
+    const ws = workspaceOf(d, process.env, "shop"), { revision } = ws;
+    const saved = { name: "shop", home: "acme/api", revision, members: { web: "acme/web" } };
+    const recorded = ({ head, base }: typeof members[number]) => ({ branch: "feature", base_branch: "main", label_on: { base, tree: head } });
+    const parts = Object.fromEntries(members.map(({ key, head }, i) => [`p${i + 1}`, {
+      state: "done", repo: key, result: { verdict: "VERIFIED", head_sha: head },
+    }]));
+    edit(p, { ...recorded(members[0]!), workspace: saved, repos: { web: { path: other, ...recorded(members[1]!) } }, complete: true, waves: [{ parts }] });
+    says(d, p, { workspace_checks: { checked: true, observations: ["unsigned"] } });
+    const get = async () => {
+      const r = await call(hub, "GET", `/v1/programs/${p.id}`);
+      eq(r.status, 200, r.text.slice(0, 160));
+      return r.json.workspace_checks;
+    };
+    const absent = async (why: string) => {
+      const c = await get(); eq([c?.checked, !!c?.held, c?.observations], [false, true, undefined], why);
+    };
+    await absent("no statement or unsigned status");
+    const root = join(d, ".loki", "milestones", `${p.id}.composite`), signed = join(root, "composite.json");
+    mkdirSync(join(root, "receipts"), { recursive: true });
+    const proof = { candidates: [{ id: "test.ts", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] };
+    const steps = members.map(({ key, head }, i) => {
+      const part = `p${i + 1}`, receipt = `receipts/${part}.json`, bytes = JSON.stringify({ verdict: "VERIFIED", head_sha: head, proof });
+      writeFileSync(join(root, receipt), bytes);
+      return { name: key, title: key, origin: null, branch: "feature", base: "main", head, label: "VERIFIED", owners: [], proofs: [{ part, phase: null, verdict: "VERIFIED", proof, receipt, receipt_sha256: createHash("sha256").update(bytes).digest("hex") }] };
+    });
+    // Use actual detached trees and command output. Old synthetic hashes cannot attest to an assertion.
+    const { verifyWorkspace } = await import(join(LK, "plan/integrate.ts"));
+    const checked = await verifyWorkspace(ws, members.map((m, i) => ({ ...m, dir: i === 0 ? d : other })),
+      join(T, "check"), async (cwd: string, cmd: string) => {
+        const r = Bun.spawnSync(["sh", "-c", cmd], { cwd });
+        return { stdout: r.stdout.toString(), stderr: r.stderr.toString(), exitCode: r.exitCode };
+      });
+    eq(checked.check?.exitCode, 0, checked.evidence.held ?? "joint check");
+    const workspace = { ...checked.evidence, pull_requests: false, goal_verdict: "VERIFIED" };
+    const phases = workspace.observations;
+    eq(phases.map((x: any) => x.phase), ["base", "final", "without", "without"], "all observations");
+    edit(p, { workspace_result: workspace });
+    const seal = (change: object = {}) => sealProgramComposite({ run_id: `prog-${p.id}`, goal_sha256: p.rec.spec_sha256, steps, rollback_order: ["web", "."], calls: [], interface_tests: [], workspace, ...change });
+    const save = (statement: object) => writeFileSync(signed, JSON.stringify(statement));
+    const valid = seal(); save(valid);
+    const c = await get();
+    eq([c?.checked, c?.held, c?.members?.length, c?.observations?.map((r: any) => r.commits)], [true, null, 2, phases.map((r: any) => r.commits)], `signed record ${JSON.stringify(c)}`);
+    ok(!/private assertion|jwt|output_sha256|receipt|\.loki\//.test(JSON.stringify(c)), "no private evidence leaks");
+    const sequence = P.workspaceObservations({ ...workspace, members: [{ ...members[0], expanded: "f".repeat(40) }, members[1]],
+      observations: [undefined, ".", "web", "home~contract", "home~contract", "web", ".", "unknown"].map((step, i) =>
+        ({ ...phases[1], phase: i < 4 ? "forward" : "reverse", step, output: "private" })) });
+    eq(sequence.map((r: any) => [r.service, r.change]), [[null, null], ["acme/api", "expand"], ["acme/web", "update"], ["acme/api", "retire"],
+      ["acme/api", "retire"], ["acme/web", "update"], ["acme/api", "expand"], [null, null]], "signed transition labels");
+    ok(!/private|~contract|output|unknown/.test(JSON.stringify(sequence)), "only known service names and roles leave the Hub");
+    const why = "the base did not fail the named assertion";
+    const held = { ...workspace, held: why, goal_verdict: "NOT_PROVEN" };
+    save(seal({ workspace: held }));
+    await absent("signed hold does not match active record");
+    edit(p, { workspace_result: held });
+    eq((await get()).held, why, "signed hold");
+    const { readProgramBuilds } = await import(join(LK, "ship/program_deploy.ts"));
+    ok((await readProgramBuilds(d, { program: p.id }, process.env)).refused.length > 0, "held review cannot authorize delivery");
+    writeFileSync(file, config + "# changed after the hold\n");
+    await absent("a stale hold is not a current diagnosis");
+    writeFileSync(file, config);
+    edit(p, { workspace_result: workspace });
+    save({ ...valid, workspace: { ...workspace, observations: [] } }); await absent("changed bytes");
+    save({ ...valid, verification: null }); await absent("unsigned");
+    save(seal({ goal_sha256: "e".repeat(64) })); await absent("other goal");
+    save(seal({ run_id: "prog-other" })); await absent("other run");
+    save(valid); edit(p, { workspace: { ...saved, home: "acme/other" } }); await absent("different members");
+    edit(p, { workspace: saved }); writeFileSync(file, config + "# edited\n"); await absent("changed configuration");
+    writeFileSync(file, config); rmSync(join(root, "receipts/p1.json")); await absent("missing child receipt");
+  } finally { process.env.HOME = before; t?.close(); }
 });
 
 await leg("P3 one goal: a part's run is the Hub's own row, found by the run's id, and null when the Hub has none", async () => {

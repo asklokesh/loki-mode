@@ -30,6 +30,8 @@ export interface WideItem {
   placed_by: Who;
   /** One line; for "unread" the cause. */
   reason: string;
+  /** An automatic exclusion to restore only when its last selected dependency is withdrawn. */
+  out_before_review?: { reason: string; sampled: boolean };
   /** At most 20 are kept; hits_total says how many were found. */
   hits: Hit[];
   hits_total: number;

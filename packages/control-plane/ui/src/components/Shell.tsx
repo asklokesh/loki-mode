@@ -30,7 +30,7 @@ export function PartOfGoal({ changeId, link = true }: { changeId: string | null 
   return link ? <a className="lk-link" href={href.goal(id)}>Part of a long goal</a> : <span>Part of a long goal</span>;
 }
 /** What came of an action (lib/data.ts useAct); nothing before there is any. */
-export const Said = ({ said }: { said: SaidOf }) => (said ? <Note tone={said.bad ? "bad" : "ok"}>{said.t}</Note> : null);
+export const Said = ({ said }: { said: SaidOf }) => (said ? <Note tone={said.bad ? "bad" : said.warn ? "warn" : "ok"}>{said.t}</Note> : null);
 /** A sentence that names a command between backticks: the command is drawn as one. */
 export const Say = ({ text }: { text: string }) => <>{text.split("`").map((s, i) => (i % 2 ? <span key={i} className="lk-mono">{s}</span> : s))}</>;
 

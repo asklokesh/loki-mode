@@ -54,7 +54,7 @@ SPEC_EXIT_OK=0
 SPEC_EXIT_DRIFT=1
 SPEC_EXIT_USAGE=2
 SPEC_EXIT_ERROR=3
-SPEC_SCHEMA_VERSION="1.0"
+SPEC_SCHEMA_VERSION="1.1"
 
 SPEC_DIR_DEFAULT=".loki/spec"
 SPEC_LOCK_NAME="spec.lock"
@@ -114,14 +114,18 @@ spec_resolve_source() {
 # ---------------------------------------------------------------------------
 spec_parse_requirements_json() {
     local spec_path="$1"
-    _SPEC_PARSE_PATH="$spec_path" python3 - <<'PYEOF'
+    _SPEC_PARSE_PATH="$spec_path" python3 -I - <<'PYEOF'
 import hashlib, json, os, re, sys
 
 path = os.environ["_SPEC_PARSE_PATH"]
 try:
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        raw = fh.read()
-except OSError as exc:
+    with open(path, "rb") as fh:
+        content = fh.read()
+    raw = content.decode("utf-8")
+    if not raw.strip() or any(ord(c) < 32 for c in path):
+        raise ValueError("empty spec or invalid source path")
+    source_sha256 = hashlib.sha256(content).hexdigest()
+except (OSError, ValueError) as exc:
     sys.stderr.write("spec parse: cannot read %s: %s\n" % (path, exc))
     sys.exit(3)
 
@@ -234,7 +238,7 @@ if _contract_ops:
             "line": 0,
             "content_hash": _h,
         })
-    json.dump({"requirements": _out}, sys.stdout, indent=2)
+    json.dump({"source_sha256": source_sha256, "requirements": _out}, sys.stdout, indent=2)
     sys.stdout.write("\n")
     sys.exit(0)
 
@@ -308,7 +312,7 @@ for idx, r in enumerate(reqs):
         "content_hash": h,
     })
 
-json.dump({"requirements": out}, sys.stdout, indent=2)
+json.dump({"source_sha256": source_sha256, "requirements": out}, sys.stdout, indent=2)
 sys.stdout.write("\n")
 PYEOF
 }
@@ -321,10 +325,22 @@ PYEOF
 # `sync` is `lock` with a flag recorded in the lock so the artifact carries the
 # human-review intent (Panel B: sync is an explicit human action).
 # ---------------------------------------------------------------------------
+# Keep the source, reviewed lock and generated report distinct.
+_spec_check_output() {
+    local dest="$1"
+    if [ -L "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; } ||
+       [ "$dest" -ef "$2" ] || [ "$dest" -ef "$3" ] || [ "$2" -ef "$3" ]; then
+        _spec_err "the spec, lock and report need separate regular files"
+        return "$SPEC_EXIT_ERROR"
+    fi
+}
+
 spec_do_lock() {
     local spec_path="$1"
     local out_dir="$2"
     local origin="$3"   # "lock" or "sync"
+
+    _spec_check_output "$out_dir/$SPEC_LOCK_NAME" "$spec_path" "$out_dir/$SPEC_DRIFT_REPORT_NAME" || return "$SPEC_EXIT_ERROR"
 
     local req_json
     if ! req_json="$(spec_parse_requirements_json "$spec_path")"; then
@@ -360,12 +376,15 @@ spec_do_lock() {
     _SPEC_TOOLVER="$tool_version" \
     _SPEC_SCHEMA="$SPEC_SCHEMA_VERSION" \
     _SPEC_ORIGIN="$origin" \
-    python3 - <<'PYEOF'
+    python3 -I - <<'PYEOF'
 import json, os, sys
 
 req = json.loads(os.environ["_SPEC_REQ_JSON"])
+if len({r["id"] for r in req["requirements"]}) != len(req["requirements"]):
+    sys.exit("Ambiguous requirement identifiers. Give each requirement a distinct name before locking.")
 doc = {
     "schema_version": os.environ["_SPEC_SCHEMA"],
+    "source_sha256": req["source_sha256"],
     "produced_by": {
         "tool": "loki spec",
         "tool_version": os.environ["_SPEC_TOOLVER"],
@@ -389,7 +408,7 @@ PYEOF
     fi
 
     local count
-    count="$(printf '%s' "$req_json" | python3 -c 'import sys,json; print(len(json.load(sys.stdin).get("requirements", [])))' 2>/dev/null || echo "?")"
+    count="$(printf '%s' "$req_json" | python3 -I -c 'import sys,json; print(len(json.load(sys.stdin).get("requirements", [])))' 2>/dev/null || echo "?")"
     local head_label
     if [ "$head_sha" = "no-commits" ] || [ "$head_sha" = "(none)" ]; then
         head_label="$head_sha"
@@ -409,10 +428,63 @@ PYEOF
 # Emits .loki/spec/drift-report.json and a human table. Exit 0 in-sync, 1 drift.
 # The drift signal is the exit code (0 in sync, 1 drift); callers branch on $?.
 # ---------------------------------------------------------------------------
+# A lock owns its source even if another conventional file appeared later.
+# The digest is only for changes between observations. It confers no authority.
+_spec_reference() {
+    local lock="$1" mode="$2" fallback
+    [ -f "$lock" ] && [ ! -L "$lock" ] || return "$SPEC_EXIT_ERROR"
+    fallback="$(spec_resolve_source "" || :)"
+    python3 -I - "$lock" "$mode" "$fallback" <<'PYEOF'
+import hashlib, json, os, re, sys
+
+def unique(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError("duplicate field")
+    return obj
+
+try:
+    with open(sys.argv[1], "rb") as f:
+        data = f.read()
+    lock = json.loads(data, object_pairs_hook=unique)
+    schema = lock["schema_version"]
+    if schema not in ("1.0", "1.1"):
+        raise ValueError("unsupported version")
+    path = lock.get("spec_path", "")
+    if schema == "1.0" and path == "":
+        path = sys.argv[3]
+    if not isinstance(path, str) or not path or any(ord(c) < 32 for c in path):
+        raise ValueError("no source path")
+    sha = r"[0-9a-f]{64}"
+    if schema == "1.1" or "source_sha256" in lock:
+        if not re.fullmatch(sha, lock["source_sha256"]):
+            raise ValueError("invalid source digest")
+    rows = lock["requirements"]
+    if not isinstance(rows, list) or (not rows and "source_sha256" not in lock):
+        raise ValueError("no comparable requirements")
+    ids = set()
+    for row in rows:
+        key = row["id"]
+        if not isinstance(key, str) or not key or key in ids or not re.fullmatch(sha, row["content_hash"]):
+            raise ValueError("invalid or repeated requirement")
+        ids.add(key)
+    if sys.argv[2] == "path":
+        print(path)
+    else:
+        if not os.path.isfile(path):
+            raise ValueError("missing source")
+        with open(path, "rb") as f:
+            source = hashlib.sha256(f.read()).digest()
+        print(hashlib.sha256(hashlib.sha256(data).digest() + source + os.fsencode(path)).hexdigest())
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(3)
+PYEOF
+}
+
 spec_do_status() {
     local spec_path="$1"
     local out_dir="$2"
-    local as_json="$3"   # "true" | "false"
+    local as_json="$3"   # "true" | "false" | "verify"
 
     local lock_file="$out_dir/$SPEC_LOCK_NAME"
     if [ ! -f "$lock_file" ]; then
@@ -428,8 +500,8 @@ spec_do_status() {
 
     # Compute code-changed-since-lock via git diff stat vs the locked HEAD.
     local locked_head code_changed="unknown" diff_files=0 diff_ins=0 diff_del=0
-    locked_head="$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1])).get("locked_head",""))' "$lock_file" 2>/dev/null || echo "")"
-    if [ -n "$locked_head" ] && [ "$locked_head" != "(none)" ] \
+    locked_head="$(python3 -I -c 'import sys,json; print(json.load(open(sys.argv[1])).get("locked_head",""))' "$lock_file" 2>/dev/null || echo "")"
+    if [[ "$locked_head" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] \
        && git rev-parse --is-inside-work-tree >/dev/null 2>&1 \
        && git rev-parse --verify --quiet "$locked_head" >/dev/null 2>&1; then
         local numstat
@@ -449,6 +521,7 @@ spec_do_status() {
     # Diff the requirement maps in Python; emit drift-report.json; print a table
     # to stderr (status human output) and the drift flag to stdout.
     local report_path="$out_dir/$SPEC_DRIFT_REPORT_NAME"
+    _spec_check_output "$report_path" "$spec_path" "$lock_file" || return "$SPEC_EXIT_ERROR"
     local result
     result="$(
         _SPEC_LOCK_FILE="$lock_file" \
@@ -462,7 +535,7 @@ spec_do_status() {
         _SPEC_DIFF_DEL="$diff_del" \
         _SPEC_LOCKED_HEAD="${locked_head:-}" \
         _SPEC_AS_JSON="$as_json" \
-        python3 - <<'PYEOF'
+        python3 -I - <<'PYEOF'
 import json, os, sys
 
 lock = json.load(open(os.environ["_SPEC_LOCK_FILE"], encoding="utf-8"))
@@ -485,7 +558,8 @@ for rid, r in locked.items():
         removed.append(r)
 
 code_changed = os.environ["_SPEC_CODE_CHANGED"]
-drift = bool(added or removed or changed)
+source_changed = "source_sha256" in lock and lock["source_sha256"] != cur["source_sha256"]
+drift = bool(added or removed or changed or source_changed)
 
 report = {
     "schema_version": os.environ["_SPEC_SCHEMA"],
@@ -493,6 +567,7 @@ report = {
     "lock_path": os.environ["_SPEC_LOCK_FILE"],
     "locked_head": os.environ["_SPEC_LOCKED_HEAD"],
     "in_sync": (not drift),
+    "source_changed": source_changed if "source_sha256" in lock else None,
     "drift": drift,
     "code_changed_since_lock": (code_changed == "true"),
     "code_diff_stats": {
@@ -532,6 +607,10 @@ elif code_changed == "false":
 else:
     line("  code:        (could not compare against locked HEAD)")
 line("")
+if source_changed:
+    line("  The contents of the locked file changed.")
+elif "source_sha256" not in lock:
+    line("  Earlier lock. Only named requirements can be compared.")
 line("  ADDED:   %d" % len(added))
 line("  REMOVED: %d" % len(removed))
 line("  CHANGED: %d" % len(changed))
@@ -549,6 +628,11 @@ else:
     line("  Verdict: SPEC-TRUE. Spec and lock agree.")
 line("")
 
+if os.environ["_SPEC_AS_JSON"] == "verify" and drift:
+    summary = "Spec has drifted from its lock. %d added, %d removed, %d changed requirement(s)." % (len(added), len(removed), len(changed))
+    if source_changed:
+        summary += " The full source file changed."
+    print("High\tspec_drift\tdeterministic:loki-spec\t%s\tnull\t%s Review 'loki spec status'." % (report["spec_path"], summary))
 if os.environ["_SPEC_AS_JSON"] == "true":
     # Machine output on stdout when --json requested: the full report plus a
     # trailing DRIFT line the bash caller parses for the exit code.
@@ -568,7 +652,8 @@ PYEOF
     # when --json was requested, then read the drift flag.
     local drift_flag
     drift_flag="$(printf '%s\n' "$result" | grep '^DRIFT=' | tail -1 | cut -d= -f2)"
-    if [ "$as_json" = "true" ]; then
+    case "$drift_flag" in true|false) ;; *) return "$SPEC_EXIT_ERROR" ;; esac
+    if [ "$as_json" = "true" ] || { [ "$as_json" = "verify" ] && [ "$drift_flag" = "true" ]; }; then
         printf '%s\n' "$result" | grep -v '^DRIFT='
     fi
 
@@ -583,74 +668,24 @@ PYEOF
 # ---------------------------------------------------------------------------
 # Verify integration hook.
 #
-# Called by the spec gate of loki verify (loki-ts/src/verify/gates.ts) when .loki/spec/spec.lock exists. Runs the
-# drift check quietly and, on drift, emits ONE SPEC_DRIFT record to stdout in
-# the verify finding TSV shape:
-#     severity \t category \t source \t file \t line \t message
-# Severity is High (-> BLOCKED under verify's default --block-on critical,high).
-# A spec lock is an explicit human declaration that "this spec is the contract"
-# (loki spec lock / sync), so once it exists, real drift is a blocking gate, not
-# a soft concern. Graceful no-op (prints nothing, returns 0) when there is no
-# lock or the spec cannot be resolved, so an unlocked / first-run workflow is
-# never blocked.
-#
-# This function is intentionally side-effect-light for the verify caller: it
-# still writes the drift-report.json (a useful artifact) and never prints to the
-# verify human channel; the BLOCK is delivered purely via the High finding the
-# verify verdict logic consumes.
-# ---------------------------------------------------------------------------
+# Only the current status call may supply evidence. An earlier drift report
+# cannot describe a broken lock, a missing source or a failed comparison.
 spec_verify_hook() {
-    local out_dir="${1:-$SPEC_DIR_DEFAULT}"
+    local out_dir="${1:-$SPEC_DIR_DEFAULT}" spec_path rc=0
     local lock_file="$out_dir/$SPEC_LOCK_NAME"
-    [ -f "$lock_file" ] || return 0
-
-    local spec_path
-    # Prefer the spec path recorded in the lock; fall back to resolution.
-    spec_path="$(python3 -c 'import sys,json; print(json.load(open(sys.argv[1])).get("spec_path",""))' "$lock_file" 2>/dev/null || echo "")"
-    # The lock recorded a spec path but that file is now MISSING (the locked spec
-    # was deleted). That is real drift -- the contract the lock binds no longer
-    # exists -- so emit a High spec_drift finding (blocking, consistent with the
-    # content-drift finding below) instead of silently returning 0. NEVER fall
-    # back to spec_resolve_source here: comparing against a different candidate
-    # file would mask the deletion and attest a spec that is not the locked one.
-    # The empty-spec_path case below is a SEPARATE, legitimate fallback (legacy
-    # locks that never recorded a path).
-    if [ -n "$spec_path" ] && [ ! -f "$spec_path" ]; then
+    spec_path="$(_spec_reference "$lock_file" path)" || return "$SPEC_EXIT_ERROR"
+    if [ ! -f "$spec_path" ]; then
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
             "High" "spec_drift" "deterministic:loki-spec" "$spec_path" "null" \
-            "locked spec file missing: $spec_path (the spec is the contract; restore it or run 'loki spec sync' after review to re-lock against the current spec)"
+            "locked spec file missing: $spec_path. Restore it or review the replacement before running 'loki spec sync'."
         return 0
     fi
-    if [ -z "$spec_path" ]; then
-        spec_path="$(spec_resolve_source "")" || return 0
-    fi
-    [ -n "$spec_path" ] && [ -f "$spec_path" ] || return 0
-
-    # Run status quietly (suppress its human table on stderr). The drift report
-    # JSON it writes is what we read below; its exit code is intentionally
-    # ignored here (we attest, we do not block, in the hook).
-    spec_do_status "$spec_path" "$out_dir" "false" >/dev/null 2>&1 || true
-
-    local report_path="$out_dir/$SPEC_DRIFT_REPORT_NAME"
-    [ -f "$report_path" ] || return 0
-
-    local summary
-    summary="$(python3 - "$report_path" <<'PYEOF' 2>/dev/null || echo ""
-import json, sys
-r = json.load(open(sys.argv[1]))
-if not r.get("drift"):
-    sys.exit(0)
-s = r.get("summary", {})
-print("Spec has drifted from its lock: %d added, %d removed, %d changed requirement(s). The spec is the contract; run 'loki spec status' for detail and 'loki spec sync' to re-lock after review." % (s.get("added", 0), s.get("removed", 0), s.get("changed", 0)))
-PYEOF
-)"
-    [ -n "$summary" ] || return 0
-
-    # Emit one High SPEC_DRIFT finding in the verify TSV shape (blocking under
-    # verify's default --block-on critical,high; only reachable when a lock exists).
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "High" "spec_drift" "deterministic:loki-spec" "$spec_path" "null" "$summary"
-    return 0
+    spec_do_status "$spec_path" "$out_dir" verify 2>/dev/null || rc=$?
+    case "$rc" in
+        "$SPEC_EXIT_OK") _spec_reference "$lock_file" binding ;;
+        "$SPEC_EXIT_DRIFT") return 0 ;;
+        *) return "$SPEC_EXIT_ERROR" ;;
+    esac
 }
 
 # ---------------------------------------------------------------------------
@@ -665,15 +700,13 @@ USAGE:
     loki spec checklist-reset <spec-sha256>
 
 DESCRIPTION:
-    Binds a spec (PRD) to content hashes so drift between the spec and the code
-    is detectable cheaply and deterministically -- no LLM pass required to ask
-    "has the spec gone stale". The lock + drift report are auditable trust
-    artifacts that feed `loki verify`.
+    Detects changes to a reviewed requirements file. Use the drift report to
+    locate edits and check the requested behavior separately.
 
 SUBCOMMANDS:
     lock      Build .loki/spec/spec.lock: a deterministic map of spec
               requirements (checklist items and headings) to content hashes,
-              plus repo HEAD at lock time.
+              the full source file and the repository HEAD at lock time.
     status    Cheap drift detection: compare current spec hashes vs the lock,
               report ADDED / REMOVED / CHANGED requirements and whether code
               changed since the locked HEAD. Emits .loki/spec/drift-report.json
@@ -709,7 +742,9 @@ VERIFY INTEGRATION:
     adds a High-severity SPEC_DRIFT finding on drift, which BLOCKS verify under
     its default --block-on critical,high. Locking is an explicit declaration
     that the spec is the contract, so post-lock drift is a hard gate. No lock =
-    graceful no-op (gate skipped, never blocks an unlocked / first-run workflow).
+    skipped on a first run. An unreadable lock or comparison holds the result.
+    New locks include the full file, including formatting and shared schemas.
+    Older locks cover named requirements only. Review before syncing.
 
 EOF
 }
@@ -809,7 +844,9 @@ spec_main() {
     while [ $# -gt 0 ]; do
         case "$1" in
             -h|--help) spec_help; return $SPEC_EXIT_OK ;;
-            --out) out_dir="${2:-}"; shift 2 ;;
+            --out)
+                [ -n "${2:-}" ] || { _spec_err "--out needs a directory"; return $SPEC_EXIT_USAGE; }
+                out_dir="$2"; shift 2 ;;
             --json) as_json="true"; shift ;;
             --) shift; break ;;
             -*) _spec_err "unknown option: $1"; spec_help; return $SPEC_EXIT_USAGE ;;
@@ -822,6 +859,14 @@ spec_main() {
     done
 
     local spec_path
+    if { [ "$sub" = "status" ] || { [ "$sub" = "sync" ] && [ -z "$spec_arg" ]; }; } && [ -e "$out_dir/$SPEC_LOCK_NAME" ]; then
+        local recorded
+        recorded="$(_spec_reference "$out_dir/$SPEC_LOCK_NAME" path)" || {
+            _spec_err "cannot read the spec lock. Restore the reviewed lock or inspect the source before syncing."
+            return $SPEC_EXIT_ERROR
+        }
+        [ -n "$spec_arg" ] || spec_arg="$recorded"
+    fi
     if ! spec_path="$(spec_resolve_source "$spec_arg")"; then
         if [ -n "$spec_arg" ]; then
             _spec_err "spec file not found: $spec_arg"

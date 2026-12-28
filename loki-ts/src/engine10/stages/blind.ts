@@ -13,6 +13,7 @@ import type { FileChange } from "../../util/mutation_proof.ts";
 import { safeGit } from "../../util/safe_git.ts";
 import { createHostGuardHook, hostGuardConfig } from "../../runner/host_guard.ts";
 import { policyInForce } from "../../runner/router/policy.ts";
+import { escapeRegex } from "../../util/regex_escape.ts";
 import { signaturesOf } from "../../util/ts_signatures.ts";
 import { ISSUE_CONTEXT_HEAD } from "../fetch_issue.ts";
 import { FIX_RUN_HEAD } from "../sizing.ts";
@@ -270,7 +271,7 @@ export function readerBrief(o: ReaderInput): string {
 function citeLine(request: string, cite: string): number | null {
   const words = cite.trim().split(/\s+/).filter(Boolean);
   if (!/[\p{L}\p{N}]/u.test(cite)) return null;
-  const body = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+");
+  const body = words.map(escapeRegex).join("\\s+");
   const m = new RegExp(`${/^[\p{L}\p{N}_]/u.test(words[0]!) ? "(?<![\\p{L}\\p{N}_])" : ""}${body}${/[\p{L}\p{N}_]$/u.test(words.at(-1)!) ? "(?![\\p{L}\\p{N}_])" : ""}`, "u").exec(request);
   return m ? request.slice(0, m.index).split("\n").length : null;
 }

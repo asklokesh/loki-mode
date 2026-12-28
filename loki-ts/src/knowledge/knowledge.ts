@@ -18,10 +18,10 @@ import { readGithub } from "./connect_github.ts";
 import { readTracker } from "./connect_tracker.ts";
 import { NoAccess, type Reading } from "./connectors.ts";
 import { driftReport, type Drift } from "./drift.ts";
-import { declaredBy, edgesBetween, ownersOf, readTraces, type Edge, type Owner } from "./edges.ts";
+import { cleanHead, declaredBy, dependencyEvidence, eventEvidence, ownersOf, readTraces, type Edge, type EventExport, type EventObservation, type Owner } from "./edges.ts";
 import { CLOSE_TAG, factsBlock, headOf, importCommitted, importDecisions, markStale, OPEN_TAG, reread, runCheck, sourceWords, type CheckRunner, type Reread } from "./facts.ts";
 import { dueForLook, hostOf, HostSilent, isAddress, isKept, holdsCommit, keepClone, LOOK_EVERY_MS, markRead, moveClone, recordMove, settle, takeNext, unread, whereNow, type PushRow } from "./pushes.ts";
-import { INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, queryTimes, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
+import { DEFAULT_TTL_S, INDEX_FILE, knowledgeConnected, knowledgeDir, LOCAL, openKnowledge, queryTimes, SOURCE_KEY, type ItemRow, type KnowledgeStore, type SourceKind, type SourceRow, type SyncDifference } from "./store.ts";
 
 export const FIND = ["symbol", "references", "text", "facts"] as const;
 export type Find = (typeof FIND)[number];
@@ -76,6 +76,10 @@ export interface KnowledgeMap {
   sources: { id: string; name: string; kind: SourceKind; synced_at: string | null; commit: string | null; items: Record<ItemRow["state"], number>; owners: Owner[]; engine: IndexReport["engine"]; behind: boolean; /** the pushed commit that has not been read yet */ waiting_for?: string; note: string | null }[];
   /** `from` calls or uses `to`. */
   edges: Edge[];
+  /** Uncertain dependencies are observations for review, never a confirmed link. */
+  unresolved?: Edge[];
+  /** Event delivery reports are review hints only. A call edge carries different semantics. */
+  events?: EventObservation[];
   /** How long the answered reads of the last day took (store.ts queryTimes); null: not measured. */
   query_time: { n: number; p50_ms: number | null; p95_ms: number | null } | null;
 }
@@ -437,15 +441,19 @@ export class Knowledge {
     });
   }
 
-  private edges(code: readonly Allowed[]): Edge[] {
-    const repos = code.map((a) => ({ name: a.source.name, dir: a.source.location }));
+  private edges(code: readonly Allowed[], events?: EventExport[]): Edge[] {
+    const waiting = unread(this.store), reports = this.index.reports(code.map((a) => a.source.id));
+    const repos = code.map(({ source: s }) => ({ name: s.name, dir: s.location,
+      indexed: !s.note && !waiting.has(s.id) && reports.get(s.id)?.commit === s.commit_sha ? s.commit_sha : null }));
     const held = this.index.declaredBy(code.map((a) => a.source.id));
     const declared = new Map(code.flatMap((a) => {
       const d = held.get(a.source.id);
       return d ? [[a.source.name, d] as const] : [];
     }));
-    const traced = code.map((a) => a.source.config.traces).find((t): t is string => typeof t === "string");
-    return edgesBetween(repos, traced ? { calls: readTraces(traced), file: traced } : null, declared);
+    const traces = code.flatMap(({ source: s }) => typeof s.config.traces === "string" ? [{ file: s.config.traces, repo: s.name }] : []);
+    const visible = new Set(repos.map((r) => r.name));
+    const partial = this.store.sources().some((s) => s.kind === "code" && !visible.has(s.name));
+    return dependencyEvidence(repos, traces, declared, partial, events);
   }
 
   /** What is connected, how fresh it is, who owns it, and which repository calls which. */
@@ -463,10 +471,25 @@ export class Knowledge {
           engine: report?.engine ?? [], behind: source.kind === "code" && (push !== undefined || report?.commit !== this.headNow(source)), ...(push ? { waiting_for: push.commit_sha } : {}), note: push?.note ?? source.note,
         };
       });
-      const edges = this.edges(allowed.filter((a) => a.source.kind === "code"));
+      const exports: EventExport[] = [];
+      const evidence = this.edges(allowed.filter((a) => a.source.kind === "code"), exports);
+      const byName = new Map(sources.filter((s) => s.kind === "code" && !s.behind && !s.note && s.commit).map((s) => [s.name, s]));
+      const directories = new Map(allowed.map(({ source }) => [source.id, source.location]));
+      const checked = new Map<string, string | null>();
+      const current = (name: string) => {
+        if (checked.has(name)) return checked.get(name);
+        const s = byName.get(name), dir = s && directories.get(s.id);
+        let commit = null;
+        if (s && dir && this.index.report(s.id)?.commit === s.commit && cleanHead(dir) === s.commit) commit = s.commit;
+      checked.set(name, commit);
+        return commit;
+      };
+      const events = eventEvidence(exports, current, this.store.now().getTime(), DEFAULT_TTL_S * 1000, evidence);
       // where the traces file lies on the Hub's machine is told to the person of that machine only
+      const rows = who.asker === LOCAL ? evidence : evidence.map((e) => e.kind === "trace" || e.kind === "unresolved" ? { ...e, path: basename(e.path) } : e);
+      const edges = rows.filter((e) => e.kind !== "unresolved"), unresolved = rows.filter((e) => e.kind === "unresolved");
       const times = queryTimes(this.store, new Date(this.store.now().getTime() - 24 * 3600_000).toISOString());
-      return { value: { sources, edges: who.asker === LOCAL ? edges : edges.map((e) => (e.kind === "trace" ? { ...e, path: basename(e.path) } : e)), query_time: times.n === 0 ? null : times }, rows: sources.length };
+      return { value: { sources, edges, unresolved, ...(events.length ? { events } : {}), query_time: times.n === 0 ? null : times }, rows: sources.length };
     });
   }
 
@@ -505,10 +528,12 @@ export class Knowledge {
       const code = allowed.filter((a) => a.source.kind === "code");
       const names = new Map(allowed.map((a) => [a.source.id, a.source.name]));
       const paths = [...new Set(task.match(/[\w@.-]+(?:\/[\w@.-]+)+/g) ?? [])].filter((p) => existsSync(join(dir, p))).slice(0, 10);
-      const edges = this.edges(code.filter((a) => a.source.id === here.id || !unread(this.store).has(a.source.id)));
+      const evidence = this.edges(code.filter((a) => a.source.id === here.id || !unread(this.store).has(a.source.id)));
+      const edges = evidence.filter((e) => e.kind !== "unresolved");
       const waiting = unread(this.store); // a repository that was pushed to and not read since tells a run nothing
       const rows = this.store.search(allowed.filter((a) => !waiting.has(a.source.id)).map((a) => ({ source: a.source.id, keys: a.keys })), taskKeywords(task), ["current"], 20);
       const out = [
+        ...evidence.filter((e) => e.kind === "unresolved" && (e.to === here.name || e.from === here.name)).map((e) => `- dependency needs review: ${e.http ? `${e.from} may call ${e.to}. ` : ""}${e.name} [${basename(e.path)}${e.line ? `:${e.line}` : ""}]`),
         ...edges.filter((e) => e.to === here.name).map((e) => `- caller: ${e.from} uses ${e.name} of this repository [${e.from} ${e.path}:${e.line}]`),
         ...edges.filter((e) => e.from === here.name).map((e) => `- this repository uses ${e.name} of ${e.to} [${e.path}:${e.line}]`),
         ...paths.flatMap((p) => ownersOf(dir, p, null).map((o) => `- owner of ${p}: ${o.owner} [${o.source}]`)),
@@ -533,7 +558,7 @@ function agedBy(r: ItemRow, push: PushRow | undefined): ItemRow {
 }
 
 /** The checkout a linked worktree belongs to: a run on an issue, and each part of a larger goal, works in one of its own. */
-function mainCheckout(dir: string): string | null {
+export function mainCheckout(dir: string): string | null {
   try {
     const common = realpathSync(resolve(dir, safeGit(dir, ["rev-parse", "--git-common-dir"]).trim()));
     return basename(common) === ".git" ? dirname(common) : null;

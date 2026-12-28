@@ -18,11 +18,24 @@
 # cloneMissing without the `e.path` test; index.ts without the call of cloneMissing.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
+if [ "${1:-}" = "--cancellation" ]; then need git; need bun; fi
 command -v git >/dev/null 2>&1 || { echo "workspace: git missing, skipped"; exit 0; }
-command -v python3 >/dev/null 2>&1 || { echo "workspace: python3 missing, skipped"; exit 0; }
 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+
+# Run only the three-service example with: bash tests/min/workspace.sh --cancellation
+# Fixed dates keep the example commit IDs reproducible. The program signing key is new on every run.
+if env -i HOME="$HOME" TMPDIR="$T" PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+    GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t \
+    GIT_AUTHOR_DATE=2001-01-01T00:00:00Z GIT_COMMITTER_DATE=2001-01-01T00:00:00Z \
+    bun --no-install --no-env-file "$ROOT/tests/min/fixtures/workspace-cancellation.ts" "$T"; then
+    ok "cancellation: one actor, no shipment, safe retries and a signed check across three repositories"
+else
+    bad "cancellation across three repositories"
+fi
+if [ "${1:-}" = "--cancellation" ]; then finish; exit $?; fi
+command -v python3 >/dev/null 2>&1 || { echo "workspace: python3 missing, remaining checks skipped"; finish; exit $?; }
 
 R="$T/repos"
 mk() { # name, then "path:content" pairs

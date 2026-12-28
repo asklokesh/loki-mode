@@ -2050,7 +2050,7 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
     const r = await goOn(o.record, a, [...(o.noPr ? ["--no-pr"] : []), ...(o.flags ?? [])], say); if (!gone(r, a)) return r.code;
     only(() => false); s = decide(asked); say(`Run ${a.run_id} could not go on, so this start goes on without it`);
   }
-  const work: WorkStepData = { work_id: w.id, step: s.kind, say: s.say, attempts: w.attempts.length, usd: w.attempts.length > w.cost.unmeasured ? w.cost.usd : null };
+  const work: WorkStepData = { work_id: w.id, step: s.kind, say: s.say, attempts: w.attempts.length, usd: w.attempts.length > 0 && !w.cost.unmeasured ? w.cost.usd : null };
   if (s.kind === "refuse") return end(2, s, o.isIssue ? `wait for it, or take the issue over with loki claim --takeover ${m?.[2] ?? "<n>"}` : "wait for it, or stop it with loki stop in that folder");
   if (!o.isIssue && !w.pr) return { ...none, work: { ...work, step: "start" } };
   if (s.kind === "wait") return end(2, s, s.items.some((i) => i.kind === "unread") ? "start again when its checks have ended" : s.items.some((i) => i.kind === "review_comment") ? `answer in that comment's thread and start again, or ${again}` : s.items.length ? `decide on ${open?.pr.url ?? "the pull request"}, or ${again}` : `loki answer ${s.run_id}, or ${again}`, open?.pr.url ?? null);
@@ -2165,6 +2165,24 @@ export function managedTargetRefusal(record: string, base: string, wt: string): 
   if (!trustedBase(record, base)) return `${base} is neither this record's mirror.git nor a checkout registered in it`;
   return null;
 }
+/** A saved integration path can be used for a merge or reset only while Git and the managed record still agree. */
+export function integrationRefusal(b: ManagedBase, cur: { id: string; worktree: string }): string | null {
+  const { id, worktree } = cur;
+  const wrong = "the integration worktree does not match its managed checkout, id and scratch branch";
+  if (!RUN_ID_RE.test(id) || typeof worktree !== "string" || resolve(worktree) !== join(b.record, "worktrees", id)) return wrong;
+  const refusal = managedTargetRefusal(b.record, b.git, worktree);
+  if (refusal) return refusal;
+  try {
+    const common = (d: string) => realpathSync(resolve(d, safeGit(d, ["rev-parse", "--git-common-dir"]).trim()));
+    if (common(worktree) !== common(b.git) || !lstatSync(join(worktree, ".git")).isFile()) return wrong;
+    const wt = realpathSync(worktree);
+    if (safeGit(worktree, ["symbolic-ref", "-q", "HEAD"]).trim() !== `refs/heads/loki/${id}`) return wrong;
+    const registered = safeGit(b.git, ["worktree", "list", "--porcelain", "-z"]).split("\0");
+    const at = registered.indexOf(`worktree ${wt}`);
+    return at !== -1 && registered[at + 2] === `branch refs/heads/loki/${id}` ? null : wrong;
+  } catch { return wrong; }
+}
+
 /** The five cleanup checks of plan section 5, in order, then `git worktree remove` WITHOUT --force and `git worktree prune`; the local branch stays.
  *  1. the worktree is not a symlink and its realpath is under <record>/worktrees/ (and the base is the record's mirror or a registered checkout);
  *  2. `git -C <base> worktree list --porcelain` names it; 3. the run recorded a pull request URL; 4. after a fetch of the branch the run PUSHED (its

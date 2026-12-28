@@ -1,6 +1,8 @@
 // The code hosts beyond GitHub and plain git. New file: code_hosts.ts imports the GitHub adapter, which imports the pull request stage, so the stage cannot
 // import code_hosts.ts; it imports this one instead. A remote belongs to one of these hosts by its format (gitlab.com, codeberg.org) or because a team named
 // its host for the system (host_names.ts). Only askHost, which sends no key, and hostReady open a connection.
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { StandInForge } from "./git_plain.ts";
 import type { SourceControlAdapter } from "./adapter.ts";
 import { forgejoAdapter } from "./forgejo.ts";
 import { gitlabAdapter } from "./gitlab.ts";
@@ -9,8 +11,16 @@ import { ghHost, GITHUB } from "../util/code_host.ts";
 
 export const OTHER_HOSTS: readonly SourceControlAdapter[] = [gitlabAdapter(), forgejoAdapter()];
 
+// Only the current rehearsal can see these file-backed hosts. Never register them globally.
+const rehearsing = new AsyncLocalStorage<readonly StandInForge[]>();
+export function withStandInForges<T>(forges: readonly StandInForge[], run: () => Promise<T>): Promise<T> {
+  return rehearsing.run(forges, run);
+}
+
 /** The host that answers this remote, by the system its host was named for, else by its format; null when none. No network. */
 export function otherHostFor(remote: string, env: NodeJS.ProcessEnv = process.env): SourceControlAdapter | null {
+  const local = rehearsing.getStore()?.find(f => f.bare === remote && f.adapter.owns(remote));
+  if (local) return local.adapter;
   const named = hostSystem(remote, env);
   return (named ? OTHER_HOSTS.find((h) => h.system === named) : undefined) ?? OTHER_HOSTS.find((h) => h.owns(remote)) ?? null;
 }

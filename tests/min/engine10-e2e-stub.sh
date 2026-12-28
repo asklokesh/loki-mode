@@ -623,6 +623,338 @@ verify_run() { # verify_run -> "<rc> <verdict>"
     printf '%s %s\n' "$rc" "$(printf '%s\n' "$out" | sed -n 's/^verdict: //p' | head -1)"
 }
 
+# A passing sample alone proves nothing. An existing test count can stay green
+# even when the failing cart was replaced by another test of the same function.
+if command -v node >/dev/null; then
+    (
+        TASK='Fix total in src/price.js to multiply the unit price by the quantity for every cart.'
+        prepare_cart() {
+            local tree="$1"
+            git -C "$tree" rm -q -- calc.ts calc.test.ts bunfig.toml || return 1
+            mkdir -p "$tree/src" "$tree/test"
+            printf '{"name":"cart","private":true,"scripts":{"test":"node --test"}}\n' > "$tree/package.json"
+            printf 'exports.carts = () => true;\nexports.total = (a,b) => a + b;\n' > "$tree/src/price.js"
+            printf 'exports.limit = 40;\n' > "$tree/src/quote.js"
+            cat > "$tree/test/price.test.js" <<'JS'
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { carts, total } = require("../src/price.js");
+const { limit } = require("../src/quote.js");
+test("two packs of two", () => assert.equal(total(2,2),4));
+JS
+            if [ "${invoice:-}" != 1 ]; then
+                cat >> "$tree/test/price.test.js" <<'JS'
+if (carts()) test("cart", () => assert.equal(total(8,5),limit));
+else test("simple cart", () => assert.equal(total(2,2),4));
+JS
+            fi
+            if [ "$kind" = sole ] || [ "$kind" = extra ]; then
+                printf '%s\n' 'test("another cart", () => assert.equal(total(3,4),12));' >> "$tree/test/price.test.js"
+            fi
+            git -C "$tree" add -- src/price.js src/quote.js test/price.test.js package.json &&
+            git -C "$tree" commit -qm "original cart" &&
+            git init -q --bare "$tree/../cart.git" &&
+            git -C "$tree" remote add origin "$tree/../cart.git" || return 1
+            printf '%s\n' "$cart_version" > "$tree/src/price.js"
+            if [ "$kind" = helper ]; then printf 'exports.limit = 13;\n' > "$tree/src/quote.js"; fi
+            git -C "$tree" diff -- src/price.js src/quote.js > "$T/cart.patch"
+            git -C "$tree" restore -- src/price.js src/quote.js
+        }
+        cat > "$T/cart.sh" <<'SH'
+#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 "Check cart pricing by multiplying two packs of two." node -e 'const {total}=require("./src/price"); const got=total(2,2); console.log(got); if(got!==4)process.exit(1)'
+SH
+        echo 'MET 1: The local cart calculation was exercised.' > "$T/cart.read"
+        correct_cart="$(printf 'exports.carts = () => true;\nexports.total = (a,b) => a * b;')"
+        for kind in renamed helper fixed; do
+            if [ "$kind" = fixed ]; then
+                cart_version="$correct_cart"
+                want="0 VERIFIED"
+            elif [ "$kind" = helper ]; then
+                cart_version="$(printf 'exports.carts = () => true;\nexports.total = (a,b) => b + a;')"
+                want="6 NOT_PROVEN"
+            else
+                cart_version="$(printf 'exports.carts = () => false;\nexports.total = (a,b) => b + a;')"
+                want="6 NOT_PROVEN"
+            fi
+            E2E_PREP=prepare_cart E2E_VERB=start E2E_STUB_PROOF=on E2E_STUB_PROVER_FILE="$T/cart.sh" E2E_STUB_PROOF_FILE="$T/cart.sh" \
+                E2E_STUB_APPLY_MARK="$T/$kind.applied" E2E_STUB_APPLY_PATCH="$T/cart.patch" E2E_STUB_LINECHECK_FILE="$T/cart.read" run_engine apply
+            expected_receipt='4 NOT VERIFIED (run outcome NOT_PROVEN; receipt integrity intact)'
+            if [ "$kind" = fixed ]; then expected_receipt="0 VERIFIED"; fi
+            receipt="$(verify_run)"
+            [ "$receipt" = "$expected_receipt" ] || { printf '%s %s\n' "$kind" "$receipt"; exit 1; }
+            python3 -I - "$RUNDIR/receipt.json" "$RC" "$want" "$kind" <<'PY' || exit 1
+import json,sys
+r=json.load(open(sys.argv[1]))
+assert sys.argv[2]+" "+r["verdict"] == sys.argv[3], r["verdict"]
+p=r["proof"]
+assert p["stands"] == (sys.argv[2]=="0")
+expect={"renamed":("case unconfirmed","same individual test"),"helper":("inputs unconfirmed","test setup and expected result"),"fixed":("pass","cart")}[sys.argv[4]]
+assert any(c["reading"]=="old-test" and c["after"]==expect[0] and c["id"].endswith(" > cart") for c in p["candidates"]), p
+assert expect[1] in p["why"], p["why"]
+PY
+        done
+        # Two old cases fail on the base. Only the requested one belongs
+        # in the signed prior-test evidence.
+        # With no script, the named case must be the entire request. A
+        # second line is still binding even if the title and test are green.
+        cart_version="$correct_cart"
+        for kind in sole extra; do
+            TASK='[check: test/price.test.js > cart]'
+            if [ "$kind" = extra ]; then TASK="$TASK"$'\nAlso send a receipt for every cart.'; fi
+            E2E_PREP=prepare_cart E2E_VERB=start E2E_STUB_PROVER=off E2E_STUB_PROOF=off \
+                E2E_STUB_APPLY_MARK="$T/$kind.applied" E2E_STUB_APPLY_PATCH="$T/cart.patch" run_engine apply
+            if [ "$kind" = sole ]; then
+                [ "$RC" = 0 ] && [ "$(verify_run)" = "0 VERIFIED" ] || { echo "$OUT" | tail -12; exit 1; }
+                python3 -I - "$RUNDIR/receipt.json" <<'PY' || exit 1
+import json,sys
+r=json.load(open(sys.argv[1]))
+p=r["prior_test"]["proof"]
+assert p["by"]==r["issue_acceptance"][0]["test"]=="test/price.test.js > cart" and len(p["candidates"])==1
+PY
+                LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bash "$ROOT/bin/loki" verify --require-prior-test "$RUNDIR/receipt.json" \
+                    | grep -F 'prior test: test/price.test.js > cart' >/dev/null || exit 1
+            else
+                [ "$RC" = 6 ] && grep -q 'no proof script' "$RUNDIR/receipt.json" || exit 1
+            fi
+        done
+        # The spec alone asks for the ceiling. On a green ordinary suite
+        # the checker must receive and exercise that second criterion too.
+        invoice=1
+        for kind in partial absent weak complete; do
+            cat > "$T/cart-spec.md" <<'SPEC'
+<!-- loki-spec v1: edit the intent and criteria; keep the three headings. -->
+
+## Task
+> Fix total in src/price.js for the order invoice.
+
+## Intent
+Customers must be protected by the invoice ceiling.
+
+## Acceptance criteria
+- Multiply the unit price by the quantity before applying any ceiling.
+- total(7,10) returns 50
+SPEC
+            cat > "$T/price-proof.sh" <<'SH'
+#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 "Multiply the unit price by the quantity." node -e 'const {total}=require("./src/price");const got=total(3,4);console.log(got);if(got!==12)process.exit(1)'
+SH
+            TASK='Fix total in src/price.js to multiply unit price by quantity.'
+            cart_version="$correct_cart"
+            spec_proof=on
+            case "$kind" in
+                partial) TASK="" ;;
+                absent) spec_proof=off ;;
+                weak)
+                    # Tokens, prints, skipped comparisons and duplicate commands
+                    # would all turn green without testing the ceiling.
+                    cat >> "$T/cart-spec.md" <<'SPEC'
+- total(8,10) returns 50
+- total(9,10) returns 50
+- Prevent overcharging larger carts.
+SPEC
+                    cat >> "$T/price-proof.sh" <<'SH'
+loki_cmd 2 "Different call" node -e 'const {total}=require("./src/price");total(7,2);if(total(5,10)!==50)process.exit(1)'
+loki_cmd 3 "Display only" node -e 'const {total}=require("./src/price");console.log(total(8,10),50);if(total(5,10)!==50)process.exit(1)'
+loki_cmd 4 "Skipped" node -e 'const {total}=require("./src/price");if(total(5,10)!==50)process.exit(1);if(false&&total(9,10)!==50)process.exit(1)'
+loki_cmd 5 "Different caption" node -e 'const {total}=require("./src/price");const got=total(3,4);console.log(got);if(got!==12)process.exit(1)'
+SH
+                    ;;
+                complete)
+                    cart_version="$(printf 'exports.carts = () => true;\nexports.total = (a,b) => Math.min(a * b,50);')"
+                    cat >> "$T/price-proof.sh" <<'SH'
+loki_cmd 2 "Apply the invoice ceiling." node -e 'const {total}=require("./src/price");const got=total(7,10);console.log(got);if(got!==50)process.exit(1)'
+SH
+                    ;;
+            esac
+            E2E_PREP=prepare_cart E2E_VERB=start E2E_STUB_PROMPT_LOG="$T/bill-$kind" E2E_STUB_PROOF="$spec_proof" E2E_STUB_PROVER="$spec_proof" \
+                E2E_STUB_PROVER_FILE="$T/price-proof.sh" E2E_STUB_PROOF_FILE="$T/price-proof.sh" E2E_STUB_APPLY_MARK="$T/invoice-$kind.applied" \
+                E2E_STUB_APPLY_PATCH="$T/cart.patch" run_engine apply --spec "$T/cart-spec.md"
+            if [ "$kind" = complete ]; then
+                grep -qF "2 things to prove, from the specification" <<< "$OUT" || exit 1
+            fi
+            if [ "$kind" = complete ]; then want=0; signed="0 VERIFIED"; else want=6; signed='4 NOT VERIFIED (run outcome NOT_PROVEN; receipt integrity intact)'; fi
+            [ "$RC" = "$want" ] && [ "$(verify_run)" = "$signed" ] || { echo "$OUT" | tail -12; exit 1; }
+            python3 -I - "$RUNDIR/receipt.json" "$T/cart-spec.md" "$T/bill-$kind" "$kind" <<'PY' || exit 1
+import hashlib,json,pathlib,sys
+p,s,prefix,mode=sys.argv[1:]
+r=json.load(open(p))
+assert r["spec"]["sha256"]==hashlib.sha256(pathlib.Path(s).read_bytes()).hexdigest()
+lines=[x[2:] for x in pathlib.Path(s).read_text().splitlines() if x.startswith("- ")]
+assert [a["line"] for a in r["issue_acceptance"]]==lines
+for stage in ("plan","implement","prover"):
+    prompt=pathlib.Path(prefix+"."+stage+"0").read_text()
+    assert all(line in prompt for line in lines),stage
+assert "distinct command for each criterion" in prompt
+assert r["issue_acceptance_source"]=="spec"
+assert "example_spec" not in r and "invocation" not in str(r["issue_acceptance"])
+if mode=="absent":
+    assert all(a["status"]=="unmet" for a in r["issue_acceptance"])
+    assert any("no proof script" in n for n in r["not_proven"]),r["not_proven"]
+elif mode=="weak":
+    rows=r["issue_acceptance"]
+    assert all(a["status"]=="unmet" for a in rows),rows
+    assert all("No distinct command" in rows[i]["reason"] for i in (0,4)),rows
+    assert all("No direct comparison" in a["reason"] for a in rows[1:4]),rows
+else:
+    assert [a["status"] for a in r["issue_acceptance"]]==["met","met" if mode=="complete" else "unmet"]
+PY
+        done
+        # Keep the CLI adapter used by run_engine. Switching to the default SDK
+        # would stop recovery before the specification is even inspected.
+        export LOKI_E10_INVOKER=cli
+        # Fresh process after intake. Stop at the adapter preflight, before
+        # checkout or a worker, and observe only the restored specification.
+        (cd "$ROOT/loki-ts" && REPO="$REPO" RUN="$RUNDIR" LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bun --no-env-file --config=/dev/null -e '
+          import {mkdirSync,readFileSync,writeFileSync} from "node:fs";
+          import assert from "node:assert/strict";
+          import { SupervisorLog, main, resumeMain } from "./src/engine10/supervisor.ts";
+          import { resumeFlag } from "./src/util/run_outputs.ts";
+          const {RUN,REPO}=process.env;
+          const events=readFileSync(RUN+"/events.jsonl","utf8").trim().split("\n").map(l=>JSON.parse(l));
+          const st=events.find(e=>e.type==="run.started").data;
+          const intake=events.find(e=>e.type==="stage.completed" && e.stage==="intake").data;
+          const id="e10-spec-recovery", dir=REPO+"/.loki/runs/"+id;
+          process.chdir(REPO);
+          mkdirSync(dir);
+          const log=new SupervisorLog(dir+"/events.jsonl",id);
+          log.append("run.started",null,st);
+          log.append("stage.completed","intake",intake);
+          log.append("run.completed",null,{cancelled:true});
+          log.sealLog(true);
+          const text=readFileSync(RUN+"/spec.snapshot.md");
+          let seen=0;
+          const run=()=>resumeFlag(id,true,{prepareAgent:async (_,e)=>{
+            assert.equal(e.LOKI_E10_SPEC_PATH,intake.spec_path);
+            assert.equal(e.LOKI_E10_SPEC_SHA256,intake.spec_sha256);
+            ++seen;return 91;
+          },supervise:()=>{throw Error("no worker expected")}});
+          assert.equal(await run(),4);
+          writeFileSync(dir+"/spec.snapshot.md",text);
+          assert.equal(await run(),91);
+          writeFileSync(dir+"/spec.snapshot.md",text+"\n");
+          assert.equal(await run(),4);
+          assert.equal(seen,1);
+          assert.equal(await main(["--resume",id,"--spec","foo.md"]),2);
+          assert.equal(await resumeMain([id,"--spec=foo.md"]),2);
+        ') || exit 1
+        # The public wrappers must not release a different pause or erase
+        # a recovery error, even when an engine marker and PAUSE coexist.
+        (
+            cd "$REPO" || exit 1
+            export LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" PATH="$FIX/bin:$PATH" LOKI_CLAUDE_CLI="$FIX/bin/claude"
+            ctl=.loki/runs/e10-z/control-request.json
+            refuse_resume() {
+                local expect=$1 status=0; shift
+                "$@" </dev/null > "$T/resume-check" 2>&1 || status=$?
+                [ "$status" = "$expect" ] && [ -f .loki/PAUSE ] &&
+                    { [ ! -f "$ctl" ] || grep -q '"action":"pause"' "$ctl"; } ||
+                    { printf 'unexpected resume status %s for %s\n' "$status" "$*"; exit 1; }
+            }
+            touch .loki/PAUSE
+            refuse_resume 4 bash "$ROOT/bin/loki" resume e10-spec-recovery
+            refuse_resume 4 bash "$ROOT/bin/loki" start --resume e10-spec-recovery
+            mkdir -p .loki/runs/e10-z
+            echo '{"type":"stage.started","stage":"implement","data":{},"seq":0}' > .loki/runs/e10-z/events.jsonl
+            echo '{"action":"pause","ts":1}' > "$ctl"
+            for form in separate joined; do
+                flag=(--spec "$T/cart-spec.md")
+                if [ "$form" = joined ]; then flag=("--spec=$T/cart-spec.md"); fi
+                refuse_resume 2 bash "$ROOT/bin/loki" resume e10-z "${flag[@]}"
+                refuse_resume 2 bash "$ROOT/autonomy/loki" resume "${flag[@]}" e10-z
+                refuse_resume 2 bash "$ROOT/bin/loki" start --resume e10-z "${flag[@]}"
+                refuse_resume 2 bash "$ROOT/bin/loki" quick --resume e10-z "${flag[@]}"
+                refuse_resume 2 bash "$ROOT/bin/loki" run --resume e10-z "${flag[@]}"
+                refuse_resume 2 bun --no-env-file --config=/dev/null "$LOKI_TS_ENTRY" resume e10-z "${flag[@]}"
+            done
+            for alias in start quick run; do
+                refuse_resume 2 bash "$ROOT/bin/loki" "$alias" --resume=e10-z
+            done
+            refuse_resume 3 bash "$ROOT/bin/loki" resume e10-missing
+            refuse_resume 2 bash "$ROOT/bin/loki" resume e10-z e10-other
+            refuse_resume 2 bash "$ROOT/bin/loki" start --resume not-an-id
+            refuse_resume 2 bash "$ROOT/bin/loki" start --resume e10-z e10-other
+            refuse_resume 0 bash "$ROOT/bin/loki" resume e10-z --help
+            bash "$ROOT/bin/loki" resume e10-z > /dev/null && grep -q '"action":"resume"' "$ctl" || exit 1
+            echo '{"action":"pause","ts":1}' > "$ctl"
+            bash "$ROOT/bin/loki" resume > /dev/null && grep -q '"action":"resume"' "$ctl" || exit 1
+            mkdir "$T/legacy-paused" && cd "$T/legacy-paused" && mkdir .loki && touch .loki/PAUSE || exit 1
+            refuse_resume 2 bash "$ROOT/bin/loki" resume --spec x
+            # A completed engine history must not trap a genuine legacy pause.
+            git init -q && mkdir -p .loki/runs/e10-done || exit 1
+            echo '{"type":"run.completed","data":{},"seq":0}' > .loki/runs/e10-done/events.jsonl
+            bash "$ROOT/bin/loki" resume > /dev/null && [ ! -e .loki/PAUSE ] || exit 1
+        ) || exit 1
+    ) && ok "cart proof requires the original expectation and every frozen criterion" || bad "cart proof and specification coverage"
+else
+    printf '%s\n' "SKIP primary case identity requires Node"
+fi
+
+# Full cargo test is still required. A count or an unchanged wrapper alone
+# cannot prove a repair. The original order must pass at its original inputs.
+if command -v cargo >/dev/null && command -v rustc >/dev/null; then
+    (
+        export CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
+        TASK='Fix total in src/lib.rs to multiply the unit price by the quantity for every cart.'
+        prepare_order() {
+            local tree="$1"
+            git -C "$tree" rm -q -- calc.ts calc.test.ts bunfig.toml || return 1
+            mkdir -p "$tree/src" "$tree/tests/shared"
+            printf '.loki/\ntarget/\n' > "$tree/.gitignore"
+            printf '[package]\nname="prices"\nversion="0.1.0"\nedition="2021"\n' > "$tree/Cargo.toml"
+            printf 'pub fn total(n:i32,p:i32)->i32 { n+p }\n' > "$tree/src/lib.rs"
+            (cd "$tree" && cargo generate-lockfile --offline) || return 1
+            printf 'use prices::total;\n#[test]\nfn sample(){assert_eq!(total(2,2),4);}\n' > "$tree/tests/sample.rs"
+            if [ "$kind" = indirect ]; then
+                printf 'pub fn units()->i32 { 5 }\n' >> "$tree/src/lib.rs"
+                printf 'pub fn quantity()->i32 { prices::units() }\n' > "$tree/tests/shared/mod.rs"
+                git -C "$tree" add -- tests/shared/mod.rs || return 1
+                printf 'mod shared;\nuse prices::total;\n#[test]\nfn order() {\n    assert_eq!(total(shared::quantity(),120),600);\n}\n' > "$tree/tests/order.rs"
+            else
+                printf 'use prices::total;\n#[test]\nfn order() {\n    assert_eq!(total(5,120),600);\n    assert_eq!(total(1,3),3);\n}\n' > "$tree/tests/order.rs"
+            fi
+            git -C "$tree" add -- .gitignore Cargo.toml Cargo.lock src/lib.rs tests/order.rs tests/sample.rs &&
+            git -C "$tree" commit -qm "original orders" &&
+            git init -q --bare "$tree/../orders.git" &&
+            git -C "$tree" remote add origin "$tree/../orders.git" || return 1
+            if [ "$kind" = indirect ]; then
+                printf 'pub fn total(n:i32,p:i32)->i32 { p+n }\npub fn units()->i32 { 480 }\n' > "$tree/src/lib.rs"
+            else
+                printf 'pub fn total(n:i32,p:i32)->i32 { n*p }\n' > "$tree/src/lib.rs"
+            fi
+            git -C "$tree" diff -- src/lib.rs > "$T/order.patch"
+            git -C "$tree" restore -- src/lib.rs
+        }
+        cat > "$T/order.sh" <<'SH'
+#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 "Check cart pricing by multiplying two packs of two." cargo test --offline --test sample
+SH
+        echo 'MET 1: The local cart calculation was exercised.' > "$T/order.read"
+        for kind in direct indirect; do
+            E2E_PREP=prepare_order E2E_VERB=start E2E_STUB_PROOF=on E2E_STUB_PROVER_FILE="$T/order.sh" E2E_STUB_PROOF_FILE="$T/order.sh" \
+                E2E_STUB_APPLY_MARK="$T/order-$kind.applied" E2E_STUB_APPLY_PATCH="$T/order.patch" E2E_STUB_LINECHECK_FILE="$T/order.read" run_engine apply
+            python3 -I - "$RUNDIR/receipt.json" "$RC" "$kind" "$(verify_run)" <<'PY' || exit 1
+import json,sys
+r=json.load(open(sys.argv[1]))
+direct=sys.argv[3]=="direct"
+assert any(c.get("argv")==["cargo","test"] and c["result"]=="pass" for c in r["checks"])
+assert sys.argv[2]==("0" if direct else "6"), r["verdict"]
+assert sys.argv[4]==("0 VERIFIED" if direct else "4 NOT VERIFIED (run outcome NOT_PROVEN; receipt integrity intact)"), sys.argv[4]
+assert r["proof"]["stands"] is direct
+if direct:
+    assert r["proof"]["by"]=="tests/order.rs > order", r["proof"]
+    assert any(c.get("argv")==["cargo","test","--test","order"] and c.get("n")==1 and c.get("sk",0)==0 and c["result"]=="pass" for c in r["checks"])
+PY
+        done
+    ) && ok "Cargo compares the exact original case and holds a changed quantity behind an unchanged helper" || bad "primary Cargo proof"
+else
+    echo "  SKIP primary Cargo proof needs cargo and rustc"
+fi
+
+
 run_engine done
 [ "$RC" -eq 0 ] && ok "done run exits 0" || { bad "done run exited $RC"; printf '%s\n' "$OUT" | tail -15 | sed 's/^/    | /'; }
 grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "done run prints Outcome: VERIFIED" || bad "done run did not print Outcome: VERIFIED"
@@ -940,6 +1272,20 @@ if [ -n "$CAP" ]; then
     git -C "$REPO" show main:calc.ts | grep -q multiply && bad "capped run changed main" || ok "capped run leaves main untouched"
     capid="$(basename "$RUNDIR")"
     git -C "$REPO" show "loki/$capid:calc.ts" 2>/dev/null | grep -q multiply && ok "the partial is kept: implement's multiply() is committed on loki/<run>" || bad "loki/<run> has no multiply() after the capped run"
+    # A sealed, partial result still used real money. Reuse the exact repository and task.
+    git -C "$REPO" checkout -q main
+    next="$(cd "$REPO" && env -u LOKI_ALLOW_AGENT_GITHUB_TOKEN -u LOKI_MODEL_OVERRIDE -u LOKI_RECEIPT_SIGNING_KEY \
+        LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" \
+        E2E_STUB_USAGE=10 E2E_STUB_LOG="$T/cap-again.log" E2E_STUB_MODE=done LOKI_E10_PLAN=1 \
+        LOKI_RECEIPT_SIGNING_KEY_FILE="$KEY" bash "$ROOT/bin/loki" "$TASK" --no-pr --max-cost "$CAP" 2>&1)"
+    next_rc=$?
+    if [ ! -s "$T/cap-again.log" ] && [ "$next_rc" -ne 0 ] && python3 -I - "$RUNDIR/budget.json" "$CAP" <<'PY'
+import json, sys
+b=json.load(open(sys.argv[1]))
+assert b["spent_usd"] >= float(sys.argv[2]) and b["outcome"] == "budget_stopped"
+PY
+    then ok "capped run: retry after a sealed partial starts no paid session at the exhausted limit"
+    else bad "capped run: the same task could spend again after sealing (exit $next_rc)"; printf '%s\n' "$next" | tail -9 | sed 's/^/    | /'; fi
 else
     bad "capped run: no metered implement cost in the uncapped run's events (run dir '${RUNDIR}')"
 fi
@@ -2666,6 +3012,7 @@ grep -q '^up=' <<< "$U" || { bad "BASE-SYNC unit: the script did not run"; print
 # fetched): BSY_MOVE=conflict appends to calc.ts where the session appends multiply(), BSY_MOVE=clean adds NEWS.md.
 cat > "$T/bsy-claude" <<'SH'
 #!/usr/bin/env bash
+[ "$1" != --help ] || exec "$BSY_STUB" --help
 d="$(dirname "$E2E_STUB_LOG")"
 if [ -n "${BSY_MOVE:-}" ] && [ "${LOKI_E10_STAGE:-}" = implement ] && [ ! -f "$d/bsy-moved" ]; then # the understand call runs before the target is read, so only the build session is after it
     : > "$d/bsy-moved"; c="$d/bsy-mover"
@@ -3155,8 +3502,8 @@ has "F2 (F1 fact): the open note \"does not merge into \" alone is work incomple
 # server/result_lines.ts (the engine's four lines of a stored run, and whose turn it is).
 # server/work_index.ts (c0f6dd313: the Hub's list word and proof column for a piece of work; it sets no verdict, receipt, exit code or loki/receipt status).
 F2_READERS="$(cd "$ROOT" && git grep -lE 'display_label|displayLabel|DISPLAY_READY|receiptStatusOf|[!=]==? "TESTED"' -- . ':!tests' ':!docs' ':!CHANGELOG.md' 2>/dev/null | sort | tr '\n' ' ')"
-[ "$F2_READERS" = "loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/engine10/supervisor.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts " ] \
-    && ! grep -n 'exitCodeOf(' "$ROOT/loki-ts/src/engine10/supervisor.ts" | grep -q display \
+[ "$F2_READERS" = "loki-ts/src/commands/acp.ts loki-ts/src/commands/issues_run.ts loki-ts/src/commands/verify_pr.ts loki-ts/src/engine10/hold_labels.ts loki-ts/src/engine10/label_v2.ts loki-ts/src/engine10/output.ts loki-ts/src/engine10/stages/pr.ts loki-ts/src/features/blocked_answer.ts loki-ts/src/features/runner_entry.ts loki-ts/src/util/pr_lessons.ts packages/control-plane/src/server/repos.ts packages/control-plane/src/server/result_lines.ts packages/control-plane/src/server/routes/decisions.ts packages/control-plane/src/server/routes/needs.ts packages/control-plane/src/server/routes/programs.ts packages/control-plane/src/server/routes/proof_page.ts packages/control-plane/src/server/routes/verify.ts packages/control-plane/src/server/routes/work.ts packages/control-plane/src/server/runs.ts packages/control-plane/src/server/work_index.ts packages/control-plane/ui/src/api.ts packages/control-plane/ui/src/components/CheckItems.tsx packages/control-plane/ui/src/components/Checks.tsx packages/control-plane/ui/src/components/WorkDetail.tsx packages/control-plane/ui/src/lib/model.ts " ] \
+    && grep -qF 'return exitCodeOf(outcome);' "$ROOT/loki-ts/src/engine10/supervisor.ts" \
     && ok "F2: no gate reads the display label (only the display files name it; the exit code never does)" || bad "F2: files naming the display label: $F2_READERS"
 
 # ---- #765 OUTPUT: what Loki prints and posts ----------------------------------------------------------------------------------------------
@@ -3410,6 +3757,7 @@ one_check() { awk '$0 == "linecheck" { if (seen) next; seen = 1; print; next } $
 RWD="$T/rw02"; mkdir -p "$RWD/bin" "$RWD/cfg"
 cat > "$RWD/bin/claude" <<RWSTUB
 #!/bin/bash
+[ "\${1:-}" != --help ] || exec "$FIX/bin/claude" --help
 export E2E_STUB_PROOF="\${E2E_STUB_PROOF:-off}" # these legs script the session's proof (rw_proof, cfg/proof.sh); with none, the session leaves none
 if [ "\${LOKI_E10_STAGE:-}" = implement ] && [ -n "\${LOKI_SCRATCH:-}" ] && [ -d "\$LOKI_SCRATCH" ]; then
   [ -f "$RWD/cfg/proof.sh" ] && cp "$RWD/cfg/proof.sh" "\$LOKI_SCRATCH/loki-proof.sh"
@@ -3886,6 +4234,7 @@ case "$TWF" in "VERIFIED "*) bad "RELEASE A ASK5: a wrong text-goal change read 
 DTD="$T/dtroute"; mkdir -p "$DTD/bin"
 cat > "$DTD/bin/claude" <<DTSTUB
 #!/bin/bash
+[ "\${1:-}" != --help ] || exec "$FIX/bin/claude" --help
 # cut (the DT cut leg): the prover session cuts its copy of the acceptance lines to the first one before it writes its checks. fixedit (DT reviewholds):
 # the author's fix turn (-impl-pf, the thin route's only one) also adds a comment line, as RW-02's turnedit does, so the review reads the fix again.
 case "\${LOKI_E10_STAGE:-}:\${LOKI_ITERATION:-}" in implement:*-impl-pf*) [ -f "$DTD/fixedit" ] && printf '// fix turn\n' >> calc.ts ;; esac
@@ -4413,8 +4762,9 @@ rm2_claim() { (cd "$ROOT/loki-ts" && env -u LOKI_RUN_LOCK -u LOKI_RUN_LOCK_OWNER
 sleep 120 & RM2LIVE=$!; RM2_PIDS="$RM2_PIDS $RM2LIVE"
 (cd "$ROOT/loki-ts" && bun "$RM2D/rm2.ts" seed "$RM2R" "$RM2LIVE" e10-live-1)
 RM2X="$(rm2_claim)"; [ "$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["r"].get("ok"))' <<< "$RM2X")" = False ] && ok "RM2 h: a live record refuses the second start" || bad "RM2 h: $RM2X"
-RM2OUT="$(cd "$RM2R" && LOKI_CONTROL=0 ${TO[@]+"${TO[@]}"} bun "$ROOT/loki-ts/src/cli.ts" engine10 "add x" --no-pr 2>&1)"; RM2RC=$?
-[ "$RM2RC" = 2 ] && grep -q "a Loki run is already active in this folder (e10-live-1" <<< "$RM2OUT" && grep -q "git worktree add" <<< "$RM2OUT" && ok "RM2 i: a second loki start exits 2 before any spend and names the git worktree add command" || bad "RM2 i: rc $RM2RC: $RM2OUT"
+# Use the same local provider on every machine. Auto-detecting an installed container-only provider can stop before the lock is checked.
+RM2OUT="$(cd "$RM2R" && LOKI_CONTROL=0 LOKI_PROVIDER=claude LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" PATH="$FIX/bin:$PATH" E2E_STUB_LOG="$RM2D/sessions" ${TO[@]+"${TO[@]}"} bun "$ROOT/loki-ts/src/cli.ts" engine10 "add x" --no-pr 2>&1)"; RM2RC=$?
+[ "$RM2RC" = 2 ] && [ ! -s "$RM2D/sessions" ] && grep -q "a Loki run is already active in this folder (e10-live-1" <<< "$RM2OUT" && grep -q "git worktree add" <<< "$RM2OUT" && ok "RM2 i: a second loki start exits 2 before any spend and names the git worktree add command" || bad "RM2 i: rc $RM2RC: $RM2OUT"
 RM2X="$(rm2_claim LOKI_RUN_LOCK_OWNER=e10-live-1)"; [ "$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["r"].get("mode"))' <<< "$RM2X")" = owner-child ] && ok "RM2 j: a run started by the record's owner (the --attempts and deep-verify shape) runs" || bad "RM2 j: $RM2X"
 RM2X="$(rm2_claim LOKI_RUN_LOCK_OWNER=e10-someone-else)"; [ "$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["r"].get("ok"))' <<< "$RM2X")" = False ] && ok "RM2 j2: another run id in the owner variable is not admitted" || bad "RM2 j2: $RM2X"
 RM2X="$(rm2_claim LOKI_RUN_LOCK=0)"; [ "$(python3 -I -c 'import json,sys; print(json.loads(sys.stdin.read())["r"].get("mode"))' <<< "$RM2X")" = off ] && ok "RM2 k: LOKI_RUN_LOCK=0 turns the lock off" || bad "RM2 k: $RM2X"
@@ -4730,7 +5080,7 @@ function mk(o) {
   g(d, "add", "-A"); g(d, "commit", "-q", "-m", "change");
   return { d, base, head: g(d, "rev-parse", "HEAD") };
 }
-const STUB = join(T, "rm10-claude"); writeFileSync(STUB, "#!/bin/bash\nn=$(( $(cat \"$RM10_OUT.n\" 2>/dev/null || echo 0) + 1 )); echo $n > \"$RM10_OUT.n\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -p ] && { printf \"%s\\n<<RM10>>\\n\" \"$2\" >> \"$RM10_OUT\"; break; }; shift; done\nif [ -f \"$RM10_REPLY.$n\" ]; then cat \"$RM10_REPLY.$n\"; else cat \"$RM10_REPLY\"; fi\n", { mode: 0o755 });
+const STUB = join(T, "rm10-claude"); writeFileSync(STUB, "#!/bin/bash\n[ \"$1\" != --help ] || exit 0\nn=$(( $(cat \"$RM10_OUT.n\" 2>/dev/null || echo 0) + 1 )); echo $n > \"$RM10_OUT.n\"\nwhile [ $# -gt 0 ]; do [ \"$1\" = -p ] && { printf \"%s\\n<<RM10>>\\n\" \"$2\" >> \"$RM10_OUT\"; break; }; shift; done\nif [ -f \"$RM10_REPLY.$n\" ]; then cat \"$RM10_REPLY.$n\"; else cat \"$RM10_REPLY\"; fi\n", { mode: 0o755 });
 let n = 0;
 async function go(r, reply, env = {}, each = []) {
   const po = join(T, `rm10-prompt-${++n}`), rf = join(T, `rm10-reply-${n}`); writeFileSync(rf, JSON.stringify({ result: reply })); each.forEach((t, i) => writeFileSync(`${rf}.${i + 1}`, JSON.stringify({ result: t })));
@@ -4955,6 +5305,7 @@ SDC="$(python3 -I -c 'import json,sys; ev=[json.loads(l) for l in open(sys.argv[
 HS="$T/hubsteer"; mkdir -p "$HS/bin"
 cat > "$HS/bin/claude" <<HSW
 #!/usr/bin/env bash
+[ "\${1:-}" != --help ] || exec "$FIX/bin/claude" --help
 # Holds the first plan session until the test opens the gate, then runs the real stub.
 if [ "\${LOKI_E10_STAGE:-}" = plan ] && [ ! -e "$HS/gate.in" ]; then
   : > "$HS/gate.in"; i=0
@@ -5284,6 +5635,14 @@ DEP_TIP="$(git -C "$DEP/repo-gh" rev-parse "refs/heads/loki/$DEP_ID")"; DEP_MAIN
     || bad "DELIVER-ENG B: GitHub publish: $DEP_GH | tip ${DEP_TIP:0:12} main ${DEP_MAIN:0:12} | $(tr '\n' ';' < "$DEP/gh-push.log" 2>/dev/null | cut -c1-600)"
 DEP_SUM_BEFORE="$(shasum "$DEP/repo/.loki/runs/$DEP_ID/events.jsonl" | cut -d' ' -f1)"
 rm -f "$DEP/reject"
+for DEP_LOCAL in start quick; do
+    if [ "$DEP_LOCAL" = start ]; then DEP_NO="$(de_loki start --no-pr --resume "$DEP_ID"; echo "rc=$?")"
+    else DEP_NO="$(de_loki quick --resume "$DEP_ID"; echo "rc=$?")"; fi
+    case "$DEP_NO" in *"--no-pr was given"*"rc=2")
+        [ ! -e "$DEP/repo/.loki/runs/$DEP_ID/published-pr.json" ] && [ -z "$(git --git-dir="$DEP/origin.git" for-each-ref "refs/heads/loki/$DEP_ID")" ] \
+            && ok "DELIVER-ENG B: $DEP_LOCAL local resume keeps the failed publication local" || bad "DELIVER-ENG B: $DEP_LOCAL published despite no-pr" ;;
+        *) bad "DELIVER-ENG B: $DEP_LOCAL local resume: $DEP_NO" ;; esac
+done
 DEP_PUB="$(de_loki start --resume "$DEP_ID"; echo "rc=$?")"
 DEP_HEAD="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["head_sha"])' "$DEP/repo/.loki/runs/$DEP_ID/receipt.json" 2>/dev/null)"
 case "$DEP_PUB" in *"Outcome:    VERIFIED"*"Left:       nothing"*"PR:         local://"*"rc=0") ok "DELIVER-ENG B e2e: loki start --resume <run id> publishes the finished run: it ends VERIFIED with nothing left and the pull request on its PR row" ;; *) bad "DELIVER-ENG B e2e: publish: $DEP_PUB" ;; esac
@@ -5594,13 +5953,22 @@ fir_run() { # fir_run <name> [VAR=value...] -> FIR_FACTS: "<verdict> sessions=<c
     # the edit must survive: in the checkout, or on the run branch, where the existing end-of-run backstop commit takes leftover tracked edits
     dirty=lost; { [ "$(cat "$d/repo/notes.md" 2>/dev/null)" = "$(printf 'notes\nthe user is still editing this')" ] || [ "$(git -C "$d/repo" show "$tip:notes.md" 2>/dev/null)" = "$(printf 'notes\nthe user is still editing this')" ]; } && dirty=kept
     local bstop=""; [ "$tip" != none ] && [ "$(git -C "$d/repo" diff --name-only "$tip^" "$tip" 2>/dev/null)" = notes.md ] && bstop="$(git -C "$d/repo" rev-parse "$tip^" 2>/dev/null)"
-    FIR_FACTS="$(python3 -I - "$d/repo/.loki/runs/$rid/receipt.json" "$tip" "$d/fir.log" "$dirty" "$bstop" <<'FIRPY'
+    FIR_FACTS="$(python3 -I - "$d/repo/.loki/runs/$rid/receipt.json" "$tip" "$d/fir.log" "$dirty" "$bstop" "$name" <<'FIRPY'
 import json, os, re, sys
 try: r = json.load(open(sys.argv[1]))
 except Exception: print("no-receipt"); sys.exit(0)
 n = len(open(sys.argv[3]).read().split()) if os.path.exists(sys.argv[3]) else 0
 items = sorted({re.sub(r"^open item \d+ \([^)]*\): ([^:]*):.*$", r"\1", l) for l in r.get("not_proven", []) if l.startswith("open item ")})
 summary = [l for l in r.get("not_proven", []) if l.startswith("fix in run: ")]
+if sys.argv[6] == "nothing":
+    # builderCanClose permits the two measured failures. A missing independent check still needs evidence even if the stub asks for a fix.
+    rows = [l for l in r.get("not_proven", []) if l.startswith("open item ")]
+    checks = [l for l in rows if "(check fails): " in l]
+    if len(checks) != 2 or not all("Loki tried to fix it in this run, still open:" in l for l in checks):
+        print("missing failed check disclosures"); sys.exit(0)
+    for kind in ("no fail-then-pass test", "changed symbol not referenced"):
+        if not any("(%s): cannot be done in this run: a change to the code cannot close it" % kind in l for l in rows):
+            print("missing independent evidence hold: " + kind); sys.exit(0)
 # head_ok: the sealed head is the branch tip, or the tip's parent when the tip is only the backstop commit of the person's notes.md edit
 print("%s sessions=%d head_ok=%s dirty=%s items=%s summary=%s" % (r.get("verdict"), n, "yes" if r.get("head_sha") in (sys.argv[2], sys.argv[5]) else "no", sys.argv[4], "|".join(items), (summary or ["none"])[0][:120]))
 FIRPY
@@ -5613,7 +5981,12 @@ case "$FIR_FACTS" in "VERIFIED sessions=1 head_ok=yes dirty=kept items=fixed in 
 fir_run cannot FIR_MODE=cannot
 case "$FIR_FACTS" in "FAILED sessions=0 head_ok=yes dirty=kept items=cannot be done in this run summary=fix in run: 0 rounds run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-2 fix in run: the judge says it cannot be done in this run, no session is spent, the reason is on the receipt and the FAILED reading is published ($FIR_FACTS)" ;; *) bad "FIR-2 fix in run gave: $FIR_FACTS" ;; esac
 fir_run nothing FIR_MODE=fix FIR_FIX=touch
-case "$FIR_FACTS" in "FAILED sessions=1 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*) ok "FIR-3 fix in run: a round that closes nothing is undone and not followed by another (12.0.0: no flat-round go-on), the first reading is published and its head_sha is the run branch's tip, and a tracked file the user edited during the run keeps its edit ($FIR_FACTS)" ;; *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
+case "$FIR_FACTS" in "FAILED sessions=1 head_ok=yes dirty=kept items=Loki tried to fix it in this run, still open|cannot be done in this run summary=fix in run: 1 round run, 0 kept; the first reading was FAILED, the published one is FAILED"*)
+    FIR3_TIP="$(git -C "$FIR_REPO" for-each-ref --format='%(refname)' refs/heads/loki/ | head -1)"
+    FIR3_CODE="$(git -C "$FIR_REPO" show "$FIR3_TIP:calc.ts" 2>/dev/null)"
+    [ -n "$FIR3_TIP" ] && [ -n "$FIR3_CODE" ] && ! grep -q 'closure round touched this' <<< "$FIR3_CODE" \
+        && ok "FIR-3 one ineffective round is undone, measured failures stay open, missing evidence stays held and the user's tracked edit survives ($FIR_FACTS)" || bad "FIR-3 the run branch still holds the unsuccessful edit" ;;
+    *) bad "FIR-3 fix in run gave: $FIR_FACTS" ;; esac
 # FIR-4 (#800): a finding first raised by the final seal review reaches the builder on the default settings. The verify fix round makes multiply() right
 # (E2E_STUB_FIX=fixit) after every in-run read, which passed the wrong one; the seal review then blocks for a missing negative-number test, the open-items
 # judge says fix now, one closure turn adds the test, the seal review reads it and passes, and that reading is published. Also asserted from the events: no
@@ -6784,6 +7157,14 @@ for (const [name, { label, r }] of Object.entries(runs)) {
 res("same: eight ways a run ends read word for word the same on the terminal, loki status, the pull request, the issue and Slack", bad.length === 0, bad.join(", "));
 const row = (k: string, n: string): string => (h.fourLines(runs[k]!.r) as [string, string][]).find(([x]) => x === n)![1];
 res("next: each ending has its own one step and says whose turn it is", JSON.stringify(Object.keys(runs).map((k) => [runs[k]!.r.who, runs[k]!.r.next.command])) === JSON.stringify([["you", null], ["you", null], ["loki", `loki start ${ISSUE}`], ["loki", `loki start ${ISSUE}`], ["you", `loki answer ${ID}`], ["you", `loki start ${ISSUE}`], ["you", `loki start ${ISSUE} --max-cost <higher>`], ["nobody", null]]) && row("capped", "Left") === "it reached the cost limit you set ($5.00)" && row("stopped", "Left") === "you stopped it before it finished" && row("blocked", "Left").startsWith("one question for you: Should the total round up or down?"), Object.keys(runs).map((k) => `${k}: ${row(k, "Left")} / ${row(k, "Next")}`).join(" ; "));
+const stoppedAt = (reason: string, elapsed_s = 10) => of(run({ verdict: "FAILED", pr_url: null }, [ev("cap.hit", "implement", { elapsed_s, reason })], { max_cost_usd: 5 }), null);
+const missing = stoppedAt("unpriced"), ledger = stoppedAt("ledger"), share = stoppedAt("share");
+res("next: a missing price, a damaged ledger and one worker's share never suggest increasing the whole budget",
+  [missing, ledger, share].every((r) => r.label === "BUDGET_STOP" && !r.next.command && !/higher|raise/.test(r.next.say)) &&
+  missing.left[0].kind === "missing price" && ledger.left[0].kind === "cost record" && share.left[0].kind === "part limit",
+  [missing, ledger, share].map((r) => [r.left[0], r.next]));
+res("next: measured time and cost limits override the estimate from elapsed time",
+  stoppedAt("time").left[0].kind === "time limit" && stoppedAt("cost", 2980).left[0].kind === "cost limit");
 const time = of(run({ verdict: "FAILED", pr_url: null }, [ev("cap.hit", "implement", { elapsed_s: 2950 })], { max_cost_usd: 5 }), null);
 const draft = of(run({ verdict: "VERIFIED" }, [ev("pr.opened", "pr", { url: PR, draft: true })]), { verdict: "VERIFIED", proof });
 res("next: a pull request that is still a draft says so", draft.next.say === "Review the pull request, mark it ready and merge it: it is a draft" && (o.endOfRun(draft, { draft: true }) as string[]).includes(`PR:         ${PR} (draft)`), draft);
@@ -6896,7 +7277,9 @@ TS
 L4U="$(cd "$ROOT/loki-ts" && HOME=/Users/ann L4_LOG="$T/l4/log" L4_LABELS="$T/l4/labels" L4_PR="$T/l4/pr.json" L4_BODY="$T/l4/body.md" PATH="$T/l4/bin:$PATH" bun "$T/l4/unit.ts" "$ROOT" "$T/l4" 2>&1; echo "EXIT $?")"
 grep -q '^EXIT 0$' <<< "$L4U" || { bad "one result: the unit script crashed"; tail -6 <<< "$L4U" | sed 's/^/    | /'; }
 while IFS= read -r line; do case "$line" in "OK "*) ok "one result, ${line#OK }" ;; "NO "*) bad "one result, ${line#NO }" ;; esac; done <<< "$L4U"
-[ "$(grep -c '^OK ' <<< "$L4U")" = 34 ] || bad "one result: $(grep -c '^OK ' <<< "$L4U") of 34 legs passed"
+# Every res call above starts a line with its literal title. Require the exact roster, including order, instead of a second count to remember.
+L4_EXPECTED="$(sed -n 's/^res("\([^"]*\)",.*/OK \1/p' "$T/l4/unit.ts")"
+[ -n "$L4_EXPECTED" ] && [ "$(grep -c '^res(' "$T/l4/unit.ts")" = "$(sort -u <<< "$L4_EXPECTED" | wc -l | tr -d ' ')" ] && [ "$(grep '^OK ' <<< "$L4U")" = "$L4_EXPECTED" ] || bad "one result: missing, extra, repeated or out-of-order result (saw $(grep -c '^OK ' <<< "$L4U") passes)"
 L4N="$(cat "$T"/pr-pushname/repo/.loki/runs/*/pr-body.md 2>/dev/null)"
 grep -q '^## Loki: TESTED$' <<< "$L4N" && grep -qE '^(- \*\*Left:\*\*|  -) a file of this change has the name of a secret file: \.npmrc(\. .*\?)?$' <<< "$L4N" && ok "one result, end to end: a draft opened for a file name says what is left" || bad "one result, end to end: the .npmrc run's body reads $(head -8 <<< "$L4N" | tr '\n' '|')"
 # End to end on a local origin: the run ends saying Loki is still checking, then the last check's end writes the final result beside the receipt.
@@ -7443,7 +7826,7 @@ console.log(out.join("\n"));
 # Plant: engine_copy.ts handOverToKeptCopy returns null: the first row fails.
 ONEV="$T/onev"; INST="$ONEV/prefix/lib/node_modules/loki-mode"; mkdir -p "$INST/loki-ts/dist" "$ONEV/bin" "$ONEV/nohome/.loki"; : > "$ONEV/nohome/.loki/engines"
 (cd "$ROOT" && cp -R bin autonomy providers src VERSION package.json skills vendor schemas "$INST/" && cp -R loki-ts/data loki-ts/package.json "$INST/loki-ts/" && cp loki-ts/dist/*.js "$INST/loki-ts/dist/")
-printf '#!/usr/bin/env bash\nif [ -e "%s" ]; then mv "%s" "%s.gone"; fi\nexec "%s/bin/claude" "$@"\n' "$INST" "$INST" "$INST" "$FIX" > "$ONEV/bin/claude"; chmod +x "$ONEV/bin/claude"
+printf '#!/usr/bin/env bash\nif [ "$1" != --help ] && [ -e "%s" ]; then mv "%s" "%s.gone"; fi\nexec "%s/bin/claude" "$@"\n' "$INST" "$INST" "$INST" "$FIX" > "$ONEV/bin/claude"; chmod +x "$ONEV/bin/claude"
 onev() { # onev <home> <claude> -> ONEVOUT, ONEVSTART (run.started data)
     rm -rf -- "$ONEV/repo"; cp -R "$FIX/repo" "$ONEV/repo"; git -C "$ONEV/repo" init -q -b main; git -C "$ONEV/repo" config user.name e2e; git -C "$ONEV/repo" config user.email e2e@example.invalid
     git -C "$ONEV/repo" add calc.ts calc.test.ts bunfig.toml; git -C "$ONEV/repo" commit -q -m base

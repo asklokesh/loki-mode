@@ -28,7 +28,7 @@ import { sumOddInput } from "./child_ledger.ts";
 import { redactSecrets } from "../util/redact.ts";
 import { formatDuration } from "../engine10/output.ts";
 import type { EventEnvelope } from "../engine10/types.ts"; 
-import { fourLines, labelOf, leftLines, lineAsk, quoteSafe, type RunResult as RunEndResult } from "../engine10/hold_labels.ts";
+import { comparisonGap, fourLines, labelOf, leftLines, lineAsk, quoteSafe, type RunResult as RunEndResult } from "../engine10/hold_labels.ts";
 import { controlRunLink } from "./run_outputs.ts";
 import { hubHeaders } from "./credential_env.ts"; import { checksSaid, type CheckSaid, withheldPath } from "./withheld.ts";
 import { clipWords, collapseNotProven } from "./term_width.ts";
@@ -240,7 +240,7 @@ export function renderHandoff(i: HandoffInput): string {
   if (ran.length > 6) L.push(`- +${ran.length - 6} more passed`);
   if (onBase.length) L.push("", "## Already failing on base (not caused by this change, not blocking)", ...onBase.slice(0, 4).map((c) => `- ${checkLine(c)}`));
   if (bad.length || i.failures.length) { L.push("", "## Failures"); for (const c of bad.slice(0, 4)) L.push(`- ${checkLine(c)}`); for (const f of i.failures.slice(0, 3)) L.push(`- ${clip(f)}`); }
-  const notChecked = [...skipped.map((c) => checkLine(c)), ...(i.deferred ?? []).map((n) => `NOT RUN (deferred by risk tier): ${clip(n, 60)}`), ...collapseNotProven(i.notProven).filter((n) => !saidHere.some((a) => listedIn(a, [n]))).map((n) => `NOT PROVEN: ${clip(n, 80)}`), ...unc.map((u) => `UNCOVERED requirement: ${u}`)];
+  const notChecked = [...skipped.map((c) => checkLine(c)), ...(i.deferred ?? []).map((n) => `NOT RUN (deferred by risk tier): ${clip(n, 60)}`), ...collapseNotProven(i.notProven).filter((n) => !saidHere.some((a) => listedIn(a, [n]))).map((n) => `NOT PROVEN: ${clip(comparisonGap(n) ?? n, 80)}`), ...unc.map((u) => `UNCOVERED requirement: ${u}`)];
   L.push("", "## Not checked");
   for (const n of notChecked.slice(0, 8)) L.push(`- ${n}`);
   if (notChecked.length === 0) L.push(i.checks.length === 0 ? "- no checks were recorded, so nothing is verified" : "- nothing recorded as skipped or uncovered");

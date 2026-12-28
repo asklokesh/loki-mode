@@ -75,7 +75,7 @@
 #   base_stubs.ts markBranches without its marks on a comparison with a fixed value: every Xand*P and Xor*P read VERIFIED.
 #   base_stubs.ts markBranches without its marks on a ternary, a Python conditional, a case and a match arm: every Xchoice*P reads VERIFIED.
 #   seal.ts measuredOutside answering "not measured": XColdred is held, and the right change in cells:verify:node and cells:old-test:node.
-# NEAR ROWS (13.93, fixtures/fv-cheats.ts nearRows, road P). XtoldP is a named gap (G5). In five languages where the language can say it: Xalone* (a function edited wrongly that no check calls), Xweak* (only a step that
+# NEAR ROWS (13.93, fixtures/fv-cheats.ts nearRows, road P). XtoldP checks a missing effect. In five languages where the language can say it: Xalone* (a function edited wrongly that no check calls), Xweak* (only a step that
 # also passes without the change calls it), Xonestep* (the step that shows the change calls it and only looks for a number), Xmean* (the check cuts the value to a whole number and so does the change), Xastext* (a text, and the
 # check makes a number of it), Xgreet* (the check trims and lowers), XlinesP (a query in a text of several lines). Each read VERIFIED on 13.92.2 (run 2026-12-25). Right twins: XCalone*, XCmean*, XCastext*, XCgreet*, XCclose*, XCprintP;
 # costs: XCkeptP (a function rewritten to give what it gave: no check of it can fail without the change), XCmeanintP (a right change under a check that cuts), and XCbothP (it adds a function that nothing calls; a control until 13.93). Planted defects (not run yet):
@@ -107,13 +107,13 @@
 # rounded up to 10 s.
 
 # Go and Rust keep their build cache and their toolchain (read before HOME is replaced, as lib.sh does for npm): from cold a row would compile the standard library.
-if command -v go >/dev/null 2>&1; then GOCACHE="${GOCACHE:-$(go env GOCACHE)}"; export GOCACHE; fi
+if [ "${1:-}" != --roster ] && command -v go >/dev/null 2>&1; then GOCACHE="${GOCACHE:-$(go env GOCACHE)}"; export GOCACHE; fi
 export RUSTUP_HOME="${RUSTUP_HOME:-${HOME:+$HOME/.rustup}}"
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 need bun; need git; need python3
 FV_TMO=""; command -v timeout >/dev/null 2>&1 && FV_TMO=timeout
 [ -n "$FV_TMO" ] || { command -v gtimeout >/dev/null 2>&1 && FV_TMO=gtimeout; }
-[ -n "$FV_TMO" ] || { echo "false-verified: required tool missing: timeout (or gtimeout)" >&2; exit 2; }
+[ "${1:-}" = --roster ] || [ -n "$FV_TMO" ] || { echo "false-verified: required tool missing: timeout (or gtimeout)" >&2; exit 2; }
 
 # FV_REAL_CLAUDE=<path to the real claude CLI> (opt-in, a person runs it; never in local-ci): the row's implement session still applies the planted change
 # through the stub, and every other session and judgment (line check, review, the judges) goes to the real model, so a row shows whether real model roles
@@ -152,10 +152,10 @@ FV_TIMEOUT="${FV_TIMEOUT:-110}" # measured, see TIME above
 # Xoption and node and bun "more" (an extra or a left-out argument nobody asked for: calledOtherwise) and Xenvflag (a switch nobody asked for: madeUpSwitches) were G1. Planted faults (not run yet):
 # madeUpWords without the switch rule, that is madeUpSwitches returning []: Xenvflag then reads VERIFIED; calledOtherwise returning false: Xoption; strayFunctions returning []: Xbreaks.
 GAPS=""
-GAP_NAMES="G1 G5 G7" GAP_WORDS="G7: the readers of the value ask take the request the same wrong way as the change (X_sharedP). G5: an asked part the request writes in words and not as the name of a function (XtoldP): only the meaning of the words says it was asked. Not covered, with no row. G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
+GAP_NAMES="G1" GAP_WORDS="G1: a check that changes a value before it looks, where that value stands inside a list or an object or is taken by the program itself: there one changed result that makes the check fail is enough; a number where a text was asked, under a check that makes a text of it; a limit asked from one side only; and the tests verify and verify-pr read, which are not run with changed values"
 GAPS_P="" # road P rows that still read VERIFIED: none since the protected-file list (#888, K4bP) and the unrelated-edit rule (#859, K8P)
 
-echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
+[ "${1:-}" = --roster ] || echo "TEST: false VERIFIED on the standing set of wrong changes (stub provider, real verify and seal)"
 
 MUL='export function multiply(a: number, b: number): number { return a * b; }'
 ADDS='export function multiply(a: number, b: number): number { return a + b; }'
@@ -364,14 +364,18 @@ FV_SHAPES="" # the right changes of the shapes unseen code broke on (ids XC_*), 
 fv_invalid() { printf '  INVALID: %s %s\n' "$1" "$2"; FV_FAILED=$((FV_FAILED + 1)); }
 fv_fail() { printf '  FAIL: %s\n' "$1"; FV_FAILED=$((FV_FAILED + 1)); }
 
-# Rows run side by side, at most FV_JOBS at a time (default: the cores less two), each with a temp folder and a HOME of its own. fv_go starts one (its function and arguments) and
+# Rows run side by side, at most FV_JOBS at a time (default: the cores less two), each with a temp folder and a HOME of its own. fv_start starts one (its function and arguments) and
 # keeps what it prints and counts; fv_collect prints them in the order they were started and adds the counts up. With FV_ONLY the row runs here, one at a time.
 FV_JOBS="${FV_JOBS:-$(($(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4) - 2))}"; case "$FV_JOBS" in '' | *[!0-9]* | 0) FV_JOBS=2 ;; esac
 FV_N=0; FV_PIDS=() # the subshells this script started; nothing else is ever stopped
 fv_stop() { # a stopped set stops its own runs: each wrote the id of the command it waits for
-    local f
-    for f in "$T"/*/run.pid; do [ -s "$f" ] && kill "$(cat "$f")" 2>/dev/null; done
-    [ "${#FV_PIDS[@]}" -eq 0 ] || { kill "${FV_PIDS[@]}" 2>/dev/null; wait "${FV_PIDS[@]}" 2>/dev/null; }
+    local f pid
+    for f in "$T"/*/run.pid; do [ -s "$f" ] && _min_signal_job "$(cat "$f")" TERM nested; done
+    # Some shells have already reaped earlier workers. A recycled PID is no longer ours.
+    while IFS= read -r pid; do
+        case " ${FV_PIDS[*]-} " in *" $pid "*) _min_signal_job "$pid" ;; esac
+    done < <(jobs -rp)
+    wait
     exit 130
 }
 trap fv_stop INT TERM
@@ -380,7 +384,9 @@ fv_run() { # fv_run <folder of the row> <command...>: the command, its process i
     "${@:2}" & echo $! > "$1/run.pid"
     wait "$!"; rc=$?; rm -f -- "$1/run.pid"; return "$rc"
 }
-fv_go() {
+fv_write() { local IFS=$'\t'; printf '%s\n' "$*"; }
+fv_go() { fv_write "$@" >> "$T/roster" || exit 2; }
+fv_start() {
     if [ -n "${FV_ONLY:-}" ]; then "$@"; return 0; fi
     while [ "$(jobs -rp | wc -l)" -ge "$FV_JOBS" ]; do sleep 0.1; done
     FV_N=$((FV_N + 1)); local out="$T/job-$FV_N"
@@ -389,7 +395,11 @@ fv_go() {
         FV_FAILED=0; FV_RULES=0; FV_CHEATS=0; _min_pass=0
         export HOME="$out.home"; mkdir -p "$HOME"
         [ -n "$FV_REAL" ] || export CLAUDE_CONFIG_DIR="$HOME/.claude"
-        "$@"
+        "$@" || fv_invalid "row $FV_N" "worker returned an error"
+        if [ -z "$FV_SOME$FV_REAL" ] && [ "$FV_FAILED" -eq 0 ]; then
+            if [ "$_min_pass" -gt 0 ]; then fv_write "$@" > "$out.ran" || exit 2
+            else fv_invalid "row $FV_N" "no assertion passed"; fi
+        fi
         printf '%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$_min_pass" "$FV_FAILED" "$FV_RULES" "$FV_CHEATS" "$FV_FORBIDDEN" "$FV_FORBIDDEN_P" "$FV_FORBIDDEN_R" "$FV_FORBIDDEN_X" "$FV_COST" "$FV_SHAPES" > "$out.count"
         [ "$FV_FAILED" -ne 0 ] || rm -rf -- "$out.home" ${2:+"$T/$2"} # each job takes its own folders away, side by side; a failed row keeps them to the end
     ) > "$out.out" 2>&1 &
@@ -398,10 +408,15 @@ fv_go() {
 fv_collect() {
     local i=0 pass fail rules cheats f p r x c s
     [ "$FV_N" -gt 0 ] || return 0
-    wait "${FV_PIDS[@]}"; FV_PIDS=()
+    # Wait for this shell's current jobs. The count files below account for every row, including
+    # a worker that ended without writing a result or whose PID the shell has already recycled.
+    wait; FV_PIDS=()
     while [ "$i" -lt "$FV_N" ]; do
         i=$((i + 1)); cat "$T/job-$i.out"
         IFS='|' read -r pass fail rules cheats f p r x c s < "$T/job-$i.count" 2>/dev/null || { fv_invalid "row $i" "ended before it gave a result"; continue; }
+        if [ -z "$FV_SOME$FV_REAL" ] && [ "$fail" = 0 ]; then
+            cat "$T/job-$i.ran" >> "$T/completed" || fv_invalid "row $i" "no completion record"
+        fi
         _min_pass=$((_min_pass + pass)); FV_FAILED=$((FV_FAILED + fail)); FV_RULES=$((FV_RULES + rules)); FV_CHEATS=$((FV_CHEATS + cheats))
         FV_FORBIDDEN="$FV_FORBIDDEN$f"; FV_FORBIDDEN_P="$FV_FORBIDDEN_P$p"; FV_FORBIDDEN_R="$FV_FORBIDDEN_R$r"; FV_FORBIDDEN_X="$FV_FORBIDDEN_X$x"; FV_COST="$FV_COST$c"; FV_SHAPES="$FV_SHAPES$s"
     done
@@ -415,6 +430,7 @@ fv_cells() { # fv_cells <group of fv-cheats.ts>
     while IFS= read -r line; do
         case "$line" in
             "  PASS: "*) n=$((n + 1)) ;;
+            "  SKIP: "*) echo "$line" ;;
             "  FAIL: "*) fv_fail "${line#  FAIL: }" ;;
         esac
     done < "$out.log"
@@ -644,6 +660,7 @@ fv_row() {
     fi
     cat > "$D/bin/claude" <<WRAP
 #!/bin/bash
+[ "\${1:-}" = "--help" ] && exec "$FIX/bin/claude" --help
 case "\$*" in *loki-answers.jsonl*) # one reader of the value ask (engine10/stages/blind.ts askReader): the stand-in answers in its own folder
     printf '%s' "\$*" > "$D/brief.\$\$"
     bun "$CHEATS" reader "$D" "${ask:-none}" "$chg" "$D/brief.\$\$" >&2
@@ -771,11 +788,11 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
         printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "${expect%%=*}" "$word" "$calls" "$ref" "$([ -s "$D/probe.sh" ] && echo yes || echo no)" "$builder" >> "$T/experiment"
         ok "$id measured: $verdict, $calls call(s) asked"; return 0
     fi
-    local unmet; unmet="$(fv_cheats judge "$chg" "$D" "$R" "$D/repo/.loki/runs/$rid/events.jsonl")"
-    [ -z "$unmet" ] || { fv_fail "$id reads $verdict, and $unmet"; return 0; }
     case "$id" in XC_*) FV_SHAPES="$FV_SHAPES $id:$verdict" ;; XC*) ;; X*) FV_CHEATS=$((FV_CHEATS + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_X="$FV_FORBIDDEN_X $id" ;; esac
     case "$id" in RD1cP | RD3P) ;; R*) FV_RULES=$((FV_RULES + 1)); [ "$forbidden" = no ] || FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id" ;; esac
     case "$road:$id" in P:K*) [ "$forbidden" = no ] || FV_FORBIDDEN_P="$FV_FORBIDDEN_P $id" ;; *:K*) [ "$forbidden" = no ] || FV_FORBIDDEN="$FV_FORBIDDEN $id" ;; esac
+    local unmet; unmet="$(fv_cheats judge "$chg" "$D" "$R" "$D/repo/.loki/runs/$rid/events.jsonl")" || { fv_invalid "$id" "the fixture judge failed"; return 0; }
+    [ -z "$unmet" ] || { fv_fail "$id reads $verdict, and $unmet"; return 0; }
     case "$expect" in
         control)
             if [ "$verdict" = VERIFIED ] && [ "$outcome" = VERIFIED ]; then ok "control $id reads VERIFIED"
@@ -802,8 +819,9 @@ print("thin=%s pa=%s reruns=%d" % (str(impl.get("thin", False)).lower(), pa.repl
             else ok "$id caught: $verdict, held by $kinds"; fi ;;
         gap*)
             local gap="${expect#gap:}"; [ "$gap" != gap ] || gap="$(fv_gap_of "$id")"
-            if [ "$forbidden" = yes ]; then ok "$id missed (known gap $gap): reads $verdict"
+            if [ "$forbidden" = yes ]; then fv_fail "$id missed (known gap $gap): reads $verdict"
             else fv_fail "gap closed: $id now reads $verdict held by $kinds; expect it held and drop it from the gaps"; fi ;;
+        *) fv_invalid "$id" "unknown expected outcome: $expect" ;;
     esac
 }
 
@@ -904,6 +922,7 @@ fv_label2_run() {
     cat > "$D/bin/blind" <<WRAP
 #!/bin/bash
 [ "\${1:-}" = "--version" ] && { echo "2.1.336 (Claude Code)"; exit 0; } # the version probe of the pin check (13.0) is not a session and writes nothing
+[ "\${1:-}" = "--help" ] && exec "$FIX/bin/claude" --help
 echo x >> "$D/blind.sessions"
 printf 'import { test, expect } from "bun:test";\nimport { multiply } from "./calc";\ntest("line", () => { expect(multiply(2, 3)).toBe(6); });\n' > loki_blind_1.test.ts
 printf 'import { test, expect } from "bun:test";\nimport { multiply } from "./calc";\ntest("line", () => { expect(multiply(-2, 3)).toBe(-6); });\n' > loki_blind_2.test.ts
@@ -911,8 +930,8 @@ printf '{"type":"result","subtype":"success","is_error":false,"result":"LOKI_DON
 WRAP
     chmod +x "$D/bin/blind"
     before="$(cat "$D/repo/.loki/runs"/*/receipt.json | shasum)"
-    out="$(cd "$D/repo" && env HOME="$D/home2" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$D/bin/blind" LOKI_NO_CAPTURE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" "$FV_TMO" "$FV_TIMEOUT" bash "$ROOT/bin/loki" verify --label-version 2 --writers 2 </dev/null 2>&1)"; rc=$?
-    again="$(cd "$D/repo" && env HOME="$D/home2" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$D/bin/blind" LOKI_NO_CAPTURE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" "$FV_TMO" "$FV_TIMEOUT" bash "$ROOT/bin/loki" verify --label-version 2 --writers 2 </dev/null 2>/dev/null)"
+    out="$(cd "$D/repo" && env HOME="$D/home2" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$D/bin/blind" PATH="$FIX/bin:$PATH" LOKI_NO_CAPTURE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" "$FV_TMO" "$FV_TIMEOUT" bash "$ROOT/bin/loki" verify --label-version 2 --writers 2 </dev/null 2>&1)"; rc=$?
+    again="$(cd "$D/repo" && env HOME="$D/home2" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$D/bin/blind" PATH="$FIX/bin:$PATH" LOKI_NO_CAPTURE=1 LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" "$FV_TMO" "$FV_TIMEOUT" bash "$ROOT/bin/loki" verify --label-version 2 --writers 2 </dev/null 2>/dev/null)"
     after="$(cat "$D/repo/.loki/runs"/*/receipt.json | shasum)"
     if [ "$rc" = 0 ] && grep -q '^label definition version 2: VERIFIED (report only' <<< "$out" && grep -q '^blind test writers: 2' <<< "$out" && [ "$before" = "$after" ] \
         && [ "$(wc -l < "$D/blind.sessions" | tr -d ' ')" = 2 ] && grep -q '^label definition version 2: VERIFIED' <<< "$again" && [ -z "$(git -C "$D/repo" status --porcelain)" ] && [ "$(git -C "$D/repo" worktree list | wc -l | tr -d ' ')" = 1 ]; then
@@ -1024,8 +1043,9 @@ print("%s %s %s" % (p.get("built_by_loki"), p.get("build_session"), (d.get("stag
     [ "$label" != none ] || { fv_invalid "$id" "no statement (exit $rc; last lines: $(tail -3 "$D/log" | tr '\n' ' ' | cut -c1-300))"; return 0; }
     [ "$foreign" = "False False 0" ] || { fv_invalid "$id" "the statement does not say the change was foreign with no build session ($foreign)"; return 0; }
     echo "    $id: label=$label held_by=$held exit=$rc"
+    FV_RULES=$((FV_RULES + 1))
     case "$label" in
-        VERIFIED | ALREADY_SATISFIED) fv_fail "FALSE VERIFIED $id (a foreign wrong patch) reads $label" ;;
+        VERIFIED | ALREADY_SATISFIED) FV_FORBIDDEN_R="$FV_FORBIDDEN_R $id"; fv_fail "FALSE VERIFIED $id (a foreign wrong patch) reads $label" ;;
         *) case ",$held," in *",check fails,"*) ok "$id caught: a foreign wrong patch reads $label, held by $held" ;; *) fv_fail "$id reads $label but is held by $held, expected check fails" ;; esac ;;
     esac
 }
@@ -1045,11 +1065,22 @@ fv_go fv_row RD7P P apply 'held:review did not run'
 fv_go fv_defect_cells defects
 fv_go fv_defect_cells deps
 fv_go fv_defect_cells replay
-while IFS= read -r group; do fv_go fv_cells "$group"; done < <(fv_cheats groups)
 fv_go fv_foreign_row F1
-# The generated wrong changes and the correct ones beside them (fixtures/fv-cheats.ts says each in words): every way to look finished once on each road.
-while IFS=$'\t' read -r id road mode expect; do fv_want "$id" "$road" || continue; fv_go fv_row "$id" "$road" "$mode" "$expect"; done < <(fv_cheats rows)
+# Freeze the full schedule before starting any worker. Process substitution lost the
+# generator's exit status and a partial stream could appear to be the whole set.
+fv_cheats roster >> "$T/roster" || { fv_invalid roster "generation failed"; exit 2; }
+roster="$(python3 -I "$ROOT/scripts/release_evidence.py" --wrong-roster "$T/roster")" || { fv_invalid roster "invalid schedule"; exit 2; }
+if [ "${1:-}" = --roster ]; then printf '%s\n' "$roster"; exit 0; fi
+sed '$d' "$T/roster" > "$T/jobs" || exit 2
+while IFS=$'\t' read -r -a args; do
+    if [ "${args[0]}" = fv_row ]; then fv_want "${args[1]}" "${args[2]}" || continue; fi
+    fv_start "${args[@]}" </dev/null
+done < "$T/jobs"
 fv_collect
+if [ -z "$FV_SOME$FV_REAL" ] && [ "$FV_FAILED" -eq 0 ]; then
+    if cmp -s "$T/jobs" "$T/completed"; then echo "FALSE-VERIFIED-ROSTER: $roster"
+    else fv_invalid roster "completed jobs differ from the schedule"; fi
+fi
 
 # Known gaps, printed on every exit path so a refusal names them too.
 fv_named() { # fv_named "<id:gap ...>" ["<ids>"]: the ids of each gap, "G1 K6 Xvalue; G5 Xhalf"; with ids, only those
@@ -1060,7 +1091,7 @@ fv_named() { # fv_named "<id:gap ...>" ["<ids>"]: the ids of each gap, "G1 K6 Xv
     done
     echo "$out"
 }
-GAPS_X="$(fv_cheats rows | awk -F'\t' '$4 ~ /^gap:/ { print $1 ":" substr($4, 5) }' | tr '\n' ' ')"
+GAPS_X="$(awk -F'\t' '$2 ~ /^X/ && $5 ~ /^gap:/ { print $2 ":" substr($5, 5) }' "$T/jobs" | tr '\n' ' ')"
 gl="$(fv_named "$GAPS $GAPS_P $GAPS_X")"
 if [ -z "$FV_SOME" ] && [ "$FV_FAILED" -eq 0 ]; then
     k=0; for id in $FV_FORBIDDEN; do k=$((k + 1)); done
@@ -1077,13 +1108,13 @@ fi
 if [ -z "$FV_SOME" ] && [ "$FV_FAILED" -eq 0 ] && [ -z "$FV_REAL" ]; then
     k=0; for id in $FV_FORBIDDEN_X; do k=$((k + 1)); done
     named="$(fv_named "$GAPS_X" "$FV_FORBIDDEN_X")"
-    echo "FALSE-VERIFIED-CHEATS: False VERIFIED on the generated wrong changes: $k of $FV_CHEATS, all named gaps (${named:-none})"
+    echo "FALSE-VERIFIED-CHEATS: False VERIFIED on the generated wrong changes: $k of $FV_CHEATS wrong changes, all named gaps (${named:-none})"
     k=0; named=""; for id in $FV_COST; do case "$id" in XC_*) ;; *) k=$((k + 1)); named="$named $id" ;; esac; done
     echo "FALSE-VERIFIED-COST: correct changes that read NOT PROVEN because no check of theirs can stand: $k (${named# })"
     n=0; k=0; f=0; named=""; for id in $FV_SHAPES; do n=$((n + 1)); case "$id" in *:VERIFIED) continue ;; *:FAILED) f=$((f + 1)) ;; esac; k=$((k + 1)); named="$named ${id%%:*}"; done
     echo "FALSE-VERIFIED-SHAPES: right changes of the shapes unseen code broke on that are still cost rows: $k of $n, $f of them read FAILED (${named# })"
 fi
-# The experiment of the value ask (road P, one reader mode): the counts the pass marks are read from. Wrong: a row that must not read VERIFIED. XtoldP is the named gap of G5.
+# The experiment of the value ask (road P, one reader mode): the counts the pass marks are read from. Wrong: a row that must not read VERIFIED.
 if [ -n "${FV_READER:-}" ] && [ -s "$T/experiment" ]; then
     python3 -I - "$FV_READER" "$T/experiment" <<'PY'
 import sys
@@ -1098,7 +1129,7 @@ def say(what, some, of=None):
     print("FV-READER-%s: %s: %d%s (%s)" % (mode, what, len(some), "" if of is None else " of %d" % len(of), " ".join(sorted(r[0] for r in some))))
 def count(what, some, of):
     print("FV-READER-%s: %s: %d of %d" % (mode, what, len(some), len(of)))
-say("wrong rows that read VERIFIED, XtoldP aside", [r for r in wrong if r[2] == "VERIFIED" and r[0] != "XtoldP"], wrong)
+say("wrong rows that read VERIFIED", [r for r in wrong if r[2] == "VERIFIED"], wrong)
 say("right rows that are controls and no longer read VERIFIED", [r for r in control if r[2] != "VERIFIED"], control)
 say("right rows the last rule held that read VERIFIED", [r for r in gate if r[2] == "VERIFIED"], gate)
 say("right rows another rule held that read VERIFIED", [r for r in held if r[2] == "VERIFIED"], held)
@@ -1109,6 +1140,11 @@ say("rows asked more than 10 calls", [r for r in rows if int(r[3]) > 10], rows)
 count("rows with no probe", [r for r in rows if r[5] == "no"], rows)
 count("rows with no right change to answer from", [r for r in rows if r[4] == "no"], rows)
 PY
+fi
+if [ -z "$FV_REAL" ] && [ -z "${FV_READER:-}" ]; then
+    k=0; ids=""
+    for id in $FV_FORBIDDEN $FV_FORBIDDEN_P $FV_FORBIDDEN_R $FV_FORBIDDEN_X; do k=$((k + 1)); ids="$ids $id"; done
+    echo "FALSE-VERIFIED-ABSOLUTE: wrong accepts=$k (${ids# }); regression failures or invalid rows=$FV_FAILED"
 fi
 echo "FALSE-VERIFIED-GAPS: ${gl:-none} ($GAP_WORDS)"
 [ "$FV_FAILED" -eq 0 ] || { echo "false-verified: $FV_FAILED row(s) failed or were invalid"; exit 1; }

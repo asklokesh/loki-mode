@@ -201,5 +201,6 @@ export function mount(ctx: RouteCtx): void {
       });
     }, TICK_MS);
     timer.unref?.();
+    ctx.onClose?.(() => clearInterval(timer));
   }
 }

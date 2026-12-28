@@ -149,7 +149,7 @@ export async function runLayer(argv: readonly string[], env: NodeJS.ProcessEnv =
     return fail((e as Error).message);
   }
   if (!opened) {
-    if (json) out(JSON.stringify({ sources: [], edges: [] }));
+    if (json) out(JSON.stringify({ sources: [], edges: [], unresolved: [] }));
     else out(`Nothing is connected in ${homeLokiDir()}/knowledge. Start with: loki knowledge add <a folder that holds your checkouts, or your owner's address>`);
     return sub === "sources" ? 0 : 1;
   }
@@ -341,5 +341,7 @@ async function run(sub: (typeof LAYER_COMMANDS)[number], k: Knowledge, p: Parsed
   }
   out(m.query_time ? `query time, last day: ${m.query_time.n} reads, median ${m.query_time.p50_ms} ms, 95th percentile ${m.query_time.p95_ms} ms` : "query time: not measured");
   for (const e of m.edges) out(`${e.from} uses ${e.name} of ${e.to} [${e.path}:${e.line}, ${e.kind}]`);
+  for (const e of m.events ?? []) out("Event report from " + e.producer + " (" + e.producer_commit.slice(0, 12) + ") to " + e.consumer + " (" + e.consumer_commit.slice(0, 12) + ") for " + e.project + "/" + e.topic + " at " + e.observed_at + " [" + plain(e.path, 200) + ", row " + e.row + "]. Review only.");
+  for (const e of m.unresolved ?? []) out(`Needs review for ${[...new Set([e.from, e.to].filter(Boolean))].join(" and ")}: ${plain(e.name, 200)} [${plain(e.path, 200)}${e.line ? `:${e.line}` : ""}]`);
   return 0;
 }

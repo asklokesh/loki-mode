@@ -174,8 +174,8 @@ for n in tree.body:
 print(json.dumps(out))
 `;
 
-// Python signatures from the stdlib ast, run in an isolated interpreter (-I -S) from a neutral cwd with the
-// source on stdin. Any parse error, missing python3, or timeout yields no signatures for the file.
+// Python source checks with the stdlib ast, run in an isolated interpreter (-I -S) from a neutral cwd with the
+// source on stdin. Any parse error, missing python3, or timeout leaves the check unconfirmed.
 // Trusted interpreter boundary: an absolute PATH entry (for example a venv) is trusted; relative entries are not.
 function resolvePython3(): string | null {
   for (const dir of (process.env.PATH ?? "").split(":")) {
@@ -186,11 +186,11 @@ function resolvePython3(): string | null {
   return null;
 }
 
-export function pySignatures(src: string): string[] {
+function pythonAst(src: string, program: string): string[] {
   try {
     const py = resolvePython3();
     if (!py) return [];
-    const r = spawnSync(py, ["-I", "-S", "-c", PY_SCRIPT], {
+    const r = spawnSync(py, ["-I", "-S", "-c", program], {
       input: src.replace(/\r\n?/g, "\n"), cwd: tmpdir(), timeout: PY_TIMEOUT_MS, encoding: "utf8",
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin" }, maxBuffer: 8 * 1024 * 1024, stdio: ["pipe", "pipe", "ignore"],
     });
@@ -199,6 +199,52 @@ export function pySignatures(src: string): string[] {
     return Array.isArray(parsed) && parsed.every((l) => typeof l === "string") ? (parsed as string[]) : [];
   } catch { return []; }
 }
+
+export function pySignatures(src: string): string[] { return pythonAst(src, PY_SCRIPT); }
+
+// For an expected value written first, confirm a plain unittest file on both
+// revisions. No custom comparison, runner hook, helper or dynamic fixture.
+// The isolated reader parses source only. Unknown syntax gives no credit.
+const EQUAL_CALLS = `
+import ast, json, sys
+src, path, before, after = json.load(sys.stdin)
+def body(n):
+    return [s for s in n.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))]
+def literal(n):
+    return isinstance(n, ast.Constant) or (isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.USub) and isinstance(n.operand, ast.Constant))
+def read():
+    items = body(ast.parse(src))
+    imports = [n for n in items if isinstance(n, ast.ImportFrom)]
+    if len(imports) != 1: return []
+    imp = imports[0]
+    if imp.level or not imp.module or imp.module.replace(".", "/") + ".py" != path or len(imp.names) != 1 or imp.names[0].asname: return []
+    name = imp.names[0].name
+    classes = [n for n in items if isinstance(n, ast.ClassDef)]
+    if len(items) != len(classes) + 2 or not any(isinstance(n, ast.Import) and ast.unparse(n) == "import unittest" for n in items): return []
+    calls = 0
+    for cls in classes:
+        if cls.decorator_list or cls.keywords or [ast.unparse(b) for b in cls.bases] != ["unittest.TestCase"] or cls.name in (name, "unittest"): return []
+        for fn in body(cls):
+            if not isinstance(fn, ast.FunctionDef) or fn.decorator_list or not fn.name.startswith("test") or ast.unparse(fn.args) != "self" or fn.returns: return []
+            for line in body(fn):
+                if not isinstance(line, ast.Expr) or not isinstance(line.value, ast.Call): return []
+                eq = line.value
+                if ast.unparse(eq.func) != "self.assertEqual" or eq.keywords or len(eq.args) != 2: return []
+                x, y = eq.args if literal(eq.args[0]) else reversed(eq.args)
+                if not literal(x) or not isinstance(y, ast.Call) or not isinstance(y.func, ast.Name) or y.func.id != name: return []
+                if y.keywords or not y.args or not all(map(literal, y.args)): return []
+                calls += 1
+    def rest(text):
+        module = ast.parse(text)
+        f, = [n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == name]
+        if f.decorator_list: raise ValueError()
+        f.body = []
+        return ast.dump(module)
+    return [name] if calls and rest(before) == rest(after) else []
+print(json.dumps(read()))
+`;
+export const directEqualCalls = (src: string, path: string, before: string, after: string): string[] =>
+  pythonAst(JSON.stringify([src, path, before, after]), EQUAL_CALLS);
 
 type TestOutcome = "passed" | "failed" | "error" | "skipped" | "xfailed";
 const unesc = (v: string): string => v.replace(/&(lt|gt|quot|apos|amp|#x?[0-9a-fA-F]+);/g, (_m, e: string) =>

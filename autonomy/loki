@@ -21,6 +21,17 @@
 
 set -euo pipefail
 
+# Direct invocation of the older launcher must also fail closed on a mixed tour or plan.
+if [[ "${BASH_SOURCE[0]}" = "$0" && ( "${1:-}" = tour || "${1:-}" = deploy ) ]]; then
+    for _arg in "${@:2}"; do
+        case "$1:$_arg" in
+            deploy:--) if [ "${2:-}" = secrets ] && [ "${3:-}" = run ]; then break; fi ;;
+            tour:--delivery|tour:--delivery=*|deploy:--plan|deploy:--plan=*)
+                exec "$(dirname "${BASH_SOURCE[0]}")/../bin/loki" "$@" ;;
+        esac
+    done
+fi
+
 # Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -787,20 +798,6 @@ _loki_start_optval_consumes() { [[ -n "${1:-}" && "${1:-}" != --* ]]; }
 # The one unknown-flag refusal of cmd_start (its parser and both scans).
 _loki_start_unknown_flag() { echo -e "${RED}Unknown option: $1${NC}"; exit 64; }
 
-# Exit-code mapping for the engine10 resume REPORTER, used only by cmd_resume.
-# 0 and 4 (phase reported) -> 0, 5 (publish failed) -> 1. `loki start --resume`
-# runs the stage resume (engine10 --resume) and returns its code unchanged.
-# Sets _LOKI_E10_RC and returns 0 when handled; any other code returns 1 with
-# _LOKI_E10_RC set to the raw code (cmd_resume falls through).
-_loki_e10_resume_map() {
-    case "$1" in
-        0 | 4) _LOKI_E10_RC=0 ;;
-        5) _LOKI_E10_RC=1 ;;
-        *) _LOKI_E10_RC="$1"; return 1 ;;
-    esac
-    return 0
-}
-
 # Same default as _loki_trim_default in bin/loki. Direct bash starts never
 # see the shim. An explicit 0 or 1 wins. --help does not set it.
 loki_trim_default() {
@@ -851,14 +848,15 @@ cmd_start() {
 
     # P12-07b, #352: a bare `loki start --resume [run-id]` goes to the engine10 stage
     # resume that `loki "<task>" --resume` uses (util/run_outputs.ts resumeFlag), never into a
-    # new build and never to the reporter (resumeMain). The exit code is returned unchanged:
-    # 3 nothing to resume, 2 refused, 4 blocked, 5 stalled; only `loki resume` maps codes.
+    # new build. The exit code is returned unchanged:
+    # 3 nothing to resume, 2 refused, 4 cannot resume, 5 publish failed.
     local _ps_resume=0 _ps_resume_args=() _ps_rskip=0 _ps_unknown=""
     for _ps_a in ${_ps_rest[@]+"${_ps_rest[@]}"}; do
         if [ "$_ps_rskip" = 1 ]; then _ps_rskip=0; continue; fi
         if [ "$_ps_rskip" = 3 ]; then _ps_rskip=0; if _loki_start_optval_consumes "$_ps_a"; then continue; fi; fi
         case "$_ps_a" in
             --resume) _ps_resume=1 ;;
+            --resume=*) echo "loki: use --resume [run-id] with a space before the id" >&2; return 2 ;;
             -*) if ! _loki_start_flag_kind "$_ps_a"; then
                     [ -n "$_ps_unknown" ] || _ps_unknown="$_ps_a"
                 elif [ "$_LOKI_START_FLAG_KIND" = value ]; then _ps_rskip=1
@@ -1831,14 +1829,13 @@ cmd_resume() {
         --help|-h|help)
             echo -e "${BOLD}Loki Mode -- resume a paused or interrupted session${NC}"
             echo ""
-            echo "Usage: loki resume [options]"
+            echo "Usage: loki resume [run-id] [options]"
             echo ""
             echo "Clears the paused flag and lets the autonomous runner continue"
             echo "from where 'loki pause' stopped it."
             echo ""
             echo "If the run was interrupted instead (Ctrl-C, crash, closed laptop)"
-            echo "there is no flag to clear, so this prints the iteration it reached"
-            echo "and the exact command to continue from that saved state."
+            echo "Loki tries to recover from the saved state of that run."
             echo ""
             echo "Options:"
             echo "  --help, -h   Show this help and exit"
@@ -1847,7 +1844,27 @@ cmd_resume() {
             return 0
             ;;
     esac
-    local _rz_here="$LOKI_DIR"
+    # Never turn a refused spec replacement into a pause release, even when
+    # --spec comes after the requested run or the legacy session is paused.
+    local _rz_here="$LOKI_DIR" _rz_arg
+    for _rz_arg in "$@"; do
+        case "$_rz_arg" in
+            --help|-h) cmd_resume --help; return 0 ;;
+            --spec|--spec=*) echo "loki: resume uses the frozen specification. Start a new run to supply --spec." >&2; return 2 ;;
+        esac
+    done
+    # A named or qualified request is never a legacy session command. The
+    # Bun routes follow the named run, which can own another worktree.
+    if [ "$#" -gt 0 ]; then
+        if [ "$#" = 1 ] && [[ "$1" =~ ^e10-[A-Za-z0-9-]+$ ]]; then
+            local _rz_live=0
+            ( _loki_bun_delegate resume "$1" ) || _rz_live=$?
+            [ "$_rz_live" -ne 0 ] || return 0
+        fi
+        local _rz_named=0
+        ( _loki_bun_delegate engine10 resume "$@" ) || _rz_named=$?
+        return "$_rz_named"
+    fi
     _loki_follow_run
     if [ ! -d "$LOKI_DIR" ]; then
         echo -e "${YELLOW}No .loki directory found.${NC}"
@@ -1859,15 +1876,18 @@ cmd_resume() {
     if _loki_e10_active_run pause; then
         local _rz_rc=0
         ( LOKI_DIR="$LOKI_DIR" _loki_bun_delegate resume ) || _rz_rc=$?
-        [ "$_rz_rc" -ne 0 ] || return 0
+        return "$_rz_rc"
     fi
 
-    # RECOVERY: an interrupted engine10 run is resumed at its phase by loki-ts/src/util/run_outputs.ts
-    # (exit 0 resumed, 4 phase reported, 5 publish failed, anything else: nothing for it, fall through).
+    # This is a real recovery attempt. A refusal must not report success or
+    # release an unrelated pause. Only an absent run can fall back to legacy.
     if ls "$LOKI_DIR"/runs/e10-*/events.jsonl >/dev/null 2>&1; then
         local _e10_rc=0
-        ( LOKI_DIR="$_rz_here"; _loki_bun_delegate engine10 resume "$@" ) || _e10_rc=$? # the engine goes to the run's own worktree by itself (cli.ts followRun)
-        if _loki_e10_resume_map "$_e10_rc"; then return "$_LOKI_E10_RC"; fi
+        ( LOKI_DIR="$_rz_here"; LOKI_LEGACY_RESUME_PROBE=1 _loki_bun_delegate engine10 resume "$@" ) || _e10_rc=$? # the engine goes to the run's own worktree by itself (cli.ts followRun)
+        case "$_e10_rc" in
+            90) [ -f "$LOKI_DIR/PAUSE" ] || [ -f "$LOKI_DIR/STOP" ] || return 64 ;; # resumeMain: no run was selected
+            *) return "$_e10_rc" ;;
+        esac
     fi
 
     # Check if there is anything to resume before touching signal files
@@ -5101,6 +5121,8 @@ _AIRGAP_FIXED=(
 )
 # Literal hosts under loki-ts/src that Loki does not contact. HOST|reason.
 _AIRGAP_UNCALLED=(
+    "preview.invalid|in-memory replay origin with network denied"
+    "standin.test|delivery tour Git alias rewritten to a local repository with file transport only"
     "adoptium.net|install help"
     "bun.sh|install help"
     "cli.github.com|install help"
@@ -6280,6 +6302,7 @@ cmd_demo() {
         echo "Examples:"
         echo "  loki demo --offline              # Replay a sample receipt (no spend)"
         echo "  loki tour                        # Same as 'loki demo --offline'"
+        echo "  loki tour --delivery             # Test a store change, local merges and a rollback with a scripted provider"
         echo "  loki tour --live                 # Tiny real task (loki wow), asks y/N before spending; offline sample if no provider"
         echo "  loki wow                         # Live mini-task, or the offline sample with no key"
         echo "  loki demo                        # Build todo app in temp dir"
@@ -9121,14 +9144,18 @@ main() {
             cmd_factory "$@"
             ;;
         tour)
-            # Zero-key/zero-spend taste path: an alias for 'demo --offline' that
-            # replays a bundled real Evidence Receipt. --help routes straight to
-            # the demo help (which documents --offline / tour); --live is loki wow;
-            # otherwise inject --offline ahead of any user args.
+            # Keep the offline tour distinct from the live template builder.
             if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
-                cmd_demo --help
-                echo "  loki tour --live                 # Tiny real task (same as loki wow), asks y/N before spending"
-                echo "  loki wow                         # Live mini-task, or this sample with no key"
+                echo "Usage: loki tour [--delivery [--json] | --live]"
+                echo ""
+                echo "  loki tour                Check a signed sample offline. Expect VERIFIED,"
+                echo "                           then TAMPERED after a byte changes in a copy."
+                echo "  loki tour --delivery     Try store checks, local merges, staging and rollback."
+                echo "                           Uses scripted replies and a simulated host. Allow several"
+                echo "                           minutes with Git, Node, Python 3 and loopback access."
+                echo "  loki tour --live         Run a small task with a provider. May incur model charges."
+                echo "                           Use --live --help for options. Without a ready provider,"
+                echo "                           this falls back to the offline sample."
             elif [ "${1:-}" = "--live" ]; then
                 shift
                 cmd_wow "$@"
@@ -10363,14 +10390,31 @@ _pr_record_merge() {
     return 0
 }
 
-# _pr_delivery_gate <pr>: where delivery is on, `loki merge pr` merges only what the one rule allows without a reviewer.
+# _pr_delivery_gate <pr> [verified head] [repo top]. A receipt-required merge must also confirm
+# whether delivery is on and match the policy answer to that exact head.
 _pr_delivery_gate() {
-    local out="" rc=0 loki="$_LOKI_SCRIPT_DIR/../bin/loki"
-    out="$("$loki" deliver status --json 2>/dev/null)" || true
-    grep -Eq '"on"[[:space:]]*:[[:space:]]*true' <<<"$out" || return 0
-    out="$("$loki" merge policy check --pr "$1" 2>&1)" || rc=$?
-    [ "$rc" != "0" ] || return 0
-    out="$(sed -n 's/^  - //p' <<<"$out" | head -n 1)"
+    local out="" rc=0 loki="$_LOKI_SCRIPT_DIR/../bin/loki" expected="${2:-}" top="${3:-.}" on=""
+    if [ -n "$expected" ]; then
+        if ! out="$(cd "$top" && "$loki" deliver status --json 2>/dev/null)" ||
+           ! on="$(jq -ers 'if length == 1 and .[0].ok == true and (.[0].state.on | type) == "boolean" then .[0].state.on | tostring else empty end' <<<"$out" 2>/dev/null)"; then
+            out="delivery status could not be confirmed"
+        elif [ "$on" = false ]; then
+            return 0
+        else
+            out="$(cd "$top" && "$loki" merge policy check --pr "$1" --json 2>/dev/null)" || rc=$?
+            if [ "$rc" = 0 ] && jq -es --arg head "$expected" 'length == 1 and .[0].may == true and .[0].head == $head' <<<"$out" >/dev/null 2>&1; then
+                return 0
+            fi
+            out="$(jq -er '.reasons[0] // empty' <<<"$out" 2>/dev/null | head -n 1)"
+            out="${out:-the merge policy did not confirm this head}"
+        fi
+    else
+        out="$("$loki" deliver status --json 2>/dev/null)" || true
+        grep -Eq '"on"[[:space:]]*:[[:space:]]*true' <<<"$out" || return 0
+        out="$("$loki" merge policy check --pr "$1" 2>&1)" || rc=$?
+        [ "$rc" != "0" ] || return 0
+        out="$(sed -n 's/^  - //p' <<<"$out" | head -n 1)"
+    fi
     echo "$1: not merged, gate: delivery (${out:-the merge policy could not be checked, exit $rc}); PR left open" >&2
     _pr_record_merge "$1" "blocked:delivery" "delivery"
     return 1
@@ -10448,10 +10492,9 @@ _merge_policy_refusal() {
 
 # Shared merge gate. One PR (number or branch) merges only when it is not a
 # draft, `gh pr checks` exits 0 after polling pending (rc=8), and, with
-# --require-verified, every clean proof recorded for the PR's head commit
-# (facts.git.head_sha == headRefOid, dirty-tree proofs ignored) says VERIFIED, or, for a Loki 10 run
-# with no legacy proof, a .loki/runs receipt whose head_sha is the PR head passes `loki verify <run>`;
-# a stale or missing proof refuses ("gate: head"). The merge passes --match-head-commit so a push after
+# --require-verified, each local run receipt naming the PR head has a trusted signature and a VERIFIED result.
+# The merge is pinned to the PR head even when the checked-out branch is different.
+# A stale or missing proof refuses ("gate: head"). The merge passes --match-head-commit so a push after
 # the gate cannot land unjudged. On refusal it prints the exact blocking gate
 # ("gate: draft|head|verdict|trust|checks|policy") and leaves the PR open.
 # gate: policy appears only when a policies file names merge (_merge_policy_refusal).
@@ -10484,6 +10527,20 @@ _merge_pr_gated() {
         _pr_record_merge "$pr" "blocked:head" "head"
         return 1
     fi
+    # Checks may be pending for up to 30 minutes. Read the current receipt, signer and delivery policy after the wait.
+    rc=0; _pr_checks_wait "$pr" || rc=$?
+    if [ "$rc" != "0" ]; then
+        echo "$pr: not merged, gate: checks (gh pr checks rc=$rc); PR left open" >&2
+        case "$rc" in
+            8) _pr_record_merge "$pr" "waiting" "checks" "pending" ;;
+            1) _pr_record_merge "$pr" "blocked:checks" "checks" "failing" ;;
+            *) _pr_record_merge "$pr" "blocked:checks" "checks" "unknown" ;;
+        esac
+        return 1
+    fi
+    local pol_why="" pol_top=""
+    pol_top="$(git rev-parse --show-toplevel 2>/dev/null)" || pol_top="" # review M5: the repository top, whatever directory merge runs from
+    [ -n "$pol_top" ] || pol_top="$(pwd -P)" # a linked worktree's top: _policy_files_present and the engine resolve the main checkout (A2 item 3)
     if $need_verified; then
         local headline="" disagree=false
         if ! command -v jq >/dev/null 2>&1; then
@@ -10491,19 +10548,29 @@ _merge_pr_gated() {
             _pr_record_merge "$pr" "blocked:head" "head"
             return 1
         fi
-        # The sealed run receipts in .loki/runs whose head_sha is the PR head: each counts only when
-        # `loki verify <run>` agrees (rc 0 VERIFIED; rc 4 is a run outcome that is not VERIFIED; anything
-        # else is not verified), and every one for this head must agree.
-        local rf="" rid="" vrc=0 rhl=""
-        for rf in .loki/runs/*/receipt.json; do
+        # A successful CLI status alone can mean ALREADY_SATISFIED or an explicitly allowed unsigned receipt.
+        # Verify this exact file from the repository root. A bare id could follow another run store or select a diff.
+        local rf="" rid="" rhl="" answer=""
+        for rf in "$pol_top"/.loki/runs/*/receipt.json; do
             [ -f "$rf" ] || continue
             [ "$(jq -r '.head_sha // empty' "$rf" 2>/dev/null)" = "$head" ] || continue
             [ "$(jq -r '.schema // empty' "$rf" 2>/dev/null)" = "loki.v10.receipt/1" ] || continue
-            rid="$(basename "$(dirname "$rf")")"
-            # The merge names a commit (this receipt's head_sha is the PR head, and gh is pinned to it), so where this
-            # checkout stands says nothing about it: the same rule as ship/gate.ts for a named commit.
-            vrc=0; LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 "$_LOKI_SCRIPT_DIR/../bin/loki" verify "$rid" >/dev/null 2>&1 || vrc=$?
-            if [ "$vrc" = "0" ]; then rhl="VERIFIED"; else rhl="NOT VERIFIED (loki verify rc $vrc)"; fi
+            rid="${rf%/*}"; rid="${rid##*/}"
+            rhl="NOT VERIFIED"
+            # As for ship/gate.ts the local checkout can be back on main. Require the signed PR head instead.
+            if [[ "$rid" =~ ^e10-[A-Za-z0-9-]+$ ]] && [ ! -L "$rf" ] && [ ! -L "${rf%/*}" ] &&
+               [ ! -L "$pol_top/.loki" ] && [ ! -L "$pol_top/.loki/runs" ] &&
+               answer="$(cd "$pol_top" && LOKI_VERIFY_ALLOW_UNSIGNED=0 LOKI_VERIFY_ALLOW_HEAD_DRIFT=1 "$_LOKI_SCRIPT_DIR/../bin/loki" verify "$rf" --json 2>/dev/null)" &&
+               jq -es --arg file "$rf" --arg id "$rid" --arg head "$head" --slurpfile receipt "$rf" '
+                   length == 1 and ($receipt | length) == 1 and
+                   (.[0] | .exit_code == 0 and .verdict == "VERIFIED" and .receipt_verdict == "VERIFIED"
+                     and .run_id == $file and .signed_run_id == $id and .head_sha == $head
+                     and (.signing_kid | type == "string" and length > 0) and .signing_kid == $receipt[0].verification.kid
+                     and (.signed_sha256 | test("^[0-9a-f]{64}$")) and .signed_sha256 == .receipt_sha256
+                     and .signed_sha256 == $receipt[0].receipt_sha256
+                     and $receipt[0].run_id == $id and $receipt[0].head_sha == $head and $receipt[0].verdict == "VERIFIED")' <<<"$answer" >/dev/null 2>&1; then
+                rhl="VERIFIED"
+            fi
             if [ -z "$headline" ]; then headline="$rhl"; elif [ "$headline" != "$rhl" ]; then disagree=true; fi
         done
         if $disagree; then
@@ -10521,21 +10588,10 @@ _merge_pr_gated() {
             _pr_record_merge "$pr" "blocked:verdict" "verdict"
             return 1
         fi
+        _pr_delivery_gate "$pr" "$head" "$pol_top" || return 1
+    else
+        _pr_delivery_gate "$pr" || return 1
     fi
-    _pr_delivery_gate "$pr" || return 1
-    rc=0; _pr_checks_wait "$pr" || rc=$?
-    if [ "$rc" != "0" ]; then
-        echo "$pr: not merged, gate: checks (gh pr checks rc=$rc); PR left open" >&2
-        case "$rc" in
-            8) _pr_record_merge "$pr" "waiting" "checks" "pending" ;;
-            1) _pr_record_merge "$pr" "blocked:checks" "checks" "failing" ;;
-            *) _pr_record_merge "$pr" "blocked:checks" "checks" "unknown" ;;
-        esac
-        return 1
-    fi
-    local pol_why="" pol_top=""
-    pol_top="$(git rev-parse --show-toplevel 2>/dev/null)" || pol_top="" # review M5: the repository top, whatever directory merge runs from
-    [ -n "$pol_top" ] || pol_top="$(pwd)" # a linked worktree's top: _policy_files_present and the engine resolve the main checkout (A2 item 3)
     pol_why="$(_merge_policy_refusal "$pr" "$head" "$pol_top")" || {
         echo "$pr: not merged, gate: policy ($pol_why); PR left open" >&2
         _pr_record_merge "$pr" "blocked:policy" "policy" "passing"

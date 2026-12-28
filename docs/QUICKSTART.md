@@ -5,9 +5,14 @@
 ```bash
 npm install -g loki-mode        # 1. install
 loki doctor --fix               # 2. what is missing, with the command for each thing
-loki tour --live                # 3. a tiny real fix in a temporary repository; it asks before it spends, at most $2
+loki tour --live                # 3. a tiny real fix in a temporary repository; asks before using a model
 loki start owner/repo#123       # 4. or: an issue of your own
 ```
+
+To try delivery first, run `loki tour --delivery` after installing. A scripted worker changes a local shop. Check that seven units
+minus five reservations leaves the same two units on the shelf and the product page. Loki rehearses three local Git merges,
+preview, staging and rollback in disposable projects. This [offline example](DEPLOYMENT.md#try-the-whole-flow-locally)
+needs no model account. The optional `--live` route above is separate and may incur model charges.
 
 Step 3 or step 4 gives the first label: VERIFIED, TESTED, NOT PROVEN or FAILED. On a first run each step prints how long it has been since the install, and
 the run that gives the first label prints the total (`First label: TESTED, 9 min 12 s after the install.`). The times stay on your machine, in

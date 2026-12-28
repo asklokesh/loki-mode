@@ -12,7 +12,9 @@ import { isDeepStrictEqual } from "node:util";
 import type { Database } from "bun:sqlite";
 import { and, desc, eq, isNull, or } from "drizzle-orm";
 import type { Context } from "hono";
+import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry.ts";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
+import type { ProgramMove } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import type { Db } from "../../db/migrate.ts";
@@ -35,16 +37,16 @@ import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
-import { alive, deployEnds, ENVIRONMENTS as PLACES, readShip, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { alive, deployEnds, ENVIRONMENTS as PLACES, nowOf, readShip, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
-import { goesBackTo } from "../../../../../loki-ts/src/ship/environments.ts";
+import { goesBackTo, moveJournal } from "../../../../../loki-ts/src/ship/environments.ts";
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { listRuns, readOutcomes, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { deliveredHeadOf, outcomesOn, refreshOutcomes } from "../../../../../loki-ts/src/util/receipt_record.ts";
 import { deliveredFact, readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
-import { deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
+import { deliveryAsks, deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
 import { deliverState } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
@@ -181,20 +183,51 @@ export function stepNames(order: readonly string[], home: string): { titles: Rec
   const repos = order.map((x) => contractOf(x) ?? x);
   return { titles: Object.fromEntries(order.map((x) => [x, stepWords(x, home).replace(" (this checkout)", "")])), twice: new Set(repos).size < repos.length };
 }
+interface ProgramIntent { dir: string; since: number; program: string; digest?: string; target: string; environment: string; by: string; reverse: boolean }
+/** The command names a move, but only its own signed final line can confirm where the steps ended. */
+function confirmedProgram(m: Partial<ProgramMove>, ask: ProgramIntent): boolean {
+  if (!m.move_id || m.program !== ask.program || m.target !== ask.target || m.environment !== ask.environment || m.composite_sha256 !== ask.digest ||
+      !Array.isArray(m.order) || !m.order.length || !Array.isArray(m.moved) || !Array.isArray(m.rolled_back) || typeof m.rehearsal !== "boolean") return false;
+  if (m.ok) {
+    const done = ask.reverse ? m.rolled_back : m.moved;
+    if ((ask.reverse ? m.moved : m.rolled_back).length || m.waits || m.refused?.length || !isDeepStrictEqual(done.map((x) => x.step), m.order) ||
+        done.some((x) => ask.reverse ? x.end !== "rolled back" && x.end !== "not there" : x.end !== "accepted")) return false;
+  }
+  const rows = (a: ProgramMove["moved"]) => a.map((x) => ({ step: x.step, ship: x.ship_id, end: x.end }));
+  const line = readShip(ask.dir).findLast((l) => l.id === m.move_id && l.kind === "program");
+  if (!line?.trusted || !(Date.parse(line.at) >= ask.since) || line.by !== ask.by || line.target !== ask.target || line.environment !== ask.environment) return false;
+  const d = line.data;
+  return d["end"] !== "started" && d["program"] === ask.program && d["composite_sha256"] === ask.digest && d["reverse"] === ask.reverse &&
+    d["ok"] === m.ok && d["rehearsal"] === m.rehearsal && d["waits"] === m.waits && isDeepStrictEqual(d["order"], m.order) &&
+    isDeepStrictEqual(d["moved"], rows(m.moved)) && isDeepStrictEqual(d["rolled_back"], rows(m.rolled_back));
+}
+
 /** How a program move ended, from what its command printed (its log): the JSON of the move, or the sentences it stopped with. */
-export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "command" | "cwd">): Moved {
+export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "command" | "cwd">, ask?: ProgramIntent): Moved {
   let said = "";
   try { said = r.log ? readFileSync(r.log, "utf8").slice(-1_000_000) : ""; } catch { /* its output was not kept */ }
-  type M = { ok?: boolean; order?: string[]; refused?: string[]; moved?: { step: string; end: string }[]; rolled_back?: { step: string; end: string }[]; waits?: string | null };
-  let move: M | null = null;
+  const strings = (x: unknown): boolean => Array.isArray(x) && x.every((s) => typeof s === "string");
+  let move: Partial<ProgramMove> | null = null;
   for (const l of said.split("\n").reverse()) {
     if (!l.startsWith("{")) continue;
-    try { const j = JSON.parse(l) as M; if (Array.isArray(j.moved)) { move = j; break; } } catch { /* another line */ }
+    try {
+      const j = JSON.parse(l) as Partial<ProgramMove>;
+      if (typeof j.ok === "boolean" && strings(j.order) && (j.refused === undefined || strings(j.refused)) &&
+          Array.isArray(j.moved) && Array.isArray(j.rolled_back) &&
+          [...j.moved, ...j.rolled_back].every((x) => x && typeof x.step === "string" && typeof x.end === "string" && strings(x.say))) {
+        move = j; break;
+      }
+    } catch { /* another line */ }
   }
+  const progressed = move && [...(move.moved ?? []), ...(move.rolled_back ?? [])].some((x) => x.end !== "refused" && x.end !== "not reached");
+  if ((r.exit === 0 && !move?.ok) || (move?.ok && (r.exit !== 0 || !!r.signal)) ||
+      (move && (move.ok || move.move_id || (ask && progressed)) && (!ask || !confirmedProgram(move, ask))))
+    return { ok: false, error: "The signed result of this move could not be confirmed. Check the deployment record before retrying.", command: r.command };
   if (move?.ok === true && r.exit === 0) return { ok: true, move };
   const no = (error: string): Moved => ({ ok: false, error, ...(move ? { move } : {}), command: r.command });
   // the command's own answer first: which step refused, or how each step ended; its other lines only when it gave none
   if (move?.refused?.length) return no(move.refused.join("; "));
+  if (move?.rehearsal) return no("The rehearsal did not finish successfully. It does not confirm a deployment.");
   const titles = stepNames(move?.order ?? [], basename(r.cwd)).titles, name = (step: string): string => titles[step] ?? step;
   const waits = move?.moved?.find((x) => x.step === move.waits), forward = !!move?.moved?.length, rows = forward ? move!.moved! : move?.rolled_back ?? [];
   if (waits) return no(`It waits at ${name(waits.step)}: ${waits.end === "held" ? "its new build is there, on hold" : "nobody knows whether its new build is there"}. The steps before it stay. ${waits.end === "held" ? "Accept that build, then" : "Look at it, then"} put the change live again to go on with the rest, or take the change back.`);
@@ -214,6 +247,47 @@ export interface LookAfterAnswer { target: string; on: boolean; waits: boolean; 
 export interface JobShown { file: string; sha256: string; what: string; where: string; senders: string[]; leave: LineSpec["leave"]; owner: string; stand_in: string }
 export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
 type PlanRow = Omit<PlanView, "tried" | "keys_from"> & { keys_from: string | null };
+
+/** The move ID selects the latest signed rehearsal, never a command or file supplied by the browser.
+ * A completed infrastructure rollback can still have outstanding customer requests. Inspect the
+ * same read-only plan as the CLI and return counts only, never a file name, error log or authority. */
+export async function customerReview(bin: string, found: Found, move: string, target: string, environment: string) {
+  if (found.copy || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(move) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(target) ||
+      (environment !== "preview" && environment !== "staging")) return null;
+  const latest = () => moveJournal(recordDir(found.key), target, true)?.findLast(
+    l => l.target === target && l.environment === environment && l.kind === "program");
+  const row = latest(), program = row?.data["program"], sha = row?.data["composite_sha256"];
+  if (!row?.trusted || row.id !== move || row.data["end"] === "started" || row.data["rehearsal"] !== true ||
+      !Array.isArray(row.data["observations"]) || typeof program !== "string" || !PROGRAM.test(program) ||
+      typeof sha !== "string" || !/^[a-f0-9]{64}$/.test(sha)) return null;
+  const ran = await deliveryIo.run([bin, "deploy", "program", program, "--plan", "--target", target, "--environment", environment,
+    "--sha256", sha, "--require-workspace-digest", "--json"], found.dir, 30_000);
+  if (!isDeepStrictEqual(row, latest())) return null;
+  try {
+    const j = JSON.parse(ran.stdout);
+    if (j.mode !== "local_review" || j.authorized !== false || j.rehearsal !== true || j.program !== program ||
+        j.target !== target || j.environment !== environment || j.composite_sha256 !== sha || j.signed_verdict !== "VERIFIED" ||
+        j.outcome !== "VERIFIED" || typeof j.ok !== "boolean" || ran.exit !== (j.ok ? 0 : 1) || !Array.isArray(j.refused) ||
+        j.ok !== (j.refused.length === 0) || !Array.isArray(j.reconciliation)) return null;
+    const rows = (j.reconciliation as NonNullable<ProgramMove["reconciliation"]>).filter(o => o.environment === environment);
+    const o = rows[0];
+    if (!o || rows.length !== 1 || o.source !== "operator_report" || o.move_id !== move ||
+        typeof o.boundary_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(o.boundary_sha256)) return null;
+    const checked = Date.now();
+    const base = { move, environment, checked_at: new Date(checked).toISOString(), plan_passed: j.ok as boolean };
+    if (!j.ok && o.state === "waiting" && !o.totals) return { ...base, state: "waiting" as const };
+    const at = Date.parse(o.observed_at ?? ""), expiry = at + o.max_age_s * 1000;
+    if (!o.totals || !Number.isInteger(o.max_age_s) || o.max_age_s < 1 || o.max_age_s > 3600 ||
+        !Number.isFinite(at) || new Date(at).toISOString() !== o.observed_at || at > checked || at < Date.parse(row.at) ||
+        !Number.isFinite(Date.parse(row.at)) || expiry <= checked) return null;
+    const { expected, settled, pending, failed, duplicate, unknown } = o.totals;
+    if (![expected, settled, pending, failed, duplicate, unknown].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        expected !== settled + pending + failed + duplicate + unknown ||
+        o.state !== (expected === settled ? "observed_clear" : "outstanding") || (j.ok && expected !== settled)) return null;
+    return { ...base, state: o.state, observed_at: o.observed_at, expires_at: new Date(expiry).toISOString(),
+      totals: { expected, settled, pending, failed, duplicate, unknown } };
+  } catch { return null; }
+}
 
 /** The plan the terminal makes, read again: the rows as the command printed them, or why there are none. Anything but its JSON is not a plan. */
 async function planOf(bin: string, folder: string, target: string, environment: string): Promise<{ rows: PlanRow[] } | { error: string; command_said?: string }> {
@@ -258,7 +332,7 @@ export function doorsOf(repo: string, standing: ReturnType<typeof standings>, ma
     // one button for each place that has an earlier build to go back to, each saying which place it is about
     for (const there of ["preview", "staging", "production"] as const) {
       const to = at(there)?.state === "live" || at(there)?.state === "held" ? backTo(target, there) : null;
-      if (to) actions.push(post("take_back", `Take back ${PLACE[there]}`, "/v1/ship/rollback", there, [{ name: "reason", label: "Reason", required: true }, ...(there === "production" ? [{ name: "confirm", label: "Type production to confirm", required: true }] : [])], `This takes the last deploy in ${there} back to build ${to.slice(0, 12)}, code and data.`));
+      if (to) actions.push(post("take_back", `Take back ${PLACE[there]}`, "/v1/ship/rollback", there, [{ name: "reason", label: "Reason", required: true }, ...(there === "production" ? [{ name: "confirm", label: "Type production to confirm", required: true }] : [])], rollbackPrompt(`${target} in ${there}`, `build ${to.slice(0, 12)}`)));
     }
     return { target, open: best ? { environment: best.e, url: best.s!.url! } : null, actions };
   });
@@ -321,7 +395,22 @@ const jobShown = (file: { file: string; sha256: string; line: LineSpec }, target
 };
 
 /** The one seam between the delivery routes and the engine, so a test can stand in for it. */
-export const deliveryIo = { run: runCollect, deliveryOf, journeysState };
+export const deliveryIo = { run: runCollect, deliveryOf, deliveryAsks, journeysState };
+/** Bind the confirmation to the staged build, the target policy, the changes it contains and the people currently allowed to approve it. */
+export const batchDigest = (b: DeliveryAsks["batches"][number]): string =>
+  digest([b.target, b.commit, b.target_sha256 ?? null, !!b.rehearsal, [...b.changes].sort(), [...b.approvers].sort()]);
+
+export function batchHold(v: DeliveryAsks, b: DeliveryAsks["batches"][number]): string | null {
+  if (!v.state?.on || (v.state.targets.length && !v.state.targets.includes(b.target))) return "Delivery is off for this target.";
+  if (!/^[0-9a-f]{64}$/.test(b.target_sha256 ?? "")) return "The target configuration could not be confirmed.";
+  if (!b.changes.length || v.failing.length) return "The staged changes or the live checks need attention first.";
+  for (const id of b.changes) {
+    const change = v.changes.find((c) => c.change === id);
+    if (change?.state !== "waiting_for_yes") return "The changes in staging have moved on. Read them again.";
+    if (change.waits) return change.waits;
+  }
+  return null;
+}
 const ADMIN_SAY = "Only an administrator can do this.";
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/;
 const CHANGE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -506,7 +595,7 @@ function mountDelivery(ctx: RouteCtx): void {
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
    *  gate: a reason this body may not be acted on now; with a gate the act leaves an intent row before it and an ok or failed row after it. */
-  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null) => Promise<Held | null>, own?: (b: Body, repo: string, org: string | null, by: string, dir: string) => Promise<Acted>): void => {
+  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null, by: string, dir: string) => Promise<Held | null>, own?: (b: Body, repo: string, org: string | null, by: string, dir: string) => Promise<Acted>): void => {
     ctx.app.post(path, async (c) => {
       let b: Body = {};
       try {
@@ -536,7 +625,7 @@ function mountDelivery(ctx: RouteCtx): void {
       const list = commands(b, by, org);
       if (typeof list === "string") return no(400, "bad_request", list, org);
       if (gate) {
-        const held = await gate(b, repo, org);
+        const held = await gate(b, repo, org, by, dir);
         if (held) return no(409, held.code, held.say, org);
         row("intent", "", org);
       }
@@ -566,10 +655,26 @@ function mountDelivery(ctx: RouteCtx): void {
   const text = (b: Body, k: string): string => (typeof b[k] === "string" ? (b[k] as string) : "");
   post("/v1/ship/delivery/on", "delivery.on", "admin", (b, by) => {
     const targets = b["targets"] ?? [], until = b["until"] ?? null, limit = b["limit_usd"] ?? null;
-    if (!Array.isArray(targets) || !targets.every((t) => typeof t === "string" && TARGET.test(t))) return "Name the targets.";
+    if (!Array.isArray(targets) || !targets.every((t) => typeof t === "string" && TARGET.test(t)) || new Set(targets).size !== targets.length) return "Name each target once.";
+    const hashes = b["target_sha256"] ?? [];
+    if (!Array.isArray(hashes) || hashes.length !== targets.length || hashes.some((h) => typeof h !== "string" || !/^[0-9a-f]{64}$/.test(h)) || (targets.length === 0) !== (b["merge_only"] === true))
+      return "Refresh and review the current delivery settings first.";
     if (until !== null && !(typeof until === "string" && /^\d{4}-\d{2}-\d{2}(T[0-9:.]+(Z|[+-]\d{2}:\d{2})?)?$/.test(until))) return "The end date is written as 2026-01-31.";
     if (limit !== null && !(typeof limit === "number" && Number.isFinite(limit) && limit >= 0)) return "The money limit is a number of dollars.";
-    return [signed("deliver", by, "on", ...(targets as string[]).flatMap((t) => ["--target", t]), ...(until ? ["--until", until as string] : []), ...(limit !== null ? ["--limit-usd", String(limit)] : []))];
+    const selected = targets.length ? targets.flatMap((t, i) => ["--target", t, "--sha256", hashes[i]]) : ["--merge-only"];
+    return [signed("deliver", by, "on", ...selected, ...(until ? ["--until", until as string] : []), ...(limit !== null ? ["--limit-usd", String(limit)] : []))];
+  }, async (b, _repo, org, _by, dir) => {
+    if (queueSettings(ctx.sqlite ?? ctx.db.$client).halted || stoppedFor(ctx.sqlite ?? ctx.db.$client, { org }))
+      return { code: "stopped", say: "A stop is in effect. Delivery was not enabled." };
+    let v: DeliveryAsks;
+    try { v = deliveryIo.deliveryAsks(dir); }
+    catch { return { code: "unreadable", say: "Delivery settings could not be checked. Refresh and try again." }; }
+    const targets = (b["targets"] ?? []) as string[], hashes = b["target_sha256"] as string[];
+    const available = v.available_targets;
+    if (!v.can.includes("on") || !available || (targets.length === 0 && available.length > 0) ||
+      targets.some((name, i) => !available.some((a) => a.name === name && a.target_sha256 === hashes[i])))
+      return { code: "targets_changed", say: "Delivery settings changed. Review the current targets before turning delivery on." };
+    return null;
   });
   post("/v1/ship/delivery/off", "delivery.off", "act", (_b, by) => [signed("deliver", by, "off")]);
   post("/v1/ship/delivery/undo", "delivery.undo", "act", (b, by) => {
@@ -610,10 +715,27 @@ function mountDelivery(ctx: RouteCtx): void {
     return change === null ? NO_PULL : [signed("deliver", by, "disarm", change)];
   }, async () => null);
   post("/v1/ship/delivery/yes", "delivery.yes", "write", (b, by) => {
-    const target = text(b, "target"), commit = text(b, "commit");
-    if (b["confirm"] !== "production") return "Type production to put it live.";
-    if (!TARGET.test(target) || !/^[0-9a-f]{7,40}$/i.test(commit)) return "Name the target and the build.";
-    return [["deploy", "yes", "--target", target, "--environment", "production", "--commit", commit, "--by", by, "--via", "hub"], ["deliver", "step", "--json"]];
+    const target = text(b, "target"), commit = text(b, "commit"), policy = text(b, "target_sha256");
+    if (b["confirm"] !== "production") return "Type production to confirm.";
+    if (!TARGET.test(target) || !/^[0-9a-f]{40}$/i.test(commit)) return "Name the target and the full build commit.";
+    if (!/^[0-9a-f]{64}$/.test(policy) || !/^[0-9a-f]{64}$/.test(text(b, "digest"))) return "Open the latest staging record to confirm this build.";
+    return [["deploy", "yes", "--target", target, "--environment", "production", "--commit", commit, "--sha256", policy, "--by", by, "--via", "hub"], ["deliver", "step", "--json"]];
+  }, async (b, _repo, org, by, dir) => {
+    const sqlite = ctx.sqlite ?? ctx.db.$client;
+    const stopped = { code: "stopped", say: "A stop is in effect. No production approval was recorded." };
+    if (queueSettings(sqlite).halted || stoppedFor(sqlite, { org })) return stopped;
+    // The card is a snapshot. Read the local ledger again, without a host request, before accepting anything from it.
+    let v: DeliveryAsks;
+    try { v = deliveryIo.deliveryAsks(dir); }
+    catch { return { code: "unreadable", say: "The staged build could not be checked. No approval was recorded." }; }
+    const batch = v.batches.find((t) => t.target === b["target"] && t.commit === b["commit"]);
+    if (!batch || batch.target_sha256 !== b["target_sha256"] || batchDigest(batch) !== b["digest"])
+      return { code: "batch_changed", say: "The staged build, configuration or approvers changed. Review the latest staging record." };
+    if (!batch.approvers.includes(by)) return { code: "not_an_approver", say: "Only a named approver can confirm this build." };
+    const why = batchHold(v, batch);
+    if (why) return { code: "batch_held", say: why };
+    if (v.changes.some((c) => batch.changes.includes(c.change) && c.run_id && stoppedFor(sqlite, { org, run: c.run_id }))) return stopped;
+    return null;
   });
   post("/v1/ship/delivery/wrong-call", "delivery.wrong_call", "act", (b, by) => (CHANGE.test(text(b, "change")) ? [signed("deliver", by, "wrong-call", text(b, "change"))] : "Name the change."));
   // the person's press for the repair of a taken back change: it needs no switch, and one change gets one repair, whoever starts it
@@ -633,6 +755,7 @@ export function mount(ctx: RouteCtx): void {
   const requests = ctx.requests ?? new StartRequests(null);
   // accept, rollback and program answer on ctx.act (this machine's owner); yes answers on ctx.app under runs:write, so a runner can record a named approver's yes
   // said in chat. Every kind runs the same `loki deploy` command in the repository's folder and says its sentence.
+  const intents = new WeakMap<StartRequest, ProgramIntent>();
   const decide = (kind: "accept" | "rollback" | "yes" | "program" | "to"): void => {
     const where = kind === "yes" ? ctx.app : ctx.act;
     where.post(`/v1/ship/${kind}`, async (c) => {
@@ -661,8 +784,8 @@ export function mount(ctx: RouteCtx): void {
       }
       if (kind === "to") {
         if (typeof b["digest"] !== "string" || !b["digest"]) return refuse(400, { error: "Send the digest of the plan you looked at." }, "no digest", name);
-        if (environment === "production" && b["confirm"] !== "production") return refuse(400, { error: "Type production to put it live." }, "production not confirmed", name);
       }
+      if ((kind === "to" || kind === "program") && environment === "production" && b["confirm"] !== "production") return refuse(400, { error: "Type production to put it live." }, "production not confirmed", name);
       if (kind === "program" && !PROGRAM.test(program)) return refuse(400, { error: "Name the program." }, "bad program", name);
       if (kind === "yes") {
         if (!NAME.test(by) || !NAME.test(via)) return refuse(400, { error: "Say who says yes (by) and where it was said (via)." }, "bad by or via", name);
@@ -684,27 +807,46 @@ export function mount(ctx: RouteCtx): void {
       if (Array.isArray(found)) return refuse(409, { error: `More than one repository on this machine is called ${repo}. Name it in full: ${found.join(", ")}.`, code: "repo_ambiguous" }, "more than one repository", name);
       if (!found || found.copy) return refuse(404, { error: found ? ONLY_COPY : NO_COPY, code: "repo_not_local" }, "repo not local", name);
       const folder = found.dir;
-      if (kind === "to" && stoppedFor(ctx.sqlite ?? ctx.db.$client, { org: orgOfKey(ctx, found.key) })) return refuse(409, { error: "Everything on this Hub is stopped, so no build is put anywhere until a person lifts the stop.", code: "stopped" }, "stopped", name);
+      if ((kind === "to" || (kind === "program" && !rollback)) && stoppedFor(ctx.sqlite ?? ctx.db.$client, { org: orgOfKey(ctx, found.key) })) return refuse(409, { error: "Everything on this Hub is stopped, so no build is put anywhere until a person lifts the stop.", code: "stopped" }, "stopped", name);
       const actor = actorLabel(), who = kind === "yes" ? by : personOf(actor).startsWith("error:") ? userInfo().username : actor;
       const base = [ctx.startBin ?? "loki", "deploy"];
+      let composite: string | undefined;
+      if (kind === "program") {
+        // A rollback refers to the move in the selected place. A forward move uses the most recent order shown on the change card.
+        const rows = settled(readShip(recordDir(found.key))).filter((l) => l.kind === "program" && l.data["program"] === program);
+        const row = rows.filter((l) => !rollback || (l.target === target && l.environment === environment)).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
+        const proof = row?.data["composite_sha256"];
+        if ((row && !row.trusted) || (proof !== undefined && (typeof proof !== "string" || !/^[0-9a-f]{64}$/.test(proof))) ||
+            b["composite_sha256"] !== proof || (!row && rows.some((r) => r.data["composite_sha256"] !== undefined))) {
+          return refuse(409, { error: "The signed workspace move is missing or changed. Review the latest deployment and its step order.", code: "program_changed" }, "program changed", name);
+        }
+        composite = typeof proof === "string" ? proof : undefined;
+      }
       let build = ""; // of the plan the yes was said to: a commit that lands meanwhile is another build
       if (kind === "to") {
         // the plan again: a move is asked for the plan that was looked at, and nothing else
         const now = await planOf(base[0]!, folder, target, environment);
         if ("error" in now) return refuse(409, { ...now, command: `loki deploy plan ${environment} --target ${target}` }, now.error, name);
-        build = now.rows[0]?.commit ?? "";
+        const plan = now.rows[0];
+        build = plan?.commit ?? "";
         if (!build || digest(now.rows) !== b["digest"]) return refuse(409, { error: "The plan changed since you looked. Read it again.", code: "plan_changed" }, "plan changed", name);
+        // The digest identifies the plan shown. A blocked or unrelated plan is never leave to move a build.
+        if (!plan || now.rows.length !== 1 || plan.target !== target || plan.environment !== environment || !/^[0-9a-f]{7,40}$/i.test(build) ||
+            plan.ok !== true || plan.unsupported || plan.there || plan.next || (plan.blocked ?? []).length) {
+          return refuse(409, { error: "This plan cannot put that build there. Check the plan again.", code: "plan_blocked" }, "plan blocked", name);
+        }
       }
-      const argv = kind === "to" ? [...base, "to", environment, "--target", target, "--commit", build, "--by", who] : kind === "program" ? [...base, "program", program, "--target", target, "--environment", environment, "--by", who, ...(rollback ? ["--rollback", "--reason", reason] : []), "--json"]
+      const argv = kind === "to" ? [...base, "to", environment, "--target", target, "--commit", build, "--by", who] : kind === "program" ? [...base, "program", program, "--require-workspace-digest", ...(composite ? ["--sha256", composite] : []), "--target", target, "--environment", environment, "--by", who, ...(rollback ? ["--rollback", "--reason", reason] : []), "--json"]
         : kind === "yes" ? [...base, "yes", "--target", target, "--environment", environment, "--by", who, "--via", via, ...(commit ? ["--commit", commit] : [])]
         : [...base, kind, "--target", target, "--environment", environment, "--by", who, "--reason", reason];
-      const shown = kind === "to" ? `loki deploy to ${environment} --target ${target} --commit ${build}` : kind === "yes" ? `loki deploy yes --target ${target} --environment ${environment} --by "${who}" --via "${via}"` : kind === "program" ? `loki deploy program ${program} --target ${target} --environment ${environment} --by "${who}"${rollback ? ' --rollback --reason "<why>"' : ""}` : `loki deploy ${kind} --target ${target} --environment ${environment} --by "${who}" --reason "<why>"`;
+      const shown = kind === "to" ? `loki deploy to ${environment} --target ${target} --commit ${build}` : kind === "yes" ? `loki deploy yes --target ${target} --environment ${environment} --by "${who}" --via "${via}"` : kind === "program" ? `loki deploy program ${program} --require-workspace-digest${composite ? ` --sha256 ${composite}` : ""} --target ${target} --environment ${environment} --by "${who}"${rollback ? ' --rollback --reason "<why>"' : ""}` : `loki deploy ${kind} --target ${target} --environment ${environment} --by "${who}" --reason "<why>"`;
       if (kind === "program") {
         const r = requests.open({ kind: "ship.program", target: name, cwd: folder });
+        intents.set(r, { dir: recordDir(found.key), since: r.created_ms, program, digest: composite, target, environment, by: who, reverse: rollback });
         r.command = shown;
         const ran = await (ctx.spawnImpl ?? spawnStart)(argv, folder, (code, signal) => {
           requests.exited(r, code, signal);
-          const end = moveEnd(r);
+          const end = moveEnd(r, intents.get(r));
           audit(ctx.db, { actor, kind: `ship.${kind}`, target: name, result: end.ok ? "ok" : "refused", detail: `by ${who}; ${end.ok ? "moved" : end.error}`.slice(0, 500) });
         }, { LOKI_CONTROL: "0" }, r.log ? { logFile: r.log } : {});
         if ("error" in ran) return refuse(409, { error: ran.error, command: shown }, ran.error, name);
@@ -715,8 +857,17 @@ export function mount(ctx: RouteCtx): void {
       }
       const since = new Date().toISOString(), ran = await runCollect(argv, folder);
       const said = deploySay(ran);
-      // the line this move wrote says which goal, run and trace it belongs to, and how it ended
-      const line = kind === "to" || kind === "rollback" ? readShip(recordDir(repoId(folder).key)).findLast((l) => l.kind === (kind === "to" ? "deploy" : kind) && l.at >= since && l.target === target && l.environment === environment && (kind === "to" ? l.commit === build && l.data["asked_by"] === who : l.by === who)) : undefined;
+      // printMove names the signed statement last. Another move by the same person can finish during this one.
+      const path = ran.stdout.trimEnd().split("\n").at(-1)?.trim().match(/^statement: (.+)$/)?.[1];
+      const dir = recordDir(repoId(folder).key);
+      const line = kind !== "yes" && path ? readShip(dir).findLast((l) => l.trusted && l.kind === (kind === "to" ? "deploy" : kind) &&
+        l.at >= since && l.target === target && l.environment === environment && l.data["statement"] === `deploys/${l.id}.json` &&
+        path === join(dir, "deploys", `${l.id}.json`) && (kind === "to" ? l.commit === build && l.data["asked_by"] === who : l.by === who)) : undefined;
+      const now = line && nowOf(line);
+      if (said.ok && kind !== "yes" && (!line || (kind === "rollback" ? line.data["end"] !== "rolled back" :
+          line.data["end"] !== "accepted" || now?.state !== "live" || !now.commit || now.commit !== line.commit))) {
+        return refuse(409, { code: "outcome_unknown", error: "The command finished, but its signed result could not be confirmed. Check the app and its record before trying again." }, "outcome unknown", name);
+      }
       // the command did what was asked and the place is held until a person looked (a GitOps repository, a check that asks): that is no refusal
       const waits = !said.ok && line?.data["end"] === "held" && (kind === "to" ? (line.data["decision"] as { action?: string } | null)?.action === "hold" : (line.data["rolled_back"] as { unseen?: boolean } | null)?.unseen === true);
       if (waits) said.ok = true;
@@ -731,7 +882,7 @@ export function mount(ctx: RouteCtx): void {
   /** 202 while the command runs, with the id to ask again; then its end: 200 with the move, or 409 with why not and the command a terminal would run. */
   const answerOf = (c: Context, r: StartRequest): Response => {
     if (r.exit === undefined) return c.json({ ok: true, moving: true, id: r.id }, 202);
-    const end = moveEnd(r);
+    const end = moveEnd(r, intents.get(r));
     return c.json({ ...end, id: r.id }, end.ok ? 200 : 409);
   };
   ctx.act.get("/v1/ship/program/:id", (c) => {
@@ -761,7 +912,11 @@ export function mount(ctx: RouteCtx): void {
       const all = settled(lines), changes = all.filter((l) => l.kind === "program");
       const newest = new Map(changes.map((l) => [`${String(l.data["program"])} ${l.target} ${l.environment}`, l.id]));
       // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
-      const programs = changes.map((l) => ({ ...l, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) }));
+      const programs = changes.map((l) => {
+        const { observations, ...data } = l.data;
+        const effects_required = l.trusted && data.rehearsal === true && Array.isArray(observations);
+        return { ...l, data, ...(effects_required ? { effects_required: true } : {}), goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key.startsWith("local/") ? dir : key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) };
+      });
       const here = standings(lines);
       const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir) });
       // a repository with no code host is known by a hash, so a person is told the name of its folder
@@ -778,6 +933,14 @@ export function mount(ctx: RouteCtx): void {
     const found = folderOf(ctx, asked(c));
     if (Array.isArray(found)) return c.json({ error: "More than one repository on this machine has that name. Name it in full.", code: "repo_ambiguous" }, 409);
     if (!found) return c.json({ error: NO_COPY, code: "repo_not_local" }, 404);
+    if (c.req.query("move") !== undefined) {
+      if (!ownerHere(ctx, c)) return c.json({ error: NOT_OWNER }, 403);
+      c.header("Cache-Control", "private, no-store");
+      if (asked(c) !== found.key || ["repo", "target", "environment", "move"].some(k => c.req.queries(k)?.length !== 1))
+        return c.json({ error: "Name exactly one local repository and rehearsal." }, 400);
+      const report = await customerReview(ctx.startBin ?? "loki", found, c.req.query("move")!, target, environment);
+      return report ? c.json(report) : c.json({ error: "The current rehearsal and application report could not be confirmed. Reload the latest move." }, 409);
+    }
     const folder = found.dir;
     const got = await planOf(ctx.startBin ?? "loki", folder, target, environment);
     if ("error" in got) return c.json(got, 502);

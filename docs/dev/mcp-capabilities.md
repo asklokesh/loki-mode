@@ -50,6 +50,18 @@ Read-only column: offered by `loki mcp --read-only` (the 18 tools of the former 
 | cp_cost | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
 | cp_repos_list | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
 
+## Checking a signed run
+
+`loki_v10_verify` checks the named `receipt.json` or the newest Loki 10 run of `repo_path`. With no receipt for that run, it returns
+`verified: false` and exit code 66. It never falls back to grading a diff. Use `loki_verify_fast` to check files.
+
+A passing check requires a trusted signature and a current verdict of `VERIFIED` or `ALREADY_SATISFIED`. The two verdicts stay distinct.
+A signed nonpassing result retains its verdict. An unconfirmed result has a null verdict.
+`scope` identifies the commit checked in the requested checkout (`head`) or its managed worktree (`managed_head`).
+If the managed worktree has been removed, its archived receipt must match the requested checkout.
+A portable file outside a checkout has `scope: receipt` and makes no claim about a checkout.
+The result covers the signed commit, including any matching published Wall tests. It does not cover uncommitted changes or authorize a merge or deployment.
+
 ## Where the backing is gone or outside Loki (for the lead to decide)
 
 These tools are ported, so the count is 40, but what stands behind them is thin. Each line names the command that shows it.

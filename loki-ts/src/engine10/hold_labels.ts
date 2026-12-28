@@ -8,7 +8,7 @@ import { homedir, userInfo } from "node:os";
 import { openItems, withoutOwnLead } from "./closure.ts";
 import { READER_LINE_LEAD, READER_SAYS } from "./quoted.ts";
 import { conflictReasonOf, onlyUnmetered, questionOf } from "./events.ts";
-import { currentAttempt, outcomeOf, noModelOf, noModelSay, notOpenedWhy, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type NoModel, type Outcome, type PrFailure } from "./output.ts";
+import { budgetHold, currentAttempt, outcomeOf, noModelOf, noModelSay, notOpenedWhy, prFailureOf, pushByHand, reasonOf, usageLimitOfRun, type NoModel, type Outcome, type PrFailure } from "./output.ts";
 import { currentLabel, type EventEnvelope, type Verdict } from "./types.ts";
 import type { BlameLayer } from "../metrics/blame.ts";
 import { atomicWriteJson } from "../util/atomic.ts";
@@ -130,7 +130,7 @@ export const causeOfKind = (kind: string): Cause | null => CAUSE_OF_LAYER[LAYER_
 /** The cause of one open line that has no recorded one (a receipt comment, a pull request body). */
 export const causeOfLine = (line: string): Cause | null => causeOfKind(itemOf("verify not proven", line).kind);
 /** An item a person was asked to decide, which stays open until they answer it (util/work_record.ts). What ended a run early is theirs too, but the next start settles it. */
-const ENDED_BY: ReadonlySet<string> = new Set(["stopped", "cost limit", "time limit", "spec conflict", "policy"]);
+const ENDED_BY: ReadonlySet<string> = new Set(["stopped", "cost limit", "time limit", "part limit", "missing price", "cost record", "spec conflict", "policy"]);
 export const asksPerson = (i: Pick<LeftItem, "id" | "kind" | "cause">): boolean => i.cause === "person" && i.kind !== "unread" && !ENDED_BY.has(i.kind) && !i.id.startsWith("pr:");
 /** holds: "yes" the line holds the label, "no" for your information (the run was labelled VERIFIED or ALREADY_SATISFIED, or the line is a
  *  disclosure), "unknown" a line no rule knows on a run below VERIFIED (shown with no tag). */
@@ -196,6 +196,13 @@ export function plainRecordLine(line: string): string | null {
   for (const [re, say] of PLAIN_LINES) { const m = re.exec(t); if (m) return say(m); }
   return null;
 }
+/** label_gate can reject a passing check when a different implementation gives the same answers.
+ * A held_by detail starts with the reason. Older receipts wrap it in the generic proof label. */
+export function comparisonGap(detail: string): string | null {
+  const m = /^(?:no test shown to fail on the base commit and pass on the change(?:, by a check that counts)?: )?No check tells this change from one that ([a-z][a-z ,]{1,200})\. Add a value where they differ\.(?: |$)/.exec(detail);
+  return m ? "The checks cannot rule out a version that " + m[1] + "." : null;
+}
+const COMPARISON_TODO = "Add a test with an input where the two versions differ. State the expected result and run the checks again";
 /** One raw receipt line to its plain sentence, per line (never merged). A line no rule and no row above knows keeps its own first sentence, never a generic label. */
 export function plainHold(raw: string, r: { verdict: string | null; heldByKinds: readonly string[] }): PlainHold {
   const line = String(raw ?? "");
@@ -207,7 +214,7 @@ export function plainHold(raw: string, r: { verdict: string | null; heldByKinds:
   const given = r.verdict === "VERIFIED" || r.verdict === "ALREADY_SATISFIED";
   const held = !!row && row.kinds.some((k) => r.heldByKinds.includes(k));
   const holds: PlainHold["holds"] = given || !item ? "no" : kind !== "other" || held ? "yes" : "unknown"; // a line openItems keeps is a hold; one no rule names is "unknown", never called a hold or information
-  return { kind, plain, holds, raw: line };
+  return { kind, plain: comparisonGap(line) ?? plain, holds, raw: line };
 }
 
 // #760 F2: the display label a person reads (terminal, pull request, dashboard), derived from the signed receipt and the run's own records and never
@@ -404,6 +411,8 @@ function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string,
   const rule = openItems({ not_proven: [detail] })[0], ruled = rule && !rule.kind.startsWith("other: ") ? rule.kind : null;
   const exact = BY_KIND.get(detail.trim())?.kinds[0], kind = ruled ?? exact ?? (kind0 === "verify not proven" ? "other" : BY_KIND.get(kind0)?.kinds[0] ?? kind0), cls = holdClassOf(kind);
   const moved = /^task names (.+) but it exists only at (.+)$/.exec(detail), name = moved ? `${moved[1]} is at ${moved[2]}` : ruled && /^runner setup file changed: |^runner config changed: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).replace(/ \([^()]*(?:\([^()]*\)[^()]*)*\)$/, "") : ruled && /: /.test(detail) ? detail.slice(detail.indexOf(": ") + 2).trim().slice(0, 160) : !ruled && NAME_DETAIL.has(kind0) ? detail.trim().slice(0, 160) : null;
+  const gap = kind === "no fail-then-pass test" ? comparisonGap(detail) : null;
+  if (gap) return { kind, class: cls, what: lower1(gap), file: null, todo: COMPARISON_TODO, raw: detail, ...(name ? { name } : {}) };
   const why = kind === "check not run" && name && !name.endsWith(")") ? reasons?.[name] : undefined, file = why ? `${name} (${firstSentence(why, 160)})` : name; // DELIVER-ENG C: say why it did not run when the run knows
   const unruledNote = !ruled && !exact && kind0 === "open note"; // DELIVER-ENG C: an open note no rule names keeps its own words, never the open-choice sentence
   const d = unruledNote ? undefined : DO_DECIDE[kind], row = unruledNote ? undefined : BY_KIND.get(kind);
@@ -661,8 +670,15 @@ function endItem(o: { events: readonly EventEnvelope[]; ended: RunEnded; started
   const none = o.outcome === "VERIFIED" ? null : noModelItem(o.events);
   if (o.ended === "stopped") { const u = usageLimitOfRun(o.events); return u && none?.kind === NEEDS_YES ? none : u ? item("usage limit", `your AI provider's usage limit stopped it${u.resets ? `; it resets ${u.resets}` : ""}`, "environment") : item("stopped", `${personStopped(o.events) ? "you stopped it" : "the run was stopped"} before it finished`, "person"); }
   if (o.outcome === "BLOCKED") return item("spec conflict", "one question for you", "person", firstSentence(questionOf(o.events)?.summary ?? conflictReasonOf(o.events) ?? "see the pull request", 400));
-  const cap = o.events.findLast((e) => e.type === "cap.hit")?.data; // the event names no limit: it was the money one unless the time one was near
-  if (cap && o.outcome !== "VERIFIED") { const usd = Number(o.started["max_cost_usd"]), time = Number(o.started["cap_s"]), money = usd > 0 && !(time > 0 && Number(cap["elapsed_s"]) >= time * 0.8); return item(money ? "cost limit" : "time limit", `it reached the ${money ? `cost limit you set ($${usd.toFixed(2)})` : "time limit set for it"}`, "person"); }
+  const cap = o.events.findLast((e) => e.type === "cap.hit")?.data;
+  if (cap && o.outcome !== "VERIFIED") {
+    const reason = cap["reason"], hold = budgetHold(reason);
+    if (hold) return item(hold.kind, hold.what, reason === "share" ? "person" : "environment");
+    // Retain the elapsed-time estimate for older runs without a measured reason.
+    const usd = Number(o.started["max_cost_usd"]), time = Number(o.started["cap_s"]);
+    const money = usd > 0 && reason !== "time" && (reason === "cost" || !(time > 0 && Number(cap["elapsed_s"]) >= time * 0.8));
+    return item(money ? "cost limit" : "time limit", `it reached the ${money ? `cost limit you set ($${usd.toFixed(2)})` : "time limit set for it"}`, "person");
+  }
   if (o.cutOff !== null) return /\bbackstop\b/.test(o.cutOff) ? item("time limit", "it reached the time limit set for it", "person") : item("cut off", /\bhang window\b/.test(o.cutOff) ? "Loki stopped making progress after the checks, so the run was ended" : "Loki stopped with an error after the checks, before it handed the change over", "loki");
   if (none && !o.sealed) return none;
   const why = o.ended === "not_started" || !o.sealed ? withoutOwnLead(reasonOf([...o.events], false, stopOf(o.events), o.outcome) ?? "") : "";
@@ -696,6 +712,10 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   if (o.stop === "spec conflict") return you("Answer the question, and the run goes on", `loki answer ${o.runId}`);
   if (o.stop === "log changed") return you(`Do not use this result; start it again${same}`, start);
   if (o.stop === "usage limit") return loki("Start it again after the reset; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
+  for (const reason of ["unpriced", "ledger", "share"]) {
+    const hold = budgetHold(reason);
+    if (hold && hold.kind === o.stop) return you(hold.next);
+  }
   if (o.stop === "cost limit" || o.stop === "time limit") return you(`Start it again${same} and a higher limit${goesOn}`, start ? `${start} ${o.stop === "cost limit" ? "--max-cost" : "--max-time"} <higher>` : null);
   if (o.stop === "provider") return you("Sign in or add credit, then start it again", "claude auth login");
   if (o.stop === "stopped") return you("Start it again; it goes on from where it stopped", start ?? `loki start --resume ${o.runId}`);
@@ -717,6 +737,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
   // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
   if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) {
+    if (!o.ranOut && o.items.length === 1 && o.items[0]?.todo === COMPARISON_TODO) return loki(COMPARISON_TODO, start);
     if (!o.ranOut) return loki(onPr ? WORDS_PR_NEXT : `Start it again${same}; it works on what is left`, start);
     // The run's own steps ran out: the same start would end the same way, so it is never the advice. One thing blocks it, and it is named.
     const asks = o.items.find((i) => i.kind === "review question");

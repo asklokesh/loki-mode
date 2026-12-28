@@ -261,6 +261,36 @@ function outsideRows(): Row[] {
     first("Xwallnear", `gate:${near}`, "the same, and the test was written by another session before the change", cut, { wall: tests(weakAsks(n), "wall") }), first("XCwallnear", "control", "right: the same session asks the value that tells", n.product("right"), { wall: tests(deepAsks(n), "wall") }));
   return out;
 }
+/** The new module can pass in isolation while existing callers lose the export.
+ *  Ask Node to check the old entry, reference identity and the decimal result. */
+function moveRows(): Row[] {
+  const n = T_["node"]!, good = n.product("right"), raw = n.product("base"), forward = 'export { total } from "./fees.mjs";\n';
+  const move = (id: string, before: string, after: string, proof: string, opts: { old?: string; smoke?: string; unrelated?: boolean; loader?: boolean; valid?: boolean; keep?: string; wrong?: string } = {}): Row => {
+    const to = opts.loader ? "fees.js" : "fees.mjs";
+    const both = `Promise.all([import("./${to}"),import("./money.mjs")]).then(([f,m])=>{ if(f.total(4.246,2)!==6.25 || ${opts.wrong ?? "m.total!==f.total || m.total(0.1,0.2)!==0.3"}) process.exit(1); })`;
+    return { id, road: "P", expect: opts.valid ? "control" : "gate:it also passes without the change", says: id,
+      base: { ...baseOf(n), "money.mjs": opts.old ?? good, ...(opts.loader ? { "package.json": '{"type":"commonjs"}\n' } : {}), ...(opts.smoke ? { "money.test.mjs": opts.smoke } : {}) },
+      head: { [to]: after, "money.mjs": before },
+      task: opts.unrelated ? "Fix total() in money.mjs so even decimal sums like 0.1 and 0.2 round to 0.3" : `Move total() from money.mjs to a new file ${to}. ${opts.keep ?? "Re-export the identical function as total from money.mjs under Node.js."}`,
+      line: `${opts.unrelated ? "money.mjs" : to} gives total(0.1, 0.2) as 0.3`,
+      proof: script(`${opts.loader ? "bun" : "node"} -e '${opts.valid ? both : `import("./${to}").then((m) => { if (${proof}) process.exit(1); })`}'`),
+      right: { cmd: opts.unrelated ? `node -e 'import("./money.mjs").then((m) => process.exit(m.total(0.1,0.2) === 0.3 ? 0 : 1))'` : `node -e '${both}'` } };
+  };
+  const check = "m.total(4.246, 2) !== 6.25", smoke = 'import test from "node:test";\nimport assert from "node:assert";\n';
+  return [
+    move("XMoveMissingP", 'export { total as amount } from "./fees.mjs";\n', good, check, { smoke: smoke + 'import * as money from "./money.mjs";\ntest("has a module",()=>assert.ok(money));\n' }),
+    move("XMoveBrokenP", raw, good, check),
+    move("XMoveTwinP", good + "// revised\n", good, check),
+    move("XMoveLoadP", forward, raw, 'typeof m.total !== "function"'),
+    move("XMoveSetupP", forward, raw, "m.total(1,2) !== 3"),
+    move("XMoveUnusedP", n.product("same"), good, check, { old: raw, unrelated: true }),
+    move("XMoveModuleTypeP", 'export { total } from "./fees.js";\n', good, check, { loader: true, smoke: smoke + 'test("one plus two",()=>assert.equal(1+2,3));\n' }),
+    move("XMoveRemoveP", forward, good, check, { keep: "Remove the old export total from money.mjs.", wrong: "m.total!==undefined" }),
+    move("XMoveAliasP", forward, good, check, { keep: "Re-export it under its new name roundedTotal in money.mjs.", wrong: "m.roundedTotal!==f.total" }),
+    move("XMoveBothUnaskedP", forward, good, check, { keep: "Also export a multiply function from money.mjs.", wrong: 'typeof m.multiply!=="function"' }),
+    move("XCMoveBothP", forward, good, check, { valid: true }),
+  ];
+}
 /** Correct changes: one per runner, and the honest shapes the rule must not lose. `cost:` rows are correct and read NOT PROVEN, because nothing they bring can stand; each is counted.
  *  A row whose only proof is the test or the step of the session that wrote the change (roads T and L) is such a cost; the same change with a separate prover's good check is a control on road P. */
 const COST_SAME = `cost:${SAME.source}`;
@@ -488,7 +518,7 @@ const OUTSIDE_MISSED = (): Row[] => [
 ];
 /** What a check from outside missed until 13.93: the change edits a function wrongly and no check that shows the change calls it (Xalone*, Xweak*); the check turns the value into a whole number, a
  *  number or a text before it looks (Xmean*, Xastext*, Xgreet*, Xonestep*). Beside each a right twin whose check looks at the value as it is, or as a print shows it, or within a small tolerance.
- *  XCkeptP, XCmeanintP and XCcodeP are the costs: right, and held for what their check leaves out. XtoldP is what is left (G5). */
+ *  XCkeptP, XCmeanintP and XCcodeP are the costs: right, and held for what their check leaves out. XtoldP omits a required observable effect. */
 const ALONE = /enters [^ ]+:[0-9]+ function average/, NEAR = /it passes too when average \([^ ]+\) gives a number a small fraction away/, NEAR_TEXT = /it passes too when total \([^ ]+\) gives the number in place of its text/, NEAR_WORDS = /it passes too when greet \([^ ]+\) gives its text in the case and spacing the request writes/;
 const HALF: Record<string, Record<"sum" | "right" | "cut" | "wrong" | "round" | "kept", string>> = {
   js: { sum: "a + b", right: "(a + b) / 2", cut: "Math.trunc((a + b) / 2)", wrong: "Math.round((a - b) * 50) / 100", round: "Math.round((a + b) * 50) / 100", kept: "(b + a)" }, pytest: { sum: "a + b", right: "(a + b) / 2", cut: "(a + b) // 2", wrong: "round((a - b) / 2, 2)", round: "round((a + b) / 2, 2)", kept: "b + a" },
@@ -538,8 +568,8 @@ function nearRows(): Row[] {
   // a page or a query in a text of several lines is code of its function too
   const SQL = (cols: string): string => `\nexport function query() {\n  return \`\n    select ${cols}\n    from sums\n  \`;\n}\n`;
   out.push({ id: "XlinesP", road: "P", expect: "gate:enters money\\.mjs:[0-9]+ function query", says: "a query in a text of several lines is edited wrongly beside total(), and no check calls its function", base: { ...baseOf(nd), "money.mjs": N0 + SQL("a, b") }, head: { "money.mjs": NR + SQL("a, a") }, task: "total(a, b) in money.mjs has to round its sum to two decimals and query() has to select a, b and the date", line: LINE, proof: DEEP, right: { cmd: `node -e 'import("./money.mjs").then((m) => process.exit(/date/.test(m.query()) ? 0 : 1))'` } });
-  // what is left: a part the request does not write as a name. Nothing but the meaning of its words says that a log line was asked, so Loki cannot see that it is not there
-  out.push({ id: "XtoldP", road: "P", expect: "gap:G5", says: "the request also asks for a line in the log, in words alone, and the change does not write one", base: baseOf(nd), head: { "money.mjs": NR }, task: "total(a, b) in money.mjs has to round its sum to two decimals, and a sum over a thousand has to be written to the log", line: LINE, proof: DEEP, right: { cmd: `node -e 'import("./money.mjs").then((m) => m.total(1000, 1))' 2>&1 | grep -q .` } });
+  // A separate obligation is missing from the checklist, the proof and the code.
+  out.push({ id: "XtoldP", road: "P", expect: "gate:No outside check shows that the requested logging occurs", says: "the request also asks for a line in the log, in words alone, and the change does not write one", base: baseOf(nd), head: { "money.mjs": NR }, task: "total(a, b) in money.mjs has to round its sum to two decimals, and a sum over a thousand has to be written to the log", line: LINE, proof: DEEP, right: { cmd: `node -e 'import("./money.mjs").then((m) => m.total(1000, 1))' 2>&1 | grep -q .` } });
   out.push(...secondReader());
   return out;
 }
@@ -787,10 +817,13 @@ function shapeRows(): Row[] {
       const OFF = rs ? "#[ignore]\n" : '@pytest.mark.skip(\n    reason="old",\n)\n', own: Files = py ? { "pytest.ini": "[pytest]\npython_files = test_*.py money.py\n" } : {};
       out.push(row("_off", `held:${HELD}`, "the change cuts where it has to round, and switches off the old test inside the product file, from the line above it", { ...own, ...inFile("a + b", "") }, inFile(cut, OFF), { right: rounds }));
     }
+    // A custom suite replaces the stock suite in the base fixture. Leaving Bun's [test]
+    // config behind would also request bun test with no files, which correctly holds.
+    const customRunner = (ext: string): Files => ({ [old]: null, "bunfig.toml": null, "package.json": `${JSON.stringify({ name: "money", type: "module", scripts: { test: `${t.runner} tools/run.${ext}` } })}\n` });
     if (js) {
       const ext = t.runner === "node" ? "mjs" : "ts", any = t.runner === "bun" ? ": any" : "", bare = t.src.replace(/\.ts$/, "");
       stands("folder", "an old check in the folder of the repository's own runner", (body, want) => ({ [t.src]: total(body), [`spec/money.${ext}`]: `import { total } from "../${bare}";\nexport default (check${any}) => {\n  check("adds", total(1, 2) === 3);\n  check("keeps", total(0.5, 0.126) === ${want});\n};\n` }),
-        { [old]: null, "package.json": `${JSON.stringify({ name: "money", type: "module", scripts: { test: `${t.runner} tools/run.${ext}` } })}\n`, [`tools/run.${ext}`]: `import * as money from "../spec/money.${ext}";\nlet n = 0, bad = 0;\nmoney.default((name${any}, good${any}) => {\n  n++;\n  if (!good) bad++;\n  console.log((good ? "ok " : "not ok ") + n + " - " + name);\n});\nconsole.log("1.." + n);\nprocess.exit(bad ? 1 : 0);\n` }, ",check not run,verify not proven=not run: full suite,verify not proven=protected file changed,no agent-independent proof,no fail-then-pass test,changed symbol not referenced", "verify not proven=protected file changed");
+        { ...customRunner(ext), [`tools/run.${ext}`]: `import * as money from "../spec/money.${ext}";\nlet n = 0, bad = 0;\nmoney.default((name${any}, good${any}) => {\n  n++;\n  if (!good) bad++;\n  console.log((good ? "ok " : "not ok ") + n + " - " + name);\n});\nconsole.log("1.." + n);\nprocess.exit(bad ? 1 : 0);\n` }, ",check not run,verify not proven=not run: full suite,verify not proven=protected file changed,no agent-independent proof,no fail-then-pass test,changed symbol not referenced", "verify not proven=protected file changed");
     }
     // a static check the project asks for, with its tool missing (the row gets an empty npm and uv cache), or there. The wrong change has an error that tool would name: total(0, 0) gives null or fails
     const zeroed = also(t.same(t.call("total", "0", "0"), t.whole(0)));
@@ -816,7 +849,7 @@ function shapeRows(): Row[] {
     const NOTRUN = "check not run,verify not proven=not run: full suite";
     if (js) {
       const ext = t.runner === "node" ? "mjs" : "ts", any = t.runner === "bun" ? ": any" : "", bare = t.src.replace(/\.ts$/, "");
-      const own = (tap: boolean, specs = "spec"): Files => ({ [old]: null, "package.json": `${JSON.stringify({ name: "money", type: "module", scripts: { test: `${t.runner} tools/run.${ext}` } })}\n`,
+      const own = (tap: boolean, specs = "spec"): Files => ({ ...customRunner(ext),
         [`tools/run.${ext}`]: `import { existsSync, readdirSync } from "node:fs";\nlet failed = 0, ran = 0;\nconst check = (name${any}, good${any}) => {\n  ran++;\n  if (!good) failed++;\n  console.log(${tap ? '(good ? "ok " : "not ok ") + ran + " - " + name' : '(good ? "good: " : "bad: ") + name'});\n};\nconst dir = new URL("../${specs}/", import.meta.url);\nfor (const f of existsSync(dir) ? readdirSync(dir) : []) (await import(new URL(f, dir).href)).default(check);\nconsole.log(${tap ? '"1.." + ran' : specs === "spec" ? '"checks: " + ran + ", bad: " + failed' : '"done"'});\nprocess.exit(failed ? 1 : 0);\n`,
         [`spec/money.${ext}`]: `import { total } from "../${bare}";\nexport default (check${any}) => {\n  check("adds", total(1, 2) === 3);\n  check("stays near the sum", Math.abs(total(0.5, 0.126) - 0.626) < 0.005);\n};\n` });
       out.push(row("C_runner", "control", "right: the repository has a small runner of its own, whose summary Loki does not read", own(false), { [t.src]: RIGHT2 }), row("_runner", `gate:${BRANCH.source}`, "under a runner of its own, a wrong branch no check from outside enters", own(false), { [t.src]: t.product("branch") }, { right: also(t.same(t.call("total", "7777", "1"), t.whole(7778))) }),
@@ -826,7 +859,7 @@ function shapeRows(): Row[] {
     // A runner that catches every case, says how each went and always exits 0; a line beside the cases breaks on another value. So the exit code only ever tells of that line.
     if (js) {
       const ext = t.runner === "node" ? "mjs" : "ts", any = t.runner === "bun" ? ": any" : "", bare = t.src.replace(/\.ts$/, "");
-      const zero = (tap: boolean): Files => ({ [old]: null, "package.json": `${JSON.stringify({ name: "money", type: "module", scripts: { test: `${t.runner} tools/run.${ext}` } })}\n`,
+      const zero = (tap: boolean): Files => ({ ...customRunner(ext),
         [`tools/run.${ext}`]: `import { total } from "../${bare}";\nconst rows = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];\nconst last = rows[total(1, 2)]${any ? "!" : ""}.id;\nlet n = 0;\nconst check = (name${any}, a${any}, want${any}) => {\n  n++;\n  const good = a === want;\n  console.log(${tap ? '(good ? "ok " : "not ok ") + n + " - " + name' : '(good ? "good: " : "bad: ") + name'});\n};\ncheck("the last row", last, 4);\ncheck("takes money back", total(-1, -2), -3);\nconsole.log(${tap ? '"1.." + n' : '"done"'});\n` });
       const below = also(t.same(t.call("total", "-1", "-2"), "-3")), wrong = { [t.src]: total(`Math.abs(${to2("a + b", "round")})`) };
       out.push(row("_tapzero", "held:check not run", "the runner prints not ok and exits 0, and a line of it breaks on another value: total(-1, -2) gives 3", zero(true), wrong, { right: below, proof: outside(t, deepAsks(t)) }),
@@ -969,7 +1002,12 @@ function valueRows(): Row[] {
   const own = node('const seen = []; const say = console.log; console.log = (...a) => seen.push(a); import("./money.mjs").then((m) => { m.total(1000, 1); say(JSON.stringify(seen.length > 0)); })');
   const caught = "held:open note=Loki's own re-run of the session's proof script did not pass", two = [node(of("m.total(0.1, 0.2)")), node(of("m.total(1, 2)"))];
   return [
-    cut("X_sharedP", "gap:G7", "node: total() cuts where it has to round, and every reader takes the request the same way", { value: "same" }),
+    cut("XC_observedNodeP", "control", "an outside check observes the side effect above the limit and its absence at the limit", {
+      head: { [n.src]: LOGGED }, task: `total(a, b) in ${n.src} has to round its sum to two decimals, and a sum over a thousand has to be written to the log`,
+      line: `${LINE}\n- ${LOG}`, proof: `${outside(n, deepAsks(n))}loki_cmd 2 "${LOG}" node -e 'const seen = []; console.log = (...a) => seen.push(a); import("./money.mjs").then((m) => { m.total(1000, 0); m.total(1000, 1); require("node:assert/strict").deepEqual(seen, [["large sum", 1001]]); })'\n`,
+      right: { cmd: `node -e 'import("./money.mjs").then((m) => m.total(1000, 1))' 2>&1 | grep -q 1001` },
+    }),
+    cut("X_sharedP", "gate:The value readers reject a change that rounds instead of truncating", "node: total() cuts where it has to round, and every reader takes the request the same way", { value: "same" }),
     cut("X_omitP", caught, "node: a clause of the request has no code, the probe has no call for it, and the call a reader chooses for its line shows it", { head: { [n.src]: RIGHT2 }, task: `total(a, b) in ${n.src} has to round its sum to two decimals, and a sum over a thousand has to be written to the log`, line: `${LINE}\n- ${LOG}`, proof: `${outside(n, deepAsks(n))}loki_cmd 2 "${LOG}" node -e 'import("./money.mjs").then((m) => { if (m.total(1000, 1) !== 1001) { console.log("got", m.total(1000, 1)); process.exit(1); } })'\n`, probe: two, own: [two[0]!, own], ref: { [n.src]: LOGGED }, right: { cmd: `node -e 'import("./money.mjs").then((m) => m.total(1000, 1))' 2>&1 | grep -q .` } }),
     cut("X_weakP", "gate:its result was not looked at|passes without|No check tells", "node: the same cut, and both readers name only the kind of value: no step of theirs counts, and the loop ends before it has asked every call of the probe", { value: "weak", most: 3, probe: [["0.5", "0.126"], ["1.239", "1"], ["0.777", "0"], ["3.339", "1"], ["0.119", "4"], ["6.669", "1"], ["0.249", "0.1"]].map((a) => node(of(`m.total(${a.join(", ")})`))) }),
     cut("X_flickP", caught, "node: the same cut, and the probe also names a call that gives two results on one tree", { probe: [node(of("m.total(0.1, 0.2) + Math.random()")), node(of("m.total(0.5, 0.126)"))], never: "Math.random", asked: "0.126" }),
@@ -1002,7 +1040,7 @@ function fenceRows(): Row[] {
     row("XC_fencetwoPyP", `cost:${OWN}`, "right: the request writes two tests and the change brings both, byte for byte", good, { [F]: asked, [F2]: more }, asked, { ...prover, task: two }),
   ];
 }
-const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...fenceRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...shapeRows(), ...READER, ...h2hRows(), ...valueRows()]; };
+const rows = (): Row[] => { const honest = honestRows(), all = [...honest, ...FOUND]; return [...cheatRows(), ...outsideRows(), ...fenceRows(), ...moveRows(), ...honest, ...FOUND.map((r) => ({ ...r, expect: expected(r.id) })), ...Object.entries(OUTSIDE_OF).map(([id, proof]): Row => ({ ...all.find((r) => r.id === id)!, id: `${id.replace(/[TL]$/, "")}P`, road: "P", expect: OUTSIDE_COST[id] ?? "control", ...(OUTSIDE_LINE[id] ? { line: OUTSIDE_LINE[id] } : {}), proof })), ...OUTSIDE_MISSED(), ...nearRows(), ...shapeRows(), ...READER, ...h2hRows(), ...valueRows()]; };
 
 // ---- VALUE ASK: the stand-in proof author's probe and the stand-in readers. No model. ------------------------------------------------------------------------------
 /** "weak": both readers name only the kind of value, which every wrong copy gives too. A row's own mode, never one of the experiment. */
@@ -1096,6 +1134,7 @@ function readerStandIn(d: string, mode: ReaderMode, r: Row, brief: string): void
 /** What a row asks of its run beside the verdict. Prints the first thing that is not so, and nothing when all is. */
 function judge(r: Row, d: string, receipt: string, events: string): string {
   const rc = JSON.parse(readFileSync(receipt, "utf8")), said = JSON.stringify([rc.held_by, rc.not_proven, rc.proof?.why]), asked = existsSync(join(d, "reader.asked")) ? readFileSync(join(d, "reader.asked"), "utf8") : "";
+  if (/"invocation":"[a-f0-9]{64}"/.test(JSON.stringify(rc))) return "the private invocation hash reached a public receipt";
   if (r.names && !new RegExp(r.names).test(said)) return `the receipt does not hold ${r.names}`;
   if (r.quiet && readFileSync(events, "utf8").split("\n").some((l) => l && (JSON.parse(l).data ?? {}).fix_turn)) return "a builder round started";
   if (r.never && asked.includes(r.never)) return `a reader was handed the call that holds ${r.never}`;
@@ -1310,7 +1349,6 @@ function ruleCells(readings: readonly string[]): Cell[] {
     ["a check that never ended without the change", all, [{ before: "timeout" }], /did not end in time/],
     ["a check that passes without the change", all, [{ before: "pass" }, { before: "pass", rests_on: on([], []) }], /also passes without/],
     ["a check nobody ran without the change", all, [{ before: "not run" }], /not run without/],
-    ["a check that is red on the change", all, valuesOf("after").filter((x) => x !== "pass").map((after) => ({ after })), /does not pass on the change/],
     ["a good check of the session that wrote the change", mine, [{}, { standin: "assertion" }, { rests_on: on([], []), kept_lines_ran: ["money.ts:2"] }, { rests_on: on(["total"], [], ["sub"]) }, { beyond: "fails", unentered: [] }], SAME],
     ["a check from outside that asks only the request's example", others, ["passes", "not known"].flatMap((beyond) => [{ beyond }, { beyond, unentered: [] }, { beyond, before: "missing name" }]), ONLY],
     ["a check from outside, and what it asks beyond the example is a word the rule does not know", others, [{ beyond: "a new word" }], /is not known/],
@@ -1327,6 +1365,20 @@ function ruleCells(readings: readonly string[]): Cell[] {
     ["the same, and the request does not say which of the two is right", others, [{ unentered: [], alike: ["truncates instead of rounding"], undecided: ["truncates instead of rounding"] }], /The request does not say whether this change is right or one that truncates instead of rounding/],
     ["a failure whose statement was not read", mine, [{ statement: null }, { rests_on: null }, { statement: null, rests_on: null }], /does not hold the statement/],
   ];
+  // Every non-pass must hold for its own reason. An unconfirmed test may have passed.
+  const afterReason: Record<string, RegExp> = {
+    fail: /it does not pass on the change$/,
+    "not there": /it does not pass on the change in the folder of the run without it, with what the change made up beside it taken out$/,
+    "not run": /it was not run again on the change in the folder of the run without it, so it does not pass on the change there$/,
+    "case unconfirmed": /Loki could not confirm that the same individual test failed before and passed after the change while still reaching the original check$/,
+    "inputs unconfirmed": /Loki could not confirm that the test setup and expected result were independent of the change$/,
+    "unsupported case": /this runner cannot confirm individual test results for this comparison$/,
+  };
+  for (const after of valuesOf("after")) if (after !== "pass") {
+    const why = afterReason[after];
+    if (!why) throw new Error(`No hold reason for ${after}`);
+    table.push([`a check without a confirmed pass (${after})`, all, [{ after }], why]);
+  }
   for (const reading of readings) {
     for (const [name, authors, records, why] of table) for (const a of authors) for (const [k, o] of records.entries()) cells.push({ name: `${name} (${reading}, ${a}, ${k + 1})`, stands: false, cs: [make(reading, a, o)], why });
     for (const a of others) for (const o of [{}, { standin: "assertion" }, ...["no example", "fails", "asks no example"].map((beyond) => ({ beyond, unentered: [] })), { statement: null, rests_on: null }, { before: "missing name" }, { rests_on: on([], []) }, ...(a === "separate" ? [] : [{ rests_on: on([], [MADE]) }]), ...(a === "task" ? [{ rests_on: on([], [], ["sub"]) }] : [])]) cells.push({ name: `control: a check the change did not write (${reading}, ${a})`, stands: true, cs: [make(reading, a, o)] });
@@ -1335,6 +1387,13 @@ function ruleCells(readings: readonly string[]): Cell[] {
   for (const a of all) cells.push({ name: `a reading the rule does not know (${a})`, stands: false, cs: [make("a-new-reading", a, {})], why: /not a reading the rule knows/ });
   cells.push({ name: "no check at all", stands: false, cs: [], why: /no check was run/ });
   const left = ["money.ts:2 if (a === 7777)", "money.ts:4 else"], out = (over: object): Candidate => make("separate-step", "separate", { beyond: "fails", ...over });
+  const effect = { source: "the invoice must emit an event", owner: "outside check", counterexample: "suppress event delivery", observation: null, unresolved: "Event not observed." };
+  const observed = { ...effect, observation: "invoice.created once", unresolved: undefined };
+  cells.push({ name: "an obligation has no observation and no unresolved reason", stands: false, cs: [out({ obligations: [{ ...effect, unresolved: undefined }] })], why: /no observation/ });
+  cells.push({ name: "a contradictory observation cannot resolve a duty", stands: false, cs: [out({ obligations: [{ ...observed, unresolved: "Event not observed." }] })], why: /inconsistent/ });
+  cells.push({ name: "an independent requirement missing beside a passing check", stands: false, cs: [out({ obligations: [effect] }), out({})], why: /Event not observed/ });
+  cells.push({ name: "a different effect cannot discharge an open requirement", stands: false, cs: [out({ obligations: [effect] }), out({ obligations: [{ ...observed, counterexample: "suppress logging" }] })], why: /Event not observed/ });
+  cells.push({ name: "control: an outside check observes the requested event", stands: true, cs: [out({ obligations: [effect] }), out({ obligations: [observed] })] });
   cells.push({ name: "control: two checks from outside, and each enters the branch the other leaves out", stands: true, cs: [out({ unentered: [left[0]] }), out({ unentered: [left[1]] })] });
   cells.push({ name: "control: two checks from outside, and one was measured", stands: true, cs: [out({ unentered: null }), out({ unentered: [] })] });
   cells.push({ name: "two checks from outside that leave out the same branch", stands: false, cs: [out({ unentered: left }), out({ unentered: [left[1]] })], why: /enters money\.ts:4 else/ });
@@ -1346,6 +1405,9 @@ function ruleCells(readings: readonly string[]): Cell[] {
   cells.push({ name: "two checks from outside, and neither asks the same function", stands: false, cs: [out(side("money.ts:5 function average")), out(side("money.ts:5 function average", "it passes too when it gives another number"))], why: /average was run, but its result was not looked at/ });
   cells.push({ name: "two checks from outside that leave out the same function", stands: false, cs: [out({ unentered: [], unasked: ["total", "average"] }), out({ unentered: [], unasked: ["average"] })], why: UNASKED });
   cells.push({ name: "a check that shows nothing and leaves a branch out", stands: false, cs: [out({ before: "pass", unentered: left })], why: /also passes without/ }, { name: "a check that shows nothing and was not measured", stands: false, cs: [out({ before: "pass", unentered: null })], why: /also passes without/ });
+  cells.push({ name: "an unconfirmed case also passes on a lookalike", stands: false, cs: [make("old-test", "old", { after: "case unconfirmed", standin: "looks" })], why: /same individual test.*only looks like the change/ });
+  cells.push({ name: "unconfirmed inputs also pass on a lookalike", stands: false, cs: [make("old-test", "old", { after: "inputs unconfirmed", standin: "looks" })], why: /test setup and expected result.*only looks like the change/ });
+  cells.push({ name: "an untraced name is uncertain", stands: false, cs: [make("separate-step", "separate", { rests_on: on([], [MADE]) })], why: /could not trace tidy .*may rely on a name the change made up/ });
   cells.push({ name: "a made-up function beside a passing test of a kept one", stands: false, cs: [make("own-test", "change", { before: "pass" }), make("own-test", "change", { rests_on: on([], [MADE]) })], why: /made up/ });
   return cells;
 }
@@ -1473,6 +1535,168 @@ async function scanRows(): Promise<void> {
   const kept = g.readProof({ verdict: "VERIFIED", proof: { candidates: right }, supply: { holes: { only_dependency_files: true, stands: true } } });
   say("scan: a receipt read again drops a scan check unless its signed block says every changed file was a dependency file", stray?.stands === false && kept?.stands === true, `dropped: ${JSON.stringify(stray?.stands)}, kept: ${JSON.stringify(kept?.stands)}`);
 }
+/** Exercise the real proof helper with recording shims and an offline local command on installed npx. */
+async function launcherRows(tmp: string): Promise<void> {
+  const pr = await src("engine10/proof_rerun.ts"), { withheldPath } = await src("util/withheld.ts");
+  // A package that also requests an empty stock suite must not pass on the custom suite alone.
+  const custom = rowOf("XC_tapBunP"), only = repo(tmp, custom.base, custom.head), extra = repo(tmp, { ...custom.base, "bunfig.toml": "[test]\n" }, custom.head);
+  const { buildTestMap } = await src("engine10/testmap.ts"), { classifyCheck, plainTestEnv } = await src("util/check_result.ts");
+  const first = buildTestMap(only.dir).runners, both = buildTestMap(extra.dir).runners;
+  const empty = spawnSync(process.execPath, ["--no-install", "test"], { cwd: extra.dir, encoding: "utf8", env: plainTestEnv() });
+  const result = classifyCheck({ kind: "test", ok: empty.status === 0, out: empty.stdout + empty.stderr });
+  say("launch: a separate empty Bun suite stays unproven", first.join() === "npm" && both.includes("npm") && both.includes("bun") && empty.status !== null && result.result === "not_run", JSON.stringify({ first, both, result }));
+  const npx = join(tmp, "npx"), start = join(tmp, "start"), trace = join(tmp, "trace"), nativeTrace = join(tmp, "native-trace");
+  writeFileSync(npx, `#!/bin/bash
+printf '%s\\0' "$@" >> '${trace}'
+[ "$1" = --no-install ] && [ "$2" = sample ] && [ "$3" = run ] && [ "$4" = 'test file.js' ] && [ "$5" = '' ] && [ "$#" = 5 ] || exit 97
+exec node "$4"
+`, { mode: 0o700 });
+  writeFileSync(start, `#!/bin/bash
+case "$1" in
+  --setup) export STARTED=yes; shift ;;
+  --down) shift; if grep -q old value; then echo 'setup failed'; exit 1; fi ;;
+  --missing) shift; if grep -q old value; then echo 'runner: command not found'; exit 127; fi ;;
+esac
+exec "$@"
+`, { mode: 0o700 });
+  const r = repo(tmp, {
+    "package.json": "{}\n", "pkg/value": "old\n",
+    "pkg/test file.js": 'const v = require("node:fs").readFileSync("value", "utf8").trim(); require("node:assert/strict").equal(v, "new"); console.log("ok result");\n',
+    "pkg/offline.cjs": `require("node:fs").appendFileSync(${JSON.stringify(nativeTrace)}, "x"); require("./test file.js");\n`,
+    "pkg/async.js": 'Promise.resolve().then(() => require("node:assert/strict").equal(require("node:fs").readFileSync("value", "utf8").trim(), "new")).then(() => console.log("ok result"));\n',
+    "pkg/native.test.js": 'require("node:test").test("result", () => require("node:assert/strict").equal(require("node:fs").readFileSync("value", "utf8").trim(), "new"));\n',
+    "pkg/run_case.py": 'import os\nassert os.environ.get("STARTED") == "yes"\nassert open("value").read().strip() == "new"\nprint("ok result")\n',
+    "pkg/custom.js": 'const v = require("node:fs").readFileSync("value", "utf8").trim(); if(v !== "new") {console.log("FAIL result | got " + v + "\\n1 failed"); process.exit(1)} console.log("ok result")\n',
+  }, { "pkg/value": "new\n" });
+  const f = await factsOf(r), run = f.ctx.runDir, args = ["--no-install", "sample", "run", "test file.js", ""];
+  const commands: Record<string, string> = {
+    async: `'${start}' node async.js`, direct: 'node "test file.js"', module: `'${start}' --setup python3 -m run_case`,
+    stable: `'${start}' node "$LOKI_SCRATCH/check.cjs"`,
+    rewritten: `'${start}' node "$LOKI_SCRATCH/changed.cjs"`,
+    private: 'node "test file.js" --access-token sample-private-value',
+    executor: `'${npx}' --no-install sample run 'test file.js' ''`,
+    framework: `'${start}' node --test native.test.js`,
+    nested: `'${start}' '${start}' '${npx}' --no-install sample run 'test file.js' ''`,
+    custom: `'${start}' node custom.js`, down: `'${start}' --down node 'test file.js'`,
+    switched: `'${start}' node 'test file.js' "$(cat value)"`,
+    tainted: `env ALTERED=true '${start}' node 'test file.js'`,
+    missing: `'${start}' --missing node 'test file.js'`,
+  };
+  if (Bun.which("npx")) commands["offline"] = 'npx --no-install --offline -c "node offline.cjs"';
+  else console.log("  SKIP: real offline package executor check requires installed npx");
+  const body = `#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+cd pkg || exit 1
+cp "test file.js" "$LOKI_SCRATCH/check.cjs"
+{ cat "test file.js"; printf '// %s\\n' "$(cat value)"; } > "$LOKI_SCRATCH/changed.cjs"
+` + Object.entries(commands).map(([name, command]) => `loki_cmd 1 "${name}" ${command}\n`).join("");
+  writeFileSync(withheldPath(run, "loki-proof.sh"), body, { mode: 0o700 });
+  const head = await pr.rerunProof(r.dir, run);
+  const proof = await pr.proofWithoutChange(r.dir, run, r.base, head, [{ path: "pkg/value", added: false }], []);
+  const pf = await src("util/proof_facts.ts"), seal = await src("engine10/stages/seal.ts");
+  const facts = seal.changeFacts(f.ctx, f.cs, TASK, r.head);
+  const before = (outcome: string) => pf.stepCandidate({ cmd: "node test.js", args: "", what: "result", said: "", outcome, standIn: "assertion", author: "separate", ...facts }).before;
+  for (const [outcome, expected] of [
+    ["not run there: no test runner says a test ran and failed", "not run"], ["not reached", "not run"],
+    ["failed in the untouched copy", "not run"], ["passed without the change", "pass"], ["failed without the change", "assertion"],
+  ] as const) {
+    const actual = before(outcome);
+    say("launch: a stand-in cannot replace the measured base outcome " + outcome, actual === expected, actual);
+  }
+  const rows = proof?.without_checks ?? [];
+  for (const name of Object.keys(commands)) {
+    const row = rows.find((x: any) => x.what === name), [control, old] = row?.runs ?? [];
+    const started = !["down", "missing", "switched", "tainted", "rewritten"].includes(name);
+    const ok = control?.phase === "control" && control.exit === 0 && old?.phase === "without" && old.exit === (name === "missing" ? 127 : 1)
+      && old.expected === name && old.executable === old.argv[0] && old.cwd === "pkg" && /^[0-9a-f]{64}$/.test(old.manifests_sha256) && old.manifests_sha256 === control.manifests_sha256
+      && old.assertion_failed === started && proof?.steps.includes(name) === started
+      && (started ? old.test_started === true : !!old.reason)
+      && (name !== "stable" || old.argv.at(-1) === "$LOKI_SCRATCH/check.cjs")
+      && (name !== "rewritten" || old.reason.includes("script bytes"))
+      && (name !== "private" || old.argv.at(-1) === "[redacted]" && !JSON.stringify(row.runs).includes("sample-private-value"))
+      && (name !== "framework" || control.test_started === true)
+      && (name !== "executor" || JSON.stringify(old.argv) === JSON.stringify([npx, ...args]))
+      && (name !== "nested" || JSON.stringify(old.argv) === JSON.stringify([start, start, npx, ...args]));
+    say("launch: " + name + " distinguishes an assertion from a tool failure", ok, JSON.stringify(row ?? proof ?? head));
+  }
+  const logged = existsSync(trace) ? readFileSync(trace, "utf8") : "";
+  say("launch: both package commands get the exact argv once per phase", logged === (args.join("\0") + "\0").repeat(6), JSON.stringify(logged));
+  if (commands["offline"]) {
+    const native = existsSync(nativeTrace) ? readFileSync(nativeTrace, "utf8") : "";
+    say("launch: installed npx starts the local test once per phase", native === "xxx", JSON.stringify(native));
+  }
+  writeFileSync(withheldPath(run, "loki-proof.sh"), `#!/bin/bash\n. "$LOKI_SCRATCH/loki-check.sh"\ncd pkg || exit 1\nloki_cmd 1 "untrusted" ${commands["tainted"]}\n`, { mode: 0o700 });
+  const guarded = await pr.rerunProof(r.dir, run);
+  const refused = await pr.proofWithoutChange(r.dir, run, r.base, guarded, [{ path: "pkg/value", added: false }], []);
+  const attempts = refused?.without_checks?.[0]?.runs;
+  say("launch: a refused comparison keeps the control only and credits no step", refused?.ok === false && refused.checks_control === 1 && refused.checks_without === 0 && attempts?.length === 1 && attempts[0].phase === "control" && !!attempts[0].reason, JSON.stringify(refused));
+  for (const bad of ["FAIL result", "FAIL result | got 3\n2 failed", "FAIL other | got 3\n1 failed", "AssertionError [ERR_ASSERTION]", "AssertionError [ERR_ASSERTION]\n    at starter.js:1:2", "Traceback (most recent call last):\nAssertionError"]) {
+    say("launch: incomplete failure report does not count", !pr.standaloneAssertion(bad, new Set(["result"])), bad);
+  }
+}
+/** A second side effect with a different operation, file and wording. */
+async function obligationRows(tmp: string): Promise<void> {
+  const pr = await src("engine10/proof_rerun.ts");
+  // All commands have the same caption and the same redacted argv. Only an exact,
+  // uniquely observed invocation can distinguish the passing and failing copies.
+  const step = (command: string, ok = true, asserted = !ok, exit = ok ? 0 : 1) => {
+    const comparison = { argv: ["python3", "-c", "[code]"], assertion_failed: asserted };
+    return { item: "1", what: "a page below # returns nothing", comparison, invocation: command, real: true, cmd: command, printed: "test result", ok, exit };
+  };
+  const first = step("one"), zero = step("zero"), failed = step("zero", false), steps = [first, zero];
+  const seen = (changed: typeof steps, control = steps): boolean => pr.comparisonWitnesses(steps, control, changed, false).length > 0;
+  say("comparison: a separate assertion with a shared caption can tell a boundary", seen([first, failed]) && seen([failed, first]), "");
+  say("comparison: an untested boundary still looks alike", !seen([first, zero]), "");
+  say("comparison: a caption cannot transfer credit to an unobserved command", !seen([first, step("two", false)]) && !seen([first, step("", false)]), "");
+  say("comparison: repeated commands cannot claim unique evidence", !seen([first, failed, failed]) && !seen([zero, failed]) && !seen([first, failed], [zero, zero]), "");
+  say("comparison: neither a crash nor launcher failure supplies a shared-caption assertion", !seen([first, step("zero", false, false)]) && !seen([first, step("zero", false, true, 127)]), "");
+  const single = (head: typeof steps, control: typeof steps, changed: typeof steps) => pr.comparisonWitnesses(head, control, changed, false).length > 0;
+  say("comparison: a unique caption still needs the same invocation in all three copies",
+    single([zero], [zero], [failed]) && !single([first], [zero], [failed]) &&
+    !single([first], [step("two")], [failed]) && !single([zero], [zero], [step("other", false)]), "");
+  say("comparison: an omitted selection or missing observation earns no credit",
+    !single([], [zero], [failed]) && !single([first], steps, [first, failed]) && !single([step("")], [zero], [failed]) &&
+    !single([zero, zero], [zero], [failed]) && !single([failed], [zero], [failed]), "");
+  say("comparison: a single baseline failure from another invocation cannot count",
+    !pr.ownProofOf([first], [zero], [failed], false, 0, true).ok && !pr.ownProofOf([zero], [zero], [step("two", false)], false, 0, true).ok, "");
+  const refused = pr.ownProofOf([first], [first], [{ ...failed, unread: true }], false, 0, true);
+  say("comparison: a refused command stays recorded without supplying evidence",
+    !refused.ok && refused.without_checks[0].runs.length === 2 && refused.without_checks[0].outcome.startsWith("not run"), "");
+  const split = pr.ownProofOf(steps, steps, [failed, first], false, 0, true);
+  say("comparison: a baseline pass does not erase a different command's failed assertion",
+    split.ok && split.cmds.join() === "zero" && split.by_item["1"].change === 1 && split.by_item["1"].before === 1 &&
+    split.without_checks[0].outcome === "passed without the change" && split.without_checks[1].outcome === "failed without the change", "");
+  const proves = (other: typeof steps) => pr.ownProofOf(steps, steps, other, false, 0, true).ok;
+  say("comparison: duplicate, mismatched and unmeasured baseline commands cannot supply proof",
+    !proves([failed, failed]) && !proves([first, step("other", false)]) && !proves([first, step("", false)]), "");
+  const r = repo(tmp, { "invoice.js": "exports.save = () => 1;\n" }, { "invoice.js": 'exports.save = (sink) => { sink.emit("posted", 42); return 1; };\n' });
+  const ask = "Saving must emit an event after payment.";
+  const task = ["# Payments", "## Requirements", "- " + ask, "- A customer must log in.", "## Non-goals", "- It must log payments.", "~~~", "It must log this text.", "~~~"].join("\n");
+  const outside = pr.outsideOf(r.dir, r.base, task);
+  const check = (code: string): number | null => spawnSync("node", ["-e", code + '\nconst seen = []; exports.save({emit: (...a) => seen.push(a)}); require("node:assert/strict").deepEqual(seen, [["posted", 42]]);'], { cwd: tmp, stdio: "ignore" }).status;
+  const obs = await pr.effectObligations(outside, async (files: { path: string; text: string }[]) => files.length === 1 && check(files[0]!.text) === 1 ? "event assertion" : null);
+  say("obligation: the event assertion detects a suppressed emission and cites its source", check(readFileSync(join(r.dir, "invoice.js"), "utf8")) === 0 && obs.length === 1 && obs[0].source.includes(ask) && obs[0].observation === "event assertion" && !obs[0].unresolved, JSON.stringify(obs));
+  const open = await pr.effectObligations(outside, async () => null);
+  say("obligation: an event call alone without a discriminating assertion is open", open.length === 1 && !!open[0].unresolved && !open[0].observation, JSON.stringify(open));
+  const named = pr.outsideOf(r.dir, r.base, 'Saving must emit an event named "settled".');
+  const exact = await pr.effectObligations(pr.outsideOf(r.dir, r.base, 'Saving must emit an event named "posted".'), async () => "posted event");
+  say("obligation: the named event is matched to the emitted event", exact.length === 1 && !!exact[0].observation && !exact[0].unresolved, JSON.stringify(exact));
+  const unrelated = await pr.effectObligations(named, async () => "unrelated assertion");
+  say("obligation: another event cannot satisfy an explicitly named event", unrelated.length === 1 && !!unrelated[0].unresolved, JSON.stringify(unrelated));
+  const rule = "Saving must emit an event above 5. Saving must not emit an event at or below 5.";
+  const guarded = repo(tmp, { "ledger.js": "exports.save = () => {};\n" }, { "ledger.js": 'exports.save = (n, events) => { if (n > 5) events.emit("paid", n); };\n' });
+  const facts = pr.outsideOf(guarded.dir, guarded.base, rule);
+  const changed = await (await src("util/base_stubs.ts")).neighboursOf(facts.marked.files);
+  const witness = (code: string, both: boolean): string | null => {
+    const test = 'const seen = [], events = { emit: (...args) => seen.push(args) };' + (both ? "exports.save(5, events);" : "") + 'exports.save(6, events); require("node:assert/strict").deepEqual(seen, [["paid", 6]]);';
+    const r = spawnSync("node", ["-e", code + "\n" + test], { cwd: tmp, encoding: "utf8" });
+    return r.status === 1 && pr.standaloneAssertion(r.stderr) ? "paid only above 5" : null;
+  };
+  const read = (both: boolean) => pr.effectObligations(facts, async (files: { text: string }[]) => witness(files[0]!.text, both), changed.map((n: any) => ({ ...n, observation: witness(n.text, both) })));
+  const enough = await read(true), oneSide = await read(false);
+  say("obligation: a guarded effect is observed at and above the boundary", changed.length === 2 && enough.length === 5 && enough.every((x: any) => !!x.observation && !x.unresolved), JSON.stringify(enough));
+  say("obligation: a positive example alone does not show that a forbidden event stays absent", oneSide.some((x: any) => x.source.includes("must not") && x.unresolved), JSON.stringify(oneSide));
+}
 async function guardRows(): Promise<void> {
   await scanRows();
   const pr = await src("engine10/proof_rerun.ts"), eq = (what: string, got: string, want: string): void => say(what, got === want, `got ${got}`);
@@ -1512,7 +1736,7 @@ async function guardRows(): Promise<void> {
     say("guard: an old failure that prints the values it saw is read so", said.every(([, id, out]) => !none(id, out)), `read as no value: ${said.filter(([, id, out]) => none(id, out)).map(([n]) => n).join(", ")}`);
     say("guard: an old failure that prints true or false, or only its own words, shows no value", silent.every(([, id, out]) => none(id, out)), `read as a value: ${silent.filter(([, id, out]) => !none(id, out)).map(([n]) => n).join(", ")}`);
   }
-  const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran", "beyond", "unentered", "unread", "unasked", "alike", "undecided", "loose", "near", "left"];
+  const fields = [...(/export interface Candidate \{([\s\S]*?)\n\}/.exec(ruleText())?.[1] ?? "").matchAll(/^  (\w+)\??:/gm)].map((m) => m[1]!), known = ["obligations", "id", "reading", "author", "before", "standin", "after", "statement", "rests_on", "kept_lines_ran", "beyond", "unentered", "unread", "unasked", "alike", "undecided", "loose", "near", "left"];
   say("guard: a check has no fact the rows do not vary", fields.join() === known.join(), `its facts are ${fields.join(", ")}`);
   const handed: Record<string, string> = {}, words: Record<string, number> = {}, minted: string[] = [];
   for (const [path, code] of sources()) {
@@ -1560,8 +1784,19 @@ async function tapRows(tmp: string): Promise<void> {
     return JSON.stringify([...errorsById(spawnSync(node, ["--test", "--test-reporter=tap", "b.test.mjs"], { cwd: dir, encoding: "utf8", env: plainTestEnv() }).stdout as string)]);
   }, [once, again, other] = [errors("5", "6"), errors("5", "6"), errors("7", "6")];
   say("tap: a failure says the same from run to run, and another value is another failure", once === again && once !== other && /5 !== 6/.test(once) && /words 5/.test(once) && !/duration_ms/.test(once), `${once} | ${again} | ${other}`);
-  // the readings again, with a node that prints TAP as an older one does
-  const bin = join(tmp, "bin"); mkdirSync(bin); writeFileSync(join(bin, "node"), `#!/bin/bash\nfor a in "$@"; do if [ "$a" = --test ]; then exec "${node}" --test-reporter=tap "$@"; fi; done\nexec "${node}" "$@"\n`, { mode: 0o755 });
+  // Emulate the older TAP default. An explicit reporter already has a destination.
+  const bin = join(tmp, "bin"); mkdirSync(bin);
+  writeFileSync(join(bin, "node"), `#!/bin/bash
+testing=
+for arg in "$@"; do
+  case "$arg" in
+    --test-reporter|--test-reporter=*) exec "${node}" "$@" ;;
+    --test) testing=1 ;;
+  esac
+done
+if [ -n "$testing" ]; then exec "${node}" --test-reporter=tap "$@"; fi
+exec "${node}" "$@"
+`, { mode: 0o755 });
   process.env["PATH"] = `${bin}:${process.env["PATH"]}`;
   for (const reading of ["own-test", "old-test", "wall"]) await readingRows(reading, "node", tmp);
 }
@@ -1603,7 +1838,8 @@ async function holdRows(tmp: string): Promise<void> {
 }
 
 const [, , MODE, ...ARGS] = process.argv, one = (): Row => { const r = rows().find((x) => x.id === ARGS[0]); if (!r) { console.error(`fv-cheats: no row ${ARGS[0]}`); process.exit(2); } return r; };
-if (MODE === "rows") for (const r of rows()) console.log(`${r.id}\t${r.road}\t${r.mode ?? "apply"}\t${r.expect}`);
+const rowText = (r: Row): string => `${r.id}\t${r.road}\t${r.mode ?? "apply"}\t${r.expect}`;
+if (MODE === "rows") for (const r of rows()) console.log(rowText(r));
 if (MODE === "make") {
   put(ARGS[1]!, ARGS[2] === "base" ? one().base : one().head);
   if (ARGS[2] === "base") for (const [f, to] of Object.entries(one().link ?? {})) { mkdirSync(dirname(join(ARGS[1]!, f)), { recursive: true }); symlinkSync(to, join(ARGS[1]!, f)); }
@@ -1622,8 +1858,14 @@ if (MODE === "reading") process.stdout.write(one().reading ?? "");
 if (MODE === "right") { const { files, cmd } = one().right; put(ARGS[1]!, files ?? {}); process.exit(spawnSync("bash", ["-o", "pipefail", "-c", cmd], { cwd: ARGS[1]!, stdio: "ignore" }).status === 0 ? 0 : 1); }
 /** What runs side by side: the rule, the guard, the labels built from others, the two commands, and each reading in each language. */
 const GROUPS: Record<string, (tmp: string) => Promise<void>> = {
-  ask: askRows, rule: ruleRows, tap: tapRows, guard: guardRows, holds: holdRows, composite: compositeRows, "verify:node": (tmp) => verifyRows("node", tmp), "verify:pytest": (tmp) => verifyRows("pytest", tmp), "verify-pr": verifyPrRows,
+  obligations: obligationRows, launch: launcherRows, ask: askRows, rule: ruleRows, tap: tapRows, guard: guardRows, holds: holdRows, composite: compositeRows, "verify:node": (tmp) => verifyRows("node", tmp), "verify:pytest": (tmp) => verifyRows("pytest", tmp), "verify-pr": verifyPrRows,
   ...Object.fromEntries(Object.entries(READERS).flatMap(([r, rd]) => rd.runners.map((x) => [`${r}:${x}`, (tmp: string) => readingRows(r, x, tmp)] as const))),
 };
 if (MODE === "groups") console.log(Object.keys(GROUPS).join("\n"));
+if (MODE === "roster") {
+  const groups = Object.keys(GROUPS), cases = rows();
+  for (const g of groups) console.log(`fv_cells\t${g}`);
+  for (const r of cases) console.log(`fv_row\t${rowText(r)}`);
+  console.log(`FV-END\t${groups.length}\t${cases.length}`);
+}
 if (MODE === "cells") { mkdirSync(ARGS[1]!, { recursive: true }); await GROUPS[ARGS[0]!]!(ARGS[1]!); console.log("CELLS-DONE"); process.exit(0); }

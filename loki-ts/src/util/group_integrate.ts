@@ -64,6 +64,7 @@ export interface MergeOneOpts {
   wt: string; // the integration worktree (managed, on its own scratch branch)
   ref: string; // the program branch, e.g. refs/heads/loki/prog-<key>
   expectOld: string; // the program branch tip the merge is built on
+  source?: { ref: string; commit: string }; // a newer base selected before the first worker, checked in the same transaction
   commit: string; // what to merge: a part's attempt head, or the target base tip
   message: string;
   ident?: readonly string[]; // -c user.name/-c user.email for the merge commit when the repository has no identity
@@ -81,11 +82,30 @@ export async function mergeOnePart(o: MergeOneOpts): Promise<MergeOneResult> {
     back();
     return inProgress || files.length ? { kind: "conflict", files } : { kind: "error", why: `merge failed (not a conflict): ${m.err.split("\n").pop() ?? ""}` };
   }
+  const scratch = git(["symbolic-ref", "-q", "HEAD"]).out;
+  const head = git(["rev-parse", "HEAD"]).out, tree = git(["rev-parse", "HEAD^{tree}"]).out;
   let c: { ok: boolean; why?: string };
   try { c = await o.checks(o.wt); } catch (e) { c = { ok: false, why: `the check could not run: ${(e as Error).message}` }; }
+  if (git(["symbolic-ref", "-q", "HEAD"]).out !== scratch) return { kind: "error", why: "the check changed the integration branch" };
   if (!c.ok) { back(); return { kind: "red", why: c.why ?? "a check failed on the merged tree" }; }
-  const head = git(["rev-parse", "HEAD"]).out, tree = git(["rev-parse", "HEAD^{tree}"]).out;
-  if (git(["update-ref", "-m", o.message, o.ref, head, o.expectOld]).status !== 0) { const tip = git(["rev-parse", "-q", "--verify", o.ref]).out; back(); return { kind: "lost_race", tip }; }
+  if (!head || !tree || git(["rev-parse", "HEAD"]).out !== head) {
+    back(); return { kind: "red", why: "the merge commit changed while its checks ran" };
+  }
+  // The base may have been withdrawn while the worker ran. Verify both refs under Git's
+  // transaction locks. A concurrent edit to either must leave the program branch untouched.
+  if (o.source && ([o.ref, o.source.ref].some(r => !r.startsWith("refs/heads/") || r.includes("\0")) ||
+      [o.expectOld, o.source.commit, head].some(id => !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id)))) {
+    back(); return { kind: "error", why: "the recorded branches or commits could not be confirmed" };
+  }
+  const update = o.source
+    ? safeGitSpawn(o.wt, ["update-ref", "-m", o.message, "--stdin", "-z"], { encoding: "utf8",
+        input: [`verify ${o.source.ref}`, o.source.commit, `update ${o.ref}`, head, o.expectOld, ""].join("\0") })
+    : git(["update-ref", "-m", o.message, o.ref, head, o.expectOld]);
+  if (update.status !== 0) {
+    const tip = git(["rev-parse", "-q", "--verify", o.ref]).out; back();
+    if (o.source && tip === o.expectOld) return { kind: "error", why: "the new base changed or could not be confirmed. Verify the current checkout before resuming" };
+    return { kind: "lost_race", tip };
+  }
   return { kind: "merged", head, tree };
 }
 

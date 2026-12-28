@@ -17,7 +17,7 @@ import { resolveRunProvider } from "../runner/state.ts";
 import { cleanHost } from "../util/code_host.ts";
 import { tokenFreeEnv, safeGitRun } from "../util/safe_git.ts";
 import { hasFrontFlag } from "../ship/front.ts";
-import { SPEC_INLINE_MAX, specTaskText } from "../util/spec_file.ts";
+import { SPEC_INLINE_MAX, loadSpecFile, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
 import { policyPreview } from "../runner/router/policy.ts";
 import { GENERIC_TIERS, ROLE_FLAG_ENV, rolePreview, roleSettings, VALID_TIERS } from "../util/claude_model.ts";
 import { lokiYamlTexts, yamlKey } from "../util/yaml_key.ts";
@@ -316,6 +316,7 @@ export function parseStartArgs(
   const briefFlag = argVal(args, "--brief");
   const specFlag = argVal(args, "--spec");
   const specFirst = args.includes("--spec-first");
+  if (specFlag === "") { err("start: --spec needs a file\n"); return 2; }
   if (specFlag !== undefined && specFirst) {
     err("start: --spec and --spec-first cannot be combined\n");
     return 2;
@@ -330,7 +331,7 @@ export function parseStartArgs(
     return 2;
   }
   const resolvedSpec = prdFlag ?? briefFlag ?? spec ?? (specFlag !== undefined ? "" : undefined);
-  if (resolvedSpec === undefined || (resolvedSpec === "" && specFlag === "")) {
+  if (resolvedSpec === undefined) {
     err("start: a spec source (PRD path, --prd FILE, --brief TEXT, or issue ref) is required\n");
     err(START_USAGE);
     return 2;
@@ -632,7 +633,14 @@ export function deployFlagError(args: readonly string[]): string | null {
 }
 
 /** TEN-UX-45: what `loki start --dry-run` prints; runs the real preflight (read-only: an uninitialised folder is reported, never git-initialised) and spends nothing. Returns the exit code. */
-export async function dryRunStart(o: ParsedStartOpts, repoDir: string, env: NodeJS.ProcessEnv, out: (s: string) => void = (s) => process.stdout.write(s), err: (s: string) => void = (s) => process.stderr.write(s)): Promise<number> {
+export async function dryRunStart(o: ParsedStartOpts, repoDir: string, env: NodeJS.ProcessEnv, out: (s: string) => void = (s) => process.stdout.write(s), err: (s: string) => void = (s) => process.stderr.write(s), onSpec?: (spec: LoadedSpec) => void): Promise<number> {
+  // Validate the same bytes the JSON preview uses, before preflight or issue lookup.
+  let spec: LoadedSpec | undefined;
+  if (o.specPath !== undefined) {
+    if (env.LOKI_E10_ISSUE_JSON) { err("start: cannot combine --spec with issue intake\n"); return 2; }
+    try { spec = loadSpecFile(resolve(repoDir, o.specPath)); }
+    catch (e) { err(`start: ${(e as Error).message}\n`); return 2; }
+  }
   const rp = resolveRunProvider(o.provider, env, repoDir), provider = rp.provider; // the saved project choice counts here too, so the preview names the provider the run would use
   if (rp.refusal) { err(rp.refusal); return 2; }
   if (!VALID_PROVIDERS.has(provider)) { err(unsupportedProviderMessage("start", "LOKI_PROVIDER", provider)); return 2; }
@@ -656,6 +664,11 @@ export async function dryRunStart(o: ParsedStartOpts, repoDir: string, env: Node
   const pp = policyPreview({ ...env, ...(o.sessionModel ? { LOKI_SESSION_MODEL: o.sessionModel } : {}) }, provider, repoDir);
   if ("error" in pp) { err(`start: ${pp.error}\n`); return 2; }
   for (const l of [...rp2.lines, ...pp.lines]) out(`${l}\n`);
+  if (spec && onSpec) onSpec(spec);
+  else if (spec) {
+    out(`Edited spec ${JSON.stringify(o.specPath)} (SHA-256 ${spec.sha256})\n`);
+    spec.criteria.forEach((line, i) => out(`${i + 1}. ${JSON.stringify(line)}\n`));
+  }
   out("dry-run: flags valid, preflight passed, nothing was run and no tokens were spent\n");
   return 0;
 }
@@ -719,13 +732,14 @@ async function startOnce(args: readonly string[]): Promise<number> {
       return runVerifyPr(pr.argv);
     }
   }
-  if (hasFrontFlag(args) && !hasAttemptsFlag(args) && !hasSpecFlag(args) && !args.includes("--help") && !args.includes("-h")) {
+  const flags = args.includes("--") ? args.slice(0, args.indexOf("--")) : args;
+  if (hasFrontFlag(flags) && !hasAttemptsFlag(flags) && !hasSpecFlag(flags) && !flags.includes("--help") && !flags.includes("-h")) {
     // --workspace and --deploy: the build, the workspace run and the deploy as its own step (ship/front.ts)
-    if (args.includes("--dry-run")) {
+    if (flags.includes("--dry-run")) {
       process.stderr.write("start: --dry-run is not supported with --workspace or --deploy\n");
       return 2;
     }
-    const deployErr = deployFlagError(args);
+    const deployErr = deployFlagError(flags);
     if (deployErr) {
       process.stderr.write(deployErr);
       return 2;

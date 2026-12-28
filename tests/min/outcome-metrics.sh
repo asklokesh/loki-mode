@@ -756,13 +756,34 @@ rm -f -- "$CNR/repo/.loki/metrics/budget.json"
 cnr6="$(cd "$ROOT/loki-ts" && bun --no-env-file -e 'const { partialCost } = await import("./src/engine10/events.ts"); const e = (usd, source) => ({ v: 1, seq: 0, ts: "", run: "r", type: "cost", stage: "implement", data: { session_id: String(usd) + source, ...(usd === null ? {} : { usd }), source } }); console.log([partialCost([e(0, "cli-invoker-unmetered"), e(null, "x")]).measured, partialCost([e(2, "estimated"), e(null, "x")]).measured].join(" "));' 2>&1)"
 [ "$cnr6" = "0 1" ] && ok "CNR6 the CLI invoker's placeholder zero is not a measured session: no \"partial: \$0.00\"" || bad "CNR6: $cnr6"
 
+# The same mixed bill must remain partial in the event log, on disk and in the receipt.
+mixed="$(cd "$ROOT/loki-ts" && BILL="$T/mixed" bun --no-env-file -e '
+const { writeFileSync, mkdirSync } = require("node:fs");
+const { sumRunCosts, UNMETERED } = await import("./src/engine10/cost.ts");
+const { costUsdOf, runCost, sealedRunCost } = await import("./src/util/child_ledger.ts");
+const { summaryCost } = await import("./src/engine10/events.ts");
+const root = process.env.BILL;
+mkdirSync(root + "/metrics", { recursive: true });
+const e = (usd, source = "provider") => ({ type: "cost", data: { usd, source } });
+const events = [e(0, UNMETERED), e(0.008), e(0)];
+events.forEach(({data:d},i) => writeFileSync(root+"/metrics/result-cost-m"+i+".json",JSON.stringify({ source:d.source, total_cost_usd:d.usd, input_tokens:i, output_tokens:i })));
+const read = sumRunCosts(root, ["m0", "m1", "m2"]);
+const ok = (r) => r.usd === null && r.measuredCount === 2 && r.totalCount === 3 && r.partialUsd === 0.008;
+const sum = summaryCost(events, false);
+console.log(ok(read), ok(runCost(events)), ok(sealedRunCost(read, events, root)), costUsdOf(events) === null && sum.usd === null && sum.pc.measured === 2, [NaN, Infinity, -1].every(n=>runCost([e(n)]).measuredCount===0), runCost([e(0)]).usd===0);
+' 2>&1)"
+[ "$mixed" = "true true true true true true" ] && ok "CNR9 missing prices stay partial, real zero is measured, and invalid prices never count" || bad "CNR9: $mixed"
+
 # Montrics measures (loki-ts/src/measures): the auditors' hand case (19 pieces, 25 tries, 3 unpriced, one issue tried three times, two spellings of one
 # repository) read through the one definition table; docs/montrics.md must equal what MEASURES prints. Pure: no Hub, a throwaway HOME.
 MH="$(mktemp -d "${TMPDIR:-/tmp}/loki-run.XXXXXXXX")"
-mres="$(HOME="$MH" TMPDIR="$MH" bun --no-env-file "$ROOT/tests/min/fixtures/measures.ts" "$ROOT" 2>&1)"
+mres="$(HOME="$MH" TMPDIR="$MH" bun --no-env-file "$ROOT/tests/min/fixtures/measures.ts" "$ROOT" 2>&1)" || bad "measures: fixture failed with exit $?"
 rm -rf "$MH"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mres"
-[ "$(grep -c '^PASS ' <<< "$mres")" = 52 ] || bad "measures: expected 52 legs: $(tail -5 <<< "$mres")"
+# Check the expected cases, not just a total. A duplicate cannot make up for a skipped case.
+measures_plan="M1 M2 M3 M4 M5 M6 M6b M7 M8b M8 M9 M9b M10 M11 M12 M13 M14 M15 M16 M17 M17b M18 M19 M20 M20a-all M20a-repo M20a-model M20a-person M20b M21 M22 M23 M23b M24 M25 M25b M28 M29 M31 M32 M30 M26 K1 K2 K3 K10 K11 K12 K13 K4 K5 K6 K9 K7 M41 M42a M42 M27"
+measures_ids="$(awk '/^PASS / { print $2 }' <<< "$mres" | sort)"
+[ "$measures_ids" = "$(tr ' ' '\n' <<< "$measures_plan" | sort)" ] || bad "measures: unexpected coverage. Expected $measures_plan, saw $(tr '\n' ' ' <<< "$measures_ids")"
 
 # The price first (fixtures/price-first.ts): a quote only when the last ones held, a first run from other projects or no number, and what a run costs while it goes and at the end.
 mkdir -p "$T/price-first/home"
@@ -876,15 +897,39 @@ while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "
 rt_out="$("$ROOT/bin/loki" trust 2>"$T/rt1.err")"; rt_rc=$?
 [ "$rt_rc" = 2 ] && [ -z "$rt_out" ] && [ "$(cat "$T/rt1.err")" = "loki: 'loki trust' was removed. Use: loki merge policy, which shows the record of each kind of change." ] && ok "R-T1 loki trust exits 2 with its line" || bad "R-T1 loki trust: rc $rt_rc '$rt_out' $(head -3 "$T/rt1.err")"
 mkdir -p "$T/rt2/autonomy" "$T/rt2/bin"
-printf '#!/bin/sh\n[ "$1" = deliver ] && { printf "{\\"ok\\":true,\\"on\\":%%s}\\n" "${RT_ON:-true}"; exit 0; }\necho "$*" >> "%s"\nprintf "Needs a reviewer:\\n  - docs changes need a reviewer\\n  - second reason\\n"\nexit "${RT_RC:-1}"\n' "$T/rt2/calls" > "$T/rt2/bin/loki"
+cat > "$T/rt2/bin/loki" <<'SH'
+#!/bin/sh
+if [ "$1" = deliver ]; then
+    printf '{"ok":true,"state":{"on":%s}}\n' "${RT_ON:-true}"
+    exit "${RT_STATUS:-0}"
+fi
+echo "$*" >> "$(dirname "$0")/../calls"
+if [ "$*" = "merge policy check --pr 5 --json" ]; then
+    printf '{"head":"%s","may":%s,"reasons":[]}\n' "${RT_HEAD:-}" "${RT_MAY:-true}"
+else
+    printf 'Needs a reviewer:\n  - docs changes need a reviewer\n  - second reason\n'
+fi
+exit "${RT_RC:-1}"
+SH
 chmod +x "$T/rt2/bin/loki"
 sed -n '/^_pr_delivery_gate()/,/^}/p' "$ROOT/autonomy/loki" > "$T/rt2/gate.sh"
-rt_gate() { _LOKI_SCRIPT_DIR="$T/rt2/autonomy" bash -c '_pr_record_merge() { :; }; . "$1"; _pr_delivery_gate 5' _ "$T/rt2/gate.sh" 2>&1; }
+rt_gate() { _LOKI_SCRIPT_DIR="$T/rt2/autonomy" bash -c '_pr_record_merge() { :; }; . "$1"; _pr_delivery_gate 5 "${RT_PIN:-}"' _ "$T/rt2/gate.sh" 2>&1; }
 rt_why="$(rt_gate)"; rt_rc=$?
 RT_RC=0 rt_gate >/dev/null; rt_yes=$?
 RT_ON=false rt_gate >/dev/null; rt_off=$?
 [ "$rt_rc" = 1 ] && [ "$rt_yes" = 0 ] && [ "$rt_off" = 0 ] && [ "$rt_why" = "5: not merged, gate: delivery (docs changes need a reviewer); PR left open" ] && [ "$(grep -c . "$T/rt2/calls")" = 2 ] && [ "$(head -1 "$T/rt2/calls")" = "merge policy check --pr 5" ] && grep -q '_pr_delivery_gate "$pr" || return 1' "$ROOT/autonomy/loki" \
     && ok "R-T2 where delivery is on, the merge gate asks loki merge policy check and refuses on exit 1" || bad "R-T2: rc $rt_rc yes $rt_yes off $rt_off why '$rt_why' calls '$(cat "$T/rt2/calls" 2>/dev/null)'"
+
+# Receipt-required merges check that delivery is positively off or permits this exact PR head.
+rt_pin=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+RT_PIN="$rt_pin" RT_ON=false rt_gate >/dev/null; rt_off=$?
+RT_PIN="$rt_pin" RT_ON=null rt_gate >/dev/null; rt_null=$?
+RT_PIN="$rt_pin" RT_STATUS=1 RT_ON=false rt_gate >/dev/null; rt_bad=$?
+RT_PIN="$rt_pin" RT_RC=0 RT_HEAD="$rt_pin" rt_gate >/dev/null; rt_yes=$?
+RT_PIN="$rt_pin" RT_RC=0 RT_HEAD=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb rt_gate >/dev/null; rt_other=$?
+RT_PIN="$rt_pin" RT_RC=0 RT_HEAD="$rt_pin" RT_MAY=false rt_gate >/dev/null; rt_no=$?
+[ "$rt_off $rt_null $rt_bad $rt_yes $rt_other $rt_no" = "0 1 1 0 1 1" ] && grep -Fq '_pr_delivery_gate "$pr" "$head" "$pol_top" || return 1' "$ROOT/autonomy/loki" \
+    && ok "R-T3 the verified merge gate confirms delivery state and matches the policy's head" || bad "R-T3 off $rt_off malformed $rt_null error $rt_bad yes $rt_yes wrong $rt_other no $rt_no"
 
 # DELIVERED CHANGES (13.23.0). DV1: acts by a person per delivered change equals the acts of its rows over its rows. DV2: a taken-back change is not
 # counted as live. Planted: divide by all delivered facts; count taken-back changes.

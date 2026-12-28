@@ -549,6 +549,7 @@ export function mount(ctx: RouteCtx): void {
   });
 
   // The listening connection lives while the switch is on and a socket door is stored; saving the door opens it again. The switch is another route's, so it is looked at again on a timer.
+  let closed = false;
   let listening: { key: string; stop(): void } | null = null, failed: { key: string; at: number; why: string } | null = null, syncing: Promise<void> | null = null;
   const own: Listening = { sync: () => (syncing ??= syncOnce().finally(() => { syncing = null; })), open: () => listening !== null, why: () => failed?.why ?? "", again: () => { failed = null; } };
   if (ctx.sqlite && !ctx.far) LISTENING.set(ctx.sqlite, own);
@@ -556,6 +557,7 @@ export function mount(ctx: RouteCtx): void {
   const line = (): Listening | null => (ctx.far ? LISTENING.get(ctx.sqlite!) ?? null : own);
   const sync = async (): Promise<void> => { await line()?.sync(); };
   const syncOnce = async (): Promise<void> => {
+    if (closed) return;
     const a = configured(), d = a ? doorOf(a.name) : null;
     const key = a?.listen && d?.mode === "socket" && on() ? JSON.stringify([a.name, d.signing_ref, d.token_ref, d.app_token_ref, d.at]) : null;
     if (listening && listening.key !== key) { listening.stop(); listening = null; }
@@ -563,7 +565,8 @@ export function mount(ctx: RouteCtx): void {
     const lacks = keysOf(a, d, "socket").filter((k) => k.from === "missing");
     if (lacks.length) { failed = { key, at: Date.now(), why: "" }; return; } // the page names what is missing
     try {
-      const l = await a.listen(doorEnv(a), async (raw, eventId) => { if (on()) take(a, raw, eventId); });
+      const l = await a.listen(doorEnv(a), async (raw, eventId) => { if (!closed && on()) take(a, raw, eventId); });
+      if (closed) { l.stop(); return; }
       listening = { key, stop: () => l.stop() };
       failed = null;
     } catch (e) {
@@ -578,6 +581,13 @@ export function mount(ctx: RouteCtx): void {
       void sayEnds().catch((e: unknown) => background("how work asked for in chat ended", e));
     }, SYNC_MS);
     timer.unref?.();
+    ctx.onClose?.(() => {
+      closed = true;
+      clearInterval(timer);
+      LISTENING.delete(ctx.sqlite!);
+      listening?.stop();
+      listening = null;
+    });
   }
 
   /** The gate of every other chat route: the switch, then the organisation this slice serves. */

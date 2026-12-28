@@ -237,6 +237,139 @@ run_engine claude PATH="$FIX/bin:$PATH" --
 [ "$RC" -eq 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$OUT" && ok "claude on the stub: exit 0, Outcome VERIFIED" \
     || { bad "claude on the stub: rc=$RC"; printf '%s\n' "$OUT" | tail -12 | sed 's/^/    | /'; }
 
+# An unchanged case that was red before the fix can support the stronger receipt request.
+cat > "$T/before-case.test.ts" <<'PRIOR'
+import { expect, test } from "bun:test";
+import * as calc from "./calc";
+test("add", () => { expect(calc.add(2, 3)).toBe(5); });
+test("prior order", () => {
+  expect(calc.multiply(7, 8)).toBe(56);
+  expect(calc.multiply(3, 4)).toBe(12);
+});
+PRIOR
+ENGINE_TEST="$T/before-case.test.ts" run_engine prior-case PATH="$FIX/bin:$PATH" LOKI_RECORD_PRIOR_TEST=1 -- --provider claude
+RID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
+prior_verify() {
+    CHECK="$(cd "$REPO" && env -u LOKI_RECEIPT_SIGNING_KEY LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" PATH="$FIX/bin:$PATH" \
+        bash "$ROOT/bin/loki" verify --require-prior-test "$@" </dev/null 2>&1)"; CHECK_RC=$?
+}
+prior_verify "$RID"
+[ "$RC" -eq 0 ] && [ "$CHECK_RC" -eq 0 ] && grep -q 'prior test: calc.test.ts > prior order' <<< "$CHECK" \
+    && ok "a named old assertion distinguishes the base from the exact signed change" || bad "prior case did not verify (rc=$RC, verify=$CHECK_RC)"
+
+# Check the evidence reader using copies in memory. Only the untouched engine receipt can grant a real verification.
+if (cd "$ROOT/loki-ts" && CASE_RECEIPT="$REPO/.loki/runs/$RID/receipt.json" CASE_DIR="$D" bun --no-install --no-env-file -e '
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { qualifyingPriorTest } from "./src/engine10/verify_cmd.ts";
+const r = await Bun.file(process.env.CASE_RECEIPT).json();
+assert.equal(qualifyingPriorTest(r), "calc.test.ts > prior order");
+for (const edit of [
+  x => delete x.prior_test, x => x.prior_test.tree = x.base_sha, x => x.prior_test.base_sha = x.head_sha,
+  x => x.prior_test.head_sha = x.base_sha, x => x.group = {}, x => x.proof.children = [],
+  x => x.prior_test.proof.children = [], x => x.prior_test.schema = "unknown", x => x.prior_test.proof.candidates = [],
+  x => x.checks = [], x => x.checks.forEach(c => c.n = 0), x => x.checks.forEach(c => c.provenance = "agent_authored"),
+  x => x.checks.forEach(c => c.name = "bun:other.test.ts"), x => x.checks.forEach(c => c.name = "unknown:calc.test.ts"),
+  ...[{ before: "pass" }, { after: "unsupported case" }, { after: "inputs unconfirmed" }, { reading: "own-test" }, { author: "change" },
+    { statement: null }, { rests_on: { kept: [], invented: [] } }].map(bad => x => x.prior_test.proof.candidates.forEach(c => Object.assign(c, bad)))
+]) { const sample = structuredClone(r); edit(sample); assert.equal(qualifyingPriorTest(sample), null); }
+for (const what of ["edit","clear"]) {
+  const sample = structuredClone(r), dir = process.env.CASE_DIR + "/" + what;
+  if (what === "edit") sample.prior_test.proof.stands = false; else delete sample.prior_test;
+  mkdirSync(dir); writeFileSync(dir + "/receipt.json", JSON.stringify(sample));
+}
+'); then ok "missing, unsupported, child and unrelated evidence cannot qualify"
+else bad "invalid prior-test evidence passed"; fi
+for altered in edit clear; do
+    prior_verify "$D/$altered/receipt.json"
+    [ "$CHECK_RC" -eq 1 ] && grep -q 'receipt_sha256 mismatch' <<< "$CHECK" \
+        && ok "$altered prior-test evidence breaks the receipt signature" || bad "prior test $altered was not detected (rc=$CHECK_RC)"
+done
+
+# A stopped run cannot change its model or provider and still call the result the original model's work.
+run_engine pin-resume PATH="$FIX/bin:$PATH" LOKI_E10_CAP_S=1800 E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/paused" -- --provider claude --session-model sonnet
+resume_pinned() {
+    OUT="$(cd "$REPO" && env -u LOKI_PROVIDER -u LOKI_MODEL_OVERRIDE -u LOKI_SESSION_MODEL -u LOKI_RECEIPT_SIGNING_KEY \
+        XDG_CONFIG_HOME="$D/xdg-config" XDG_DATA_HOME="$D/xdg-data" PATH="$FIX/bin:$PATH" LOKI_E10_INVOKER=cli LOKI_CLAUDE_CLI="$FIX/bin/claude" LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" \
+        E2E_STUB_MODE=done E2E_STUB_ROUTE_LOG="$D/resume.log" bash "$ROOT/bin/loki" start --resume "$RID" --no-pr "$@" </dev/null 2>&1)"
+    RC=$?
+}
+RID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
+if [ -s "$D/resume.log" ] || [ -z "$RID" ] || ! grep -Eq '^Outcome:[[:space:]]+Stopped$' <<< "$OUT"; then
+    bad "model resume: no stopped run"
+else
+    [ -s "$D/k.pem" ] && tail -1 "$REPO/.loki/runs/$RID/events.jsonl" | grep -q '"type":"log.sealed"' \
+        && ok "a first stop has its own signed checkpoint" || bad "first stop has no signed checkpoint"
+    resume_pinned --isolation invalid
+    [ "$RC" -eq 2 ] && [ ! -s "$D/resume.log" ] && grep -q -- '--isolation' <<< "$OUT" \
+        && ok "an invalid isolation flag is refused on resume" || bad "invalid isolation was ignored (rc=$RC)"
+    resume_pinned --session-model opus
+    [ "$RC" -eq 4 ] && [ ! -s "$D/resume.log" ] && grep -q 'model' <<< "$OUT" \
+        && ok "a new model is refused before any resumed call" || bad "a changed model resumed the run (rc=$RC)"
+    resume_pinned --provider opencode
+    [ "$RC" -eq 4 ] && [ ! -s "$D/resume.log" ] && grep -q 'provider' <<< "$OUT" \
+        && ok "a provider switch needs a new run" || bad "a changed provider resumed the run (rc=$RC)"
+    resume_pinned
+    [ "$RC" -eq 0 ] && grep -Eq '^Outcome:[[:space:]]+VERIFIED$' <<< "$OUT" && grep -q '^implement .* model=sonnet ' "$D/resume.log" \
+        && ok "a plain resume passes the stored model to the CLI" || bad "resume lost the run's requested model (rc=$RC)"
+    # Check the final receipt and all earlier checkpoints on the exact branch.
+    CHECK="$(cd "$REPO" && git checkout -q "loki/$RID" && env -u LOKI_RECEIPT_SIGNING_KEY LOKI_RECEIPT_SIGNING_KEY_FILE="$D/k.pem" \
+        PATH="$FIX/bin:$PATH" bash "$ROOT/bin/loki" verify "$RID" </dev/null 2>&1)"; CHECK_RC=$?
+    [ "$CHECK_RC" -eq 0 ] && grep -qx 'verdict: VERIFIED' <<< "$CHECK" \
+        && ok "a first stopped run verifies independently after resume" || bad "verification of resumed first run failed (rc=$CHECK_RC)"
+fi
+
+# An unusable signing location leaves an authentically unsigned stop. It must stay held even when the location is usable again.
+mkdir -p "$T/pin-unsigned/k.pem"
+run_engine pin-unsigned PATH="$FIX/bin:$PATH" LOKI_E10_CAP_S=1800 E2E_STUB_LIMIT=implement E2E_STUB_LIMIT_MARK="$T/paused-unsigned" -- --provider claude --session-model sonnet
+RID="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["run_id"])' "$REPO/.loki/engine.json" 2>/dev/null)"
+if [ -z "$RID" ] || ! grep -Eq '^Outcome:[[:space:]]+Stopped$' <<< "$OUT" || ! mv "$D/k.pem" "$D/blocked-directory"; then
+    bad "no unsigned first stop to test"
+else
+    resume_pinned
+    [ "$RC" -eq 2 ] && [ ! -s "$D/resume.log" ] && [ ! -f "$D/k.pem" ] && grep -q 'seal' <<< "$OUT" \
+        && ok "an unsigned stop is refused before a resumed call" || bad "resumed an unsigned stop (rc=$RC)"
+fi
+
+# Model selectors are launch inputs. Exercise older named runs, explicit defaults and invalid records without starting a session.
+if (cd "$ROOT/loki-ts" && bun --no-install --no-env-file -e '
+import assert from "node:assert/strict";
+import { resumeModelEnv, resumeModelInputs } from "./src/util/run_outputs.ts";
+import { isolationMode } from "./src/engine10/supervisor.ts";
+for (const provider of ["opencode", "codex", "gemini", "loki"]) {
+  for (const boundary of ["none", "checkout,host", "worktree,container"]) assert.equal(isolationMode(null, { LOKI_ISOLATION: boundary }, provider).container, true);
+  assert.match(isolationMode("bad", {}, provider).error, /--isolation/);
+}
+assert.equal(isolationMode(null, { LOKI_ISOLATION: "none" }, "claude").container, false);
+assert.equal(isolationMode("container", { LOKI_ISOLATION: "none" }, "claude").container, true);
+import { PROVIDER_DEFAULT_MODEL } from "./src/util/claude_model.ts";
+const base = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.HOME + "/empty", XDG_DATA_HOME: process.env.HOME + "/empty" };
+const bind = (provider, model, e) => ({ provider, model, requested_model: model, model_override_applied: Boolean(e.LOKI_MODEL_OVERRIDE), model_inputs: resumeModelInputs(provider, { ...base, ...e }) });
+const read = (st, e = {}) => resumeModelEnv(st, { ...base, ...e });
+const refused = async (st, e = {}) => assert.ok((await read(st, e)).error);
+const prior = { provider: "claude", model: "sonnet" }, cc = bind("claude", "sonnet", { LOKI_SESSION_MODEL: "sonnet" });
+assert.equal((await read(prior)).env.LOKI_SESSION_MODEL, "sonnet");
+assert.equal((await read(cc)).env.LOKI_SESSION_MODEL, "sonnet");
+assert.equal((await read({ provider: "claude", model: PROVIDER_DEFAULT_MODEL })).env.LOKI_SESSION_MODEL, undefined);
+assert.equal((await read(bind("claude", PROVIDER_DEFAULT_MODEL, {}))).env.LOKI_SESSION_MODEL, undefined);
+const custom = bind("claude", "team-code", { LOKI_MODEL_OVERRIDE: "team-code" });
+assert.equal((await read(custom)).env.LOKI_MODEL_OVERRIDE, "team-code");
+await refused(custom, { LOKI_MODEL_OVERRIDE: "other-code" });
+const oc = (host) => ({ OPENCODE_CONFIG_CONTENT: JSON.stringify({ provider: { shop: { options: { baseURL: "https://" + host + "/v1" } } } }) });
+const site = oc("shop.invalid"), pin = "shop/local", model = { LOKI_OPENCODE_MODEL: pin }, other = bind("opencode", pin, { ...site, ...model });
+assert.equal((await read(other, site)).env.LOKI_OPENCODE_MODEL, pin);
+assert.equal((await read({ provider: "opencode", model: pin }, site)).env.LOKI_OPENCODE_MODEL, pin);
+await refused(other, oc("other.invalid"));
+await refused(other, { ...site, LOKI_OPENCODE_MODEL: "shop/other" });
+await refused(other, { ...site, LOKI_OPENCODE_FLAGS: "-m shop/other" });
+for (const e of [{ LOKI_SESSION_MODEL: "opus" }, { LOKI_MODEL_OVERRIDE: "opus" }, { LOKI_ROLE_DEV: "opus" }, { LOKI_MODELS: "dev=opus" }, { LOKI_PROVIDER: "opencode" }]) await refused(cc, e);
+for (const broken of [{}, { model: "" }, { model: "not a model" }, { model_override_applied: "true" }, { provider: null }, { provider: "bad" }, { requested_model: "opus" }, { model_inputs: null },
+  { model_inputs: { ...cc.model_inputs, key: "PATH" } }, { model_inputs: { ...cc.model_inputs, sha256: "x" } }, { model_policy: { adapter: "claude", build: [] } }, { model_policy: { adapter: "claude", build: ["sonnet"] } }])
+  await refused(Object.keys(broken).length ? { ...cc, ...broken } : {});
+'); then ok "the recorded provider and model survive a restart and cannot be changed by settings or a malformed record"
+else bad "restoring provider and model settings"; fi
+
+
 # An opencode session is asked for no proof script (stages/implement.ts issueRunBrief). The stub writes a test of its own in these legs, which never counts for the
 # label: that rests on the script of a session that did not write the change (stages/implement.ts outsideDue). Loki runs that script in check containers, where
 # LOKI_PROOF_TOKEN is the random mark of one run's result lines and no credential.
@@ -278,7 +411,16 @@ for leg in right wrong noscript; do
     ENGINE_TEST="$T/add-only.test.ts" run_engine "ow-$leg" E2E_OPENCODE_TEST=weak PATH="$OCBIN:$FIX/bin:$PATH" OPENROUTER_API_KEY=sk-or-test-not-a-key E2E_OPENCODE_LOG="$T/ow-$leg/oc.log" "${ow[@]}" \
         -- --provider opencode --model openrouter/deepseek/deepseek-v3.2
     v="$(grep -E '^Outcome:' <<< "$OUT" | tr -s ' ')"; s="$(tr '\n' ' ' < "$D/stub.log")"; case "$leg:$v:$s" in
-        right:"Outcome: VERIFIED":"plan implement prover ") ok "OUTSIDE opencode: a right change is VERIFIED by the script of a session that did not write it ($s)" ;;
+        right:"Outcome: VERIFIED":"plan implement prover other other ")
+            # The opencode stub sees each reader's combined prompt as "other". Require the two
+            # independent wall readers in the session events, never two arbitrary extra calls.
+            python3 -I -c 'import json,sys
+events = [e for e in map(json.loads, open(sys.argv[1])) if e["type"] == "session.started"]
+stages = [e["stage"] for e in events]
+readers = sorted(e["data"]["session_id"].rsplit("-", 1)[-1] for e in events if e["stage"] == "wall")
+sys.exit(0 if stages == ["plan", "implement", "prove", "wall", "wall"] and readers == ["reader1", "reader2"] else 1)' "$REPO"/.loki/runs/*/events.jsonl \
+                && ok "OUTSIDE opencode: the independent proof and two value readers verify a right change" \
+                || bad "OUTSIDE opencode: expected plan, implement, prove and both wall reader sessions" ;;
         wrong:"Outcome: NOT PROVEN":"plan implement prover implement prover ") ok "OUTSIDE opencode: a wrong change its author's own test passes goes back once and is NOT PROVEN ($s)" ;;
         noscript:"Outcome: NOT PROVEN":"plan implement prover ") grep -q 'no proof script: the independent proof session' "$REPO"/.loki/runs/*/receipt.json && ok "OUTSIDE opencode: an outside session that leaves no script holds the run and says so" || bad "OUTSIDE opencode noscript: no hold in plain words" ;;
         *) bad "OUTSIDE opencode $leg gave: $v (sessions $s)" ;; esac
@@ -540,6 +682,33 @@ case "$last" in
 esac
 EOF
 chmod +x "$AD/bin/claude" "$AD/bin/opencode"
+# The configured binary, even one named differently, must itself support any guard settings.
+probe="$(cd "$ROOT/loki-ts" && HOME="$AD/home" PATH="$AD/bin:$PATH" AD_DIR="$AD" env -u LOKI_CLAUDE_CLI bun -e '
+import { ensureClaudeHelpCache, claudeFlagSupported } from "./src/providers/claude_flags.ts";
+import { claudeTurn } from "./src/runner/providers.ts";
+import { writeFileSync, readFileSync } from "node:fs";
+const dir = process.env.AD_DIR, trace = dir + "/help-calls";
+const read = async () => { await Promise.all([ensureClaudeHelpCache(), ensureClaudeHelpCache()]); return claudeFlagSupported("--settings"); };
+const seen = [await read()];
+for (const [name, help, code] of [["other cli", "--settings-file", 0], ["description", "unsupported --settings", 0], ["failed", "--settings", 1], ["valid", "--settings <json>", 0]]) {
+  const path = dir + "/" + name;
+  writeFileSync(path, "#!/bin/bash\n[ \"$1\" = --help ] || exit 2\necho x >> \"" + trace + "\"\necho \"" + help + "\"\nexit " + code + "\n", { mode: 0o700 });
+  process.env.LOKI_CLAUDE_CLI = path;
+  seen.push(claudeFlagSupported("--settings"), await read());
+  if (name !== "valid") {
+    process.env.LOKI_HOST_GUARD = "1";
+    const r = await claudeTurn({ cwd: dir, tier: "development", prompt: "fixture" });
+    if (r.exitCode !== 1 || !r.output.includes("host command guard requires Claude CLI --settings support")) throw new Error("unguarded invocation");
+  }
+}
+process.env.LOKI_CLAUDE_CLI = dir + "/missing";
+seen.push(await read());
+console.log(seen.join(",") + " calls=" + readFileSync(trace, "utf8").trim().split("\n").length);
+' 2>&1)"
+[ "$probe" = "true,false,false,false,false,false,false,false,true,false calls=4" ] \
+    && ok "adapters: only a successful help probe of this CLI can enable the host guard settings flag" \
+    || bad "adapters: configured CLI capability probe: $probe"
+
 cat > "$AD/run.ts" <<'EOF'
 import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";

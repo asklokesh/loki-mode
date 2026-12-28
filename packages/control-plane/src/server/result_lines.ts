@@ -117,8 +117,9 @@ function keepLines(db: Db, source: string, run: string, key: string, stamp: stri
 
 /** The four lines of a run that has ended; null for a run that has not (or one this Hub does not know). Kept in the store per run, so they are made once: again when an event,
  *  the record's standing, one of its files or the version of Loki changes. What depends on the pull request is applied to the kept lines on every read.
- *  pr: the state of the pull request of the piece of work when the caller read it; without it, the state of the run's own. */
-export function resultLines(db: Db, source: string, run: string, pr?: string | null): ResultLines | null {
+ *  pr: the state of the pull request of the piece of work when the caller read it; without it, the state of the run's own.
+ *  The work index collects cache writes for its own transaction, after the files have all been read. */
+export function resultLines(db: Db, source: string, run: string, pr?: string | null, pending?: (() => void)[]): ResultLines | null {
   const row = db.select({ endedAt: runs.endedAt, verdict: runs.verdict, tampered: runs.tampered, attested: runs.attested, sigChecked: runs.sigChecked, reread: runs.reread, prUrl: runs.prUrl, lastSeq: runs.lastSeq }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
   if (!row?.endedAt) return null;
   const state = pr !== undefined ? pr : row.prUrl ? db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state ?? null : null;
@@ -128,12 +129,12 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
   const key = JSON.stringify([(version ??= hubVersion()), row.endedAt, row.verdict, row.tampered, row.attested, row.sigChecked, row.reread, row.prUrl, row.lastSeq, damagedRuns(db.$client).has(`${source}/${run}`)]);
   const shown = (l: ResultLines): ResultLines => { const x = afterPr(l, verdict, state); if (!x.nothing && x.who === "nobody" && !x.can_rerun && x.next.startsWith("Nothing to do")) return { ...x, nothing: true }; return x.can_rerun && noNewStart(db, source, run, state) ? { ...x, can_rerun: false } : x; }; // never offered where it would open a second pull request
   const have = keptLines(db, source, run);
-  let dir = dirHeld(db, source, run), stamp = stampOf(dir);
-  if (have?.key === key && have.stamp === stamp) return shown(JSON.parse(have.lines) as ResultLines);
+  if (have?.key === key && have.stamp === stampOf(dirHeld(db, source, run))) return shown(JSON.parse(have.lines) as ResultLines);
   let lines: ResultLines;
+  let stamp: string;
   try {
-    // something moved: the folder is looked up again before the lines are made, and they may stand after all
-    dir = dirHeld(db, source, run, true); stamp = stampOf(dir);
+    // A changed record or a cold cache needs one fresh folder lookup. A moved folder may still have the same files.
+    const dir = dirHeld(db, source, run, true); stamp = stampOf(dir);
     if (have?.key === key && have.stamp === stamp) return shown(JSON.parse(have.lines) as ResultLines);
     computed++;
     const receipt = dir ? readRunJson(dir.runDir, "receipt.json") : null;
@@ -160,7 +161,8 @@ export function resultLines(db: Db, source: string, run: string, pr?: string | n
   if (tampered) lines = { ...lines, label: "TAMPERED", who: "you", numbers: [], numbers_worse: [], asks_host: null };
   else if (verdict === "UNVERIFIED") lines = { ...lines, label: "UNVERIFIED", done: "the run says it is done, but its record is not signed", left: "a signed record of the run", left_raw: null, who: "you", next: "Do not merge it on this record alone: check the change yourself, or start the work again", command: null, can_rerun: false, numbers: [], numbers_worse: [] };
   else if (/^(VERIFIED|ALREADY_SATISFIED) \(/.test(verdict)) lines = { ...lines, done: `${lines.done}; this Hub holds no key to check the signature` };
-  keepLines(db, source, run, key, stamp, lines);
+  if (pending) pending.push(() => keepLines(db, source, run, key, stamp, lines));
+  else keepLines(db, source, run, key, stamp, lines);
   return shown(lines);
 }
 

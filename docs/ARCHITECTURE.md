@@ -222,6 +222,22 @@ occurs, and what issues, tickets, documents and rules say about it. Loki does
 not build a retrieval engine. It adopts two open parts and keeps only the
 joins, the facts and the permissions.
 
+**Service dependencies.** `loki knowledge sources --json`, the Hub's
+`/v1/knowledge` response and the `knowledge_map` tool expose the same graph for
+the permitted sources. `edges` links a caller or consumer to a provider and
+identifies the declaration or observed trace. `unresolved` lists observations
+that need review. A missing endpoint can be empty. When a configured file
+cannot be read, the record names the checkout it belongs to. A zero line
+number means no particular line could be identified.
+
+The reader keeps package ecosystems apart and matches catalogue references
+by kind, namespace and name. A short trace service name shared by two
+repositories cannot select either one. Each distinct connected trace file
+contributes evidence. Repeated calls in one file count once. The graph
+describes the indexed sources and connected traces. Check `behind` and run
+`loki knowledge sync <source>` before relying on a changed declaration.
+Missing repositories and runtime-only interactions can leave gaps.
+
 **The engine.** Code symbols and references come from SCIP indexers, one per
 language, each writing the same open index format. Text search is built in: a SQLite FTS5 trigram index in the code
 database, filled for the changed files only and asked in one query over every repository the asker may read (`knowledge/text_search.ts`). zoekt, a trigram

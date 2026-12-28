@@ -287,6 +287,8 @@ export async function open(browserPath, appUrl, o = {}) {
       if (groupAlive()) signalGroup("SIGKILL");
     }
     die();
+    // Bun can keep the debugger pipes alive when the browser exits during the first write.
+    input.destroy(); output.destroy();
     try {
       rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     } catch {}

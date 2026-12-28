@@ -46,11 +46,15 @@ whether a Loki pull request would be left untouched.
 One PR through the same gate. It is refused (PR left open) when it is a draft,
 when `gh pr checks` is not green after polling, or, with --require-verified,
 when the run is not VERIFIED for the PR's head commit. The refusal names the gate.
---require-verified accepts a Loki 10 receipt in `.loki/runs` whose `head_sha` is the
-PR head and which `loki verify <run-id>` reports VERIFIED (a run outcome that is
-not VERIFIED, or a receipt that does not verify, refuses with `gate: verdict`; no
-receipt for that head refuses with `gate: head`). It reads local runs, so run it on
-the machine that ran `loki start`. The merge passes `--match-head-commit`, so a
+After the host checks turn green, `--require-verified` requires every local Loki 10 run receipt for the PR head to pass
+`loki verify <path-to-receipt.json> --json` from the repository root. The gate checks
+the signed run ID, digest, commit and `VERIFIED` result. An unsigned receipt, a
+linked run directory or receipt, or an `ALREADY_SATISFIED` result cannot authorize
+a merge. A failed check reports `gate: verdict`. A missing receipt reports
+`gate: head`. Run on the machine with the receipts in the repository's
+`.loki/runs` directory. The gate also confirms whether delivery is on. When
+it is on, the merge policy must allow that same PR head.
+The merge passes `--match-head-commit`, so a
 push after the gate cannot land unjudged.
 
     loki merge watch <pr|branch> [--require-verified] [--delete-branch]

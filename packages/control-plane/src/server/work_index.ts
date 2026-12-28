@@ -144,8 +144,10 @@ export const untitled = (repo: string | null, at: string | null): string => `Sta
 
 
 /** The rows of the index for the pieces derive made from these runs. Every run of each piece must be in rows. */
-function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<string, Row[]> } {
+function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<string, Row[]>; saves: (() => void)[] } {
   const d = derive(db, { include_hidden: true }, rows, isRun);
+  // Keep file reads outside the write transaction. A cold store otherwise commits once per cached result.
+  const saves: (() => void)[] = [];
   const items = d.items, members = new Map<string, Row[]>(items.map((i) => [i.id, i.list]));
   const intake = eventsOf(db, items.flatMap((i) => i.list), and(eq(events.type, "stage.completed"), eq(events.stage, "intake")));
   const proofEvs = eventsOf(db, items.map((i) => i.shown), inArray(events.type, ["stage.completed", "proof.rerun"]));
@@ -164,8 +166,8 @@ function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<s
     const request = text(said.find((s) => typeof s?.["task"] === "string")?.["task"])?.slice(0, 2000) ?? "";
     const tier = open && l.endedAt ? riskOf(db, l.sourceId, l.runId, prUrl ?? null, null)?.tier ?? null : null;
     // the lines of a run are made here, when it ends or what they are made from changes, so no list has to make them (result_lines.ts keeps them)
-    const lines = l.endedAt ? resultLines(db, l.sourceId, l.runId, pr ?? null) : null;
-    if (told.endedAt && keyOf(told) !== keyOf(l)) resultLines(db, told.sourceId, told.runId, pr ?? null);
+    const lines = l.endedAt ? resultLines(db, l.sourceId, l.runId, pr ?? null, saves) : null;
+    if (told.endedAt && keyOf(told) !== keyOf(l)) resultLines(db, told.sourceId, told.runId, pr ?? null, saves);
     const harm = it.odd?.kind === "edited" ? "record" : it.odd?.kind === "refused" ? "refused" : open && lines && lines.who === "you" && /\bsecret\b/i.test(lines.next) && /\b(take|took|remove)\b/i.test(lines.next) ? "secret" : null;
     const costs = it.list.map((r) => r.costUsd), asked = askedOf(db, l);
     const since = state === "queued" || state === "running" ? l.startedAt : it.queue?.since ?? l.endedAt ?? l.lastEventAt ?? l.startedAt;
@@ -179,10 +181,11 @@ function build(db: Db, rows: Row[], isRun?: IsRun): { put: Put[]; members: Map<s
       search: [title, repo ?? "", asked ?? "", l.issueRef ?? "", request].join(" ").toLowerCase(),
     };
   });
-  return { put, members };
+  return { put, members, saves };
 }
 
-const upsert = (db: Db, put: Put[], members: Map<string, Row[]>): void => {
+const upsert = (db: Db, { put, members, saves }: ReturnType<typeof build>): void => {
+  for (const save of saves) save();
   for (const p of put) {
     const { id, ...set } = p;
     db.insert(workIndex).values(p).onConflictDoUpdate({ target: workIndex.id, set }).run();
@@ -229,11 +232,11 @@ function around(db: Db, keys: readonly { s: string; r: string }[]): { rows: Row[
 export function refreshRuns(db: Db, keys: readonly { s: string; r: string }[]): void {
   if (keys.length === 0) return;
   const { rows, before } = around(db, [...new Map(keys.map((k) => [`${k.s}/${k.r}`, k])).values()]);
-  const { put, members } = build(db, rows, pointIsRun(db)), now = new Set(put.map((p) => p.id));
+  const index = build(db, rows, pointIsRun(db)), now = new Set(index.put.map((p) => p.id));
   db.$client.transaction(() => {
     const gone = [...before].filter((w) => !now.has(w));
     if (gone.length) { db.delete(workIndex).where(inArray(workIndex.id, gone)).run(); db.delete(workRuns).where(inArray(workRuns.workId, gone)).run(); }
-    upsert(db, put, members);
+    upsert(db, index);
   })();
 }
 
@@ -279,11 +282,11 @@ export const readReceiptsAgain = (db: Db): number => actorStore.exit(() => db.$c
 /** Fills the whole index from every run. Done once for a store that had none, and when a version of the index changes. */
 export function rebuildWork(db: Db): void {
   const rows = db.select().from(runs).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all();
-  const { put, members } = build(db, rows);
+  const index = build(db, rows);
   db.$client.transaction(() => {
     db.delete(workIndex).run(); db.delete(workRuns).run();
     db.$client.query("delete from run_lines where not exists (select 1 from runs r where r.source_id = run_lines.source_id and r.run_id = run_lines.run_id)").run();
-    upsert(db, put, members);
+    upsert(db, index);
     setMeta(db, "version", INDEX_VERSION);
   })();
   markNow(db);
@@ -300,7 +303,8 @@ export function syncWork(db: Db): void {
   if (!hasTable(db.$client, "work_index")) return;
   actorStore.exit(() => {
     const total = (db.$client.query("select count(*) n from runs").get() as { n: number }).n, was = Number(meta(db, "runs") ?? "-1");
-    if (meta(db, "version") !== INDEX_VERSION || total < was) { rebuildWork(db); return; }
+    // Right after the first import there are no indexed pieces to look up, including any earlier attempts of a run.
+    if (meta(db, "version") !== INDEX_VERSION || total < was || (was === 0 && total > 0)) { rebuildWork(db); return; }
     const mark = meta(db, "events_mark") ?? "", seen = meta(db, "events_at_mark") ?? "";
     const fresh = (db.$client.query("select count(*) n from events where received_at > ?").get(mark) as { n: number }).n;
     const dirty = fresh > 0 || count(db, "select count(*) n from events where received_at = ?", mark) !== seen

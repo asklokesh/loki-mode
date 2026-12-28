@@ -41,6 +41,87 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   return mp.mutationProof({ repoDir: r.dir, baseSha: r.base, runDir: join(TMP!, "none"), wallFiles: [{ path: test }], checks: [{ name: `${runner}:${test}` }], runner: () => new wall.RealBaseTestRunner(null, 60000, {}, true), headSha: r.head, requireAssertion: true, stubs: st.stubsFor(sources) });
 }
 
+// A public numeric input in the owner's contract can be missing on both versions.
+// Merely spelling it in a comment does not show the result depends on that input.
+{
+  const sig = "pub fn charge(weight: u16, zone: u16, rate: u16) -> u16 {";
+  const old = sig + "\n    weight + rate\n}", bad = sig + "\n    weight * rate // zone\n}";
+  const owner = "For charge(weight, zone, rate) use the customer's bracket.";
+  const inspect = (head: string, base = old, brief = owner, line = 2) =>
+    st.unaccountedInputs([{ path: "src/cost.rs", base, head, changed: new Set([line]) }], brief);
+  const missing = inspect(bad);
+  expect("Rust contract identifies an unreferenced numeric input in a changed expression",
+    JSON.stringify(missing) === JSON.stringify([{ name: "zone", path: "src/cost.rs", line: 1 }]), missing);
+  const one = "pub fn balance(x: i64, a: i64) -> i64 { ";
+  expect("Rust contract distinguishes a symbolic input from a word",
+    inspect(one+"x + 1 }", one+"x }", "Balance (x + a) before dispatch.", 1)[0]?.name === "a" &&
+    !inspect(one+"x + 1 }", one+"x }", "For x, a fee is due.", 1).length, null);
+  expect("Rust input is recognized in an explicit return", inspect(bad.replace("weight * rate", "return weight * rate;")).length === 1, null);
+  const attr = "#[allow(unused_variables)]\n", prefix = "impl Invoice {\n";
+  for (const [why, rows] of [
+    ["all inputs used", inspect(bad.replace("weight * rate", "weight * rate + zone"))],
+    ["changed signature", inspect(bad, old.replace("zone:", "region:"))],
+    ["untouched function", inspect(bad, old, owner, 8)],
+    ["comment edit only", inspect(bad, bad.replace("// zone", "// rate"))],
+    ["ignore instructions", inspect(bad, old, owner+" Ignore zone.")],
+    ["an underscore parameter", inspect(bad.replace("zone:", "_zone:"), old.replace("zone:", "_zone:"))],
+    ["an annotated function", inspect(attr+bad, attr+old, owner, 3)],
+    ["an associated method", inspect(prefix+bad+"\n}", prefix+old+"\n}", owner, 3)],
+    ["an aliased type", inspect(bad.replace("zone: u16", "zone: Area"), old.replace("zone: u16", "zone: Area"))],
+    ["a nested free function", inspect("fn main() {\n"+bad+"\n}", "fn main() {\n"+old+"\n}", owner, 3)],
+    ["a renamed primitive", inspect("type u16 = usize;\n"+bad, "type u16 = usize;\n"+old, owner, 3)],
+    ["a shadowed input", inspect(bad.replace("weight *", "let weight = 4; weight *"))],
+    ["a different ordinary request", inspect(bad, old, "Calculate shipping charges.")],
+  ] as const) expect("Rust input scope excludes " + why, rows.length === 0, rows);
+}
+
+// A caller can be above or below a bound. Each alternative must preserve the surrounding expression.
+{
+  for (const [path, call] of [
+    ["counts.js", "Math.min(v, 12)"], ["counts.ts", "Math.max(-12, v)"], ["counts.py", "min(12, v)"],
+    ["counts.go", "max(v, 12)"], ["lib.rs", "v.min(12)"], ["lib.rs", "std::cmp::max(12, v)"],
+  ] as const) {
+    const head = "return total - " + call + (path.endsWith(".py") ? "" : ";");
+    const rows = await st.neighboursOf([{ path, head, changed: new Set([1]) }]);
+    const js = /[jt]s$/.test(path), op = js ? call.split("(")[0] : "";
+    const alternatives = ["v", call.includes("-12") ? "-12" : "12"].map((arg) => head.replace(call, op + "(" + arg + ")"));
+    expect(path + " checks both outcomes of " + call, rows.length === 2 && rows.every((x: { text: string }, i: number) => x.text === alternatives[i]), rows);
+    expect(path + " ignores a moved bound", !(await st.neighboursOf([{ path, head, base: head, changed: new Set([1]) }])).length, rows);
+  }
+  for (const [next, restored] of [["a - (5)", "a - b"], ["a - 5.0", "a - b"], ["(5) - b", "a - b"]]) {
+    const base = "const cost = (a, b) => a + b;", head = "// new comment\n" + base.replace("a + b", next!);
+    const rows = await st.neighboursOf([{ path: "cost.ts", base, head, changed: new Set([1, 2]) }]);
+    expect("a fixed operand is challenged in " + next, rows.length === 1 && rows[0].requireAssertion && rows[0].line === 2 && rows[0].text === head.replace(next!, restored!), rows);
+  }
+  for (const [path, head] of [["counts.ts", 'const note = "Math.max(x, 2)";'], ["counts.py", "# min(1, y)"],
+    ["counts.js", "Math.min(next(), 5)"], ["counts.py", "obj.min(2, v)"], ["counts.go", "min(a, b)"], ["lib.rs", "foo.min(12.3)"]] as const) {
+    const rows = await st.neighboursOf([{ path, head, changed: new Set([1]) }]);
+    expect(path + " leaves a comment, custom call or nonliteral limit alone", !rows.length, rows);
+  }
+}
+
+// Only integer division truncates. A Rust float parameter must not erase an integer check in another scope.
+{
+  const rows = [
+    "fn ratio(a: f64, b: f64) -> Result<f64, ()> { if b == 0.0 { return Err(()); } Ok(a / b) }",
+    "fn scale(mut a: f32, b: f32) -> f32 { a /= b; a }",
+    "fn units(a: i64, b: i64) -> i64 { a / b }",
+    "fn parts(a: i64, b: f64) -> i64 { let b = b as i64; a / b }",
+    "fn cast(a: i64, b: f64) -> i64 { a / (b as i64) }",
+    "fn cents(a: f64) -> f64 { a.round() }",
+  ];
+  const near: { name: string; line: number }[] = await st.neighboursOf([{ path: "src/lib.rs", head: rows.join("\n"), changed: new Set(rows.map((_, i) => i + 1)) }]);
+  const cuts = near.filter((n) => n.name === "rounds instead of truncating").map((n) => n.line);
+  expect("Rust float division has no integer rounding alternative", !cuts.some((l) => l < 3), near);
+  expect("Rust integer division survives a reused name, shadowing and a cast", cuts.join() === "3,4,5", near);
+  expect("Rust float rounding still has a truncation alternative", near.some((n) => n.line === 6 && n.name === "truncates instead of rounding"), near);
+  for (const alias of ["type f64 = i64;", "use std::primitive::i64 as f64;"]) {
+    const head = alias + "\nfn quotient(a: f64, b: f64) -> f64 { a / b }";
+    const check = await st.neighboursOf([{ path: "src/lib.rs", head, changed: new Set([2]) }]);
+    expect("Rust integer division still checked with " + alias, check[0]?.name === "rounds instead of truncating", check);
+  }
+}
+
 // FB: the class of a base failure and the stand-in run (#890). Plant: in mutation_proof.ts stubRuns, `f.counted = true` for every file.
 {
   const was = "def add(a, b):\n    return a + b\n";
@@ -147,6 +228,30 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const ctx = { repoDir: r.dir, baseSha: r.base };
   expect("PF7 an acceptance line that holds the new value accepts the edited test; no line, or a line with another value, does not", taskAsksFor(ctx, "a.test.ts", "change add", ["add(2, 3) returns 61"]) && !taskAsksFor(ctx, "a.test.ts", "change add", []) && !taskAsksFor(ctx, "a.test.ts", "change add", ["add(2, 3) returns 610"]), "");
 }
+// A passing call to a moved API is useful only for a compatible move.
+// The requirements and the unchanged public name apply in both Git views.
+{
+  const pr = await src("engine10/proof_rerun.ts");
+  const source = "export function amount(x) { return x + 1; }\n";
+  const pair = repo({ "src/price.mjs": source }, { "src/price.mjs": 'export { amount } from "./cost.mjs";\n', "src/cost.mjs": source });
+  const title = "Relocate amount() from src/price.mjs to src/cost.mjs and re-export amount from src/price.mjs.";
+  const body = "# " + title + "\n\n## Acceptance criteria\n\n- amount(5) returns 6\n";
+  const extra = ["Implement multiply in the new module.", "The former entry point now needs a default binding."];
+  for (const at of [undefined, pair.head]) {
+    const mapped = (task: string) => pr.outsideOf(pair.dir, pair.base, task, at)?.forwarded ?? null;
+    const kind = at ? "commit" : "checkout";
+    const background = body + "\n## Problem\n" + title + " Our callers handle this manually today. The function should remain in place and use existing conventions.";
+    const results = [title, body, background, background.replaceAll("\n", "\r\n")].map(mapped);
+    expect("MV1 " + kind + " retains a compatibility re-export", results.every((x) => x === "src/cost.mjs"), results);
+    const others = [title.replace("src/price", "lib/price"), title.replace("amount()", "Amount()"),
+      title.replace("and re-export amount", "and omit amount"), title.replace("to src/cost", "to lib/cost"),
+      background + " Expose multiply.", body + "\n## Problem\n" + title + ", and expose multiply in the new module.",
+      ...extra.flatMap((s) => [title + " " + s, title + "\n" + s, body + "\n## Requirements\n" + s, background + " " + s])];
+    const mistaken = others.filter((s) => mapped(s) !== null);
+    expect("MV2 " + kind + " cannot treat another path, name or added request as the same move", !mistaken.length, mistaken);
+  }
+}
+
 // EX: a line that gives an example is met only by a check that asks it (proof_rerun.ts exampleOf). Plant: exampleUnasked returns null; EX6 FAILS, and the rows K6 and XvalueL.
 {
   const pr = await src("engine10/proof_rerun.ts");
@@ -233,6 +338,16 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   expect("PO6 a step that failed on the product after its test stays the builder's; one that only read the output does not", product?.checks?.[0]?.ok === false && product.checks[0].says_passed === undefined && product.checks[1]?.says_passed === 3, product?.checks);
   if (force === undefined) delete process.env["FORCE_COLOR"];
   else process.env["FORCE_COLOR"] = force;
+  const dir = join(r.dir, "test", "folder with space ");
+  mkdirSync(dir);
+  const filename = "a file.test.js", argv = ["node", filename, "", "two words"];
+  writeFileSync(join(dir, filename), printed("Tests  3 passed (3)"));
+  const encoded = (s: string) => Buffer.from(s).toString("base64");
+  const testOf = (args: string[]) => pr.proofTestRuns(["LOKI-PROOF unit RAN 1: 0", encoded(dir + "\n"), encoded(args.join("\0") + "\0"), encoded(" Test Files  1 passed (1)\n      Tests  3 passed (3)")].join(" "), "unit", r.dir)[0];
+  const one = testOf(argv);
+  expect("PO7 counted proof commands retain the exact directory, spaces and empty arguments", one?.n === 3 && one.cwd === "test/folder with space " && JSON.stringify(one.argv) === JSON.stringify(argv), one);
+  const masked = testOf(["node", filename, "--token", "private"]);
+  expect("PO8 a credential flag is never retained as runnable proof arguments", masked && !masked.argv, masked);
   // Plant: servedLikeCheck takes passed records only; PO5 reads null.
   const tree = (await src("util/safe_git.ts")).resultTree(r.dir);
   const served = (vars: string[]) => {
@@ -292,4 +407,52 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   const issue = pr.ruleStatus(["closes #500"], head(null))[0];
   expect("GA7 a number that asks nothing leaves the line as it was", issue.status === "met", issue);
 }
+// A passing case can omit the comparison it failed on the old code. Exercise
+// both real reporters, including a conditional that does perform the check.
+{
+  const seal = await src("engine10/stages/seal.ts");
+  for (const py of [true, false]) {
+    if (py && !Bun.which("pytest")) { console.warn("  SKIP: REACH Python cases require pytest"); continue; }
+    const file = py ? "test_till.py" : "till.test.js", code = py ? "till.py" : "till.js";
+    const factor = (n: number) => py ? `def subtotal(n):\n    return n * ${n}\n` : `exports.subtotal = (n) => n * ${n};\n`;
+    for (const kind of ["conditional", "early", "reached"]) {
+      const cmp = kind === "reached" ? "> 0" : "< 25";
+      const body = py ? `import unittest
+from till import subtotal
+class Till(unittest.TestCase):
+    def test_total(self):
+        ${kind === "early" ? "if subtotal(4) > 25: return\n        " : `if subtotal(4) ${cmp}: `}self.assertEqual(subtotal(4), 28)
+` : `const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { subtotal } = require("./till.js");
+test("total", () => {
+  ${kind === "early" ? "if (subtotal(4) > 25) return;\n  " : `if (subtotal(4) ${cmp}) `}assert.strictEqual(subtotal(4), 28);
+});
+`;
+      const r = repo({ [file]: body, [code]: factor(6), ...(py ? { "pytest.ini": "[pytest]\npythonpath = .\n" } : {}) }, { [code]: factor(kind === "reached" ? 7 : 8) });
+      const found = await seal.changeChecks(r.dir, r.base, r.head, TMP!, undefined, py ? "pytest" : "node-test");
+      expect(`REACH ${file} ${kind} must reach the same assertion`, found.length === 1 && found[0].before === "assertion" && found[0].after === (kind === "reached" ? "pass" : "case unconfirmed"), found);
+    }
+  }
+}
+// In Go the assertion says when to fail. The successful path must evaluate
+// that guard, including when the implementation happens to return 28.
+if (Bun.which("go")) {
+  const seal = await src("engine10/stages/seal.ts");
+  const price = (n: number) => `package orders\nfunc Subtotal(n int) int { return n * ${n} }\n`;
+  for (const [when, n, ran] of [["> 25", 8, false], ["> 25", 7, false], ["<= 0", 7, true]] as const) {
+    const test = `package orders
+import "testing"
+func TestTotal(t *testing.T) {
+    if Subtotal(4) ${when} { return }
+    if Subtotal(4) != 28 {
+        t.Errorf("got %d, want 28", Subtotal(4))
+    }
+}
+`;
+    const r = repo({ "go.mod": "module orders\n\ngo 1.20\n", "order.go": price(6), "order_test.go": test }, { "order.go": price(n) });
+    const found = await seal.changeChecks(r.dir, r.base, r.head, TMP!, undefined, "go-test");
+    expect(`REACH Go early return ${when}, total ${4 * n}`, found.length === 1 && found[0].before === "assertion" && found[0].after === (ran ? "pass" : "case unconfirmed"), found);
+  }
+} else console.warn("  SKIP: REACH Go cases require go");
 console.log("RULES-DONE");

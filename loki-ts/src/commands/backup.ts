@@ -1,7 +1,7 @@
 // loki control backup and loki control restore: the whole Hub in one file, and back. New file: no command file owns a copy of the Hub's store.
 import { Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, closeSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isPgUrl, openDb, storeLabel } from "../../../packages/control-plane/src/db/migrate.ts";
 import { endSignIns, RESTORED_BY } from "../../../packages/control-plane/src/server/auth.ts";
@@ -40,7 +40,14 @@ export async function backupCmd(rest: readonly string[], env: NodeJS.ProcessEnv,
 /** True when a Hub that uses this store, or one that does not say which it uses, answers on this computer. */
 async function hubAnswers(env: NodeJS.ProcessEnv, store: string): Promise<boolean> {
   if (!env["LOKI_CONTROL_URL"] && (await liveControlPlane(env, { replace: false }))) return true;
-  const port = env["LOKI_CONTROL_PORT"] || String(defaultPort(env));
+  let port = env["LOKI_CONTROL_PORT"] || String(defaultPort(env));
+  if (env.LOKI_CONTROL_URL) {
+    try {
+      const u = new URL(env.LOKI_CONTROL_URL);
+      if (["127.0.0.1", "localhost", "[::1]"].includes(u.hostname) && u.port) port = u.port;
+    } catch { /* the configured port still needs checking */ }
+  }
+  if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) return true;
   try {
     const h = (await (await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1000) })).json()) as { service?: string; db?: string | null };
     return h.service === "loki-control" && (!h.db || h.db === storeLabel(store));
@@ -82,7 +89,8 @@ export function stopCopy(file: string): string {
       .run(id, why, RESTORED_BY, new Date().toISOString(), JSON.stringify({ gates: 0, boxes: 0, items: 0, not_reached: [], still_alive: [], halt_set: true }));
     const r = setQueueSettings(sqlite, { halt: true, reason: why });
     if (r.status !== 200) throw new Error(String(r.body.error ?? r.status));
-    sqlite.exec("PRAGMA journal_mode = DELETE");
+    const journal = sqlite.query("PRAGMA journal_mode = DELETE").get() as { journal_mode: string } | null;
+    if (journal?.journal_mode !== "delete") throw new Error("could not finish the restored store's journal");
   } finally { sqlite.close(); }
   return id;
 }
@@ -97,23 +105,57 @@ export async function restoreCmd(rest: readonly string[], env: NodeJS.ProcessEnv
   let want = "";
   try { want = readFileSync(`${file}.sha256`, "utf8").trim(); } catch { return fail("restore", `${file}.sha256 is missing, so the copy cannot be checked`); }
   if (hashOf(file) !== want) return fail("restore", "the copy does not match its sha256 file; it was changed or is not whole");
-  const why = refusalOf(file);
-  if (why) return fail("restore", why);
-  mkdirSync(dirname(store), { recursive: true, mode: 0o700 });
-  const next = `${store}.restoring-${process.pid}`;
-  copyFileSync(file, next);
-  chmodSync(next, 0o600);
+  // One private directory owns the copy and any sidecars SQLite creates, and excludes concurrent restores. Never reuse a directory left by an interrupted restore.
+  const stage = `${store}.restoring`, next = join(stage, "copy");
+  try {
+    mkdirSync(dirname(store), { recursive: true, mode: 0o700 });
+    mkdirSync(stage, { mode: 0o700 });
+  } catch (e) {
+    return fail("restore", (e as NodeJS.ErrnoException).code === "EEXIST"
+      ? `another restore is in progress or was interrupted. Inspect ${stage} and the existing store before retrying`
+      : "could not create a private folder beside the store");
+  }
+  const aside = `${store}.before-restore-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID()}`;
+  const tails = ["", "-wal", "-shm", "-journal"], moved: string[] = [];
   let stop: string;
-  try { stop = stopCopy(next); } catch (e) {
-    for (const tail of ["", "-wal", "-shm"]) rmSync(`${next}${tail}`, { force: true });
-    return fail("restore", `the copy could not be brought to this version, so nothing was changed (${redactSecrets((e as Error).message).slice(0, 200)})`);
+  let recovery = false;
+  try {
+    copyFileSync(file, next, constants.COPYFILE_EXCL);
+    chmodSync(next, 0o600);
+    if (hashOf(next) !== want) return fail("restore", "the copy changed while it was being read");
+    const why = refusalOf(next);
+    if (why) return fail("restore", why);
+    stop = stopCopy(next);
+    // The Hub could have restarted while the copy was being checked and migrated. Check again before touching the old store.
+    if (await hubAnswers(env, store)) return fail("restore", "Stop the Hub first: loki control stop");
+    const previous = tails.filter((tail) => {
+      const entry = lstatSync(store + tail, { throwIfNoEntry: false });
+      if (entry && !entry.isFile()) throw new Error("the store or one of its journal files is not a regular file");
+      if (lstatSync(aside + tail, { throwIfNoEntry: false })) throw new Error("the destination for the previous store already exists");
+      return !!entry;
+    });
+    // The old journals must never be replayed into the restored copy. Keep them alongside the old database for recovery.
+    for (const tail of previous) {
+      renameSync(store + tail, aside + tail);
+      moved.push(tail);
+    }
+    renameSync(next, store);
+  } catch (e) {
+    for (const tail of moved.reverse()) {
+      try {
+        if (lstatSync(store + tail, { throwIfNoEntry: false })) { recovery = true; continue; }
+        renameSync(aside + tail, store + tail);
+      } catch { recovery = true; }
+    }
+    if (recovery) return fail("restore", `restore was interrupted. Keep the Hub stopped and inspect ${aside} and ${stage} before retrying`);
+    return fail("restore", `the copy could not be restored (${redactSecrets((e as Error).message).slice(0, 200)})`);
+  } finally {
+    if (!recovery) {
+      // SQLite can leave a shared-memory sidecar on macOS even after a successful change of journal mode.
+      for (const tail of tails) rmSync(next + tail, { force: true });
+      rmdirSync(stage);
+    }
   }
-  const aside = `${store}.before-restore-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-  // the journal files move with their store: left behind, they would be replayed into the copy
-  for (const tail of ["", "-wal", "-shm"]) {
-    if (existsSync(`${store}${tail}`)) renameSync(`${store}${tail}`, `${aside}${tail}`);
-  }
-  renameSync(next, store);
   out(`Restored this Hub from ${file}.`);
   if (existsSync(aside)) out(`The store that was here is kept at ${aside}.`);
   try {

@@ -60,6 +60,7 @@
     "loki": "bin/loki"
   },
   "files": [
+    "COMMERCIAL-TERMS.md",
     "SKILL.md",
     "VERSION",
     "assets/",

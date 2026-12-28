@@ -98,6 +98,23 @@ const endOf = (rec: any) => {
   const r = runResultOf({ runId: "r", events: ev, receipt: null }), four = Object.fromEntries(fourLines(r)) as Record<string, string>;
   return { r, four, status: render(summarize("r", ev, "/nowhere", Date.parse("2026-12-21T10:01:00Z")), r) as string };
 };
+const { plainHold } = await import(`${root}/loki-ts/src/engine10/hold_labels.ts`), { renderHandoff } = await import(`${root}/loki-ts/src/util/run_summary.ts`);
+const comparison = (detail: string, held = true) => {
+  const kind = "no fail-then-pass test", verdict = "NOT_PROVEN", raw = "no test shown to fail on the base commit and pass on the change, by a check that counts: " + detail;
+  const receipt = { verdict, not_proven: [raw], ...(held ? { held_by: [{kind, detail, cause:"change"}] } : {}) };
+  const r = runResultOf({ runId:"r", events:[{type:"run.completed", data:{verdict}}] as any, receipt });
+  const four = Object.fromEntries(fourLines(r)), plain = plainHold(raw, {verdict, heldByKinds:[kind]});
+  const md = renderHandoff({runId:"r", outcome:verdict, task:"calculate", result:r, checks:[], notProven:[raw], failures:[], filesChanged:1, hunks:[], usd:null, elapsedS:null, interventions:null});
+  return {r, four, plain, md};
+};
+const gap = comparison("No check tells this change from one that ignores the limit. Add a value where they differ. The change's own tests: test fails without the fix: yes (counts.test.ts)");
+say("F4 a passing test that misses a limit reports the actual gap in the summary, status and handoff", gap.r.label === "NOT_PROVEN" && gap.r.who === "loki" && gap.r.left.length === 1 && gap.four.Left.includes("ignores the limit") && gap.four.Next.includes("expected result") && gap.plain.holds === "yes" && gap.plain.plain.includes("ignores the limit") && gap.md.includes("ignores the limit") && !/no test (was )?shown/i.test(gap.md), gap.four);
+const otherGap = comparison("No check tells this change from one that rounds instead of truncating. Add a value where they differ.", false);
+say("F5 the comparison reason also survives a legacy receipt without held_by", otherGap.r.label === "NOT_PROVEN" && otherGap.four.Left.includes("rounds instead of truncating") && otherGap.four.Next.includes("expected result"), otherGap.four);
+const ordinaryGap = comparison("no assertion ran");
+say("F6 an ordinary missing test keeps the existing explanation", ordinaryGap.r.label === "NOT_PROVEN" && /no test was shown/i.test(ordinaryGap.four.Left) && !ordinaryGap.four.Next.includes("expected result"), ordinaryGap.four);
+const quote = comparison("test output: No check tells this change from one that ignores the limit. Add a value where they differ.");
+say("F7 a quoted phrase in an unrelated failure cannot replace the actual explanation", !quote.four.Left.includes("ignores the limit") && !quote.four.Next.includes("expected result"), quote.four);
 const e12 = endOf(w12.recs[3]);
 say("P13 with none left the end names who stopped, says the work is kept and when to start again, in the result and in loki status", e12.four.Left!.includes("m1, m2, m3 and opencode stopped answering, and no other model was there to take over") && e12.four.Next!.includes("What was done so far is kept") && e12.four.Next!.includes("after 1970-01-01 00:01 UTC") && e12.status.includes(e12.four.Left!) && e12.status.includes(e12.four.Next!) && e12.r.left.length === 1, [e12.four, e12.status]);
 const e15 = endOf(b15.recs.at(-1));
@@ -111,5 +128,5 @@ out="$(PROBE_ROOT="$ROOT" bun "$T/probe.ts" 2>&1)" || bad "probe crashed: $out"
 while IFS= read -r l; do
     case "$l" in PASS*) ok "${l#PASS }" ;; FAIL*) bad "${l#FAIL }" ;; esac
 done <<<"$out"
-[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 18 ] || bad "expected 18 legs: $out"
+[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 22 ] || bad "expected 22 legs: $out"
 finish

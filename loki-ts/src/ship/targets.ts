@@ -31,8 +31,12 @@ export interface TargetSpec {
   secrets_from?: SecretsFromSpec;
   url?: Partial<Record<Environment, string>>;
   health_path?: string;
+  /** A local application reports reconciled effects at completed phased rehearsal boundaries. */
+  phase_effects?: { version: 1; max_age_s: number };
   database?: DatabaseSpec;
   read_only_checks?: string[];
+  /** Only the exact handler and HTTP checks approved by the operator, on disposable local data. */
+  preview_writes?: { handler: string; sha256: string; checks: string[] };
   errors?: ErrorsSpec;
 }
 export interface Approver { name: string; team?: string; classes?: HoldClass[] }
@@ -101,9 +105,28 @@ const policyEnv = (repoDir: string, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =
   ...(env["LOKI_RECEIPT_SIGNING_KEY_FILE"] ? { LOKI_RECEIPT_SIGNING_KEY_FILE: env["LOKI_RECEIPT_SIGNING_KEY_FILE"] } : {}),
 });
 
+/** Same decision as check.js before it consumes approvals or records events. Never authority to deploy. */
+export function inspectDeployPolicy(repoDir: string, d: { target: string; environment: Environment; commit: string }): string | null {
+  const { PolicyEngine } = createRequire(ENGINE)(ENGINE) as { PolicyEngine: new (dir: string) => {
+    hasLoadErrors(): boolean;
+    decide(point: string, context: object): { result: { allowed: boolean; requiresApproval: boolean }; record?: { approval?: unknown } };
+  } };
+  const engine = new PolicyEngine(repoDir);
+  if (engine.hasLoadErrors()) return "the deployment policy could not be read";
+  const { result, record } = engine.decide("pre_deployment", deployContext(d));
+  if (result.requiresApproval) return "the deployment policy requires approval";
+  if (!result.allowed) return "the deployment policy denies this step";
+  // The policy subprocess does not inherit an inline signing key. Do not presume it will accept this decision.
+  if (record?.approval && process.env["LOKI_RECEIPT_SIGNING_KEY"]) return "the deployment policy approval needs confirmation at execution";
+  return null;
+}
+
+const deployContext = (d: { target: string; environment: Environment; commit: string }) =>
+  ({ action: "deploy", subject: d.commit, target: d.target, environment: d.environment });
+
 /** Why the policy refuses this deploy, or null when it allows it. A policy that cannot be asked refuses. The decision is recorded by the engine. */
 export function policyRefusal(repoDir: string, d: { target: string; environment: Environment; commit: string }, env: NodeJS.ProcessEnv = process.env): string | null {
-  const context = JSON.stringify({ action: "deploy", subject: d.commit, target: d.target, environment: d.environment });
+  const context = JSON.stringify(deployContext(d));
   const r = spawnSync("node", [CHECK, "pre_deployment", context], { env: policyEnv(repoDir, env), encoding: "utf8", timeout: 30_000 });
   if (r.error || r.status === null) return "the policy could not be asked (node did not answer), so nothing is deployed";
   if (r.status === 0) return null;

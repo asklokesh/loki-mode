@@ -11,7 +11,7 @@
 import { createHash } from "node:crypto";
 import { create, type CreateIn } from "./record.ts";
 import { changeTry, forecast, isGood, isGoodLabel, isStood, pilotPast } from "./counts.ts";
-import { sampleOut, whyLeft } from "./scope.ts";
+import { reviewCallers, sampleOut, whyLeft } from "./scope.ts";
 import { blockedBy, mergeWaits, ownerFull, pickPilot, proposeWaves, waitsOf, withNeeds } from "./waves.ts";
 import { answerNote, briefFor, editWay, headOfAnswer, runEnvFor, writeWay } from "./way.ts";
 import { changeIdOf } from "./record.ts";
@@ -595,7 +595,7 @@ export async function step(rec: WideRecord, deps: WideDeps): Promise<boolean> {
 
 // ---------------------------------------------------------------- a person's decisions
 
-type Pending = { kind: WideEventKind; data: Record<string, unknown> };
+type Pending = { by?: Who; kind: WideEventKind; data: Record<string, unknown> };
 const no = (status: 400 | 403 | 404 | 409, code: Extract<ActAnswer, { ok: false }>["code"], error: string, repos?: string[]): ActAnswer =>
   repos ? { ok: false, status, code, error, repos } : { ok: false, status, code, error };
 const LIMIT_KEYS = ["stop_at_usd", "per_owner_open", "answer_owners"];
@@ -624,6 +624,9 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
   if (rec.stage === "done" || rec.stage === "stopped") return no(409, "not_waiting", "This change is over.");
   const w: WideRecord = structuredClone(rec);
   const pending: Pending[] = [];
+  const checkCallers = (): void => {
+    for (const i of reviewCallers(w.items)) pending.push({ by: LOKI, kind: "wide.scope.changed", data: { repo: i.repo, to: i.place, reason: i.reason } });
+  };
   const at = deps.now();
   let answer: ActAnswer = { ok: true };
 
@@ -657,10 +660,13 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
       if (s.to === "in" && item.folder === null) return no(400, "bad_plan", `${item.repo} has no checkout here, so it cannot go in.`);
       if (lateSet && item.wave === 0) return no(400, "bad_plan", `${item.repo} was tried in the pilot already, so it cannot be moved now.`);
       item.place = s.to;
+      if (s.to === "in") delete item.sampled;
       item.placed_by = by;
       item.reason = s.reason.trim();
       pending.push({ kind: "wide.scope.changed", data: { repo: item.repo, to: s.to, reason: item.reason } });
     }
+    // Approval can also resume a saved scope that predates the caller check. A refusal still leaves the record untouched.
+    if (a.set?.length || a.go) checkCallers();
     const pilotWas = w.plan.pilot;
     if (a.plan !== undefined) {
       const p = mergePlan(w.plan, a.plan);
@@ -720,6 +726,7 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
       pending.push({ kind: "wide.way.edited", data: { sha256: w.way.sha256 } });
     }
     if (a.approve === true) {
+      checkCallers();
       // The search from the pilot may have found repositories nobody has placed: the way is approved for the repositories that are placed.
       const unsure = w.items.filter((i) => i.place === "unsure").map((i) => i.repo);
       if (unsure.length > 0) return no(400, "unsure_left", "Some repositories are still unsure after the search from the pilot: put each one in or out first.", unsure);
@@ -733,7 +740,7 @@ export async function act(rec: WideRecord, a: WideAct, by: Who, deps: WideDeps, 
 
   if (!answer.ok) return answer;
   Object.assign(rec, w);
-  for (const p of pending) ev(rec, deps, p.kind, by, p.data);
+  for (const p of pending) ev(rec, deps, p.kind, p.by ?? by, p.data);
   deps.save(rec);
   return { ok: true };
 }

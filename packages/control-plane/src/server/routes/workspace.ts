@@ -14,7 +14,7 @@ import type { Context } from "hono";
 import { localRepos, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
-import { actorLabel, currentActor } from "../auth.ts";
+import { actorLabel, currentActor, requiredScope } from "../auth.ts";
 import { listMembers, listTokens, ownerOrg, repoAccessLost, repoConflicts, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
 import { managedWorktree, repoNames, startFolder } from "../repos.ts";
 import { originOk } from "./start.ts";
@@ -185,7 +185,13 @@ export function mount(ctx: RouteCtx): void {
     // The caller's own organisation: a token's, or the owner's tenant.
     const scoped = (c: Context) => { const a = currentActor(); return a && a.kind !== "owner" ? a : null; };
     const orgHere = (c: Context): string => scoped(c)?.orgId ?? (c.req.query("org") || ownerOrg(db) || ""); // the owner may name one; a token has its own
-    app.get("/v1/whoami", (c) => { const a = scoped(c); if (!a) return c.json({ kind: "owner", actor: actorLabel(), org: ownerOrg(db) }); return c.json({ kind: a.kind, actor: a.label, org: a.orgId, user: a.userId, role: a.role, scopes: a.scopes, token_id: a.tokenId, held_to: a.repos, company: a.company ? { id: a.company.id, role: a.company.role } : null }); });
+    const appCheckScope = requiredScope("GET", "/v1/runs/:source/:run/app-proof/run", app !== act);
+    app.get("/v1/whoami", (c) => {
+      const a = scoped(c);
+      if (!a) return c.json({ kind: "owner", actor: actorLabel(), org: ownerOrg(db) });
+      return c.json({ kind: a.kind, actor: a.label, org: a.orgId, user: a.userId, role: a.role, scopes: a.scopes, token_id: a.tokenId, held_to: a.repos,
+        can_read_app_checks: !!appCheckScope && a.scopes.includes(appCheckScope), company: a.company ? { id: a.company.id, role: a.company.role } : null });
+    });
     app.get("/v1/org/members", (c) => { const org = orgHere(c); return c.json({ org, members: listMembers(db, org) }); });
     // review 4 item 1: tables that cannot be read give unknown counts, never a 500 (rule 3)
     app.get("/v1/tenancy", (c) => { try { const ts = listTokens(db, { all: true }), now = Date.now(); return c.json({ on: true, tokens: ts.length, active: ts.filter((t) => !t.revoked_at && !tokenExpired(t.expires_at, now)).length }); } catch { return c.json({ on: true, tokens: null, active: null }); } });

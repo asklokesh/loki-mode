@@ -409,7 +409,86 @@ export type NearKind = "fraction more" | "fraction less" | "one more" | "one les
 export interface Near { kinds: ReadonlyMap<number, NearKind> | null; product: readonly string[]; said: readonly string[]; built?: boolean }
 const HALF = /\+\s*0?\.5\s*\)$/;
 /** A program one step away from the change: one operation it brings in is another of its kind. `name` says how, and nothing of the change. */
-export interface Neighbour { path: string; line: number; name: string; text: string }
+export interface Neighbour { path: string; line: number; name: string; text: string; requireAssertion?: boolean }
+/** Missing use is evidence of a gap, never evidence of correct behavior.
+ * Limit this reading to unchanged public Rust interfaces and simple numeric
+ * expressions. A single letter in ordinary prose does not name an input. */
+export function unaccountedInputs(files: readonly { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }[], brief: string): { name: string; path: string; line: number }[] {
+  const out: { name: string; path: string; line: number }[] = [];
+  const intentional = /\b(?:ignor(?:e[ds]?|ing)|unused|reserved|deprecated|irrelevant|placeholder|disregard|omit(?:ted)?|do not use)\b/i;
+  if (!brief || intentional.test(brief)) return out;
+  const numeric = /^(?:[iu](?:8|16|32|64|128|size)|f(?:32|64))$/;
+  const owner = (s: string) => brief.includes("`" + s + "`") ||
+    new RegExp("[[(,]\\s*" + s + "\\s*[,\\])]|\\w\\s*[+*/<>=-]\\s*" + s + "\\b|\\b" + s + "\\s*[+*/<>=-]\\s*\\w").test(brief);
+  const declarations = (src: string, path: string) => {
+    const code = codeText(src, path), visible = new Map<string, RegExpExecArray>();
+    if (/[#"'!]|\b(?:trait|impl|mod|use|type|struct|enum|union|extern)\b/.test(code)) return visible;
+    let depth = 0;
+    for (const m of code.matchAll(/^(pub\s+fn\s+\w+\s*\(([^()]*)\)\s*->\s*(\w+)\s*)\{([^{}]*)\}|[{}]/gm)) {
+      if (!m[1]) depth += m[0] === "{" ? 1 : -1;
+      else if (depth === 0) visible.set(m[1], m);
+    }
+    return visible;
+  };
+  for (const f of files) {
+    if (!f.base || !f.path.endsWith(".rs") || !f.changed.size || intentional.test(f.base)) continue;
+    const before = declarations(f.base, f.path), { touches, lineAt } = sheetOf(f, "", 0);
+    for (const [sig, m] of declarations(f.head, f.path)) {
+      const old = before.get(sig), body = m[4]!.trim().replace(/^return\s+([^;]+);$/, "$1");
+      if (!old || !numeric.test(m[3]!) || old[4]!.trim() === m[4]!.trim() ||
+          !touches(m.index, m.index + m[0].length - 1) || /[^\s\w.+*/%(),-]|\b(?:let|move|match|fn)\b/.test(body)) continue;
+      const args = m[2]!.trim().replace(/,$/, "").split(",").map(p => /^\s*([a-zA-Z]\w*)\s*:\s*(\w+)\s*$/.exec(p));
+      if (args.length < 2 || !args.every(a => a && numeric.test(a[2]!))) continue;
+      const names = args.map(a => a![1]!), words = new Set(body.match(/\b\w+\b/g));
+      if (!names.some(s => words.has(s))) continue;
+      for (const name of names) if (!words.has(name) && owner(name))
+        out.push({ name, path: f.path, line: lineAt(m.index) });
+    }
+  }
+  return out;
+}
+
+/** When an arithmetic edit trades an input for a number, try the new operation on
+ *  the original input. A check using only that very number cannot tell the two apart.
+ *  Keep the same statement shape. Empty lines and comments can move it. */
+function restoredOperand(f: { path: string; head: string; changed: ReadonlySet<number>; base?: string | null }): Neighbour[] {
+  if (!f.base || !f.changed.size || !/\.(?:[cm]?[jt]sx?|py|go|rs)$/.test(f.path)) return [];
+  const old = codeText(f.base, f.path).split("\n").filter(x => x.trim()), code = codeText(f.head, f.path), lines = code.split("\n");
+  if (lines.filter(x => x.trim()).length !== old.length) return [];
+  const out: Neighbour[] = [], names = new Set(code.match(/[A-Za-z_$][\w$]*/g));
+  // Only two simple inputs, no calls, property access, casts or partial numbers.
+  const number = /^(?:-?\d+(?:\.\d+)?|\(\s*-?\d+(?:\.\d+)?\s*\))$/;
+  const edit = /^(.*?\b(?:return|yield)\s+|\s*|.*?=>\s*)(\(\s*-?[\w$.]+\s*\)|-?[\w$.]+)(\s*[+*-]\s*)(\(\s*-?[\w$.]+\s*\)|-?[\w$.]+)(\s*;?\s*}?\s*)$/;
+  let start = 0, index = 0;
+  for (const [i, line] of lines.entries()) {
+    const at = start;
+    start += line.length + 1;
+    if (!line.trim()) continue;
+    const before = old[index++]!;
+    if (!f.changed.has(i + 1)) continue;
+    const a = edit.exec(before), b = edit.exec(line);
+    if (!a || !b || a[1] !== b[1] || a[5]!.trim() !== b[5]!.trim() || a[2] === a[4]) continue;
+    const left = number.test(b[2]!), stable = left ? 4 : 2, changed = left ? 2 : 4, input = a[changed]!;
+    if (a[stable] !== b[stable] || !/^[A-Za-z_$][\w$]*$/.test(a[stable]!) ||
+        !names.has(input) || !number.test(b[changed]!)) continue;
+    const begin = at + b[1]!.length + (left ? 0 : b[2]!.length + b[3]!.length);
+    out.push({ path: f.path, line: i + 1, name: "uses the earlier input in place of a fixed number", requireAssertion: true,
+      text: f.head.slice(0, begin) + input + f.head.slice(begin + b[changed]!.length) });
+  }
+  return out;
+}
+
+/** A literal bound has two behaviors. Check that an independent assertion distinguishes
+ *  the real rule both from using the input unchanged and from always using the bound.
+ *  Simple operands keep these alternatives free of new calls and side effects. */
+function limitAlternatives(a: string, b: string, put: (value: string, name: string) => void): void {
+  const whole = /^-?(?:0|[1-9]\d*)$/, plain = /^[A-Za-z_$][\w$]*$/;
+  const [input, bound] = whole.test(a) ? [b, a] : [a, b];
+  if (!plain.test(input) || !whole.test(bound) || !Number.isSafeInteger(Number(bound)) ||
+      /^(?:true|false|null|undefined|NaN|Infinity|True|False|None|nil)$/.test(input)) return;
+  put(input, "ignores the limit");
+  put(bound, "always uses the limit");
+}
 /** NEAR NEIGHBOURS of what the change itself does, on its changed lines: a rounding that truncates, a truncation (or a rounding down or up) that rounds, a limit that takes the limit itself the other way,
  *  and, for a whole number, one that lies one further. A line the changed files had before is moved and not the change's own; the bound of a loop is no limit a request states; one that gives the same for every input (sameAtLimit: a value cut to its limit, the greater
  *  of two; the middle of a search by halves), or that no value tells (a random number), is no neighbour. JavaScript, Python, Go and Rust, as the marks; JavaScript and TypeScript from their syntax tree (jsNeighbours), and a file without one has none here: its marks hold the label. */
@@ -417,19 +496,29 @@ export async function neighboursOf(files: readonly { path: string; head: string;
   const out: Neighbour[] = [], times = (texts: readonly string[]): Map<string, number> => { const m = new Map<string, number>(); for (const l of texts.flatMap((x) => x.split("\n"))) m.set(l.trim(), (m.get(l.trim()) ?? 0) + 1); return m; };
   const was = times(files.map((f) => f.base ?? "")), is = times(files.map((f) => f.head)); // a line the change only moved, also from another of its files, is no new one; one written a second time is
   for (const f of files) {
+    out.push(...restoredOperand(f));
     if (/\.[cm]?[jt]sx?$/.test(f.path)) {
       const t = f.changed.size > 0 ? await treeOf(f.path, f.head) : { why: "" }, { lineAt } = sheetOf(f, "", 0), rows = f.head.split("\n"); if ("why" in t) continue;
-      jsNeighbours(t.root, f.head, (i) => { const k = lineAt(i), row = rows[k - 1]!.trim(); return f.changed.has(k) && (was.get(row) ?? 0) < is.get(row)!; }, (i, a, b, by, name) => { out.push({ path: f.path, line: lineAt(i), name, text: f.head.slice(0, a) + by + f.head.slice(b) }); });
+      jsNeighbours(t.root, f.head, (i) => { const k = lineAt(i), row = rows[k - 1]!.trim(); return f.changed.has(k) && (was.get(row) ?? 0) < is.get(row)!; }, (i, a, b, by, name, requireAssertion) => { out.push({ path: f.path, line: lineAt(i), name, ...(requireAssertion ? { requireAssertion } : {}), text: f.head.slice(0, a) + by + f.head.slice(b) }); });
       continue;
     }
     const lang = f.path.endsWith(".py") ? "py" : f.path.endsWith(".go") ? "go" : f.path.endsWith(".rs") ? "rs" : ""; if (!lang) continue;
     const code = codeText(f.head, f.path), rows = f.head.split("\n"); let at = 0;
     const close = (i: number): number => { for (let k = i, depth = 0; k < code.length; k++) { if ("([{".includes(code[k]!)) depth++; else if (")]}".includes(code[k]!) && --depth === 0) return k; } return -1; };
     const open = (i: number): number => { for (let k = i, depth = 0; k >= 0; k--) { if (")]}".includes(code[k]!)) depth++; else if ("([{".includes(code[k]!) && --depth === 0) return k; } return -1; };
-    const put = (line: number, a: number, b: number, by: string, name: string): void => { out.push({ path: f.path, line, name, text: f.head.slice(0, a) + by + f.head.slice(b) }); };
+    const put = (line: number, a: number, b: number, by: string, name: string, requireAssertion = false): void => { out.push({ path: f.path, line, name, ...(requireAssertion ? { requireAssertion } : {}), text: f.head.slice(0, a) + by + f.head.slice(b) }); };
     const cuts = wholeDivisions(f.head, code, lang, open, close);
     for (const [i, row] of rows.entries()) {
       const start = at, l = code.slice(at, at + row.length); at += row.length + 1; if (!f.changed.has(i + 1) || (was.get(row.trim()) ?? 0) >= is.get(row.trim())!) continue;
+      const call = lang === "rs"
+        ? /(?<![\w.:])(?:std|core)::cmp::(?:min|max)\s*\(\s*(-?\d+|\w+)\s*,\s*(-?\d+|\w+)\s*\)/g
+        : /(?<![\w.])(?:min|max)\s*\(\s*(-?\d+|\w+)\s*,\s*(-?\d+|\w+)\s*\)/g;
+      const bound = (m: RegExpMatchArray): void => {
+        const a = start + m.index!, b = a + m[0].length;
+        limitAlternatives(m[1]!, m[2]!, (value, name) => put(i + 1, a, b, "(" + value + ")", name, true));
+      };
+      for (const m of l.matchAll(call)) bound(m);
+      if (lang === "rs") for (const m of l.matchAll(/(?<![\w.:])(\w+)\.(?:min|max)\s*\(\s*(-?\d+)\s*\)/g)) bound(m);
       const CUT = "truncates instead of rounding", back: Record<string, string> = { trunc: "rounds instead of truncating", floor: "rounds instead of rounding down", ceil: "rounds instead of rounding up" };
       for (const m of l.matchAll(lang === "rs" ? /\.(round|trunc|floor|ceil)(?=\(\))/g : lang === "go" ? /\bmath\.(Round|Trunc|Floor|Ceil)(?=\()/g : /\bmath\.(trunc|floor|ceil)(?=\()/g)) {
         const a = start + m.index, b = a + m[0].length, kind = m[1]!.toLowerCase(), inner = code.slice(b, close(b) + 1), to = kind === "round" ? "trunc" : "round"; if (kind === "floor" && (HALF.test(inner) || HALF.test(code.slice(start, a)))) continue; // a rounding written by hand, read below
@@ -478,21 +567,30 @@ function wholeDivisions(head: string, code: string, lang: string, open: (i: numb
   const out: Whole[] = [], inBrackets = (i: number): boolean => { for (let k = i - 1; k >= 0; k--) { if (")]}".includes(code[k]!)) { k = open(k); if (k < 0) return false; } else if ("([{".includes(code[k]!)) return code[k] !== "{" || lang === "py"; } return false; };
   const trimmed = (b: number): number => { while (/[\s\\]/.test(code[b - 1] ?? "x")) b--; return b; }, text = (a: number, b: number): string => head.slice(a, trimmed(b)).trim(), // a comment behind it is no part of it
     small = (y: string): boolean => /^\d/.test(y) && Number(y.replace(/_|[iu](?:\d+|size)$/g, "")) < 2;
+  // A floating divisor cannot be halved by the integer literal 2. Trust only a plain parameter
+  // in its own body, before any possible rebinding. Keep ambiguous and cast expressions in play.
+  const primitive = lang === "rs" && !/\b(?:(?:type|struct|enum|union|trait)\s+|use\b[^;]*\b)f(?:32|64)\b/.test(code);
+  const floats = primitive ? [...code.matchAll(/\bfn\s+\w+\s*\(([^(){}]*)\)[^;{}]*\{/g)].flatMap((m) => {
+    const names = listed(m[1]!).map((p) => /^(?:mut\s+)?(\w+)\s*:\s*f(?:32|64)$/.exec(p)?.[1]).filter(Boolean);
+    const start = m.index + m[0].length - 1;
+    return names.length ? [{ start, end: close(start), names }] : [];
+  }) : [];
   /** The left side with half of the right one added; null where the two are no whole numbers, or there is no half to add. */
-  const more = (x: string, y: string): string | null => {
+  const more = (x: string, y: string, at: number): string | null => {
     if (small(y) || !x || !y) return null;
+    if (floats.some((f) => f.start < at && at < f.end && f.names.includes(y) && !/\b(?:let|for|fn|use|const|static|match)\b|\||=>/.test(code.slice(f.start, at)))) return null;
     if (lang === "rs") return /^\d[\d_]*\.\d|^\d\w*f(?:32|64)$/.test(y) || (/\d\.\d|\bf(?:32|64)\b/.test(x) && !/\bas\s+[iu](?:\d+|size)\b/.test(x)) ? null : `(${x} + (${y})/2)`;
     return /\bmath\.|\bfloat|\d\.\d/.test(`${x} ${y}`.replace(/\bu?int(?:8|16|32|64)?\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, "")) ? null : `(${x} + (${y})/2 + 0*((${y})%2))`;
   };
   for (const m of code.matchAll(lang === "py" ? /(?<!\/)\/\/(=?)|(?<![\w.])divmod(?=\()/g : lang === "rs" ? /(?<![/*])\/(=?)(?![/*])|\.(?:\w+_)?div(?:_\w+)?(?=\()/g : /(?<![/*])\/(=?)(?![/*])/g)) {
     const at = m.index, end = at + m[0].length, sign = m[0], gives = sign.length > 1 && sign.endsWith("="), b = trimmed(at);
     if (sign === "divmod") { const e = close(end); let k = end + 1; k = operandEnd(code, k, lang, true, true); if (e < 0 || code[k] !== ",") continue; const x = text(end + 1, k), y = text(k + 1, e).replace(/,$/, ""); out.push({ at, a: at, b: e + 1, by: `(round((${x}) / (${y})), (${x}) % (${y}))`, floor: true }); continue; }
-    if (sign.startsWith(".")) { const e = close(end), a = factorsBefore(code, at, open, lang, true), by = e < 0 || a >= at ? null : more(text(a, at), text(end + 1, e).replace(/,$/, "")); if (by) out.push({ at, a, b: at, by }); continue; }
+    if (sign.startsWith(".")) { const e = close(end), a = factorsBefore(code, at, open, lang, true), by = e < 0 || a >= at ? null : more(text(a, at), text(end + 1, e).replace(/,$/, ""), at); if (by) out.push({ at, a, b: at, by }); continue; }
     const a = gives ? factorsBefore(code, b, open, lang, true) : factorsBefore(code, b, open, lang); if (a >= b) continue;
     const x = text(a, b);
     const e = gives ? trimmed(operandEnd(code, end, lang, true, inBrackets(at))) : operandAfter(code, end, close, lang), y = text(end, e); if (e <= end || !y) continue;
     if (lang === "py") { out.push({ at, a, b: e, by: `${gives ? `${x} = ` : ""}round((${x}) / (${y}))`, floor: true }); continue; }
-    const by = more(x, y); if (by) out.push(gives ? { at, a, b: e, by: `${x} = ${by} / (${y})` } : { at, a, b, by });
+    const by = more(x, y, at); if (by) out.push(gives ? { at, a, b: e, by: `${x} = ${by} / (${y})` } : { at, a, b, by });
   }
   return out;
 }
@@ -1391,7 +1489,7 @@ function jsBodies(root: SyntaxNode, src: string): JsBody[] {
 }
 /** The near neighbours of one JavaScript or TypeScript file, from its tree: each side of a sign, each arm and each argument is a node, so it is read whole wherever its lines end. `asked`: whether the change wrote the line a sign
  *  stands on. */
-function jsNeighbours(root: SyntaxNode, src: string, asked: (at: number) => boolean, put: (at: number, a: number, b: number, by: string, name: string) => void): void {
+function jsNeighbours(root: SyntaxNode, src: string, asked: (at: number) => boolean, put: (at: number, a: number, b: number, by: string, name: string, requireAssertion?: boolean) => void): void {
   const all = [...nodesOf(root)], notes = all.filter((n) => n.type === "comment"), CUT = "truncates instead of rounding", UP = "rounds instead of truncating", back: Record<string, string> = { trunc: UP, floor: "rounds instead of rounding down", ceil: "rounds instead of rounding up" };
   const said = (n: SyntaxNode): string => { let t = "", at = n.start; for (const c of notes) if (c.start >= at && c.end <= n.end) { t += src.slice(at, c.start); at = c.end; } return t + src.slice(at, n.end); }; // a comment is no part of it
   const has = (n: SyntaxNode, is: (x: SyntaxNode) => boolean): boolean => { for (const x of nodesOf(n)) if (is(x)) return true; return false; }, isName = (n: SyntaxNode | undefined, name: string): boolean => !!n && /^(?:property_)?identifier$/.test(n.type) && said(n) === name;
@@ -1417,6 +1515,13 @@ function jsNeighbours(root: SyntaxNode, src: string, asked: (at: number) => bool
   const more = (x: SyntaxNode, y: SyntaxNode): string | null => ((whole(y) ?? 2) >= 2 && (big(x) || big(y)) ? `(${said(x)} + (${said(y)})/2n)` : null);
   for (const n of all) {
     const c = called(n), name = c ? said(c.name) : "", x = args(n)[0], left = childOf(n, "left"), right = childOf(n, "right"), sign = /^(?:binary|augmented_assignment)_expression$/.test(n.type) ? childOf(n, "operator")! : undefined, by = sign?.type ?? "";
+    if (c?.of && isName(c.of, "Math") && (name === "min" || name === "max")) {
+      const operands = args(n);
+      if (x && operands.length === 2 && (asked(c.name.start) || operands.some((a) => asked(a.start)))) {
+        limitAlternatives(said(x), said(operands[1]!), (value, why) =>
+          put(c.name.start, n.start, n.end, "Math." + name + "(" + value + ")", why, true));
+      }
+    }
     if (c && x && asked(c.name.start)) {
       const math = c.of && isName(c.of.type === "member_expression" ? childOf(c.of, "property") : c.of, "Math") && /^(?:round|trunc|floor|ceil)$/.test(name), parse = name === "parseInt" && (!c.of || isName(c.of, "Number")), h = half(x);
       if (h && ((math && /^(?:trunc|floor)$/.test(name)) || parse)) put(c.name.start, h.end, bare(x)!.end, "", CUT);

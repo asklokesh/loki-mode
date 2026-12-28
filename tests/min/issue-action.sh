@@ -314,7 +314,7 @@ C="$(comment)"
 printf '%s\n' "$C" | sed 's/^/    small comment: /'
 [ "$(ncomments)" = 1 ] && [ "$(head -n 1 <<< "$C")" = '<!-- loki-status -->' ] && grep -qx '### Loki: VERIFIED' <<< "$C" && grep -qx 'Pull request: https://github.com/acme/calc/pull/101' <<< "$C" \
     && grep -Eq '^Proof: [1-9][0-9]* of [1-9][0-9]* checks passed outside the model; [0-9]+ not proven \(listed in the pull request\)\.$' <<< "$C" \
-    && grep -qx 'Cost: not measured.' <<< "$C" && grep -Eq '^Receipt: sha256 [0-9a-f]{16} ' <<< "$C" && grep -qx 'Run log: https://github.com/acme/calc/actions/runs/555' <<< "$C" \
+    && grep -Fqx 'Cost: at least $0.008 (some sessions reported no cost).' <<< "$C" && grep -Eq '^Receipt: sha256 [0-9a-f]{16} ' <<< "$C" && grep -qx 'Run log: https://github.com/acme/calc/actions/runs/555' <<< "$C" \
     && ok "small: ONE comment on the issue carries the label, the check counts, the cost line, the receipt digest and the link" || { bad "small: comment wrong ($(ncomments) comments)"; printf '%s\n' "$C" | sed 's/^/    | /'; }
 [ "$(cat "$GH_STATE/pr-101.title")" = "Loki: resolve #7" ] && ok "small: a VERIFIED pull request is titled plainly" || bad "small: title is $(cat "$GH_STATE/pr-101.title" 2>/dev/null)"
 # The receipt's tree is the tree of the commit the publish job pushed, so that commit gets loki/receipt (success for VERIFIED).
@@ -486,11 +486,21 @@ world cost "add a multiply(a, b) function to calc.ts" "calc.ts needs multiply(a,
 agent_job E2E_STUB_USAGE=2000
 publish_job 570
 echo "    cost: $(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r.get("cost_usd"), r.get("cost_partial"))' "$W/runner-a/loki-out/result.json" 2>&1) | $(comment | grep '^Cost')"
-# A run with a session that reported no dollars (cost_partial) says "at least" its measured dollars; one with every session priced gives the plain sum.
-CRE='^Cost: \$[0-9]+\.[0-9]{2}\.$'
-[ "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("cost_partial"))' "$W/runner-a/loki-out/result.json" 2>/dev/null)" = True ] && CRE='^Cost: at least \$[0-9]+\.[0-9]{2} \(some sessions reported no cost\)\.$'
-[ "$PUB_RC" = 0 ] && comment | grep -Eq "$CRE" && ! comment | grep -Eq '^Cost: (at least )?\$0\.00' \
-    && ok "cost: a metered run's comment carries its cost in dollars" || { bad "cost: comment cost line wrong (exit $PUB_RC)"; comment | sed 's/^/    | /'; dump "$W/run.out"; }
+# The stub uses mixed prices in both runs. Never round a lower bound upwards.
+[ "$PUB_RC" = 0 ] && comment | grep -Fqx 'Cost: at least $0.038 (some sessions reported no cost).' \
+    && ok "cost: the comment preserves measured sessions even with an unmetered CLI session" || { bad "cost: comment cost line wrong (exit $PUB_RC)"; comment | sed 's/^/    | /'; dump "$W/run.out"; }
+for row in '571 true 0' '572 false 0' '573 true 0.0199999' '574 false 1.25'; do
+    read -r id partial amount <<< "$row"
+    python3 -I -c 'import sys,json; p=sys.argv[1]; j=json.load(open(p)); j.update(cost_usd=float(sys.argv[2]),cost_partial=sys.argv[3]=="true"); json.dump(j, open(p, "w"))' "$W/runner-a/loki-out/result.json" "$amount" "$partial"
+    publish_job "$id"
+    case "$id" in
+        571) wanted='Cost: not measured.' ;;
+        572) wanted='Cost: $0.00.' ;;
+        573) wanted='Cost: at least $0.019999 (some sessions reported no cost).' ;;
+        574) wanted='Cost: $1.25.' ;;
+    esac
+    [ "$PUB_RC" = 0 ] && comment | grep -Fqx "$wanted" && ok "cost: $id $wanted" || bad "cost: $id $(comment | grep '^Cost:')"
+done
 
 # --- data: a hostile artifact puts none of its text on the issue -------------------------------------------------------
 : > "$W/runner-a/loki-out/loki.patch"

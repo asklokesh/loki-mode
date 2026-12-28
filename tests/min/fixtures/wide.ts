@@ -269,6 +269,52 @@ say("M3 the rest is out with a reason, the unread one is still counted", placed(
 const noGo = await machine.act(bare, { act: "scope", go: true }, ana, bareDeps, null);
 say("M3 go is refused: nothing in, and unsure ones are left", !noGo.ok && (noGo.code === "unsure_left" || noGo.code === "nothing_in"), noGo);
 
+// A sign in a library's implementation need not be spelled out by its callers. A person may put the library in after the search.
+{
+  const r = create("Retire the old logging interface", [{ ...SIGN, query: "process.stdout.write" }]);
+  r.only = ["oldlog", "svc-01", "svc-02", "plain-01", "gone-01"];
+  await settle(r, bareDeps);
+  const initial = structuredClone(r);
+  const lib = { repo: "oldlog", to: "in", reason: "This interface is changing" } as const;
+  const exclude = { repo: "svc-02", to: "out", reason: "Already migrated" } as const;
+  const dry = { ...bareDeps, save() {}, emit() {} };
+  const attempt = structuredClone(r);
+  const bad = await machine.act(attempt, { act: "scope", set: [lib], go: true }, ana, dry, null);
+  say("M3 Go with a newly selected library and unresolved callers is atomic", !bad.ok && bad.code === "unsure_left" && bad.repos?.sort().join() === "svc-01,svc-02" && JSON.stringify(attempt) === JSON.stringify(initial), bad);
+  const decided = await machine.act(r, { act: "scope", set: [exclude, lib] }, ana, bareDeps, null);
+  const caller = item(r, "svc-01");
+  say("M3 only a direct caller with no decision moves to unsure, with no fabricated hit or wave", decided.ok && placed(r, "unsure").join() === caller.repo &&
+    caller.hits_total === 0 && caller.wave === null && caller.placed_by.kind === "loki" && !caller.sampled && caller.reason.includes(lib.repo) &&
+    item(r, exclude.repo).reason === exclude.reason && item(r, "plain-01").place === "out" && item(r, "gone-01").place === "unread" && r.read.sources === 5, r.read);
+  const visible = cnt.seenBy(r, [caller.repo]);
+  say("M3 a restricted view masks the library and counts just this caller", visible.items.length === 1 && !visible.items[0]!.reason.includes(lib.repo) && !visible.items[0]!.needs.length && cnt.counts(visible).unsure === 1, visible.read);
+  const trail = cnt.eventsSeenBy(events(r), [caller.repo], cnt.hiddenNames(r, [caller.repo]));
+  say("M3 the review is attributed to Loki and the restricted audit does not name the provider", !visible.items[0]!.out_before_review && trail.some((e) => e.by.kind === "loki" && e.kind === "wide.scope.changed" && e.data.repo === caller.repo && e.data.to === "unsure") &&
+    !JSON.stringify(trail).includes(lib.repo), trail.map((e) => e.kind));
+  const saved = structuredClone(initial);
+  item(saved, lib.repo).place = "in"; // an older saved decision could leave callers out
+  const stale = await machine.act(saved, { act: "scope", go: true }, ana, dry, null);
+  say("M3 approval checks saved decisions from before the caller check", !stale.ok && stale.code === "unsure_left" && stale.repos?.length === 2, stale);
+  const held = await machine.act(structuredClone(r), { act: "scope", go: true }, ana, dry, null);
+  say("M3 Go also holds on a later call", !held.ok && held.code === "unsure_left" && held.repos?.join() === caller.repo, held);
+  const withdraw = { act: "scope" as const, set: [{ ...lib, to: "out" as const, reason: "Keep the interface" }] };
+  const richer = structuredClone(r), layer = await openLayer(process.env, { create: false });
+  try { await scopeMod.widen(richer, layer!.k, ME, "pilot", ["oldlog.write("], noModel); } finally { layer?.close(); }
+  await machine.act(richer, withdraw, ana, dry, null);
+  const real = item(richer, caller.repo);
+  say("M3 a new line found after the pilot still needs review if the provider is withdrawn", real.hits_total > 0 && real.place === "unsure" && real.reason.includes("pilot removed") && !real.out_before_review, real.reason);
+  await machine.act(r, withdraw, ana, bareDeps, null);
+  say("M3 withdrawing the provider clears its review only", item(r, caller.repo).place === "out" && item(r, caller.repo).reason === item(initial, caller.repo).reason && item(r, exclude.repo).reason === exclude.reason && !placed(r, "unsure").length);
+  const late = structuredClone(initial);
+  await machine.act(late, { act: "scope", set: [{ ...lib, to: "out" }, { ...lib, repo: "plain-01" }, exclude], go: true }, ana, dry, null);
+  await settle(late, dry);
+  const edit = await machine.act(late, { act: "scope", set: [lib] }, ana, dry, [lib.repo]);
+  const approval = await machine.act(late, { act: "way", approve: true }, ana, dry, null);
+  say("M3 moving the library in after a pilot also prevents approval until a decision", edit.ok && late.stage === "way_waiting" && !approval.ok && approval.code === "unsure_left" && approval.repos?.join() === caller.repo && item(late, exclude.repo).reason === exclude.reason, approval);
+  const accepted = await machine.act(r, { act: "scope", set: [lib, { ...lib, repo: caller.repo }], go: true }, ana, bareDeps, null);
+  say("M3 explicit caller decisions stand in either order", accepted.ok && r.stage === "pilot" && placed(r, "in").join() === "oldlog,svc-01" && item(r, exclude.repo).reason === exclude.reason, accepted);
+}
+
 // ===== M7: a kill in the middle of a wave =====
 // frozen: from the kill on, nothing is saved or written, so the folder holds what a killed process left.
 async function readyForWave(): Promise<Rec> {

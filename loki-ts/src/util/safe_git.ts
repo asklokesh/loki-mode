@@ -8,8 +8,8 @@
 // and credential helpers are neutralised too (FC-25c a); the user's global and system values are re-added so they keep working.
 // Always returns stdout as a utf8 string.
 import { hardenCredentialEnv } from "./credential_env.ts";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { execFileSync, spawnSync, type ExecFileSyncOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
 
 export const SAFE_GIT_CONFIG: readonly string[] = ["-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", "-c", "core.sshCommand=", "-c", "protocol.ext.allow=never", "-c", "credential.helper=", "-c", "core.trustctime=true", "-c", "core.checkStat=default"];
@@ -320,14 +320,21 @@ export function treeSnapshot(repoDir: string): string | null { return snapshotOf
  *  written between the proof and the commit (machine.ts knowledgeBeforeCommit), so a result is looked up by the id of the tree it ran on, never carried
  *  across a change of id. */
 export function resultTree(repoDir: string): string | null { return snapshotOf(repoDir, "head"); }
-function snapshotOf(repoDir: string, loki: "drop" | "head"): string | null {
+/** Uncommitted acceptance checks include files the worker explicitly staged even under an ignore rule.
+ * The private index of a linked checkout is in the main repository's worktrees area. Its .git is a file. */
+export function indexedTree(repoDir: string): string | null { return snapshotOf(repoDir, "index"); }
+function snapshotOf(repoDir: string, loki: "drop" | "head" | "index"): string | null {
   let dir: string | null = null;
   try {
     dir = mkdtempSync(join(tmpdir(), "loki-snap-"));
     const env = { ...process.env, GIT_INDEX_FILE: join(dir, "index") };
-    safeGit(repoDir, ["read-tree", "HEAD"], { env });
+    if (loki === "index") {
+      const path = safeGit(repoDir, ["rev-parse", "--path-format=absolute", "--git-path", "index"]).trim();
+      if (!isAbsolute(path) || !lstatSync(path).isFile()) return null;
+      copyFileSync(path, env.GIT_INDEX_FILE);
+    } else safeGit(repoDir, ["read-tree", "HEAD"], { env });
     safeGit(repoDir, ["add", "-A", "--", "."], { env }); // no ":(exclude).loki" pathspec: git 2.55 exits 1 when an exclude names an ignored path, which nulled every diff_stat
-    safeGit(repoDir, loki === "head" ? ["reset", "-q", "HEAD", "--", ".loki"] : ["rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ".loki"], { env }); // .loki as HEAD has it, or out of the snapshot whether or not it is ignored
+    safeGit(repoDir, loki !== "drop" ? ["reset", "-q", "HEAD", "--", ".loki"] : ["rm", "-r", "--cached", "-q", "--ignore-unmatch", "--", ".loki"], { env }); // .loki as HEAD has it, or out of the snapshot whether or not it is ignored
     return safeGit(repoDir, ["write-tree"], { env }).trim() || null;
   } catch { return null; } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
 }

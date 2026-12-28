@@ -2,9 +2,9 @@
 // Prints "ok <what>" or "bad <what>: <why>"; exit 1 on any bad. The Hub table is made here with the SQL of drizzle 0030.
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
-import { Hono } from "hono";
 
 const ROOT = process.argv[2] ?? process.cwd();
+const { Hono } = await import(Bun.resolveSync("hono", join(ROOT, "packages/control-plane")));
 const G = await import(join(ROOT, "loki-ts/src/util/grants.ts"));
 const { mount } = await import(join(ROOT, "packages/control-plane/src/server/routes/grants.ts"));
 const { actorStore } = await import(join(ROOT, "packages/control-plane/src/server/actor.ts"));

@@ -1,6 +1,22 @@
 // The calls that decide a deploy and undo a change from the pages (server routes/ship.ts and routes/undo.ts). New file: api.ts holds reads and
 // the generic senders; these are one feature. Each returns the answer or throws HttpError, whose message is the command's own sentence.
-import { getShipPlan, sendJson, type ShipPlanAnswer } from "../api";
+import { getShipPlan, sendJson, type DeliveryChangeView, type ShipPlanAnswer } from "../api";
+
+/** A run's verdict, a host's ability to merge, and a request to merge this exact revision are separate facts. */
+export function deliveryLine(c: DeliveryChangeView): string {
+  if (c.waits) return c.waits;
+  if (c.state === "armed") {
+    if (c.armed_head === undefined) return c.say; // older Hub
+    return c.head && c.armed_head === c.head
+      ? "Loki requested automatic merge. The code host has not confirmed the merge yet."
+      : "The automatic merge request cannot be matched to this revision. Check the pull request.";
+  }
+  if (c.state === "answered") return "Loki answered the checks. Automatic merge is not confirmed.";
+  if (c.rehearsal && ["live", "watching", "stayed"].includes(c.state)) return "This was a local rehearsal. It does not confirm a production deployment.";
+  if (c.state === "waiting_for_yes") return c.rehearsal ? "The production rehearsal needs approval." : "Production needs approval for the staged build.";
+  if (["live", "watching", "stayed"].includes(c.state) && !c.live_at) return "No production deployment was recorded for this change.";
+  return c.say;
+}
 
 export interface DecideBody { repo: string; target: string; environment: string; reason: string; /** production rollback only: the environment's name, typed */ confirm?: string }
 export interface UndoPlanOf { files: number | null; lines: string[]; can_apply: boolean; why_not: string | null; command: string }

@@ -2,8 +2,9 @@
 // the changes that span repositories under it, and every line of the signed ship record as a table (History). A row opens its app in a panel beside the table. Drawn from
 // GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held build is accepted or taken back from its place, by the person the Hub
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
+import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipRepo, type Standing } from "../api";
+import { getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
 import { useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
 import { hubGet } from "../lib/pages";
@@ -15,7 +16,7 @@ import { DataTable, FilterBar, usePhone, type Column, type Group, type Summary }
 import { StateWord, type Weight } from "./LabelWord";
 import { LookAfter } from "./LookAfter";
 import { Moved } from "./Moved";
-import { changeName, changesOf, ChangeView, stamp, StandWord, standingOf, type Change } from "./ProgramMoves";
+import { changeName, changesOf, ChangeView, moveResult, RecordedMove, stamp, StandWord, standingOf, type Change } from "./ProgramMoves";
 import { useFrame, Say } from "./Shell";
 import { Empty, ErrorNote, Loading, Note, Time } from "./Status";
 
@@ -25,9 +26,9 @@ const short = (sha: string | null | undefined): string => (sha ? sha.slice(0, 7)
 const ended = (t: string): string => `${t.charAt(0).toUpperCase()}${t.slice(1).replace(/[.\s]+$/, "")}.`;
 const ENVS: readonly ShipEnvironment[] = ["preview", "staging", "production"];
 
-/** The six things a place can be, each in one word: heavy when a person should look, grey when nothing is there. */
-export type Stand = "Live" | "Held" | "Moving" | "Failed" | "Taken back" | "Never";
-const WEIGHT: Record<Stand, Weight> = { Live: undefined, Held: "look", Moving: undefined, Failed: "look", "Taken back": "quiet", Never: "quiet" };
+/** Heavy when a person should look. A local rehearsal says nothing about the deployed app. */
+export type Stand = "Live" | "Held" | "Moving" | "Failed" | "Taken back" | "Never" | "Rehearsal" | "Unknown";
+const WEIGHT: Record<Stand, Weight> = { Live: undefined, Held: "look", Moving: undefined, Failed: "look", "Taken back": "quiet", Never: "quiet", Rehearsal: "quiet", Unknown: "look" };
 export const PlaceWord = ({ word }: { word: Stand }) => <span data-testid="deploy-mark" data-mark={word}><StateWord word={word} weight={WEIGHT[word]} /></span>;
 
 /** One plain sentence for what is in an environment now. */
@@ -40,7 +41,15 @@ function standingLine(x: Standing): string {
 
 /** The word of one line of the record, how heavy it is, and what its place is after it. */
 function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weight } {
+  if (!l.trusted) return { word: "Unverified record", mark: null, weight: "look" };
+  if (l.data.rehearsal) {
+    if (l.data.end === "held") return { word: "Rehearsal held", mark: null, weight: "look" };
+    if (l.data.end === "failed" || l.data.end === "started") return { word: "Rehearsal incomplete", mark: null, weight: "look" };
+    if (l.kind === "rollback") return { word: "Rollback rehearsal", mark: null, weight: "quiet" };
+    return { word: "Rehearsal", mark: "Rehearsal", weight: "quiet" };
+  }
   const end = l.data.end;
+  if (l.kind === "rollback" && end === "started") return { word: "Rollback incomplete", mark: "Moving", weight: "look" };
   if (l.kind === "rollback") return end === "rolled back" ? { word: "Taken back", mark: "Taken back", weight: "quiet" } : end === "held" && l.data.rolled_back?.unseen ? { word: "Waits for you", mark: "Held", weight: "look" } : { word: end === "held" ? "Take-back on hold" : "Take-back failed", mark: end === "held" ? "Held" : "Failed", weight: "look" };
   if (l.kind === "deploy") {
     if (end === "accepted") return { word: "Live", mark: "Live" };
@@ -56,6 +65,7 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
 function sayOf(l: ShipLine): string {
   const d = l.data;
   const by = l.by ? ` by ${l.by}` : "";
+  if (!l.trusted && (l.kind === "rollback" || d.rolled_back)) return "The rollback result could not be verified.";
   if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
@@ -63,24 +73,31 @@ function sayOf(l: ShipLine): string {
   if (l.kind === "accept") return `${ended(`accepted${by}: ${d.reason ?? "no reason was recorded"}`)}${d.held_for ? ` It was held because: ${ended(d.held_for)}` : ""}`;
   if (l.kind === "database") return `A database was made${by}.`;
   if (l.kind === "incident") return `An incident was linked to this build${by}.`;
-  const back = d.rolled_back?.unseen ? ` The files of build ${short(d.rolled_back.to)} are back in the repository. Loki cannot see when they run: look, then accept.` : d.rolled_back ? ` It went back to ${short(d.rolled_back.to)}.` : "";
-  if (l.kind === "rollback") return `${ended(`taken back${by}${d.reason ? `: ${d.reason}` : ""}`)}${back}`;
+  const complete = d.end === "rolled back";
+  const back = d.rolled_back?.unseen ? ` The files of build ${short(d.rolled_back.to)} are back in the repository. Loki cannot see when they run: look, then accept.`
+    : complete && d.rolled_back?.to ? ` It went back to ${short(d.rolled_back.to)}.`
+    : d.rolled_back || l.kind === "rollback" ? " Check the running build and any migration results." : "";
+  if (l.kind === "rollback") {
+    const action = !complete ? "rollback requested" : d.rehearsal ? "rollback rehearsed" : "taken back";
+    return `${ended(`${action}${by}${d.reason ? `: ${d.reason}` : ""}`)}${back}`;
+  }
   if (d.end === "started") return "It started and did not end, so what is there is not known.";
   return `${d.decision?.reason ? ended(d.decision.reason) : ended(d.end ?? "no result was recorded")}${back}`;
 }
 
-function Checks({ c }: { c: DeployChecks }) {
+export function Checks({ c }: { c: DeployChecks }) {
   const passed = c.scripts.filter((x) => x.ok).length;
   const lines = c.lines?.lines ?? [];
-  const broken = lines.filter((x) => x.state === "not_shown" || x.state === "not_runnable");
-  const over = (c.errors.new_errors ?? 0) > (c.errors.allowed ?? 0);
-  const row = (end: "ok" | "bad" | "idle", text: string): ReactNode => <div role="listitem"><StateWord word={end === "ok" ? "Passed" : end === "bad" ? "Failed" : "Not checked"} weight={end === "bad" ? "look" : end === "idle" ? "quiet" : undefined} /> {text}</div>;
+  const missed = lines.filter((x) => x.state !== "shown"), failed = missed.some((x) => x.state === "not_shown");
+  const { state, new_errors, allowed } = c.errors;
+  const row = (end: "ok" | "bad" | "idle" | "partial", text: string): ReactNode => <div role="listitem"><StateWord word={end === "ok" ? "Passed" : end === "bad" ? "Failed" : end === "partial" ? "Incomplete" : "Not checked"} weight={end === "bad" || end === "partial" ? "look" : end === "idle" ? "quiet" : undefined} /> {text}</div>;
   return (
     <div role="list" aria-label="What was checked">
       {row(c.health.status === "healthy" ? "ok" : c.health.status === "unchecked" ? "idle" : "bad", `Does it answer: ${c.health.note}`)}
-      {c.lines ? row(broken.length ? "bad" : lines.some((x) => x.state === "shown") ? "ok" : "idle", `Its own lines: ${ended(c.lines.note)}${broken.map((x) => ` ${ended(`line ${x.n}, ${x.line}: ${x.reason}`)}`).join("")}`) : null}
+      {row(failed ? "bad" : missed.length === lines.length ? "idle" : missed.length ? "partial" : "ok",
+        c.lines ? `App checks: ${ended(c.lines.note)}${missed.map((x) => ` ${ended(`line ${x.n}, ${x.line}: ${x.reason || x.state.replace(/_/g, " ")}`)}`).join("")}` : "No app checks were recorded for this build.")}
       {row(c.scripts.length === 0 ? "idle" : passed === c.scripts.length ? "ok" : "bad", `${c.scripts.length === 0 ? "No acceptance script ran against it." : `${passed} of ${c.scripts.length} acceptance script${s(c.scripts.length)} passed against it.`}${c.scripts.filter((x) => !x.ok).map((x) => ` ${x.script}: ${ended(x.note)}`).join("")}`)}
-      {row(c.errors.state !== "watched" ? "idle" : over ? "bad" : "ok", `Errors after it: ${c.errors.note}`)}
+      {row(state !== "watched" || new_errors == null || allowed == null ? "idle" : new_errors > allowed ? "bad" : "ok", `Errors after it: ${c.errors.note}`)}
     </div>
   );
 }
@@ -95,8 +112,8 @@ function Line({ l }: { l: ShipLine }) {
       <div className="lk-line"><StateWord word={w.word} weight={w.weight} />{l.data.rehearsal ? <span className="lk-f3 lk-sm">rehearsal: nothing left this computer</span> : null}<span className="lk-grow" /><span className="lk-f3 lk-sm" title={l.at}>{ago(l.at)}{l.commit ? `, build ${short(l.commit)}` : ""}</span></div>
       <p>{sayOf(l)}</p>
       {link ? <div className="lk-line"><Button small icon="ext" href={link} target="_blank" rel="noopener noreferrer">Open the incident</Button></div> : null}
-      {l.data.checks ? <Checks c={l.data.checks} /> : null}
-      {data.map((x) => <p key={x} className="lk-f2">Data: {ended(x)}</p>)}
+      {l.trusted && l.data.checks ? <Checks c={l.data.checks} /> : null}
+      {l.trusted && data.map((x) => <p key={x} className="lk-f2">Data: {ended(x)}</p>)}
       {l.trusted ? null : <Note>This line is not signed by this computer, so nothing relies on it.</Note>}
       <details><summary>Details</summary><pre className="lk-code">{details}</pre></details>
     </div>
@@ -126,7 +143,7 @@ function Decide({ repo, target, environment, onDone }: { repo: string; target: s
       </div>
       {kind ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
-          <p>{kind === "accept" ? "Accepting says this build may stay here. Your name and reason are signed into the record." : `This takes the last deploy of ${target} in ${environment} back, code and data.`}</p>
+          <p>{kind === "accept" ? "Accepting lets this build stay and may run pending rollback migrations. Your name and reason are signed into the record." : rollbackPrompt(`${target} in ${environment}`)}</p>
           <TextField label="Reason" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus />
           {needsName ? <TextField label={`Type ${environment} to take back`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
           <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : `Take back in ${environment}`}</Button><Button onClick={() => setKind(null)}>Cancel</Button></div>
@@ -146,17 +163,19 @@ const placeLines = (r: ShipRepo, target: string, env: ShipEnvironment): ShipLine
 /** What one place holds now. Failed, Moving and Taken back are read from the newest line of the place when the standing does not say them. */
 function cellOf(r: ShipRepo, target: string, env: ShipEnvironment): Cell {
   const now = r.environments.find((e) => e.target === target && e.environment === env);
-  const move = placeLines(r, target, env).filter((l) => l.kind === "deploy" || l.kind === "rollback").sort((a, b) => a.at.localeCompare(b.at)).pop();
-  const back = !!move && move.kind === "rollback" && move.data.end === "rolled back";
+  const history = placeLines(r, target, env).filter((l) => l.kind === "deploy" || l.kind === "rollback");
+  const move = history.filter((l) => l.trusted).sort((a, b) => a.at.localeCompare(b.at)).pop();
+  const back = move?.data.end === "rolled back";
   const base = { commit: now?.commit ?? move?.commit ?? null, at: now?.at ?? move?.at ?? null, url: now?.url ?? null, now };
+  if (now?.rehearsal ?? move?.data.rehearsal) return { ...base, mark: "Rehearsal", url: null };
   if (now) {
     if (now.state === "held") return { ...base, mark: "Held" };
-    if (now.state === "unknown") return { ...base, mark: move?.data.end === "started" ? "Moving" : "Failed" };
+    if (now.state === "unknown") return { ...base, mark: move?.data.end === "started" ? "Moving" : move?.data.end === "failed" ? "Failed" : "Unknown" };
     if (now.state === "empty") return { ...base, mark: "Never", commit: null };
     return { ...base, mark: back && move!.at >= now.at ? "Taken back" : "Live" };
   }
-  if (!move) return { ...base, mark: "Never" };
-  return { ...base, mark: back ? "Taken back" : move.data.end === "started" ? "Moving" : move.data.end === "accepted" ? "Live" : move.data.end === "held" ? "Held" : "Failed" };
+  if (!history.length) return { ...base, mark: "Never" };
+  return { ...base, mark: back ? "Taken back" : move?.data.end === "started" ? "Moving" : move?.data.end === "failed" ? "Failed" : "Unknown" };
 }
 function appsOf(repos: readonly ShipRepo[]): App[] {
   return repos.flatMap((r) => {
@@ -171,17 +190,17 @@ const repoName = (r: string): string => r.replace(/^github\.com\//, "");
 const nameOf = (r: { repo: string; name?: string }): string => r.name ?? repoName(r.repo);
 /** A link names a repository in full, without its host, or by its folder (the page of a new app does). */
 const isNamed = (r: { repo: string; name?: string }, by: string): boolean => r.name === by || repoName(r.repo) === repoName(by) || r.repo.endsWith(`/${by}`);
-const rank: Record<Stand, number> = { Failed: 0, Held: 1, Moving: 2, "Taken back": 3, Live: 4, Never: 5 };
+const rank: Record<Stand, number> = { Failed: 0, Unknown: 1, Held: 2, Moving: 3, "Taken back": 4, Live: 5, Rehearsal: 6, Never: 7 };
 
 /** The acts a cell's menu offers: only what can be done next here. Each opens the app's panel at the place, where the plan and the yes are. */
 function cellMenu(a: App, env: ShipEnvironment, c: Cell, canDecide: boolean, open: (at: ShipEnvironment) => void): MenuItem[] {
-  const acts = new Set((a.repo.door ?? []).find((d) => d.target === a.name)?.actions.filter((x) => !x.instead).map((x) => (x.id === "put_staging" ? `${x.id}@${String(x.body?.["environment"])}` : x.id)));
+  const acts = new Set((a.repo.door ?? []).find((d) => d.target === a.name)?.actions.filter((x) => canDecide && !x.instead && x.body?.["environment"] === env).map((x) => x.id));
   const url = appHref(c.url), items: MenuItem[] = [];
   if (url) items.push({ label: "Open the app", icon: "ext", href: url });
   if (c.mark === "Held" && canDecide) items.push({ label: "Accept this build", icon: "check", onSelect: () => open(env) });
   if (c.mark !== "Live" && c.mark !== "Held" && c.mark !== "Moving") {
-    if (env === "preview" && acts.has("put_staging@preview")) items.push({ label: "Start it on this computer", icon: "ship", onSelect: () => open(env) });
-    if (env === "staging" && acts.has("put_staging@staging")) items.push({ label: "Put live in staging", icon: "ship", onSelect: () => open(env) });
+    if (env === "preview" && acts.has("put_staging")) items.push({ label: "Start it on this computer", icon: "ship", onSelect: () => open(env) });
+    if (env === "staging" && acts.has("put_staging")) items.push({ label: "Put live in staging", icon: "ship", onSelect: () => open(env) });
     if (env === "production" && acts.has("put_live")) items.push({ label: "Put live in production", icon: "ship", onSelect: () => open(env) });
   }
   items.push({ label: "See its record", icon: "list", onSelect: () => open(env) });
@@ -210,7 +229,9 @@ function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvir
   return (
     <section className="lk-sect" aria-label={`${cap(env)} of ${a.name}`} data-testid="place" data-first={first || undefined}>
       <div className="lk-line"><h2>{cap(env)}</h2><PlaceWord word={c.mark} /></div>
-      {c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? ` This build ${c.now.verified ? "shipped with a VERIFIED receipt" : "was not proven when it shipped"} and is there since ${day(c.now.at)}.` : ""}{c.now.rehearsal ? " This was a rehearsal: nothing left this computer." : ""}</p> : <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The record has lines for this place and no standing."}</p>}
+      {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
+        c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
+        <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
       {c.mark === "Held" ? (canDecide ? <Decide repo={a.repo.repo} target={a.name} environment={env} onDone={onDecided} /> : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} /></p></details>) : null}
       {!url && onThisComputer(c.url) ? <p className="lk-f2 lk-sm">{localSay(c.url!)}</p> : null}
       {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small what="the app address" /></div> : null}
@@ -243,12 +264,24 @@ function AppPanel({ a, at, canDecide, onDecided, onClose }: { a: App; at: ShipEn
 }
 
 /* ---------- history ---------- */
-interface Past { id: string; line: ShipLine; app: string; appId: string; env: string; word: string; weight?: Weight; mark: Stand | null; repo: string }
+interface Past {
+  id: string; line: ShipLine | ShipProgram; app: string; appId: string; env: string; word: string;
+  weight?: Weight; mark: Stand | null; repo: string; move?: ShipProgram;
+}
+/** One entry per recorded move, even when a rollout and its rollback share the same program and target. */
 function pastOf(repos: readonly ShipRepo[]): Past[] {
-  return repos.flatMap((r) => r.history.filter((l) => l.target && l.environment && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept")).map((l) => {
-    const w = wordOf(l);
-    return { id: l.id, line: l, app: l.target!, appId: appId(r.repo, l.target!), env: l.environment!, word: w.word, weight: w.weight, mark: w.mark, repo: r.repo };
-  }));
+  const rows: Past[] = [];
+  for (const r of repos) {
+    for (const l of r.history) {
+      if (!l.target || !l.environment || !["deploy", "rollback", "accept"].includes(l.kind)) continue;
+      rows.push({ id: `app:${r.repo}|${l.id}`, line: l, app: l.target, appId: appId(r.repo, l.target), env: l.environment, ...wordOf(l), repo: nameOf(r) });
+    }
+    for (const p of r.programs ?? []) {
+      const id = `move:${r.repo}|${p.id}`, [word, weight] = moveResult({ ...p, now: undefined }, true);
+      rows.push({ id, line: p, move: p, app: p.trusted ? changeName(p) : "Unverified change", appId: id, env: p.environment, repo: nameOf(r), word, weight, mark: null });
+    }
+  }
+  return rows;
 }
 
 /* ---------- the page ---------- */
@@ -329,10 +362,11 @@ export interface DeploysViewProps {
   /** apps of this computer that name no place to run */ noPlace?: readonly NoPlace[];
   repos: readonly ShipRepo[] | null; err: { status: number; message: string } | null; onRetry: () => void;
   /** this viewer may accept and take back here (the Hub's owner, on its own machine) */ canDecide?: boolean; onDecided?: () => void;
+  filter?: string;
   /** drawn under the deploys */ after?: ReactNode; tab?: "now" | "history"; open?: string | null; at?: string | null; onOpen?: (id: string | null, at?: ShipEnvironment | null) => void;
 }
 /** The page, pure in its props. */
-export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided = () => undefined, after = null, tab = "now", open = null, at = null, onOpen = () => undefined, noPlace = [] }: DeploysViewProps) {
+export function DeploysView({ repos, filter, err, onRetry, canDecide = false, onDecided = () => undefined, after = null, tab = "now", open = null, at = null, onOpen = () => undefined, noPlace = [] }: DeploysViewProps) {
   const [placed, setPlaced] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "when", dir: "desc" });
   const [q, setQ] = useState(""), [result, setResult] = useState<string[]>([]), [env, setEnv] = useState<string[]>([]);
@@ -341,9 +375,11 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   const past = useMemo(() => (repos ? pastOf(repos) : []), [repos]);
   const nothing = !!repos && repos.length === 0;
   const deployButton = <Button kind="main" icon="ship" href={href.state("delivered")}>Deploy a piece of work</Button>;
-  const tabs = <Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") }, { id: "history", label: "History", href: "#live/history", count: past.length }]} />;
+  const scope = filter ? `?repo=${encodeURIComponent(filter)}` : "";
+  const tabs = <Tabs label="Live" current={tab} tabs={[{ id: "now", label: "Now", href: href.hub("deploys") + scope }, { id: "history", label: "History", href: "#live/history" + scope, count: past.length }]} />;
+  const selected = tab === "history" ? past.find((p) => p.move && p.id === open) : null;
   const openCell = (id: string, where: ShipEnvironment): void => onOpen(id, where);
-  const openApp = apps.find((a) => a.id === open) ?? null, openChange = changes.find((x) => `change:${x.c.program}` === open) ?? null;
+  const openApp = apps.find((a) => a.id === open) ?? null, openChange = tab === "history" ? null : changes.find((x) => `change:${x.c.program}` === open) ?? null;
   const close = (): void => onOpen(null);
 
   if (err && (err.status === 403 || err.status === 404)) return <><div className="lk-scroll"><Empty icon="lock" title="What is live is read on the computer that runs this Hub" action={<Button href={href.state("all")}>See all work</Button>} center>Open the Hub there.</Empty></div></>;
@@ -361,7 +397,7 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
       ))}
     </section>
   ) : null;
-  if (nothing || (apps.length === 0 && past.length === 0 && changes.length === 0)) return <div className="lk-scroll">{places}<Empty icon="ship" title="Nothing has been deployed through this Hub yet." action={deployButton} center>An app gets a place first, then you put a build in it.</Empty>{after}</div>;
+  if (tab !== "history" && (nothing || (apps.length === 0 && past.length === 0 && changes.length === 0))) return <div className="lk-scroll">{places}<Empty icon="ship" title="Nothing has been deployed through this Hub yet." action={deployButton} center>An app gets a place first, then you put a build in it.</Empty>{after}</div>;
 
   const held = apps.flatMap((a) => ENVS.filter((e) => a.cells[e].mark === "Held").map((e) => ({ id: `${a.id}|${e}`, a, env: e }))), waiting = changes.filter(({ c }) => standingOf(c.latest) === "waiting");
   const heldGroups: Group<{ id: string; a?: App; env?: ShipEnvironment; change?: Change }>[] = held.length + waiting.length ? [{ id: "held", label: "Held", count: held.length + waiting.length, rows: [...held.map((h) => ({ id: h.id, a: h.a, env: h.env })), ...waiting.map(({ c }) => ({ id: `change:${c.program}`, change: c }))] }] : [];
@@ -387,35 +423,40 @@ export function DeploysView({ repos, err, onRetry, canDecide = false, onDecided 
   ];
 
   const results = [...new Set(past.map((p) => p.word))].sort(), envs = [...new Set(past.map((p) => p.env))];
-  const rows = past.filter((p) => (!q || `${p.app} ${p.repo}`.toLowerCase().includes(q.toLowerCase())) && (!result.length || result.includes(p.word)) && (!env.length || env.includes(p.env)));
-  const cmp = (a: Past, b: Past): number => (sort.key === "app" ? a.app.localeCompare(b.app) : sort.key === "result" ? a.word.localeCompare(b.word) : a.line.at.localeCompare(b.line.at)) * (sort.dir === "asc" ? 1 : -1);
-  const sorted = [...rows].sort(cmp);
+  const rows = past.filter((p) => (!q || `${p.app} ${p.repo} ${p.move?.target ?? ""}`.toLowerCase().includes(q.toLowerCase())) && (!result.length || result.includes(p.word)) && (!env.length || env.includes(p.env)));
+  const cmp = (a: Past, b: Past): number => (sort.key === "app" ? a.app.localeCompare(b.app) : sort.key === "result" ? a.word.localeCompare(b.word) : Date.parse(a.line.at) - Date.parse(b.line.at)) * (sort.dir === "asc" ? 1 : -1);
+  // The ledger appends later events after earlier ones. For equal times, newest-first reverses that order too.
+  const sorted = (sort.key === "when" && sort.dir === "desc" ? [...rows].reverse() : [...rows]).sort(cmp);
   const onSort = (key: string): void => setSort((x) => ({ key: key as SortKey, dir: x.key === key && x.dir === "desc" ? "asc" : "desc" }));
   const histCols: Column<Past>[] = [
-    { key: "result", label: "Result", w: 170, sortable: true, cell: (p) => (p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} />) },
-    { key: "app", label: "App", sortable: true, cell: (p) => <b className="lk-name lk-fg">{p.app}</b> },
+    { key: "result", label: "Result", w: 190, sortable: true, cell: (p) => (p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} />) },
+    { key: "app", label: "App or change", sortable: true, cell: (p) => <div className="lk-cut"><b className="lk-name lk-fg">{p.app}</b> <span className="lk-sm lk-f3">{p.repo}</span></div> },
     { key: "env", label: "Environment", w: 150, cell: (p) => cap(p.env) },
-    { key: "version", label: "Build", w: 130, from: 1280, cell: (p) => <span className="lk-mono">{short(p.line.commit)}</span> },
-    { key: "who", label: "Who", w: 150, cell: (p) => p.line.by ?? <span className="lk-f3">not recorded</span> },
+    { key: "version", label: "Build", w: 130, from: 1280, cell: (p) => <span className="lk-mono">{!p.line.trusted ? "Unknown" : p.move ? `${p.move.data.order.length} step${s(p.move.data.order.length)}` : short("commit" in p.line ? p.line.commit : null)}</span> },
+    { key: "who", label: "Who", w: 150, cell: (p) => (p.line.trusted ? p.line.by : null) ?? <span className="lk-f3">not recorded</span> },
     { key: "when", label: "When", w: 120, num: true, sortable: true, cell: (p) => <Time at={p.line.at} /> },
   ];
-  const histSummary = (p: Past): Summary => ({ title: `${p.app} to ${p.env}`, facts: `${p.line.by ? `${p.line.by.split(" ")[0]}, ` : ""}${ago(p.line.at)}`, right: p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} /> });
+  const readEntry = (p: Past): void => onOpen(p.appId, (ENVS as readonly string[]).includes(p.env) ? (p.env as ShipEnvironment) : null);
+  const histSummary = (p: Past): Summary => ({ title: p.app, facts: `${cap(p.env)}, ${p.repo}, ${ago(p.line.at)}`, right: p.mark ? <PlaceWord word={p.mark} /> : <StateWord word={p.word} weight={p.weight} /> });
 
-  const panel = openApp ? <AppPanel key={openApp.id} a={openApp} at={(ENVS as readonly string[]).includes(at ?? "") ? (at as ShipEnvironment) : null} canDecide={canDecide} onDecided={onDecided} onClose={close} />
+  const panel = selected?.move ? <SidePanel held title={selected.app} onClose={close} label="Recorded change across repositories"><RecordedMove p={selected.move} /></SidePanel>
+    : openApp ? <AppPanel key={openApp.id} a={openApp} at={(ENVS as readonly string[]).includes(at ?? "") ? (at as ShipEnvironment) : null} canDecide={canDecide} onDecided={onDecided} onClose={close} />
     : openChange ? <SidePanel held title={changeName(openChange.c.latest)} onClose={close} label="A change across repositories"><ChangeView repo={openChange.repo} c={openChange.c} canDecide={canDecide} onDone={onDecided} /></SidePanel> : null;
 
   if (tab === "history") {
     return (
       <>
         {tabs}
-        <FilterBar search={{ value: q, onChange: setQ, placeholder: "Search by app" }} filters={[
+        {past.length ? <FilterBar search={{ value: q, onChange: setQ, placeholder: "App or change" }} filters={[
           { key: "result", label: "Result", value: result, onChange: setResult, options: results.map((v) => ({ value: v, label: v })) },
           { key: "env", label: "Environment", value: env, onChange: setEnv, options: envs.map((v) => ({ value: v, label: cap(v) })) },
-        ]} />
+        ]} /> : null}
         <div className="lk-scroll" tabIndex={0}>
-          <DataTable<Past> label="Deploy history" columns={histCols} rows={sorted} rowId={(p) => p.id} sort={sort} onSort={onSort} openId={openApp ? undefined : null}
-            onPeek={(p) => onOpen(p.appId, (ENVS as readonly string[]).includes(p.env) ? (p.env as ShipEnvironment) : null)} summary={histSummary}
-            empty={<Empty icon="search" title="Nothing in the record matches" action={<Button onClick={() => { setQ(""); setResult([]); setEnv([]); }}>Clear filters</Button>} center>Try fewer filters.</Empty>} />
+          {open?.startsWith("move:") && !selected ? <Note tone="warn">That move is unavailable in this history.</Note> : null}
+          {changes.length ? <p className="lk-pad lk-f2 lk-sm">Recorded moves and their individual steps. A request blocked before it starts may have no entry.</p> : null}
+          <DataTable<Past> label="Deploy history" columns={histCols} rows={sorted} rowId={(p) => p.id} sort={sort} onSort={onSort} openId={selected?.id ?? (openApp ? undefined : null)}
+            onPeek={readEntry} onOpen={readEntry} summary={histSummary}
+            empty={!past.length ? <Empty icon="ship" title="No rollout history yet" center>Deployments, rehearsals and rollbacks appear here once recorded.</Empty> : <Empty icon="search" title="Nothing in the record matches" action={<Button onClick={() => { setQ(""); setResult([]); setEnv([]); }}>Clear filters</Button>} center>Try fewer filters.</Empty>} />
         </div>
         {panel}
       </>
@@ -448,14 +489,13 @@ export function Deploys() {
   useFrame({ title: "Live", repo: filter ?? null, ownMain: !!repos }); // Deploy a piece of work is the press of this page
   useEffect(() => {
     let live = true;
-    setErr(null);
-    getShipHistory().then((x) => { if (live) { setRepos(x.repos); setCanDecide(x.can_decide === true); setNoPlace(x.no_place ?? []); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+    getShipHistory().then((x) => { if (live) { setErr(null); setRepos(x.repos); setCanDecide(x.can_decide === true); setNoPlace(x.no_place ?? []); } }).catch((e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
     return () => { live = false; };
   }, [again]);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   // the held count is part of Needs you: the rest of the page reads it again
   const decided = useCallback((): void => { setAgain((n) => n + 1); window.dispatchEvent(new Event("loki-hub-changed")); }, []);
   const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ open: id, at: id ? at ?? null : null }), []);
-  return <><div className="lk-pad lk-nobot"><PageHead title="Live" /></div><DeploysView repos={repos && filter ? repos.filter((r) => isNamed(r, filter)) : repos} err={err} onRetry={retry} noPlace={filter ? noPlace.filter((n) => isNamed(n, filter)) : noPlace} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
+  return <><div className="lk-pad lk-nobot"><PageHead title="Live" /></div><DeploysView filter={filter} repos={repos && filter ? repos.filter((r) => isNamed(r, filter)) : repos} err={err} onRetry={retry} noPlace={filter ? noPlace.filter((n) => isNamed(n, filter)) : noPlace} canDecide={canDecide} onDecided={decided} after={<Moved repo={filter ? repoName(filter) : undefined} />}
     tab={route.tab === "history" ? "history" : "now"} open={route.query?.["open"] ?? null} at={route.query?.["at"] ?? null} onOpen={onOpen} /></>;
 }

@@ -29,7 +29,16 @@ want="$(tr -d '\n' < VERSION)"
 D="$B/loki-ts/dist"
 missing="$(for n in loki.js $(grep -ohE 'loki-[0-9a-f]{16}\.js' "$D"/*.js | sort -u); do [ -s "$D/$n" ] && [ -s "$D/$n.map" ] || echo "$n"; done)"
 [ -z "$missing" ] && ok "fresh build wrote loki.js, every chunk named and their maps" || bad "fresh build lacks: $missing"
-grep -qF "\"$want\"" "$D"/*.js 2>/dev/null && ok "fresh dist embeds VERSION $want" || bad "fresh dist does not embed VERSION $want"
+# A dependency can contain the same version string. Ask the actual bundle
+# with an unrelated version file so a runtime fallback cannot pass either.
+printf '%s\n' '0.0.0-dist-check' >"$B/VERSION" || exit 2
+if reported="$(cd "$B" && LOKI_NO_UPDATE_CHECK=1 bun --no-install --no-env-file --config=/dev/null "$D/loki.js" version)" &&
+   [ -n "$want" ] && [ "$reported" = "Loki Mode v$want" ]; then
+    ok "fresh dist embeds VERSION $want"
+else
+    bad "fresh dist does not report its built VERSION $want"
+fi
+cp "$ROOT/VERSION" "$B/VERSION" || exit 2
 [ "$(grep -c '^// parts ' "$D/loki.js")" = 1 ] && ok "loki.js carries the hash of its chunks" || bad "loki.js has no single '// parts' line"
 cp -R "$D" "$T/first"
 (cd "$B/loki-ts" && bun run scripts/build.ts) > "$T/build.out" 2>&1 && diff -r "$T/first" "$D" > /dev/null \

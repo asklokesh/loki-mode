@@ -1,14 +1,15 @@
 // WHAT A FAILURE RESTS ON. The rule for VERIFIED (util/label_gate.ts) asks of every failing check which statement failed and which names of the change that
 // statement rests on. This module reads both: the failing cases a runner printed with the places in the test files each of them stopped at, and from those
 // places the statement, what was assigned to each of its variables, and the names of the change among them. Anything it cannot read is null, which never
-// counts. New file: check_result.ts says how a run ended; nothing else reads why one case of it failed. Pure: the caller gives it the files.
+// counts. The caller provides source text. primaryTestIndependent also checks the declared launcher against the base commit.
 import { posix } from "node:path";
-import { blankComments, CALL_DOES_NOT_FIT, caseLines, codeText, declaredNames, declaresName, type FailureClass, failureClassOf, moduleToken, proofGoPkgOn, proofReachOn, stripAnsi } from "./check_result.ts";
+import { blankComments, CALL_DOES_NOT_FIT, caseLines, codeText, declaredNames, declaresName, diffTestConfig, type FailureClass, failureClassOf, moduleToken, packageTestEntry, proofGoPkgOn, proofReachOn, stripAnsi } from "./check_result.ts";
 import { type Span, symbolSpans } from "./context_pack.ts";
 import type { Candidate } from "./label_gate.ts";
 import { type MutationProof, type MutationTest } from "./mutation_proof.ts";
 import { NO_STUB_LANGUAGE } from "./base_stubs.ts";
 import { escapeRegex } from "./regex_escape.ts";
+import { directEqualCalls } from "./python.ts";
 
 /** A place a failure stopped at: the path as the runner printed it, and a line. */
 export interface Frame { path: string; line: number }
@@ -59,6 +60,25 @@ const tapAsserted = (lines: readonly string[]): boolean => {
   const at = /^(\s*)---$/.exec(lines[0] ?? "")?.[1];
   return at !== undefined && lines.includes(`${at}code: 'ERR_ASSERTION'`) && lines.includes(`${at}name: 'AssertionError'`);
 };
+// Node includes diagnostics and compared values before the stack. A line in
+// that text can look like a frame. Only the runner's own stack names the throw.
+export function tapStack(text: string, marker?: string): Frame[] {
+  const rows = text.split("\n"), indent = /^(\s*)---$/.exec(rows[0] ?? "")?.[1];
+  if (indent === undefined) return [];
+  // A reachability probe throws its own Error after the comparison returns.
+  // Only that second run can supply a marker. A quoted message is insufficient.
+  if (marker === undefined ? !tapAsserted(rows) :
+      !marker || !rows.includes(indent + "code: 'ERR_TEST_FAILURE'") || !rows.includes(indent + "error: '" + marker + "'")) return [];
+  const start = rows.findIndex((s) => s === indent + "stack: |-" || s === indent + "stack: |");
+  if (start < 0) return [];
+  const stack: string[] = [];
+  for (let i = start + 1; i < rows.length && rows[i]!.startsWith(indent + "  "); i++) stack.push(rows[i]!);
+  // Anonymous callbacks can have a bare path instead of name (file:line:column).
+  const bare = /^\s*(?:file:\/\/)?(.+?\.[cm]?[jt]sx?):(\d+):\d+\s*$/.exec(stack[0] ?? "");
+  if (bare) return [{ path: bare[1]!, line: Number(bare[2]) }, ...framesOf(stack.slice(1))];
+  // If the first frame is unreadable, the next frame is only its caller.
+  return stack.length && framesOf([stack[0]!]).length ? framesOf(stack) : [];
+}
 /** Why one case failed: what it says of an assertion comes first, since a compared text may hold the words of any other error. */
 function caseClass(text: string): FailureClass {
   const at = /^[^\s:]+\.py:\d+: ([\w.]+)$/gm;
@@ -435,6 +455,155 @@ const moduleName = (m: string): string => m.replace(/\.[cm]?[jt]sx?$/, "").split
 const sharesModule = (f: ChangedFile, module: string): boolean => moduleToken(f.path) === moduleName(module);
 
 const MODULE_FILES = ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx", ".py", "/index.ts", "/index.js", "/__init__.py"];
+/** An unchanged test is not independent when the change supplies its expected value or
+ *  its example data. Use the same source, import and assignment readers as restsOf. In a
+ *  standalone comparison, withhold ambiguous expectations instead of inferring intent
+ *  from a helper's name or location. This never turns a red test into proof. */
+export function oldTestIndependent(test: string, o: { change: ChangeNames; files: TestFiles }, globals: ReadonlySet<string>, touched: Iterable<string> = [], program?: string): boolean {
+  const raw = o.files.read(test);
+  if (!raw || raw.length > 200_000) return false;
+  const code = codeText(raw, test), text = blankComments(raw, test);
+  const js = /\.[cm]?[jt]sx?$/.test(test), py = test.endsWith(".py"), rust = test.endsWith(".rs");
+  const bound = bindingsOf(test, text), assignments = assignmentsIn(code);
+  // A fixture is part of what the test checks, even when it lives beside the product.
+  const paths = [...touched], data = paths.filter((p) => !/\.(?:[cm]?[jt]sx?|py|go|rs)$/.test(p));
+  if (data.some((p) => p !== program && text.includes(posix.basename(p))) ||
+      data.length && /\b(?:readFile(?:Sync)?|ReadFile|read_text|read_bytes|open|include_str!|include_bytes!)\s*\(/.test(code)) return false;
+  const literal = (s: string): boolean => {
+    if (!s || s.length > 8192) return false;
+    if (py && /^(True|False|None)$/.test(s)) return true;
+    try { Bun.JSON5.parse(s); return true; } catch { return false; }
+  };
+  const altered = new Set(o.change.files.flatMap(changedValues));
+  // A Go test can read a package constant with no import, and Python can rename one.
+  if (py || test.endsWith(".go")) {
+    for (const [local, b] of bound) if (b.name && altered.has(b.name)) altered.add(local);
+    if ((code.match(WORD) ?? []).some((w) => altered.has(w))) return false;
+  }
+  // Walk assignments in the test, so a local variable cannot hide a changed input.
+  const dependsOn = (matches: (name: string) => boolean) => {
+    const seen = new Set<string>();
+    return (expression: string): boolean => {
+      const pending = [...(expression.match(WORD) ?? [])];
+      for (let name = pending.pop(); name; name = pending.pop()) {
+        if (seen.has(name)) continue;
+        if (seen.size >= 400 || matches(name)) return true;
+        seen.add(name);
+        for (const a of assignments) if (a.names.includes(name)) pending.push(...(code.slice(a.from, a.to).match(WORD) ?? []));
+      }
+      return false;
+    };
+  };
+  if (py || test.endsWith(".go") || js) {
+    // A comparison can take its expected value from an edited function, including
+    // a renamed import or a constant computed from another constant.
+    const changed = new Set([...o.change.modified, ...o.change.invented, ...altered].map(lastPart));
+    const fromChange = dependsOn((local) => {
+      const name = bound.get(local)?.name ?? local;
+      return changed.has(name) || o.change.uses.has(name) && [...changed].some((n) => usesName(o.change, name, n));
+    });
+    for (const m of code.matchAll(/(?:!==?|===?)\s*/g)) {
+      const left = text.slice(code.lastIndexOf("\n", m.index) + 1, m.index).split(/\b(?:assert|if)\b|;/).at(-1)!.trim().replace(/^\(\s*/, "");
+      if (literal(left)) continue; // assert 40 == total(8,5)
+      const from = m.index + m[0].length, right = code.slice(from, expressionEnd(code, from)).split(/\n|\s+\{|&&|\|\||\b(?:and|or)\b/)[0]!;
+      if (fromChange(right)) return false;
+    }
+  }
+  if (!js && !py && !rust) return true;
+  const constant = (source: string, sets: Assigned[], name: string): string | undefined => {
+    const found = sets.filter((a) => a.names.includes(name)), first = found[0];
+    // The declaration and assignment readers can both find the same value.
+    if (!first || found.some((a) => a.from !== first.from || a.to !== first.to)) return;
+    const value = source.slice(first.from, first.to).trim();
+    return literal(value) ? value : undefined;
+  };
+  const stable = (value: string): boolean => {
+    if (literal(value)) return true;
+    if (globals.has(value)) return !o.change.files.some((f) => /\b(?:globalThis|process\.env)\b/.test(f.head ?? ""));
+    if (!/^[\w$]+$/.test(value)) return false;
+    const b = bound.get(value);
+    if (!b) return constant(text, assignments, value) !== undefined;
+    if (!b.name || !(py || b.module.startsWith("."))) return false;
+    // A constant imported from a file with no executable setup or transitive dependency.
+    const path = py ? b.module.replace(/\./g, "/") + ".py" : posix.join(posix.dirname(test), b.module);
+    const name = escapeRegex(b.name);
+    for (const suffix of py ? [""] : MODULE_FILES) {
+      const source = o.files.read(path + suffix);
+      if (source === null) continue;
+      if (o.change.files.some((f) => f.path === path + suffix)) return false;
+      const stmt = blankComments(source, path + suffix).trim().replace(/;\s*$/, "");
+      const expr = new RegExp("^(?:" + (py ? "" : "export\\s+const\\s+|(?:module\\.)?exports\\.") + ")" + name + "\\s*=\\s*(.+)$").exec(stmt)?.[1];
+      return !!expr && literal(expr);
+    }
+    return false;
+  };
+  // Test inputs can change via a second imported value even with a constant expectation.
+  if (js) {
+    if (/\b(?:globalThis|process\.env)\b/.test(code) && o.change.files.some((f) => /\b(?:globalThis|process\.env)\b/.test(f.head ?? ""))) return false;
+    const body = code.replace(/\bimport\s+[^;"']*?\s+from\s+["'][^"']*["']|\b(?:const|let|var)\s+(?:\{[^}]*\}|[\w$]+)\s*=\s*require\s*\([^)]*\)(?:\.[\w$]+)?/g, "");
+    // An imported function can also supply a different input to another function.
+    const changedInput = dependsOn((name) => {
+      const from = bound.get(name);
+      return !!from && (from.module.startsWith(".") || o.change.files.some((f) => sharesModule(f, from.module))) && !stable(name);
+    });
+    for (const [local, b] of bound) {
+      const targets = o.change.files.filter((f) => sharesModule(f, b.module));
+      if (!targets.length && !b.module.startsWith(".")) continue;
+      const use = new RegExp("(?<![\\w$])" + escapeRegex(local) + "(?![\\w$])", "g");
+      let data = false;
+      for (const m of body.matchAll(use)) {
+        const start = m.index + local.length, call = /^\s*(?:\.[\w$]+\s*)*\(/.exec(body.slice(start));
+        if (!call) { data = true; continue; }
+        const open = start + call[0].length - 1, args = bracketed(body, open);
+        if (!args || changedInput(body.slice(open + 1, args.end))) return false;
+      }
+      if (!data) continue;
+      // An unchanged literal beside a function does not become a changed fixture.
+      for (const f of targets) {
+        const before = b.name && f.base && constant(f.base, assignmentsIn(codeText(f.base, f.path)), b.name);
+        if (!before || !b.name || !f.head || before !== constant(f.head, assignmentsIn(codeText(f.head, f.path)), b.name)) return false;
+      }
+    }
+  }
+  // The printed failure may be one of several checks on the same source line.
+  // Read complete argument lists, ignoring commas in nested calls, comments and strings.
+  for (const m of code.matchAll(/\b(assert_eq!|assert(?:\.strict)?\.(?:not)?(?:deep)?(?:strict)?equal|assert\.(?:doesNotMatch|match)|assert(?:Equal|NotEqual|AlmostEqual|ListEqual|DictEqual|SetEqual)|to(?:Be|Equal|StrictEqual|MatchObject|Contain|HaveLength|Match|BeCloseTo|BeGreaterThan|BeLessThan))\s*\(/gi)) {
+    const part = bracketed(code, m.index + m[0].length - 1)?.parts[m[1]!.startsWith("to") ? 0 : 1];
+    if (part && stable(text.slice(part[0], part[1]).trim())) continue;
+    // unittest accepts the literal on either side. For the reverse order, the
+    // entire file must compare literals to one changed function on fixed inputs.
+    const f = o.change.files[0];
+    if (!py || m[1] !== "assertEqual" || paths.length !== 1 || f?.path !== paths[0] ||
+        !f?.base || !f.head || f.base.length > 200_000 || f.head.length > 200_000) return false;
+    // A local runner hook can replace the comparator even in a pristine file.
+    for (let dir = posix.dirname(test); ; dir = posix.dirname(dir)) {
+      if (["conftest.py", "unittest.py", "unittest/__init__.py"].some((p) => o.files.read(posix.join(dir, p)) !== null)) return false;
+      if (dir === posix.dirname(dir)) break;
+    }
+    return directEqualCalls(raw, f.path, f.base, f.head).some((name) => o.change.modified.includes(name));
+  }
+  return true;
+}
+/** The engine can reach old tests without the standalone package gate. Check a
+ *  declared JS launcher against the base before accepting any data it supplied. */
+export function primaryTestIndependent(test: string, o: { change: ChangeNames; files: TestFiles }, touched: ReadonlySet<string>, root: string, baseSha: string, runner: string, program?: string): boolean {
+  let globals: ReadonlySet<string> = new Set();
+  if (/\.[cm]?[jt]sx?$/.test(test)) {
+    if (touched.has("package.json") || touched.has("bunfig.toml")) return false;
+    const pkg = o.files.read("package.json");
+    if (pkg !== null) {
+      try {
+        const entry = packageTestEntry(JSON.parse(pkg).scripts);
+        if (entry.hooks) return false;
+        if (entry.script) {
+          const tool = /^(node|bun)$/.test(runner) ? runner + "-test" : runner;
+          globals = diffTestConfig(root, baseSha, [...touched], tool).globals;
+        }
+      } catch { return false; }
+    }
+  }
+  return oldTestIndependent(test, o, globals, touched, program);
+}
 /** The kept names a function of a file the change left alone uses by name: a check of that caller is a check of what it calls. One step, never a guess. */
 function throughCaller(reader: Reader, near: string, name: string, c: ChangeNames): string[] {
   const src = MODULE_FILES.map((x) => reader.source(near + x)).find((x) => x !== null && !c.files.some((f) => f.path === x.path)), at = src ? declared(src, name) : null;
@@ -593,6 +762,53 @@ export type Reach = (text: string, test: string) => string[];
 const HELD_CASES = 8, HELD_TEXT = 400, held = (t: string): string => (t.length > HELD_TEXT ? `${t.slice(0, HELD_TEXT)} ...` : t);
 /** A name is missing, and every missing one is a name of the task, of the base commit or of the change. Anything else that is missing says nothing of the change. */
 const onlyKnownMissing = (c: ChangeNames, text: string): boolean => { const m = missingNames(text); return m.length > 0 && m.every((n) => askedFor(c, n) !== null); };
+/** A one-argument helper can be the comparison itself. Require its exact
+ *  declaration at the throw site and a direct call with the product's result.
+ *  This never relies on what someone chose to call the helper or its input. */
+function forwardsResult(src: Source, line: number, call: string, change: ChangeNames): boolean {
+  const nodes = src.spans.filter((n) => !n.container && n.start < line && line <= n.end);
+  if (nodes.length !== 1 || change.files.length !== 1) return false;
+  const fn = nodes[0]!, body = src.raw.slice(fn.start - 1, fn.end).join("\n"), py = src.path.endsWith(".py");
+  const check = (py
+    ? /^\s*def\s+(\w+)\s*\(\s*self\s*,\s*(\w+)\s*\)\s*:\s*self\.assertEqual\s*\(\s*\2\s*,\s*([^\n]+)\)\s*$/
+    : /^\s*function\s+([\w$]+)\s*\(\s*([\w$]+)\s*\)\s*\{\s*assert\.strictEqual\s*\(\s*\2\s*,\s*([^\n]+)\)\s*;?\s*\}\s*$/).exec(body);
+  const invoked = /^\s*(self\.)?([\w$]+)\s*\(\s*([\w$]+)\s*\(([^\n]*)\)\s*\)\s*;?\s*$/.exec(call);
+  if (!check || !invoked || !!invoked[1] !== py || check[1] !== invoked[2] || lastPart(fn.name) !== check[1]) return false;
+  const input = src.bound.get(invoked[3]!), changed = change.files[0]!;
+  if (!input?.name || !change.modified.includes(input.name) || !changed.base || !changed.head) return false;
+  if (py) {
+    const owner = src.spans.find((s) => s.container && s.start < fn.start && s.end >= fn.end);
+    if (!owner || !/^\s*class\s+\w+\s*\(\s*unittest\.TestCase\s*\)\s*:/.test(src.code[owner.start - 1]!) ||
+        src.bound.get("unittest")?.module !== "unittest") return false;
+  } else if (!input.module.startsWith(".") || !/^(?:node:)?assert(?:\/strict)?$/.test(src.bound.get("assert")?.module ?? "")) return false;
+  if ((py ? input.module.replaceAll(".", "/") + ".py" : posix.join(posix.dirname(src.path), input.module)) !== changed.path) return false;
+  // Accept only fixed strings and numbers. Never evaluate the supplied source.
+  try {
+    const args: unknown[] = JSON.parse("[" + invoked[4] + "]");
+    return args.length > 0 && [...args, JSON.parse(check[3]!)].every((v) => typeof v === "string" || Number.isFinite(v));
+  } catch { return false; }
+}
+/** Python lists the throw last, Node first. A product error evaluating an
+ *  argument is not a test failure. Even in the same file, an assertion in a
+ *  diagnostic can prevent the comparison at its caller from ever running. */
+function testOrigin(runner: string, test: string, frames: readonly Frame[], files: TestFiles, change: ChangeNames): boolean {
+  const local = (f: Frame): boolean => f.path.replace(/^\.\//, "") === test || (posix.isAbsolute(f.path) && f.path.endsWith("/" + test));
+  const stack = runner === "node" ? [...frames].reverse() : frames;
+  const origin = stack.at(-1);
+  if (!origin || !local(origin)) return false;
+  const callers = stack.slice(0, -1).filter(local);
+  if (!callers.length) return true;
+  const src = new Reader(test, files).source(test);
+  if (!src) return false;
+  for (const f of callers) {
+    if (f.line < 1 || f.line > src.code.length) return false;
+    const [a, b] = statementOf(src, f.line, ...regionOf(src, f.line)).own;
+    if (a <= origin.line && origin.line <= b) continue; // e.g. an inline forEach callback
+    if (/\bassert(?:[A-Z]\w*)?\b/.test(src.code.slice(a - 1, b).join(" ")) &&
+        !(stack.length === 2 && forwardsResult(src, origin.line, src.raw.slice(a - 1, b).join("\n"), change))) return false;
+  }
+  return true;
+}
 /** One check per failing case of the test files `mp` ran on the base commit, each with its statement and what that rests on. A file that passed there gives one check that says so. The cases that name nothing of the change keep kept_lines_ran null: the caller measures them. */
 export function testCandidates(o: { mp: MutationProof; tests: readonly MutationTest[]; reading: Candidate["reading"]; author: Candidate["author"]; change: ChangeNames; files: TestFiles; reaches: Reach }): (Candidate & { test: string; name: string })[] {
   return o.tests.flatMap(({ runner, path: test }) => {
@@ -608,8 +824,12 @@ export function testCandidates(o: { mp: MutationProof; tests: readonly MutationT
       return on.passed || (red.length > 0 && red.every((x) => x.id !== "") && id !== "" && same.every((x) => later(c!, x))) ? "pass" : "not there";
     };
     const make = (c: FailingCase | null, before: Candidate["before"], standin: Candidate["standin"]): Candidate & { test: string; name: string } => {
-      const r = c === null ? { statement: null, rests_on: null } : restsOf({ test, places: c.frames, said: c.text, change: o.change, files: o.files, reaches: o.reaches, own: o.author === "change" });
+      const old = o.author === "old" && before === "assertion";
+      const places = old && runner === "node" ? tapStack(c?.text ?? "") : c?.frames ?? [];
+      const r = c === null ? { statement: null, rests_on: null } : restsOf({ test, places, said: c.text, change: o.change, files: o.files, reaches: o.reaches, own: o.author === "change" });
       const text = r.statement === null ? null : { ...r.statement, text: held(r.statement.text) };
+      if (old && (runner === "pytest" || runner === "unittest" || runner === "node") &&
+          (!r.statement || !testOrigin(runner, test, places, o.files, o.change))) before = "crash";
       if (before === "missing name" && !onlyKnownMissing(o.change, c?.text ?? "")) before = "crash";
       return { id: c === null || c.id === "" ? test : `${test} > ${c.id}`, reading: o.reading, author: o.author, before, standin, after: there(c), statement: text, rests_on: r.rests_on, kept_lines_ran: null, test, name: c?.id ?? "" };
     };
@@ -653,11 +873,15 @@ export function stepCandidate(o: { cmd: string; args: string; what: string; outc
   if (reachCounts(test ?? "") && kept.size + aside.size === 0) for (const k of o.change.kept) if ([...used].some((n) => usesName(o.change, n, lastPart(k)))) kept.add(k);
   if (kept.size + aside.size === 0) for (const k of o.reaches(o.args, test ?? "")) kept.add(k);
   const adds = [...kept, ...invented].some((n) => addedName(o.change, n)), looked: Candidate["standin"] = o.standIn === "passes" && !adds ? "looks" : o.standIn ?? (o.author === "change" && adds ? "did not run" : "not needed");
-  const before: Candidate["before"] = o.standIn === "assertion" && (adds || o.author === "separate") ? "assertion"
-    : o.outcome === "passed without the change" ? "pass"
+  // A substitute can clarify a real failure. It cannot turn a baseline pass, a refused
+  // launcher, or an absent control into evidence that the original test failed.
+  const failed = o.outcome === "failed without the change" || o.outcome === "start failure" || o.outcome === "silent failure";
+  const before: Candidate["before"] = o.outcome === "passed without the change" ? "pass"
+    : !failed ? "not run"
+    : o.standIn === "assertion" && (adds || o.author === "separate") ? "assertion"
     : o.outcome === "failed without the change" ? (madeUp.length > 0 ? "missing name" : "assertion")
     : o.outcome === "start failure" ? (onlyKnownMissing(o.change, o.said) ? "missing name" : "crash")
-    : o.outcome === "silent failure" ? "crash" : "not run";
+    : "crash";
   return { id: `proof step: ${o.what.slice(0, 120)}`, reading: o.author === "separate" ? "separate-step" : "own-step", author: o.author, before, standin: looked, after: o.there === false ? "not there" : "pass",
     statement: r.statement !== null ? { ...r.statement, text: held(r.statement.text) } : { text: held(o.cmd), line: 1 }, rests_on: { kept: [...kept].filter((k) => !invented.has(lastPart(k))), invented: [...invented], ...(aside.size > 0 ? { beside: [...aside] } : {}) }, kept_lines_ran: null };
 }
@@ -677,6 +901,11 @@ export const heldFirst = (cs: readonly Candidate[], stands: (c: Candidate) => bo
   cover((c) => c.unasked ?? null);
   const alike = cover((c) => c.alike ?? null);
   const first = (...tests: ((c: Candidate) => boolean)[]): void => { for (const t of tests) { const c = good.find(t); if (c) { keep.add(c); return; } } };
+  const duties = new Set<string>();
+  for (const c of good) for (const o of c.obligations ?? []) {
+    const id = JSON.stringify([o.source, o.counterexample, !!o.unresolved]);
+    if (!duties.has(id)) { duties.add(id); keep.add(c); }
+  }
   first((c) => c.unentered === null);
   for (const fn of open) first((c) => !!c.left?.some((x) => x.fn === fn && x.why !== ""), (c) => !!c.left?.some((x) => x.fn === fn));
   for (const n of alike) first((c) => !!c.undecided?.includes(n));

@@ -278,7 +278,8 @@ export async function runMachine(ctx: RunContext, opts: MachineOptions = {}): Pr
   const markCap = (name: StageName): void => {
     if (capHit) return;
     capHit = true;
-    ctx.emit("cap.hit", name, { elapsed_s: elapsedS() });
+    const reason = ctx.costStop?.() ?? (ctx.clock.now() >= capAtMs ? "time" : null);
+    ctx.emit("cap.hit", name, { elapsed_s: elapsedS(), ...(reason && { reason }) });
   };
   const proveReserveS = (): number => (proveScope(ctx.provider, outputs) ? proveReserveOfS() : 0); // Q1 PROVE: 0 on every run the stage does not own, so their budgets are unchanged
   let implementBudgetS = 0; const implementLimitS = (floorS: number): number => Math.max(floorS, Math.floor(softCapS(ctx.capS) - elapsedS() - (STAGE_BUDGETS.verify.limitS ?? 0) - proveReserveS())); // leaves verify's window (and the prove stage's budget) before the soft cap

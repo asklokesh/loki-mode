@@ -4,7 +4,7 @@
 // byte for byte as before; this adapter is the interface later lanes (campaigns, delivery) call. An origin on another code host goes through that host's adapter in the stage.
 import { spawn } from "node:child_process";
 import type { AdapterResult, ClosedRow, HostAsk, HostCall, HostCan, HostRemark, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
-import { HOST_CALLS, originRefusal, signedBy } from "./adapter.ts";
+import { HOST_CALLS, githubAppId, originRefusal, signedBy } from "./adapter.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runPushPr, runReceiptStatus } from "../engine10/stages/pr.ts";
 import { ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
 
@@ -199,7 +199,13 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const r = await gh(["pr", "checks", a.change, "--repo", t.slug, "--json", "name,bucket"], t.env); // exits 8 while checks are pending and 1 when one failed; the list is still printed
       let rows: unknown; try { rows = JSON.parse(r.stdout.slice(0, 500_000)); } catch { rows = null; }
       if (!Array.isArray(rows)) return /no checks reported/i.test(r.stderr) ? { ok: true, value: { state: "none" } } : { ok: false, reason: `the checks of this pull request could not be read from GitHub (gh exit ${r.code})`, retryable: true, unsure: true };
-      const seen = (rows as { name?: unknown; bucket?: unknown }[]).filter((x) => !a.ignore?.includes(String(x.name))).map((x) => ({ name: text(x.name, 200), bucket: String(x.bucket ?? "").toLowerCase() }));
+      if (![0, 1, 8].includes(r.code) || rows.some((x) => !x || typeof x.name !== "string" || !x.name.trim() || typeof x.bucket !== "string" || !/^(pass|fail|pending|skipping|cancel)$/i.test(x.bucket))) {
+        return { ok: false, reason: "GitHub did not give a complete list of check results", retryable: true, unsure: true };
+      }
+      if ((r.code === 1 && !rows.some((x) => /^(fail|cancel)$/i.test(x.bucket))) || (r.code === 8 && !rows.some((x) => /^pending$/i.test(x.bucket)))) {
+        return { ok: false, reason: "The GitHub check results disagree with the command exit status", retryable: true, unsure: true };
+      }
+      const seen = (rows as { name: string; bucket: string }[]).filter((x) => !a.ignore?.includes(x.name) && x.bucket.toLowerCase() !== "skipping").map((x) => ({ name: text(x.name, 200), bucket: x.bucket.toLowerCase() }));
       const red = seen.filter((x) => x.bucket === "fail" || x.bucket === "cancel").map((x) => x.name);
       const running = seen.filter((x) => x.bucket === "pending").map((x) => x.name);
       return { ok: true, value: { state: seen.length === 0 ? "none" : red.length ? "red" : running.length ? "pending" : "green", red, running } };
@@ -209,20 +215,21 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
       const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "reviews"], t.env, "gh pr view");
       if (!r.ok) return r;
-      const list = (r.json as { reviews?: { author?: { login?: unknown }; state?: unknown; body?: unknown }[] }).reviews;
-      if (!Array.isArray(list)) return { ok: false, reason: "gh pr view returned no review list", retryable: true, unsure: true };
+      const list = (r.json as { reviews?: { author?: { login?: unknown }; state?: unknown; body?: unknown }[] } | null)?.reviews;
+      if (!Array.isArray(list) || list.some((v) => !v || typeof v.state !== "string" || !/^(APPROVED|CHANGES_REQUESTED|COMMENTED|PENDING|DISMISSED)$/.test(v.state) || ((v.state === "APPROVED" || v.state === "CHANGES_REQUESTED") && !text(v.author?.login, 100)))) return { ok: false, reason: "gh pr view returned an incomplete review list", retryable: true, unsure: true };
       return { ok: true, value: list.map((v) => ({ by: text(v.author?.login, 100), state: v.state === "APPROVED" ? "approved" as const : v.state === "CHANGES_REQUESTED" ? "changes" as const : "comment" as const, body: text(v.body, 20_000) })) };
     },
     async mergeState(a) {
       const t = target(a); if ("err" in t) return fail(t.err);
       if (!CHANGE.test(a.change)) return fail("the change number is not in a form Loki will send");
-      const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,headRefOid,baseRefName,mergeCommit,mergedBy,autoMergeRequest"], t.env, "gh pr view");
+      const r = await run(["pr", "view", a.change, "--repo", t.slug, "--json", "state,headRefOid,baseRefName,mergeCommit,mergedBy,autoMergeRequest,isDraft,isCrossRepository"], t.env, "gh pr view");
       if (!r.ok) return r;
-      const j = r.json as { state?: unknown; headRefOid?: unknown; baseRefName?: unknown; mergeCommit?: { oid?: unknown } | null; mergedBy?: { login?: unknown } | null; autoMergeRequest?: unknown }, st = String(j.state ?? "").toUpperCase();
+      const j = (r.json ?? {}) as { state?: unknown; headRefOid?: unknown; baseRefName?: unknown; mergeCommit?: { oid?: unknown } | null; mergedBy?: { login?: unknown } | null; autoMergeRequest?: unknown; isDraft?: unknown; isCrossRepository?: unknown }, st = String(j.state ?? "").toUpperCase();
       if (st !== "OPEN" && st !== "MERGED" && st !== "CLOSED") return { ok: false, reason: "gh pr view gave a state Loki does not know", retryable: false, unsure: true };
       return { ok: true, value: { state: st === "OPEN" ? "open" : st === "MERGED" ? "merged" : "closed", head: typeof j.headRefOid === "string" && COMMIT.test(j.headRefOid) ? j.headRefOid : null,
         merge_commit: typeof j.mergeCommit?.oid === "string" && COMMIT.test(j.mergeCommit.oid) ? j.mergeCommit.oid : null,
-        merged_by: text(j.mergedBy?.login, 100) || null, armed: j.autoMergeRequest !== null && typeof j.autoMergeRequest === "object", base: text(j.baseRefName, 200) || null } };
+        ...(typeof j.isDraft === "boolean" ? { draft: j.isDraft } : {}), ...(typeof j.isCrossRepository === "boolean" ? { fork: j.isCrossRepository } : {}),
+        merged_by: text(j.mergedBy?.login, 100) || null, armed: j.autoMergeRequest !== null && typeof j.autoMergeRequest === "object", base: typeof j.baseRefName === "string" && BRANCH.test(j.baseRefName) ? j.baseRefName : null } };
     },
     /** The rules GitHub applies to the branch, and whether the repository allows auto-merge. Anything that cannot be read is unsure, never "no rules". */
     async branchRules(a) {
@@ -236,19 +243,28 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       const allow = (repo.json as { allow_auto_merge?: unknown } | null)?.allow_auto_merge;
       // 30 is one page: a full page may not be the whole list.
       if (!Array.isArray(rules.json) || rules.json.length >= 30 || typeof allow !== "boolean") return unsure("the rules of this branch could not be read in full");
-      const statuses = new Set<string>();
+      const statuses = new Set<string>(), strict = new Set<string>();
+      const sources: { context: string; integration_id: number | null }[] = [];
       let pull = false, reviews = 0;
-      for (const x of rules.json as ({ type?: unknown; parameters?: { required_status_checks?: unknown; required_approving_review_count?: unknown } } | null)[]) {
+      for (const x of rules.json as ({ type?: unknown; parameters?: { required_status_checks?: unknown; strict_required_status_checks_policy?: unknown; required_approving_review_count?: unknown } } | null)[]) {
+        if (!x || typeof x.type !== "string" || !x.type) return unsure("GitHub returned an unreadable branch rule");
         if (x?.type === "pull_request") {
           pull = true;
           const n = x.parameters?.required_approving_review_count;
-          if (typeof n === "number" && Number.isInteger(n) && n > reviews) reviews = n;
+          if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return unsure("GitHub returned an unknown number of required reviews");
+          reviews = Math.max(reviews, n);
         }
-        const checks = x?.type === "required_status_checks" ? x.parameters?.required_status_checks : null;
-        if (!Array.isArray(checks)) continue;
-        for (const c of checks as ({ context?: unknown } | null)[]) if (typeof c?.context === "string") statuses.add(text(c.context, 200));
+        if (x.type !== "required_status_checks") continue;
+        const checks = x.parameters?.required_status_checks, fresh = x.parameters?.strict_required_status_checks_policy;
+        if (!Array.isArray(checks) || (fresh !== undefined && typeof fresh !== "boolean")) return unsure("GitHub returned incomplete status requirements");
+        for (const c of checks as ({ context?: unknown; integration_id?: unknown } | null)[]) {
+          if (typeof c?.context !== "string" || !c.context.trim()) return unsure("GitHub returned an unreadable required check");
+          statuses.add(c.context);
+          sources.push({ context: c.context, integration_id: githubAppId(c.integration_id) });
+          if (fresh === true) strict.add(c.context);
+        }
       }
-      return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], pull_request: pull, required_reviews: reviews, auto_merge: allow } };
+      return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], strict_statuses: [...strict], status_sources: sources, pull_request: pull, required_reviews: reviews, auto_merge: allow } };
     },
     /** GitHub's own auto-merge, held to the head that was read. Never --admin, never a force flag, never a merge without --auto. */
     async armMerge(a) {

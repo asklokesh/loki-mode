@@ -11,7 +11,7 @@ import { holdDeployCredentials, withoutDeployCredentials } from "./credentials.t
 import { parseDeployArgs, runDeploy, runPreview } from "./deploy.ts";
 import { builtCommit } from "./gate.ts";
 import type { PreviewResult } from "./adapters/hosted_preview.ts";
-import type { WorkspaceGoal } from "../workspace/index.ts";
+import type { WorkspaceGoal, WorkspaceOptions } from "../workspace/index.ts";
 import { NC, RED } from "./record.ts";
 
 export interface FrontArgs {
@@ -21,7 +21,7 @@ export interface FrontArgs {
 export interface FrontDeps {
   /** The start without the front flags. Gets the environment the build and its check sessions run in. */
   build(rest: string[], env: NodeJS.ProcessEnv): Promise<number>;
-  workspace(name: string, brief: string): Promise<{ rc: number; goal: WorkspaceGoal | null }>;
+  workspace(name: string, brief: string, options: WorkspaceOptions): Promise<{ rc: number; goal: WorkspaceGoal | null }>;
   deploy(args: string[]): Promise<number>;
   /** The live preview step. Its `url` is the live address: what proves the app's lines again on the live link takes it from here.
    *  `build`: the commit to show, or when the build began (its newest run then names the commit). */
@@ -31,28 +31,27 @@ export interface FrontDeps {
 
 /** True when the start line carries a front-end flag. */
 export function hasFrontFlag(args: readonly string[]): boolean {
-  return args.some((a) => a === "--workspace" || a === "--deploy" || /^--(workspace|health-url|health-match|destination|domain)=/.test(a) || ["--health-url", "--health-match", "--auto-rollback", "--destination", "--canary", "--domain"].includes(a));
+  return (args.includes("--") ? args.slice(0, args.indexOf("--")) : args).some((a) => a === "--workspace" || a === "--deploy" || /^--(workspace|health-url|health-match|destination|domain)=/.test(a) || ["--health-url", "--health-match", "--auto-rollback", "--destination", "--canary", "--domain"].includes(a));
 }
-
-const VALUE_FLAGS = new Set(["--provider", "--brief", "--budget", "--cost", "--prd", "--issue", "--isolation", "--compliance", "--max-duration", "--max-time", "--log-level", "--bmad-project", "--openspec", "--mirofish-rounds", "--mirofish-timeout", "--output", "--config", "--vars", "--env-file", "--remote", "--attempts", "--mirofish-docker"]);
-const BOOL_FLAGS = new Set(["--parallel", "--allow-haiku", "--regen-prd", "--regenerate-prd", "--regen", "--fresh-prd", "--bg", "--background", "--simple", "--complex", "--github", "--no-dashboard", "--api", "--sandbox", "--skip-memory", "--yes", "-y", "--quiet", "--mirofish-bg", "--no-mirofish", "--no-plan", "--fast", "--repo-fast", "--full", "--repo-full", "--dry-run", "--no-start", "--worktree", "-w", "--pr", "--prepare-pr", "--ship", "--detach", "-d", "--help", "-h", "--resume", "--"]);
 
 const fail = (msg: string, code = 2): { error: string; code: number } => ({ error: `${RED}${msg}${NC}\n`, code });
 
 /** Splits the front-end flags out of a start line. A flag value that starts with `-` is refused. --env-file, --target and --github are deploy flags only when --deploy is on the line. */
 export function parseFront(args: readonly string[]): FrontArgs | { error: string; code: number } {
   const f: FrontArgs = { workspace: "", deploy: false, healthUrl: "", healthMatch: "", autoRollback: false, destination: "", canary: false, envFile: "", domain: "", target: "", github: false, rest: [] };
-  const depIn = args.includes("--deploy");
+  const depIn = (args.includes("--") ? args.slice(0, args.indexOf("--")) : args).includes("--deploy");
   const takes = (a: string, i: number, what: string): string | { error: string; code: number } => {
     const n = args[i + 1];
-    return n !== undefined && n !== "" && !n.startsWith("-") ? n : fail(`${a} requires ${what}`);
+    return n !== undefined && n.trim() !== "" && !n.trim().startsWith("-") ? n : fail(`${a} requires ${what}`);
   };
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
+    if (a === "--") { f.rest.push(...args.slice(i)); break; }
     const eq = a.startsWith("--") && a.includes("=") ? a.slice(0, a.indexOf("=")) : "";
     const val = eq ? a.slice(a.indexOf("=") + 1) : "";
     const set = <K extends keyof FrontArgs>(k: K, name: string, what: string): { error: string; code: number } | null => {
-      if (eq === name) { (f[k] as string) = val; return null; }
+      if (f[k]) return fail(`${name} may be given only once`);
+      if (eq === name) { if (!val.trim() || val.startsWith("-")) return fail(`${name} requires ${what}`); (f[k] as string) = val; return null; }
       const v = takes(a, i, what);
       if (typeof v !== "string") return v;
       (f[k] as string) = v; i++;
@@ -81,26 +80,6 @@ export function parseFront(args: readonly string[]): FrontArgs | { error: string
     if (f.canary && f.destination && f.destination !== "production") return fail("loki deploy --canary only applies to --destination production");
   }
   return f;
-}
-
-/** The brief of a workspace start: the --brief value, else the words that are not flags or flag values. */
-export function workspaceBrief(rest: readonly string[]): string[] | { error: string; code: number } {
-  const brief: string[] = [];
-  for (let i = 0; i < rest.length; i++) {
-    const a = rest[i]!;
-    if (a.startsWith("--brief=")) brief.push(a.slice(8));
-    else if (a === "--brief") { if (rest[i + 1] !== undefined) brief.push(rest[++i]!); }
-    else if (a === "--session-model" || a === "--max-cost") i++; // bin/loki translates --model and forwards --max-cost; a workspace start ignores both
-    else if (a.startsWith("--session-model=") || a.startsWith("--max-cost=")) continue;
-    else if (a.startsWith("-")) {
-      const name = a.split("=")[0]!;
-      if (!VALUE_FLAGS.has(name) && !BOOL_FLAGS.has(name) && name !== "--mirofish") return { error: `${RED}Unknown option: ${a}${NC}\n`, code: 64 };
-      if (a.includes("=") && a.startsWith("--")) continue;
-      if (VALUE_FLAGS.has(name)) i++;
-      else if (name === "--mirofish") { const n = rest[i + 1]; if (n && !n.startsWith("--")) i++; }
-    } else brief.push(a);
-  }
-  return brief;
 }
 
 function deployArgs(f: FrontArgs): string[] {
@@ -144,9 +123,9 @@ const spawnInherit = (cmd: string, args: string[], env: NodeJS.ProcessEnv): Prom
 export function productionDeps(): FrontDeps {
   return {
     build: (rest, env) => spawnInherit(join(REPO_ROOT, "bin", "loki"), ["start", ...rest], env),
-    workspace: async (name, brief) => {
+    workspace: async (name, brief, options) => {
       const { runWorkspaceStart } = await import("../workspace/index.ts");
-      return await runWorkspaceStart(name, brief);
+      return await runWorkspaceStart(name, brief, options);
     },
     deploy: (args) => runDeploy(args),
     preview: previewStep,
@@ -166,20 +145,38 @@ function workspaceDeployRefusal(f: FrontArgs): string | null {
  *  of each repository that a host can run. */
 async function deployGoal(f: FrontArgs, goal: WorkspaceGoal, deps: FrontDeps): Promise<number> {
   const environment = f.destination || "production";
+  const digest = goal.composite_sha256;
+  if (goal.program && !digest) { process.stderr.write("The completed program has no verified statement digest. Review the workspace before deploying.\n"); return 1; }
   if (f.target) {
-    const args = goal.program ? ["program", goal.program, "--target", f.target, "--environment", environment, "--dir", goal.home] : ["to", environment, "--target", f.target, "--commit", goal.builds[0]!.commit, "--dir", goal.home];
+    const args = goal.program ? ["program", goal.program, "--target", f.target, "--environment", environment, "--dir", goal.home, "--require-workspace-digest", "--sha256", digest!] : ["to", environment, "--target", f.target, "--commit", goal.builds[0]!.commit, "--dir", goal.home];
     const rc = await deps.deploy(args);
     if (rc !== 0) process.stderr.write(`${RED}The goal of workspace ${f.workspace} is done, but its deploy to ${environment} of ${f.target} did not finish, for the reasons above.${NC} When they are settled, run: loki deploy ${args.map((a) => (/^[\w./:@=-]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`)).join(" ")}\n`);
     return rc;
   }
   const { typeAt } = await import("./adapters/hosted_preview.ts");
-  const shown = goal.builds.filter((b) => typeAt(b.dir, b.commit) !== "");
-  if (!shown.length) { process.stderr.write(`${RED}--deploy found no repository this goal changed in workspace ${f.workspace} with a deployable project; nothing was deployed${NC}\n`); return 1; }
-  for (const b of shown) {
+  // A hosted preview has no target and never goes through deploy program. Check the same order before each handoff.
+  let shown = 0;
+  for (const b of goal.builds) {
+    if (goal.program) {
+      const { readProgramBuilds } = await import("./program_deploy.ts");
+      const checked = await readProgramBuilds(goal.home, { program: goal.program, composite_sha256: digest, require_workspace_digest: true }, process.env);
+      if (checked.phases) {
+        process.stderr.write("A phased workspace needs a named local rehearsal target with the verified starting versions. Hosted preview was not started.\n");
+        return 1;
+      }
+      if (checked.refused.length || checked.statement.steps.length !== goal.builds.length ||
+          checked.statement.steps.some((s, i) => goal.builds[i]?.commit !== s.head || goal.builds[i]?.dir !== checked.dirs.get(s.name))) {
+        process.stderr.write(`Preview stopped. ${checked.refused[0] || "The build or checkout differs from the verified program."}\n`);
+        return 1;
+      }
+    }
+    if (!typeAt(b.dir, b.commit)) continue;
+    shown++;
     process.stdout.write(`Making a preview of ${b.repo} at ${b.commit.slice(0, 12)}\n`);
     const made = await deps.preview([...deployArgs(f), "--dir", b.dir], b.commit);
     if (made.rc !== 0) { process.stderr.write(`${RED}the preview of ${b.repo} exited ${made.rc}; the repositories after it got none${NC}\n`); return made.rc; }
   }
+  if (!shown) { process.stderr.write(`${RED}--deploy found no repository this goal changed in workspace ${f.workspace} with a deployable project; nothing was deployed${NC}\n`); return 1; }
   return 0;
 }
 
@@ -195,10 +192,10 @@ export async function runFront(args: readonly string[], deps: FrontDeps = produc
   let rc = 0;
   let goal: WorkspaceGoal | null = null;
   if (f.workspace) {
-    const brief = workspaceBrief(f.rest);
-    if (!Array.isArray(brief)) { process.stderr.write(brief.error); return brief.code; }
-    if (brief.length === 0) { process.stderr.write(`${RED}loki start --workspace ${f.workspace} needs a brief or an issue ref${NC}\n`); return 2; }
-    const w = await deps.workspace(f.workspace, brief.join(" "));
+    const request = (await import("../workspace/index.ts")).workspaceRequest(f.rest);
+    if ("error" in request) { process.stderr.write(`loki start --workspace ${f.workspace} ${request.error}\n`); return request.code; }
+    if (request.options.noPr && f.github) { process.stderr.write("--no-pr cannot be combined with --github\n"); return 2; }
+    const w = await deps.workspace(f.workspace, request.brief, request.options);
     rc = w.rc; goal = w.goal;
     if (!f.deploy) return rc;
     if (rc !== 0) { process.stderr.write(`${RED}workspace exited ${rc}: not deploying${NC}\n`); return rc; }

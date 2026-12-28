@@ -18,9 +18,9 @@ holder of the owner token can do everything, and nobody else can do anything ([a
 
 | Role | Scopes it allows |
 |---|---|
-| `owner` | `runs:read`, `runs:write`, `org:read`, `work:start`, `org:admin` |
-| `admin` | `runs:read`, `runs:write`, `org:read`, `work:start`, `org:admin` |
-| `operator` | `runs:read`, `runs:write`, `org:read`, `work:start` |
+| `owner` | `runs:read`, `runs:write`, `org:read`, `work:start`, `org:admin`, `fleet:stop` |
+| `admin` | `runs:read`, `runs:write`, `org:read`, `work:start`, `org:admin`, `fleet:stop` |
+| `operator` | `runs:read`, `runs:write`, `org:read`, `work:start`, `fleet:stop` |
 | `member` | `runs:read`, `runs:write`, `org:read` |
 | `viewer` | `runs:read`, `org:read` |
 | `worker`, `intake`, `provisioner` | service tokens only: `queue:work` and `queue:stats`; `queue:enqueue`; `org:provision` |
@@ -33,6 +33,7 @@ A token's scopes are always intersected with its role's at the moment of the req
 | `runs:read` | list the organisation's runs, work, changes and queue items; read one run, its events and its live stream; the live stream of all its runs; the figures of its own organisation, and of the company for a person with a role there. For a finished run whose source is a checkout on the Control Plane's machine, the run also carries `diff_stat`: the changed file paths and their added and removed line counts, read from that checkout |
 | `runs:write` | answer the question a run of its organisation is stopped on, choose between two answers, and give a running one a direction. The run is on the Control Plane's machine, or on a runner when the Hub hands out work |
 | `work:start` | on a Hub other machines reach: start work for the organisation's repositories (it goes to the work queue) and cancel its queue items. On a loopback Hub a start is a process of that machine, so it stays the owner's |
+| `fleet:stop` | stop a run, a goal or work across the person's own organisation. This requires access to the whole organisation. Lifting a stop requires a person with `org:admin` or the Hub owner. Only the Hub owner can stop everything |
 | `org:read` | `GET /v1/whoami`, `GET /v1/org/members`, `GET /v1/org/endpoints`, `GET /v1/sessions` and `DELETE /v1/sessions/<id>` (their own sign-ins, sign out). On a Hub other machines reach, a signed-in person also asks what their organisation knows (`/v1/knowledge`, `/v1/knowledge/mcp`); who may read each source is decided there ([ARCHITECTURE.md](ARCHITECTURE.md#organisation-knowledge)) |
 | `org:admin` | the organisation's audit rows (`GET /v1/audit`, `/v1/audit/export`, `/v1/audit/streams`), its tokens (never a token or its hash), giving and taking roles (`PUT` and `DELETE /v1/org/members/<person>`), and its retention, spend caps and model endpoints |
 | `org:provision` | `/scim/v2`, nothing else |

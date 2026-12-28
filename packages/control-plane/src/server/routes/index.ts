@@ -91,6 +91,8 @@ import { registerSteer } from "./steer.ts";
 import { registerPractice } from "./practice.ts";
 
 export interface RouteCtx {
+  /** Stop route-owned timers and listeners before this app gives up its store. */
+  onClose?: (stop: () => void) => void;
   app: Hono;
   act: Hono;
   db: Db;

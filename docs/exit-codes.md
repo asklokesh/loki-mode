@@ -1,16 +1,17 @@
 # Exit codes
 
-Every code below was read from the source, not from a help text. If a command
-is absent from this page it returns only the shell defaults (0 on success,
-nonzero on failure) and you should not build a gate on anything finer.
+Interpret the code for the command you ran. A higher number does not indicate a more serious failure. For example, 5 is STALLED on the local engine and TESTED on a pull request review.
 
-## The one rule
+The engine, verification and pull request tables are generated from their exit mappings by `scripts/generate-stale-zero.sh`. An exit code alone never authorizes a merge or a deployment. Require the signed evidence, matching revisions, trusted policy and current host state.
 
-**Severity rises with the code.** `[ $rc -ge 2 ]` means "worse than the
-level-1 outcome" for every command on this page except the `loki start` run
-outcome ladder, where 6 (NOT PROVEN) is a milder result than 3, 4 and 5 and the
-only safe test is `[ $rc -eq 0 ]` for "verified". Elsewhere, a bigger number is
-never better news.
+## Local delivery checks
+
+| Command | Success | Hold or failure | Usage |
+| --- | --- | --- | --- |
+| `loki tour --delivery` | 0 after the local store walkthrough, including rollback | 1 for an incomplete walkthrough, 130 on interrupt, 143 on termination | 64 |
+| `loki deploy program ID --plan` | 0 when local checks pass | 1 for a hold or incomplete evidence | 2 |
+
+The [store example and program review](DEPLOYMENT.md#try-the-whole-flow-locally) never authorize a live change.
 
 ## Removed commands
 
@@ -37,18 +38,20 @@ into the durable contract further down.
 
 ### Run outcomes (engine10, the default engine)
 
-`loki start` on the default engine ends in exactly one outcome and exits with the code below. NOT PROVEN (the work is done but not fully proven) has its own code so a CI gate can tell it from FAILED. `[ $rc -eq 0 ]` is still the only safe test for "verified".
+This table applies to a single engine run. Usage and preflight can fail before the engine produces an outcome. A goal with multiple work orders has its own completion and hold logic.
 
-| Code | Outcome | Meaning |
-|---|---|---|
-| 0 | VERIFIED, ALREADY_SATISFIED | Done and proven (or nothing to change) |
-| 1 | FAILED | The run failed, or its event log was modified |
-| 2 | (preflight) | Usage, missing provider CLI or not a repository, before any spend |
-| 3 | BUDGET_STOP | A cost or time cap ended the run |
-| 4 | BLOCKED | Contradictory spec (SPEC_CONFLICT) |
-| 5 | STALLED | A fix round left the same failures, so fixing stopped |
-| 6 | NOT PROVEN, TESTED | Done, with things left. TESTED: every line asked for has a check that passed, and only a few items wait for a person |
-| 130 | CANCELLED (printed as Stopped) | SIGINT or SIGTERM during a run (143 for SIGTERM) |
+<!-- generated:run-exits -->
+| Engine outcome | Default | Durable state | Next step |
+|---|---|---|---|
+| VERIFIED | 0 | 0 | Check the signed result, target and merge policy for this head. |
+| ALREADY_SATISFIED | 0 | 0 | The behavior was already present. There may be no change to merge. |
+| FAILED | 1 | 20 | Inspect the failing check or event log before retrying. |
+| NOT_PROVEN | 6 | 20 | Read what is left. A TESTED label also uses this code. |
+| BUDGET_STOP | 3 | 20 | Review the time or cost limit before continuing. |
+| BLOCKED | 4 | 20 | Resolve the conflicting requirements. |
+| STALLED | 5 | 20 | The same failures remain after a fix. Investigate before retrying. |
+| CANCELLED | 130 | 130 | Inspect the last event and resume state. SIGTERM returns 143. |
+<!-- /generated:run-exits -->
 
 The run prints the outcome on its `Outcome:` line, then four lines: what is done, what is left, whose turn it is and the one next step. The same
 four lines are on the pull request, on the issue and in `loki status`. `.loki/runs/<run>/result.json` holds them for a script (`label`, `left`,
@@ -58,27 +61,11 @@ A gate that treated every nonzero code as failure keeps working. A gate that tes
 
 ### With `LOKI_DURABLE_STATE=1` (the platform contract)
 
-Written for a Kubernetes Job, an ECS task, or a systemd unit that has to decide
-whether retrying is worth anything. The distinction it draws is **will running
-this again produce a different result**.
+Use the durable column for jobs that must distinguish a terminal result from an infrastructure interruption. A retry with unchanged inputs will not resolve a deterministic hold. Check setup and argument errors before retrying other nonzero exits. A cancelled run keeps its signal code.
 
-With `LOKI_DURABLE_STATE=1` a run that ends FAILED, NOT PROVEN, BUDGET_STOP,
-BLOCKED (spec conflict) or STALLED exits **20** instead of 1, 6, 3, 4 or 5
-(`exitCodeOf`, `loki-ts/src/engine10/output.ts`); VERIFIED and
-ALREADY_SATISFIED still exit 0, and a signal cancel (130, or 143 for SIGTERM)
-keeps its code.
+### Workspace and program goals
 
-| Code | Meaning | Should the platform retry? |
-|---|---|---|
-| 0 | VERIFIED or ALREADY_SATISFIED | No. It is done. |
-| 20 | FAILED, NOT PROVEN, BUDGET_STOP, BLOCKED or STALLED | **No.** The same inputs end the same way; a retry only spends money to arrive here again. |
-| 130, 143 | Cancelled by a signal | Your call: a person or the platform stopped it. |
-| any other nonzero | Crash (SIGKILL, eviction, node loss) | Yes. |
-
-A cap reached (BUDGET_STOP) sits with the failures deliberately: inside a Job
-there is no human to raise the cap, so a build stopped mid-work must not read
-as a success. Exit 0 means VERIFIED or ALREADY_SATISFIED. Without the variable
-the ladder above is unchanged.
+A workspace command can stop before a worker runs. Invalid workspace settings return 2. A held program can return 130, including when a shared budget cannot be accounted for. Read the program record and its stop reason before interpreting this as a signal. A goal with no qualifying result cannot advance to deployment. See [Workspaces](WORKSPACES.md).
 
 Helm wires this up for you: `worker.exitCodes.terminalFailure` (default 20)
 feeds the Job's `podFailurePolicy`, so a deterministic failure fails the Job
@@ -96,128 +83,160 @@ A run or a queue item ends in one of five ways. The ending is decided by rule fr
 | held | Held. A person is needed. | Waits, never leased, until a person runs `loki queue unhold <item>`. Causes: access refused (401, 403, 404), an expired login, lost three times with no new checkpoint, 24 hours of not now. | No |
 | unknown | Loki cannot tell whether something it sent arrived. A person needs to look. | Held with the cause unknown act. | No |
 
-What stays as it was: the `loki start` run outcome ladder (0, 1, 3, 4, 5, 6, 130), `LOKI_DURABLE_STATE=1` and its 20, and 2 for usage errors, a missing provider CLI and a folder that is not a repository.
+`loki queue work --once` returns 75 when it hands an item back for a later
+attempt and 77 when it holds one for a person. `loki start` keeps the engine
+codes above. Its setup refusals use 2 and usage errors can return 64.
 
-What is new, for `loki queue work --once` only: 75 when the item was handed back for not now, 77 when it was held. 2 is no longer used for an item that was handed back. `loki start` keeps its ladder: no return of 2 in `loki start` stands for a not-now or held cause (they are all usage or preflight refusals), so 75 and 77 are not used there yet.
+## `loki resume`
+
+A successful request to release a pause does not establish that the work passed verification. When the engine recovers an interrupted run, check its exit status and the signed result separately.
+
+- Use the complete run ID to select one job. Reserve the bare command for the current session.
+- If the run has already finished or reached publication, `loki start --resume RUN_ID --no-pr` refuses to publish it. A normal resume can retry a previously requested pull request. Check the original request before resuming.
+- Supplying a replacement `--spec` is a usage error (2). Start a new run to change the request.
+- A missing or changed specification snapshot prevents recovery (4). Review the saved work before starting again. Do not clear someone else's pause to get past this refusal.
 
 ## `loki quick`
 
-| Code | Meaning |
-|---|---|
-| 0 | The run completed and its diff did not weaken the tests |
-| 3 | The diff weakened the tests (a skip marker added in a test file, a test runner config changed, or an existing test file deleted or renamed). The receipt headline is NOT VERIFIED and names what was weakened, for example `NOT VERIFIED (tests weakened: skip added in sum.test.js)` |
-| 2 | Not a git repository (engine10 preflight, before any spend), or a missing provider CLI |
-| 64 | Usage error: no task description, or an unknown leading `--option` (from 11.5.0; before that it was taken as task text and started a paid run) |
-| other nonzero | The run itself failed; this code is passed through unchanged (a 6 means NOT PROVEN, see the `loki start` run outcomes table) |
-
-`loki quick` has no `--json` flag; its structured result is `loki status --json`.
-
-Code 3 only ever raises an exit of 0, in quiet and `--verbose` modes alike;
-it never lowers another nonzero code. Edited assertion lines are disclosed in
-the receipt (`tests_integrity:assertions_edited`) and keep exit 0. A NOT VERIFIED
-headline caused by unproven gates alone also keeps exit 0. The signal is the
-`tests_integrity` item in the proof's `honesty.degraded`, not the headline text.
+A task passed to `loki quick` uses the [engine outcome table](#run-outcomes-engine10-the-default-engine)
+with pull request creation disabled. The standard and durable columns both apply.
+Missing task text exits 64 when there is no run to resume. Use `loki status --json`
+to inspect the run.
 
 ## `loki verify`
 
-| Code | Verdict |
+Choose the form that answers your question. These commands keep their own exit
+codes even with `LOKI_DURABLE_STATE=1`.
+
+| Invocation | What Loki checks |
 |---|---|
-| 0 | VERIFIED |
-| 1 | CONCERNS (findings below the block threshold, or inconclusive evidence) |
-| 2 | BLOCKED (findings at or above the block threshold), or not a git directory |
-| 3 | Verifier error: it could not complete, and never silently passes (also an empty diff) |
-| 64 | Usage error: unknown option or unexpected argument |
+| `loki verify` | The newest Loki 10 run receipt, including a recorded worktree run. If there is no run, the current change. |
+| `loki verify --base REF --json` | The committed diff from the merge base to HEAD. Use `--base` for a branch named `e10-...`. |
+| `loki verify --json` | The current change, even when a run exists. |
+| `loki verify e10-ID --json` | The named run receipt. Moving `--json` before the ID has the same effect. |
+| `loki verify path/to/receipt.json` | A receipt file. Use `./NAME` to select a file named like a run, or `--` before a path starting with a dash. |
+| `loki verify --fast [ROOT] --json` | A local scan of files under the selected root. |
+| `loki verify <PR URL>` | The [pull request verifier](#loki-verify-pr-and-loki-start-pr-url). |
 
-`loki verify` has no `--json` flag. `loki status --json` schema: `schemas/status-result.schema.json`.
+<!-- generated:verify-exits -->
+### Change verification
 
-Code 3 matters more than it looks. A verifier that cannot run is not a pass,
-so `[ $rc -eq 0 ]` is the only safe test for "verified" -- `[ $rc -ne 2 ]`
-would treat a broken verifier as acceptable.
+| Code | Meaning |
+|---|---|
+| 0 | VERIFIED for the checked diff. |
+| 1 | CONCERNS from a below-threshold finding, unresolved base or inconclusive evidence. |
+| 2 | BLOCKED by a finding, or outside a Git repository. |
+| 3 | No changes against the resolved base, or verification could not finish. |
+| 64 | Unknown option, missing value or extra argument. |
 
-### UNSIGNED receipts (D47)
+### Run receipt verification
 
-An UNSIGNED receipt (no attestation, so its integrity is not attested) is never
-a pass, on either engine, with or without a local key. A stripped receipt must
-not rank above UNCHECKED.
-
-| Engine | UNSIGNED without the flag | With `--allow-unsigned` or `LOKI_VERIFY_ALLOW_UNSIGNED=1` |
-|---|---|---|
-| Engine10 (`loki-ts`, `verify_cmd.ts`) | exit 3, `attestation: UNSIGNED, integrity not attested; refusing (pass --allow-unsigned to accept)` | exit 0, `attestation: UNSIGNED (accepted by --allow-unsigned; integrity not attested)` |
-
-### `loki verify` on a change
-
-`loki verify` with a base ref, `--fast`, `--json` or another flag of its own
-(`loki-ts/src/verify`) checks the diff in front of it, not a run's receipt, and its banner
-says `receipt: not checked by this verifier (a run's receipt is checked by: loki
-verify <run id>)`. A Loki 10 run receipt is checked by `loki verify <run-id>`
-(`--pubkey FILE` checks it against the signer's public key).
-
-`loki verify [run-id] --label-version 2` measures a finished run by the stronger label definition and changes no
-label: 0 measured, whatever it reads, 2 usage, 3 nothing to measure, 66 no such run (`docs/PROOF-PASSPORT.md`).
-
-Engine10 `loki verify [run-id]` exits: 0 verified, 1 tampered, 2 unchecked,
-3 unsigned (refused), 4 run outcome not verified (a sealed receipt of a FAILED or
-otherwise unverified run), 66 no runs. The outcome check runs before the UNSIGNED
-branch, so the flag never changes exit 4, TAMPERED or UNCHECKED,
-and verify never creates a signing key.
-
-`loki verify --pubkey FILE <receipt.json|run-id>` (v10 only) checks the signature
-against the supplied Ed25519 public key (JWK from `loki keys export`, or PEM) and
-never the local JWKS. Exits: 0 VERIFIED, 1 TAMPERED, 2 UNCHECKED (kid does not
-match the key, or the key file is unusable), 3 UNSIGNED (a receipt with no
-signature is refused even with `--allow-unsigned`, because the caller asked for a
-signature check), 4 run outcome not verified (checked before UNSIGNED).
-
-`loki verify <run-id|receipt.json> --export-dsse` (v10 only) exits 0 after
-printing the envelope, 1 TAMPERED, an envelope given as input, or an envelope
-under a run id whose `predicate.run_id` differs, 2 UNSIGNED, UNCHECKED or an
-unreadable receipt, 4 a verified receipt whose run outcome is not VERIFIED or
-ALREADY_SATISFIED, 66 no signing key (or no runs). Refusals print nothing on stdout.
-
-`loki verify <run-id> --require-exogenous` (or `LOKI_VERIFY_REQUIRE_EXOGENOUS=1`, v10 only) prints an `agent-independent: k of n passing checks` line for a VERIFIED receipt and exits 4 when k is 0 or the receipt records no check provenance. TAMPERED, UNCHECKED and UNSIGNED verdicts are unchanged.
-`--pubkey` may come before or after the run-id and may be written `--pubkey=FILE`; `--pubkey` with no file or an empty `--pubkey=`, a repeated `--pubkey`, an unknown option, or more than one run-id exits 2.
-
-An early draft spec listed `1=BLOCKED, 2=CONCERNS`. That ordering was rejected:
-it is not used anywhere, it has no consumers, and it inverts the
-severity-rises-with-the-code rule that every other command follows.
-
-### Contract enforced from v11.4.0
-
-This is a deliberate contract change for the 11.4.0 minor release. Three inputs
-that used to return a misleading code now return the table's value:
-
-| Input | Command | Exit | Note |
-|---|---|---|---|
-| Empty diff (a repo with no changes vs base) | `loki verify` | 3 | Nothing to check is a verifier error, never a pass. VERDICT line still reads CONCERNS. |
-| Not a git directory | `loki verify` | 2 | Could not check. VERDICT line still reads CONCERNS. |
-| Unknown option or unexpected argument | `loki verify --no-such-flag` | 64 | Usage error, as in `receipt verify`. |
-
-A real finding keeps precedence: an empty diff that also carries a below-threshold
-finding (for example spec drift) still exits 1, and a blocking finding still exits 2.
-CI gates that tested `[ $rc -eq 1 ]` for these inputs must move to `[ $rc -ne 0 ]`.
+| Code | Meaning |
+|---|---|
+| 0 | The integrity and run outcome checks passed, or an unsigned receipt was explicitly accepted. |
+| 1 | TAMPERED. Inspect the receipt, signed files and event log. |
+| 2 | UNCHECKED, including a named run with no receipt. Invalid receipt arguments also use this code. |
+| 3 | UNSIGNED and refused. |
+| 4 | The run outcome or the required independent evidence did not qualify. |
+| 66 | No latest run exists for a receipt option without a target. |
 
 ### `loki verify --fast`
 
 | Code | Meaning |
 |---|---|
-| 0 | PASS: files were scanned and nothing blocking was found |
-| 1 | FAIL: a blocking finding |
-| 2 | The root directory does not exist |
-| 3 | INCONCLUSIVE: nothing was scanned (0 files) |
-| 64 | Unknown option (`--path DIR` and `--help` are supported; `--help` exits 0) |
+| 0 | PASS. Files were scanned with no blocking finding. |
+| 1 | FAIL. At least one blocking finding. |
+| 2 | The scan root is missing or is not a directory. |
+| 3 | INCONCLUSIVE. No files were scanned. |
+| 64 | Unsupported option or invalid arguments. |
+<!-- /generated:verify-exits -->
+
+### Reading the result
+
+For a change, `--json` writes the evidence document to stdout and the human
+summary to stderr. Read `verdict` and `exit_code` together. An empty diff normally
+returns CONCERNS with exit 3. A finding takes precedence and can return 1 or 2.
+`--check-fresh` reads the saved evidence and returns 0 for fresh, 2 for stale
+and 3 if freshness cannot be checked. Freshness checks the local base and head
+commits and requires a clean checkout both during grading and now. Recheck
+older reports that lack `subject.base_sha`. A fresh report can still describe a
+failed change. `--check-fresh` does not contact a host or rerun the tests.
+
+For a local comparison, use `loki verify --base main --no-llm --explain` from
+a clean checkout. Use the branch the change targets in place of `main`. The
+`proof_search` counts describe which related test files Loki considered for
+independent proof. It considers up to four groups of eight unchanged files and
+starts another group only while proof is missing and the first minute has not
+elapsed. A running group can finish later. It considers up to 20 added or
+edited test files separately. A test supplied with the fix cannot establish
+independent proof. Check that the original failing case ran and passed. A
+passing file can hide a skipped or replaced case. A change to inputs, expected
+answers or test setup can invalidate the comparison even if the test file
+itself is unchanged. Loki checks supported runner output and dependencies it
+can identify. It cannot establish that arbitrary test programs are independent.
+The project's own test command may require installed dependencies even when
+no model is used.
+
+`--fast --json` emits a separate scan result
+with `verdict`, file counts and findings.
+
+For a run, `--json` reports `run_id`, `verdict` and `exit_code` when a receipt
+verdict is available. An explicit missing run returns UNCHECKED and exits 2.
+A receipt-only option such as `--allow-unsigned` or `--export-dsse` without a
+target asks for the newest run and exits 66 if there is none. Errors before a
+verdict may leave stdout empty.
+
+### Receipt options
+
+- `--pubkey FILE` or `--pubkey=FILE` checks the signature against the supplied
+  Ed25519 JWK or PEM key. Missing, repeated or unusable keys exit 2.
+- `--allow-unsigned` or `LOKI_VERIFY_ALLOW_UNSIGNED=1` explicitly accepts an
+  intact unsigned receipt with a qualifying run outcome. It provides no proof of
+  signature. With `--pubkey` an unsigned receipt still exits 3. An unsuccessful
+  run still exits 4. Tampered or unchecked results never pass.
+- `--require-exogenous` or `LOKI_VERIFY_REQUIRE_EXOGENOUS=1` checks who supplied
+  a passing check. An unrelated pre-existing test can satisfy it. A qualifying
+  receipt with no such evidence exits 4.
+- For a stronger check, set `LOKI_RECORD_PRIOR_TEST=1` when starting a run, then
+  use `loki verify RUN_ID --require-prior-test`. The run can spend extra time
+  comparing unchanged tests against the base and the exact change. Verification
+  reads the signed result without running project code. It requires a matching
+  named test whose assertion failed before the fix and passed afterward.
+  One case can miss other inputs or requirements. For example, a reservation
+  test with four units cannot rule out a bug that only affects larger orders.
+  This option applies to a single signed run. Missing or unsupported comparisons
+  hold an otherwise qualifying receipt with exit 4. Existing receipts keep
+  their ordinary verdict. The option grants no permission to merge or deploy.
+- To ask for one existing test to be fixed, use its exact name as the whole
+  task, for example `loki start '[check: calc.test.ts > prior order]' --no-pr`.
+  Use one line with a relative path and the full case name. The link accepts
+  one case without commas or brackets. The matching test must be unchanged,
+  fail on an assertion on the base commit and pass on the verified change.
+  Loki records that case in the signed receipt. For this single request the
+  comparison can supply the evidence if the independent session left no proof
+  script. Other requirements, a failed script and review findings still hold.
+- `--export-dsse` prints a signed envelope on success. It exits 1 for tampering
+  or an envelope supplied as input, 2 for unreadable, unchecked or unsigned
+  input, 4 for an ineligible outcome and 66 for a missing signing key or
+  missing latest run. Refusals leave stdout empty.
+- `--label-version 2` measures the stronger label without changing the run.
+  Exit 0 means measurement completed, regardless of the measured label.
+  Usage exits 2, nothing to measure exits 3 and a missing run exits 66.
 
 ## `loki verify-pr` (and `loki start <PR url>`)
 
 `loki verify-pr` has its own codes, and `loki start <PR url>` returns them unchanged (it runs verify-pr, not the engine, so
 the run outcome table above does not apply). Details: [verify-pr.md](verify-pr.md).
 
-| Code | Result | Meaning |
+<!-- generated:pr-exits -->
+| Code | Result | Next step |
 |---|---|---|
-| 0 | VERIFIED | A Check line from a trusted linked issue fails on base and passes on the pull request with tests the pull request did not write or change, and the suites pass or fail only as on base |
-| 5 | TESTED | No such independent proof; the pull request's own tests fail on base and pass on head (not independent proof) |
-| 2 | NOT PROVEN, blocked | Usage error, or Loki could not run the checks (no Docker, image, install); no verdict about the code |
-| 3 | NOT PROVEN, no proof | Nothing to run: no trusted Check line and no test file the pull request adds or changes |
-| 4 | NOT PROVEN | The checks ran and did not hold |
+| 0 | VERIFIED | Check the trusted failing example, head and target before using the result. |
+| 5 | TESTED | The change's own tests distinguish the two revisions. Supply an independent example. |
+| 2 | NOT PROVEN, blocked | Correct the invocation or restore the sandbox and try again. |
+| 3 | NOT PROVEN, no proof | Supply a trusted Check line or a test change. |
+| 4 | NOT PROVEN | The checks ran and did not establish the change. Inspect both revisions. |
+<!-- /generated:pr-exits -->
 
 `loki verify FILE --repo OWNER/NAME --branch DEFAULT_BRANCH --commit SHA` checks a signed statement of a pull request check:
 0 it holds and its label is VERIFIED, 1 it does not hold (`NOT ATTESTED`), 2 it was not checked, 4 it holds and the label is
@@ -228,23 +247,11 @@ is not a verify-pr result).
 
 ## `loki receipt verify <run-id>`
 
-`loki receipt verify <run-id>` (also `loki proof verify`) is `loki verify
-<run-id>`: it checks `.loki/runs/<run-id>/receipt.json` and passes on `loki
-verify`'s options (`--pubkey`, `--explain`, `--json`, `--max-age`,
-`--allow-unsigned`) and its codes.
-
-| Code | Meaning |
-|---|---|
-| 0 | VERIFIED: the signature, the event log and the run's own verdict all check out |
-| 1 | TAMPERED: the receipt, its event log or a sealed file changed after the seal |
-| 2 | Could not check (UNCHECKED: for example a key that cannot be found, or a receipt older than `--max-age`) |
-| 3 | UNSIGNED, refused (pass `--allow-unsigned` to accept an intact unsigned receipt) |
-| 4 | The receipt is intact but the run did not verify (its outcome was not VERIFIED or ALREADY_SATISFIED) |
-| 64 | Usage error: no run id, more than one, `-h`/`--help`, or `--jwks`/`--human` (options of the old proof pages, refused rather than ignored). Nothing was checked |
-| 66 | No receipt for that id. An old proof id gets one line saying receipts are named by run id and how to list them |
-
-64 and 66 are not verdicts: they say the question was never asked, so neither
-is a pass, and neither accuses the receipt the way 1 does.
+`loki receipt verify` and `loki proof verify` require one run ID. They use
+the [receipt verification codes](#run-receipt-verification) after locating the receipt.
+These wrappers return 66 for a missing receipt and 64 for a missing or extra ID,
+`--help`, `-h` or the retired `--jwks` and `--human` options. To inspect a
+receipt file by path, use `loki verify path/to/receipt.json`.
 
 `loki receipt chain` and `loki receipt passport` were removed with the
 legacy proof pages; each prints one line and exits 2.
@@ -334,15 +341,13 @@ or `--engine engine10` combined with a flag engine10 cannot honor) exit 2.
 
 ## Contract cases
 
-Each row below was checked against the real CLI,
-which fails if an observed code differs from the Exit column. Every case stops
-before any provider spend. An empty diff is a distinct code only for `loki verify`
-(3). `loki edit` treats it as "nothing to change" (exit 0, see above); `loki quick`,
-`loki start` and `loki run` have no empty-diff exit code, and none is asserted.
+These cases distinguish argument and setup failures from an engine outcome.
+An empty diff uses exit 3 on the change verifier. `loki quick`, `loki start`
+and `loki run` have no distinct empty-diff exit code.
 
 | Case | Command and setup | Exit | Meaning |
 |---|---|---|---|
-| `verify-empty-diff` | `loki verify` in a repo with no diff vs base | 3 | Verifier error: nothing to check is never a pass |
+| `verify-empty-diff` | `loki verify --base main` with no diff or other findings | 3 | Verifier error: nothing to check is never a pass |
 | `verify-not-git` | `loki verify` outside a git repository | 2 | Could not check |
 | `verify-unknown-flag` | `loki verify --no-such-flag` | 64 | Usage error |
 | `run-unknown-flag` | `loki run --no-such-flag` | 1 | Legacy alias keeps its pre-64 code |

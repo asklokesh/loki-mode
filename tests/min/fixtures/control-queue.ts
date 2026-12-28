@@ -616,6 +616,15 @@ await leg("C17 review S4: the default runner starts a worker's run in its own pr
   if (alive) try { process.kill(gc, "SIGKILL"); } catch { /* gone */ }
   ok(gc > 1 && !alive, `the run's own child ${gc} is ${alive ? "still running" : "gone"}`);
 });
+await leg("C17c a stop that arrived before a runner started never spawns the job", async () => {
+  const d = join(T, "c17c"), ac = new AbortController();
+  ac.abort();
+  let spawns = 0;
+  const result = await queueCmd.makeDefaultRunner(join(d, ".loki"), process.execPath)("acme/api#1", {
+    pr: false, signal: ac.signal, started: () => { spawns++; },
+  });
+  eq([spawns, result.rc, result.didWork], [0, 130, false], "refuse an already stopped job before spawning");
+});
 await leg("C17b the secrets of a worker's run come over the pipe whole, however long they are, and are not in the environment it is started with", async () => {
   // Planted defects: handTo without its EAGAIN branch (the pipe takes 8 KiB at a time on macOS: nothing can be read); splitForHandOver returns everything open.
   const d = join(T, "c17b"), key = `k-${"x".repeat(40_000)}`; mkdirSync(d, { recursive: true });
@@ -729,12 +738,12 @@ await leg("C22 review 2 item 2: the checkout lock is taken over when empty or un
   eq(ran, 1, "an old empty lock does not block");
   a.close();
 });
-const tough = (d: string) => { const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nbash -c 'trap "" TERM; echo $$ > "${d}/gc.pid"; while :; do sleep 1; done' &\nwait\n`, { mode: 0o755 }); return stub; };
+const tough = (d: string, silent = false) => { const stub = join(d, "loki-stub"); writeFileSync(stub, `#!/usr/bin/env bash\nbash -c 'trap "" TERM; echo $$ > "${d}/gc.pid"; while :; do sleep 1; done' ${silent ? ">/dev/null 2>&1 " : ""}&\nwait\n`, { mode: 0o755 }); return stub; };
 const gone = (pid: number) => { try { process.kill(pid, 0); return false; } catch { return true; } };
-await leg("C23 review 2 item 3: a grandchild that ignores SIGTERM and holds the output pipe is killed after the grace (1 s here) and the runner returns", async () => {
-  const d = join(T, "c23"); mkdirSync(d, { recursive: true });
+for (const silent of [false, true]) await leg(`C23 a grandchild that ignores SIGTERM and ${silent ? "closes" : "holds"} the output pipes stops before the runner returns`, async () => {
+  const d = join(T, silent ? "c23-quiet" : "c23"); mkdirSync(d, { recursive: true });
   const ac = new AbortController(), t0 = Date.now();
-  const p = queueCmd.makeDefaultRunner(join(d, ".loki"), tough(d))("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env, LOKI_QUEUE_KILL_GRACE_SEC: "1" } });
+  const p = queueCmd.makeDefaultRunner(join(d, ".loki"), tough(d, silent))("acme/api#1", { pr: false, signal: ac.signal, env: { ...process.env, LOKI_QUEUE_KILL_GRACE_SEC: "1" } });
   const gc = await pidIn(join(d, "gc.pid"));
   ac.abort();
   const res = await Promise.race([p, new Promise((r) => setTimeout(() => r("stuck"), 8000))]);
@@ -876,7 +885,7 @@ const camp = (db: unknown, name: string, refs: string[], o: Record<string, unkno
   eq(K.sealCampaign(db, id).status, 200, "seal");
   return id;
 };
-type DB = { query: (s: string) => { all: (...a: unknown[]) => unknown[]; get: (...a: unknown[]) => unknown } };
+type DB = { query: (s: string) => { all: (...a: unknown[]) => unknown[]; get: (...a: unknown[]) => unknown; run: (...a: unknown[]) => unknown } };
 const ci = (db: DB, id: string) => db.query("select seq, ref, state, queue_item_id, runs, last_error from campaign_items where campaign_id = ? order by seq").all(id) as { seq: number; ref: string; state: string; queue_item_id: string | null; runs: number; last_error: string | null }[];
 const openOf = (db: DB, id: string) => (db.query("select count(*) n from campaign_items ci join queue_items q on q.id = ci.queue_item_id where ci.campaign_id = ? and q.state in ('queued', 'leased')").get(id) as { n: number }).n;
 /** Lease and finish every item the queue hands out until nothing is left; returns the refs run, in order. fail(ref) true fails that one. */
@@ -901,7 +910,7 @@ await leg("K1 create, seal, start: a sealed campaign starts and the pump queues 
   eq(qi.map((q) => [q.ref, q.dedupe_key]), [["acme/api#1", `camp:${id}:0:0`], ["acme/api#2", `camp:${id}:1:0`]], "queue items");
   eq(JSON.parse(qi[0]!.request), { pr: false, campaign: id }, "request carries pr and the campaign id");
   eq((db.query("select change_id from campaign_items where seq = 0").get() as { change_id: string }).change_id, qi[0]!.change_id, "change id copied");
-  eq(db.query("select kind from actions where kind like 'campaign.%' order by id").all().map((r) => (r as { kind: string }).kind), ["campaign.create", "campaign.seal", "campaign.start"], "campaign actions rows");
+  eq(db.query("select kind from actions where kind like 'campaign.%' order by id").all().map((r: unknown) => (r as { kind: string }).kind), ["campaign.create", "campaign.seal", "campaign.start"], "campaign actions rows");
 });
 await leg("K2 idempotent create (kill-half-way at the store): a replayed create answers with the campaign, a replayed batch adds nothing, a cut create cannot start; conflicts and duplicates are 409 and say which", () => {
   const db = store(), refs = refsOf(450);
@@ -1428,7 +1437,7 @@ await leg("L2a the item time limit: unset or invalid is no limit (Infinity), a u
 });
 await leg("L2b the run token: no item limit or one past the 10-digit expiry lives 7 days; a finite user limit keeps limit plus an hour; it always verifies and always expires", () => {
   const now = new Date(Date.UTC(2026, 11, 11, 12, 0, 0)), sha = ten.ownerTokenSha256("own");
-  const expOf = (env: Record<string, string>) => { const t = queueCmd.runHubEnv({ LOKI_CONTROL_TOKEN: "own", ...env }, "q-l2b", now).LOKI_CONTROL_TOKEN as string | undefined; ok(!!t && t.startsWith("lkr_"), `a run token for ${JSON.stringify(env)}`); return { t: t!, exp: Number(t!.split(".")[1]) * 1000 }; };
+  const expOf = (env: NodeJS.ProcessEnv) => { const t = queueCmd.runHubEnv({ LOKI_CONTROL_TOKEN: "own", ...env }, "q-l2b", now).LOKI_CONTROL_TOKEN as string | undefined; ok(!!t && t.startsWith("lkr_"), `a run token for ${JSON.stringify(env)}`); return { t: t!, exp: Number(t!.split(".")[1]) * 1000 }; };
   const week = 7 * 24 * 3600_000;
   for (const env of [{}, { LOKI_QUEUE_ITEM_TIMEOUT_MIN: "1e12" }, { LOKI_QUEUE_ITEM_TIMEOUT_MIN: "x" }]) {
     const { t, exp } = expOf(env);

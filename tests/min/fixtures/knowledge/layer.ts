@@ -143,6 +143,340 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
   cell("a_star_in_a_folder_owns_only_its_own_files", first("docs/a.md") === "@acme/writers" && first("docs/deep/b.md") === "@acme/all", [first("docs/a.md"), first("docs/deep/b.md")]);
 }
 
+// ---- two api repositories, a call recorded by two trace exporters, and a breaking change ----
+{
+  const { inferEdges } = await at("workspace/select.ts");
+  const { programCalls, orderParts, stepOrder, joinCalls, unavailableCalls } = await at("knowledge/change_order.ts");
+  const { programHolds } = await at("util/composite_seal.ts");
+  const { readSources, placeItems, codeWords } = await at("wide/scope.ts");
+  const catalogue = (namespace: string, name: string, dependsOn: string[] = []) => JSON.stringify({ kind: "Component", metadata: { namespace, name }, spec: { dependsOn } }, null, 2);
+  const checkout = (name: string, files: Record<string, string>): string => {
+    const dir = repo(`graph/${name}`, files);
+    git(dir, "config", "remote.origin.url", `https://github.com/${name}.git`);
+    return dir;
+  };
+  const price = checkout("price/api", { "catalog-info.yaml": catalogue("price", "api"), "package.json": '{"name":"@price/sdk"}' });
+  const stock = checkout("stock/api", { "catalog-info.yaml": catalogue("stock", "api"), "package.json": '{"name":"@stock/sdk"}' });
+  const store = checkout("shop/store", { "catalog-info.yaml": catalogue("shop", "store", ["component:price/api"]), "package.json": '{"name":"store","dependencies":{"@price/sdk":"1"}}' });
+  const cart = checkout("shop/checkout", { "catalog-info.yaml": catalogue("shop", "checkout"), "event.ts": 'publish("order.cancelled");' });
+  const worker = checkout("shop/worker", { "listener.ts": 'on("order.cancelled");' });
+  const tools = checkout("tools/docs", { "package.json": '{"devDependencies":{"api":"2"}}', "example.ts": 'import "api";', "requirements.txt": "store\n" });
+  const roots = { "shop/store": store, "price/api": price, "stock/api": stock, "shop/checkout": cart, "shop/worker": worker, "tools/docs": tools };
+  const entries = Object.entries(roots).map(([repo, path]) => ({ repo, path }));
+  const refs = entries.map(({ repo: name, path: dir }) => ({ name, dir }));
+  const members = entries.slice(1).map(({ repo: name, path }) => ({ name, path }));
+  const suggested = inferEdges(entries, roots).proposed;
+  cell("infer_requires_a_declared_sibling_identity_in_the_right_ecosystem", suggested["shop/store"].join() === "price/api" && !suggested["tools/docs"].length, suggested);
+  const run = join(tmp, "kl", "graph-home"), env = { HOME: run, PATH: "/usr/bin:/bin" };
+  const traces = join(run, "cart.json"), other = join(run, "worker.json");
+  const ambiguous = { parent: "checkout", child: "api" }, known = { parent: "worker", child: "checkout" };
+  put(run, { "cart.json": JSON.stringify([ambiguous, ambiguous]), "worker.json": JSON.stringify({ data: [known, known] }, null, 2) });
+  const callsOf = () => programCalls(store, members, env);
+  const plain = await callsOf();
+  cell("no_optional_traces_needs_no_review", plain.length === 2 && plain.every((e: any) => e.from === "." && e.to === "price/api"), plain);
+  const opened = await openLayer(env, { create: true }), k = opened.k;
+  for (const { path } of entries) await k.sync(k.connect(path, { traces: path === cart ? traces : path === worker ? other : undefined }));
+  const m = k.map(), trace = (e: any) => e.kind === "trace", uncertain = (e: any) => e.kind === "unresolved";
+  const target = (list: any[]) => list.filter(uncertain).map((e) => e.to).sort().join();
+  cell("qualified_catalogue_references_only_join_the_right_namespace", m.edges.filter((e: any) => e.kind === "catalogue").map((e: any) => e.to).join() === "price/api" && !m.edges.some((e: any) => e.to === "stock/api"), m.edges);
+  cell("a_second_trace_export_counts_once_with_the_actual_line", m.edges.length === 3 && m.edges.some((e: any) => trace(e) && e.from === "shop/worker" && e.to === "shop/checkout" && e.line === 4), m.edges);
+  cell("ambiguous_targets_need_review_even_when_the_source_order_changes", target(m.unresolved) === "price/api,stock/api" && [refs, [...refs].reverse()].every((r) => !edgesBetween(r, { file: traces, calls: [ambiguous] }).some(trace)), m);
+  const limited = k.map({ asker: LOCAL, repos: ["shop/checkout", "stock/api"] });
+  cell("a_filtered_graph_cannot_turn_a_short_name_into_a_confirmed_call", !limited.edges.some(trace) && !JSON.stringify(limited).includes("price/api"), limited);
+  const narrow = () => k.map({ asker: LOCAL, repos: ["shop/checkout", "shop/worker"] });
+  const short = narrow();
+  put(run, { "worker.json": JSON.stringify([{ parent: "shop/worker", child: "shop/checkout" }]) });
+  const explicit = narrow();
+  cell("a_partial_graph_cannot_rule_out_hidden_catalogue_aliases", !short.edges.some(trace) && short.unresolved.some((e: any) => e.name.includes("unique aliases")) && explicit.edges.some(trace) && !JSON.stringify(explicit).includes("price/api"), [short, explicit]);
+  put(run, { "worker.json": JSON.stringify({ data: [known, known] }, null, 2) });
+  const brief = k.brief(stock, "remove the old endpoint");
+  cell("the_brief_asks_for_review_instead_of_claiming_a_caller", brief.includes("dependency needs review") && !brief.includes("caller: shop/checkout"), brief);
+  const signs = codeWords('Change "order.cancelled"'), read = readSources(k, { asker: LOCAL }, signs, null);
+  const items = await placeItems("change the event", signs, read, async () => null);
+  const placed = items.find((x: any) => x.repo === "shop/checkout");
+  cell("scope_keeps_ambiguous_evidence_out_of_the_order_and_shows_why", placed.reason.includes("Ambiguous") && !placed.needs.length && items.find((x: any) => x.repo === "shop/worker").needs.join() === "shop/checkout", placed);
+  // A matching event is a reason to inspect these two repositories. It cannot choose work, supply a line of code or set a delivery order.
+  const observed = { project: "retail", topic: "order.cancelled", producer: "shop/checkout", consumer: "shop/worker",
+    producer_commit: git(cart, "rev-parse", "HEAD"), consumer_commit: git(worker, "rev-parse", "HEAD"), observed_at: new Date().toISOString() };
+  const report = (events: unknown, file = traces) => writeFileSync(file, JSON.stringify({ data: [], events }));
+  const question = "Make sure a cancelled order cannot ship after a retry";
+  const inspect = async (task: string, actor: any = { asker: LOCAL }, only: string[] | null = null) =>
+    placeItems(task, [], readSources(k, actor, [], only), async () => null);
+  const hints = (items: any[]) => items.filter((x) => x.reason.includes("possible event")).map((x) => x.repo).sort().join();
+  const held = (v: any) => !v.events?.length && v.unresolved.some((e: any) => e.name.startsWith("Event"));
+  cell("a_call_and_topic_literals_say_nothing_about_event_direction", !m.events?.length && !hints(await inspect(question)));
+  report([observed, observed]); report([observed], other);
+  const live = k.map(), owners = await inspect(question);
+  cell("each_delivery_export_counts_once_without_changing_program_order", live.events?.length === 2 && new Set(live.events.map((e: any) => e.path)).size === 2 && !live.edges.some(trace) && (await callsOf()).length === 2, live.events);
+  cell("a_plain_request_suggests_exact_roles_without_placing_work", hints(owners) === "shop/checkout,shop/worker" && owners.every((i: any) => i.place === "unsure" && !i.hits_total) &&
+    owners.find((i: any) => i.repo === observed.producer).reason.includes("event producer") && owners.find((i: any) => i.repo === observed.consumer).reason.includes("event consumer") &&
+    !hints(await inspect("Retry an order payment")), owners);
+  const limit = { asker: LOCAL, repos: [observed.producer] }, scoped = await inspect(question, limit);
+  cell("a_limited_reader_or_run_never_names_the_other_endpoint", scoped.length === 1 && !hints(scoped) && !JSON.stringify([k.map(limit), scoped]).includes(observed.consumer) &&
+    !hints(await inspect(question, { asker: LOCAL }, [observed.producer])) && !hints(await inspect(question, { asker: LOCAL, run: "nobody" })), scoped);
+  const reverse = { ...observed, producer: observed.consumer, consumer: observed.producer, producer_commit: observed.consumer_commit, consumer_commit: observed.producer_commit };
+  report([{ ...observed, project: "other" }], other);
+  const differentProject = k.map();
+  report([reverse], other);
+  cell("conflicting_projects_or_publishers_require_review", held(differentProject) && held(k.map()) && !hints(await inspect(question)));
+  report([], other);
+  const badEvent = (update: object) => { report([{ ...observed, ...update }]); return held(k.map()); };
+  cell("unknown_endpoints_and_stale_incomplete_or_future_reports_give_no_direction", [
+    { consumer: "worker" }, { consumer: "shop/absent" }, { consumer: observed.producer }, { consumer_commit: undefined },
+    { producer_commit: "0".repeat(40) }, { observed_at: "2001-01-01T00:00:00.000Z" }, { observed_at: "2099-01-01T00:00:00.000Z" },
+  ].every(badEvent));
+  report([observed]); put(worker, { "listener.ts": "on(other);" });
+  const dirty = k.map(); put(worker, { "listener.ts": 'on("order.cancelled");' });
+  cell("tracked_edits_hold_event_reports_until_the_checkout_matches", held(dirty) && k.map().events?.length === 1);
+  report([{ ...observed, topic: "order.cancelled.v2" }]);
+  cell("a_version_in_a_topic_must_also_be_in_the_request", !hints(await inspect(question)) && hints(await inspect(question + " on v2")) === "shop/checkout,shop/worker");
+  report([observed]);
+  const { recordMove } = await at("knowledge/pushes.ts");
+  const workerSource = k.store.sources().find((s: any) => s.name === observed.consumer);
+  recordMove(k.store, workerSource, "2".repeat(40));
+  const waiting = k.map();
+  recordMove(k.store, workerSource, observed.consumer_commit);
+  cell("a_pending_push_withholds_even_a_recent_delivery", held(waiting) && k.map().events?.length === 1);
+  put(run, { "cart.json": JSON.stringify([ambiguous, ambiguous]), "worker.json": JSON.stringify({ data: [known, known] }, null, 2) });
+  const storeId = m.sources.find((s: any) => s.name === "shop/store").id;
+  k.index.db.query("update indexed set declared = ? where source_id = ?").run(JSON.stringify({ services: ["store"], uses: [{ key: "service:api", path: "catalog-info.yaml", line: 1 }], provides: [] }), storeId);
+  k.index.read.clear();
+  cell("an_old_index_cannot_restore_an_unqualified_catalogue_edge", k.map().edges.some((e: any) => e.kind === "catalogue" && e.to === "price/api") && !k.map().edges.some((e: any) => e.to === "stock/api"));
+  await k.sync(k.store.sources().find((s: any) => s.id === storeId));
+  cell("a_sync_replaces_the_old_index_even_at_the_same_commit", k.index.declared(storeId)?.qualified === true);
+  opened.close();
+  const calls = await callsOf();
+  const wait = (repo: string, phase: string, evidence = calls) => orderParts([{ id: "part", repo, phase, depends_on: [] }], evidence).waits;
+  cell("a_missing_migration_and_an_ambiguous_service_give_different_holds", wait("shop/checkout", "contract")[0]?.why.includes("shop/worker") && wait("stock/api", "contract")[0]?.why.includes("Ambiguous"), calls);
+  cell("uncertainty_does_not_order_or_block_unrelated_or_additive_work", !wait("tools/docs", "contract").length && !wait("stock/api", "expand").length && stepOrder(["shop/checkout", "stock/api"], calls).join() === "shop/checkout,stock/api");
+  const why = (name: string, phase: string, evidence = calls) => programHolds({ steps: [{ name, label: "VERIFIED", proofs: [{ part: "part", phase, verdict: "VERIFIED" }] }], calls: evidence, interface_tests: [] });
+  cell("closing_rechecks_direct_and_split_removals_but_allows_additions", why("stock/api", "contract")[0]?.includes("Ambiguous") && why("stock/api~contract", "contract")[0]?.includes("Ambiguous") && !why("stock/api", "expand").length && !why("tools/docs", "contract").length);
+  const failed = unavailableCalls(members);
+  cell("a_failed_program_read_holds_only_removals_including_home", wait("stock/api", "contract", failed).length === 1 && !wait("stock/api", "expand", failed).length && why("home~contract", "contract", failed).length === 1);
+  put(run, { "cart.json": JSON.stringify([known, { parent: "checkout", child: "price/api" }]) });
+  const qualified = await callsOf();
+  cell("duplicate_events_collapse_per_export_but_distinct_files_survive_the_join", !qualified.some(uncertain) && qualified.filter(trace).length === 3 && joinCalls(qualified, qualified).filter(trace).length === 3 && qualified.some((e: any) => trace(e) && e.to === "price/api"), qualified);
+  const linked = join(run, "linked");
+  git(worker, "worktree", "add", "-q", "--detach", linked);
+  const final = await programCalls(store, members.map((r) => r.path === worker ? { ...r, path: linked } : r), env);
+  git(worker, "worktree", "remove", "--force", linked);
+  cell("a_final_worktree_keeps_its_own_connected_trace_file", final.some((e: any) => e.path === "worker.json" && e.from === "shop/worker"), final);
+  put(run, { "cart.json": JSON.stringify([{ child: "price/api" }]) });
+  const partial = await callsOf();
+  cell("an_incomplete_trace_row_keeps_its_known_target_and_other_files", wait("price/api", "contract", partial).some((w: any) => w.why.includes("parent and child")) && partial.some(trace) && !wait("stock/api", "contract", partial).length, partial);
+  put(run, { "cart.json": JSON.stringify([{ parent: "checkout" }]) });
+  const noTarget = await callsOf();
+  cell("a_missing_child_stays_with_its_configured_source", target(noTarget) === "shop/checkout" && !wait("tools/docs", "contract", noTarget).length, noTarget);
+  put(run, { "cart.json": "{}" });
+  const bad = await callsOf();
+  put(run, { "cart.json": null });
+  const missing = await callsOf();
+  cell("malformed_or_missing_configured_files_are_never_empty_success", [bad, missing].every((e) => e.some((x: any) => uncertain(x) && x.to === "shop/checkout" && x.name.includes("Cannot read")) && e.some(trace)), missing);
+  const duplicate = checkout("second/store", { "package.json": '{"name":"@price/sdk"}' });
+  const duplicateRoots = { ...roots, "second/store": duplicate };
+  const ambiguousPackage = inferEdges([...entries, { repo: "second/store", path: duplicate }], duplicateRoots).proposed;
+  cell("a_duplicated_package_name_does_not_suggest_both_owners", !ambiguousPackage["shop/store"].length, ambiguousPackage);
+
+  // Run the real driver up to its first goal read, which stops here. No planner, model or worker runs.
+  const { startProgram } = await at("plan/driver.ts"), { readProgram } = await at("plan/record.ts");
+  const direct = async (name: string, repos: string[], config?: string, resume?: string) => {
+    const dir = resume ?? repo(`graph/${name}`, config ? { "loki.yml": config } : { "README.md": "sample" });
+    git(dir, "config", "user.name", "Fixture");
+    git(dir, "config", "user.email", "fixture@example.invalid");
+    const output: string[] = [];
+    let reads = 0;
+    const stop = () => { throw new Error("fixture stop before model use"); };
+    const rc = await startProgram({ repoDir: dir, repos, provider: "claude", goal: name, explicit: true, noPr: true,
+      env: { ...env, LOKI_JUDGE: "off", LOKI_CONTROL: "0", GIT_ALLOW_PROTOCOL: "file" },
+      inject: { read: async () => { reads++; stop(); }, plan: stop, runner: stop, askPerson: null, out: (s: string) => output.push(s) } });
+    return { dir, rc, reads, record: !!readProgram(dir, name), reason: output[0] };
+  };
+  const duplicateKey = await direct("conflict", [price, stock]);
+  cell("two_direct_api_checkouts_stop_before_the_goal_read_or_record", duplicateKey.rc === 2 && !duplicateKey.reads && !duplicateKey.record && duplicateKey.reason?.includes("--workspace") && duplicateKey.reason.includes("api"), duplicateKey);
+  const repeat = await direct("repeat", [price, price + "/."]), resumed = await direct("repeat", [stock], undefined, repeat.dir);
+  cell("the_same_real_folder_is_fine_but_adding_a_conflicting_one_on_resume_stops", repeat.reads === 1 && repeat.record && resumed.rc === 2 && !resumed.reads && resumed.reason?.includes("--workspace"), [repeat, resumed]);
+  const config = "workspaces:\n  cart:\n    repos:\n      - {repo: shop/root, path: .}\n      - {repo: price/api, path: ../price/api}\n      - {repo: stock/api, path: ../stock/api}\n";
+  const declared = await direct("declared", [price, stock], config);
+  cell("the_declared_workspace_keeps_distinct_owner_keys_even_with_direct_paths", declared.reads === 1 && declared.record, declared);
+  const one = checkout("other/renamed-first", { "README.md": "one" }), two = checkout("other/renamed-second", { "README.md": "two" });
+  git(one, "config", "remote.origin.url", "https://github.com/other/api.git");
+  git(two, "config", "remote.origin.url", "https://github.com/another/api.git");
+  const unique = await direct("unique", [one, two]), clash = await direct("overlap", [one, stock]);
+  cell("only_an_alias_that_conflicts_with_an_advertised_key_is_rejected", unique.reads === 1 && clash.rc === 2 && !clash.reads && !clash.record, [unique, clash]);
+}
+
+// ---- A hoisted SDK import must not disappear between discovery and interface retirement. ----
+{
+  const { inferEdges } = await at("workspace/select.ts");
+  const { programCalls, orderParts } = await at("knowledge/change_order.ts");
+  const provider = repo("npm/api", { "package.json": '{"name":"@shop/pricing"}' });
+  const store = repo("npm/store", { "package.json": '{"dependencies":{"@shop/pricing":"^1"}}', "checkout.js": 'require("@shop/pricing/v1");' });
+  const src = 'const {quote} = require("@shop/pricing/v1");\nconsole.log(quote(8,5));\n';
+  const job = repo("npm/refunds", { "package.json": '{"name":"refunds"}', "src/job.js": "// current quote\n" + src });
+  const other = repo("npm/north", {
+    "package.json": '{"name":"@north/pricing"}', "test/refund.js": src, "src/quote.spec.ts": src, "examples/pay.js": src, "src/generated.js": "// @generated\n" + src,
+    "src/no.ts": '// require("@shop/pricing/v1");\nimport type { Quote } from "@shop/pricing";\nconst text = "from \'@shop/pricing\'";\nimport "@shop/pricing-tools";',
+    "src/shadow.js": 'function other(require) { return require("@shop/pricing"); }',
+  });
+  put(other, { "untracked.js": src });
+  const env = { HOME: join(tmp, "kl", "npm-home"), PATH: "/usr/bin:/bin" };
+  const known = [{ name: "store", path: store }, { name: "refunds", path: job }, { name: "north", path: other }];
+  const roots = { "shop/api": provider, "shop/store": store, "shop/refunds": job, "north/api": other };
+  const proposed = inferEdges(Object.entries(roots).map(([repo, path]) => ({ repo, path })), roots).proposed;
+  const calls = () => programCalls(provider, known, env), seen = await calls();
+  const read = layer();
+  for (const d of Object.values(roots)) await read.sync(read.connect(d));
+  const item = read.store.sources().find((s: any) => s.name === "refunds");
+  const callers = (rows: any[], target: string) => rows.filter(e => e.to === target && e.kind === "package").map(e => e.from + " " + e.path + ":" + e.line).sort().join();
+  const exact = "refunds src/job.js:2,store package.json:1";
+  cell("a_runtime_import_reaches_the_map_and_planner_once_with_its_real_source", proposed["shop/refunds"].join() === "shop/api" &&
+    !proposed["north/api"].length && callers(seen, ".") === exact && callers(read.map().edges, "api") === exact && seen.length === 2 && read.brief(provider, "retire quotes").includes("refunds src/job.js:2"), seen);
+  const retire = (rows: any[], clients: string[]) => orderParts([
+    { id: "expand", repo: ".", phase: "expand", depends_on: [] },
+    ...clients.map(repo => ({ id: repo, repo, phase: "migrate", depends_on: [] })),
+    { id: "retire", repo: ".", phase: "contract", depends_on: [] },
+  ], rows);
+  const omitted = retire(seen, ["store"]), complete = retire(seen, ["store", "refunds"]);
+  cell("retirement_waits_for_the_second_client_not_the_lookalike", omitted.waits.length === 1 && omitted.waits[0].why.includes("refunds (src/job.js:2)") &&
+    !complete.waits.length && complete.parts.at(-1).depends_on.includes("refunds"), omitted);
+  const narrow = read.map({ asker: LOCAL, repos: ["api", "refunds"] });
+  cell("a_limited_reader_cannot_establish_unique_import_ownership", !narrow.edges.length && narrow.unresolved.some((e: any) => e.to === "api") &&
+    !JSON.stringify(narrow).includes("north") && !read.map({ asker: LOCAL, repos: ["refunds"] }).edges.length, narrow.edges);
+  const duplicate = repo("npm/second", { "package.json": '{"name":"@shop/pricing"}' });
+  const mixed = await programCalls(provider, [...known, { name: "second", path: duplicate }], env);
+  cell("an_import_with_two_possible_providers_requires_review", !callers(mixed, ".") && mixed.filter((e: any) => e.from === "refunds" && e.kind === "unresolved").length === 2, mixed);
+  put(job, { "src/job.js": "// unsaved\n" });
+  const unconfirmed = (rows: any[], to: string) => rows.some(e => e.from === "refunds" && e.to === to && e.kind === "unresolved") && !rows.some(e => e.from === "refunds" && e.kind === "package");
+  cell("an_unsaved_edit_cannot_remove_a_committed_import_silently", unconfirmed(await calls(), ".") && unconfirmed(read.map().unresolved, "api") && !read.map().edges.some((e: any) => e.from === "refunds"));
+  put(job, { "src/job.js": "// current quote\n" + src });
+  put(provider, { "package.json": '{"name":"@shop/another"}' });
+  cell("a_dirty_provider_cannot_hide_its_importers", unconfirmed(await calls(), ".") && unconfirmed(read.map().unresolved, "api"));
+  put(provider, { "package.json": '{"name":"@shop/pricing"}' });
+  commit(job, { "src/job.js": "// no further orders\n" });
+  const stale = read.map();
+  await read.sync(item);
+  cell("a_source_only_commit_invalidates_cached_imports", unconfirmed(stale.unresolved, "api") && !stale.edges.some((e: any) => e.from === "refunds") &&
+    !read.map().edges.some((e: any) => e.from === "refunds") && !(await calls()).some((e: any) => e.from === "refunds"), stale.edges);
+  commit(job, { "src/job.js": 'export { quote } from "@shop/pricing/v2";\n' });
+  await read.sync(item);
+  cell("a_reexport_is_discovered_on_incremental_sync", callers(read.map().edges, "api").includes("refunds src/job.js:1"), read.map().edges);
+  commit(job, { "src/job.js": 'const load = () => import("@shop/pricing/v2");\n' });
+  cell("a_dynamic_import_alone_is_not_a_confirmed_dependency", unconfirmed(await calls(), "."));
+  commit(job, { "src/job.js": 'if (enabled) {\n  const sdk = require("@shop/pricing/v2");\n}\n' });
+  cell("a_conditional_require_needs_review", unconfirmed(await calls(), "."));
+  commit(job, { "src/job.js": null, "src/use.ts": 'import type { Quote } from "@shop/pricing"\nimport { quote } from "@shop/pricing"\nquote(8, 5);\n' });
+  const typed = await calls();
+  cell("type_only_imports_do_not_supply_the_citation", callers(typed, ".").includes("refunds src/use.ts:2"), typed);
+  commit(job, { "src/use.ts": null, "src/big.js": "// " + "a".repeat(270000) + "\n" + src });
+  const limited = await calls();
+  cell("an_oversize_file_makes_the_scan_incomplete_without_naming_a_target", limited.some((e: any) => e.kind === "unresolved" && e.from === "refunds" && !e.to && e.name.includes("incomplete")) &&
+    !limited.some((e: any) => e.from === "refunds" && e.kind === "package"), limited);
+  read.index.close();
+}
+
+// ---- A literal HTTP request is evidence to check, never authority to edit a repository. ----
+{
+  const { inferEdges } = await at("workspace/select.ts");
+  const { programCalls, orderParts } = await at("knowledge/change_order.ts");
+  const url = "https://prices.shop.example.invalid/store/v1/quote";
+  const spec = "openapi: 3.1.0\ninfo:\n  title: Price service\n  version: 1.0.0\nservers:\n  - url: https://PRICES.shop.example.invalid:443/store/\npaths:\n  /v1/quote:\n    get:\n      responses:\n        '200': { description: OK }\n  /v1/refund:\n    post:\n      responses:\n        '201': { description: Created }\n";
+  const api = repo("http/prices", { "openapi.yaml": spec });
+  const get = "fetch('" + url + "')", call = "// order totals\nexports.quote = async () => (await " + get + ").json();\n";
+  const cart = repo("http/cart", { "src/cart.js": call });
+  const desk = repo("http/desk", { "src/desk.ts": "export function refund() { return fetch('" + url.replace("quote","refund") + "', { method: 'POST' }); }\n" });
+  const decoy = repo("http/other", {
+    "test/sample.js": call, "examples/cart.js": call, "src/a.test.ts": call, "src/b.js": "// @generated\n" + call,
+    "src/comments.js": "// " + get + "\n/* " + get + " */\nconst example = \"" + get + "\";",
+    "src/other.js": "obj." + get + "; function local(fetch) { return " + get + " }\nif (false) " + get + ";",
+    "src/dynamic.js": "fetch('" + url + "' + suffix); fetch('" + url + "', options); fetch(base + '/v1/quote'); fetch(\u0060" + url + "\u0060);",
+    "src/variants.js": [url.replace("prices.", "other."), url.replace(".invalid/", ".invalid:8080/"), url.replace("https:", "http:"), url.replace("store/", ""), url + "s", url + "/", url + "?k=privatepart", url + "#section", url.replace("://","://example@")].map(u => "fetch('" + u + "');").join("\n") +
+      "\nfetch('" + url + "', { method: 'POST' }); fetch('" + url + "', { headers: values });",
+  });
+  put(decoy, { "untracked.js": call });
+  const env = { HOME: join(tmp, "kl", "http-home"), PATH: "/usr/bin:/bin" };
+  const roots = { prices: api, cart, desk, other: decoy };
+  const members = [{ name: "cart", path: cart }, { name: "desk", path: desk }, { name: "other", path: decoy }];
+  const read = layer();
+  for (const d of Object.values(roots)) await read.sync(read.connect(d));
+  const all = () => programCalls(api, members, env), seen = await all(), map = read.map();
+  const matched = (rows: any[]) => rows.filter(e => e.http === "literal").map(e => e.from + " " + e.path + ":" + e.line).sort().join();
+  const expected = "cart src/cart.js:2,desk src/desk.ts:1";
+  cell("a_literal_http_consumer_is_review_only_in_both_readers", matched(seen) === expected && matched(map.unresolved) === expected && !map.edges.length &&
+    seen.length === 2 && seen.every((e: any) => e.to === "." && e.kind === "unresolved") && orderBrief(seen, []).join().includes("cart") && read.brief(api, "retire").includes("cart may call prices"), seen);
+  const suggested = inferEdges(Object.entries(roots).map(([repo, path]) => ({ repo, path })), roots).proposed;
+  cell("no_http_match_becomes_a_workspace_dependency_or_exposes_urls", Object.values(suggested).every((v: any) => !v.length) &&
+    !/privatepart|\.invalid|\/v1\//.test(JSON.stringify([seen, declaredBy(decoy).http, declaredBy(api).http, declaredBy(cart).http])));
+  const retire = (rows: any[], clients: string[], earlier: any[] = []) => orderParts([
+    { id: "expand", repo: ".", phase: "expand", depends_on: [] },
+    ...clients.map(repo => ({ id: repo, repo, phase: "migrate", depends_on: [] })),
+    { id: "retire", repo: ".", phase: "contract", depends_on: [] },
+  ], rows, earlier);
+  const omit = retire(seen, ["desk"]), done = retire(seen, ["desk", "cart"]), past = { repo: "cart", phase: "migrate", landed: true };
+  cell("a_probable_http_caller_needs_a_migration_before_retirement", omit.waits.length === 1 && omit.waits[0].why.includes("cart") &&
+    !done.waits.length && done.parts.at(-1).depends_on.includes("cart") && !retire(seen, ["desk"], [past]).waits.length &&
+    retire(seen, ["desk"], [{ ...past, landed: false }]).waits.length === 1, omit);
+  const { dependencyEvidence } = await at("knowledge/edges.ts");
+  const traced = dependencyEvidence(Object.entries(roots).map(([name, dir]) => ({ name, dir })), [
+    { repo: "prices", file: "calls.json", calls: [{ parent: "cart", child: "prices", line: 1 }] },
+  ]);
+  cell("an_independent_trace_supersedes_a_duplicate_http_review", matched(traced) === "desk src/desk.ts:1" &&
+    traced.some((e: any) => e.kind === "trace" && e.from === "cart" && e.to === "prices"), traced);
+  const oldAndNew = retire([...seen, { ...seen[0], kind: "trace", from: "cart", to: ".", http: undefined }], ["desk"]);
+  cell("a_confirmed_caller_and_an_older_http_hint_do_not_double_count", oldAndNew.waits.length === 1 && oldAndNew.waits[0].why.includes("cart"), oldAndNew);
+  const { readSources } = await at("wide/scope.ts");
+  const scope = await read.reading(() => readSources(read, { asker: LOCAL, run: null }, [{ id: "price", kind: "text", query: "Price service" }], null));
+  const buyer = scope.find((s: any) => s.repo === "cart");
+  cell("a_possible_http_call_is_a_scope_note_and_cannot_create_work", !!buyer?.dependencyNote && !buyer.needs.length && buyer.hits_total === 0 && !edgesBetween(Object.entries(roots).map(([name, dir]) => ({ name, dir }))).length);
+  const limited = repo("http/limited", { "src/pay.js": (get + ";\n").repeat(65) });
+  const short = await programCalls(api, [{ name: "limited", path: limited }], env);
+  cell("a_truncated_http_read_is_disclosed_without_claiming_an_endpoint", !matched(short) && short.some((e: any) => !e.to && e.name.includes("HTTP scan incomplete")), short);
+  const stronger = { kind: "unresolved", from: "cart", to: ".", name: "Uncertain catalogue ownership", path: "catalog-info.yaml", line: 1 };
+  const guarded = retire([...seen, stronger], ["cart", "desk"]);
+  cell("a_migration_does_not_release_other_dependency_uncertainty", guarded.waits.length === 1 && guarded.waits[0].why.includes(stronger.name), guarded);
+  const compact = JSON.stringify({ openapi: "3.1.0", info: { title: "Prices", version: "1" }, servers: [{ url: url.split("/v1/")[0] }], paths: { "/v1/quote": { get: { responses: { "200": { description: "ok" } } } } } });
+  const json = repo("http/compact", { "openapi.json": compact });
+  cell("compact_json_matches_only_its_declared_method", matched(await programCalls(json, members, env)) === "cart src/cart.js:2");
+  const mirror = repo("http/generated", { "openapi.yaml": spec, "openapi-generator.yaml": "inputSpec: openapi.yaml\n" });
+  const mirrored = await programCalls(api, [...members, { name: "mirror", path: mirror }], env);
+  cell("a_generated_client_mirror_cannot_claim_the_http_operation", matched(mirrored) === expected && !mirrored.some((e: any) => e.http && e.to === "mirror"), mirrored);
+  const invalid = repo("http/uncertain", {
+    "a/openapi.yaml": spec.replace("/store/", "/store/?k=privatepart"),
+    "b/openapi.yaml": spec.replace("/store/", "/{tenant}/"),
+    "c/openapi.yaml": spec.replace("servers:", "servers: []\nservers:"),
+    "d/openapi.yaml": spec.replace("paths:", "  - url: https://secondary.example.invalid\npaths:"),
+    "e/openapi.yaml": spec.replaceAll("      responses:", "      servers: []\n      responses:"),
+    "f/openapi.yaml": spec.replace("https://", "https://owner@"),
+    "g/openapi.json": compact.replace('{"openapi"', '{"servers":[],"openapi"'),
+    "h/openapi.yaml": spec.replaceAll("/v1/", "/{v}/"),
+    "i/openapi.yaml": spec.replace("/store/", "/../store/"),
+    "examples/openapi.yaml": spec, "src/free.js": "function fetch() { return 0; }\n" + call,
+    "src/imported.js": "import fetch from 'test-client';\n" + call,
+    "src/unused.js": "if (false) { " + get + "; }", "src/fake.js": "const transport = { fetch() {} }; transport." + get + ";",
+    "src/alias.js": "const invoke = fetch; invoke('" + url + "');", "src/optional.js": "fetch?.('" + url + "');",
+  });
+  const unknown = declaredBy(invalid).http;
+  cell("ambiguous_servers_templates_test_data_and_shadowed_calls_are_unassigned", !!unknown && !unknown.operations.length && !unknown.requests.length && !JSON.stringify(unknown).includes("privatepart"), unknown);
+  const narrow = read.map({ asker: LOCAL, repos: ["prices", "cart"] });
+  cell("partial_visibility_cannot_assign_an_http_endpoint", !matched(narrow.unresolved) && !JSON.stringify(narrow).includes("desk") && !read.map({ asker: LOCAL, repos: ["cart"] }).unresolved.length);
+  const second = repo("http/second", { "openapi.yaml": spec });
+  const ambiguous = await programCalls(api, [...members, { name: "second", path: second }], env);
+  cell("duplicate_http_owners_are_not_probable_callers", !matched(ambiguous) && ambiguous.some((e: any) => /multiple|several/i.test(e.name)), ambiguous);
+  put(cart, { "src/cart.js": "// changed\n" });
+  const dirty = await all();
+  cell("a_modified_caller_has_no_probable_http_edge", matched(dirty) === "desk src/desk.ts:1" &&
+    matched(read.map().unresolved) === "desk src/desk.ts:1" && retire(dirty, ["desk"]).waits.length === 1, dirty);
+  put(cart, { "src/cart.js": call });
+  put(api, { "openapi.yaml": "# local rewrite" });
+  cell("a_modified_openapi_server_does_not_assign_any_http_consumer", !matched(await all()) && !matched(read.map().unresolved) && retire(await all(), []).waits.length === 2);
+  commit(api, { "openapi.yaml": spec.replace("/quote:", "/renamed:") });
+  const stale = read.map();
+  await read.sync(read.store.sources().find((s: any) => s.name === "prices"));
+  cell("a_changed_http_contract_is_rechecked_on_sync", !matched(stale.unresolved) && matched(read.map().unresolved) === "desk src/desk.ts:1");
+  commit(desk, { "src/desk.ts": "export const refund = () => 0;\n" });
+  await read.sync(read.store.sources().find((s: any) => s.name === "desk"));
+  cell("a_changed_literal_request_is_forgotten_on_sync", !matched(read.map().unresolved) && !matched(await all()));
+}
+
 // ---- facts ----
 {
   let passes = true;

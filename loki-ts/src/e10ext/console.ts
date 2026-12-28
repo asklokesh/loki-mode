@@ -17,6 +17,7 @@ import { format } from "node:util";
 
 type Ev = { type: string; stage: string | null; data: Record<string, unknown>; run?: string; ts?: string };
 type StageState = "waiting" | "running" | "done" | "failed" | "skipped";
+const LINE_SOURCE = { issue: "the issue's own lines", plan: "written by Loki from the issue", spec: "from the specification" };
 type LineState = "waiting" | "met" | "unmet";
 const STAGES: readonly [string, string][] = [["intake", "read"], ["plan", "plan"], ["implement", "build"], ["verify", "verify"], ["fix", "fix"], ["commit", "commit"], ["seal", "label"], ["pr", "pull request"]];
 const NOW: Record<string, string> = { intake: "reading the task", plan: "planning the change", implement: "the session is building and running the product", verify: "running the repository's tests", fix: "fixing what the tests found", commit: "committing", seal: "checking every line and writing the receipt", pr: "opening the pull request" };
@@ -60,7 +61,7 @@ export class LiveConsole {
   private title = "Loki"; private model = ""; private url: string | null = null; private spent: string | null = null;
   private runId: string | null = null; private dashBusy = false; private dashNote = ""; private dashFail: string | null = null; private dashLink: string | null = null; private dashLinkNeeded = false;
   private readonly stage = new Map<string, { state: StageState; at: number; s?: number }>();
-  private lines: { text: string; state: LineState; checks: number; why?: string; disputed?: boolean }[] = []; private questioned = new Set<number>(); /* REVIEW-CONVERGE: acceptance lines the run put to the person as a question (review.early question_lines) */ private lineSource = "the issue's own lines";
+  private lines: { text: string; state: LineState; checks: number; why?: string; disputed?: boolean }[] = []; private questioned = new Set<number>(); /* REVIEW-CONVERGE: acceptance lines the run put to the person as a question (review.early question_lines) */ private lineSource: keyof typeof LINE_SOURCE = "issue";
   private readonly seen: EventEnvelope[] = []; private readonly recent: string[] = [];
   private readonly waits = new Waits();
   private diff = ""; private proof = ""; private tests = { pass: 0, fail: 0 }; private outcome = ""; private pr = "";
@@ -176,6 +177,7 @@ export class LiveConsole {
       const st: StageState = e.type === "stage.completed" ? "done" : e.type === "stage.failed" ? "failed" : "skipped", prev = this.stage.get(e.stage);
       this.stage.set(e.stage, { state: st, at: prev?.at ?? this.now(), s: typeof d["duration_s"] === "number" ? (d["duration_s"] as number) : prev ? (this.now() - prev.at) / 1000 : undefined });
       this.note(`${e.stage} ${st}${typeof d["reason"] === "string" ? `: ${d["reason"]}` : ""}`);
+      if (e.stage === "intake" && d["spec_sha256"]) this.lineSource = "spec";
       if (e.stage === "intake" && Array.isArray(d["issue_acceptance"]) && (d["issue_acceptance"] as unknown[]).length) this.lines = (d["issue_acceptance"] as unknown[]).map((t) => ({ text: String(t), state: "waiting" as LineState, checks: 0 }));
       if (e.stage === "seal" && Array.isArray(d["issue_acceptance"])) this.setLines(d["issue_acceptance"] as Record<string, unknown>[], d["issue_acceptance_source"]);
       if (e.stage === "seal" && typeof d["verdict"] === "string") this.outcome = String(d["verdict"]);
@@ -200,7 +202,7 @@ export class LiveConsole {
   private setLines(rows: Record<string, unknown>[], source: unknown): void {
     if (!rows.length) return;
     this.lines = rows.map((r, i) => ({ text: String(r["line"] ?? this.lines[i]?.text ?? `line ${i + 1}`), state: (r["status"] === "met" ? "met" : r["status"] === "unmet" ? "unmet" : "waiting") as LineState, checks: Number(r["checks"] ?? 0), ...(typeof r["reason"] === "string" ? { why: r["reason"] as string } : {}), ...(r["disputed"] === true ? { disputed: true } : {}) }));
-    if (source === "plan") this.lineSource = "written by Loki from the issue";
+    if (source === "spec" || (source === "plan" && this.lineSource !== "spec")) this.lineSource = source;
   }
 
   /** The panel as plain lines (no cursor movement), newest state. Exported through frame() for tests. */
@@ -242,7 +244,7 @@ export class LiveConsole {
     // window could never be wiped (its top would stay behind at every redraw). So a live frame is kept to the window's height minus one row: the
     // details list gives up its oldest entries first, then the acceptance list its last lines, each with a line that says how many are not shown.
     const build = (k: number, r: number): string[] => [...out,
-      ...(items.length ? [`${this.c("1", "Acceptance")} ${this.c("2", `(${this.lineSource})`)}   ${met} of ${this.lines.length} met`, ...items.slice(0, k).flat(), ...(k < items.length ? [this.c("2", `  ... and ${items.length - k} more line${items.length - k === 1 ? "" : "s"} (a taller window shows ${items.length - k === 1 ? "it" : "them"})`)] : []), ""] : []),
+      ...(items.length ? [`${this.c("1", "Acceptance")} ${this.c("2", `(${LINE_SOURCE[this.lineSource]})`)}   ${met} of ${this.lines.length} met`, ...items.slice(0, k).flat(), ...(k < items.length ? [this.c("2", `  ... and ${items.length - k} more line${items.length - k === 1 ? "" : "s"} (a taller window shows ${items.length - k === 1 ? "it" : "them"})`)] : []), ""] : []),
       ...low,
       ...(this.details && !final ? [this.c("2", "Recent:"), ...(r < recent.length ? [this.c("2", `  ... and ${recent.length - r} earlier`)] : []), ...recent.slice(recent.length - r)] : []),
       ...hint];

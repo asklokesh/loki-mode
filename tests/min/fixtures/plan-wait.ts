@@ -3,7 +3,7 @@
 // tests/min/decompose-and-intake.sh. No model, no network: the planner and the part runner are stubs, git and the program record are real. LOKI_PLAN_WAIT is 3s or 30s.
 // Usage: bun plan-wait.ts <repo root> <temp dir>   (run it with a throwaway HOME)
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!), LK = join(ROOT, "loki-ts/src"), CP = join(ROOT, "packages/control-plane/src");
 process.env.HOME = join(T, "home"); mkdirSync(join(T, "home", ".loki", "dashboard"), { recursive: true });
@@ -37,8 +37,8 @@ const runner = () => { const fn: any = async (_t: string, o: any) => {
   writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF!), issue_acceptance: tagged.map((l: string) => ({ line: l, status: "met" })) })); writeFileSync(join(dir, "loki-proof.sh"), "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
 const reprove = async (_tree: string, runDir: string) => { let rows: any[] = []; try { rows = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")).issue_acceptance || []; } catch { return null; } const lines: Record<string, unknown> = {}; rows.forEach((_r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
-const start = (R: string, goal: string, plan: any, run: any, env: Record<string, string>) => dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
-  inject: { plan, runner: run, out: () => {}, askPerson: null, landDeps: async () => [], verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: async () => ({ exitCode: 0 }), read: async (o: any) => ({ lines: o.goal.split("\n").filter((l: string) => l.startsWith("- ")).map((l: string) => l.slice(2)), reading: { source: "goal", job: null, assumptions: [] }, questions: [] }) } });
+const start = (R: string, goal: string, plan: any, run: any, env: NodeJS.ProcessEnv, waits?: number[]) => dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
+  inject: { plan, runner: run, sleep: (ms: number) => { waits?.push(ms); return sleep(ms); }, out: () => {}, askPerson: null, landDeps: async () => [], verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: async () => ({ exitCode: 0 }), read: async (o: any) => ({ lines: o.goal.split("\n").filter((l: string) => l.startsWith("- ")).map((l: string) => l.slice(2)), reading: { source: "goal", job: null, assumptions: [] }, questions: [] }) } });
 const GOAL = "Two things\n\nAcceptance criteria:\n- one\n- two";
 const rec = (R: string, goal = GOAL) => rg.readProgram(R, goal).rec;
 const eventsOf = (R: string, goal = GOAL): { type: string; data: any }[] => ev.readEvents(join(rg.judgeDir(rg.programRecordPath(R, goal)), "events.jsonl")).filter((e: any) => /^plan\./.test(e.type));
@@ -47,9 +47,44 @@ const shownIn = async (R: string): Promise<void> => { for (let i = 0; i < 200; i
 const say = async (R: string, text: string) => { const r = await ba.recordProgramAnswer(R, text, "the test"); ok(typeof r !== "string", `the words were not written: ${String(r)}`); };
 const timed = async <T>(f: () => Promise<T>): Promise<[T, number]> => { const t = Date.now(); const r = await f(); return [r, Date.now() - t]; };
 
+// Send a real stop in the gap between creating a checkout and publishing a supervisor PID.
+// The fixture process owns its signal. A delayed marker proves the driver waited for cleanup.
+if (process.argv[4] === "SIGTERM" || process.argv[4] === "SIGINT") {
+  const signal = process.argv[4], R = repo(), plan = planner([round(["L1", "L2"]), DONE]);
+  await start(R, GOAL, plan, async (_: string, opts: { signal?: AbortSignal; cwd: string }) => {
+    writeFileSync(join(T, "started"), opts.cwd, { flag: "wx" });
+    const stopped = new Promise<void>((resolve) => opts.signal?.addEventListener("abort", () => resolve(), { once: true }));
+    process.kill(process.pid, signal);
+    await Promise.race([stopped, sleep(5000)]);
+    await sleep(160);
+    if (opts.signal?.aborted) writeFileSync(join(T, "drained"), "stopped");
+    return { rc: 130, output: "", didWork: false };
+  }, {});
+  process.exit(90);
+}
+
+for (const signal of ["SIGTERM", "SIGINT"] as const) await leg(`a ${signal} before the worker has a PID cancels the runner and waits for cleanup`, async () => {
+  const dir = join(T, signal);
+  mkdirSync(dir);
+  const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", import.meta.path, ROOT, dir, signal],
+    { cwd: dir, stdout: "ignore", stderr: "pipe" });
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 25000);
+  try {
+    const [rc, err] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    eq(rc, signal === "SIGTERM" ? 143 : 130, `child exit (${err.slice(-150)})`);
+    eq(readFileSync(join(dir, "drained"), "utf8"), "stopped", "runner cleanup");
+    const state = rec(join(dir, "work", "r1"));
+    eq(state.wanted, "stopped", "recorded stop");
+    eq(Object.values<any>(state.waves[0].parts)[0].attempt, 1, "no second attempt");
+    ok(!existsSync(readFileSync(join(dir, "started"), "utf8")), "empty checkout was left behind");
+  } finally { clearTimeout(timeout); }
+});
+
 await leg("W1 LOKI_PLAN_WAIT=3s: the plan is shown, the build starts after the time, and the ask is answered as built as shown", async () => {
   const R = repo(), run = runner(), plan = planner([round(["L1", "L2"]), DONE]);
-  const [rc, ms] = await timed(() => start(R, GOAL, plan, run, { LOKI_PLAN_WAIT: "3s" })), q = rec(R), a = (q.asks ?? []).find((x: any) => x.kind === "plan");
+  const waits: number[] = [];
+  const [rc, ms] = await timed(() => start(R, GOAL, plan, run, { LOKI_PLAN_WAIT: "3s" }, waits)), q = rec(R), a = (q.asks ?? []).find((x: any) => x.kind === "plan");
+  ok(waits.length > 0 && waits[0]! > 0 && waits[0]! <= 3000, "the timed plan really slept");
   eq(rc, 0, "the goal ended"); ok(ms >= 2800, `it built after ${ms} ms, before the time`); eq(run.calls.length, 1, "one part was built");
   eq(a?.answered?.text, "no change in the time given; built as shown", "the ask");
   ok(q.plan.shown.waits === true && typeof q.plan.shown.until === "string" && q.plan.shown.on === "record", `shown: ${JSON.stringify(q.plan.shown)}`);
@@ -85,7 +120,10 @@ await leg("W4 stop ends before any build", async () => {
 
 await leg("W5 LOKI_PLAN_WAIT unset builds at once, as before; LOKI_CONFIRM=1 holds like go", async () => {
   const R = repo(), run = runner(), plan = planner([round(["L1", "L2"]), DONE]);
-  const [rc, ms] = await timed(() => start(R, GOAL, plan, run, {})); eq(rc, 0, "ended"); ok(ms < 2500, `it waited ${ms} ms`); eq(run.calls.length, 1, "built"); eq(eventsOf(R).map((x) => x.type), ["plan.shown"], "no wait ended");
+  // Measure the actual wait, not the duration of git operations in a loaded checkout.
+  const waits: number[] = [];
+  const rc = await start(R, GOAL, plan, run, {}, waits);
+  eq(rc, 0, "ended"); eq(waits, [], "no poll before building"); eq(run.calls.length, 1, "built"); eq(eventsOf(R).map((x) => x.type), ["plan.shown"], "no wait ended");
   eq(rec(R).plan.shown.waits, false, "waits");
   for (const env of [{ LOKI_CONFIRM: "1" }, { LOKI_PLAN_WAIT: "go" }]) { const R2 = repo(), run2 = runner(), rc2 = await start(R2, GOAL, planner([round(["L1", "L2"]), DONE]), run2, env); eq([rc2, run2.calls.length, rec(R2).wanted], [ir.EXIT_WAIT, 0, "held"], `${JSON.stringify(env)} holds`); }
 });

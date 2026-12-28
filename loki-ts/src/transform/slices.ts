@@ -47,6 +47,9 @@ const publicFunctions = (src: string): string[] => [...new Set([...src.matchAll(
 
 const RUNNERS: Readonly<Record<string, string>> = { Python: "python", Perl: "perl", Ruby: "ruby", JavaScript: "node", Shell: "sh" };
 
+export const programRunner = (file: string, text: string): string | null =>
+  /^#!.*\bbash\b/.test(text) ? "bash" : RUNNERS[languageOf(file, () => text) ?? ""] ?? null;
+
 function sliceId(file: string, taken: ReadonlySet<string>): string {
   const base = withoutExt(file).replace(/[^A-Za-z0-9]+/g, "_").replace(/^[_\d]+|_+$/g, "").toLowerCase().slice(0, 48) || "slice";
   let id = base;
@@ -61,7 +64,7 @@ export function cutSlices(root: string, inv: Inventory): Plan {
   const programs = new Set(inv.entry_points.map((e) => e.path));
   const functions = inv.units.map((u) => u.files.flatMap((f) => (languageOfFile(f) === "Python" && extname(f) === ".py" ? publicFunctions(src.get(f)!).map((n) => `${f}:${n}`) : [])));
   const program = inv.units.map((u, i) => (functions[i]!.length === 0 ? u.files.find((f) => programs.has(f)) ?? null : null));
-  const runners = program.map((f) => (f === null ? null : /^#!.*\bbash\b/.test(src.get(f)!) ? "bash" : RUNNERS[languageOfFile(f) ?? ""] ?? null));
+  const runners = program.map((f) => (f === null ? null : programRunner(f, src.get(f)!)));
   // A file only one program reaches, and no function slice, moves with that program.
   const reachedBy = inv.units.map(() => new Set<number>());
   inv.units.forEach((_, start) => {

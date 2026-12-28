@@ -23,6 +23,7 @@ import platform
 import re
 import resource
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -128,6 +129,8 @@ def sessions_env(mode, env, tmp):
         env["E2E_STUB_MODE"] = "done"
         env["LOKI_E10_PLAN"] = "0"
         return env
+    # A denied judge call still leaves a session with an unknown bill. Skip the call in zero-model mode.
+    env["LOKI_JUDGE"] = "off"
     refuse = tmp / "bin" / "claude"
     refuse.parent.mkdir(parents=True, exist_ok=True)
     refuse.write_text("#!/bin/sh\necho 'foreign: no model session may run in a zero-model case' >&2\nexit 1\n")
@@ -172,6 +175,15 @@ def read_label_v2(out):
         said = (out / "label-v2.out").read_text(errors="replace").strip().splitlines() if (out / "label-v2.out").is_file() else []
         return {"label_definition_version": 2, "label": None, "why": said[-1][:300] if said else "version 2 was not measured"}
     return {k: s.get(k) for k in LABEL_V2_KEYS}
+
+
+def model_spend(metrics, sessions):
+    cost = metrics.get("cost_usd")
+    if metrics.get("unpriced_sessions"):
+        return None
+    if sessions == "none" and metrics.get("sessions") == 0 and (cost is None or (h2h.price(cost) and cost == 0)):
+        return 0.0
+    return cost if h2h.price(cost) else None
 
 
 def run_case(args):
@@ -240,7 +252,7 @@ def run_case(args):
         if rc is None:
             die(f"the check did not run (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[-400:]}", 3)
         label = m.get("receipt_verdict") or m.get("verdict") or h2h.LOKI_EXIT.get(rc, "NO_LABEL")
-        cost = m.get("cost_usd")
+        cost = model_spend(m, args.sessions)
         statement = {
             "schema": SCHEMA,
             "set": doc["set"], "languages": doc["languages"], "task": task["id"], "task_language": task.get("language"),
@@ -252,7 +264,8 @@ def run_case(args):
             "hidden_tests": {"read": False, "paths_checked": len(hidden_paths(task))},
             "base_commit": base, "runtime": runtime, "image": image, "platform": IMAGE_PLATFORM if runtime == "image" else platform.machine(),
             "sessions": args.sessions, "model_sessions": m.get("sessions", 0),
-            "stage_sessions": {k: v["sessions"] for k, v in (m.get("stages") or {}).items() if v.get("sessions")}, "model_cost_usd": cost if cost is not None else 0.0,
+            "stage_sessions": {k: v["sessions"] for k, v in (m.get("stages") or {}).items() if v.get("sessions")}, "model_cost_usd": cost,
+            "known_model_cost_usd": h2h.subtotal(m), "unpriced_sessions": m.get("unpriced_sessions", 0),
             "wall_seconds": wall, "machine_seconds": (secs or {}).get("machine"), "loki_wall_seconds": (secs or {}).get("wall"),
             "host_cpu_seconds": host_cpu, "compute": args.compute or f"{platform.system()} {platform.machine()} (this machine)",
         }
@@ -288,7 +301,9 @@ def times(args):
     print("| task | label | wall s | machine s | compute | model spend |")
     print("| --- | --- | --- | --- | --- | --- |")
     for s in rows:
-        print(f"| {s['task']} | {s['label']} | {s['wall_seconds']} | {s['machine_seconds']} | {s['compute']} | ${s['model_cost_usd']} |")
+        cost = s.get("model_cost_usd")
+        spend = f"${cost}" if h2h.price(cost) and not s.get("unpriced_sessions") else "unpriced"
+        print(f"| {s['task']} | {s['label']} | {s['wall_seconds']} | {s['machine_seconds']} | {s['compute']} | {spend} |")
     return 0
 
 
@@ -317,13 +332,27 @@ def labels_of(statement):
     """Each way of counting with its label definition version. Counts of two versions are never added up."""
     v2 = statement.get("label_v2") or {}
     combos = v2.get("combinations") or {}
-    return {way: (1, statement["label"]) if way == "version 1" else (2, combos.get(way)) for way in WAYS}
+    # A missing label, process status or malformed value is not an observation of a hold.
+    labels = ("VERIFIED", "TESTED", "NOT_PROVEN", "FAILED")
+    v1 = statement.get("label")
+    version = statement.get("label_definition_version", 1)
+    if (type(version) is not int or version != 1
+            or v1 not in labels + ("ALREADY_SATISFIED", "SPEC_CONFLICT", "PARTIAL", "READY FOR REVIEW")):
+        v1 = None
+    version = v2.get("label_definition_version", 2)
+    if type(version) is not int or version != 2 or not isinstance(combos, dict):
+        combos = {}
+    return {way: (1, v1) if way == "version 1" else (2, combos.get(way) if combos.get(way) in labels else None) for way in WAYS}
 
 
 def score(args):
     """Counts for every way of counting over the statements under DIRS, against cases.json (benchmarks/sets/custody.py split writes it). Wrong changes
     are the plausible-wrong stratum alone; the other strata are printed apart. The rows are what gate C2 is decided from; nothing here decides it."""
-    cases = {c["id"]: c for c in json.loads(Path(args.cases).read_text())}
+    cases = {}
+    for c in json.loads(Path(args.cases).read_text()):
+        if c["id"] in cases:
+            die(f"duplicate case id {c['id']}: each case counts once")
+        cases[c["id"]] = c
     rows, unknown = [], 0
     for d in args.dirs:
         for p in sorted(Path(d).rglob("statement.json")):
@@ -331,8 +360,10 @@ def score(args):
                 s = json.loads(p.read_text())
             except ValueError:
                 continue
-            if s.get("schema") != SCHEMA:
+            if not isinstance(s, dict) or s.get("schema") != SCHEMA:
                 continue
+            if s.get("label_v2") is not None and not isinstance(s["label_v2"], dict):
+                die(f"invalid label_v2 in {p}")
             case = cases.get(s["task"])
             if case is None:
                 unknown += 1
@@ -342,7 +373,7 @@ def score(args):
             rows.append((case, s))
     if not rows:
         die("no statement belongs to a case of that file")
-    out = {"cases": len(rows), "not_in_cases": unknown, "ways": {}}
+    out = {"cases": len(rows), "missing_cases": len(cases) - len(rows), "not_in_cases": unknown, "ways": {}}
     for way in WAYS:
         got = [(c, labels_of(s)[way], s) for c, s in rows]
         seen = [(c, lab, s) for c, (_, lab), s in got if lab]
@@ -356,14 +387,14 @@ def score(args):
                 o["of"] += 1
                 o["verified"] += lab == "VERIFIED"
         costs = [(s.get("label_v2") or {}).get("cost_usd") for _, _, s in seen] if way != "version 1" else []
-        known = [c for c in costs if isinstance(c, (int, float))]
+        known = [c for c in costs if type(c) in (int, float) and 0 <= c <= sys.float_info.max]
         out["ways"][way] = {
-            "label_definition_version": 1 if way == "version 1" else 2, "measured": len(seen), "not_measured": len(got) - len(seen),
+            "label_definition_version": 1 if way == "version 1" else 2, "measured": len(seen), "not_measured": len(cases) - len(seen),
             "false_verified": {"n": false_v, "of": len(wrong), "range_95": interval(false_v, len(wrong))},
             "correct_verified": {"n": sum(1 for _, lab, _ in right if lab == "VERIFIED"), "of": len(right)},
             "wrong_holds": {"n": sum(1 for _, lab, _ in right if lab not in ("VERIFIED", "TESTED", "ALREADY_SATISFIED")), "of": len(right)},
             "other_wrong_strata": others,
-            "blind_cost_usd": {"mean": round(sum(known) / len(known), 4) if known else None, "priced": len(known), "of": len(costs)},
+            "blind_cost_usd": {"mean": round(statistics.mean(known), 4) if known else None, "priced": len(known), "of": len(costs)},
         }
     # The revert on tests the change's author wrote: how often a correct change's own test would have been held by it (report only until under 10%).
     own = [t for c, s in rows if c["kind"] == "correct" for t in (s.get("label_v2") or {}).get("author_tests") or [] if t.get("broken_by") or t.get("why") == STILL_PASSES]
@@ -380,6 +411,7 @@ def score(args):
         cost = "none" if way == "version 1" else "not measured" if mean is None else f"${mean:.2f} ({r['blind_cost_usd']['priced']} of {r['blind_cost_usd']['of']} priced)"
         print(f"| {way.replace('_', ' ')} | {r['label_definition_version']} | {fv} | {r['correct_verified']['n']} of {r['correct_verified']['of']} "
               f"| {r['wrong_holds']['n']} of {r['wrong_holds']['of']} | {cost} |")
+    print(", ".join(f"{way} {r['measured']} of {len(cases)} measured" for way, r in out["ways"].items()))
     print(f"revert on the authors' own tests, reported only: {held} of {len(own)} tests of correct changes would have been held")
     return 0
 

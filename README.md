@@ -44,6 +44,10 @@ loki tour
 
 A sample receipt that passes, and an altered copy that gets caught. No account, no key, no cost.
 
+Want to see a change reach a test store? Run `loki tour --delivery`. Watch three local pull requests merge in order,
+check the stock shown to shoppers, then watch both test environments roll back. The coding replies and host are
+simulated. [Requirements and what the tour proves](docs/DEPLOYMENT.md#try-the-whole-flow-locally).
+
 **3. Go to your project and say what you want**
 
 ```bash
@@ -91,7 +95,7 @@ This opens the Hub in your browser. Start work, answer a question, read a change
 | **NOT PROVEN** | Something is still open. The pull request stays a draft and says what. |
 | **FAILED** | A check fails, and Loki names it. |
 
-**A signed receipt.** Every result comes with a record that anyone can check again, offline, with `loki verify`. Share it as a picture or a PDF with `loki receipt card`.
+**A result you can check.** Use `loki verify` to check the saved receipt offline. A missing or unreadable signing key can leave a receipt `UNSIGNED`. A valid signature authenticates the record. Read the outcome separately to see what passed. Use `loki receipt card` to share a picture or PDF.
 
 **A way back.** `loki undo` takes a run back.
 
@@ -125,7 +129,7 @@ This opens the Hub in your browser. Start work, answer a question, read a change
 
 `loki help` shows the rest, and every command is in the [reference](docs/CLI-REFERENCE.md).
 
-Useful with `loki start`: `--no-pr` keeps the result on your computer, and `--max-cost 5` stops at five dollars. Without a limit of yours, a run stops when it is done or makes no more progress.
+With `loki start`, `--no-pr` leaves pull requests unopened. The run can still use a model provider. With `--max-cost 5`, Loki stops starting more work once it detects five dollars of reported spend. In-flight charges can take the bill above that amount. See [cost controls](docs/cost-controls.md).
 
 ## More
 

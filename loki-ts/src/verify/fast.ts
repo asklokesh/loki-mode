@@ -255,6 +255,7 @@ export function verifyFast(folder = ".", diffBase = "", useCache = true): FastRe
   };
 }
 
+export const FAST_EXIT = { PASS: 0, FAIL: 1, NO_ROOT: 2, INCONCLUSIVE: 3, USAGE: 64 } as const;
 const USAGE = `usage: loki verify --fast [ROOT] [--path DIR] [--diff-base REF] [--no-cache] [--json] [-h|--help]
 exit codes: 0 PASS, 1 FAIL, 2 root not found, 3 INCONCLUSIVE, 64 unknown option`;
 
@@ -277,12 +278,12 @@ export function runVerifyFast(args: readonly string[]): number {
     else if (!a.startsWith("-")) root = a;
     else {
       process.stderr.write(`loki verify --fast: unknown option: ${a}\n`);
-      return 64;
+      return FAST_EXIT.USAGE;
     }
   }
   if (base.startsWith("-")) { // git would read it as an option, and --output=<file> writes that file
     process.stderr.write(`loki verify --fast: not a git ref: ${base}\n`);
-    return 64;
+    return FAST_EXIT.USAGE;
   }
   let folder = false;
   try {
@@ -293,7 +294,7 @@ export function runVerifyFast(args: readonly string[]): number {
   }
   if (!folder) {
     process.stderr.write(`loki verify --fast: root not found: ${root}\n`);
-    return 2;
+    return FAST_EXIT.NO_ROOT;
   }
   const r = verifyFast(root, base, useCache);
   if (json) process.stdout.write(`${JSON.stringify(r, null, 2)}\n`);
@@ -302,5 +303,5 @@ export function runVerifyFast(args: readonly string[]): number {
     for (const f of r.findings.slice(0, 20)) process.stdout.write(`  [${f.severity}] ${f.rule} ${f.path}:${f.line} - ${f.message}\n`);
     if (r.findings.length > 20) process.stdout.write(`  ... and ${r.findings.length - 20} more\n`);
   }
-  return r.verdict === "FAIL" ? 1 : r.verdict === "INCONCLUSIVE" ? 3 : 0;
+  return FAST_EXIT[r.verdict];
 }

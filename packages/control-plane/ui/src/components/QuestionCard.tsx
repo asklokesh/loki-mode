@@ -1,7 +1,7 @@
 // #746: a BLOCKED run's question in plain words: the summary, one button per offered answer, Let Loki decide, a typed answer, and the full text under
 // Details. Drawn with the shared parts (Button, TextArea, Tag). Own file so the dashboard lanes that edit api.ts, App.tsx and Shell.tsx do not touch it. Also the plain not-proven row (HoldLine).
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { getAnswers, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
+import { getAnswers, HttpError, postAnswer, resumeRun, type PlainHold, type QuestionCard as Card, type RunAnswer, type RunAnswers } from "../api";
 import { getIssueAnswer, type IssueAnswer } from "../lib/backlog";
 import { pulse } from "../lib/pulse";
 import { useLive, useTouch } from "../lib/touch";
@@ -37,10 +37,11 @@ export function sentLine(r: { ok: boolean; status: number }, runId: string, deci
   return { t: r.status === 404 || r.status === 403 ? "Answer saved. Open it at the computer that runs this Hub." : `Answer saved. To continue, run: loki answer ${runId}`, bad: r.status === 0 || r.status >= 500, stays: true };
 }
 
+const offered = (said: RunAnswers) => said.answers.filter((a) => a.state !== "set_aside");
 /** Who has answered already. Two different answers wait for a person to choose one; the run goes on with that one only. */
-export function Answers({ said, off, onChoose }: { said: RunAnswers; off: boolean; onChoose: (a: RunAnswer) => void }) {
+export function Answers({ said, off, readOnly, onChoose }: { said: RunAnswers; off: boolean; readOnly?: boolean; onChoose: (a: RunAnswer) => void }) {
   const touch = useTouch();
-  const shown = said.answers.filter((a) => said.conflict ? a.state !== "set_aside" : true);
+  const shown = said.conflict ? offered(said) : said.answers;
   if (shown.length === 0) return null;
   const words = (a: RunAnswer): string => a.decide ? "Let Loki decide" : a.answer ?? "";
   return (
@@ -50,7 +51,7 @@ export function Answers({ said, off, onChoose }: { said: RunAnswers; off: boolea
         {shown.map((a) => (
           <li key={a.id}>
             <span><b>{a.yours ? "You" : a.by}</b>: {words(a)}{a.state === "chosen" ? <> <Tag>Chosen by {a.decided_by}</Tag></> : null}{a.state === "set_aside" ? <> <Tag>Not used</Tag></> : null}</span>
-            {said.conflict ? <Button small={!touch} disabled={off} onClick={() => onChoose(a)} aria-label={`Use ${a.yours ? "your answer" : `the answer of ${a.by}`}: ${words(a)}`}>Use this answer</Button> : <span />}
+            {said.conflict && !readOnly ? <Button disabled={off} small={!touch} onClick={() => onChoose(a)} aria-label={`Use ${a.yours ? "your answer" : `the answer of ${a.by}`}: ${words(a)}`}>{a.yours ? "Use my answer" : "Use this answer"}</Button> : <span />}
           </li>
         ))}
       </ul>
@@ -61,8 +62,8 @@ const ASK_AGAIN_MS = 5000;
 
 /** What is sent and what is said once it is: a run's question goes to the run, and the run starts again (the route chat answers on too). */
 type Send = (answer: string | { decide: true }) => Promise<{ t: string; bad: boolean; stays?: boolean }>;
-const answerRun = async (source: string, run: string, answer: string | { decide: true } | { choose: number }): ReturnType<Send> => {
-  const { queued, resumed, resume_error } = await postAnswer(source, run, answer), decide = typeof answer !== "string" && "decide" in answer;
+const answerRun = async (source: string, run: string, answer: string | { decide: true } | { choose: number; candidates: number[] }, revision?: string): ReturnType<Send> => {
+  const { queued, resumed, resume_error } = await postAnswer(source, run, answer, revision), decide = typeof answer !== "string" && "decide" in answer;
   if (queued === true) return { t: "Answer sent. The runner that has this work goes on with it.", bad: false };
   if (queued) throw new Error(`The answer was not taken: ${queued}`);
   if (resumed === true) return sentLine({ ok: true, status: 200 }, run, decide); // the Hub already let it go on
@@ -76,61 +77,70 @@ export function QuestionCard({ card, source, run, sendTo, onSent }: { card: Card
   const [own, setOwn] = useState(card.choices.length === 0);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
-  const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
+  const [msg, setMsg] = useState<{ t: string; bad: boolean; reload?: boolean; conflict?: boolean } | null>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const [said, setSaid] = useState<RunAnswers | null>(null);
   const [asked, setAsked] = useState(0);
   // Another person's answer changes nothing in the run's own events, so it is asked for while the question is on screen.
   // A goal's own question has no run whose answers could be listed.
   const ofRun = sendTo === undefined;
-  const shown = useRef("");
-  shown.current = `${source}/${run}`;
-  const readAnswers = useCallback((): Promise<void> => { const key = `${source}/${run}`; return getAnswers(source, run).then((x) => { if (shown.current === key) setSaid(x); }); }, [source, run]);
-  useEffect(() => { setSaid(null); }, [source, run]); // the answers of the run before are never offered for this one
-  useLive(readAnswers, ASK_AGAIN_MS, ofRun, `${source}/${run}`);
+  const key = `${source}/${run}/${card.revision ?? ""}`, shown = useRef(key);
+  shown.current = key;
+  const readAnswers = useCallback((): Promise<void> => getAnswers(source, run).then((x) => { if (shown.current === key) setSaid(x); }), [source, run, key]);
+  useEffect(() => { setSaid(null); }, [key]); // the answers of the run before are never offered for this one
+  useLive(readAnswers, ASK_AGAIN_MS, ofRun, key);
   const [onIssue, setOnIssue] = useState<(IssueAnswer & { of: string }) | null>(null);
   // a run with no issue, or a Hub that keeps no issue answers, shows no line
-  const readIssue = useCallback((): Promise<void> => { const key = `${source}/${run}`; return getIssueAnswer(run).then((x) => { if (shown.current === key) setOnIssue({ ...x, of: key }); }).catch(() => undefined); }, [source, run]);
-  useLive(readIssue, ASK_AGAIN_MS, ofRun, `${source}/${run}`);
-  const issue = ofRun && onIssue?.of === `${source}/${run}` ? onIssue : null;
+  const readIssue = useCallback((): Promise<void> => getIssueAnswer(run).then((x) => { if (shown.current === key) setOnIssue({ ...x, of: key }); }).catch(() => undefined), [key, run]);
+  useLive(readIssue, ASK_AGAIN_MS, ofRun, key);
+  const issue = ofRun && onIssue?.of === key ? onIssue : null;
   const https = (u: string | null): string | undefined => (u?.startsWith("https://") ? u : undefined);
   useEffect(() => { if (ofRun && asked) void readAnswers().catch(() => undefined); }, [ofRun, readAnswers, asked]);
-  useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setMsg(null); }, [source, run, card.choices.length]);
+  useEffect(() => { setText(""); setOwn(card.choices.length === 0); setSent(false); setBusy(false); setMsg(null); }, [key, card.choices.length]);
   useEffect(() => { if (msg) status.current?.focus(); }, [msg]);
-  const send = async (answer: string | { decide: true } | { choose: number }): Promise<void> => {
+  const send = async (answer: string | { decide: true } | { choose: number; candidates: number[] }): Promise<void> => {
     setBusy(true);
     try {
-      const taken = sendTo && (typeof answer === "string" || "decide" in answer) ? await sendTo(answer) : await answerRun(source, run, answer);
+      const taken = sendTo && (typeof answer === "string" || "decide" in answer) ? await sendTo(answer) : await answerRun(source, run, answer, card.revision);
+      if (shown.current !== key) return;
       setSent(true);
       setMsg(taken);
       if (!taken.stays) { pulse(); onSent?.(); }
-    } catch (e) { setMsg({ t: (e as Error).message, bad: true }); } finally { setBusy(false); setAsked((n) => n + 1); }
+    } catch (e) {
+      if (shown.current !== key) return;
+      const code = e instanceof HttpError ? e.code : undefined;
+      setMsg({ t: (e as Error).message, bad: true, reload: code === "question_changed" || code === "answers_changed", conflict: code === "answers_conflict" });
+    } finally { if (shown.current === key) { setBusy(false); setAsked((n) => n + 1); } }
   };
-  const off = busy || (sent && !said?.conflict);
+  const readOnly = card.can_answer === false;
+  const off = busy || !!msg?.reload || (sent && !said?.conflict);
+  const writing = !readOnly && !said?.conflict && !said?.answers.some((a) => a.state === "chosen" || a.state === "taken");
+  const note = (msg?.conflict && (said?.conflict || said?.answers.some((a) => a.state === "chosen"))) || (said?.conflict && !msg?.bad) ? null : msg;
   return (
     <div className="lk-field" data-testid="question-card">
       <p className="lk-text">{card.summary}</p>
-      {said ? <Answers said={said} off={busy} onChoose={(a) => void send({ choose: a.id })} /> : null}
+      {said ? <Answers said={said} off={off} readOnly={readOnly} onChoose={(a) => void send({ choose: a.id, candidates: offered(said).map((x) => x.id) })} /> : null}
+      {readOnly ? <p className="lk-help">You can read this question here. Ask someone who can answer for this repository to continue.</p> : null}
       {issue?.answered ? (
         <p className="lk-help" role="status">Answered on the issue by {issue.answered.by}, {new Date(issue.answered.at).toLocaleString()}. {https(issue.answered.url) ? <a className="lk-tap" href={https(issue.answered.url)} target="_blank" rel="noreferrer">Read the comment</a> : null}</p>
       ) : https(issue?.issue_url ?? null) ? <p className="lk-help"><a className="lk-tap" href={https(issue?.issue_url ?? null)} target="_blank" rel="noreferrer">You can also answer on the issue</a></p> : null}
       {issue?.say ? <p className="lk-help">{issue.say}</p> : null}
-      {card.choices.length > 0 || card.decidable ? (
+      {writing && (card.choices.length > 0 || card.decidable) ? (
         <div className="lk-field">
           {card.choices.map((c, i) => <Button key={i} disabled={off} onClick={() => void send(c)}>{c}</Button>)}
           {card.decidable ? <Button disabled={off} onClick={() => void send({ decide: true })}>Let Loki decide</Button> : null}
         </div>
       ) : null}
-      {card.decidable ? <p className="lk-help">Loki picks the safest option from the issue and the project, and tells you what it chose.</p> : null}
-      {own ? (
+      {writing && card.decidable ? <p className="lk-help">Loki picks the safest option from the issue and the project, and tells you what it chose.</p> : null}
+      {!writing ? null : own ? (
         <>
           <TextArea label="Your answer" value={text} disabled={off} onChange={(e) => setText(e.target.value)} placeholder="Say it in a sentence or two" />
           <div><Button kind="main" disabled={off || !text.trim()} onClick={() => void send(text.trim())}>Send the answer</Button></div>
         </>
       ) : <div><Button kind="plain" disabled={off} onClick={() => setOwn(true)}>Write your own answer</Button></div>}
-      {hasMore(card) ? <details><summary>Details</summary><pre className="lk-code">{card.details}</pre></details> : null}
-      {msg ? <p ref={status} tabIndex={-1} className={`lk-note${msg.bad ? " lk-bad" : ""}`} role="status">{msg.t}</p> : null}
-      {msg?.bad ? <CommandSaid of={msg.t} /> : null}
+      {hasMore(card) ? <details><summary>Question details</summary><pre className="lk-code">{card.details}</pre></details> : null}
+      {note ? <p ref={status} tabIndex={-1} className={`lk-note${note.bad ? " lk-bad" : ""}`} role="status">{note.t}</p> : null}
+      {note?.reload ? <Button onClick={() => location.reload()}>Reload question</Button> : note?.bad ? <CommandSaid of={note.t} /> : null}
     </div>
   );
 }

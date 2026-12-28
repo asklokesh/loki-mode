@@ -1,7 +1,7 @@
 // Driver for tests/min/control-ui.sh: the Loki Hub server routes (GET /v1/work, GET /v1/runners, GET /v1/runs/:source/:run/checks and the run
 // detail's merge field). Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // New file: control-ui.ts drives the dashboard's view logic and control-tenancy.ts the auth and tokens; no fixture owns the Hub's read routes.
-// Everything runs in-process on SQLite files and git repositories under the temp directory given as argv[3]; no server is bound, nothing is
+// Everything runs in-process on SQLite files and git repositories under the temp directory given as argv[3]; the restore health check uses only loopback, nothing is
 // spawned but git in those scratch repositories and, for the B3 legs, sleep children standing in for live runs (killed by their pids).
 // Usage: bun control-hub.ts <repo root> <temp dir>
 //
@@ -42,7 +42,7 @@
 //   R11 spawn.ts planMany: drop GIT_CEILING_DIRECTORIES from a managed start's env; "B3 start-issues: exact argv, cwd and env" fails (one issue).
 import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, statSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
@@ -118,6 +118,28 @@ const repoFor = (t: App, source: string, run: string, receiptExtra: Record<strin
 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
+await leg("shutdown: each Hub cancels every interval it opened and none of another Hub's", () => {
+  const start = globalThis.setInterval, stop = globalThis.clearInterval, active = new Set<unknown>();
+  // Record only intervals started during synchronous app construction, keeping the real timers and handles.
+  globalThis.setInterval = new Proxy(start, { apply(target, self, args) {
+    const timer = Reflect.apply(target, self, args); active.add(timer); return timer;
+  } });
+  globalThis.clearInterval = new Proxy(stop, { apply(target, self, args) {
+    active.delete(args[0]); return Reflect.apply(target, self, args);
+  } });
+  try {
+    const one = mk(), opened = [...active], two = mk(), survivors = [...active].filter((timer) => !opened.includes(timer));
+    ok(opened.length > 2 && survivors.length > 2, "the app and its routes both opened intervals");
+    one.close();
+    const closedOnlyOne = survivors.length === active.size && survivors.every((timer) => active.has(timer));
+    two.close();
+    eq([closedOnlyOne, active.size], [true, 0], "the other Hub keeps its timers until it closes");
+  } finally {
+    globalThis.setInterval = start; globalThis.clearInterval = stop;
+    for (const timer of active) stop(timer as ReturnType<typeof start>);
+  }
+});
+
 await leg("grouping: runs that share an issue ref are one piece of work, newest attempt first, its label the latest attempt's", async () => {
   const t = mk();
   await put(t, "s1", "w-a1", { repo: "acme/api", issue: "acme/api#1", title: "Add paging", verdict: "FAILED" });
@@ -836,6 +858,42 @@ await leg("WHOLE sent: a receipt is kept only for its own run, only beside a log
   eq((await call(t, `/v1/runs/srcSent/${run}/receipt`)).status, 200, "the receipt is served");
   eq((await call(t, base)).json.say, "No pictures were made for this run.", "the receipt goes last, so a run without pictures has none");
   t.close();
+});
+
+await leg("WHOLE delivery: concurrent readers get their own actions and a stale browser cannot use a changed role or revoked session", async () => {
+  const t = mk({ token: OWNER, tenancy: true, loopback: false });
+  const { deliveryIo } = await import(join(CP, "server/routes/ship.ts"));
+  const real = deliveryIo.deliveryOf, run = deliveryIo.run, repo = "acme/api", path = `/v1/ship/delivery?repo=${repo}`;
+  const fixed = { repo, state: { on: true }, can: ["off"], say: "Enabled", taken_back: [], batches: [], failing: [],
+    changes: [{ change: "7", state: "armed", head: "a".repeat(40), steps: [{ n: 1, can_undo: true }] }] };
+  let sent = 0;
+  deliveryIo.deliveryOf = (async () => fixed) as never;
+  deliveryIo.run = (async () => { sent++; return { exit: 0, stdout: "{}", stderr: "" }; }) as never;
+  try {
+    const orgId = "acme";
+    ten.createOrg(t.db, { id: orgId }); ten.addProjectRepos(t.db, { orgId, repos: [repo] });
+    const session = (userId: string, role: string) => {
+      ten.createUser(t.db, { id: userId }); ten.setMembership(t.db, { orgId, userId, role });
+      return ten.createToken(t.db, { orgId, userId, name: userId });
+    };
+    const alice = session("alice", "admin"), vic = session("vic", "viewer");
+    const read = async (who: typeof alice) => {
+      const r = await call(t, path, who.token);
+      return [r.status, r.json.can ?? [], r.json.changes?.[0]?.steps?.[0]?.can_undo ?? false];
+    };
+    const undo = async (who: typeof alice) => (await t.app.fetch(new Request("http://127.0.0.1/v1/ship/delivery/undo", {
+      method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json", authorization: `Bearer ${who.token}` },
+      body: JSON.stringify({ repo, change: "7", step: 1 }),
+    }), LOOP)).status;
+    const admin = [200, ["off"], true], viewer = [200, [], false];
+    eq(await Promise.all([read(alice), read(vic), read(alice)]), [admin, viewer, admin], "role filtering never mutates a shared response");
+    eq((await call(t, "/v1/ship/delivery?repo=someone/else", alice.token)).status, 404, "other organisation");
+    ten.setMembership(t.db, { orgId, userId: "alice", role: "viewer" });
+    eq(await Promise.all([read(alice), undo(alice), undo(vic)]), [viewer, 403, 403], "the old Undo decision cannot be used");
+    ten.revokeToken(t.db, { orgId, ref: alice.id });
+    eq(await Promise.all([read(alice), undo(alice), read(vic)]), [[401, [], false], 401, viewer], "only the revoked session stops");
+    eq(sent, 0, "no delivery command");
+  } finally { deliveryIo.deliveryOf = real; deliveryIo.run = run; t.close(); }
 });
 
 await leg("WHOLE delivery: a repository's checkout is found through its record, Loki's own copy is never given to a writer, and no copy is one sentence", async () => {
@@ -1971,6 +2029,17 @@ await leg("needs: the queue is in six groups in one order over the whole queue, 
   eq(needs.needsQueue(ctx, {}, {}, now + 30 * 86_400_000).groups.old, q.count - q.groups.harm, "after 14 days everything but a harm is in the last group");
   eq(needs.markable(q.slots.find((s: any) => s.group === "questions").row, now), false, "a question is never marked as seen at once");
   const ids = folded.members.map((m: any) => m.id);
+  const staleQuestion = q.slots.find((s: any) => s.group === "questions").row;
+  for (const waitingOn of ["answer", "decide"]) eq(needs.markable({ ...staleQuestion, waitingOn }, now + 30 * 86_400_000), false, "even an old " + waitingOn + " waits for a decision");
+  const runs = folded.members.map((m: any) => m.run_id);
+  eq([...runs].sort(), ["n-f1", "n-f2", "n-f3"], "each displayed member identifies its own attempt");
+  eq((await send(t, "POST", "/v1/needs/seen", { ids, runs: ["obsolete"] })).status, 400, "no partial binding");
+  const batch = await send(t, "POST", "/v1/needs/seen", { ids, runs: [runs[0], "obsolete", runs[2]] });
+  eq([batch.status, batch.json.marked.length, batch.json.skipped[0]?.id], [200, 2, ids[1]], "a newer attempt stays visible");
+  const restore = { ids: [ids[0], ids[2]], runs: [runs[0], runs[2]], at: batch.json.at };
+  eq((await send(t, "DELETE", "/v1/needs/seen", { ...restore, at: "stale" })).json.back, [], "stale undo cannot remove another mark");
+  eq((await send(t, "DELETE", "/v1/needs/seen", restore)).json.back, restore.ids, "undo the exact displayed attempts");
+  eq(needs.needsQueue(ctx, {}, {}, now).count, q.count, "all back");
   const marked = await send(t, "POST", "/v1/needs/seen", { ids: [...ids, "nope"] });
   eq([marked.status, marked.json.marked.length, marked.json.skipped.length], [200, 3, 1], "many marked at once");
   eq(needs.needsQueue(ctx, {}, {}, now).count, q.count - 3, "and no longer counted");
@@ -2268,7 +2337,7 @@ await leg("crash: a body that is not an object is a 4xx on every write route", a
 await leg("crash: a rejecting timer and a throwing one are one line each and the Hub goes on", async () => {
   const dir = join(T, "crash-bg"); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "boom.ts"), 'setTimeout(() => { void Promise.reject(new Error("planted rejection")); }, 1500);\nsetTimeout(() => { throw new Error("planted throw"); }, 1600);\n');
-  const p = Bun.spawn([process.execPath, "--preload", join(dir, "boom.ts"), join(CP, "server/serve.ts")], { cwd: dir, env: { ...process.env, HOME: dir, LOKI_CONTROL: "0", PORT: "0", LOKI_CONTROL_DB: join(dir, "c.db"), LOKI_CONTROL_TOKEN: "t" }, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([process.execPath, "--preload", join(dir, "boom.ts"), join(CP, "server/serve.ts")], { cwd: dir, env: { ...process.env, HOME: dir, LOKI_NO_UPDATE_CHECK: "1", LOKI_CONTROL: "0", PORT: "0", LOKI_CONTROL_DB: join(dir, "c.db"), LOKI_CONTROL_TOKEN: "t" }, stdout: "pipe", stderr: "pipe" });
   kids.push(p.pid);
   const first = await p.stdout.getReader().read(), url = /listening on (\S+)/.exec(new TextDecoder().decode(first.value))?.[1];
   ok(url, "the Hub did not start");
@@ -2719,6 +2788,45 @@ await leg("restore: a copy comes back stopped, with nothing left beside it", asy
   liftStop(sqlite, id, "owner");
   eq([stoppedFor(sqlite, {}), queueSettings(sqlite).halted], [null, false], "one lift sets it going again");
   sqlite.close();
+});
+
+await leg("restore: an interruption, a competing restore and a live Hub preserve the original files, a finished restore has no staging sidecars", async () => {
+  const { restoreCmd } = await import(join(ROOT, "loki-ts/src/commands/backup.ts"));
+  const { openDb } = await import(join(CP, "db/migrate.ts"));
+  const dir = join(T, "restore"), store = join(dir, "target.db"), source = join(dir, "source.db"), stage = store + ".restoring";
+  mkdirSync(dir, { mode: 0o700 });
+  const original = openDb(join(dir, "original.db")).sqlite;
+  try { original.query("vacuum into ?").run(source); } finally { original.close(); }
+  const digest = (p: string) => createHash("sha256").update(readFileSync(p)).digest("hex");
+  writeFileSync(source + ".sha256", digest(source));
+  writeFileSync(store, "old store", { mode: 0o600 });
+  const old = digest(store), temp = store + ".restoring-" + process.pid;
+  writeFileSync(temp, "unrelated");
+  let checks = 0, liveAt = Infinity;
+  const hub = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json(++checks >= liveAt ? { service: "loki-control" } : {}) });
+  const restore = () => restoreCmd([source], { HOME: dir, LOKI_CONTROL_URL: "http://127.0.0.1:" + hub.port, LOKI_CONTROL_DB: store });
+  try {
+    mkdirSync(stage, { mode: 0o700 });
+    writeFileSync(join(stage, "copy"), "interrupted");
+    eq([await restore(), digest(store), readFileSync(join(stage, "copy"), "utf8")], [1, old, "interrupted"], "an interrupted restore is left for inspection");
+    rmSync(stage, { recursive: true });
+    checks = 0; liveAt = 2;
+    eq([await restore(), checks, digest(store), existsSync(stage)], [1, 2, old, false], "the Hub restarted during staging");
+    const journal = store + "-shm";
+    liveAt = Infinity;
+    symlinkSync(temp, journal);
+    eq([await restore(), digest(store), readFileSync(temp, "utf8")], [1, old, "unrelated"], "a foreign journal is not moved or overwritten");
+    rmSync(journal);
+    const parallel = await Promise.all([restore(), restore()]);
+    eq(parallel.sort(), [0, 1], "only one caller replaces the old store");
+    const aside = readdirSync(dir).filter((n) => n.startsWith("target.db.before-restore-"));
+    eq([aside.length, digest(join(dir, aside[0]!))], [1, old], "the previous store is kept");
+    eq([statSync(store).mode & 0o777, readFileSync(temp, "utf8")], [0o600, "unrelated"], "the restored file is private and the old temporary file survives");
+    eq(readdirSync(dir).filter((n) => n.startsWith("target.db.restoring") && join(dir, n) !== temp), [], "no staging file or journal remains");
+    const done = digest(store);
+    liveAt = 0;
+    eq([await restore(), digest(store)], [1, done], "a restore while the Hub is up changes nothing");
+  } finally { hub.stop(true); }
 });
 
 // 13.33.0: ready means one thing, the chat thread hears the end of queued work, several merges on one press, the reading order on the card
@@ -3342,7 +3450,7 @@ await leg("SPEED stream: hello says what is pushed, nothing is compressed or hel
 await leg("SPEED log: serve.log says when the server started and puts a time on what it says after that", async () => {
   const dir = join(T, "log-times"); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "boom.ts"), 'setTimeout(() => { throw new Error("planted late throw"); }, 1500);\n');
-  const p = Bun.spawn([process.execPath, "--preload", join(dir, "boom.ts"), join(CP, "server/serve.ts")], { cwd: dir, env: { ...process.env, HOME: dir, LOKI_CONTROL: "0", PORT: "0", LOKI_CONTROL_DB: join(dir, "c.db"), LOKI_CONTROL_TOKEN: "t" }, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([process.execPath, "--preload", join(dir, "boom.ts"), join(CP, "server/serve.ts")], { cwd: dir, env: { ...process.env, HOME: dir, LOKI_NO_UPDATE_CHECK: "1", LOKI_CONTROL: "0", PORT: "0", LOKI_CONTROL_DB: join(dir, "c.db"), LOKI_CONTROL_TOKEN: "t" }, stdout: "pipe", stderr: "pipe" });
   kids.push(p.pid);
   const out2 = readFor(p.stdout.getReader(), 2200);
   await Bun.sleep(2200);

@@ -225,7 +225,11 @@ export function mount(ctx: RouteCtx): void {
     }
   };
   // one sender for one store: the second app of a process shares it
-  if (!ctx.far) setInterval(() => { try { pushChanges(); } catch { /* the store is closed or not migrated yet */ } }, 1000).unref();
+  if (!ctx.far) {
+    const timer = setInterval(() => { try { pushChanges(); } catch { /* the store is closed or not migrated yet */ } }, 1000);
+    timer.unref();
+    ctx.onClose?.(() => clearInterval(timer));
+  }
 
   /** The push configuration as the protocol says it; the credential is given back as the secret's name, never its value. */
   const configOf = (x: Push) => ({ id: x.id, taskId: x.task_id, url: x.url, ...(x.token_ref ? { authentication: { scheme: "Bearer", credentials: x.token_ref.replace(/^env:/, "") } } : {}) });

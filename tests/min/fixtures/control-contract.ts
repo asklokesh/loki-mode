@@ -253,6 +253,11 @@ await leg("D2 the JSON preview: an issue's own acceptance list (source issue), t
 // at v11.211.2; with it the Bun JSON preview runs (and says it could not read the issue). The server route then runs the real dry run end to end.
 const NONET = join(T, "nonet"); mkdirSync(NONET, { recursive: true });
 for (const c of ["gh", "curl"]) { writeFileSync(join(NONET, c), `#!/bin/sh\necho "${c} $*" >> "${T}/nonet.log"\nexit 1\n`, { mode: 0o755 }); }
+// The dry run needs a discoverable provider even on a machine without one. Prove it never starts the provider.
+const called = join(NONET, "provider-called");
+writeFileSync(join(NONET, "claude"), '#!/bin/sh\n: > "$(dirname "$0")/provider-called"\nexit 1\n', { mode: 0o755 });
+delete process.env.LOKI_CLAUDE_CLI;
+delete process.env.ANTHROPIC_API_KEY;
 const lokiRun = (args: string[], env: Record<string, string> = {}) => { const r = spawnSync("bash", [join(ROOT, "bin/loki"), ...args], { cwd: R, encoding: "utf8", timeout: 120_000, env: { ...process.env, LOKI_CONTROL: "0", LOKI_PREFLIGHT_PROBE: "0", BUN_FROM_SOURCE: "1", PATH: `${NONET}:${process.env.PATH}`, ...env } }); return { rc: r.status, out: r.stdout ?? "", err: r.stderr ?? "" }; };
 await leg("B1 bin/loki: an issue dry run with --json and no LOKI_CONTRACT_PREVIEW is still the route preview; with it, the Bun JSON preview", () => {
   const env = { LOKI_CONTRACT_PREVIEW: "" };
@@ -265,6 +270,37 @@ await leg("B1 bin/loki: an issue dry run with --json and no LOKI_CONTRACT_PREVIE
   yes(j.cannot.some((c) => c.startsWith("could not read the issue")), `cannot: ${j.cannot.join("|")}`);
   const c = lokiRun(["start", "owner/repo#12", "--dry-run"], { LOKI_CONTRACT_PREVIEW: "1" });
   yes(c.out.includes("dry-run: nothing was started"), "without --json the variable changes nothing");
+  yes(!existsSync(called), "the issue preview ran the provider");
+});
+await leg("B2 an edited spec is the authority in JSON, the Hub reader and the text preview, even with an issue-shaped task", async () => {
+  const { renderSpec, loadSpecFile } = await import(join(ROOT, "loki-ts/src/util/spec_file.ts"));
+  const file = join(T, "order rule.md");
+  const criteria = ["Keep the contents of \"a  b\".", "total(7,10) returns 50", "total(7,10) returns 50"];
+  writeFileSync(file, renderSpec("Check the order", { intent: "Cap the invoice", criteria }));
+  const hash = loadSpecFile(file).sha256, want = criteria.map((line) => ({ line, source: "spec" }));
+  for (const positional of [[], ["owner/shop#9"]]) {
+    const r = lokiRun(["start", ...positional, "--spec", file, "--dry-run", "--json", "--no-pr"]);
+    const p = JSON.parse(r.out);
+    eq([r.rc, p.ok, p.input.kind, p.input.value, p.spec_sha256], [0, true, "spec", file, hash], "same specification");
+    eq(p.acceptance, want, "orders and spaces are significant");
+    eq(C.readDryRun(r.out)?.acceptance, want, "the Hub reads spec lines");
+    yes(!p.cannot.some((x: string) => /plan step|read the issue/.test(x)), "the task overrode the edited criteria");
+  }
+  const text = lokiRun(["start", "--spec", file, "--dry-run", "--no-pr"]);
+  yes(text.rc === 0 && text.out.includes(hash) && text.out.includes('2. "total(7,10) returns 50"'), "missing numbered criterion");
+  for (const missing of [true, false]) {
+    const bad = join(T, "unknown.md");
+    if (!missing) writeFileSync(bad, "not a spec");
+    const r = lokiRun(["start", "--spec", bad, "--dry-run", "--no-pr", "--json"]);
+    const p = JSON.parse(r.out);
+    eq([r.rc, p.ok, p.exit, p.acceptance], [2, false, 2, []], "unknown specification cannot pass preflight");
+    yes(p.reason.includes("unknown.md") && p.reason.includes("line 1"), "missing line and file");
+  }
+  const conflict = lokiRun(["start", "--spec", file, "--dry-run", "--json", "--no-pr"], { LOKI_E10_ISSUE_JSON: "{}" });
+  eq([conflict.rc, JSON.parse(conflict.out).ok], [2, false], "incompatible issue input");
+  const blank = lokiRun(["start", "Ship", "--spec=", "--dry-run", "--no-pr"]);
+  eq(blank.rc, 2, "an empty --spec cannot silently drop the criteria");
+  yes(!existsSync(called), "a spec preview ran the provider");
 });
 await leg("E1 end to end: POST /v1/contract runs the real bin/loki dry run for a task, then start spawns the previewed argv (stub spawn)", async () => {
   const a = mk({ realDry: true, bin: join(ROOT, "bin/loki") });
@@ -275,6 +311,7 @@ await leg("E1 end to end: POST /v1/contract runs the real bin/loki dry run for a
   yes(j.raw.lines.some((l) => l.startsWith("dry-run: flags valid, preflight passed")), `lines: ${j.raw.lines.join("|")}`);
   const s = await a.req("POST", `/v1/contract/${j.id}/start`, {});
   eq([s.status, a.spawns[0]?.argv], [200, [join(ROOT, "bin/loki"), "start", "--brief", "add a hello function"]], "started as previewed");
+  yes(!existsSync(called), "the task preview ran the provider");
 });
 await leg("BIG-BRIEF: a description too large for one argument is started as a file (spawn.ts briefFileArgv), a small one stays --brief (written 2026-12-11, not yet run)", async () => {
   const S = await import(join(CP, "src/server/spawn.ts")), fs = await import("node:fs");

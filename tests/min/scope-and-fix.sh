@@ -739,9 +739,32 @@ has "what next ND1: loki status shows the decision" "$(cd "$REPO" && bash "$ROOT
 nd_run $'{"next":"send_back","reason":"a small mistake"}\n{"next":"another_approach","reason":"adding is the wrong idea"}\n' E2E_STUB_MODE=wrong E2E_STUB_FIX=stepback
 nd_check "what next ND2 another approach: a fresh round on the same model starts from the evidence" "send_back/model another_approach/model" "" "VERIFIED"
 has "what next ND2: that round's brief carries what was tried" "$(cat "$T"/nd.prompt* 2>/dev/null)" "stub fix: kept the add approach"
-nd_run $'{"next":"send_back","reason":"a small mistake"}\n{"next":"change_model","reason":"this model keeps adding"}\n' E2E_STUB_MODE=wrong E2E_STUB_FIX=stronger
+# A CLI placeholder is unpriced. Exercise the same transition with and without a provider cost report.
+nd_change=$'{"next":"send_back","reason":"a small mistake"}\n{"next":"change_model","reason":"this model keeps adding"}\n'
+nd_run "$nd_change" E2E_STUB_MODE=wrong E2E_STUB_FIX=stronger E2E_STUB_USAGE=37
 nd_check "what next ND3 change model: the next allowed model does the work" "send_back/model change_model/model" "sonnet>opus" "VERIFIED"
 has "what next ND3: the receipt lists the move, its reason and the cost on each side" "$(nd_receipt)" "sonnet to opus (this model keeps adding, before True, after True)"
+# Compare prices with the charged build stages on each side, excluding the plan and checks.
+if python3 -I - "$RUNDIR" <<'PY'
+import json, pathlib, sys, math
+root = pathlib.Path(sys.argv[1])
+e, = json.loads((root / "receipt.json").read_text())["model_policy"]["escalations"]
+costs = [0]
+for line in (root / "events.jsonl").read_text().splitlines():
+    row = json.loads(line)
+    if row["type"] == "route.escalated":
+        costs.append(0)
+    elif row["type"] == "cost" and row["stage"] in ("implement", "fix"):
+        costs[-1] += 1
+if len(costs) != 2 or min(costs) < 1 or not all(math.isclose(e[k], n * .01, abs_tol=1e-7)
+                                                for k, n in zip(("usd_before", "usd_after"), costs)):
+    sys.exit(1)
+PY
+then ok "what next ND3: each model accounts for exactly its own build calls"
+else bad "what next ND3: model charges do not match the build calls"; fi
+nd_run "$nd_change" E2E_STUB_MODE=wrong E2E_STUB_FIX=stronger E2E_STUB_USAGE=
+nd_check "what next ND3 unpriced: the same switch can still be verified" "send_back/model change_model/model" "sonnet>opus" "VERIFIED"
+has "what next ND3: an unpriced CLI cannot claim a zero-dollar switch" "$(nd_receipt)" "sonnet to opus (this model keeps adding, before False, after False)"
 nd_run $'{"next":"ask_person","reason":"the request can be read two ways","question":"Should multiply round the result?","choices":["Yes","No"]}\n' E2E_STUB_MODE=wrong
 nd_check "what next ND4 ask the person: no fix session, and the run waits for the answer" "ask_person/model" "" "BLOCKED"
 [ "$(fix_sessions)" = 0 ] && has "what next ND4: the result asks the question" "$OUT" "Should multiply round the result?" || bad "what next ND4: $(fix_sessions) fix sessions"
@@ -1577,6 +1600,8 @@ if (fs.existsSync(F + "/repo")) {
   r.fn20head = head ? [head.exit, head.proved, head.failed, head.checks!.filter((c) => c.real).length] : null;
   const own = head ? await m.proofWithoutChange(F + "/repo", F + "/run", base, head, [{ path: "src/cli.js", added: false }, { path: "src/stats.js", added: false }], [], undefined, env, { readersCount: false }) : null;
   r.fn20 = own ? [own.ok, own.steps.length, (own.without_checks ?? []).map((w) => w.outcome).join(",")] : null;
+  const cancelled = head ? await m.proofWithoutChange(F + "/repo", F + "/run", base, head, [{ path: "src/cli.js", added: false }], [], AbortSignal.abort(), env, { readersCount: false }) : null;
+  r.cancelled = cancelled && [cancelled.ok, cancelled.steps.length, cancelled.checks_control, cancelled.why.startsWith("Verification stopped")];
   r.fn20leak = fs.readFileSync((await import(process.env.ROOT + "/loki-ts/src/util/withheld.ts")).withheldFile(F + "/run", "proof-rerun.json"), "utf8").includes(" MORE ");
 }
 console.log(JSON.stringify(r));
@@ -1608,6 +1633,7 @@ FNC fn23 '[[1, "failed without the change"], [1, "failed without the change"], [
 FNC fn19 '[true, 2, 2, "", "TypeError: y is not a function boom", ""]' && ok "FN19 a MORE line never counts as a result and attaches only to the FAILED check before it, only when asked" || bad "FN19: $FNO"
 if [ -d "$FNS/repo" ]; then
     FNC fn17 '[8, "other,other,other,other,other,other,other,other"]' && ok "FN17 LOKI_E10_FN_STEPS=0: the 8 passing steps of the smoke script read other again, as on 11.197.0" || bad "FN17: $FNO"
+    FNC cancelled '[false, 0, 0, true]' && ok "FN20 stopped comparisons supply no evidence" || bad "FN20 cancellation: $FNO"
     FNC fn20head '[0, 8, 0, 8]' && FNC fn20 '[true, 3, "failed without the change,failed without the change,passed without the change,start failure,start failure,failed without the change,passed without the change,silent failure"]' && FNC fn20leak 'false' \
         && ok "FN20 the smoke script for real: all 8 steps are compared with the code before the change; the own proof is ok with 3 steps, the two cli_out steps are start failures; the js_check steps' wider output names median missing, which the task asks for, so they count as on 11.245.0; proof-rerun.json has no MORE text" || bad "FN20: $FNO"
 else
@@ -2288,6 +2314,107 @@ grep -q -- '-e ' "$ITERS" && grep -q -- '-e-a ' "$ITERS" && ok "already: a claim
 run_engine "$TASK" E2E_STUB_MODE=editalready LOKI_E10_PLAN=auto
 [ "$(outcome)" != "ALREADY_SATISFIED" ] && [ -n "$(outcome)" ] && ok "already: an already-done claim over edits never reads ALREADY_SATISFIED ($(outcome))" || { bad "already: edits plus a claim read '$(outcome)'"; dump; }
 grep -q 'export function multiply' "$REPO/calc.ts" && ok "already: the edit made before the claim is kept on the run branch" || { bad "already: the edit was discarded"; dump; }
+# An explicit configuration must survive the single-file comparison as well as the package test.
+JS_CONFIG="$(cd "$ROOT/loki-ts" && bun -e '
+const { commandFor, diffTestConfig } = await import("./src/util/check_result.ts");
+const { mkdtempSync, writeFileSync } = require("node:fs"), { join } = require("node:path");
+const dir = mkdtempSync(join(process.argv[1], "test-config-")), put = (f, s) => writeFileSync(join(dir,f),s);
+const git = (...args) => require("node:child_process").execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+const pkg = (test) => put("package.json", JSON.stringify({ scripts: { test } }));
+const commit = () => { git("add", "--", "package.json", "store.config.js", "init.js"); git("-c","user.name=test","-c","user.email=t@example.invalid","commit","-qm","settings"); };
+git("init","-q","-b","main"); pkg("vitest run --config store.config.js");
+const config = "export default {test:{setupFiles:[\"./init.js\"]}};";
+put("store.config.js",config);put("init.js","process.env.UNITS = \"5\";");commit();
+const choose = (runner = "vitest") => diffTestConfig(dir, "HEAD", ["src/store.js"], runner).vitestConfig;
+const compare = commandFor({ runner: "vitest", path: "test/price.test.js" }, dir, null, choose());
+if (compare.argv.join(" ") !== "npx --no-install vitest run --config store.config.js test/price.test.js") throw Error("lost config");
+const refuse = (runner) => { try { choose(runner); } catch { return; } throw Error("incompatible setup accepted"); };
+put("store.config.js","export default {test:{}};");refuse();
+put("store.config.js",config);put("init.js","process.env.UNITS = \"6\";");refuse();
+put("init.js","import \"./src/value.js\";");commit();refuse();
+for (const tool of ["jest","mocha"]) { pkg(tool+" --config store.config.js");commit();refuse(tool); }
+pkg("vitest run");commit();if (choose() !== undefined) throw Error("implicit script changed");
+for (const file of ["test/price.test.js", "test/*.test.js"]) {
+  pkg("node --test " + file); commit(); choose("node-test");
+  pkg("vitest run " + file); commit(); choose();
+}
+for (const filter of ["--exclude=test/show.test.js", "--testNamePattern=show", "--root sub"]) { pkg("vitest run " + filter); commit(); refuse(); }
+pkg("vitest run --config store.config.js --maxWorkers=1");put("init.js","globalThis.limit = 40;");commit();
+if (choose() !== "store.config.js") throw Error("worker limit hides config");
+pkg("vitest run");refuse();
+put("package.json", JSON.stringify({ scripts: { test: "npm run unit", unit: "vitest run --maxWorkers=1" } }));
+put("vitest.config.js",config);git("add","--","vitest.config.js");commit();
+if (choose() !== "vitest.config.js") throw Error("lost automatic config through alias");
+put("init.js", "globalThis.limit = 13;");refuse();
+put("init.js", "globalThis.limit = 40;");put("vitest.config.js","export default {test:{}};");refuse();
+console.log("ok");' "$T" 2>&1)"
+[ "$JS_CONFIG" = "ok" ] && ok "JS map: an explicit file selection is kept, a changed or dependent setup cannot become independent proof" || bad "JS map: $JS_CONFIG"
+# A test reads a source constant as well as a function. Changing the constant alone
+# does not make the test an independent witness to a repaired function.
+TEST_INPUTS="$(cd "$ROOT/loki-ts" && bun -e '
+const { changeNames, oldTestIndependent } = await import("./src/util/proof_facts.ts");
+const independent = (test, text, path, base, head) => oldTestIndependent(test, {
+  change: changeNames(["total", "quantity", "value"], [{ path, base, head }], ""), files: { read: (p) => p === test ? text : p === path ? head : null }
+}, new Set(), [path]);
+const js = "test/price.test.js", module = "src/price.js";
+const src = "export const limit = 40;\nexport function total(a,b) { return a+b }";
+const wrong = src.replace("40","13").replace("a+b","b+a"), fix = src.replace("a+b","a*b");
+const test = "import {limit as x, total} from \"../src/price.js\";\n";
+const read = "import {total} from \"../src/price.js\";\n";
+const quantity = read+"import {units} from \"../src/example.js\";\nconst n=units();\nassert.equal(total(n,5),40)";
+if (independent(js, quantity, "src/example.js", "export function units(){return 8}", "export function units(){return 35}") ||
+    independent(js, read+"const n=JSON.parse(readFileSync(\"src/quote.json\")).n;\nassert.equal(total(n,5),40)", "src/quote.json", "{\"n\":8}", "{\"n\":35}") ||
+    independent(js, read+"assert.equal(total(globalThis.n,5),40)", module, "globalThis.n=8;", "globalThis.n=35;") ||
+    independent(js, test+"expect(total(8,5)).toBe(x)", module, src, wrong) ||
+    independent(js, test+"assert.equal(total(x,5),40)", module, src, wrong) ||
+    !independent(js, test+"if (x) assert.equal(total(8,5),40)", module, src, fix) ||
+    independent("tests/order.rs", "assert_eq!(total(8,5),sample::PRICE);", "src/value.rs", "pub const PRICE:i32=40;", "pub const PRICE:i32=13;") ||
+    independent("test_price.py", "from value import cost as price\nassert total(8,5) == price", "value.py", "cost=40", "cost=13") ||
+    independent("test_price.py", "from quote import value as limit\nassert total(8,5) == limit()", "quote.py", "def value(): return 40", "def value(): return 13") ||
+    !independent("test_price.py", "from price import total\nassert 40 == total(8,5)", "price.py", "def total(x,y): return x+y", "def total(x,y): return x*y") ||
+    independent("price_test.go", "if total(8,5) != cost { t.Fail() }", "price.go", "const cost=40", "const cost=13") ||
+    independent("price_test.go", "if total(8,5) != value() { t.Fail() }", "price.go", "func value() int { return 40 }", "func value() int { return 13 }")) throw Error("changed input");
+console.log("ok");' 2>&1)"
+[ "$TEST_INPUTS" = "ok" ] && ok "old tests: preserve stable constants and withhold changed inputs" || bad "old tests: $TEST_INPUTS"
+# An old Rust comparison is available only for exact, single-crate integration targets.
+# A parseable assertion description alone is never enough to classify a failure.
+RS_MAP="$(cd "$ROOT/loki-ts" && bun -e '
+const tm = await import("./src/engine10/testmap.ts"), c = await import("./src/util/check_result.ts");
+const { mkdtempSync, writeFileSync, mkdirSync } = require("node:fs"), { join } = require("node:path");
+const r = mkdtempSync(join(process.argv[1], "rsmap-")), put = (f, s) => writeFileSync(join(r,f),s);
+for (const d of ["src","tests","tests/helper","other"]) mkdirSync(join(r,d));
+const cargo = "[package]\nname=\"prices\"\nversion=\"0.1.0\"\n", file = "tests/order.rs";
+const source = "#[test]\nfn order() {\n    assert_eq!(total(5,120),600);\n}\n";
+const full = { name:"full suite: cargo", cwd:".", result:"pass", argv:["cargo","test"] };
+const target = { ...full, name:"cargo:"+file, argv:["cargo","test","--test","order"], sk:0 };
+if (!tm.rootCargoPassed(full) || !tm.rootCargoPassed(target,file) || tm.rootCargoPassed({...full,argv:["cargo","test","sample"]}) ||
+    tm.rootCargoPassed({...target,cwd:"other"},file) || tm.rootCargoPassed({...target,sk:1},file) || tm.rootCargoPassed({...target,result:"fail"},file) ||
+    tm.rootCargoPassed({...target,argv:[...target.argv,"--","sample"]},file) || tm.rootCargoPassed({...target,argv:["cargo","test","--test","other"]},file) ||
+    !tm.cargoSourceOnly(["src/lib.rs"]) || tm.cargoSourceOnly(["src/lib.rs","Cargo.toml"]) || tm.cargoSourceOnly(["src/lib.rs","tests/order.rs"])) throw Error("Cargo invocation");
+const bad = ["#[ignore]\n"+source, "#[cfg(any())]\n"+source, "mod shared;\n"+source, source.replace("5,120","units(),120"),
+  source.replace("5,120","sample::N,120"), source.replace("600","expected()"), source.replace("assert_eq!", "if skip() { return; } assert_eq!"),
+  source+source, source.replace("assert_eq!(total(5,120),600);","")];
+if (bad.some((s) => c.directCargoCases(s).length) || c.directCargoCases(source+source.replace("order","other")).length !== 2) throw Error("Cargo identity");
+put("Cargo.toml",cargo);put("src/lib.rs","");put(file,source);put("tests/helper/util.rs","");
+const all = (enabled, name="src/lib.rs") => tm.impactedRefs(tm.buildTestMap(r, { cargoProof: enabled }), [name]).map((t) => t.runner+":"+t.path).join(",");
+if (all(false) || all(true) !== "cargo:"+file || all(true,"other/order.go")) throw Error("target selection");
+for (const suffix of ["autotests=false\n", "[workspace]\n", "[[test]]\nname=\"order\"\npath=\"tests/helper/util.rs\"\n"]) {
+  put("Cargo.toml", cargo+suffix); if (all(true)) throw Error("custom target");
+}
+put("Cargo.toml",cargo);put("other/Cargo.toml",cargo);if (all(true)) throw Error("second package");
+const text = ["  Running tests/order.rs (target/debug/deps/order-abc)", "running 1 test","test order ... FAILED","failures:",
+  "---- order stdout ----", "thread \x27order\x27 (123) panicked at tests/order.rs:3:5:", "assertion \x60left == right\x60 failed", "  left: 125", " right: 600",
+  "failures:", "    order", "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s"].join("\n");
+const red = (out,src=source,path=file,status=101) => c.baseFailureClass("cargo",out,status,undefined,src,path) === "assertion";
+const invalid = [text.replace("---- order","---- other"),text.replace(" order ..."," other ..."),text.replace("at tests/order.rs","at src/lib.rs"),
+  text.replace("3:5:","3:6:"),text.replace("Running tests/order.rs","Running tests/other.rs"),text.replace("1 failed","2 failed"),
+  text.replace("    order","    other"),text.replace("test order","test order ... FAILED\ntest order"),text.replace("assertion","panic"),
+  text.replace("left:","got:"),text.split("test result:")[0],"error: could not compile"];
+if (!red(text) || !red(text,source.replace("assert_eq!", "std::assert_eq!")) || invalid.some((bad) => red(bad)) ||
+    red(text,source + "#[path=\"../src/values.rs\"] mod values;\n") || red(text,source,"") || red(text,source,file,1) ||
+    red(text,source.replace("assert_eq!","panic!")) || red(text,source.replace("fn order","fn other"))) throw Error("cargo equality assertion");
+console.log("ok");' "$T" 2>&1)"
+[ "$RS_MAP" = "ok" ] && ok "rust map: explicit crate and target, with a matching assertion, test name and source line" || bad "rust map: $RS_MAP"
 GM="$(cd "$ROOT/loki-ts" && bun -e '
 const tm = await import("./src/engine10/testmap.ts"), { mkdtempSync, writeFileSync, mkdirSync } = require("node:fs"), { join } = require("node:path");
 const r = mkdtempSync(join(process.argv[1], "gomap-")); for (const d of ["notes", "tests", "other"]) mkdirSync(join(r, d));
@@ -4173,22 +4300,23 @@ else
     echo "  SKIP: venv commit: needs python3 with venv"
 fi
 
-# setuptools install output (rule 22, real venv and pip): `pip install -e .` writes <name>.egg-info/ (with PKG-INFO) into the repo. The commit stage's stage list (git add -A, then dropSet with
-# nothing recorded as install-created) must hold zero egg-info paths, while an egg-info directory the user already tracks at the base is kept. Needs network (pip fetches setuptools); skipped offline.
-# Plant: remove the "*.egg-info" entry from OUTPUT_DIRS (lock_ecosystems.ts) and the egg-info files are kept for the commit (the leg turns red).
-if command -v python3 >/dev/null 2>&1 && python3 -c 'import venv, ensurepip' >/dev/null 2>&1 && curl -sfI -m 8 https://pypi.org/simple/setuptools/ >/dev/null 2>&1; then
+# Rule 22: exercise the setuptools metadata that an editable install leaves in the source directory.
+# Run the installed generator directly, without a new virtualenv or a fetch from a package registry.
+# The commit filter must keep changes in the user's tracked metadata and exclude the generated directory.
+if command -v python3 >/dev/null 2>&1 && python3 -IB -c 'import setuptools' >/dev/null 2>&1; then
     EG="$T/egg-info"; rm -rf "$EG"; mkdir -p "$EG/repo/kept.egg-info" && cd "$EG/repo" && git init -q -b main && git config user.name e2e && git config user.email e2e@example.invalid
     printf '[project]\nname = "calc"\nversion = "0"\n\n[build-system]\nrequires = ["setuptools"]\nbuild-backend = "setuptools.build_meta"\n\n[tool.setuptools]\npy-modules = ["calc"]\n' > pyproject.toml
     printf 'def f():\n    return 1\n' > calc.py; printf 'Name: kept\n' > kept.egg-info/PKG-INFO; git add -- . && git commit -q -m base; BASE="$(git rev-parse HEAD)"
-    python3 -m venv "$EG/venv" && timeout 280 "$EG/venv/bin/python" -m pip install -q -e . >/dev/null 2>&1; printf 'Name: kept2\n' > kept.egg-info/PKG-INFO; printf 'x\n' > kept.egg-info/new.txt; cd "$ROOT"
+    timeout 90 python3 -IB -c 'from setuptools import setup; setup(name="calc", version="0", py_modules=["calc"])' egg_info >"$EG/generator.log" 2>&1 || bad "egg-info: installed generator failed"
+    printf 'Name: kept2\n' > kept.egg-info/PKG-INFO; printf 'x\n' > kept.egg-info/new.txt; cd "$ROOT"
     EG_OUT="$(cd "$ROOT/loki-ts" && timeout 120 bun -e 'import { dropSet } from "./src/e10ext/commit_filter.ts"; import { execFileSync } from "node:child_process"; import { existsSync } from "node:fs";
 const [repo, base] = process.argv.slice(1); execFileSync("git", ["-C", repo, "add", "-A", "--", "."]);
 const parts = execFileSync("git", ["-C", repo, "diff", "--cached", "--name-status", "--no-renames", "-z", base], { encoding: "utf8" }).split("\0").filter(Boolean); const staged = [] as { st: string; f: string }[]; for (let i = 0; i + 1 < parts.length; i += 2) staged.push({ st: parts[i]!, f: parts[i + 1]! });
 const dropped = new Set(dropSet(repo, staged, undefined, process.env, null, undefined, base).map((d) => d.f)); const kept = staged.filter((s) => !dropped.has(s.f));
 console.log([existsSync(repo + "/calc.egg-info/PKG-INFO"), kept.filter((s) => s.f.startsWith("calc.egg-info/")).length, kept.filter((s) => s.f.startsWith("kept.egg-info/")).length].join("|"));' "$EG/repo" "$BASE" 2>&1 | tail -1)"
-    [ "$EG_OUT" = "true|0|2" ] && ok "egg-info install output: calc.egg-info/ from pip install -e . is left out of the commit, the user's tracked kept.egg-info/ edits stay ($EG_OUT)" || bad "egg-info install output: got '$EG_OUT'"
+    [ "$EG_OUT" = "true|0|2" ] && ok "egg-info install output: calc.egg-info/ from setuptools is left out of the commit, the user's tracked kept.egg-info/ edits stay ($EG_OUT)" || bad "egg-info install output: got '$EG_OUT'"
 else
-    echo "  SKIP: egg-info install output: needs python3 with venv and network (pypi.org)"
+    echo "  SKIP: egg-info generation needs installed setuptools"
 fi
 # pytest base proof when a narrow terminal ends the summary reason in "..." (rule 22, real pytest): "FAILED tests/test_more.py::IchunkedTests::test_negative_message - AssertionEr..."
 # is an assertion failure (the traceback's E line says AssertionError), not an unknown kind; it was read as "not an assertion" so a real fail-then-pass proof was dropped. A base run that
@@ -6554,7 +6682,7 @@ grep -q 'if (!worse && keptWas !== null) writeFileSync(kept, keptWas' "$ROOT/lok
 IMP="$ROOT/loki-ts/src/engine10/stages/implement.ts"
 grep -q '&& cachedRerun(ctx.repoDir, ctx.runDir) ? await worktreeTree' "$IMP" && ok "flicker: only a first run that finished is measured again" || bad "flicker: a first run that was cut can be replaced by a second run that passed"
 [ "$(grep -c '} putBack(); ' "$IMP")" = 2 ] && ok "flicker: both undone turns put back the result of the tree that was run twice" || bad "flicker: an undone turn leaves seal to run a flickering proof a third time"
-grep -q 'if (flicker.size && cachedRerun(ctx.repoDir, ctx.runDir)) ctx.emit("proof.kept"' "$IMP" && ok "flicker: a script the prover left as it was is not run a third time" || bad "flicker: an unchanged flickering script is run until it passes"
+grep -Eq 'if \(flicker\.size && cachedRerun\(ctx\.repoDir, ctx\.runDir\)\) \{ ctx\.emit\("proof\.kept".*reason: "same tree".*break; \}' "$IMP" && ok "flicker: a script the prover left as it was is not run a third time" || bad "flicker: an unchanged flickering script is run until it passes"
 
 # BASE WITH SERVICES (verify.ts runOnTree, baseOnServices): a file that needs a variable runs in the base copy on the road its check took. The stand-in road
 # gives the variable. Red when: runOnTree ignores `served`; baseOnServices reads a base pass as anything but a failure, or another base error as "same";

@@ -242,6 +242,25 @@ const asks = ["`getSafeErrorMessage(new Error(\x27Invalid input\\\\nSELECT * FRO
 const rr = { exit: 0, seconds: 1, proved: 4, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines: { "1": { proved: 2, failed: 0, http: 0 }, "2": { proved: 2, failed: 0, http: 0 } }, facts: { repo: process.env.LF, base } };
 const tag = (x) => x.status + (x.question ? "?" : ""), r = { o20: m.ruleStatus(asks, rr).map(tag) };
 process.env.LOKI_E10_OWN_CODE_NAMES = "0"; const off = m.ruleStatus(asks, rr); r.o21 = off.map(tag); r.o21why = [/the line names [^;]*nselect/.test(off[0].question ?? ""), /the line names [^;]*exploded/.test(off[1].question ?? "")]; r.o21ev = off.map((x) => (x.evidence ?? "").startsWith("Loki\x27s own run: 2 passing")); delete process.env.LOKI_E10_OWN_CODE_NAMES;
+const labels = "The display labels are \"Sold out\" at zero, \"Only N left\" for one through three and \"In stock\" from four.";
+const button = "The button text is \"Get started\". Connect the form to \"Sendgrid\".";
+const product = { outside: [{ name: "Sold", words: ["Sold"] }], other: [] };
+r.labels = [
+  m.outsideNames(labels), m.ruleStatus([labels], rr).map(tag), m.outsideNames(button),
+  m.outsideNames("Sync with \"Azure Search\"."), m.outsideNames("The button label is \"Stripe\"."),
+  m.outsideNames("The status label is \"Paid with Stripe\"."), m.outsideNames(labels + " Send totals to Sold."),
+  m.namesToHold(labels, product).products.map((p) => p.name), m.outsideNames(labels,{ LOKI_E10_OWN_CODE_NAMES: "0" }),
+  m.outsideNames("The display label is \"Save now\", then notify \"Azure storage\"."),
+  m.outsideNames("The display label is \"Ready now\" when logged in. Queue `dispatch(\"stripe\")`."),
+  m.outsideNames("The display labels are \"Sold out\" from Acme Inventory API."),
+  m.outsideNames("Use Sold to fetch stock. The display labels are \"Sold out\"."),
+  m.outsideNames("Display label \"Pay with Stripe\" and charge with Stripe."),
+  m.outsideNames("The menu label is \"Vendor.io offers\"."),
+  m.outsideNames("The field label is \"Visit Server settings\"."),
+  m.outsideNames("The button text is \"Sold out"),
+  m.outsideNames("The status message is \"Sold \"now\" out\"."),
+  m.outsideNames("When \"Sold out\" opens an external chatbot."),
+];
 r.o22 = [m.outsideNames("`require(\x27stripe\x27)` loads"), m.outsideNames("`don\x27t call sendgrid`"), m.outsideNames("`log(\x27Database Exploded\x27)` is written"), m.outsideNames("Use `\x27stripe\x27` for payments"), m.outsideNames("`provider: \x27sendgrid\x27` is set"), m.outsideNames("`fetch(\x27https://api.stripe.com/v1\x27)` is called")];
 console.log(JSON.stringify(r));' 2>&1)"
 echo "    $OL"
@@ -250,6 +269,7 @@ o = json.loads(sys.argv[1]); sys.exit(0 if o[sys.argv[2]] == json.loads(sys.argv
 OLC o20 '["met", "met"]' && ok "O20 replay of e10-20261210T173128Z-1a40 lines 3 and 4: two passing steps each and only literal words absent from base: met" || bad "O20: $OL"
 OLC o21 '["met?", "met?"]' && OLC o21why '[true, true]' && OLC o21ev '[true, true]' && ok "O21 plant (LOKI_E10_OWN_CODE_NAMES=0, literals read as names): both lines met by their 2 passing checks, each with a question on nselect and exploded (#770, the 1a40 replay)" || bad "O21: $OL"
 OLC o22 '[["require", "stripe"], ["don", "t", "call", "sendgrid"], ["log"], ["stripe"], ["provider", "sendgrid"], ["fetch", "https", "api", "stripe", "com", "v1"]]' && ok "O22 one-token literals and specifiers still name their product (require('stripe'), 'stripe', provider: 'sendgrid', a URL); an apostrophe is not a literal; the phrase 'Database Exploded' is read by neither rule" || bad "O22: $OL"
+OLC labels '[[], ["met"], ["sendgrid"], ["azure", "search"], ["stripe"], ["paid", "stripe"], ["sold"], ["Sold"], ["sold", "only"], ["azure"], ["dispatch", "stripe"], ["acme", "inventory"], ["sold"], ["pay", "stripe"], ["vendor"], ["visit", "server"], ["sold"], ["sold"], ["sold"]]' && ok "O22b display text is data, every distinct product reference still counts" || bad "O22b: $OL"
 # ---- Outside question (#770): labels come only from measurements. A line whose checks pass in Loki's own run on a changed tree is met; the outside-product
 # text rule adds a question there instead of NOT MET. "Changed" means a tracked file differs from the base (.loki and loki_wall_* excluded); an untracked file
 # never counts, so the already-done path (no commit, seal.ts alreadyRealLines) keeps the line unmet. A failed step names its check, exit and output file.

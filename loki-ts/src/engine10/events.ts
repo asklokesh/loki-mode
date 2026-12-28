@@ -235,7 +235,7 @@ export function fold(events: EventEnvelope[]): Folded {
 
 // E-69: per-session measured/total counts and dollar sum from the raw cost events (not fold()'s cost.usd, which is null once any session is unpriced). Lives next to fold() so a pure reader (the dashboard) need not import the supervisor. A TAMPERED log reports no measured cost. With lokiRoot, never-ran quota attempts drop out and this run's child-session ledger lines join (util/child_ledger.ts runCost, the same rule the receipt uses).
 export function partialCost(events: EventEnvelope[], tampered = false, lokiRoot?: string): { measured: number; total: number; usd: number } {
-  const r = tampered ? null : runCost(events.map((e) => (e.type === "cost" && e.data["source"] === "cli-invoker-unmetered" && e.data["usd"] === 0 ? { ...e, data: { ...e.data, usd: null } } : e)), lokiRoot); // the placeholder zero is not a measured session: beside unpriced ones it must not read "partial: $0.00"
+  const r = tampered ? null : runCost(events, lokiRoot);
   return { measured: r?.measuredCount ?? 0, total: r?.totalCount ?? 0, usd: r?.partialUsd ?? 0 };
 }
 
@@ -256,10 +256,8 @@ export const endedCostUsd = (events: EventEnvelope[], tampered = false, lokiRoot
 
 /** The summary Cost inputs for a run's events. A run whose every cost event is the CLI invoker's unmetered marker (a recorded 0, no provider dollars) has no measured cost: usd null and zero measured sessions, so the Cost line reads "not measured", never "$0.00". A tampered log reports no trusted figure. */
 export function summaryCost(events: EventEnvelope[], tampered: boolean, lokiRoot?: string): { usd: number | null; pc: { measured: number; total: number; usd: number }; allUnmetered: boolean } {
-  const allUnmetered = onlyUnmetered(events);
   const pc = partialCost(events, tampered, lokiRoot);
-  if (allUnmetered && !tampered) return { usd: null, pc: { measured: 0, total: pc.total, usd: 0 }, allUnmetered };
-  return { usd: runCostUsd(events, tampered, lokiRoot), pc, allUnmetered };
+  return { usd: runCostUsd(events, tampered, lokiRoot), pc, allUnmetered: onlyUnmetered(events) && pc.measured === 0 };
 }
 
 /** Replays existing events synchronously, then polls for appended ones. An incomplete trailing line is held until its newline arrives. Returns stop(). */

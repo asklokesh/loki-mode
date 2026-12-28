@@ -2,7 +2,7 @@
 """Custody of held-out sets (GitHub issue 768): seal, run, check and report.
 
 New file because no existing module owns a held-out set: benchmarks/h2h/ runs arms, release.sh gates a release, and neither stores a
-half that the builders must never read. One tool, four commands, files beside it:
+half that the builders must never read. The public ledgers stay beside this tool:
 
   MANIFEST.json     per set: the development half's path and file hash list, the held-out half's plain hash and cipher hash, committed
                     before the set's first run
@@ -18,15 +18,19 @@ half that the builders must never read. One tool, four commands, files beside it
                                                             more repositories at 5% each, five languages, a third with a service, two people's
                                                             labels on 20% of the set; N issues for test B are taken out first
   custody.py seal   --set ID --heldout-dir DIR --key-file KEY [--dev-dir DIR]   encrypt a half, record its hashes (never re-seals)
-  custody.py run    --set ID --decision NAME -- CMD...      the only way to decrypt: from a release tag, a clean tree, a committed manifest
+  custody.py run    --set ID --decision NAME -- CMD...      score from a release tag, a clean tree, a committed manifest
                                                             and prediction file, an unspent set; CMD gets $HELDOUT_DIR and writes counts
                                                             to $HELDOUT_COUNTS ("false_verified": 0, "false_verified_of": 300); the report
-                                                            prints each bar beside the result
+                                                            prints each bar beside the result. A scoring failure preserves its exit code.
+                                                            A successful scorer with any missing or missed bar exits 1. RESULTS.json keeps
+                                                            the actual scorer returncode separately. Exit 0 requires all gates to pass.
+  custody.py candidate --help                              approved pre-publication measurement for a pinned commit and archive.
+                                                            Records use only the operator's private store. Refuse without approval.
   custody.py check                                          offline: hashes of the stored ciphertext match the manifest, no key in the tree
   custody.py report --set ID --counts FILE                  the bars beside a counts file (what `run` prints)
 
 A refusal is one line on stderr starting "custody: refused:" and exit 3. The key file path comes from --key-file (seal) or the environment
-variable LOKI_HELDOUT_KEY_FILE (run); a key inside the repository is refused in both. Nothing here ever writes a key or a plain half into
+variable LOKI_HELDOUT_KEY_FILE (run or candidate). A key inside the repository is refused. Nothing here ever writes a key or a plain half into
 the repository.
 """
 
@@ -37,12 +41,15 @@ import io
 import json
 import os
 import re
+import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -360,31 +367,137 @@ def results():
     return [r for r in rows if isinstance(r, dict)]
 
 
-def record_result(sid, decision, tag, day, counts):
+def count(v):
+    return type(v) is int and v >= 0
+
+
+def valid_bar(bar):
+    if (not isinstance(bar, dict) or not {"min", "max"}.intersection(bar) or set(bar) - {"min", "max", "of"}
+            or not all(map(count, bar.values())) or bar.get("of") == 0):
+        return False
+    return (bar.get("min", 0) <= bar.get("max", float("inf"))
+            and max(bar.get("min", 0), bar.get("max", 0)) <= bar.get("of", float("inf")))
+
+
+def measured(name, bar, counts):
+    n, total = counts.get(name), counts.get(name + "_of")
+    return (valid_bar(bar) and count(n) and within(bar, n)
+            and (("of" not in bar and name + "_of" not in counts)
+                 or (count(total) and total == bar.get("of", total) and n <= total)))
+
+
+def consistent(counts):
+    # foreign.py scores these as disjoint outcomes on the same correct cases.
+    if not {"correct_verified", "wrong_holds"}.issubset(counts):
+        return True
+    hit, held = counts["correct_verified"], counts["wrong_holds"]
+    size, other = counts.get("correct_verified_of"), counts.get("wrong_holds_of")
+    return all(map(count, (hit, held, size, other))) and size == other and hit + held <= size
+
+
+def final_bars(gate):
+    bars = gate.get("bars")
+    if (not isinstance(bars, dict) or not bars or not all(map(valid_bar, bars.values()))
+            or gate.get("owed", []) != []):
+        return False
+    if gate.get("gate") == "C2":
+        # PROOF-PASSPORT.md requires both populations before version 2 can become the default.
+        wrong, correct = bars.get("false_verified", {}), bars.get("correct_verified", {})
+        return ("max" in wrong and "of" in wrong and correct.get("min", 0) > 0 and "of" in correct)
+    return True
+
+
+def meets_gate(gate, counts, returncode):
+    return (count(returncode) and returncode == 0 and isinstance(counts, dict)
+            and final_bars(gate) and consistent(counts)
+            and all(measured(k, b, counts) for k, b in gate["bars"].items()))
+
+
+def run_scorer(cmd, env, cwd=None):
+    # A candidate scorer reports only through the private, validated counts file.
+    streams = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) if cwd else {}
+    try:
+        return subprocess.run(cmd, env=env, cwd=cwd, **streams).returncode
+    except OSError:
+        return 127
+
+
+def distinct(pairs):
+    values = dict(pairs)
+    if len(values) != len(pairs):
+        raise ValueError("repeated field")
+    return values
+
+
+def load_counts(path):
+    try:
+        data = json.loads(Path(path).read_text(), object_pairs_hook=distinct)
+        return {k: v for k, v in data.items() if count(v)} if isinstance(data, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def final_gates(sid):
+    gates = gate_for(sid)
+    if not gates:
+        refuse(f"no gate in PREDICTIONS.json names set {sid}; the bars are written before the run")
+    for gate in gates:
+        if not gate.get("gate") or gate.get("half") != "heldout" or not final_bars(gate):
+            refuse(f"gate {gate.get('gate')} has missing, invalid or owed bars; finalize them before the run")
+    return gates
+
+
+def record_result(sid, decision, tag, day, counts, *, returncode, gates=None):
     """One row for each gate the set was run for. `passed` needs every bar reported and held, over as many cases as the bar names (<bar>_of), and
     nothing owed: a bar set after the run is no bar, and 0 wrong of 40 measured is not 0 of 300."""
     rows = results()
-    for g in gate_for(sid):
+    gates = gates if gates is not None else gate_for(sid)
+    met = bool(gates)
+    for g in gates:
         bars = g.get("bars") or {}
-        passed = bool(bars) and not g.get("owed") and all(isinstance(counts.get(k), int) and within(b, counts[k]) and ("of" not in b or counts.get(f"{k}_of") == b["of"]) for k, b in bars.items())
+        passed = meets_gate(g, counts, returncode)
+        met = met and passed
         rows.append({"gate": g["gate"], "label_version": g.get("label_version"), "set": sid, "decision": decision, "tag": tag, "date": day,
-                     "counts": counts, "bars": bars, "owed": g.get("owed", []), "passed": passed})
+                     "counts": counts, "bars": bars, "owed": g.get("owed", []), "returncode": returncode, "passed": passed})
     RESULTS.write_text(json.dumps({"results": rows}, indent=2, sort_keys=True) + "\n")
+    return returncode or int(not met)
+
+
+def confirmed(row, version):
+    """A saved flag alone is not evidence. Recheck the row against the finalized gate for that version."""
+    gates = [g for g in prediction_gates() if g.get("gate") == row.get("gate") and g.get("set") == row.get("set")]
+    if len(gates) != 1 or version == 2 and row.get("gate") != "C2":
+        return False
+    gate = gates[0]
+    return (gate.get("half") == "heldout" and count(gate.get("label_version")) and gate["label_version"] == version
+            and count(row.get("label_version")) and row["label_version"] == version and row.get("passed") is True
+            and isinstance(row.get("tag"), str) and TAG_RE.fullmatch(row["tag"]) is not None
+            and final_bars(row) and row.get("owed") == [] and row.get("bars") == gate.get("bars")
+            and meets_gate(gate, row.get("counts"), row.get("returncode")))
 
 
 def label_gate_problems():
     """GitHub issue 939: the default label definition version and the page's sentence about gate C2 follow the recorded results, never the other way."""
+    if not LABEL_TYPES.exists() and not LABEL_PAGE.exists():
+        return []  # a copy of this directory without the engine (the tests' throwaway repository)
     try:
         default = int(re.search(r"^export const LABEL_DEFINITION_VERSION = (\d+);", LABEL_TYPES.read_text(), re.M).group(1))
         page = LABEL_PAGE.read_text()
     except (OSError, AttributeError):
-        return []  # a copy of this directory without the engine (the tests' throwaway repository)
+        return ["cannot read the default label version and the gate C2 statement"]
     bad = []
-    runs = [r for r in results() if r.get("label_version") == default]
-    if default > 1 and not (runs and runs[-1].get("passed") is True):  # the last run decides: a later miss takes an earlier pass back
+    rows = results()
+    runs = [r for r in rows if r.get("label_version") == default or default == 2 and r.get("gate") == "C2"]
+    if default > 1 and not (runs and confirmed(runs[-1], default)):  # a later miss takes an earlier pass back
         bad.append(f"label definition version {default} is the default but no passed result of its gate is recorded in RESULTS.json")
-    c2 = [r for r in results() if r.get("gate") == "C2"]
-    want = "Gate C2: not run." if not c2 else f"Gate C2: passed ({c2[-1]['tag']})." if c2[-1].get("passed") else f"Gate C2: failed ({c2[-1]['tag']}); version 1 stays."
+    c2 = [r for r in rows if r.get("gate") == "C2"]
+    want = "Gate C2: not run."
+    if c2:
+        tag = c2[-1].get("tag")
+        verified = confirmed(c2[-1], 2)
+        if c2[-1].get("passed") is True and not verified:
+            bad.append("gate C2 claims a pass without complete matching measurements")
+        want = f"Gate C2: passed ({tag})." if verified else f"Gate C2: failed ({tag}); version 1 stays."
     if want not in page:
         bad.append(f"docs/PROOF-PASSPORT.md does not say \"{want}\"")
     return bad
@@ -401,7 +514,7 @@ def cmd_check(a):
             bad.append(f"{sid}: the stored ciphertext does not match the committed hash")
     for g in prediction_gates():
         for name, bar in sorted((g.get("bars") or {}).items()):
-            if not bar or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in bar.values()):
+            if not valid_bar(bar):
                 bad.append(f"gate {g.get('gate')}: bar {name} is not written as counts")
         e = man["sets"].get(g.get("set"))
         built = (e or {}).get("built")
@@ -443,32 +556,341 @@ def within(bar, observed):
     return (lo is None or observed >= lo) and (hi is None or observed <= hi)
 
 
-def fmt_bar(name, bar, observed):
+def fmt_bar(name, bar, counts):
+    observed = counts.get(name)
     lo, hi, of = bar.get("min"), bar.get("max"), bar.get("of")
     want = (f">= {lo}" if lo is not None else "") + (f"<= {hi}" if hi is not None else "") + (f" of {of}" if of is not None else "")
     if observed is None:
         return f"  {name}: bar {want.strip()}, result not reported"
-    return f"  {name}: bar {want.strip()}, result {observed} -> {'within the bar' if within(bar, observed) else 'OUTSIDE the bar'}"
+    return f"  {name}: bar {want.strip()}, result {observed} -> {'within the bar' if measured(name, bar, counts) else 'OUTSIDE the bar'}"
 
 
 def cmd_report(a):
     gates = gate_for(a.set)
     if not gates:
         refuse(f"no gate in PREDICTIONS.json names set {a.set}")
-    try:
-        counts = json.loads(Path(a.counts).read_text())
-    except (OSError, ValueError):
-        counts = {}
+    counts = load_counts(a.counts)
     for g in gates:
         print(f"gate {g['gate']} on set {a.set} (bars written before the run):")
         for name, bar in sorted(g["bars"].items()):
-            print(fmt_bar(name, bar, counts.get(name)))
+            print(fmt_bar(name, bar, counts))
+        if not consistent(counts):
+            print("  inconsistent counts for the same correct cases, gate failed")
         for owed in g.get("owed", []):
             print(f"  owed before the run: {owed}")
     return 0
 
 
+def private_file(path, limit, owner=False):
+    """Never follow a link to a review, result or scoring input."""
+    if path.resolve() != path or not path.is_file():
+        raise ValueError
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit or
+                owner and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
+            raise ValueError
+        data = f.read(limit + 1)
+        if len(data) != st.st_size:
+            raise ValueError
+        return data
+
+
+def records(which, create):
+    """One owner's durable state, shared by all their checkouts. Never use TMPDIR or a caller-selected output."""
+    path = Path.home()
+    for part in ("", ".loki-dev", "truth", which):
+        path /= part
+        if part and create:
+            path.mkdir(mode=0o700, exist_ok=True)
+        st = path.lstat()
+        if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & (0o077 if part == which else 0o022)
+                or path.resolve() != path or inside_repo(path)):
+            refuse("custody requires private owner directories outside the repository")
+    return path
+
+
+def create_record(path, data):
+    """Exclusive, durable creation. A crash leaving a short record blocks later use."""
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as f:
+        raw = (json.dumps(data, sort_keys=True, allow_nan=False) + "\n").encode()
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return sha256(raw)
+
+
+def reservation(a, plain, approval, *, write):
+    """Both names matter. A new decision, branch, alias or re-encryption cannot reuse this half."""
+    if not isinstance(plain, str) or not re.fullmatch("[0-9a-f]{64}", plain):
+        refuse("invalid held-out identity")
+    state = records("custody", True)
+    identity = {"set": a.set, "decision": a.decision, "plain_sha256": plain}
+    claim = dict(identity, route="candidate", approval=approval) if approval else dict(identity, route="tag")
+    paths = [state / ("spent-" + key + ".json") for key in (sha256(a.set.encode()), plain)]
+    if os.path.lexists(state / ("complete-" + sha256(a.set.encode()) + ".json")):
+        refuse("this set already has a candidate measurement")
+    existing = [path for path in paths if os.path.lexists(path)]
+    if existing:
+        # Preserve only the existing tag route's retry of its own decision.
+        if (approval or len(existing) != len(paths) or
+                any(json.loads(private_file(p, 16384, True), object_pairs_hook=distinct) != claim for p in paths)):
+            refuse("this set or sealed content already has a reservation")
+    elif write:
+        for path in paths:
+            create_record(path, claim)
+    return paths, claim
+
+
+def committed(path, head):
+    name = path.relative_to(ROOT).as_posix()
+    data = private_file(path, 4 * 1024 * 1024)
+    blob = subprocess.run(["git", "-C", str(ROOT), "show", head + ":" + name], capture_output=True)
+    if blob.returncode or data != blob.stdout:
+        refuse("a required file does not match the reviewed commit")
+    return data
+
+
+class Review(NamedTuple):
+    reader: dict
+    approval: dict
+    scorer: bytes
+    held: dict
+    gates: list
+
+
+def reviewed(a):
+    """Explicit review of this exact source, artifact and scorer. No default approval or scorer."""
+    if (not all(re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]{0,99}", s) for s in (a.set, a.decision)) or
+            not re.fullmatch("[a-f0-9]{40}(?:[a-f0-9]{24})?", a.commit) or
+            not re.fullmatch("[a-f0-9]{64}", a.package_sha256) or
+            not re.fullmatch(r"benchmarks/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.py", a.scorer)):
+        refuse("a full commit, package digest, set, decision and tracked Python scorer are required")
+    try:
+        approval = private_file(records("custody", False) / ("approve-" + a.set + ".json"), 16384, True)
+    except (OSError, ValueError):
+        refuse("missing or unsafe private candidate approval")
+    for args, expected in ((["rev-parse", "--show-toplevel"], str(ROOT)), (["rev-parse", "HEAD"], a.commit),
+                           (["status", "--porcelain", "--untracked-files=all"], "")):
+        r = git(*args)
+        if r.returncode or r.stdout.strip() != expected:
+            refuse("the reviewed candidate must be the exact clean working tree")
+    tags = git("tag", "--points-at", "HEAD")
+    if tags.returncode or any(TAG_RE.fullmatch(tag) for tag in tags.stdout.splitlines()):
+        refuse("candidate custody is only for an untagged release")
+    committed(Path(__file__).resolve(), a.commit)
+    when = git("show", "-s", "--format=%ct", a.commit)
+    if when.returncode or not 0 < int(when.stdout) <= dt.datetime.now(dt.timezone.utc).timestamp():
+        refuse("the release commit cannot be dated in the future")
+    scorer = committed(ROOT / a.scorer, a.commit)
+    expected = dict(schema="loki.candidate-custody/1", approved=True, set=a.set, decision=a.decision, commit=a.commit,
+                    package_sha256=a.package_sha256, scorer=a.scorer, scorer_sha256=sha256(scorer))
+    got = json.loads(approval, object_pairs_hook=distinct)
+    if got != expected or got["approved"] is not True:
+        refuse("candidate approval does not cover these exact inputs")
+    reader = ROOT / "scripts" / "release_evidence.py"
+    committed(reader, a.commit)
+    ev = runpy.run_path(str(reader))
+    doc = ev["document"]
+    package = Path(a.candidate_package)
+    if inside_repo(package) or package.resolve() != package or package.stat().st_nlink != 1:
+        refuse("a regular reviewed archive outside the repository is required")
+    version = committed(ROOT / "VERSION", a.commit).decode().strip()
+    if not TAG_RE.fullmatch("v" + version):
+        refuse("the candidate needs a stable release version")
+    manifest = doc(committed(ROOT / "package.json", a.commit))
+    digest, error = ev["package_identity"](package, version, manifest, ROOT, a.commit)
+    if error or digest != a.package_sha256:
+        refuse("candidate archive does not match the reviewed release")
+    gates = doc(committed(PREDICTIONS, a.commit))["gates"]
+    if (not all(ev["bars_ok"](g) and not g.get("owed") for g in gates) or
+            len({g["gate"] for g in gates}) != len(gates)):
+        refuse("predictions must be complete before a candidate run")
+    for g in gates:
+        if g.get("half") != "heldout":
+            continue
+        bars = g["bars"]
+        if (not final_bars(g) or not ev["positive_bar"]([g]) or "max" not in bars.get("false_verified", {}) or
+                any("of" not in b for b in bars.values()) or "wrong_holds" in bars and
+                bars["wrong_holds"]["of"] != bars.get("correct_verified", {}).get("of")):
+            refuse("every held-out gate needs final error and positive yield bars with denominators")
+    selected = [g for g in gates if g["set"] == a.set]
+    if len(selected) != 1 or selected != final_gates(a.set):
+        refuse("one unambiguous held-out gate is required")
+    sets = doc(committed(MANIFEST, a.commit))["sets"]
+    entry = sets[a.set]
+    held = entry["heldout"]
+    if "built" in entry:
+        built = entry["built"]["heldout"]
+        for name, field in (("false_verified", "plausible_wrong"), ("correct_verified", "correct")):
+            if name in selected[0]["bars"] and (not count(built.get(field)) or built[field] != selected[0]["bars"][name]["of"]):
+                refuse("a bar does not match the committed population")
+    if held["file"] != f"heldout/{a.set}.enc":
+        refuse("the requested sealed file must belong to this set")
+    spent = committed(SPENT, a.commit).decode().splitlines()
+    if not spent or spent[0] != "set\tdecision\tdate\ttag\tmanifest_sha256" or any(len(r.split("\t")) != 5 for r in spent[1:]):
+        refuse("invalid prior decision ledger")
+    prior = {r.split("\t")[0] for r in spent[1:]}
+    prior.update(r["set"] for r in doc(committed(RESULTS, a.commit))["results"])
+    for path in records("scores", True).glob("*.json"):
+        score = doc(private_file(path, 1024 * 1024, True))
+        if score.get("half") not in ("dev", "development"):
+            prior.add(score["set"])
+    if any(s == a.set or s in sets and sets[s]["heldout"]["plain_sha256"] == held["plain_sha256"] for s in prior):
+        refuse("an earlier decision already used this set or its content")
+    return Review(ev, expected, scorer, held, selected)
+
+
+def score_link(repo, file, row, version, gates, package=None):
+    """Read-only release check. An untagged score needs the owner's original completion.
+    Historical counts can corroborate only the actual tagged build and decision they name."""
+    def git(*args):
+        return subprocess.check_output(["git", "--no-replace-objects", "-C", repo, *args], stderr=subprocess.DEVNULL)
+
+    def obj(data):
+        return json.loads(data, object_pairs_hook=distinct)
+
+    try:
+        head, sid, decision = row["engine"]["sha"], row["set"], row["decision"]
+        if (not re.fullmatch("[a-f0-9]{40}(?:[a-f0-9]{24})?", head) or
+                not all(re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]{0,99}", s) for s in (sid, decision))):
+            return False
+        manifest = git("show", head + ":benchmarks/sets/MANIFEST.json")
+        plain = obj(manifest)["sets"][sid]["heldout"]["plain_sha256"]
+        if not re.fullmatch("[a-f0-9]{64}", plain):
+            return False
+        key = sha256(sid.encode())
+        if row.get("source") == "candidate-custody/1":
+            state = records("custody", False)
+            score = records("scores", False) / f"candidate-{head}-{sid}.json"
+            if "tag" in row or Path(file) != score or not count(row.get("returncode")) or row["returncode"] != 0:
+                return False
+            data = private_file(score, 1024 * 1024, True)
+            if obj(data) != row:
+                return False
+            scorer = row["approval"]["scorer"]
+            if not re.fullmatch(r"benchmarks/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.py", scorer):
+                return False
+            approval = dict(schema="loki.candidate-custody/1", approved=True, set=sid, decision=decision, commit=head,
+                            package_sha256=row["engine"]["package_sha256"], scorer=scorer,
+                            scorer_sha256=sha256(git("show", head + ":" + scorer)))
+            claim = dict(set=sid, decision=decision, plain_sha256=plain, route="candidate", approval=approval)
+            expected = {f"approve-{sid}.json": approval, f"spent-{key}.json": claim, f"spent-{plain}.json": claim,
+                        f"complete-{key}.json": dict(claim=claim, score_sha256=sha256(data))}
+            exact = lambda v: json.dumps(v, allow_nan=False, sort_keys=True)
+            return (exact(approval) == exact(row["approval"]) and
+                    all(exact(obj(private_file(state / name, 16384, True))) == exact(value)
+                        for name, value in expected.items()))
+
+        # Tagged custody wrote public records after the release, on the main line.
+        # No candidate score or renamed reservation may fall back to a free-standing summary.
+        tag = "v" + version
+        if ("source" in row or "approval" in row or row.get("tag") != tag or not TAG_RE.fullmatch(tag) or
+                not count(row.get("returncode", 0)) or row.get("returncode", 0) or
+                git("rev-parse", "--verify", "refs/tags/" + tag + "^{commit}").decode().strip() != head):
+            return False
+        main = git("rev-parse", "--verify", "refs/heads/main^{commit}").decode().strip()
+        git("merge-base", "--is-ancestor", head, main)
+        public = main + ":benchmarks/sets/"
+        ledger = git("show", public + "SPENT.tsv").decode().splitlines()
+        if ledger[0] != "set\tdecision\tdate\ttag\tmanifest_sha256":
+            return False
+        uses = [r.split("\t") for r in ledger[1:] if r.startswith(sid + "\t")]
+        if len(uses) != 1 or uses[0] != [sid, decision, dt.date.fromisoformat(uses[0][2]).isoformat(), tag, sha256(manifest)[:16]]:
+            return False
+        results = obj(git("show", public + "RESULTS.json"))["results"]
+        for gate in gates:
+            found = [r for r in results if r["set"] == sid and r["gate"] == gate["gate"] and r["decision"] == decision]
+            if len(found) != 1:
+                return False
+            result = found[0]
+            # Historical public counts did not identify the tested archive.
+            # A package-bound decision needs that additional fact at the source.
+            if (result["tag"] != tag or result["date"] != uses[0][2] or result["passed"] is not True
+                    or (package and result.get("package_sha256") != package)
+                    or not meets_gate(gate, result["counts"], result["returncode"]) or result.get("owed")
+                    or result.get("label_version") != gate.get("label_version") or result["bars"] != gate["bars"]):
+                return False
+            for field in gate["bars"]:
+                for metric, source in ((field, "counts"), (field + "_of", "totals")):
+                    n = result["counts"][metric]
+                    if not count(n) or n != row[source][field]:
+                        return False
+        return bool(gates)
+    except (OSError, SystemExit, ValueError, TypeError, KeyError, AttributeError, IndexError,
+            RecursionError, subprocess.CalledProcessError):
+        return False
+
+
+def candidate_score(a, review, markers, archive, half, counts):
+    ev, approval, scorer, _, gates = review
+    work = half.parent
+    package, script = work / "candidate.tgz", work / "score.py"
+    package.write_bytes(archive)
+    script.write_bytes(scorer)
+    env = dict(HOME=str(work), TMPDIR=str(work), PATH=os.defpath, HELDOUT_DIR=str(half), HELDOUT_COUNTS=str(counts),
+               CANDIDATE_PACKAGE=str(package), CANDIDATE_PACKAGE_SHA256=a.package_sha256, CANDIDATE_COMMIT=a.commit)
+    frozen = dt.datetime.now(dt.timezone.utc).isoformat().replace("+00:00", "Z")
+    rc = run_scorer([sys.executable, "-IB", str(script)], env, cwd=work)
+    engine = dict(sha=a.commit, dirty=False, frozen_utc=frozen, package_sha256=a.package_sha256)
+    row = dict(source="candidate-custody/1", engine=engine, set=a.set, half="heldout", decision=a.decision,
+               approval=approval, returncode=rc, counts={}, totals={}, cost_usd=None, complete=False)
+    gate = gates[0]
+    if "label_version" in gate:
+        row["label_version"] = gate["label_version"]
+    try:
+        data = ev["document"](private_file(counts, 65536))
+        fields = {k for metric in gate["bars"] for k in (metric, metric + "_of")}
+        if ev["price"](data.get("cost_usd")):
+            row["cost_usd"] = data["cost_usd"]
+        label = {"label_version"} if "label_version" in gate else set()
+        if (set(data) == fields | label | {"set", "sha", "package_sha256", "complete", "cost_usd"} and
+                data["set"] == a.set and
+                (not label or count(data["label_version"]) and data["label_version"] == gate["label_version"]) and
+                data["sha"] == a.commit and data["package_sha256"] == a.package_sha256 and
+                all(count(data[k]) for k in fields)):
+            row["counts"] = {k: data[k] for k in gate["bars"]}
+            row["totals"] = {k: data[k + "_of"] for k in gate["bars"]}
+            row["complete"] = (rc == 0 and data["complete"] is True and row["cost_usd"] is not None and
+                               consistent(data) and all(data[k] <= data[k + "_of"] == b["of"] for k, b in gate["bars"].items()))
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+        pass
+    try:
+        paths, claim = markers
+        if (reviewed(a)._replace(reader=ev) != review or
+                any(ev["document"](private_file(p, 16384, True)) != claim for p in paths) or
+                sha256(private_file(package, len(archive))) != a.package_sha256 or
+                private_file(script, len(scorer)) != scorer):
+            raise ValueError
+    except (SystemExit, OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        row["complete"], engine["dirty"] = False, True
+    reason = ev["assess"](row, gates, a.package_sha256)
+    row["committed_bars_passed"] = reason is None
+    digest = create_record(records("scores", False) / f"candidate-{a.commit}-{a.set}.json", row)
+    create_record(records("custody", False) / ("complete-" + sha256(a.set.encode()) + ".json"),
+                  dict(claim=claim, score_sha256=digest))
+    print("custody: candidate measurement recorded privately: " + (reason or "within committed bars"))
+    if not reason and row["counts"]["false_verified"]:
+        print("custody: release readiness still held due to wrong approvals")
+    return rc or int(reason is not None)
+
+
 def cmd_run(a):
+    try:
+        if a.c == "candidate":
+            review = reviewed(a)
+            return score_half(a, None, review)
+        return tagged_run(a)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        refuse("unsafe, missing or inconsistent custody inputs or records")
+
+
+def tagged_run(a):
     if not a.cmd:
         refuse("no command given after --")
     tag = git("describe", "--exact-match", "--tags", "HEAD").stdout.strip()
@@ -476,6 +898,10 @@ def cmd_run(a):
         refuse("not started from a release tag (HEAD has no vX.Y.Z tag)")
     if git("status", "--porcelain", "--untracked-files=no").stdout.strip():
         refuse("the working tree has uncommitted changes")
+    return score_half(a, tag)
+
+
+def score_half(a, tag, review=None):
     rel = lambda p: p.relative_to(ROOT).as_posix()
     for f in (MANIFEST, PREDICTIONS, HERE / (load_manifest()["sets"].get(a.set, {}).get("heldout", {}).get("file") or "MANIFEST.json")):
         if git("ls-files", "--error-unmatch", rel(f)).returncode != 0:
@@ -484,29 +910,46 @@ def cmd_run(a):
     e = man["sets"].get(a.set)
     if e is None:
         refuse(f"set {a.set} has no entry in MANIFEST.json (its hash is committed before its first run)")
-    if not gate_for(a.set):
-        refuse(f"no gate in PREDICTIONS.json names set {a.set}; the bars are written before the run")
+    gates = final_gates(a.set)
     other = [r for r in spent_rows() if r[0] == a.set and r[1] != a.decision]
     if other:
         refuse(f"set {a.set} was spent on {other[0][2]} for decision {other[0][1]}")
     key = read_key(os.environ.get(KEY_ENV))
     cipher_file = HERE / e["heldout"]["file"]
+    if review:
+        if (e["heldout"] != review.held or gates != review.gates or cipher_file.resolve() != cipher_file or
+                not cipher_file.is_file() or cipher_file.stat().st_nlink != 1):
+            refuse("unsafe or changed sealed input")
+        if (key.resolve() != key or key.stat().st_uid != os.getuid() or key.stat().st_mode & 0o077 or key.stat().st_nlink != 1):
+            refuse("candidate custody requires an owner-private key file")
+        archive = private_file(Path(a.candidate_package), 128 * 1024 * 1024)
+        if sha256(archive) != a.package_sha256:
+            refuse("archive changed after review")
     cipher = cipher_file.read_bytes() if cipher_file.is_file() else b""
     if sha256(cipher) != e["heldout"]["cipher_sha256"]:
         refuse("the stored ciphertext does not match the committed hash")
+    plain = e["heldout"]["plain_sha256"]
+    if review:
+        markers = reservation(a, plain, review.approval, write=True)
+    else:
+        reservation(a, plain, None, write=False)
     tar = openssl("-d", cipher, key)
     if sha256(tar) != e["heldout"]["plain_sha256"]:
         refuse("the decrypted half does not match the committed hash")
-    work = Path(tempfile.mkdtemp(prefix="loki-heldout."))
+    if not review:
+        reservation(a, plain, None, write=True)
+    work = Path(tempfile.mkdtemp(prefix="loki-heldout.", dir=records("custody", False) if review else None))
     try:
         work.chmod(0o700)
         half = work / "half"
         half.mkdir()
         untar(tar, half)
         counts = work / "counts.json"
+        if review:
+            return candidate_score(a, review, markers, archive, half, counts)
         env = dict(os.environ, HELDOUT_DIR=str(half), HELDOUT_COUNTS=str(counts))
         env.pop(KEY_ENV, None)
-        rc = subprocess.run(a.cmd, env=env).returncode
+        rc = run_scorer(a.cmd, env)
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         if not SPENT.is_file():
             SPENT.write_text("set\tdecision\tdate\ttag\tmanifest_sha256\n")
@@ -514,14 +957,13 @@ def cmd_run(a):
             with open(SPENT, "a") as fh:
                 fh.write(f"{a.set}\t{a.decision}\t{today}\t{tag}\t{sha256(MANIFEST.read_bytes())[:16]}\n")
             print(f"custody: {a.set} is now spent for {a.decision}; commit SPENT.tsv and RESULTS.json")
-        try:
-            said = json.loads(counts.read_text())
-        except (OSError, ValueError):
-            said = {}
-        record_result(a.set, a.decision, tag, today, {k: v for k, v in said.items() if isinstance(v, int)} if isinstance(said, dict) else {})
-        shown = argparse.Namespace(set=a.set, counts=str(counts))
-        cmd_report(shown)
-        return rc
+        observed = load_counts(counts)
+        status = record_result(a.set, a.decision, tag, today, observed, returncode=rc, gates=gates)
+        if rc:
+            print(f"custody: scoring command failed with exit {rc}; result recorded as failed", file=sys.stderr)
+        else:
+            cmd_report(argparse.Namespace(set=a.set, counts=str(counts)))
+        return status
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -545,6 +987,14 @@ def main(argv=None):
     r.add_argument("--set", required=True)
     r.add_argument("--decision", required=True)
     r.add_argument("cmd", nargs=argparse.REMAINDER)
+    c = sub.add_parser("candidate", allow_abbrev=False, help="one-use measurement of a reviewed release before publication",
+                       description="Requires explicit prior custodian approval. See docs/dev/release-checklist.md.")
+    c.add_argument("--set", required=True)
+    c.add_argument("--decision", required=True)
+    c.add_argument("--commit", required=True, help="exact full clean commit ID")
+    c.add_argument("--candidate-package", required=True, help="absolute reviewed archive path outside the checkout")
+    c.add_argument("--package-sha256", required=True)
+    c.add_argument("--scorer", required=True, help="committed Python file under benchmarks, named in the private approval")
     sub.add_parser("check")
     p = sub.add_parser("report")
     p.add_argument("--set", required=True)
@@ -552,7 +1002,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.c == "run" and a.cmd and a.cmd[0] == "--":
         a.cmd = a.cmd[1:]
-    return {"seal": cmd_seal, "run": cmd_run, "check": cmd_check, "report": cmd_report, "split": cmd_split}[a.c](a)
+    return {"seal": cmd_seal, "run": cmd_run, "candidate": cmd_run, "check": cmd_check, "report": cmd_report, "split": cmd_split}[a.c](a)
 
 
 if __name__ == "__main__":

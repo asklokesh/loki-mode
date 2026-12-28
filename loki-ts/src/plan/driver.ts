@@ -2,19 +2,22 @@
 // commands/issues_run.ts; plan/ owns a goal from its frozen lines to its ledger (record.ts the file on disk, planner.ts the plans, orders.ts the graph of work
 // orders and its checks, pack.ts what each order starts with, ledger.ts what is shown and the label).
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { hubToken } from "../util/credential_env.ts";
 import { withheldFile, withheldKey } from "../util/withheld.ts";
-import { checkoutBase, copyRun, EXIT_WAIT, finishManaged, freshRunId, ISOLATED, makeWorktrees, managedIdentity, oneLineText, PRESET_RUN_ENV, RECORD_END_ENV, secs } from "../commands/issues_run.ts";
+import { checkoutBase, copyRun, EXIT_WAIT, finishManaged, freshRunId, ISOLATED, integrationRefusal, makeWorktrees, managedIdentity, oneLineText, PRESET_RUN_ENV, RECORD_END_ENV, secs } from "../commands/issues_run.ts";
 import { makeDefaultRunner, type QueueDeps, type RunResult } from "../commands/queue.ts";
-import { groupEnv } from "../e10ext/budget_cap.ts";
+import { chooseSessionModel } from "../util/claude_model.ts";
+import { groupEnv, ledgerSum } from "../e10ext/budget_cap.ts";
 import { USAGE_POLL_MS, USAGE_RESET_SLACK_MS } from "../runner/retry_class.ts";
 import { SPLIT_PART_ENV } from "../engine10/sizing.ts";
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, defaultBudgetsOn, noProgressRounds, proveByRunningOn } from "../engine10/types.ts";
 import * as co from "../knowledge/change_order.ts";
+import { GUIDE_FILES } from "../project_model/guides.ts";
 import { ownersOf, type Edge } from "../knowledge/edges.ts";
 import { programCompositeLines, programHolds, sealProgramComposite, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
@@ -31,10 +34,10 @@ import { originSlug, testCommand } from "../features/speed/run_group.ts";
 import { EventLog } from "../engine10/events.ts";
 import { actIds } from "../ship/ledger.ts";
 import { applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
-import { loadWorkspaces } from "../workspace/config.ts";
-import { inScope, scopesOverlap, workspaceOf, withWorkspaceOrder, type Workspace, type WorkOrder } from "./orders.ts";
+import { inScope, scopesOverlap, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
+import { validOrderContext } from "../util/context_pack.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
-import { checkEnv, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, runWorkspaceCheck, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
+import { checkEnv, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
 import { planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
 import * as rg from "./record.ts";
 import type * as R from "./record.ts";
@@ -65,7 +68,7 @@ export function planWait(env: NodeJS.ProcessEnv): "now" | "go" | number {
 export interface ProgramDeps {
   plan: (o: PlanRoundOpts) => Promise<RoundPlan>;
   /** How the goal's lines are read before the first plan (plan/planner.ts readGoal), and how deep a model wants the plan. */
-  read?: (o: { repoDir: string; runDir: string; runId: string; goal: string }) => Promise<GoalRead>;
+  read?: (o: { repoDir: string; runDir: string; runId: string; goal: string; env?: NodeJS.ProcessEnv }) => Promise<GoalRead>;
   /** Waits (tests pass one that returns at once). */
   sleep?: (ms: number) => Promise<void>;
   /** Asks the person at the terminal; null when nobody is there. */
@@ -78,7 +81,7 @@ export interface ProgramDeps {
   /** Loki's own re-run of a part's kept proof script on a tree (engine10/proof_rerun.ts rerunProof): after each merge, and the closing check. */
   reprove?: (repoDir: string, runDir: string) => Promise<import("../engine10/proof_rerun.ts").ProofRerun | null>;
   /** One recorded check command run on the merged tree (sh -c in the integration worktree): its exit code and whether it was stopped for silence. */
-  runCheck?: (cwd: string, cmd: string) => Promise<{ exitCode: number; silent?: boolean; stdout?: string; stderr?: string }>;
+  runCheck?: import("./integrate.ts").RunCheck;
   /** Installs the dependencies of the integration worktree before a part's checks run there. */
   landDeps?: (iwt: string, modelDir: string, changed: readonly string[], runId: string) => Promise<{ cmd: string; result: string; reason?: string }[]>;
   /** Fleet lane 5: how the driver reaches the Hub (tests pass the in-process app's fetch); default the global fetch. */
@@ -110,12 +113,18 @@ export async function partStop(cwd: string, r: RunResult, since: number): Promis
   if (stop === "fatal:quota_exhausted") return { kind: "wait", held: true, line: "waiting for provider credit: the account's credit is spent. Add credit, then run loki start to continue" };
   if (stop === "usage_limit" || done["paused"] === "usage_limit") return { kind: "wait", held: false, line: "waiting for the provider usage limit to reset; run loki start to continue after it resets", usage: { resets: resetOf(ev.findLast((e) => e.type === "escalated")?.data?.["usage_limit"] ?? done["usage_limit"]) } };
   if (done["cancelled"] || r.rc === 130) return { kind: "cancel", held: false, line: "cancelled; run loki start to continue" };
-  if (r.rc === 3 || r.verdict === "BUDGET_STOP") return { kind: "cap", held: true, line: "the user's cap was reached; raise the cap, then run loki start to continue" };
+  if (r.rc === 3 || r.verdict === "BUDGET_STOP") {
+    const reason = ev.findLast((e) => e.type === "cap.hit")?.data?.["reason"];
+    const hold = (await import("../engine10/output.ts")).budgetHold(reason ?? (r.partial ? "unpriced" : null));
+    if (hold) return { kind: "cap", held: true, line: `${hold.what}. ${hold.next}` };
+    if (reason === "time") return { kind: "cap", held: true, line: "this part reached its time limit. Review the time allowed before continuing the goal" };
+    return { kind: "cap", held: true, line: "the user's cap was reached; raise the cap, then run loki start to continue" };
+  }
   return null;
 }
 /** The program's branch, loki/prog-<key>: created at the person's HEAD commit WITHOUT being checked out (git refuses one branch in two worktrees, and the
  *  person's checkout is never touched), by compare-and-swap from nothing. A checkout that an earlier Loki left on a program branch is refused, never moved. */
-function programBranch(repoDir: string, rec: { branch?: string | null; base_branch?: string | null }, progId: string): { branch: string; line: string } | { error: string } {
+function programBranch(repoDir: string, rec: { branch?: string | null; base_branch?: string | null }, progId: string): { branch: string; line: string; createdAt?: string } | { error: string } {
   const g = (a: string[]): string => { try { return safeGit(repoDir, a).trim(); } catch { return ""; } };
   const cur = g(["symbolic-ref", "-q", "--short", "HEAD"]), name = `loki/${progId}`;
   if (cur.startsWith("loki/prog-")) return { error: `your checkout is on the program branch ${cur} (an earlier Loki checked it out); switch to another branch (for example git switch ${rec.base_branch ?? "main"}), then run loki start again` };
@@ -126,9 +135,38 @@ function programBranch(repoDir: string, rec: { branch?: string | null; base_bran
     if (!start) return { error: "this checkout has no commit to start the program from" };
     try { safeGit(repoDir, ["update-ref", `refs/heads/${name}`, start, "0".repeat(start.length)]); } catch (e) { return { error: `cannot create the program branch ${name} (${(e as Error).message.split("\n")[0]})` }; }
     rec.base_branch ??= (from ? rec.branch : cur) || null;
-    return { branch: name, line: `loki: program ${progId} works on branch ${name}, made from ${(from ? rec.branch : cur) || "the detached HEAD"} at ${start.slice(0, 12)}; your checkout is not changed` };
+    return { branch: name, createdAt: start, line: `loki: program ${progId} works on branch ${name}, made from ${(from ? rec.branch : cur) || "the detached HEAD"} at ${start.slice(0, 12)}; your checkout is not changed` };
   }
   return { branch: name, line: `loki: program ${progId} works on branch ${name}; your checkout stays on ${cur || "its detached HEAD"}` };
+}
+/** A workspace creates its home branch before its first order, sometimes hours early. On a
+ * local restart, an untouched home worker may test a direct successor with only new notes.
+ * Never advance a ref or transfer an earlier verdict. Anything else follows normal closure. */
+function unstartedHomeBase(repo: string, rec: R.ProgramRecord, initial: string, integration: string): string {
+  const base = rec.base_branch;
+  if (!base || rec.publish || rec.label_on || rec.oracle || rec.workspace?.initial_home !== initial || !rec.integration ||
+      rec.integration.worktree !== integration || rec.workspace_result) return initial;
+  const parts = rec.waves.flatMap(w => Object.values(w.parts)).filter(x => !x.repo || x.repo === "." || co.contractOf(x.repo) === ".");
+  if (parts.length !== 1 || parts.some(x => x.state !== "planned" || x.attempt || x.run_id || x.result || x.merge || x.remote || !x.write_scope?.length)) return initial;
+  try {
+    const git = (...args: string[]) => safeGit(repo, ["--no-replace-objects", ...args]);
+    const from = `refs/heads/${base}`;
+    if (git("symbolic-ref", "-q", "HEAD").trim() !== from) return initial;
+    const head = git("rev-parse", "--verify", `${from}^{commit}`).trim();
+    if (head === initial || git("rev-list", "--parents", "-1", head).trim() !== `${head} ${initial}` ||
+        safeGit(integration, ["rev-parse", "HEAD"]).trim() !== initial) return initial;
+    const fields = git("diff-tree", "--raw", "-r", "-z", "--no-commit-id", "--no-renames", "--no-ext-diff", "--no-textconv", initial, head, "--").split("\0");
+    if (fields.pop() !== "" || !fields.length || fields.length % 2) return initial;
+    for (let i = 0; i < fields.length; i += 2) {
+      const path = fields[i + 1]!;
+      if (!/^:000000 100644 0+ [0-9a-f]+ A$/.test(fields[i]!) ||
+          !/^(?:docs\/)?[a-z0-9][a-z0-9_-]*\.(md|rst)$/i.test(path) ||
+          GUIDE_FILES.some(name => basename(path).toLowerCase().replace(/\.rst$/, ".md") === name.toLowerCase()) ||
+          /(?:^|\/)(?:agent|gemini|codex|skill|instructions|policy|review|product|design|security|threat-model)\./i.test(path) ||
+          parts.some(x => scopesOverlap([path.toLowerCase()], x.write_scope!.map(v => v.toLowerCase())))) return initial;
+    }
+    return head;
+  } catch { return initial; }
 }
 /** Fleet lane 10: a folder that is a checkout of its own: the top of a git working tree whose .git is a directory (a linked worktree, which Loki's managed
  *  worktrees are, is refused), named by its real path. */
@@ -208,37 +246,107 @@ async function programStateOf(repoDir: string, progRef: string, rec: R.ProgramRe
  *  folder. `explicit`: started with `loki start --program` (a stopped program is restarted only then, and says so). `remote` (fleet lane 5): every part
  *  attempt runs on a Hub worker; kept in the record, so a start that continues the program stays remote. Refused (exit 2, nothing enqueued) when no
  *  Hub work queue answers or the checkout has no origin a worker can fetch: never a silent fallback to running the parts here. */
-export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; env?: NodeJS.ProcessEnv; inject?: Partial<ProgramDeps> }): Promise<number> {
+export async function startProgram(o: { repoDir: string; noPr: boolean; provider: string; capUsd?: number; goal: string; fresh?: boolean; explicit?: boolean; parallel?: number; remote?: boolean; repos?: string[]; workspace?: Workspace; env?: NodeJS.ProcessEnv; signal?: AbortSignal; inject?: Partial<ProgramDeps> }): Promise<number> {
   const env = o.env ?? process.env, goal = o.goal.trim(), rg = await import("./record.ts"), pid = await import("../util/run_pid.ts");
   const gi = await import("../util/group_integrate.ts"), fu = await import("../features/speed/fix_units.ts");
   const lokiDir = join(o.repoDir, ".loki"), key = rg.programKey(goal).slice(0, 16), progId = `prog-${key}`;
   const d: ProgramDeps = { plan: planRound, runner: makeDefaultRunner(lokiDir), out: (s) => void process.stdout.write(s), ...o.inject };
+  const sleep = d.sleep ?? ((ms: number): Promise<void> => new Promise((res) => { setTimeout(res, ms); }));
   // Fleet lane 10: each --repo folder must be a checkout of its own (not a linked worktree, not this one); refused before anything is written.
   const named: string[] = [];
   for (const r of o.repos ?? []) { const c = ownCheckout(resolve(o.repoDir, r)); if ("error" in c) { d.out(`loki: --repo ${r}: ${c.error}; nothing was run\n`); return 2; } const hc = ownCheckout(o.repoDir); if ("dir" in hc && c.dir === hc.dir) { d.out(`loki: --repo ${r} is this checkout itself; nothing was run\n`); return 2; } named.push(c.dir); }
   const verifyReceipt = d.verifyReceipt ?? (await import("../engine10/verify_cmd.ts")).verifyReceipt;
   const reprove = d.reprove ?? (async (repo: string, runDir: string) => (await import("../engine10/proof_rerun.ts")).rerunProof(repo, runDir, undefined, env));
-  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string) => run(["sh", "-c", cmd], { check: true, cwd, group: true, env: checkEnv(env), timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
+  const runCheck = d.runCheck ?? (async (cwd: string, cmd: string, argv?: string[]) => run(argv ?? ["sh", "-c", cmd], { check: true, cwd, group: true, env: checkEnv(env), timeoutMs: defaultBudgetsOn(env) ? 600_000 : Infinity })); // NO-DEFAULT-BUDGET: no wall clock of Loki's own; a command silent for cmdSilenceS() is stopped
   const landDeps = d.landDeps ?? (async (iwt: string, modelDir: string, changed: readonly string[], rid: string) => (await import("../project_model/install.ts")).landingDeps(iwt, modelDir, changed, `land-${rid}`, new AbortController().signal));
   // B1: one driver per folder, taken before the record is opened (openProgram stamps the opener); a part run passes as the owner's child.
+  if (o.signal?.aborted) return 130;
   const fc = pid.claimFolder(o.repoDir, progId, { env });
   if (!fc.ok) { d.out(`loki: ${pid.folderBusyLine(o.repoDir, fc.owner, (await import("../util/base_guard.ts")).worktreeCommand(o.repoDir))}\n`); return 2; }
-  let p: R.Program | null = null;
+  let draining: Promise<void> | undefined;
+  let p: R.Program | null = null, releaseStop: (() => void) | undefined;
   const g = (dir: string, a: string[]): string => { try { return safeGit(dir, a).trim(); } catch { return ""; } };
   const wantedNow = (w: "running" | "stopped" | "held", reason: string | null): void => { if (!p) return; p.rec.wanted = w; p.rec.stop_reason = reason; rg.writeProgram(p.path, p.rec); };
   try {
-    if (o.fresh) { // --fresh: the open record for this goal is set aside (kept, renamed, never offered again) and a new program starts
-      const old = rg.readProgram(o.repoDir, goal);
-      if (old && !old.rec.complete) {
-        const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z"), base = old.path.replace(/\.json$/, "");
-        for (const ext of [".json", ".parts", ".ledger", ".account.txt"]) { try { if (existsSync(base + ext)) renameSync(base + ext, `${base}.set-aside-${stamp}${ext}`); } catch (e) { throw new Error(`--fresh could not set the open program record aside (${(e as Error).message})`); } }
-        const ob = `loki/${progId}`, cur = g(o.repoDir, ["symbolic-ref", "-q", "--short", "HEAD"]);
-        const moved = cur !== ob && g(o.repoDir, ["rev-parse", "--verify", "-q", `refs/heads/${ob}`]) !== "" && (() => { try { safeGit(o.repoDir, ["branch", "-m", ob, `${ob}-set-aside-${stamp}`]); return true; } catch { return false; } })();
-        for (const [nm, rp] of Object.entries(old.rec.repos ?? {})) if (g(rp.path, ["rev-parse", "--verify", "-q", `refs/heads/${ob}`]) !== "") { try { safeGit(rp.path, ["branch", "-m", ob, `${ob}-set-aside-${stamp}`]); } catch (e) { throw new Error(`--fresh could not set the program branch in repository ${nm} aside (${(e as Error).message.split("\n")[0]})`); } } // fleet lane 10: a new program never inherits the set-aside one's commits in another repository
-        d.out(`loki: --fresh: the open program for this goal was set aside as ${relPath(o.repoDir, `${base}.set-aside-${stamp}.json`)}${moved ? `, its branch kept as ${ob}-set-aside-${stamp}` : ""}; starting a new program\n`);
+    const oldRun = rg.readProgram(o.repoDir, goal), prior = o.fresh ? undefined : oldRun?.rec;
+    const binding = prior?.workspace, selected = o.workspace?.name ?? oldRun?.rec.workspace?.name;
+    const ws = workspaceOf(o.repoDir, env, selected);
+    const refuse = (s: string) => { d.out(`loki: program ${progId}: ${s}. No work was started\n`); return 2; };
+    if ((binding && binding.revision !== ws?.revision) || (o.workspace && o.workspace.revision !== ws?.revision))
+      return refuse("workspace configuration, origin or checkout changed. Restore it or start a fresh goal");
+    if (!ws && oldRun?.rec.workspace) return refuse("the original workspace is no longer declared here");
+    if (ws) {
+      if (ws.missing.length || ws.outside.length) return refuse(`workspace ${ws.name} has unavailable members: ${[...ws.missing, ...ws.outside].join(", ")}`);
+      if (prior && !binding && (prior.complete || prior.waves.length)) return refuse("the earlier run did not record this workspace. Use a fresh goal");
+      for (const [name, joined] of Object.entries(oldRun?.rec.repos ?? {})) {
+        const base = co.contractOf(name) ?? name, dir = base === "." ? o.repoDir : ws.repos.find((r) => r.name === base)?.dir;
+        if (!dir || !existsSync(joined.path) || realpathSync(dir) !== realpathSync(joined.path)) return refuse(`the recorded checkout of ${name} is no longer the declared member`);
+      }
+      for (const r of ws.repos) { const ok = ownCheckout(r.dir); if ("error" in ok) return refuse(ok.error); }
+    } else {
+      // known() advertises folder names. Reject a key that would select two different --repo checkouts, including a resumed one.
+      const dirs = new Set(named);
+      for (const path of prior?.repo_folders ?? []) {
+        const c = ownCheckout(path);
+        if ("dir" in c) dirs.add(c.dir);
+      }
+      const keys = new Map([...dirs].map((dir) => [basename(dir).toLowerCase(), dir]));
+      if (dirs.size > 1) for (const dir of dirs) for (const alias of repoNames(dir)) {
+        const other = keys.get(alias);
+        if (other && other !== dir) return refuse(`--repo name "${oneLineText(alias)}" matches both ${oneLineText(dir)} and ${oneLineText(other)}. Declare each owner/name in a named workspace in loki.yaml and use loki start --workspace <name>`);
       }
     }
+    // --fresh also touches old branches. Never let a saved path authorize an unrelated checkout.
+    const previous = oldRun?.rec;
+    if (previous) {
+      const visited = new Set<string>();
+      for (const [name, member] of [[".", { path: o.repoDir, integration: previous.integration }], ...Object.entries(previous.repos ?? {})] as const) {
+        if (name !== "." && !ws && o.fresh) {
+          const r = co.contractOf(name) ?? name;
+          const dirs = [...named, ...(await import("../util/repo_record.ts")).registeredCheckouts(env)];
+          const same = r === "." ? realpathSync(o.repoDir) === realpathSync(member.path) :
+            dirs.some((dir) => existsSync(dir) && realpathSync(dir) === realpathSync(member.path) && repoNames(dir).includes(r.toLowerCase()));
+          if (!same) return refuse(`confirm the checkout of ${name} with --repo before setting the earlier work aside`);
+        }
+        const cur = member.integration;
+        if (cur && existsSync(cur.worktree)) {
+          const why = integrationRefusal(checkoutBase(member.path, env), cur);
+          if (why || visited.has(cur.worktree)) return refuse(why ?? "the same integration worktree was recorded twice");
+          visited.add(cur.worktree);
+        }
+      }
+    }
+    const modelHash = sha256(JSON.stringify(Object.keys(env).sort().filter((k) => /^LOKI_(?:MODEL_(?:OVERRIDE|ROUTE|DEVELOPMENT|FAST|PLANNING)|SESSION_MODEL|ACP_MODEL|OPENCODE_MODEL|CLAUDE_MODEL_(?:DEVELOPMENT|FAST|PLANNING)|ROLE_[A-Z]+|MODELS)$/.test(k)).map((k) => [k, env[k]])));
+    const saved = prior?.constraints;
+    const ledger = resolve(env.LOKI_BUDGET_LEDGER || rg.programRecordPath(o.repoDir, goal).replace(/\.json$/, ".ledger"));
+    const ledgerId = () => sha256(existsSync(ledger) ? realpathSync(ledger) :
+      join(existsSync(dirname(ledger)) ? realpathSync(dirname(ledger)) : dirname(ledger), basename(ledger)));
+    const ledgerHash = ledgerId();
+    const under = (sum: number, floor: number) => sum + Number.EPSILON * Math.max(1, Math.abs(sum)) * 16 < floor;
+    if (saved) {
+      if (saved.provider !== o.provider || saved.model_sha256 !== modelHash) return refuse("the original provider or model pin differs. Repeat the workspace start with the same options or use --fresh");
+      const max = saved.cap_usd, now = o.capUsd ?? 0;
+      o = { ...o, noPr: o.noPr || saved.no_pr, capUsd: max > 0 && (!now || now > max) ? max : now };
+      if (saved.ledger_sha256 && saved.ledger_sha256 !== ledgerHash) return refuse("the shared cost ledger changed");
+      if (prior && saved.cap_usd && (prior.plan_usd?.length || prior.waves.length || prior.ledger_high_usd)) {
+        const total = ledgerSum(ledger);
+        if (total === null) return refuse("the previous cost ledger is missing or unreadable");
+        const floor = rg.spentFloor(prior);
+        if (!Number.isFinite(floor)) return refuse("a previous attempt did not report a complete cost. Reconcile earlier usage before starting a new budget");
+        if (under(total, floor)) return refuse("the shared cost ledger has decreased below its recorded charges");
+      }
+    }
+    const archived = rg.setAsideProgram(o.repoDir, goal, oldRun, !!o.fresh, env.LOKI_BUDGET_LEDGER);
+    if (archived) d.out(`loki: --fresh: the ${oldRun?.rec.complete ? "completed" : "open"} program for this goal was set aside as ${relPath(o.repoDir, archived.path)}${archived.branch ? `, its branch kept as ${archived.branch}` : ""}; starting a new program\n`);
     p = rg.openProgram(o.repoDir, goal);
+    if (ws) {
+      p.rec.workspace = { name: ws.name, revision: ws.revision, home: ws.home, ...(binding?.initial_home ? { initial_home: binding.initial_home } : {}), members: Object.fromEntries(ws.repos.map((r) => [r.name, r.id!])) };
+      p.rec.constraints = { provider: o.provider, no_pr: o.noPr, cap_usd: o.capUsd ?? 0, model_sha256: modelHash, ledger_sha256: ledgerHash };
+      rg.writeProgram(p.path, p.rec);
+    }
+    const checkWorkspace = (): void => {
+      if (ws && workspaceOf(o.repoDir, env, ws.name)?.revision !== ws.revision) throw new Error("workspace configuration, origin or checkout changed during the run. Restore the original or use --fresh");
+    };
     if (named.length) p.rec.repo_folders = [...new Set([...(p.rec.repo_folders ?? []), ...named])]; // fleet lane 10: kept, so a bare start that continues the program finds them
     for (const f0 of p.rec.repo_folders ?? []) { const c0 = ownCheckout(f0); if ("dir" in c0 && !named.includes(c0.dir)) named.push(c0.dir); }
     p.rec.first_opened ??= p.rec.opened_by.at;
@@ -249,9 +357,36 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     }
     // Fleet lane 10: a complete program whose pull request was never recorded (a crash between the push and the record) publishes it again from the
     // account, without a planner session or a part: push-pr finds the open pull request for the branch before it would create one.
-    if (p.rec.complete && !o.noPr && p.rec.branch && [p.rec.publish, ...Object.values(p.rec.repos ?? {}).map((r) => r.publish)].some((x) => x && !x.url)) {
+    const retryPr = !o.noPr && p.rec.branch && [p.rec.publish, ...Object.values(p.rec.repos ?? {}).map((r) => r.publish)].some((x) => x && !x.url);
+    if (p.rec.complete && (ws || retryPr)) {
+      let sealed: ProgramComposite | undefined;
+      if (ws) {
+        // The mutable record may locate an earlier run. It cannot supply evidence for a new signature.
+        const { readProgramBuilds } = await import("../ship/program_deploy.ts");
+        const walk = await readProgramBuilds(o.repoDir, { program: key }, env);
+        if (walk.refused.length) return refuse(walk.refused.join(", "));
+        sealed = walk.statement;
+        if (!sealed.workspace || sealed.goal_sha256 !== rg.programKey(goal) || !isDeepStrictEqual(sealed.workspace, p.rec.workspace_result))
+          return refuse("the completed workspace record differs from its signed checks");
+        if (retryPr && !sealed.workspace.pull_requests) return refuse("the signed run did not authorize pull requests");
+        const records = new Map<string, Pick<R.ProgramRecord, "branch" | "base_branch" | "publish"> & { path: string }>(Object.entries(p.rec.repos ?? {}));
+        records.set(".", { ...p.rec, path: o.repoDir });
+        for (const s of sealed.steps) {
+          const r = records.get(s.name), dir = walk.dirs.get(s.name);
+          if (!r || !dir || !s.branch || s.branch !== r.branch || (r.base_branch ?? null) !== s.base ||
+              g(dir, ["rev-parse", "--verify", `refs/heads/${s.branch}^{commit}`]) !== s.head)
+            return refuse(`the saved branch or tip of ${s.name} differs from its signed step`);
+          records.delete(s.name);
+        }
+        // A service already on the right commit needs no pull request.
+        for (const [name, r] of records) if (r.publish && retryPr) {
+          const m = sealed.workspace.members.find((x) => x.key === name);
+          if (!m || !r.branch || m.head !== m.base || g(r.path, ["rev-parse", "--verify", `refs/heads/${r.branch}^{commit}`]) !== m.head)
+            return refuse(`no signed delivery step permits a pull request in ${name}`);
+        }
+      }
       const rec0 = p.rec, hb = `refs/heads/${p.rec.branch}`;
-      return await programAccount(o, hb, p, { stopped: null, verifyReceipt, out: d.out, progId, where: (x) => { const r = x.repo ? rec0.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: hb }; } });
+      return await programAccount({ ...o, noPr: !retryPr }, hb, p, { stopped: null, sealed, verifyReceipt, out: d.out, progId, where: (x) => { const r = x.repo ? rec0.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: hb }; } });
     }
     let hub: import("../commands/queue.ts").Cp | null = null;
     if (o.remote || p.rec.remote) { // checked before the record says running, so a refused start changes nothing
@@ -276,6 +411,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (p.rec.wanted !== "running") wantedNow("running", null); // the one writer of "running": a new program, an explicit restart, or a person's own start of a held one (the helper resumes only a record that already says running)
     const br = programBranch(o.repoDir, p.rec, progId);
     if ("error" in br) { d.out(`loki: program ${progId}: ${br.error}\n`); return 1; }
+    if (!prior && p.rec.workspace && br.createdAt) p.rec.workspace.initial_home = br.createdAt;
     p.rec.branch = br.branch;
     if (!o.noPr && !p.rec.publish) { const og = readOriginUrl(o.repoDir); if (og) p.rec.publish = { origin: og }; } // pinned before any part runs: parts share this checkout's git config
     rg.writeProgram(p.path, p.rec); d.out(`${br.line}; record ${relPath(o.repoDir, p.path)}\n`);
@@ -290,19 +426,51 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (cur && existsSync(join(cur.worktree, ".git")) && g(cur.worktree, ["rev-parse", "--is-inside-work-tree"]) === "true") return cur.worktree;
       const id = freshRunId(), wt = wts.create(id, tipOf()); p!.rec.integration = { id, worktree: wt }; rg.writeProgram(p!.path, p!.rec); return wt;
     })();
-    const ledger = p.path.replace(/\.json$/, ".ledger"), cap = o.capUsd ?? 0; // one cap across every round, kept beside the record so a restart does not reset it
-    const userEnv = cap > 0 ? groupEnv({ ...env, LOKI_BUDGET_LEDGER: env["LOKI_BUDGET_LEDGER"] || ledger }, cap, o.repoDir) : env;
+    const cap = o.capUsd ?? 0;
+    const userEnv = cap > 0 ? groupEnv({ ...env, LOKI_BUDGET_LEDGER: ledger }, cap, o.repoDir) : env;
+    // Parent judgments have a Claude-only path outside the program meter. Use their built-in rules for a pinned, capped or other-provider run.
+    // The engine also exports its built-in session model. That default is not a person's pin.
+    const rulesOnly = cap > 0 || o.provider !== "claude" || env.LOKI_MODEL_ROUTE || env.LOKI_MODEL_OVERRIDE ||
+      env.LOKI_DEFAULT_SESSION_MODEL?.trim() || chooseSessionModel(env).source !== "default";
+    const judgeEnv: NodeJS.ProcessEnv = rulesOnly ? { ...env, LOKI_JUDGE: "0" } : env;
     const childEnv = partRunEnv({ ...userEnv, ...idn.env }, { progId, key, provider: o.provider });
-    const capLeft = async (): Promise<number> => (cap > 0 ? cap - ((await import("../runner/budget.ts")).ledgerSum(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger) ?? 0) : Infinity);
-    const capReached = async (): Promise<boolean> => (await capLeft()) <= 0;
+    const freezeSpend = (why: string): void => {
+      if (!p!.rec.cap_error) { p!.rec.cap_error = why; rg.writeProgram(p!.path, p!.rec); d.out(`loki: program ${progId}: ${why}\n`); }
+    };
+    if (cap > 0) {
+      writeFileSync(ledger, "", { flag: "a", mode: 0o600 });
+      if (!saved && ws) p.rec.ledger_open_usd = ledgerSum(ledger) ?? 0;
+    }
+    const capLeft = (): number => {
+      if (!(cap > 0)) return Infinity;
+      const total = ledgerSum(ledger);
+      if (total === null) return 0;
+      if (ws) {
+        const floor = rg.spentFloor(p!.rec);
+        if (!Number.isFinite(floor)) { freezeSpend("a previous attempt did not report a complete cost"); return 0; }
+        if (ledgerId() !== ledgerHash || under(total, floor)) {
+          freezeSpend("the shared cost ledger changed or decreased below its recorded charges");
+          return 0;
+        }
+        if (total > (p!.rec.ledger_high_usd ?? 0)) {
+          p!.rec.ledger_high_usd = total;
+          rg.writeProgram(p!.path, p!.rec);
+        }
+      }
+      return p!.rec.cap_error ? 0 : Math.max(0, cap - total);
+    };
+    const capReason = () => p!.rec.cap_error ?? (cap > 0 && ledgerSum(ledger) === null ? "the shared cost ledger is unreadable" : "the user's cap was reached");
+    const shares = new Map<string, number>();
     /** What a part spent on a runner, added to the same ledger once for each run: a run on this machine writes its own lines there, a runner elsewhere cannot. */
     const chargeRemote = (runId: string, usd: unknown): void => {
-      if (!(cap > 0) || typeof usd !== "number" || !(usd > 0)) return;
+      if (!(cap > 0)) return;
+      if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) { freezeSpend("a remote run did not report its cost"); return; }
+      if (!usd) return;
       const file = userEnv["LOKI_BUDGET_LEDGER"] ?? ledger;
       try {
         if (existsSync(file) && readFileSync(file, "utf8").includes(`"run":"${runId}"`)) return;
         writeFileSync(file, `${JSON.stringify({ pid: process.pid, usd, run: runId })}\n`, { flag: "a" });
-      } catch (e) { d.out(`loki: program ${progId}: what run ${runId} cost ($${usd.toFixed(2)}) could not be counted against the cost limit (${(e as Error).message})\n`); }
+      } catch { freezeSpend("the remote cost could not be recorded"); }
     };
     const places = new Map<string, { origin: string; repo: string }>(); // another repository's origin, read once before its first part: a check run here shares that checkout's git config
     // Fleet lane 10: one context per repository the program changes. The home repository is this checkout (the record's own fields); another one has its
@@ -311,13 +479,15 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     type Ctx = { name: string | null; dir: string; ref: string; branch: string; tipOf: () => string; mb: typeof mb; wts: typeof wts; identArgs: string[]; childEnv: NodeJS.ProcessEnv; intWt: string;
       st: () => { base_branch?: string | null; label_on?: { base: string | null; tree: string; at: string } | null; integration?: { id: string; worktree: string } | null; publish?: { origin: string; url?: string; draft?: boolean; head?: string; at?: string } } };
     const home: Ctx = { name: null, dir: o.repoDir, ref: progRef, branch: br.branch, tipOf, mb, wts, identArgs, childEnv, intWt, st: () => p!.rec };
+    const incoming = new Map<string, { ref: string; commit: string }>();
     const ctxs = new Map<string, Ctx>();
     /** Where a repository name points: one the program joined, a person's answer ("repo <name>: <folder>"), a --repo folder, else a registered checkout
      *  of its own whose folder or origin name matches exactly once. Anything else is a question for the person. */
     const findRepo = async (name: string): Promise<{ dir: string } | { question: string }> => {
       const joined = p!.rec.repos?.[name]; if (joined) return { dir: joined.path };
       const member = ws?.repos.find((r) => r.name === name);
-      if (member) { const c = ownCheckout(member.dir); if ("dir" in c) return c; }
+      if (member) { const c = ownCheckout(member.dir); return "dir" in c ? c : { question: c.error }; }
+      if (ws) return { question: `repository "${name}" is not in workspace ${ws.name}` };
       const ask = (why: string): { question: string } => ({ question: `a part names the repository "${name}", ${why}. Tell Loki where its checkout is: loki answer --text "repo ${name}: <checkout folder>", then run loki start` });
       for (const a of [...p!.rec.answers].reverse()) { const m = /^\s*repo\s+(\S+)\s*:\s*(.+?)\s*$/im.exec(a.text); if (m && m[1] === name) { const c = ownCheckout(resolve(o.repoDir, m[2]!)); return "error" in c ? ask(`and the answer names ${m[2]}, which ${c.error.replace(/^\S+ /, "")}`) : c.dir === home.dir ? ask("and the answer names this checkout itself") : c; } }
       const homeReal = ownCheckout(o.repoDir), want = name.toLowerCase(), pick = (dirs: string[]): string[] => [...new Set(dirs.filter((x) => !("dir" in homeReal) || x !== homeReal.dir).filter((x) => repoNames(x).includes(want)))];
@@ -346,28 +516,68 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       return c;
     };
     /** Where a part's landing is measured without joining anything: its repository's program branch, or the home one. */
+    const integrationOf = (c: Ctx): string => {
+      const cur = c.st().integration;
+      const why = cur && cur.worktree === c.intWt ? integrationRefusal(c.mb, cur) : "integration path changed";
+      if (why) throw new Error(why);
+      return c.intWt;
+    };
     const landWhere = (x: R.ProgramPart): { repoDir: string; target: string } => { const r = x.repo ? p!.rec.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: progRef }; };
     const known = (): { name: string; path: string; after?: string[] }[] => { const m = new Map<string, string>(Object.entries(p!.rec.repos ?? {}).filter(([k]) => co.contractOf(k) === null).map(([k, v]) => [k, v.path])); for (const r of ws?.repos ?? []) if (!m.has(r.name)) m.set(r.name, r.dir); for (const x of named) { const nm = basename(x); if (![...m.values()].includes(x) && !m.has(nm)) m.set(nm, x); } return [...m].map(([name, path]) => ({ name, path, ...(ws?.repos.find((r) => r.name === name)?.after.length ? { after: ws.repos.find((r) => r.name === name)!.after } : {}) })); };
     const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
     const par = o.parallel ?? (((n) => (Number.isInteger(n) && n >= 1 ? n : 1))(Number(env["LOKI_EPIC_PARALLEL"]))); // one part at a time unless --parallel N or LOKI_EPIC_PARALLEL asks for more (side by side has not been measured through the real engine yet)
-    // Stop ends the program's work, not only its driver: the driver's own run.pid (so `loki stop` here finds it), a SIGTERM handler that stops every live
-    // part run through its verified run.pid (never by name or process group) and records the stop, and the same on a "stopped" read at a boundary.
-    const liveParts = new Map<string, { wt: string; runId: string }>();
+    // The supervisor publishes run.pid only after startup. Until then cancel through our own
+    // runner, never a guessed PID. Also wait for attempts that are preparing or saving work.
+    const activeAttempts = new Set<string>();
+    const liveParts = new Map<string, { wt: string; runId: string; controller: AbortController }>();
     const remoteLive = new Map<string, string>(); // fleet lane 5: part id -> Hub item id while the driver waits on it; a stop cancels these
     const stopParts = async (): Promise<void> => {
       const rc = await import("../util/run_control.ts"), sent: number[] = [], alive = (n: number): boolean => { try { process.kill(n, 0); return true; } catch { return false; } };
       for (const [id, item] of remoteLive) { const r = await hub!.call("POST", `/v1/queue/items/${encodeURIComponent(item)}/cancel`, {}).catch(() => ({ status: 0, body: {} })); d.out(`loki: program ${progId}: part ${id}: ${r.status === 200 ? `its Hub item ${item} was cancelled (its worker stops at its next heartbeat)` : `its Hub item ${item} could not be cancelled (${r.status === 0 ? "no answer" : `HTTP ${r.status}`})`}\n`); }
-      for (const [id, x] of liveParts) { const dir = join(x.wt, ".loki", "runs", x.runId), r = rc.stopRunNow(dir, x.runId); if (r.ok) sent.push(r.pid); d.out(`loki: program ${progId}: part ${id}: ${r.ok ? `stopped (SIGTERM to pid ${r.pid})` : `not signalled (${r.reason})`}\n`); }
-      for (let t = 0; t < 600 && sent.some(alive); t++) await new Promise((r) => setTimeout(r, 100)); // the part supervisors end their workers gracefully; the driver waits for them (safety bound: 60 s) so no part run outlives the stop
+      for (const [id, x] of liveParts) {
+        const r = rc.stopRunNow(join(x.wt, ".loki", "runs", x.runId), x.runId);
+        if (r.ok) sent.push(r.pid); else x.controller.abort();
+        d.out(`loki: program ${progId}: part ${id}: ${r.ok ? `sent SIGTERM to pid ${r.pid}` : `requested runner cancellation (${r.reason})`}\n`);
+      }
+      for (let t = 0; t < 600 && (activeAttempts.size || sent.some(alive)); t++) await new Promise((r) => setTimeout(r, 100));
+      if (activeAttempts.size || sent.some(alive)) d.out(`loki: program ${progId}: could not confirm all parts stopped after 60 seconds. Check the recorded runs before resuming.\n`);
     };
     const ownDir = join(o.repoDir, ".loki", "runs", progId); mkdirSync(ownDir, { recursive: true }); const dropPid = pid.writeRunPid(ownDir, progId);
-    process.once("exit", () => { try { dropPid(); rmSync(ownDir, { recursive: true, force: true }); } catch { /* gone */ } });
-    (globalThis as Record<symbol, unknown>)[Symbol.for("loki.ownsStopSignals")] = true;
-    process.once("SIGTERM", () => { void (async () => { try { await stopParts(); const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk?.wanted !== "stopped") wantedNow("stopped", "stopped by a signal"); } catch { /* exiting anyway */ } process.exit(143); })(); });
+    const cleanPid = () => { dropPid(); try { rmdirSync(ownDir); } catch { /* gone or another file remains */ } };
+    process.once("exit", cleanPid);
+    const global = globalThis as Record<symbol, unknown>, owner = Symbol.for("loki.ownsStopSignals"), previousOwner = global[owner];
+    // An embedded driver stops at the caller's signal and must return control to the host. A completed
+    // driver must never exit the host later, e.g. halfway through stopping an app it started after the build.
+    const stop = async () => {
+      try {
+        const state = rg.readProgram(o.repoDir, goal)?.rec;
+        wantedNow("stopped", state?.wanted === "stopped" ? state.stop_reason ?? null : "stopped by a signal");
+      } catch { /* drain the work even if the record cannot be written */ }
+      await stopParts();
+    };
+    const shutdown = (code: number) => { draining ??= stop().then(() => process.exit(code), () => {
+      d.out("loki: could not confirm all parts stopped. Check the recorded runs before resuming.\n");
+      process.exit(code);
+    }); };
+    const terminate = () => shutdown(143), interrupt = () => shutdown(130);
+    if (!o.signal) {
+      global[owner] = true;
+      process.on("SIGTERM", terminate);
+      process.on("SIGINT", interrupt);
+    }
+    releaseStop = () => {
+      process.off("exit", cleanPid);
+      cleanPid();
+      if (!o.signal) {
+        process.off("SIGTERM", terminate);
+        process.off("SIGINT", interrupt);
+        if (previousOwner === undefined) delete global[owner]; else global[owner] = previousOwner;
+      }
+    };
+    let observed: R.ProgramRecord["workspace_result"];
     let noProg = p.rec.no_progress_rounds ?? 0, stopped: string | null = null, peak = 0, landedSince = false, completing = false; // landedSince: an order landed since the last closing check or base merge round
     // #964: the goal is read, its lines get their ids and are frozen, and only then is anything planned.
     const jdir = rg.judgeDir(p.path), say = (t: string): void => d.out(`loki: program ${progId}: ${t}\n`);
-    const ws: Workspace | null = /^(0|off|false|no)$/i.test((env["LOKI_WORKSPACES"] ?? "").trim()) ? null : workspaceOf(o.repoDir, env); // #965: the repositories loki.yaml says belong with this one
     const askPerson = d.askPerson !== undefined ? d.askPerson : terminal(env);
     const saveLedger = (): void => { // #966: the ledger is part of the work record, so it is read back after any restart; the goal record stays the truth it is built from
       const ref = workRefOf({ goal });
@@ -376,11 +586,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const hold = (why: string): number => { wantedNow("held", why); saveLedger(); d.out(`loki: program ${progId} is held: ${why}. The record ${relPath(o.repoDir, p!.path)} is kept.\n`); return EXIT_WAIT; };
     if (ws?.outside.length) say(`workspace ${ws.name}: ${ws.outside.join(", ")} is outside this repository's parent folder, so loki.yaml alone does not let the goal change it; name it with --repo <folder> to allow it`);
     if (ws?.repos.length) say(`workspace ${ws.name}: it may change ${ws.repos.map((r) => `${r.name} (${r.dir})`).join(", ")}${ws.missing.length ? `; not on this machine: ${ws.missing.join(", ")}` : ""}`);
+    if (capLeft() <= 0) return hold(capReason());
     if (!p.rec.frozen) {
       const early = p.rec.waves.length > 0;
       if (!early) {
         say("reading the goal: its lines are written down and frozen before anything is planned");
-        const got = await (d.read ?? readGoal)({ repoDir: o.repoDir, runDir: jdir, runId: progId, goal });
+        const got = await (d.read ?? readGoal)({ repoDir: o.repoDir, runDir: jdir, runId: progId, goal, env: judgeEnv });
         rg.addAcceptance(p, 0, got.lines.map((text) => ({ text })));
         p.rec.reading = { at: rg.nowIso(), ...got.reading };
         for (const q of got.questions) ask(p, { kind: "question", text: `${q.question} (${q.choices.map((c, i) => `${i + 1}. ${c}`).join("; ")}; with no answer Loki takes: ${q.default || q.choices[0]})` });
@@ -461,7 +672,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         for (let end = Date.now() + ms; ; ) {
           const left = end - Date.now();
           if (left <= 0) { q.answered = { at: rg.nowIso(), text: "no change in the time given; built as shown" }; rg.writeProgram(p!.path, rec); planEvent("plan.wait.ended", { how: "time" }); say("no change in the time given; the plan is built as shown"); return null; }
-          await new Promise<void>((r) => setTimeout(r, Math.min(left, PLAN_POLL_MS)));
+          await sleep(Math.min(left, PLAN_POLL_MS));
           const changed = hear();
           if (p!.rec.wanted === "stopped") { planEvent("plan.wait.ended", { how: "stopped" }); say("stopped before the build; nothing was built"); return EXIT_WAIT; }
           if (changed) { if (p!.rec.plan) p!.rec.plan.shown = null; rg.writeProgram(p!.path, p!.rec); rewait = true; planEvent("plan.wait.ended", { how: "changed" }); return "again"; }
@@ -514,10 +725,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       let red: CommandRun | null = null, cmds: OrderCommand[] = recorded;
       const checks = async (iwt: string): Promise<{ ok: boolean; why?: string }> => {
         red = null;
-        if (!recorded.length) { const tc = testCommand(iwt, env); cmds = tc.length ? [{ cmd: tc.join(" "), cwd: "." }] : []; } // the suite the order's receipt names, else the repo profile's test command
+        if (!recorded.length) { const tc = testCommand(iwt, env); cmds = tc.length ? [{ cmd: tc.join(" "), cwd: ".", argv: [...tc] }] : []; } // the suite the order's receipt names, else the repo profile's test command
         const failedInstall = (await landDeps(iwt, wt ?? iwt, x.touched ?? [], runId).catch(() => [])).filter((i) => i.result !== "pass").map((i) => `${i.cmd}${i.reason ? ` (${i.reason})` : ""}`);
         const also = failedInstall.length ? `; its dependencies could not be installed there: ${failedInstall.join(", ")}` : "";
-        for (const c1 of cmds) { const r = await runCommand(iwt, c1, runCheck); if (r.exitCode !== 0) { red = r; return { ok: false, why: `${redLine(r)} on the merged tree${also}` }; } }
+        for (const c1 of cmds) { const r = await runCommand(iwt, c1, runCheck); if (r.silent || r.exitCode !== 0) { red = r; return { ok: false, why: `${redLine(r)} on the merged tree${also}` }; } }
         if (existsSync(withheldFile(proofDir, "loki-proof.sh"))) {
           const rr = await reprove(iwt, proofDir), bad = met.filter((m) => !spans(m.id)).filter((m) => !lineHolds(rr, m.k, String(rows[m.k - 1]?.line ?? "")));
           if (!rr || rr.refused) return { ok: false, why: `its kept proof could not run on the merged tree${rr?.refused ? `: ${rr.refused}` : ""}` };
@@ -526,11 +737,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
         return { ok: true };
       };
-      const merge = () => gi.mergeOnePart({ wt: c.intWt, ref: c.ref, expectOld: tip, commit: head, message: `loki program ${key}: land part ${x.id}`, ident: c.identArgs, checks });
+      const merge = () => gi.mergeOnePart({ wt: integrationOf(c), ref: c.ref, expectOld: tip, commit: head, source: incoming.get(runId), message: `loki program ${key}: land part ${x.id}`, ident: c.identArgs, checks });
       let m = await merge(), fault: Fault | null = null;
       if (m.kind === "red" || m.kind === "conflict") { // #967: whose fault it is is a judgment; the merge and the rerun are code
         const landed = p!.rec.waves.flatMap((w) => Object.values(w.parts)).filter((q) => q !== x && !q.closing && q.state === "done" && (q.repo ?? ".") === (x.repo ?? "."));
-        fault = await judgeFault({ judgeDir: jdir, repoDir: o.repoDir, order: x, landed, why: m.kind === "conflict" ? `merge conflict in ${m.files.join(", ") || "unknown files"}` : m.why, output: (red as CommandRun | null)?.tail ?? "", env });
+        fault = await judgeFault({ judgeDir: jdir, repoDir: o.repoDir, order: x, landed, why: m.kind === "conflict" ? `merge conflict in ${m.files.join(", ") || "unknown files"}` : m.why, output: (red as CommandRun | null)?.tail ?? "", env: judgeEnv });
         if (fault.by === "model") say(`part ${x.id} does not fit beside what landed: ${fault.reason}`);
         if (fault.cause === "environment" && m.kind === "red") { say(`part ${x.id}: the same checks run once more on the merged tree`); m = await merge(); }
       }
@@ -553,23 +764,30 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (x.seals?.length && !p!.rec.oracle && !c.name) { try { rg.sealProgramOracle(o.repoDir, p!, { commit: head, files: x.seals, sealed_by: { part: x.id, receipt } }); d.out(`loki: program ${progId}: old-behaviour tests sealed by ${x.id}: ${x.seals.join(", ")}\n`); await oracleStrength(o.repoDir, p!, env, d); } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; d.out(`loki: program ${progId}: the tests ${x.id} names could not be sealed (${(e as Error).message})\n`); } }
       return null;
     });
-    /** #968: the order's text with its context pack after it. The pack is written beside the record, its hash is in the order's record and in the text the run gets.
-     *  A pack that cannot be built, or that would change what the order's acceptance list reads as, is left out and said: it never stops an order. */
-    const withPack = async (x: R.ProgramPart, lines: R.AcceptanceLine[], title: string, base: string, tree: string): Promise<string> => {
+    // #968: keep collected code out of the task the verifier judges. A missing pack never stops an order.
+    type PartIssue = { title: string; body: string; order_context?: string };
+    const withPack = async (x: R.ProgramPart, lines: R.AcceptanceLine[], title: string, body: string, tree: string, envelope?: object): Promise<PartIssue> => {
+      const issue: PartIssue = { title, body };
       try {
         const needs = [...new Set(lines.flatMap((l) => l.needs ?? []))];
         const sources: PackSource[] = [{ name: ".", dir: home.intWt }, ...[...ctxs.values()].map((c) => ({ name: c.name!, dir: c.intWt }))].map((s) => (s.name === (x.repo ?? ".") ? { ...s, dir: tree } : s));
         const from = [...(x.inputs ?? []), ...x.depends_on.filter((dd) => !(x.inputs ?? []).some((i) => i.from === dd)).map((dd) => ({ from: dd, what: "what it built" }))];
         const inputs = from.map((i): PackInput => { const q = rg.findPart(p!.rec, i.from); return { ...i, contract: contractOf(p!.rec.plan?.technical, (i as R.OrderInput).interface), landed: q?.state === "done" ? q.result?.head_sha ?? null : null, files: q?.touched ?? [], hands_over: q?.hands_over ?? [], statement: q?.result?.receipt ?? null }; });
         const file = join(partsDir, `${x.id}.pack.json`);
-        const made = await buildPack({ order: x, lines, inputs, sources: allowedSources({ ...x, inputs: from }, needs, (id) => rg.findPart(p!.rec, id)?.repo ?? ".", sources), judgeDir: jdir, repoDir: o.repoDir, file, env });
+        const made = await buildPack({ order: x, lines, inputs, sources: allowedSources({ ...x, inputs: from }, needs, (id) => rg.findPart(p!.rec, id)?.repo ?? ".", sources), judgeDir: jdir, repoDir: o.repoDir, file, env: judgeEnv });
         x.pack = { sha256: made.sha256, file: relPath(o.repoDir, file) };
         rg.writeProgram(p!.path, p!.rec);
-        const text = packText(made.pack, made.sha256), whole = text ? `${base}\n\n${text}` : base, same = JSON.stringify(issueAcceptance(`${title}\n\n${whole}`)) === JSON.stringify(issueAcceptance(`${title}\n\n${base}`));
-        if (!same) say(`part ${x.id}: its context pack would change how its acceptance list reads, so the order starts without it`);
-        else if (text) say(`part ${x.id} starts with a context pack (sha256 ${made.sha256.slice(0, 12)}: ${made.pack.inputs.length} hand-over${made.pack.inputs.length === 1 ? "" : "s"}, ${made.pack.code.reduce((n, c) => n + c.files.length, 0)} files, ${made.pack.facts.length} facts; chosen by ${made.pack.chosen_by === "model" ? "a model" : "the fallback rule"})`);
-        return same ? whole : base;
-      } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; say(`part ${x.id} starts without a context pack (${(e as Error).message.split("\n")[0]})`); return base; }
+        const text = packText(made.pack, made.sha256);
+        if (!text) return issue;
+        if (!validOrderContext(text, title, x.id)) say(`part ${x.id} starts without the context pack (invalid or too large)`);
+        // Leave room for the Hub's attribution in the 16,000 character request. Never trim a goal line.
+        else if (envelope && JSON.stringify({ ...envelope, issue: { ...issue, order_context: text } }).length > 15_500) say(`part ${x.id} starts without the context pack (too large for the Hub)`);
+        else {
+          issue.order_context = text;
+          say(`part ${x.id} starts with a context pack (sha256 ${made.sha256.slice(0, 12)}: ${made.pack.inputs.length} hand-over${made.pack.inputs.length === 1 ? "" : "s"}, ${made.pack.code.reduce((n, c) => n + c.files.length, 0)} files, ${made.pack.facts.length} facts; chosen by ${made.pack.chosen_by === "model" ? "a model" : "the fallback rule"})`);
+        }
+      } catch (e) { if (e instanceof rg.ProgramWriteError) throw e; say(`part ${x.id} starts without a context pack (${(e as Error).message.split("\n")[0]})`); }
+      return issue;
     };
     /** One attempt of one part: its own worktree and branch cut from the program tip, an ordinary run, the scope fence, then the integrator. */
     const attempt = async (x: R.ProgramPart): Promise<ProgramStopNote | null> => {
@@ -578,18 +796,36 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const given = Object.fromEntries(lines.map((l) => [l.id, l.text]));
       const want = lines.map((l) => lineTag(l.id, l.text)), got = issueAcceptance(`${title}\n\n${base}`);
       if (lines.length && JSON.stringify(got) !== JSON.stringify(want)) { rg.finishPart(o.repoDir, p!, x.id, { run_id: null, verdict: `NOT RUN (its ${want.length} goal lines would reach the run as ${got.length}${got.length < want.length ? ": intake cut the list" : ""})`, rc: 1, head_sha: null, receipt: null }, progRef); return null; } // B3: word for word, or the part does not run
-      if (hub) return remoteAttempt(x, title, () => withPack(x, lines, title, base, cOf(x).intWt), given); // fleet lane 5: where the attempt runs changes; nothing after it does
-      const c = cOf(x), tip = c.tipOf(), runId = freshRunId(), wtPath = join(c.mb.record, "worktrees", runId);
-      Object.assign(x, { attempt: (x.attempt ?? 0) + 1, branch: `loki/${runId}`, base_sha: tip, merge: null, touched: [], given });
+      if (hub) return remoteAttempt(x, (envelope) => withPack(x, lines, title, base, cOf(x).intWt, envelope), given); // fleet lane 5: where the attempt runs changes; nothing after it does
+      const c = cOf(x), current = c.tipOf(), runId = freshRunId(), wtPath = join(c.mb.record, "worktrees", runId);
+      const tip = c === home && ws && o.noPr && saved?.no_pr && current && binding?.initial_home === current
+        ? unstartedHomeBase(o.repoDir, p!.rec, current, integrationOf(c)) : current;
+      if (tip !== current) {
+        incoming.set(runId, { ref: `refs/heads/${p!.rec.base_branch}`, commit: tip });
+        say(`part ${x.id} will check the new documentation on ${tip.slice(0, 12)} with its own change`);
+      }
+      Object.assign(x, { attempt: (x.attempt ?? 0) + 1, branch: `loki/${runId}`, base_sha: tip, merge: null, touched: [], given, pack: null });
       rg.startPart(p!, x.id, { run_id: runId, worktree: wtPath }); // before the spawn, so a kill finds the attempt again
       let wt: string;
       try { wt = c.wts.create(runId, tip); } catch (e) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: `NOT RUN (its worktree could not be made: ${(e as Error).message.split("\n")[0]})`, rc: 1, head_sha: null, receipt: null }, c.ref); return null; }
-      mkdirSync(partsDir, { recursive: true }); const body = await withPack(x, lines, title, base, wt), file = join(partsDir, `${x.id}.json`); writeFileSync(file, JSON.stringify({ title, body }, null, 2) + "\n"); liveParts.set(x.id, { wt, runId });
+      mkdirSync(partsDir, { recursive: true });
+      const issue = await withPack(x, lines, title, base, wt), file = join(partsDir, `${x.id}.json`);
+      const paused = boundary(x.id);
+      if (paused) {
+        Object.assign(x, { state: "planned", started_at: null }); history(x, paused.line);
+        rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb); return paused;
+      }
+      writeFileSync(file, JSON.stringify(issue, null, 2) + "\n");
+      const controller = new AbortController(), signal = o.signal ? AbortSignal.any([o.signal, controller.signal]) : controller.signal;
+      liveParts.set(x.id, { wt, runId, controller });
       d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) starts on ${tip.slice(0, 12)} in ${wt}\n`);
       let r: RunResult; const since = Date.now() - 1000;
-      try { r = await d.runner(x.slice, { pr: false, cwd: wt, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...c.childEnv, [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
+      try { r = await d.runner(x.slice, { pr: false, cwd: wt, signal, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...c.childEnv, ...(shares.has(x.id) ? { LOKI_PROGRAM_PART_LIMIT: String(shares.get(x.id)) } : {}), [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
       liveParts.delete(x.id);
-      const st = await partStop(wt, r, since);
+      if (cap > 0 && (typeof r.costUsd !== "number" || !Number.isFinite(r.costUsd) || r.costUsd < 0 || r.partial)) freezeSpend(`part ${x.id} did not report a complete cost`);
+      const allocation = shares.get(x.id);
+      if (allocation && typeof r.costUsd === "number" && under(allocation, r.costUsd)) freezeSpend(`part ${x.id} exceeded its reserved share`);
+      const st = (draining || signal.aborted ? boundary(x.id) : null) ?? await partStop(wt, r, since);
       if (st) { spend(x, r); Object.assign(x, { state: "planned", started_at: null }); history(x, st.line); rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb); return { part: x.id, ...st }; } // B2: not a result, not handed to the planner; its worktree is kept
       const runDir = join(wt, ".loki", "runs", runId), copy = copyRun(c.mb.record, runDir, runId);
       const receipt = copy ? join(c.mb.record, copy, "receipt.json") : existsSync(join(runDir, "receipt.json")) ? join(runDir, "receipt.json") : null;
@@ -602,6 +838,14 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const off = r.verdict === "VERIFIED" && receipt ? notCounted(rg.readJson(resolve(o.repoDir, receipt))) : null; // judged again from the receipt before it lands: what the run said of itself is not enough
       if (off !== null) r = { ...r, rc: 6, verdict: `NOT_PROVEN (the run said VERIFIED; not counted: ${off})` };
       spend(x, r);
+      if (cap > 0 && ws) {
+        capLeft();
+        if (p!.rec.cap_error || ledgerSum(ledger) === null) {
+          Object.assign(x, { state: "planned", started_at: null });
+          history(x, capReason()); rg.writeProgram(p!.path, p!.rec); keep(wt, runId, c.mb);
+          return Promise.resolve({ part: x.id, kind: "cap", held: true, line: capReason() });
+        }
+      }
       d.out(`loki: program ${progId}: part ${x.id}: ${labelWords(r.verdict ?? `exit ${r.rc}`)}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
       if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, c.ref); if (wt) keep(wt, runId, c.mb); return null; } // held; its worktree stays for a look
       x.touched = g(wt ?? c.dir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
@@ -620,7 +864,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     // and its run folder from origin, verifies the receipt, and hands it to settle above, the same road a local part takes.
     const hubWait = (x: R.ProgramPart, line: string): ProgramStopNote => { history(x, line); rg.writeProgram(p!.path, p!.rec); return { part: x.id, kind: "wait", held: false, line }; }; // the part stays started: the next start adopts the same attempt
     const notRun = (x: R.ProgramPart, runId: string, why: string): null => { const w = landWhere(x); rg.finishPart(w.repoDir, p!, x.id, { run_id: runId, verdict: `NOT RUN (${why})`, rc: 1, head_sha: null, receipt: null }, w.target); history(x, `not run: ${why}`); return null; };
-    const remoteAttempt = async (x: R.ProgramPart, title: string, makeBody: () => Promise<string>, given: Record<string, string>): Promise<ProgramStopNote | null> => {
+    const remoteAttempt = async (x: R.ProgramPart, makeIssue: (envelope: object) => Promise<PartIssue>, given: Record<string, string>): Promise<ProgramStopNote | null> => {
       const rm = p!.rec.remote!, call = hub!.call;
       const c = cOf(x), place = c.name ? places.get(c.name) ?? await remotePlace(c.dir) : { origin: rm.origin, repo: rm.repo }; // the part's own repository: everything below is read, pushed and fetched there
       if ("error" in place) return notRun(x, x.run_id ?? freshRunId(), `repository ${c.name}: ${place.error}`);
@@ -633,11 +877,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         item = ((l.body.items as Item[] | undefined) ?? [])[0] ?? null;
         if (item && (item.state === "cancelled" || item.state === "failed")) { history(x, `remote attempt ${x.attempt} ended ${item.state} on the Hub${item.last_error ? ` (${item.last_error})` : ""}; a new attempt is sent`); adopt = false; item = null; }
       }
-      const left = await capLeft();
+      const left = capLeft();
       if (!item && left <= 0) return { part: x.id, kind: "cap", held: true, line: "the user's cap was reached; raise the cap, then run loki start to continue" }; // asked again before each part is sent
       if (!adopt) {
         const n = (x.attempt ?? 0) + 1, nm = gi.attemptNames(key, x.id, n);
-        Object.assign(x, { attempt: n, branch: nm.branch, base_sha: c.tipOf(), merge: null, touched: [], remote: { key: nm.key, attempt: n, item: null, at: new Date().toISOString() } });
+        Object.assign(x, { attempt: n, branch: nm.branch, base_sha: c.tipOf(), merge: null, touched: [], pack: null, remote: { key: nm.key, attempt: n, item: null, at: new Date().toISOString() } });
         rg.startPart(p!, x.id, { run_id: freshRunId(), worktree: null }); // intent on disk before anything is pushed or enqueued
       }
       const names = gi.attemptNames(key, x.id, x.attempt!), runId = x.run_id!, tip = x.base_sha!;
@@ -655,9 +899,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         const pushed = await gi.pushAttemptBase(c.dir, place.origin, tip, names.branch, env);
         if (!pushed.ok) return hubWait(x, `waiting: ${pushed.why}; run loki start to continue`);
         x.given = given; // what this item carries, written before it is sent: an attempt taken up again keeps the words and the pack its worker got
-        const body = await makeBody();
+        const request = { origin: place.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, slice: x.slice, ...(cap > 0 ? { budget: Math.max(0.01, left).toFixed(2) } : {}) };
+        const issue = await makeIssue(request);
+        const paused = boundary(x.id); if (paused) return paused;
         rg.writeProgram(p!.path, p!.rec);
-        const e = await call("POST", "/v1/queue/items", { kind: "part", ref: names.key, dedupe_key: names.key, repo: place.repo, request: { origin: place.origin, branch: names.branch, base_sha: tip, run_id: runId, program: progId, part: x.id, attempt: x.attempt, change_id: `program-${key}`, provider: o.provider, slice: x.slice, issue: { title, body }, ...(cap > 0 ? { budget: Math.max(0.01, left).toFixed(2) } : {}) } }).catch((er: unknown) => ({ status: 0, body: { error: er instanceof Error ? er.message : String(er) } as Record<string, unknown> }));
+        const e = await call("POST", "/v1/queue/items", { kind: "part", ref: names.key, dedupe_key: names.key, repo: place.repo, request: { ...request, issue } }).catch((er: unknown) => ({ status: 0, body: { error: er instanceof Error ? er.message : String(er) } as Record<string, unknown> }));
         if (e.status === 400 || e.status === 403 || e.status === 409) return notRun(x, runId, `the Hub refused the part (${String(e.body.error ?? `HTTP ${e.status}`)})`);
         if (e.status !== 200 && e.status !== 201) return hubWait(x, `waiting: the Hub did not take the part (${e.status === 0 ? String(e.body.error ?? "no answer") : `HTTP ${e.status}${e.body.error ? `: ${String(e.body.error)}` : ""}`}); run loki start to continue`);
         item = e.body.item as Item;
@@ -699,32 +945,65 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     };
     /** One round: every unfinished part, side by side where scopes are disjoint and no dependency joins them, up to `par` at a time. */
     const runRound = async (wave: R.RecordWave): Promise<ProgramStopNote | null> => {
-      const running = new Map<string, Promise<ProgramStopNote | null>>(); let stopNote: ProgramStopNote | null = null;
+      const running = new Map<string, Promise<string>>(), errors: unknown[] = [];
+      let stopNote: ProgramStopNote | null = null;
       const live = (): R.ProgramPart[] => [...running.keys()].map((id) => wave.parts[id]!);
+      // Only a declared workspace pins names to distinct checkouts. A contract step shares its member's files.
+      const member = (x: R.ProgramPart): string => co.contractOf(x.repo ?? ".") ?? x.repo ?? ".";
       for (;;) {
         const todo = Object.values(wave.parts).filter((x) => !x.closing && (x.state === "planned" || x.state === "started") && !running.has(x.id));
+        // Git integration can run synchronously. Deliver a pending terminal signal before
+        // reserving any more work, so an interrupted wave need not start an unpriced run.
+        if (todo.length) await new Promise<void>(resolve => setTimeout(resolve, 0));
         for (const x of todo) {
-          if (stopNote || running.size >= Math.max(1, hub && cap > 0 ? 1 : par)) break; // runners share no ledger, so under a cost limit their parts go one after another
+          if (stopNote || errors.length || running.size >= Math.max(1, hub && cap > 0 ? 1 : par)) break; // runners share no ledger, so under a cost limit their parts go one after another
           const waits = x.depends_on.filter((dd) => rg.findPart(p!.rec, dd)?.state !== "done");
           if (waits.some((dd) => { const y = rg.findPart(p!.rec, dd); return !y || y.state === "held" || y.state === "lost" || !wave.parts[dd]; })) { Object.assign(x, { state: "held", note: `waits on ${waits.join(", ")}, which did not land` }); rg.writeProgram(p!.path, p!.rec); continue; }
           if (waits.length) continue; // a dependency is still running or planned
-          if (live().some((y) => scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue; // overlapping scopes stay serial
+          if (live().some((y) => (!ws || member(x) === member(y)) && scopesOverlap(x.write_scope ?? [], y.write_scope ?? []))) continue;
+          checkWorkspace();
           const bn = boundary(x.id); if (bn) { stopNote = bn; if (bn.kind === "cancel") await stopParts(); break; }
-          if (x.repo && x.repo !== ".") { const cx = await ctxOf(x.repo); if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; } } // fleet lane 10
-          running.set(x.id, attempt(x).finally(() => running.delete(x.id)));
+          if (x.repo && x.repo !== ".") {
+            const cx = await ctxOf(x.repo);
+            if (stopNote || errors.length) break; // a sibling finished while the checkout was opening
+            const after = boundary(x.id); if (after) { stopNote = after; if (after.kind === "cancel") await stopParts(); break; }
+            if ("question" in cx) { history(x, `held: ${cx.question}`); rg.writeProgram(p!.path, p!.rec); stopNote = { part: x.id, kind: "wait", held: true, line: `held: ${cx.question}` }; break; }
+          }
+          if (cap > 0) {
+            const left = capLeft();
+            if (left <= 0) { stopNote = { part: x.id, kind: "cap", held: true, line: capReason() }; break; }
+            if (!hub) {
+              // Reserve for a single worker too. It must stop at the next boundary if a price is missing.
+              const available = left - [...shares.values()].reduce((a, b) => a + b, 0);
+              if (!(available > 0)) break;
+              shares.set(x.id, available / Math.min(par - running.size, todo.length - todo.indexOf(x)));
+            }
+          }
+          // Latch the first stop immediately. A sibling can settle in the same turn,
+          // before the scheduler sees the winner of Promise.race. Only this loop
+          // consumes completions and releases their slots and reservations.
+          activeAttempts.add(x.id);
+          running.set(x.id, attempt(x).finally(() => { activeAttempts.delete(x.id); }).then(
+            (note) => { if (note && !stopNote) stopNote = note; return x.id; },
+            (error: unknown) => { errors.push(error); return x.id; },
+          ));
           peak = Math.max(peak, running.size);
         }
         if (!running.size) break;
-        const r = await Promise.race(running.values()); if (r && !stopNote) stopNote = r;
+        const id = await Promise.race(running.values());
+        running.delete(id); shares.delete(id);
       }
+      if (errors.length) throw errors[0]; // let all in-flight work settle before unlocking the program
       return stopNote;
     };
-    const wanted = (): string | undefined => { const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk) Object.assign(p!.rec, { wanted: disk.wanted, stop_reason: disk.stop_reason, resumes_without_progress: disk.resumes_without_progress }); return p!.rec.wanted; }; // `loki control stop --all` or the helper may have written these on disk: the disk copy wins
+    const wanted = (): string | undefined => {
+      if (draining) return "stopped";
+      if (o.signal?.aborted) { if (p!.rec.wanted !== "stopped") wantedNow("stopped", "stopped by the caller"); return "stopped"; }
+      const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk) Object.assign(p!.rec, { wanted: disk.wanted, stop_reason: disk.stop_reason, resumes_without_progress: disk.resumes_without_progress }); return p!.rec.wanted; }; // `loki control stop --all` or the helper may have written these on disk: the disk copy wins
     const boundary = (id: string): ProgramStopNote | null => { const w = wanted(); return w === "stopped" ? { part: id, kind: "cancel", held: false, line: p!.rec.stop_reason ?? "stopped" } : w === "held" ? { part: id, kind: "wait", held: true, line: `held: ${p!.rec.stop_reason ?? "it waits for a person"}` } : null; }; // re-read at each part boundary and before each merge
     /** A usage limit is the provider's wait, not an end: the driver waits to the reset it named (else looks again every few minutes) and goes on with the same
      *  round. A stop or a hold written meanwhile ends the wait; the loop reads it next. */
     const waitUsage = async (u: { resets: string | null }): Promise<void> => {
-      const sleep = d.sleep ?? ((ms: number): Promise<void> => new Promise((res) => { setTimeout(res, ms); }));
       const at = u.resets ? Date.parse(u.resets) : NaN, ms = Number.isFinite(at) && at > Date.now() ? at - Date.now() + USAGE_RESET_SLACK_MS : 300_000;
       say(`the provider's usage limit was reached; the goal waits ${u.resets ? `until it resets (${u.resets})` : "and tries again in 5 minutes"} and goes on by itself`);
       for (let left = ms; left > 0 && wanted() === "running"; left -= USAGE_POLL_MS) await sleep(Math.min(left, USAGE_POLL_MS));
@@ -738,7 +1017,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       hear(); // #966: what a person said about the lines since the last round
       if (p.rec.wanted === "held") { d.out(`loki: program ${progId} is held: ${p.rec.stop_reason ?? "it waits for a person"}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start there yourself to continue.\n`); return EXIT_WAIT; }
       rg.recoverProgram(o.repoDir, p, progRef, p.rec.repos ? landWhere : undefined); // a part whose commit left its program branch is lost and its lines reopen
-      if (await capReached()) { stopped = "the user's cap was reached"; break; }
+      if (capLeft() <= 0) { stopped = capReason(); break; }
       const last = p.rec.waves.at(-1);
       for (const x of Object.values(last?.parts ?? {})) if (x.closing && (x.state === "planned" || x.state === "started")) Object.assign(x, { state: "held", note: "the closing check was interrupted; the planner is asked again" }); // never run as a part
       const resume = last ? Object.values(last.parts).filter((x) => x.state === "planned" || x.state === "started") : [];
@@ -774,17 +1053,26 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
         const first = n === 1, open = goalLines(p.rec).filter((l) => l.state === "open" && !l.drop);
         let depth = p.rec.plan?.depth ?? null;
-        if (first && !depth) { depth = await planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p.rec), job: p.rec.reading?.job ?? null, repos: known().map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, env); say(`plan depth: ${depth.level} (${depth.reason})`); }
+        if (first && !depth) { depth = await planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p.rec), job: p.rec.reading?.job ?? null, repos: known().map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, judgeEnv); say(`plan depth: ${depth.level} (${depth.reason})`); }
         say(`planning round ${n}; a model reads the repository${first ? " and writes the product plan, the technical plan and the work orders" : " and what the last round left open"}, which can take several minutes`);
-        const calls = await co.programCalls(o.repoDir, known(), env).catch((): Edge[] => []);
+        const calls = await co.programCalls(o.repoDir, known(), env).catch((): Edge[] => co.unavailableCalls(known()));
         if (known().length) p.rec.calls = calls;
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
           program: { wave: n, recordPath: p.path, first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
             earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing && !x.withdrawn).map((x) => ({ id: x.id, repo: co.contractOf(x.repo ?? ".") ?? x.repo ?? "." })), technical: p.rec.plan?.technical ?? null,
             ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known(), order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...known()].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}) },
           onWait: say,
-          onCost: (usd) => { p!.rec.plan_usd = [...(p!.rec.plan_usd ?? []), usd]; if (cap > 0 && typeof usd === "number" && usd > 0) { try { writeFileSync(userEnv["LOKI_BUDGET_LEDGER"] ?? ledger, JSON.stringify({ pid: process.pid, usd }) + "\n", { flag: "a" }); } catch { /* the parts' own ledger lines still count */ } } } });
+          remaining: cap > 0 ? capLeft : undefined,
+          onCost: (usd) => {
+            p!.rec.plan_usd = [...(p!.rec.plan_usd ?? []), usd];
+            if (cap > 0) {
+              if (usd === null || !Number.isFinite(usd) || usd < 0) freezeSpend("the planner did not report a complete cost");
+              else try { writeFileSync(ledger, JSON.stringify({ pid: process.pid, usd }) + "\n", { flag: "a" }); }
+              catch { freezeSpend("the planner's cost could not be recorded"); }
+            }
+          } });
         rg.writeProgram(p.path, p.rec);
+        if (capLeft() <= 0) return hold(capReason());
         if (plan.kind === "not_now") { // never a whole-goal run, and not a round without progress
           wantedNow(plan.cause === "auth" ? "held" : plan.cause === "stopped" ? "stopped" : "running", plan.cause === "auth" ? "waiting for login" : plan.cause === "stopped" ? "cancelled" : null);
           d.out(`loki: program ${progId} is ${plan.cause === "auth" ? "waiting for login" : plan.cause === "stopped" ? "stopped" : "waiting"}: ${plan.line}${plan.resets ? ` (resets ${plan.resets})` : ""}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start to continue.\n`);
@@ -822,7 +1110,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           for (const c of all) {
             const bb = c.st().base_branch ?? null, baseTip = bb ? g(c.dir, ["rev-parse", "--verify", "-q", `refs/heads/${bb}^{commit}`]) : ""; bases.set(c, baseTip);
             if (!baseTip || safeGitSpawnOk(c.dir, ["merge-base", "--is-ancestor", baseTip, c.ref])) continue;
-            const m = await serial(() => gi.mergeOnePart({ wt: c.intWt, ref: c.ref, expectOld: c.tipOf(), commit: baseTip, message: `loki program ${key}: merge ${bb} (${baseTip.slice(0, 12)})`, ident: c.identArgs, checks: async () => ({ ok: true }) }));
+            const m = await serial(() => gi.mergeOnePart({ wt: integrationOf(c), ref: c.ref, expectOld: c.tipOf(), commit: baseTip, message: `loki program ${key}: merge ${bb} (${baseTip.slice(0, 12)})`, ident: c.identArgs, checks: async () => ({ ok: true }) }));
             if (m.kind === "lost_race") throw new Error(`the program branch${c.name ? ` in ${c.name}` : ""} moved under this driver (it is now ${m.tip.slice(0, 12)}); another driver changed it`);
             if (m.kind !== "merged") fixes.push({ c, id: c.name ? `base-${n}-${c.name.replace(/[^A-Za-z0-9_.-]/g, "-")}` : `base-${n}`, base: bb!, tip: baseTip, why: m.kind === "conflict" ? "" : m.why, files: m.kind === "conflict" ? m.files : [] });
             else d.out(`loki: program ${progId}: merged ${bb} (${baseTip.slice(0, 12)}) into the program branch${c.name ? ` in ${c.name}` : ""}\n`);
@@ -835,26 +1123,49 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             if (idleRound()) break;
             continue;
           }
-          for (const c of all) { const t = c.tipOf(); if (g(c.intWt, ["reset", "-q", "--hard", t]) === "" && g(c.intWt, ["rev-parse", "HEAD"]) !== t) throw new Error(`the integration worktree${c.name ? ` of ${c.name}` : ""} cannot be put at ${t.slice(0, 12)}`); }
+          for (const c of all) { const t = c.tipOf(); safeGit(integrationOf(c), ["reset", "-q", "--keep", t]); if (g(c.intWt, ["rev-parse", "HEAD"]) !== t) throw new Error(`the integration worktree${c.name ? ` of ${c.name}` : ""} cannot be put at ${t.slice(0, 12)}`); }
           const tip = tipOf(), baseTip = bases.get(home) ?? "";
-          // The workspace's own check on the final trees: unchanged members as they are checked out, changed ones from their integration worktrees.
+          checkWorkspace();
           let wsRun: CommandRun | null = null, wsSaid = "";
-          const wsCfg = ws ? loadWorkspaces(undefined, o.repoDir).workspaces[ws.name] : undefined;
-          if (ws && wsCfg?.integration?.command) {
-            const valueOf = (nm: string): string => (nm === "." ? ws.home : (wsCfg.repos ?? []).find((r) => r.repo !== ws.home && r.repo.split("/").pop() === nm)?.repo ?? nm);
-            const at = new Map<string, string>([[".", intWt], ...ws.repos.map((r) => [r.name, r.dir] as const), ...all.map((c) => [c.name ?? ".", c.intWt] as const)]);
-            for (const c of all) await landDeps(c.intWt, c.intWt, [], `close-${n}`).catch(() => []);
-            wsRun = await runWorkspaceCheck(wsCfg, Object.fromEntries([...at].map(([nm, dir]) => [valueOf(nm), dir])), runCheck);
+          // Pin all members, even an unchanged service. Detached snapshots keep ignored files and local edits out of the check.
+          const workspaceVector = () => [{ id: ws!.home, name: ".", dir: o.repoDir }, ...ws!.repos].map((m) => {
+            const c = m.name === "." ? home : ctxs.get(m.name), last = ctxs.get(co.contractStep(m.name));
+            const head = c ? c.tipOf() : g(m.dir, ["rev-parse", "--verify", "HEAD^{commit}"]);
+            const bb = c?.st().base_branch;
+            const base = c ? (bb ? g(c.dir, ["rev-parse", "--verify", `refs/heads/${bb}^{commit}`]) : "") : head;
+            if (c && base !== bases.get(c)) throw new Error(`the target of ${m.id} moved during verification`);
+            if (c && g(c.intWt, ["rev-parse", "HEAD"]) !== head) throw new Error(`the program branch of ${m.id} changed during verification`);
+            if (last && g(last.intWt, ["rev-parse", "HEAD"]) !== last.tipOf()) throw new Error(`the contract step of ${m.id} changed during verification`);
+            return { id: m.id!, key: m.name, dir: m.dir, base, head: last?.tipOf() ?? head, ...(last ? { expanded: head } : {}) };
+          });
+          const snapshot = ws ? workspaceVector() : null;
+          const readCalls = async (record: R.ProgramRecord) => {
+            const members = all.flatMap((c) => c.name && co.contractOf(c.name) === null ? [{ name: c.name, path: c.intWt }] : []);
+            record.calls = co.joinCalls(record.calls ?? [], await co.programCalls(intWt, members, env).catch(() => co.unavailableCalls(members)));
+          };
+          if (ws && snapshot) {
+            // Use the same dependencies and step order as the statement. The final read below can
+            // still add an edge. A changed order then holds the statement rather than reusing checks.
+            const phased = snapshot.some((m) => m.expanded);
+            if (phased) await readCalls(p.rec);
+            const result = await verifyWorkspace(ws, snapshot, rg.programWorktreeRoot(p), runCheck, async (dir, source) => {
+              const rows = await landDeps(dir, source, [], `workspace-${n}`);
+              if (rows.some((r) => r.result !== "pass")) throw new Error("workspace dependency setup failed");
+            }, phased ? programOrder(p.rec).changed : []);
+            wsRun = result.check;
+            observed = { ...result.evidence, pull_requests: !o.noPr };
+            p.rec.workspace_result = observed;
             if (wsRun) {
-              const red = wsRun.exitCode !== 0 || wsRun.silent, names = [...at.keys()].map(valueOf).join(", ");
-              wsSaid = red ? `the workspace check ${redLine({ ...wsRun, cmd: oneLineText(wsRun.cmd) })} on the final trees of ${names}; the goal is not VERIFIED` : `the workspace check \`${oneLineText(wsRun.cmd)}\` passed on the final trees of ${names}`;
-              say(wsSaid);
-              if (!red) wsSaid = "";
+              const names = snapshot.map((m) => `${m.id}@${m.head.slice(0, 12)}`).join(", ");
+              if (wsRun.exitCode !== 0 || wsRun.silent) wsSaid = `the workspace check was held: ${oneLineText(wsRun.tail)} (${names})`;
+              say(wsSaid || `the workspace check passed on ${names} (${result.evidence.observations.length} observations)`);
             }
           }
           wave = await closeOnFinal(o.repoDir, intWt, p, n, { reprove, runCheck, install: async (tree) => { await landDeps(tree, tree, [], `close-${n}`).catch(() => []); } }, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x: R.ProgramPart) => cOf(x).intWt, nameOf: (x: R.ProgramPart) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined, wsRun);
+          checkWorkspace();
+          if (snapshot && JSON.stringify(snapshot) !== JSON.stringify(workspaceVector())) throw new Error("workspace commits moved during the closing check");
           if (wsSaid) Object.values(wave.parts)[0]!.note = wsSaid;
-          if (all.length > 1) p.rec.calls = co.joinCalls(p.rec.calls ?? [], await co.programCalls(intWt, all.flatMap((c) => (c.name && co.contractOf(c.name) === null ? [{ name: c.name, path: c.intWt }] : [])), env).catch(() => []));
+          if (all.length > 1) await readCalls(p.rec);
           const at = new Date().toISOString();
           for (const c of all) { const st = c.st(), b0 = bases.get(c) ?? ""; st.label_on = { base: b0 || null, tree: c.tipOf(), at }; }
           rg.writeProgram(p.path, p.rec);
@@ -863,7 +1174,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         } else {
           const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
           // The workspace's rule first, then the change order: a rule that a caller comes after what it calls must not make it wait for the step that removes the old interface.
-          const orders: WorkOrder[] = (ws ? withWorkspaceOrder(plan.orders, ws.repos, ws.after) : plan.orders).map((s) => ({ ...s, depends_on: [...s.depends_on] }));
+          const orders: WorkOrder[] = (ws ? workspaceOrders(ws, plan.orders) : plan.orders).map((s) => ({ ...s, depends_on: [...s.depends_on] }));
           const ordered = co.orderParts(orders.map((s) => ({ id: s.id, repo: s.repo ?? co.HOME_REPO, phase: s.phase ?? null, depends_on: s.depends_on })), p.rec.calls ?? [],
             p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => ({ repo: x.repo ?? co.HOME_REPO, phase: x.phase ?? null, landed: x.state === "done" })));
           for (const s of orders) s.depends_on = ordered.parts.find((x) => x.id === s.id)!.depends_on;
@@ -918,7 +1229,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     }
     if (stopped && p.rec.wanted === "running") wantedNow(stopped.startsWith("the user's cap") ? "held" : "stopped", stopped);
     if (peak > 1) d.out(`loki: program ${progId}: up to ${peak} parts ran side by side\n`);
-    const code = await programAccount(o, progRef, p, { stopped, verifyReceipt, out: d.out, progId, completing, where: landWhere });
+    checkWorkspace();
+    const code = await programAccount(o, progRef, p, { stopped, verifyReceipt, out: d.out, progId, completing, observed, where: landWhere });
     saveLedger();
     return code;
 
@@ -938,7 +1250,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const where = p ? ` The record ${relPath(o.repoDir, p.path)} is kept; run loki start to continue.` : "";
     d.out(`loki: program ${progId} stopped: ${e instanceof Error ? e.message : String(e)}.${where}\n`); // B8: a write it could not make (or a record it could not read) stops it, resumable
     return 1;
-  }
+  } finally { if (draining) await draining; releaseStop?.(); }
 }
 /** The person ended the question (Ctrl-C or Ctrl-D) without an answer. That is never a yes: the goal stops. */
 export class PersonLeft extends Error {}
@@ -1020,12 +1332,19 @@ async function oracleOnFinal(repoDir: string, progRef: string, p: R.Program, env
   rg.writeProgram(p.path, p.rec);
 }
 /** E: the end-of-program account, printed and written beside the record (<record>.account.txt). */
-async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: R.Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string; completing?: boolean; where?: (x: R.ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
+async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: R.Program, a: { stopped: string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string; completing?: boolean; sealed?: ProgramComposite; observed?: R.ProgramRecord["workspace_result"]; where?: (x: R.ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
   const env = o.env ?? process.env;
   // The program reads complete on disk only after every pull request url was written: each push writes its url (complete still false), and complete
   // is written last, below. A crash between leaves a running program that a bare start continues; push-pr then finds the open pull requests.
   const { state, oracleNote } = await programStateOf(o.repoDir, progRef, p.rec, { stopped: a.stopped, verifyReceipt: a.verifyReceipt, ...(a.where ? { where: a.where } : {}), ...(a.completing ? { complete: true } : {}) });
-  const rec = p.rec, others = Object.entries(rec.repos ?? {}), joint = others.length > 0 ? programStatement(o.repoDir, p, a.progId, o.goal, repoAccount(o.repoDir, rec, "")) : null;
+  const rec = p.rec, others = Object.entries(rec.repos ?? {});
+  if (a.observed && !a.sealed) {
+    // Program completion is also recorded for held work. Only the actual acceptance outcome may clear the joint gate.
+    a.observed.goal_verdict = programOutcome(state, rec.plan_usd ?? [], env).outcome;
+    rec.workspace_result = a.observed;
+  }
+  const joint = a.sealed ? { file: p.path.replace(/\.json$/, ".composite/composite.json"), statement: a.sealed, lines: programCompositeLines(a.sealed) }
+    : others.length > 0 || rec.workspace ? programStatement(o.repoDir, p, a.progId, o.goal, repoAccount(o.repoDir, rec, ""), a.observed) : null;
   if (joint) state.joint_holds = programHolds(joint.statement);
   const res = programOutcome(state, p.rec.plan_usd ?? [], env), inv = rg.inventoryAccount(p.rec);
   const secsSince = rec.first_opened ? (Date.now() - Date.parse(rec.first_opened)) / 1000 : 0;
@@ -1098,13 +1417,19 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   a.out(`\n${text}`);
   return res.rc;
 }
+/** The exact sequence both exercised by compatibility checks and sealed into the program. */
+function programOrder(rec: R.ProgramRecord) {
+  const parts = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing);
+  const names = [".", ...Object.keys(rec.repos ?? {})], order = co.mergeOrder(names, parts, rec.calls ?? []);
+  const changed = order.filter((n) => parts.some((x) => (x.repo ?? ".") === n && !x.superseded_by));
+  return { parts, names, order, changed };
+}
 /** Fleet lane 10: one line per repository of a program (its branch and tip, the (base, tree) its label was computed on, and its own label: the goal lines
  *  its parts carry, proven on its own final tree), the order to merge them in (a repository a part depends on before the repository of that part), and
  *  the overall line. Never one label for all: a repository's VERIFIED says nothing about the others, and no cross-repository merge is atomic. */
-function repoAccount(repoDir: string, rec: R.ProgramRecord, overall: string, paths = true): { lines: string[]; order: string[]; labels: Record<string, string> } {
-  const parts = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing), repoOf = (x: { repo?: string }): string => (x.repo && x.repo !== "." ? x.repo : ".");
-  const names = [".", ...Object.keys(rec.repos ?? {})];
-  const order = co.mergeOrder(names, parts, rec.calls ?? []), labels: Record<string, string> = {};
+function repoAccount(repoDir: string, rec: R.ProgramRecord, overall: string, paths = true) {
+  const { names, parts, order, changed } = programOrder(rec), labels: Record<string, string> = {};
+  const repoOf = (x: { repo?: string }): string => (x.repo && x.repo !== "." ? x.repo : ".");
   const label = (n: string, onTip: boolean): string => {
     const ids = [...new Set(parts.filter((x) => repoOf(x) === n && !x.superseded_by).flatMap((x) => x.lines ?? []))], ls = rec.acceptance.filter((l) => ids.includes(l.id) && l.state !== "dropped"), proven = ls.filter(lineProven);
     return !ls.length ? "no goal line of its own" : proven.length === ls.length && !onTip ? `NOT PROVEN (its lines were proven, but not on its current tip: ${rec.label_on || rec.repos?.[n]?.label_on ? "its branch moved after the label" : "no closing check ran"})` : proven.length === ls.length ? `VERIFIED (${ls.length} of its goal lines proven on its final tree)` : proven.length ? `NOT PROVEN (${proven.length} of ${ls.length} of its goal lines proven; open: ${ls.filter((l) => l.state !== "proven").map((l) => l.id).join(", ")})` : `FAILED (none of its ${ls.length} goal lines proven)`;
@@ -1118,15 +1443,15 @@ function repoAccount(repoDir: string, rec: R.ProgramRecord, overall: string, pat
     return /^https:\/\/\S+$/.test(url) ? `${line}; pull request ${url}` : line;
   }), `Merge order: ${order.map(show).join(", then ")} (no merge across repositories is atomic; merge and deploy each pull request only after the ones before it; roll back in the other direction)`,
     `Overall: ${labelWords(overall)}${overall === "VERIFIED" ? " (every repository's lines proven on its final tree, and every line that needs several repositories proven with them side by side)" : ""}`];
-  return { lines, order, labels };
+  return { lines, order, labels, changed };
 }
 /** The signed composite statement of a program over several repositories (util/composite_seal.ts), in a folder of its own beside the record with a copy of
  *  each receipt it names, so the folder can be checked anywhere: loki verify <record>.composite/composite.json. */
-function programStatement(repoDir: string, p: R.Program, progId: string, goal: string, acc: ReturnType<typeof repoAccount>): { file: string; statement: ProgramComposite & Record<string, unknown>; lines: string[] } {
+function programStatement(repoDir: string, p: R.Program, progId: string, goal: string, acc: ReturnType<typeof repoAccount>, observed?: R.ProgramRecord["workspace_result"]): { file: string; statement: ProgramComposite & Record<string, unknown>; lines: string[] } {
   const rec = p.rec, dir = p.path.replace(/\.json$/, ".composite"), all = rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(dir, "receipts"), { recursive: true });
-  const changed = acc.order.filter((n) => all.some((x) => (x.repo ?? ".") === n && !x.superseded_by));
+  const { changed } = acc;
   const steps = changed.map((name): ProgramStep => {
     const r = name === "." ? { path: repoDir, branch: rec.branch ?? "", base_branch: rec.base_branch ?? null } : rec.repos?.[name] ?? null;
     const at = r?.path ?? repoDir, landed = all.filter((x) => (x.repo ?? ".") === name && x.state === "done" && x.result?.receipt);
@@ -1144,7 +1469,10 @@ function programStatement(repoDir: string, p: R.Program, progId: string, goal: s
   });
   const interface_tests = rec.acceptance.filter((l) => l.state !== "dropped" && (l.needs ?? []).length > 0).map((l) => ({ line: l.id, needs: [...l.needs!], passed: lineProven(l) }));
   const calls = (rec.calls ?? []).map((c) => ({ from: c.from, to: c.to, kind: c.kind, name: c.name, path: c.path, line: c.line }));
-  const statement = sealProgramComposite({ run_id: progId, goal_sha256: createHash("sha256").update(goal).digest("hex"), steps, rollback_order: [...changed].reverse(), calls, interface_tests });
+  const workspace = rec.workspace && (!observed || observed.revision !== rec.workspace.revision)
+    ? { name: rec.workspace.name, revision: rec.workspace.revision, members: [], observations: [], held: "the configured workspace checks have not completed" }
+    : observed;
+  const statement = sealProgramComposite({ run_id: progId, goal_sha256: createHash("sha256").update(goal).digest("hex"), steps, rollback_order: [...changed].reverse(), calls, interface_tests, ...(workspace ? { workspace } : {}) });
   const file = join(dir, "composite.json");
   writeFileSync(file, `${JSON.stringify(statement, null, 2)}\n`);
   return { file, statement, lines: programCompositeLines(statement) };

@@ -38,7 +38,15 @@ export interface LedgerLine {
   /** the orders that carry it now */ carried_by: string[];
 }
 export interface Ledger { lines: LedgerLine[]; shown: number; open: number; dropped: number; asks: { total: number; open: { id: string; kind: string; text: string }[] }; days: number | null }
+type WorkspaceChecks = { checked: false; held: string } | {
+  checked: true; name: string; held: string | null;
+  members: { id: string; base: string; head: string; expanded?: string }[];
+  steps?: number;
+  observations: { phase: "base" | "expanded" | "final" | "without" | "command" | "forward" | "reverse";
+    service?: string; change?: "expand" | "update" | "retire"; without?: string; exit: number; result: "assertion" | "pass" | "unknown"; commits: Record<string, string> }[];
+};
 export interface Goal {
+  workspace_checks?: WorkspaceChecks;
   /** present only for a goal that changes several repositories */ repos?: { name: string; parts_done: number; parts: number; pull_request: string | null; draft: boolean | null }[]; merge_order?: string[];
   /** the folders the Hub knows for the repository a held goal asks about */ repo_folders?: { name: string; folders: string[] } | null;
   /** absent from an older Loki, which keeps no ledger: the page then draws the promised lines */ ledger?: Ledger | null;
@@ -119,9 +127,10 @@ export function sentenceOf(g: Goal): string {
 }
 /** What to do now, with no command in it: `loki status` words its own next step for a terminal, and that text is under Details. */
 export function nextOf(g: Goal): string {
+  if (g.state === "finished" && g.workspace_checks?.held) return "Check the workspace record below before relying on these changes.";
   if (g.state === "finished") return countOf(g).changed ? "Nothing more will run. Look at the lines marked Check this before you rely on the result."
-    : severalRepos(g) && g.repos!.some((r) => r.pull_request) ? "Nothing more will run. Review the pull requests when you are ready."
-    : g.pull_request ? "Nothing more will run. Review the pull request when you are ready." : "Nothing more will run. Each finished part below carries its own proof.";
+    : severalRepos(g) && g.repos!.some((r) => r.pull_request) ? "This goal is finished. Check each pull request on the code host to see whether it merged."
+    : g.pull_request ? "This goal is finished. Check the pull request on the code host to see whether it merged." : "Nothing more will run. Each finished part below carries its own proof.";
   const wait = goalWait(g); if (wait) return wait.how;
   if (stopping(g)) return `No new part starts. When ${running(g).length === 0 ? "that step ends" : running(g).length === 1 ? "that part ends" : "those parts end"}, you can continue the goal.`;
   if (isStopped(g)) return "Continue it when you like. Finished parts are kept.";
@@ -168,6 +177,64 @@ const Told = ({ t, bad, hold }: { t: string; bad: boolean; hold?: RefObject<HTML
 /** One section of the goal's page. */
 function Sect({ title, count, id, children }: { title: string; count?: string; id: string; children: ReactNode }) {
   return <section className="lk-sect" aria-label={title} data-testid={id}><h2>{title}{count ? <> <span className="lk-f3">{count}</span></> : null}</h2>{children}</section>;
+}
+
+type WorkspaceReading = Extract<WorkspaceChecks, { checked: true }>["observations"][number];
+
+function workspaceLabel(o: WorkspaceReading, index: number) {
+  switch (o.phase) {
+    case "base": return "Base";
+    case "expanded": return "Before contract removal";
+    case "final": return "Final";
+    case "command": return "Integration command";
+    case "without": return `Without the change in ${o.without}`;
+    case "forward":
+    case "reverse": {
+      const undo = o.phase === "reverse";
+      if (!o.service) return !undo && !index ? "Starting versions" : "Unidentified step";
+      if (o.change === "retire") return `${undo ? "Restore" : "Remove"} the old interface in ${o.service}`;
+      if (o.change === "expand") return `${undo ? "Remove" : "Add"} the new interface in ${o.service}`;
+      return `${undo ? "Revert" : "Update"} ${o.service}`;
+    }
+    default: return "Other check";
+  }
+}
+
+function WorkspaceRecord({ checks }: { checks: WorkspaceChecks }) {
+  if (!checks.checked) return <Sect title="Workspace checks" id="goal-workspace"><Note tone="warn">{checks.held}</Note></Sect>;
+  const goal = checks.observations.filter((r) => r.phase !== "forward" && r.phase !== "reverse");
+  const upgrade = checks.observations.filter((r) => r.phase === "forward");
+  const rollback = checks.observations.filter((r) => r.phase === "reverse");
+  const phased = !!(checks.steps || upgrade.length || rollback.length);
+  const group = (title: string, rows: WorkspaceReading[], due?: number) => {
+    const missing = Math.max(0, (due ?? rows.length) - rows.length);
+    return <>
+      {phased ? <h3 className="lk-line">{title}</h3> : null}
+      {rows.length ? <ol className="lk-left" aria-label={title}>{rows.map((o, i) => {
+        const expectFailure = o.phase === "base" || o.phase === "without";
+        const outcome = o.result === "assertion" && o.exit === 1 ? expectFailure ? "Failed as expected" : "Failed" : o.result === "pass" && o.exit === 0 ? expectFailure ? "Unexpected pass" : "Passed" : "Unconfirmed";
+        return <li key={i}><span className="lk-f3">{i + 1}</span><details className="lk-long">
+          <summary className="lk-tap">{workspaceLabel(o, i)}</summary>
+          <p className="lk-sm lk-f2">Exit code {o.exit}</p>
+          {checks.members.map((m) => <p key={m.id}>{m.id} <code>{o.commits[m.id] ?? "Not recorded"}</code></p>)}
+        </details><span className="lk-sm">{outcome === "Passed" || outcome === "Failed as expected" ? outcome : <b>{outcome}</b>}</span></li>;
+      })}</ol> : null}
+      {missing ? <p className="lk-f2">{missing} {missing === 1 ? "step was" : "steps were"} not checked.</p> : null}
+    </>;
+  };
+  return <Sect title="Workspace checks" id="goal-workspace">
+    <p className="lk-long"><b>{checks.name}</b> · Signed record checked · {checks.members.length} {checks.members.length === 1 ? "repository" : "repositories"}</p>
+    {checks.held ? <Note tone="warn">Held. {checks.held}</Note> : null}
+    {checks.observations.length ? group("Goal checks", goal) : <p className="lk-f2">No workspace test was recorded.</p>}
+    {phased ? <>
+      <p className="lk-f2">Loki tested these versions together on local copies. Open a step to see the exact commits.</p>
+      {group("Upgrade", upgrade, checks.steps ? checks.steps + 1 : undefined)}
+      {group("Rollback", rollback, checks.steps)}
+    </> : null}
+    <details className="lk-long"><summary className="lk-tap">Commits by repository</summary>
+      {checks.members.map((m) => <div key={m.id}><b>{m.id}</b><p>Base <code>{m.base}</code></p>{m.expanded ? <p>Before contract removal <code>{m.expanded}</code></p> : null}<p>Final <code>{m.head}</code></p></div>)}
+    </details>
+  </Sect>;
 }
 
 /** The marks of a list of lines: a mark, the words, the state, and under them why. */
@@ -304,8 +371,8 @@ function Repositories({ g, prs }: { g: Goal; prs: PrStates | null }) {
   const done = (r: Row): string => `${r.parts_done} of ${r.parts} part${s(r.parts)} done`;
   const pr = (r: Row): ReactNode => {
     if (!r.pull_request) return "Not opened yet";
-    const to = safeHttpsHref(r.pull_request), word = r.draft === false ? "Open" : "Draft"; // not recorded as ready: a draft, as loki status reads it
-    return to ? <a href={to} target="_blank" rel="noreferrer">{word}</a> : word;
+    const to = safeHttpsHref(r.pull_request);
+    return to ? <a href={to} target="_blank" rel="noreferrer">View pull request</a> : "Link unavailable";
   };
   const order = g.merge_order ?? [];
   const stateOfPr = (r: Row | undefined): string | null => (r?.pull_request ? prs?.states[r.pull_request]?.state ?? null : null);
@@ -315,10 +382,10 @@ function Repositories({ g, prs }: { g: Goal; prs: PrStates | null }) {
     if (at < 0 || !r.pull_request || !prs) return null;
     if (now === "merged") return "Merged.";
     const before = order.slice(0, at).reverse().find((n) => { const x = g.repos!.find((q) => q.name === n); return x !== undefined && (x.pull_request ? stateOfPr(x) !== "merged" : g.state !== "finished"); }); // a finished goal has nothing to merge where it opened no pull request
-    if (now === "closed") return null;
+    if (now === "closed") return "Closed without merging.";
     if (before !== undefined) return `Merge after ${repoWords(g, before)}.`;
     if (now !== "open") return null;
-    return r.draft === false ? "Merge this one now." : "Next to merge. Its pull request is still a draft.";
+    return r.draft === false ? "Merge this one now." : "Next in order. Check whether the pull request is still a draft.";
   };
   const columns: Column<Row>[] = [
     { key: "name", label: "Repository", cell: (r) => <span className="lk-cut">{repoWords(g, r.name)}</span> },
@@ -329,8 +396,8 @@ function Repositories({ g, prs }: { g: Goal; prs: PrStates | null }) {
   return (
     <Sect title="Repositories of this goal" id="goal-repos">
       <DataTable label="Repositories of this goal" columns={columns} rows={g.repos!} rowId={(r) => r.name} wrap
-        summary={(r) => ({ title: repoWords(g, r.name), facts: [done(r), turn(r)].filter(Boolean).join(" · "), right: pr(r) })} />
-      {order.length > 1 ? <p>Merge in this order: {order.map((n) => repoWords(g, n)).join(", then ")}. No merge across repositories happens at once, so merge and deploy each pull request after the ones before it.</p> : null}
+        summary={(r) => ({ title: repoWords(g, r.name), facts: [turn(r), done(r)].filter(Boolean).join(" · "), right: pr(r) })} />
+      {order.length > 1 ? <p>Planned merge order: {order.map((n) => repoWords(g, n)).join(", then ")}. Check the code host for the result of each merge.</p> : null}
     </Sect>
   );
 }
@@ -526,7 +593,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
         actions={<><Button kind="plain" icon="back" href={back.href}>{back.label}</Button><Button onClick={acts.onActed}>Refresh</Button></>} />
       <div className="lk-grow">
         {notes}
-        {g.state === "finished" ? <RepoDoor repo={g.repo} /> : null}
+        {g.state === "finished" ? <RepoDoor repo={g.repo} openOnly={!!g.workspace_checks?.held} /> : null}
         {!rest ? null : rest.length > 700 ? <details><summary className="lk-tap">The whole goal</summary><p className="lk-text">{whole}</p></details> : <Sect title="The goal" id="goal-text"><p className="lk-text">{rest}</p></Sect>}
         <Sect title="Result" id="goal-result"><p role="status">{sentenceOf(g)}</p></Sect>
         <Sect title="What to do now" id="goal-next">{next}</Sect>
@@ -535,6 +602,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
         <Waiting g={g} lead={lead} onActed={acts.onActed} onAnswered={acts.onAnswered} />
         {still ? <Continue g={g} going={going} lead={lead} {...acts} /> : null}
         {g.ledger ? <LedgerLines g={g} ledger={g.ledger} /> : <Promises g={g} />}
+        {g.workspace_checks ? <WorkspaceRecord checks={g.workspace_checks} /> : null}
         <Parts g={g} />
         <Repositories g={g} prs={prs} />
         <Grants g={g} />
@@ -547,7 +615,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
       </div>
       <aside className="lk-rail" aria-label="About the goal" data-testid="goal-rail">
         <FactList rail items={[
-          ["Repository", g.repo], ["Pull request", g.pull_request && pr && !severalRepos(g) ? <a href={pr} target="_blank" rel="noreferrer">{g.pull_request.draft ? "Draft" : "Open"}</a> : ""],
+          ["Repository", g.repo], ["Pull request", g.pull_request && pr && !severalRepos(g) ? <a href={pr} target="_blank" rel="noreferrer">View pull request</a> : ""],
           ["Cost", costOf(g)], ["Time", g.elapsed_s === null ? "" : duration(g.elapsed_s)], ["Rounds", g.wave ? String(g.wave) : ""],
           ["Started by", `${o.this_host ? "this computer" : o.host}`],
           ["Runs", g.change_id && g.parts.some((p) => p.run) ? <a href={href.work(g.change_id)}>All of its runs</a> : ""],
@@ -650,7 +718,8 @@ export function GoalsView({ list, id, repo = null, one = null, prs = null, codeO
       {kept === null ? null : <p className="lk-f3 lk-sm" role="status">Read {kept} s ago, reading again</p>}
       {one?.error ? <Note>Could not read this goal again. {one.error} <Button small onClick={acts.onActed}>Try again</Button></Note> : null}
     </>;
-    return <Detail key={keyOf(open)} g={open} prs={prs} going={going} back={back} notes={notes} codeOnly={codeOnly} {...acts} />;
+    const shown = one?.error && open.workspace_checks ? { ...open, workspace_checks: { checked: false as const, held: "The workspace checks could not be refreshed." } } : open;
+    return <Detail key={keyOf(open)} g={shown} prs={prs} going={going} back={back} notes={notes} codeOnly={codeOnly} {...acts} />;
   }
   return (
     <div className="lk-pad" data-testid="goal-page">

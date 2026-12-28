@@ -157,8 +157,10 @@ function readUsedSignatures() {
  */
 function policyRoot(dir) {
   const d = path.resolve(dir || process.cwd());
+  // Give policy reads the current scoped Git environment explicitly. Bun may
+  // otherwise pass the process startup environment to spawnSync.
   const git = function (args) {
-    try { const r = childProcess.spawnSync('git', ['-C', d].concat(args), { encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.replace(/\n$/, '') : null; } catch (_) { return null; }
+    try { const r = childProcess.spawnSync('git', ['-C', d].concat(args), { env: process.env, encoding: 'utf8', timeout: 5000 }); return r.status === 0 ? r.stdout.replace(/\n$/, '') : null; } catch (_) { return null; }
   };
   const one = function (x) { return x && x.indexOf('\n') === -1 && path.isAbsolute(x) ? x : null; };
   let gdir = one(git(['rev-parse', '--path-format=absolute', '--git-dir']));
@@ -703,7 +705,7 @@ function structuralErrors(parsed) {
 // listed is refused), the people who answer a held change, and the kinds of change that may merge without a reviewer. The deploy step
 // (loki-ts/src/ship) reads the block through production(). A block the engine cannot read is a structural error, so it denies every action.
 const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review'];
-const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'errors'];
+const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'preview_writes', 'errors', 'phase_effects'];
 // A provider is any lowercase name; the deploy step refuses one Loki has no adapter for and says which it has (ship/adapters/index.ts), so there is one list.
 const PROVIDER_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const SECRET_STEPS = ['deploy', 'migrations', 'tests', 'checks'];
@@ -806,6 +808,29 @@ function targetErrors(t, at) {
   if (isMap(t.database) && t.database.provider !== undefined && !(typeof t.database.provider === 'string' && PROVIDER_NAME.test(t.database.provider))) errors.push(at + '.database.provider must be the name of a database provider: lowercase letters, digits and -');
   if (isMap(t.database) && t.database.provider !== undefined && (t.database.provider === 'rehearsal') !== (t.provider === 'rehearsal')) errors.push(at + '.database.provider: a rehearsal goes with a rehearsal, and a real provider with a real one');
   if (t.read_only_checks !== undefined && !isTextList(t.read_only_checks)) errors.push(at + '.read_only_checks must be a list of script paths');
+  if (t.phase_effects !== undefined) {
+    const e = t.phase_effects, key = at + '.phase_effects';
+    if (t.provider !== 'rehearsal' || t.health_path !== '/health' || !isMap(t.url) ||
+        !ENVIRONMENTS.every(function (name) { return /^http:\/\/127\.0\.0\.1:[0-9]+\/[a-zA-Z0-9_/-]+$/.test(t.url[name]); }) ||
+        Object.keys(t).some(function (k) { return !['name', 'environments', 'provider', 'url', 'health_path', 'phase_effects'].includes(k); })) {
+      errors.push(key + ' requires a local loopback rehearsal with only health checks');
+    }
+    if (!isMap(e) || e.version !== 1 || !Number.isInteger(e.max_age_s) || e.max_age_s < 1 || e.max_age_s > 3600)
+      errors.push(key + ' requires version 1 and max_age_s from 1 to 3600 seconds');
+    else errors.push(...unknownKeys(e, ['version', 'max_age_s'], key));
+  }
+  if (t.preview_writes !== undefined) {
+    const w = t.preview_writes, key = at + '.preview_writes';
+    const digest = function (s) { return typeof s === 'string' && /^[a-f0-9]{64}$/.test(s); };
+    if (!Array.isArray(t.environments) || !t.environments.includes('preview')) errors.push(key + ' requires a preview environment');
+    if (!isMap(w)) errors.push(key + ' must name a trusted local handler and the hashes of its checks');
+    else {
+      errors.push(...unknownKeys(w, ['handler', 'sha256', 'checks'], key));
+      if (!isText(w.handler) || !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.mjs$/.test(w.handler)) errors.push(key + '.handler must be a relative .mjs file');
+      if (!digest(w.sha256)) errors.push(key + '.sha256 must be the SHA-256 of the approved handler');
+      if (!Array.isArray(w.checks) || !w.checks.length || w.checks.length > 32 || !w.checks.every(digest) || new Set(w.checks).size !== w.checks.length) errors.push(key + '.checks must list 1 to 32 different SHA-256 hashes of approved HTTP checks');
+    }
+  }
   if (t.errors !== undefined) textMapErrors(t.errors, ['url', 'field', 'window_s', 'max_new'], ['url', 'field'], at + '.errors').forEach(function (e) { errors.push(e); });
   return errors;
 }
@@ -1584,7 +1609,7 @@ class PolicyEngine {
     if (this._originRepo !== undefined) return this._originRepo;
     this._originRepo = null;
     try {
-      const r = childProcess.spawnSync('git', ['-C', this._workDir, 'remote', 'get-url', 'origin'], { encoding: 'utf8', timeout: 5000 }); // get-url applies url.insteadOf
+      const r = childProcess.spawnSync('git', ['-C', this._workDir, 'remote', 'get-url', 'origin'], { env: process.env, encoding: 'utf8', timeout: 5000 }); // get-url applies url.insteadOf
       if (r.status === 0) this._originRepo = repoFromRemote(r.stdout);
     } catch (_) { /* no git: repo stays unknown, so no repo-scoped rule matches */ }
     return this._originRepo;
@@ -1806,7 +1831,7 @@ class PolicyEngine {
     const add = function (p) { if (p && out.indexOf(p) === -1) out.push(p); };
     add(this._workDir);
     try {
-      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'worktree', 'list', '--porcelain'], { encoding: 'utf8', timeout: 5000 });
+      const r = childProcess.spawnSync('git', ['-C', this._projectDir, 'worktree', 'list', '--porcelain'], { env: process.env, encoding: 'utf8', timeout: 5000 });
       if (r.status === 0) r.stdout.split('\n').forEach(function (l) { if (l.indexOf('worktree ') === 0) add(l.slice(9)); });
     } catch (_) { /* no git */ }
     return out;

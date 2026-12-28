@@ -2,7 +2,7 @@
 // recorded, rebuilt by stand-in builders (no model), proven or refused, and switched over by a stand-in deploy step.
 // Usage: bun transform.ts <repo root> <work dir>. Prints "OK <leg>" or "NO <leg>" lines.
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, statSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const [ROOT, WORK] = [process.argv[2]!, process.argv[3]!];
@@ -210,15 +210,21 @@ const noSignIn = await quiet(() => run.runTransform(opts(F, { until: "capture", 
 res("TF3 with no sign-in the first slice says so and no other session is started", noSignIn.r === 1 && tried === 1 && /the session that chooses the inputs failed: auth/.test(noSignIn.out), [tried, noSignIn.out.slice(-700)]);
 
 // ---- TF4 the switch ----
+// Git checks out executables under the caller's umask. Compare both files with that checkout.
+const modeOf = (file: string) => statSync(file).mode & 0o777;
+let reportMode: number | undefined;
 const every = (await Promise.all(rec.readPlan(S, sid).slices.map(async (slice: any) => {
   const c = sealed(slice.id);
   const t = tree.openTree(S, sid, c.old_commit);
+  reportMode ??= modeOf(join(t, "jobs/report.pl"));
   const r = prep.prepareSlice({ repoDir: S, tree: t, slice, captured: c, tests: cap.sealedTests(sid, c) });
   return `${slice.id}=${"commit" in r ? "same" : r.why.join(" / ")}`;
 }))).join("\n");
 res("TF4 the recorded tests pass on the old code behind the switch, for Python, Perl, Ruby, shell and JavaScript", every.split("\n").length === 8 && every.split("\n").every((l) => l.endsWith("=same")), every);
 const ST = rec.treeDir(S, sid);
-res("TF4 the old code keeps its text and its file mode", readFileSync(join(ST, "jobs/report__old.pl"), "utf8") === OLD["jobs/report.pl"] && (execFileSync("stat", [process.platform === "darwin" ? "-f%Lp" : "-c%a", join(ST, "jobs/report.pl")], { encoding: "utf8" }).trim() === "755"));
+const reportModes = [modeOf(join(ST, "jobs/report__old.pl")), modeOf(join(ST, "jobs/report.pl"))];
+res("TF4 the old code keeps its text and its file mode", readFileSync(join(ST, "jobs/report__old.pl"), "utf8") === OLD["jobs/report.pl"] &&
+  reportModes.every((mode) => mode === reportMode && (mode & 0o100) !== 0), { reportMode, reportModes });
 const visibleCases = readFileSync(join(ST, "loki_transform/billing_tax/cases.jsonl"), "utf8");
 res("TF4 the held-out tests are not in the repository, only their number", sealed("billing_tax").held_out.every((h: string) => !visibleCases.includes(h) && !readFileSync(join(ST, "loki_transform/billing_tax/test_behaviour.py"), "utf8").includes(h)), visibleCases);
 const unit = (side: string): string => { try { execFileSync("python3", ["-m", "unittest", "loki_transform.billing_tax.test_behaviour"], { cwd: ST, env: { ...process.env, SLICE_BILLING_TAX: side }, stdio: "pipe" }); return "pass"; } catch (e) { return String((e as { stderr: Buffer }).stderr).includes("the old code gave") ? "differs" : `error ${String((e as { stderr: Buffer }).stderr).slice(-300)}`; } };
@@ -261,6 +267,30 @@ chmodSync(join(wTree, "where__new"), 0o755);
 let wSaid = "pass";
 try { execFileSync("python3", ["-m", "unittest", "loki_transform/where/test_behaviour.py"], { cwd: wTree, stdio: "pipe" }); } catch (e) { wSaid = String((e as { stderr: Buffer }).stderr).slice(-600); }
 res("TF4 an equal program passes in a folder with an accent and a space in its name, and when it leaves a link to nothing", "commit" in wReady && wSaid === "pass", [wReady, wSaid]);
+
+// A replacement is not an input fixture. Only this generated test drives this executable.
+const recordedTest = "loki_transform/where/test_behaviour.py";
+const recordedRead = (path: string): string | null => existsSync(join(wTree, path)) ? readFileSync(join(wTree, path), "utf8") : null;
+const originalTest = recordedRead(recordedTest)!;
+const recognition = (file: string, value: string | null) =>
+  prep.recordedProgram(recordedTest, "where__new", (p: string) => p === file ? value : recordedRead(p));
+res("TF4 a generated test recognizes its replacement command only", prep.recordedProgram(recordedTest, "where__new", recordedRead) &&
+  !prep.recordedProgram(recordedTest, "other__new", recordedRead));
+res("TF4 an edited test, dispatcher, comparison helper or original interpreter cannot reclassify input files",
+  !recognition(recordedTest, originalTest + "# changed\n") && !recognition("where.sh", "#!/bin/sh\nexit 0\n") &&
+  !recognition("loki_transform/py_calls.py", "pass\n") && !recognition("where__old.sh", "#!/bin/bash\n"));
+res("TF4 missing, empty and malformed recorded cases cannot reclassify input files",
+  [null, "", "{}", "{bad"].every((v) => !recognition("loki_transform/where/cases.jsonl", v)));
+let derivedReads = 0;
+const rejected = (added: string, contents: string) => !prep.recordedProgram(recordedTest, added, (p: string) => {
+  if (p === recordedTest) return contents;
+  derivedReads++;
+  return null;
+});
+res("TF4 only contained canonical paths and the declared interpreter can lead to a lookup",
+  ["../", "/", "a/../", "a//", "./", "C:/", "a\\", ".git/"].every((prefix) =>
+    rejected(prefix + "where__new", originalTest.replaceAll("where.sh", prefix + "where.sh").replaceAll("where__new", prefix + "where__new"))) &&
+  rejected("where__new", originalTest.replaceAll("where.sh", "where.rb")) && derivedReads === 0, derivedReads);
 
 // ---- TF5 proof, TF6 the loop ----
 const NEW: Record<string, string> = {

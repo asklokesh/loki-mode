@@ -185,7 +185,11 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (m === "GET" || m === "HEAD" || m === "OPTIONS" || c.req.path === "/v1/knowledge/mcp" || /^\/v1\/jobs\/[^/]+\/fire$/.test(c.req.path) || /^\/v1\/chat\/in\/[^/]+$/.test(c.req.path) || /^\/v1\/stations\/answer\/[^/]+$/.test(c.req.path) || /^\/v1\/signals\/in\/[^/]+\/[^/]+$/.test(c.req.path) || c.req.path === "/v1/signals" || !(c.req.header("content-type") ?? "").toLowerCase().includes("json")) return next();
     let body: unknown;
     try { body = JSON.parse(await c.req.text()); } catch { return next(); }
-    return body !== null && typeof body === "object" && !Array.isArray(body) ? next() : c.json({ error: "the request body must be a JSON object", code: "bad_body" }, 400);
+    if (body === null || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "the request body must be a JSON object", code: "bad_body" }, 400);
+    // A signed-in request may have waited for the body while a session ended or its role or repositories changed.
+    // Resolve the actor again with the same guard, including the run check, before a write sees that actor.
+    const a = currentActor();
+    return a && (a.kind === "owner" ? a.browser : a.tokenId) && c.req.path.startsWith("/v1/") ? guard(c, next) : next();
   });
   // A page about one run, piece of work or change that holds a damaged record says so instead of drawing from half a record. The route runs first, so who
   // may see it is decided as always.
@@ -258,10 +262,15 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     return c.json(listRuns(db, { verdict: q.verdict, repo: q.repo, since: q.since, until: q.until, group_id: q.group_id, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor, view: asked.view,
       ...runFilterQuery(q) })); // RELEASE C: runner, actor, model
   });
+  const canReach = (source: string) => !!opts.queue || !!sqlite.query("select 1 from local_repos where source_id = ?").get(source);
   const detail = (c: { json: (b: unknown, s?: 404) => Response }, source: string, run: string) => {
     const d = runDetail(db, source, run);
+    const actor = currentActor();
+    const question = d?.question && actor && actor.kind !== "owner"
+      ? { ...d.question, can_answer: actor.scopes.includes("runs:write") && runInOrg(db, source, run, actor, true) && canReach(source) }
+      : d?.question;
     // HUB-QUEUE local_repo: this Hub's machine has the run's folder or the base its worktree was cut from; false: an act on it goes through the work queue
-    return d ? c.json({ ...d, local_repo: !!runFolderOf(db, source, run) || !!runBaseOf(db, source, run) }) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
+    return d ? c.json({ ...d, question, local_repo: !!runFolderOf(db, source, run) || !!runBaseOf(db, source, run) }) : c.json({ error: "run not found", code: "run_not_found" }, 404); // code: the UI names what is missing, never "older version"
   };
   app.get("/v1/runs/:source/:run", (c) => detail(c, c.req.param("source"), c.req.param("run")));
   app.use("/v1/runs/:source/:run/answer", async (c, next) => {
@@ -278,17 +287,18 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);
     const text = await c.req.text();
     if (text.length > 20_000) return c.json({ error: "body too large" }, 413);
-    let body: { answer?: unknown; decide?: unknown; choose?: unknown } | null;
-    try { body = JSON.parse(text) as { answer?: unknown; decide?: unknown; choose?: unknown } | null; } catch { return c.json({ error: "invalid JSON" }, 400); }
+    let body: { answer?: unknown; decide?: unknown; choose?: unknown; revision?: unknown; candidates?: unknown } | null;
+    try { body = JSON.parse(text); } catch { return c.json({ error: "invalid JSON" }, 400); }
     // tenancy (M2): an answer file is read by `loki answer` in a checkout on this machine, so a scoped token may answer only a run of its
     // organisation (the guard checks that) whose source is a repository discovered here; the reply carries no server path for it. Every run
     // was shipped by the owner (no scoped ingest in this release), so no other check is needed.
     const actor = currentActor(), scoped = !!actor && actor.kind !== "owner";
     // HUB-QUEUE: with the work queue on, an answer for a run of another machine goes to that repository's worker (below), so it is allowed
-    if (scoped && !opts.queue && (!sqlite.query("select 1 from local_repos where source_id = ?").get(source))) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
+    if (scoped && !canReach(source)) return c.json({ error: "a token can answer only a run of a repository on the Control Plane's machine", code: "source_not_local" }, 403);
     const d = runDetail(db, source, run);
     if (!d) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!d.blocked_question) return c.json({ error: "This run is not waiting on a question any more. Reload the page to see where it stands." }, 409);
+    if (body?.revision !== undefined && body.revision !== d.question?.revision) return c.json({ error: "The question changed. Your answer was not saved. Reload to review the latest question.", code: "question_changed" }, 409);
     const by = scoped ? { by: actor.label, from: "hub" as const } : stopOf(body); // #956: chat and the tracker name the person who answered
     c.set("answeredBy" as never, by as never);
     const decide = body?.decide === true; // #746 Let Loki decide: a structured flag, never answer text
@@ -297,6 +307,12 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     const deps = { db, sqlite, answerDir };
     const bad = body?.choose === undefined ? badAnswer(source, run, body?.answer, decide) : Number.isInteger(body.choose) && body.answer === undefined && !decide ? null : { status: 400 as const, body: { error: "choose is the id of one answer, sent alone" } };
     if (bad) return c.json(bad.body, bad.status);
+    // Choosing from a conflict must not undo a decision someone made while this panel was open.
+    if (typeof body?.choose === "number" && body.revision !== undefined) {
+      const state = answersOf(db, at, by.by), choices = state.answers.filter((a) => a.state !== "set_aside").map((a) => a.id);
+      if (!state.conflict || !choices.includes(body.choose) || JSON.stringify(body.candidates) !== JSON.stringify(choices))
+        return c.json({ error: "The answers changed. Your choice was not saved. Review the latest decision.", code: "answers_changed" }, 409);
+    }
     // review 4 item 3: a scoped caller never replaces an answer nobody is written down for (the owner may, as before)
     if (scoped && unnamedAnswer(deps, at)) return c.json({ error: "this run already has an answer; it was not replaced", code: "answer_exists" }, 409);
     const given = typeof body?.choose === "number" ? { by: by.by, choose: body.choose } : { by: by.by, answer: typeof body?.answer === "string" ? body.answer : undefined, decide };
@@ -348,7 +364,8 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   if (!far) syncLocalRepos(db, repoDir);
   receipts();
   // on the app other machines reach nobody is at this computer: a carrier or a proxy that runs here connects from 127.0.0.1 too
-  registerRoutes({ app, act, db, repoDir, token: opts.token, loopback: !!opts.loopbackOnly && !far, far, secure, owner: opts.owner ?? "owner", shareFile: opts.shareFile ?? null, shareState: opts.shareState, publicUrl: opts.far?.public_url ?? opts.publicUrl ?? null, door: opts.door, tenancy: !!opts.tenancy, queue: !!opts.queue, sqlite, peerIsLoopback: far ? () => false : peerIsLoopback, local: far ? () => false : local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, requestsDir, startWatchMs: opts.startWatchMs ?? (opts.spawnImpl ? 0 : START_WATCH_MS), service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled(), latest_version: opts.latestVersion?.() ?? null }) });
+  const stops: Array<() => void> = [];
+  registerRoutes({ app, act, db, repoDir, onClose: (stop) => stops.push(stop), token: opts.token, loopback: !!opts.loopbackOnly && !far, far, secure, owner: opts.owner ?? "owner", shareFile: opts.shareFile ?? null, shareState: opts.shareState, publicUrl: opts.far?.public_url ?? opts.publicUrl ?? null, door: opts.door, tenancy: !!opts.tenancy, queue: !!opts.queue, sqlite, peerIsLoopback: far ? () => false : peerIsLoopback, local: far ? () => false : local, startBin: opts.startBin, spawnImpl: opts.spawnImpl, checkImpl: opts.checkImpl, ghImpl: opts.ghImpl, answerDir, requestsDir, startWatchMs: opts.startWatchMs ?? (opts.spawnImpl ? 0 : START_WATCH_MS), service: opts.service, versions: () => ({ version: startVersion, installed_version: readInstalled(), latest_version: opts.latestVersion?.() ?? null }) });
   // :id is `source:run` (run ids never contain a colon), or a run id alone: the newest run of that id the caller may see
   app.get("/v1/runs/:id", (c) => {
     const id = c.req.param("id"), i = id.indexOf(":"), actor = currentActor();
@@ -401,5 +418,13 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     return page(join(root, "index.html"));
   });
 
-  return { app, db, accuracyTick: accTick, close: () => { clearInterval(reconciler); clearInterval(streams); if (!opts.far?.shared) sqlite.close(); } };
+  let closed = false;
+  return { app, db, accuracyTick: accTick, close: () => {
+    if (closed) return;
+    closed = true;
+    clearInterval(reconciler);
+    clearInterval(streams);
+    for (const stop of stops) try { stop(); } catch (err) { background("stopping a Hub route", err); }
+    if (!opts.far?.shared) sqlite.close();
+  } };
 }

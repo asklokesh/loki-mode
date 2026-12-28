@@ -47,7 +47,16 @@ export function Restarting() {
 }
 
 /** This person's role does not reach the page. role and org are what the Hub said of them (null when it said nothing). */
-export function NoRights({ role = null, org = null }: { role?: string | null; org?: string | null }) {
+export function NoRights({ role = null, org = null, changed = false }: { role?: string | null; org?: string | null; changed?: boolean }) {
+  if (changed) return (
+    <Page title="Your access changed">
+      <p className="lk-f2" role="status">Your role or the repositories you can open changed. Check the latest work before sending an answer or trying an action again.</p>
+      <div className="lk-door-act">
+        <Button kind="main" onClick={() => { history.replaceState(null, "", "#home"); location.reload(); }}>Reload my work</Button>
+        <Button onClick={() => void signOut()}>Sign in as someone else</Button>
+      </div>
+    </Page>
+  );
   return (
     <Page title="You cannot open this page">
       <p className="lk-f2">{role ? `Your role here is ${role}. Ask an admin of ${org || "this Hub"}.` : `Ask an admin of ${org || "this Hub"}.`}</p>

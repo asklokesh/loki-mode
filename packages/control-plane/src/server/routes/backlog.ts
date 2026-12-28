@@ -591,6 +591,7 @@ export function mount(ctx: RouteCtx): void {
       }).finally(() => { busy = false; });
     }, TICK_MS);
     timer.unref?.();
+    ctx.onClose?.(() => clearInterval(timer));
   }
 
   /** A person of the organisation that runs this Hub; else the refusal. */

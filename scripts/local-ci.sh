@@ -22,12 +22,45 @@ TESTS=(syntax hygiene version-consistency release-notes docker-and-zip-sources p
        providers-supported trigger-server github-app sdk-clients adapters policy delivery repo-record verify-pr transform traces
        trim-notice review-lead choose-floor stacked-ready own-loop failure-lines)
 
+# A release receipt must name every scheduled script. Listing never builds or runs them.
+if [ "${1:-}" = "--list" ]; then printf '%s\n' "${TESTS[@]}"; exit 0; fi
 selected=("${TESTS[@]}")
 if [ -n "${LOCAL_CI_ONLY:-}" ]; then
     selected=()
     IFS=',' read -r -a want <<< "$LOCAL_CI_ONLY"
     for w in "${want[@]}"; do
         if [ -f "tests/min/$w.sh" ]; then selected+=("$w"); else echo "local-ci: no such test: $w" >&2; exit 2; fi
+    done
+fi
+
+# Record a full attempt before building. An interruption, failure or unfinished run
+# must supersede a previous pass on this revision. Subset runs leave no record.
+ev_record=""
+suite_record() {
+    local status="$1" dirty=yes
+    [ -n "$ev_record" ] || return 0
+    if [ -z "$ev_st0" ] && [ -z "$(git status --porcelain --untracked-files=all 2>/dev/null || echo unknown)" ] &&
+       [ "$(git rev-parse HEAD 2>/dev/null)" = "$ev_sha0" ]; then dirty=no; fi
+    printf 'commit=%s\ntime=%s\ndirty=%s\nexit=%s\ntests=%s\nsuites=%s\n' "$ev_sha0" "$ev_start" "$dirty" "$status" "${#selected[@]}" "${selected[*]}" \
+        >"$ev_record.new" && mv "$ev_record.new" "$ev_record" || echo "local-ci: could not save the full suite result" >&2
+}
+if [ -z "${LOCAL_CI_ONLY:-}" ]; then
+    ev_sha0="$(git rev-parse HEAD 2>/dev/null || true)"
+    ev_st0="$(git status --porcelain --untracked-files=all 2>/dev/null || echo unknown)"
+    ev_start="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    ev_dir="${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}/suite"
+    if [ -n "$ev_sha0" ] && mkdir -p "$ev_dir" 2>/dev/null; then
+        ev_record="$ev_dir/$(date -u +%Y%m%dT%H%M%SZ)-${ev_sha0:0:12}-$$.txt"
+        suite_record running
+        trap 'suite_record "$?"' EXIT
+    fi
+    # A full script list can still skip most of a script. Do not count such a
+    # run as release evidence, even if every selected check would pass.
+    for filter in SHIP_LEGS RUNNER_LEGS SAY_LEGS OW_ONLY OW_LEG; do
+        if [ -n "${!filter:-}" ]; then
+            echo "local-ci: $filter narrows the full suite. Unset it or use LOCAL_CI_ONLY for a diagnostic run." >&2
+            exit 2
+        fi
     done
 fi
 
@@ -41,20 +74,28 @@ if [ ! -f loki-ts/dist/loki.js ] \
 fi
 
 out="$(mktemp -d "${TMPDIR:-/tmp}/loki-local-ci.XXXXXX")" || exit 2
-# EVIDENCE (GitHub issue 776): the commit and tree state at the start, for the record a full passing run leaves at the end.
-ev_sha0="$(git rev-parse HEAD 2>/dev/null || true)"; ev_st0="$(git status --porcelain 2>/dev/null || echo unknown)"
 pids=()
-kill_tree() { # kill_tree <pid>: stop a recorded pid and everything it started
+# An old PID may now belong to a different process. On interruption, start
+# only at our active jobs and recheck each parent before descending or signalling.
+ci_child_of() {
+    local parent
+    parent="$(ps -p "$1" -o ppid= 2>/dev/null)" || return 1
+    [ "${parent//[[:space:]]/}" = "$2" ]
+}
+kill_tree() { # kill_tree <recorded pid> <parent pid>
     local c
-    for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c"; done
-    kill -TERM "$1" 2>/dev/null || true
+    ci_child_of "$1" "$2" || return 0
+    for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c" "$1"; done
+    ci_child_of "$1" "$2" && kill -TERM "$1" 2>/dev/null || true
 }
 cleanup() {
     local p
-    for p in ${pids[@]+"${pids[@]}"}; do kill_tree "$p"; done
+    while IFS= read -r p; do
+        case " ${pids[*]-} " in *" $p "*) kill_tree "$p" "$$" ;; esac
+    done < <(jobs -rp)
     case "$out" in */loki-local-ci.*) rm -rf -- "$out" ;; esac
 }
-trap cleanup EXIT
+trap 'rc=$?; cleanup; suite_record "$rc"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
@@ -62,7 +103,10 @@ trap 'exit 143' TERM
 # LOCAL_CI_JOBS at a time (default 4; 1 = one after another in the order above). Results print in the
 # order above as each one finishes; with more than one job the slow tests start first.
 JOBS="${LOCAL_CI_JOBS:-4}"
-case "$JOBS" in ''|*[!0-9]*|0) echo "local-ci: LOCAL_CI_JOBS must be a positive integer" >&2; exit 2 ;; esac
+if ! [[ "$JOBS" =~ ^[0-9]+$ ]] || ! [ "$JOBS" -gt 0 ] 2>/dev/null; then
+    echo "local-ci: LOCAL_CI_JOBS must be a positive integer" >&2
+    exit 2
+fi
 HEAVY=(run-safety scope-and-fix newcomer-path auto-route engine10-e2e-stub learn-from-runs decompose-and-intake host-guard h2h-harness)
 
 order=()
@@ -110,23 +154,21 @@ while [ "$next" -lt "${#selected[@]}" ]; do
         started=$((started + 1))
     done
     report_ready
-    [ "$next" -lt "${#selected[@]}" ] && sleep 0.2
+    if [ "$next" -lt "${#selected[@]}" ]; then
+        # A killed worker or an output failure cannot create a completion file.
+        # Check the file after the jobs list, in case it just became visible.
+        if [ "$started" -eq "${#order[@]}" ] && [ -z "$(jobs -rp)" ] && [ ! -f "$out/${selected[$next]}.rc" ]; then
+            echo "local-ci: missing result for ${selected[$next]}" >&2
+            exit 1
+        fi
+        sleep 0.2
+    fi
 done
 wait
+pids=()
 
 if [ "${#failed[@]}" -gt 0 ]; then
     echo "local-ci: FAILED: ${failed[*]}" >&2
     exit 1
 fi
 echo "local-ci: all ${#selected[@]} tests passed"
-# A FULL run (LOCAL_CI_ONLY unset) that passed leaves one record for scripts/release.sh's Evidence section: the commit, and dirty=no
-# only when the tree had no change or untracked file at the start and the end and HEAD did not move. Recording never fails the gate.
-if [ -z "${LOCAL_CI_ONLY:-}" ] && [ -n "$ev_sha0" ]; then
-    ev_dir="${LOKI_RELEASE_EVIDENCE_DIR:-$HOME/.loki-dev/release-evidence}/suite"
-    ev_dirty=yes
-    [ -z "$ev_st0" ] && [ -z "$(git status --porcelain 2>/dev/null || echo unknown)" ] && [ "$(git rev-parse HEAD 2>/dev/null)" = "$ev_sha0" ] && ev_dirty=no
-    if mkdir -p "$ev_dir" 2>/dev/null; then
-        printf 'commit=%s\ntime=%s\ndirty=%s\ntests=%s\n' "$ev_sha0" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ev_dirty" "${#selected[@]}" \
-            > "$ev_dir/$(date -u +%Y%m%dT%H%M%SZ)-${ev_sha0:0:12}.txt" 2>/dev/null || true
-    fi
-fi

@@ -84,6 +84,21 @@ for f in receipt.json events.jsonl pubkey.jwk; do
 done
 before="$(cat "$FX/receipt.json" "$FX/events.jsonl" "$FX/pubkey.jwk" | shasum -a 256 | cut -d' ' -f1)"
 
+for launcher in bin/loki autonomy/loki; do
+    for flag in --help -h; do
+        info="$(bash "$launcher" tour "$flag" 2>&1)"; rc=$?
+        if [ "$rc" = 0 ] && [[ "$info" == "Usage: loki tour"* ]] &&
+           [[ "$info" == *"offline"* && "$info" == *"VERIFIED"* && "$info" == *"TAMPERED"* &&
+              "$info" == *"loki tour --delivery"* && "$info" == *"scripted"* &&
+              "$info" == *"loki tour --live"* && "$info" == *"model charges"* &&
+              "$info" != *"loki demo"* && "$info" != *"Result: "* ]]; then
+            ok "$launcher tour $flag distinguishes the sample, store and paid model"
+        else
+            bad "$launcher tour $flag does not describe the offline tour first"
+        fi
+    done
+done
+
 out="$(bash bin/loki tour 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && ok "loki tour exits 0" || bad "loki tour exited $rc"
 v_line="$(printf '%s\n' "$out" | grep -n 'Result: VERIFIED' | head -1 | cut -d: -f1)"
@@ -540,7 +555,7 @@ e10_receipt "$REPO" "LOKI_SDK_LOOP=1 start ./prd.md"; no_legacy "$REPO" "LOKI_SD
 # only a key and no claude CLI. --dry-run on a bigger PRD previews it with no size refusal.
 bigprd() { { printf '# PRD\n\nAdd a multiply(a, b) function to calc.ts.\n\n<!-- '; head -c "$2" /dev/zero | tr '\0' 'x'; printf ' -->\n'; } > "$1"; }
 SIZER="$T/size-claude"
-printf '#!/usr/bin/env bash\nm=0; for a in "$@"; do [ "${#a}" -gt "$m" ] && m=${#a}; done\nb=${LOKI_E10_BRIEF:-}; e=${#b}; [ -n "${LOKI_E10_BRIEF_FILE:-}" ] && b="$(cat "$LOKI_E10_BRIEF_FILE")"; echo "${#b} $m $e" >> "$E2E_SIZE_LOG"\nexec "%s" "$@"\n' "$E2E/bin/claude" > "$SIZER"; chmod +x "$SIZER"
+printf '#!/usr/bin/env bash\n[ "$1" != --help ] || exec "%s" --help\nm=0; for a in "$@"; do [ "${#a}" -gt "$m" ] && m=${#a}; done\nb=${LOKI_E10_BRIEF:-}; e=${#b}; [ -n "${LOKI_E10_BRIEF_FILE:-}" ] && b="$(cat "$LOKI_E10_BRIEF_FILE")"; echo "${#b} $m $e" >> "$E2E_SIZE_LOG"\nexec "%s" "$@"\n' "$E2E/bin/claude" "$E2E/bin/claude" > "$SIZER"; chmod +x "$SIZER"
 fixture_repo big-cli
 bigprd "$REPO/big.md" 98900
 [ "$(wc -c < "$REPO/big.md" | tr -d ' ')" -gt 98000 ] && [ "$(wc -c < "$REPO/big.md" | tr -d ' ')" -le 100000 ] && ok "big PRD fixture is $(wc -c < "$REPO/big.md" | tr -d ' ') bytes" || bad "big PRD fixture size is off"

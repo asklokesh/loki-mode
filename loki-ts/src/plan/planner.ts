@@ -40,7 +40,7 @@ export const clearOutcome = (): void => { lastDecompose = null; };
 
 /** A planning session that could not answer for a reason outside the plan: a usage limit, exhausted credit or a failed login. */
 export const BLOCKED_KINDS = new Set(["usage_limit", "quota_exhausted", "auth"]);
-export interface PlanAsk { repoDir: string; lokiDir: string; provider: string; issue: GhIssue; brief: (outPath: string) => string; signal: AbortSignal; untilMs: number; env: NodeJS.ProcessEnv; onCost?: ((usd: number | null) => void) | undefined; sessions?: SessionRunner | undefined; clock?: WaitClock | undefined; onWait?: ((line: string) => void) | undefined }
+export interface PlanAsk { repoDir: string; lokiDir: string; provider: string; issue: GhIssue; brief: (outPath: string) => string; signal: AbortSignal; untilMs: number; env: NodeJS.ProcessEnv; remaining?: () => number; onCost?: ((usd: number | null) => void) | undefined; sessions?: SessionRunner | undefined; clock?: WaitClock | undefined; onWait?: ((line: string) => void) | undefined }
 /** One Opus planning session through the engine's own session runner and the engine's own quota wait (rerunOnQuota, the same call machine.ts
  *  makes for every session): exhausted credit is waited out up to `untilMs`, and the session's failure class is kept, so a caller can tell
  *  "the planner could not answer now" from "the planner answered badly". The session has no time limit unless budgets are on
@@ -52,8 +52,8 @@ export async function planSession(a: PlanAsk): Promise<{ text: string; kind: str
   const dir = join(a.lokiDir, "issues-run", "decompose");
   mkdirSync(dir, { recursive: true });
   const stamp = Date.now(), outPath = join(dir, `issue-${a.issue.number}-${stamp}.json`), iterationId = `issues-decompose-${a.issue.number}-${stamp}`;
-  let usd: number | null = null;
-  const runner = a.sessions ?? (await import("../engine10/session.ts")).createSessionRunner({ provider: a.provider, lokiRoot: a.lokiDir, emit: (type, _stage, data) => { if (type === "cost" && typeof data.usd === "number") usd = (usd ?? 0) + data.usd; } });
+  let usd: number | null = null, attemptCost: number | null = null, partial = false;
+  const runner = a.sessions ?? (await import("../engine10/session.ts")).createSessionRunner({ provider: a.provider, env: a.env, remaining: a.remaining, lokiRoot: a.lokiDir, emit: (type, _stage, data) => { if (type === "cost") { if (typeof data.usd === "number" && Number.isFinite(data.usd) && data.usd >= 0) attemptCost = (attemptCost ?? 0) + data.usd; else partial = true; } } });
   const opts = {
     stage: "plan" as const,
     brief: a.brief(outPath),
@@ -67,13 +67,23 @@ export async function planSession(a: PlanAsk): Promise<{ text: string; kind: str
     // Opus decides the split (claude only, never over the user's own model override), like the routed plan stage.
     ...(a.provider === "claude" && envOverride(a.env) === null ? { model: "opus" } : {}),
   };
+  const once = async () => {
+    if (a.remaining && !(a.remaining() > 0)) throw new Error("the program cost limit is reached or spend cannot be measured");
+    attemptCost = null;
+    try { return await runner.run(opts); }
+    finally {
+      if (attemptCost === null) partial = true;
+      usd = partial ? null : (usd ?? 0) + attemptCost!;
+      if (a.remaining) a.onCost?.(partial ? null : attemptCost);
+    }
+  };
   // With no deadline a plan usage limit is waited out too, as an uncapped run does (engine10/machine.ts usageWait): the planner asks again after the reset.
   const usage: UsageWait<Awaited<ReturnType<typeof runner.run>>> = {
-    limitOf: (x) => usageLimitOf(x), resetAtMs: (x, now) => usageResetAtMs(x, now), rerun: () => runner.run(opts), beatMs: 300_000, pastResetLimit: noProgressRounds(a.env),
+    limitOf: (x) => usageLimitOf(x), resetAtMs: (x, now) => usageResetAtMs(x, now), rerun: once, beatMs: 300_000, pastResetLimit: noProgressRounds(a.env),
     onWait: (w) => a.onWait?.(`the provider's usage limit was reached (${w.line}); planning goes on by itself ${w.resetAtMs === null ? "once it answers again" : `after ${new Date(w.resetAtMs).toISOString()}`}`),
   };
-  const r = await rerunOnQuota(() => runner.run(opts), sessionKind, a.clock ?? { now: () => Date.now() }, a.signal, a.untilMs, undefined, Number.isFinite(a.untilMs) ? undefined : usage);
-  a.onCost?.(usd);
+  const r = await rerunOnQuota(once, sessionKind, a.clock ?? { now: () => Date.now() }, a.signal, a.untilMs, undefined, Number.isFinite(a.untilMs) ? undefined : usage);
+  if (!a.remaining) a.onCost?.(usd);
   const kind = r.exit === 0 ? null : sessionKind(r);
   const got = decomposeReply(outPath, join(a.repoDir, ".loki", `iteration-${iterationId}.log`), r.summary); // session.ts writes the log under its cwd's .loki/
   lastDecompose = { source: got.source, exit: r.exit, killed: r.killed === true, bytes: got.text.length, usd, kind };
@@ -86,9 +96,9 @@ export async function planSession(a: PlanAsk): Promise<{ text: string; kind: str
 export interface GoalRead { lines: string[]; reading: Omit<GoalReading, "at">; questions: { question: string; choices: string[]; default: string }[] }
 /** The goal's lines before any plan. The goal's own list is kept word for word; else the lines a model says the goal states (the call every run asks before it
  *  builds, engine10/stages/plan.ts); else the goal's words as one line. What the model added or implied is an assumption, never a line of the goal. */
-export async function readGoal(o: { repoDir: string; runDir: string; runId: string; goal: string }): Promise<GoalRead> {
+export async function readGoal(o: { repoDir: string; runDir: string; runId: string; goal: string; env?: NodeJS.ProcessEnv }): Promise<GoalRead> {
   const own = issueAcceptance(o.goal);
-  const u = judgeOff() ? null : (await understandAtStart({ runDir: o.runDir, repoDir: o.repoDir, runId: o.runId }, o.goal))?.answer ?? null;
+  const u = judgeOff(o.env) ? null : (await understandAtStart({ runDir: o.runDir, repoDir: o.repoDir, runId: o.runId }, o.goal))?.answer ?? null;
   const stated = u ? u.acceptance.filter((a) => a.source === "stated").map((a) => a.line) : [];
   const lines = own.length ? own : stated.length ? stated : [oneLine(o.goal)];
   return {
@@ -183,13 +193,14 @@ export interface PlanRoundOpts {
   untilMs?: number; // the user's cap as a deadline; default Infinity (no Loki limit: exhausted credit is waited out)
   env?: NodeJS.ProcessEnv;
   onCost?: (usd: number | null) => void;
+  remaining?: () => number;
   onWait?: (line: string) => void; // said once when a usage limit is being waited out
   sessions?: SessionRunner; clock?: WaitClock; // test seams
 }
 /** Asks the planner for round `program.wave`, and once more with the exact refusal when its answer breaks a rule. */
 export async function planRound(o: PlanRoundOpts): Promise<RoundPlan> {
   const env = o.env ?? process.env, wave = o.program.wave, signal = o.signal ?? new AbortController().signal;
-  const ask = (note: string) => planSession({ repoDir: o.repoDir, lokiDir: o.lokiDir, provider: o.provider, issue: o.goal, brief: (out) => roundBrief(o.goal, out, o.program, note), signal, untilMs: o.untilMs ?? Infinity, env, onCost: o.onCost, sessions: o.sessions, clock: o.clock, onWait: o.onWait });
+  const ask = (note: string) => planSession({ repoDir: o.repoDir, lokiDir: o.lokiDir, provider: o.provider, issue: o.goal, brief: (out) => roundBrief(o.goal, out, o.program, note), signal, untilMs: o.untilMs ?? Infinity, env, onCost: o.onCost, remaining: o.remaining, sessions: o.sessions, clock: o.clock, onWait: o.onWait });
   const blocked = (r: Awaited<ReturnType<typeof planSession>>): RoundPlan | null => {
     if (signal.aborted) return { kind: "not_now", wave, cause: "stopped", line: "the program was stopped while the planner ran", resets: null };
     if (r.kind && BLOCKED_KINDS.has(r.kind)) return { kind: "not_now", wave, cause: r.kind as "usage_limit" | "quota_exhausted" | "auth", line: r.limit?.line ?? `the planner session ended: ${r.kind}`, resets: r.limit?.resets ?? null };

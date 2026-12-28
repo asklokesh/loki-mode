@@ -14,7 +14,7 @@ const refused = { ok: false as const, reason: "The host refused.", retryable: fa
 function world() {
   const w = {
     on: true, offAfter: Infinity, asked: 0, limit: null as number | null, spent: 0, now: Date.parse("2026-01-01T00:00:00Z"),
-    look: { state: "open", head: "aaa", merge_commit: null as string | null, merged_by: null as string | null, checks: "green", behind: false, open_remarks: 0, armed: false },
+    look: { state: "open", head: "aaa" as string | null, merge_commit: null as string | null, merged_by: null as string | null, checks: "green", behind: false, open_remarks: 0, armed: false },
     unreadable: false, live: true, may: true, yes: null as string | null, die: false as boolean | string, unmeasured: false, there: null as boolean | null, newest: true, open: null as string | null, told: [] as string[], cut: null as string | null, acts: [] as string[], saved: null as any,
     deps: null as any,
   };
@@ -88,6 +88,45 @@ function row(name: string, expected: unknown, got: unknown): void {
 }
 {
   const w = world();
+  const r = await watched(w);
+  w.now = Date.parse(r.watch_until) + 60_000;
+  const unknown = await line.step(r, w.deps);
+  w.there = true;
+  const seen = await line.step(unknown, w.deps);
+  row("the end of a watch needs an observed build", ["watching", true, "stayed"], [unknown.state, !!unknown.waits, seen.state]);
+}
+for (const method of ["look", "rules"]) {
+  const w = world();
+  const r = await armed(w);
+  w.deps[method] = async () => { throw new Error("unreadable"); };
+  const after = await line.step(r, w.deps).catch(() => r);
+  row("an exception reading " + method + " also disarms", ["answered", null, false], [after.state, after.armed_head, w.look.armed]);
+}
+{
+  const w = world();
+  const absent = { ok: false, unsupported: true, retryable: false, reason: "web has no staging." };
+  w.deps.deploy = async (env: string) => env === "preview" ? ok({ end: "accepted" }) : absent;
+  w.deps.yes = () => ({ ...absent, reason: "web has no production." });
+  let r = await armed(w);
+  merge(w);
+  r = await walk(w, r, "stopped");
+  row("a preview alone claims neither staging nor production", ["stopped", null, false], [r.state, r.live_at, r.steps.some((s: any) => s.undo === "take_back_staging" || /is running on staging|is live|went live/.test(s.say))]);
+}
+{
+  const w = world();
+  w.deps.yes = () => ({ ok: false, unsupported: true, retryable: false, reason: "web has no production." });
+  const r = await watched(w);
+  row("a staging-only change is watched as staging", ["watching", null, true], [r.state, r.live_at, /staging/.test(line.stateSay(r))]);
+}
+{
+  const w = world();
+  let r = await watched(w);
+  w.there = false;
+  r = await line.step(r, w.deps);
+  row("a rollback outside delivery ends the watch", ["stopped", true], [r.state, line.stateSay(r).includes("no longer")]);
+}
+{
+  const w = world();
   let r = await armed(w);
   w.look = { ...w.look, state: "merged", merge_commit: null, armed: false };
   w.acts.length = 0;
@@ -104,6 +143,41 @@ function row(name: string, expected: unknown, got: unknown): void {
   w.look.checks = "red";
   const r = await line.step(fresh(), w.deps);
   row("a red check is answered", ["answering", ["answer"]], [r.state, w.acts]);
+}
+for (const gate of ["head", "look", "rules", "status", "disabled"]) {
+  const w = world();
+  let r = await armed(w);
+  if (gate === "head") w.look.head = null;
+  if (gate === "look") w.unreadable = true;
+  if (gate === "rules") w.deps.rules = async () => unsure;
+  if (gate === "status" || gate === "disabled") w.deps.rules = async () => ok({ requires_status: gate !== "status", auto_merge: gate !== "disabled", say: "The rule changed." });
+  r = await line.step(r, w.deps);
+  row(`losing ${gate} after arming disarms without waiting for the host to merge`, [null, false, "disarm"], [r.armed_head, w.look.armed, w.acts.at(-1)]);
+}
+{
+  const w = world();
+  let r = await walk(w, fresh(), "answered");
+  w.look.head = null;
+  r = await walk(w, r, "armed", 4);
+  row("an unreadable head cannot reuse the last tip", [false, false], [w.look.armed, w.acts.includes("arm")]);
+}
+{
+  const w = world();
+  let r = await armed(w);
+  w.look.checks = "red";
+  r = await line.step(r, w.deps);
+  w.look.checks = "green";
+  w.deps.journeys = async () => ok({ may: false, reasons: ["A journey failed."] });
+  r = await walk(w, r, "waiting_for_merge", 8);
+  row("a failed journey replaces an earlier yes for this same head", ["waiting_for_merge", false, false], [r.state, w.look.armed, r.done.includes(line.mayKey(r))]);
+}
+{
+  const w = world();
+  w.cut = "arm";
+  let r = await walk(w, fresh(), "armed", 3);
+  w.look.head = "changed";
+  r = await line.step(r, w.deps);
+  row("a cut arm that lands on a moved branch is disarmed immediately", ["opened", null, false], [r.state, r.armed_head, w.look.armed]);
 }
 {
   const w = world();

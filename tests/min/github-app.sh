@@ -39,7 +39,7 @@ echo "TEST: loki verify github app"
 [ -d "$APP/node_modules" ] || bun install --cwd "$APP" --frozen-lockfile --ignore-scripts >/dev/null 2>&1 || { echo "github-app: bun install failed in packages/github-app" >&2; exit 2; }
 
 PIDS=()
-stop_all() { local p; for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; }
+stop_all() { local p; for p in "${PIDS[@]:-}"; do _min_signal_job "$p"; done; }
 trap 'stop_all; _min_cleanup' EXIT
 unset APP_ID PRIVATE_KEY PRIVATE_KEY_FILE WEBHOOK_SECRET GH_HOST RUNS_ON PORT APP_SLUG PACE_MS REGISTER_PORT
 mkdir -p "$T/w"
@@ -250,7 +250,7 @@ process.stdout.write(ok ? "OK" : `BAD ${calls} ${waits.join(",")} ${logged.join(
 grep -q 'doNotRetry: \[.*\b429\b' "$APP/src/service.ts" && ok "Q2b the retry plugin leaves a 429 to the service's own wait" || bad "Q2b 429 is retried by the plugin"
 
 # W4 stop
-kill -TERM "$SVC_PID"; wait_for grep -q '"evt":"stopped"' "$T/svc1.log" && ok "W4 SIGTERM stops cleanly" || bad "W4 no stopped line"
+_min_signal_job "$SVC_PID"; wait_for grep -q '"evt":"stopped"' "$T/svc1.log" && ok "W4 SIGTERM stops cleanly" || bad "W4 no stopped line"
 
 # W5 startup pass
 curl -s "http://127.0.0.1:$FAKE_PORT/__list?ids=11,22,33" >/dev/null
@@ -272,7 +272,7 @@ print("OK" if not bad else "; ".join(bad))
 [ "$res" = OK ] && ok "W5 the startup pass opened only the missing pull request" || bad "W5 $res"
 [ "$(grep -c '"m":"PUT"' "$T/req.log")" -le "$((puts + 2))" ] && ok "W5 no other file was written (late, plus the always-failing one)" || bad "W5 too many file writes"
 grep -q '/app/installations/33/access_tokens' "$T/req.log" && bad "W5 a token was requested for the suspended installation" || ok "W5 the suspended installation was left alone"
-kill -TERM "$SVC_PID" 2>/dev/null
+_min_signal_job "$SVC_PID" 2>/dev/null
 
 # L1 logs
 leak=""
@@ -327,7 +327,7 @@ case "$out" in *"Open http://"*) bad "R6 the page opened anyway" ;; *) ok "R6 no
 for sig in INT TERM; do
     env GH_HOST="$HOST_URL" python3 -I -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' bun "$APP/src/register.ts" --url https://svc.example --out "$T/stop.env" >"$T/stop.out" 2>&1 & # a background job starts with SIGINT ignored
     SP=$!; PIDS+=("$SP"); wait_for grep -q 'Open http://127.0.0.1:' "$T/stop.out"; was=no; [ -e "$T/stop.env" ] && was=yes
-    kill "-$sig" "$SP"; wait "$SP"; rc=$?
+    _min_signal_job "$SP" "$sig"; wait "$SP"; rc=$?
     [ "$rc" -eq 130 ] && [ "$was" = yes ] && [ ! -e "$T/stop.env" ] && ok "R7 SIG$sig: exit 130 and the empty credentials file is removed" || bad "R7 SIG$sig: exit $rc, file made $was, left $([ -e "$T/stop.env" ] && echo yes || echo no)"
     rm -f "$T/stop.env"
 done

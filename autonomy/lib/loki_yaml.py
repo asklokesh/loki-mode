@@ -146,6 +146,9 @@ def unused(data, schema, path=""):
     for k, sub in schema.get("properties", {}).items() if isinstance(data, dict) else ():
         if k in data:
             kp = (path + "." if path else "") + k
+            # Legacy opt-in still drives writeConsent until the explicit write key replaces it.
+            if kp == "knowledge.delivery" and data[k] == "separate-pr" and "write" not in data:
+                continue
             out += ["%s: %s" % (kp, sub["description"])] if sub.get("deprecated") else unused(data[k], sub, kp)
     return out
 

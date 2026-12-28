@@ -42,7 +42,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 /** What loki-ts answers, as far as this route reads it: every `can` is stripped for a caller who may not act. */
 export interface LearningLoop { candidates: { can: string[] }[] }
 export interface LearningAlone { kinds: { can: string[]; say?: string }[] }
-type Said = { ok: boolean; say: string };
+type Said = { ok: boolean; say: string; reach_complete?: boolean };
 export interface LearningIo {
   loopView: (repoDir: string) => Promise<LearningLoop>;
   decide: (repoDir: string, id: string, what: LoopAct, by: string) => Promise<Said>;
@@ -252,6 +252,7 @@ function mountLearning(ctx: RouteCtx): void {
     }).finally(() => { reading = false; });
   }, READ_MS);
   timer?.unref?.();
+  if (timer) ctx.onClose?.(() => clearInterval(timer));
   /** The owner reads every repository; anyone else, those of their own organisation. */
   const inOrg = (repo: string): boolean => {
     const a = currentActor();
@@ -308,9 +309,10 @@ function mountLearning(ctx: RouteCtx): void {
     if (!dir) return no(409, "refused", NO_CHECKOUT, org);
     let got: Said;
     try { got = await run(dir, what, signer()); } catch (e) { return no(409, "refused", `That could not be done: ${why(e)}`, org); }
-    if (!got.ok) return no(409, "refused", got.say, org);
-    row("ok", got.say, org);
-    return c.json({ ok: true, say: got.say });
+    const reach = got.reach_complete === undefined ? {} : { reach_complete: got.reach_complete };
+    row(got.ok ? "ok" : "refused", got.say, org);
+    if (!got.ok) return c.json({ error: got.say, code: "refused", ...reach }, 409);
+    return c.json({ ok: true, say: got.say, ...reach });
   };
   const kindOf = (body: Record<string, unknown>): string => (typeof body["kind"] === "string" ? body["kind"].slice(0, 100) : "");
 

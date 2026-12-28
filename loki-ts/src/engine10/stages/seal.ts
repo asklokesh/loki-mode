@@ -8,20 +8,21 @@ import { isOff } from "../../council/role_agents.ts";
 import { roleModelsReceiptBlock } from "../../util/claude_model.ts";
 import { capFenceVerdict, fencedInCommit, fenceNotes, fenceTask, readFenceRecord } from "../../util/config_fence.ts";
 import { maskOutbound, redactSecrets, sanitizeReason } from "../../util/redact.ts";
-import { driftOf, driftOn, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, issueAcceptanceStatus, type NamesRead, notAddressedNotes, readingReceiptBlock, runNames, runReading } from "../../util/intent_card.ts"; import { specReceiptBlock } from "../../util/spec_file.ts"; import { ranUnder } from "../../util/run_outputs.ts"; import { triageReceiptBlock } from "../../features/triage.ts"; import { staleAtSeal, staleReason } from "../../util/steer.ts"; import { seededCorpusBlock, intentRevisionsBlock, sealAccuracyBlock } from "../../util/run_outputs.ts"; import { contextCoverageBlock } from "../../util/context_pack.ts";
+import { driftOf, driftOn, FRESH_INSTALL_ASK, issueAcceptanceCapOn, issueAcceptanceOf, issueAcceptanceStatus, type NamesRead, notAddressedNotes, readingReceiptBlock, runNames, runReading } from "../../util/intent_card.ts"; import { specReceiptBlock, specSnapshot } from "../../util/spec_file.ts"; import { ranUnder } from "../../util/run_outputs.ts"; import { triageReceiptBlock } from "../../features/triage.ts"; import { staleAtSeal, staleReason } from "../../util/steer.ts"; import { seededCorpusBlock, intentRevisionsBlock, sealAccuracyBlock } from "../../util/run_outputs.ts"; import { contextCoverageBlock } from "../../util/context_pack.ts";
 import { gaugeProof, needNumbers } from "../proof_rerun.ts"; import { gaugesBlock, receiptNumbers } from "../../util/run_outputs.ts";
 import { createHash } from "node:crypto"; import { execFileSync } from "node:child_process"; import { unitSpecReceiptBlock } from "../../features/speed/unit_mode.ts";
 import { existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs"; import { tmpdir } from "node:os";
 import { withheldFile, withheldName } from "../../util/withheld.ts";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { recordedAsksMore, TESTS_DIR } from "../../transform/prepare.ts"; import { aiTrailers } from "../pr_body.ts"; import { builderNameOf } from "../../util/reviewer_brief.ts";
-import { type FailBefore, mutationProof, NO_RESULT, PROOF_RUN_ENV, proofTestSideOn, testSideSupport, type MutationProof, type ProofBefore, type SupportFile } from "../../util/mutation_proof.ts";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path"; import { recordedAsksMore, recordedProgram, TESTS_DIR } from "../../transform/prepare.ts"; import { aiTrailers } from "../pr_body.ts"; import { builderNameOf } from "../../util/reviewer_brief.ts";
+import { type AssertionProbe, assertionProbe, priorAssertionLines, type FailBefore, mutationProof, NO_RESULT, PROOF_RUN_ENV, proofTestSideOn, testSideSupport, type MutationProof, type ProofBefore, type SupportFile } from "../../util/mutation_proof.ts";
 import { lookAlikes, markBranches, neighboursOf, type Stub, stubsFor, withoutMadeUp } from "../../util/base_stubs.ts";
 import { escapeRegex } from "../../util/regex_escape.ts";
 import { addedLinesOf, changedLinesRan, type CoverageRun, type LinesRan } from "../../util/test_coverage.ts";
-import { spawnCollect } from "../../util/check_result.ts";
+import { type CaseBook, casePassed, reportsCases } from "../../util/test_report.ts";
+import { diffTestConfig, spawnCollect } from "../../util/check_result.ts";
 import { mergeResultCheck, passesOnTarget } from "../merge_result.ts";
 import { isTestSidePath } from "../../util/test_file_text.ts";
-import { RealBaseTestRunner, loadTaskText } from "./wall.ts"; import { defectPinEdits, defectPinNote, pinDroppedNotes, pinnedUpdateNotes, weakenExcuse, takeWeakMockRefusals, testWeakening, testWeakeningOn, weakeningHeldFiles, type PinnedTestUpdate } from "../../util/test_guard.ts";
+import { RealBaseTestRunner, type DiffRunner, loadTaskText } from "./wall.ts"; import { defectPinEdits, defectPinNote, pinDroppedNotes, pinnedUpdateNotes, weakenExcuse, takeWeakMockRefusals, testWeakening, testWeakeningOn, weakeningHeldFiles, type PinnedTestUpdate } from "../../util/test_guard.ts";
 import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { runnerConfigNotes } from "../../features/runner_config.ts";
 import { discardIfSatisfied } from "../../e10ext/discard.ts";
 import { stoppedEditNotes } from "../../e10ext/preexisting_dirty.ts";
@@ -31,7 +32,7 @@ import { crossPackageTestEdits, crossPackageTestNote, flagOutsideScope, outsideS
 import { canonicalJson, collectToolchain, kidOf, loadSigningKey, signReceipt } from "../../util/receipt_signer.ts";
 import { appendReceiptFact, recordRunVerdict } from "../../util/pr_lessons.ts"; import { getVersion } from "../../version.ts";
 import { sealEvidence } from "../../features/visual_evidence.ts";
-import { buildTestMap, impactedRefs, isTestFile } from "../testmap.ts";
+import { buildTestMap, cargoSourceOnly, impactedRefs, isTestFile, rootCargoPassed } from "../testmap.ts";
 import { askedCarried, askedLineOf, askedNotes, askedReader, askedReaderOn, askedResult, READ_IN_PARTS } from "../quoted.ts"; import { askedRows, maskAsked, storedOdd, storyBody, storyFacts, storyNotes } from "../receipt_story.ts"; import { UNRELATED_LEAD } from "./verify.ts";
 import { coverageMerged, crossReview, reviewGapNotes, reviewGaps, sawAllCode, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote, defectsOfState, editedBetween, isPreRedInfo, mergeDefects, placeEdits, readLedger, readOn, sameForFinding, reviewKindOf, sameFinding, saveLedger } from "./xreview.ts";
 import { cascadeV0On } from "../../util/wall_knobs.ts";
@@ -41,7 +42,7 @@ import { judgeModel, judgeOff } from "../../features/opus_consult.ts";
 import { ranModel, receiptBlock, recordRun } from "../../runner/router/cost_preview.ts";
 
 import { commandFor, suiteSkipHolds, SUITE_FIX_SKIP_NOTE, sealedWallDir, checkProvenance, checkResultLabel, SKIPPED_BY_REPO, publishableWall, publishWall, commitWallEnabled, wallChild, deepGaps, hasExecutedProof, hasExogenousProof, changedSymbols, codeText, holdsCode, OTHER_CODE_EXT, inertCodeFiles, sameCode, TEST_SUPPORT_PATH, symbolGap, proofReachOn, reachesChanged, declaredNames, declaresName, addedPublicFunctions, API_FILE_EXT, exercisedViaCallers, callerFiles, notApiFile, identifierSet, moduleToken, isExecutedProof, CODE_FILE_EXT, reportedErrors, type ReportedErrors, NO_TESTS_REASON, type ProvenanceCtx, UNCONFIRMED_REASON, UNMEASURED_REASON } from "../../util/check_result.ts";
-import { type ContractSnapshot, sealContract } from "../../features/contract.ts";
+import { type ContractSnapshot, sealContract, splitLinks } from "../../features/contract.ts";
 import { capGroupVerdict, sealGroup } from "../../features/speed/seal_group.ts"; import { readChecklist } from "../../features/checklist.ts";
 import { holeCandidates, installNeededFor } from "../../supply/hole_proof.ts";
 import { readDeclared, supplyGuard, supplyVerdict } from "../../supply/supply_guard.ts";
@@ -49,9 +50,9 @@ import { hooks } from "../hooks.ts"; import { readEvents } from "../events.ts"; 
 import { HUNG_LEAD } from "../../runner/worker_proc.ts";
 import { atomicWriteText } from "../../util/atomic.ts";
 import { type Candidate, carriedFindings, type Defect, defectId, defectLine, label, openDefects, type ProofBlock, proofBlock, proofStands, readProof, showsNot, storedDefects, whyNot } from "../../util/label_gate.ts";
-import { type ChangedFile, type ChangeNames, changeNames, heldFirst, keptLines, type Reach, saysName, stepCandidate, taskNames, testCandidates, type TestFiles } from "../../util/proof_facts.ts";
+import { type ChangedFile, type ChangeNames, changeNames, failingCases, heldFirst, tapStack, keptLines, oldTestIndependent, primaryTestIndependent, type Reach, saysName, stepCandidate, taskNames, testCandidates, type TestFiles } from "../../util/proof_facts.ts";
 import { collapseNotProven } from "../../util/term_width.ts";
-import { consultNotes, neverStopNotes } from "../../features/opus_consult.ts"; import { namedSiteNotes, namedUnchangedOf, unfinishedNotes } from "../../util/conflict_resume.ts"; import { envCardReceiptBlock, neededOrUnread, UNREAD_SERVICE } from "../../util/stack_tools.ts"; import { rememberedNumbers, updateRepoCard, worseNotes } from "../../e10ext/repomemory.ts"; import { notAllThere } from "../already_done.ts"; import { ownProofOf, servedLikeCheck, codeArgs, NOT_HERE, PROOF_SCRIPT, baseFacts, cachedRerun, fallbackLines, noOwnProofNotes, proofBaseCapOn, proofBaseOn, proofFacts, proofOnBase, proofRerunOn, proofRerunS, provesNothing, provesNothingReason, ranNoTest, rerunProof, settleCheck, testFileResult, ruleStatus, unusedNewFileNote, unusedNewFiles, ownProofOn, beyondByText, callsName, type Outside, outsideOf, unenteredOf, proofWithoutChange, stepNamesFile, issueRowBasis, type OwnProof, type ProofRerun, type StepJudge } from "../proof_rerun.ts"; import { issueRunBrief } from "../types.ts"; import { NOT_RUN_HERE_EXIT, type ProveRecord, proveDisclosures, proveNotes, proveReceiptBlock } from "./prove.ts";
+import { consultNotes, neverStopNotes } from "../../features/opus_consult.ts"; import { namedSiteNotes, namedUnchangedOf, unfinishedNotes } from "../../util/conflict_resume.ts"; import { envCardReceiptBlock, neededOrUnread, UNREAD_SERVICE } from "../../util/stack_tools.ts"; import { rememberedNumbers, updateRepoCard, worseNotes } from "../../e10ext/repomemory.ts"; import { notAllThere } from "../already_done.ts"; import { ownProofOf, servedLikeCheck, codeArgs, NOT_HERE, PROOF_SCRIPT, baseFacts, cachedRerun, fallbackLines, noOwnProofNotes, proofBaseCapOn, proofBaseOn, proofFacts, proofOnBase, proofRerunOn, proofRerunS, provesNothing, provesNothingReason, ranNoTest, rerunProof, settleCheck, testFileResult, ruleStatus, unusedNewFileNote, unusedNewFiles, ownProofOn, beyondByText, callsName, type Outside, outsideOf, effectObligations, type BoundaryCheck, unenteredOf, proofWithoutChange, stepNamesFile, issueRowBasis, type OwnProof, type ProofRerun, type StepJudge } from "../proof_rerun.ts"; import { issueRunBrief } from "../types.ts"; import { NOT_RUN_HERE_EXIT, type ProveRecord, proveDisclosures, proveNotes, proveReceiptBlock } from "./prove.ts";
 import { attemptsReceiptBlock } from "../../features/attempts.ts";
 import { commitHookBypassOn, harnessRestoredPaths, resultTree, type SafeGitKeep, safeGit, safeGitRun } from "../../util/safe_git.ts"; import { addedSymlinkNotes, capLateRecovery, MERGE_ONLY_NOTE, MERGE_UNREAD_NOTE, mergedIn, readAgainst, recoverRunWork, sealPrScope, splitDeclaredAdvisories, unreadBaseNotes, unverifiedRecovered, workRecoveryNotes } from "../../util/base_guard.ts"; import { readPlanScope } from "../../util/run_cap.ts"; import { toolchainDropNotes } from "../../util/lock_ecosystems.ts"; import { conventionsBlock, fragmentNoticeLine, misplacedNamedNotes, releaseNoteSkipBlock } from "../../project_model/conventions.ts"; import { declaresPythonEnv } from "../../util/python.ts"; import { testFileWeakened } from "../../util/test_guard.ts";
 import { exogenousRedOn, holdsPartial, loadProfile, unrunnableCheckOn, type ExogenousAttribution } from "../../runner/repo_profile.ts"; // EXOGENOUS-RED, UNRUNNABLE-CHECK
@@ -69,9 +70,21 @@ const EXCLUDE_LOKI = ":(exclude).loki";
 export const maskRows = <T extends object>(rows: readonly T[]): T[] => rows.map((r) => { const o = r as Record<string, unknown>; return { ...r, ...(typeof o["evidence"] === "string" ? { evidence: maskOutbound(o["evidence"]) } : {}), ...(typeof o["reason"] === "string" ? { reason: maskOutbound(o["reason"]) } : {}), ...(typeof o["note"] === "string" ? { note: maskOutbound(o["note"]) } : {}) }; });
 /** The own proof as the receipt carries it: every string that came from the run's own output through maskOutbound, through the same function so
  *  steps[i] and before[].step stay equal strings (receipt_surface.ts proofCardOf pairs them). */
-export const maskOwnProof = (p: OwnProof): OwnProof => ({ ...p, steps: p.steps.map(maskOutbound), ...(p.why ? { why: maskOutbound(p.why) } : {}), ...(p.without_checks ? { without_checks: p.without_checks.map((w) => ({ ...w, what: maskOutbound(w.what) })) } : {}), ...(p.before ? { before: p.before.map((b) => ({ step: maskOutbound(b.step), lines: b.lines.map(maskOutbound) })) } : {}) });
+export const maskOwnProof = (p: OwnProof): OwnProof => ({
+  ...p, steps: p.steps.map(maskOutbound), ...(p.why ? { why: maskOutbound(p.why) } : {}),
+  ...(p.without_checks ? { without_checks: p.without_checks.map((w) => ({
+    ...w, what: maskOutbound(w.what), ...(w.runs ? { runs: w.runs.map((r) => ({
+      ...r, executable: maskOutbound(r.executable), argv: r.argv.map(maskOutbound), cwd: r.cwd && maskOutbound(r.cwd),
+      expected: maskOutbound(r.expected), ...(r.reason ? { reason: maskOutbound(r.reason) } : {}),
+    })) } : {}),
+  })) } : {}),
+  ...(p.before ? { before: p.before.map((b) => ({ step: maskOutbound(b.step), lines: b.lines.map(maskOutbound) })) } : {}),
+});
 /** The last rule's record as the receipt carries it: test names, steps and statements through maskOutbound; nothing the rule reads is changed. */
-export const maskProof = (p: ProofBlock): ProofBlock => ({ ...p, by: p.by === null ? null : maskOutbound(p.by), why: maskOutbound(p.why), candidates: p.candidates.map((c) => ({ ...c, id: maskOutbound(c.id), statement: c.statement && { ...c.statement, text: maskOutbound(c.statement.text) } })) });
+export const maskProof = (p: ProofBlock): ProofBlock => ({ ...p, by: p.by === null ? null : maskOutbound(p.by), why: maskOutbound(p.why), candidates: p.candidates.map((c) => ({ ...c, id: maskOutbound(c.id), ...(c.obligations ? { obligations: c.obligations.map((o) => ({
+  source: maskOutbound(o.source), owner: maskOutbound(o.owner), counterexample: maskOutbound(o.counterexample),
+  observation: o.observation && maskOutbound(o.observation), ...(o.unresolved ? { unresolved: maskOutbound(o.unresolved) } : {}),
+})) } : {}), statement: c.statement && { ...c.statement, text: maskOutbound(c.statement.text) } })) });
 /** The receipt's copy of the proof run's output: the stored 8000-character tail masked first, then its last 2000 characters kept (#682). */
 export const receiptTail = (tail: string): string => maskOutbound(tail).slice(-2000);
 export const sha256 = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
@@ -188,7 +201,7 @@ export async function supportProof(run: (supportFiles: SupportFile[]) => Promise
  *  otherwise reads the model from the temporary base worktree, which has no .loki/, so in a multi-package repo a frontend vitest file ran from the repo root
  *  (no vitest there) and the proof read "inconclusive (the Wall command did not execute to a result)". Package roots are repo-relative, so they hold in the worktree. */
 export const proofProjectApiOn = (env: NodeJS.ProcessEnv = process.env): boolean => !/^(0|off|false|no)$/i.test((env["LOKI_E10_PROOF_PROJECT_API"] ?? "").trim());
-export const baseProofRunner = (ms: number, reported: ReportedErrors = { observed: [], wanted: [] }, repoDir?: string): RealBaseTestRunner => new RealBaseTestRunner(repoDir && proofProjectApiOn() ? loadProjectApi(repoDir) : undefined, ms, PROOF_RUN_ENV, true, reported); // PROOF-PROJECT-API: the Project Model of the real repo (the base worktree has no .loki/), so a package's test runs in its package dir; // reported: the errors the issue quotes (reportedErrors), a base failure raising exactly one counts like an assertion
+export const baseProofRunner = (ms: number, reported: ReportedErrors = { observed: [], wanted: [] }, repoDir?: string, diff?: DiffRunner): RealBaseTestRunner => new RealBaseTestRunner(repoDir && proofProjectApiOn() ? loadProjectApi(repoDir) : undefined, ms, PROOF_RUN_ENV, true, reported, diff); // PROOF-PROJECT-API: the Project Model of the real repo (the base worktree has no .loki/), so a package's test runs in its package dir; // reported: the errors the issue quotes (reportedErrors), a base failure raising exactly one counts like an assertion
 /** #890: the base commit's code files with a stand-in for every name the change adds to them (util/base_stubs.ts). */
 export const addedStubs = (files: readonly ChangedFile[]): Stub[] => stubsFor(files.flatMap((f) => (f.head === null ? [] : [{ path: f.path, base: f.base, head: f.head }])));
 /** The two runs that tell what a check looks at (util/mutation_proof.ts `looks`, `madeUp`): the base commit's code made to look like the change, the change's own new
@@ -249,9 +262,71 @@ function sharedTestSide(rawDiff: readonly string[], tests: readonly string[]): S
 const testsOf = (vraw: readonly Obj[], files: readonly string[]): { runner: string; path: string }[] => files.flatMap((path) => { const n = vraw.map((c) => String(c.name ?? "")).find((x) => x.endsWith(`:${path}`)); return n === undefined ? [] : [{ runner: n.slice(0, n.indexOf(":")), path }]; });
 const plain = (cs: readonly (Candidate & { test: string; name: string })[]): Candidate[] => cs.map(({ test: _t, name: _n, ...c }) => c);
 const OLD_TESTS = 8;
+type DirectChecks = { failed: string[]; existing: string[]; missing: string[]; unconfirmed: string[]; remaining: number };
+export interface ChangeSearch { existing: number; considered: number; changed: number; changed_considered: number; prior_unconfirmed?: string[]; direct?: DirectChecks }
+interface DiscoverTests { cases: CaseBook; vitestConfig?: string; files: TestRef[]; required: number; missing: Set<string>; run: (files: TestRef[]) => Obj[]; report?: (count: number) => void }
+
+const safeTestPath = (path: string) => maskOutbound(path).replace(/[\x00-\x1f]/g, " ").slice(0, 240);
+const sameCase = (r: { id: string; at: string }, q: { id: string; at: string }) => r.id === q.id && r.at === q.at;
+
+// Keep the negative comparison separate from proof. A passing example cannot
+// cancel an unchanged assertion which passed at the base and now fails.
+function nodeFailures(dir: string, path: string, output: string): Map<string, number> {
+  const lines = new Map<string, number>();
+  for (const f of failingCases("node", output)) {
+    const at = tapStack(f.text)[0];
+    if (f.id && f.cls === "assertion" && at && resolve(dir, at.path) === join(dir, path))
+      lines.set(f.id, lines.has(f.id) ? 0 : at.line);
+  }
+  return lines;
+}
+async function directChecks(ctx: RunContext, head: string, red: Map<string, Map<string, number>>, after: CaseBook, remaining: number, until: number): Promise<DirectChecks> {
+  const result: DirectChecks = { failed: [], existing: [], missing: [], unconfirmed: [], remaining };
+  const base: CaseBook = new Map(), old = new Map<string, Map<string, number>>();
+  const files = [...red.keys()].map((path) => ({ path }));
+  if (files.length && performance.now() < until) await mutationProof({
+    repoDir: ctx.repoDir, runDir: ctx.runDir, baseSha: ctx.baseSha, headSha: head, wallFiles: files,
+    checks: files.map((f) => ({ name: "node:" + f.path })), remainingMs: () => Math.floor(until - performance.now()),
+    runner: ms => ({ run(dir, tests) {
+      const path = tests[0]?.path;
+      if (!path || tests.length !== 1 || !plainNode(dir, path, ctx.repoDir)) return { pass: 0, fail: 0, not_run: 1 };
+      const runner = baseProofRunner(ms, undefined, ctx.repoDir, { cases: base });
+      const x = runner.run(dir, [{ runner: "node", path }]);
+      if (x.fail) old.set(path, nodeFailures(dir, path, runner.lastOut[path] ?? ""));
+      return x;
+    } }),
+  });
+  for (const [path, lines] of red) {
+    const ids = [...lines.keys()], prior = base.get(path), current = after.get(path);
+    // Permanently skipped tests never supplied a positive or negative claim.
+    if (!ids.length && prior?.length === 1 && current?.length === 1 && prior[0]!.length && prior[0]!.length === current[0]!.length &&
+        prior[0]!.every((r) => r.status === "skipped" && current[0]!.some((q) => q.status === "skipped" && sameCase(r, q)))) continue;
+    const matched = (id: string) => {
+      const a = prior?.[0]?.filter((r) => r.id === id), b = current?.[0]?.filter((r) => r.id === id);
+      return prior?.length === 1 && current?.length === 1 && a?.length === 1 && b?.length === 1 &&
+        a[0]!.at === b[0]!.at && a[0]!.status === "failed" && b[0]!.status === "failed" &&
+        lines.get(id)! > 0 && old.get(path)?.get(id) === lines.get(id);
+    };
+    const status = ids.some((id) => lines.get(id)! > 0 && casePassed(after, base, path, id, false, false)) ? "failed"
+      : ids.length && ids.every(matched) && current?.[0]?.every((q) => q.status !== "failed" || lines.has(q.id)) ? "existing" : "unconfirmed";
+    // A repeated failure can share a file with an active check the change
+    // stopped running. Keep both observations.
+    if (status === "existing" && prior?.[0]?.some((r) => r.id && r.status !== "skipped" &&
+        !current?.[0]?.some((q) => sameCase(r, q) && q.status !== "skipped"))) result.missing.push(safeTestPath(path));
+    result[status].push(safeTestPath(path));
+  }
+  return result;
+}
+// Never expand the search or add a base invocation through a package script,
+// project-specific launcher or setup hook. Check each tree's actual command.
+function plainNode(dir: string, path: string, repo: string): boolean {
+  const { cmd, args, cwd } = commandFor({ path, runner: "node" }, dir, loadProjectApi(proofProjectApiOn() ? repo : dir));
+  return cmd === "node" && args.length === 2 && args[0] === "--test" && args[1] === "./" + relative(cwd, join(dir, path)) &&
+    resolve(cwd, args[1]) === join(dir, path) && !relative(dir, cwd).startsWith("..") && !relative(cwd, join(dir, path)).startsWith("..");
+}
 /** What the last rule asks of test files from outside the session that wrote the change: whether each asks more than the request's example, and, when one stands so, which branches of the change
  *  they do not enter, from one run of them on the change with a mark in each (null when a mark could not be put in or they do not pass so: not measured). */
-async function measuredOutside(ctx: RunContext, vraw: Obj[], head: string, task: string, facts: Outside | null, cs: readonly Candidate[], tests: readonly { path: string }[]): Promise<Candidate[]> {
+async function measuredOutside(ctx: RunContext, vraw: Obj[], head: string, task: string, facts: Outside | null, cs: readonly Candidate[], tests: readonly { path: string }[], vitestConfig?: string, oldCargo = false): Promise<Candidate[]> {
   const whole = tests.map((t) => { try { return readFileSync(join(ctx.repoDir, t.path), "utf8"); } catch { return ""; } }), unasked = (facts?.named ?? []).filter((n) => !whole.some((t) => callsName(n, t)));
   const recorded = (p: string, text: string): boolean => { // a slice's recorded test (loki modernize): its inputs are in the file beside it, and count when that folder is, byte for byte, what stood there before the change
     const top = dirname(dirname(p)); if (basename(top) !== TESTS_DIR) return false;
@@ -262,35 +337,242 @@ async function measuredOutside(ctx: RunContext, vraw: Obj[], head: string, task:
   const dir = mkdtempSync(join(tmpdir(), "loki-branches-")), log = join(dir, "entered");
   try {
     const m = await markBranches(facts.marked.files, log); if (m.unread.length + facts.marked.unread.length > 0) return read.map((c) => ({ ...c, unread: [...m.unread, ...facts.marked.unread] }));
-    const on = (overlay: { path: string; text: string }[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: head, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), served: servedLikeCheck(ctx.repoDir, ctx.runDir), overlay });
+    const on = (overlay: { path: string; text: string }[], requireAssertion = false): Promise<MutationProof> => mutationProof({ requireAssertion, repoDir: ctx.repoDir, baseSha: head, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir, { vitestConfig, oldCargo }), served: servedLikeCheck(ctx.repoDir, ctx.runDir), overlay });
     const r = m.branches.length === 0 ? null : await on(m.texts), left = r === null ? [] : r.outcome === "no" ? unenteredOf(m.branches, log) : null;
     // a near neighbour of the change (base_stubs.ts neighboursOf) under which they pass too is one they do not tell from it, and so is one whose run gave no answer; Go or Rust that does not build is no program they could take for the change
-    const alike: string[] = []; if (left !== null) for (const n of await neighboursOf(facts.marked.files)) { const x = await on([{ path: n.path, text: n.text }]); if (x.outcome !== "yes" && !(/\.(?:go|rs)$/.test(n.path) && x.line.includes(NO_RESULT))) alike.push(n.name); }
-    return read.map((c) => ({ ...c, unentered: left, ...(left === null ? {} : { alike: [...new Set(alike)] }) }));
+    const alike: string[] = [], boundaries: BoundaryCheck[] = [];
+    if (left !== null) for (const n of await neighboursOf(facts.marked.files)) {
+      const limit = n.name.includes("limit");
+      const x = await on([{ path: n.path, text: n.text }], limit || !!n.requireAssertion);
+      // A runner crash can report a failure while no assertion failed.
+      const witnessed = x.outcome === "yes" && (!n.requireAssertion || !!x.failed?.length);
+      if (!witnessed && (n.requireAssertion || !(/\.(?:go|rs)$/.test(n.path) && x.line.includes(NO_RESULT)))) alike.push(n.name);
+      if (limit) boundaries.push({ path: n.path, line: n.line, name: n.name, observation: x.outcome === "yes" ? x.failed?.[0] ?? null : null });
+    }
+    const obligations = await effectObligations(facts, async (files) => {
+      const run = await on(files, true);
+      return run.outcome === "yes" ? run.failed?.[0] ?? null : null;
+    }, boundaries);
+    return read.map((c) => ({ ...c, unentered: left, ...(obligations.length ? { obligations } : {}), ...(left === null ? {} : { alike: [...new Set(alike)] }) }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+function failuresAt(runner: string, path: string, line: number, output: string, marker?: string) {
+  return failingCases(runner, output).filter(f => (runner === "node" ? tapStack(f.text, marker) : f.frames)
+    .some(p => p.path.replace(/^\.\//, "") === path && p.line === line));
+}
+/** A negative control may only withhold credit after the original test
+ * passed. Require the same named case, line and a fresh diagnostic. */
+async function checkOnHead(ctx: RunContext, head: string, runner: string, path: string, probe: AssertionProbe,
+  cases: CaseBook, until: number, vitestConfig?: string) {
+  return mutationProof({ repoDir: ctx.repoDir, runDir: ctx.runDir, baseSha: head, headSha: head,
+    wallFiles: [{ path }], checks: [{ name: runner + ":" + path }], probe,
+    remainingMs: () => Math.floor(until - performance.now()),
+    runner: ms => baseProofRunner(ms, undefined, ctx.repoDir, { cases, vitestConfig }) });
+}
+async function reached(ctx: RunContext, head: string, runner: string, path: string, line: number, probe: AssertionProbe,
+  passed: CaseBook, until: number, vitestConfig?: string, expected?: string): Promise<boolean> {
+  if (performance.now() + 1000 >= until) return false;
+  const cases: CaseBook = new Map(), check = await checkOnHead(ctx, head, runner, path, probe, cases, until, vitestConfig);
+  const at = failuresAt(runner, path, line, check.runs?.[path]?.first ?? "", probe.marker)
+    .filter(f => expected === undefined || f.id === expected);
+  return performance.now() < until && check.outcome === "yes" && at.length === 1 && at[0]!.text.includes(probe.marker) &&
+    casePassed(cases, passed, path, at[0]!.id, false, false);
+}
 /** Tests that were there before the change and that it did not touch, on the base commit: one that failed there and passes now was red for what the change repairs. */
-async function oldTests(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; other?: OtherCode }, task: string, rawDiff: readonly string[], at?: string): Promise<Candidate[]> {
+async function oldTests(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; other?: OtherCode }, task: string, rawDiff: readonly string[], at?: string, discover?: DiscoverTests): Promise<Candidate[]> {
   const touched = new Set(rawDiff.filter((_, i) => i % 2 === 1)), wall = pctx.wallFiles ?? [];
-  const tests = testsOf(vraw, [...new Set(vraw.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && String(c.name).includes(":") && !String(c.name).startsWith("full suite")).map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))].filter((f) => isTestFile(f) && !touched.has(f) && !wall.some((w) => w === f || w.endsWith(`/${f}`)))).slice(0, OLD_TESTS);
-  if (tests.length === 0) return [];
-  const side = sharedTestSide(rawDiff, tests.map((t) => t.path)), run = (supportFiles: SupportFile[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), headSha: head, requireAssertion: true, ...lookRuns(ctx, cs, rawDiff, head, task), served: servedLikeCheck(ctx.repoDir, ctx.runDir), supportFiles });
-  // A change that touches what tests share wrote a part of every test that reads it: such a test runs without the change's code and with its shared side, and the change is its author. Where that side holds data, the test has to fail with the data of the base commit too.
-  const mp = await run(side), both = side.some((f) => !CODE_FILE_EXT.test(f.path)) ? Object.keys((await run([])).runs ?? {}) : null;
-  const read = plain(testCandidates({ mp, tests: both === null ? tests : tests.filter((t) => both.includes(t.path)), ...(side.length > 0 ? { reading: "own-test", author: "change" } as const : { reading: "old-test", author: "old" } as const), ...changeFacts(ctx, cs, task, head, side.length > 0) }));
-  return side.length > 0 ? read : measuredOutside(ctx, vraw, head, task, outsideOf(ctx.repoDir, ctx.baseSha, task, at), read, tests);
+  const fromChecks = (rows: Obj[]) => testsOf(rows, [...new Set(rows.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && String(c.name).includes(":") && !String(c.name).startsWith("full suite")).map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))].filter((f) => isTestFile(f) && !touched.has(f) && !wall.some((w) => w === f || w.endsWith(`/${f}`))));
+  const cargo = !!discover || (vraw.some((c) => rootCargoPassed(c)) && cargoSourceOnly([...touched]));
+  const available = discover?.files ?? fromChecks(vraw).filter((t) => t.runner !== "cargo" || (cargo && vraw.some((c) => rootCargoPassed(c, t.path))));
+  const found: Candidate[] = [];
+  // Keep the original first group. Try another group only while proof is missing.
+  // Bound both large suites and slow commands. Expiry never counts as evidence.
+  const until = performance.now() + 60_000;
+  let examined = 0;
+  while (examined < Math.min(available.length, OLD_TESTS * 4)) {
+    if (examined && (performance.now() >= until || (examined >= (discover?.required ?? 0) && proofStands(found).ok))) break;
+    const batch = available.slice(examined, examined + OLD_TESTS);
+    const checks = discover ? discover.run(discover.files.slice(examined, examined + batch.length)) : vraw;
+    const tests = discover ? fromChecks(checks) : batch;
+    examined += batch.length;
+    if (!tests.length) continue;
+    const before: CaseBook = new Map(), after: CaseBook = discover?.cases ?? new Map();
+    const contrast = lookRuns(ctx, cs, rawDiff, head, task);
+    const side = sharedTestSide(rawDiff, tests.map((t) => t.path)), run = (supportFiles: SupportFile[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: tests.map(({ path }) => ({ path })), checks: checks as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir, { oldCargo: cargo && !side.length, vitestConfig: discover?.vitestConfig, cases: !side.length ? before : undefined }),
+      headRunner: !discover && !side.length ? (ms) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir, { cases: after }) : undefined,
+      remainingMs: () => Math.floor(until - performance.now()), headSha: head, requireAssertion: true, ...contrast, served: servedLikeCheck(ctx.repoDir, ctx.runDir), supportFiles });
+    // A change that touches what tests share wrote a part of every test that reads it: such a test runs without the change's code and with its shared side, and the change is its author. Where that side holds data, the test has to fail with the data of the base commit too.
+    const mp = await run(side), both = side.some((f) => !CODE_FILE_EXT.test(f.path)) ? Object.keys((await run([])).runs ?? {}) : null;
+    const facts = changeFacts(ctx, cs, task, head, side.length > 0);
+    const candidates = testCandidates({ mp, tests: both === null ? tests : tests.filter((t) => both.includes(t.path)), ...(side.length > 0 ? { reading: "own-test", author: "change" } as const : { reading: "old-test", author: "old" } as const), ...facts });
+    if (!side.length) for (const c of candidates) {
+      if (c.after !== "pass" || (c.before !== "assertion" && c.before !== "missing name")) continue;
+      const runner = tests.find((t) => t.path === c.test)?.runner ?? "", run = mp.runs?.[c.test];
+      const separate = !!run?.there && (!!discover || !!contrast.madeUp?.length);
+      const program = !discover && rawDiff.length === 2 && /^:000000 100755 .* A$/.test(rawDiff[0]!.trim()) &&
+        recordedProgram(c.test, rawDiff[1]!, facts.files.read) ? rawDiff[1] : undefined;
+      if (!reportsCases(runner)) c.after = "unsupported case";
+      else if (!discover && !primaryTestIndependent(c.test, facts, touched, ctx.repoDir, ctx.baseSha, runner, program)) c.after = "inputs unconfirmed";
+      else if ((!discover && !run?.exactHead) || !casePassed(before, after, c.test, c.name, c.standin === "assertion", separate)) c.after = "case unconfirmed";
+      else {
+        const line = c.statement?.line ?? 0, probe = assertionProbe(runner, facts.files.read(c.test), line);
+        if (probe === "straight") continue;
+        c.after = "case unconfirmed";
+        if (!probe || !run || performance.now() + 1000 >= until) continue;
+        const failedAt = (output: string) => failuresAt(runner, c.test, line, output).some(f => f.id === c.name);
+        if (!failedAt(run.first) && !failedAt(run.stubbed ?? "")) continue;
+        if (await reached(ctx, head, runner, c.test, line, probe, after, until, discover?.vitestConfig, c.name)) c.after = "pass";
+      }
+    }
+    if (discover && !side.length) {
+      for (const c of candidates)
+        if (c.name && c.statement && c.before === "assertion" && c.after === "case unconfirmed" &&
+            c.rests_on?.kept.some((name) => facts.change.modified.includes(name))) discover.missing.add(c.test);
+      // A test file can still pass when a separate, formerly active case was
+      // skipped or removed. Compare only the cases captured in these runs.
+      for (const t of tests) if (t.runner === "node") {
+        const active = before.get(t.path)?.[0]?.filter((r) => r.id && r.status === "passed");
+        const now = after.get(t.path)?.[0];
+        if (active?.some((r) => !now?.some((q) => sameCase(r, q) && q.status === "passed"))) discover.missing.add(t.path);
+      }
+    }
+    const read = plain(candidates);
+    // Keep Cargo's source-checked assertion reader for the same unchanged tests on each comparison.
+    found.push(...(side.length > 0 ? read : await measuredOutside(ctx, checks, head, task, outsideOf(ctx.repoDir, ctx.baseSha, task, at), read, tests, discover?.vitestConfig, cargo)));
+  }
+  if (discover) discover.report?.(examined);
+  else if (examined < available.length) ctx.emit("proof.search", "seal", { examined, available: available.length });
+  return found;
 }
 const CHANGE_TESTS = 20;
+/** Test changes can veto an approval, never earn one. Pair only unique
+ *  byte-identical moves in the same directory. Reuse the single-file probe
+ *  to run the original test against the change in a disposable checkout. */
+function previousTests(raw: string[]) {
+  const rows = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const path = raw[i + 1]!;
+    if (!isTestFile(path)) continue;
+    const [before, after, old, now, status] = raw[i]!.trim().split(" ");
+    rows.push({ path, before, after, old, now, status });
+  }
+  const added = new Map<string, string | null>(), removed = new Set<string>();
+  for (const r of rows) {
+    if (r.status === "A" && /^100(?:644|755)$/.test(r.after ?? "") && r.now)
+      added.set(r.now, added.has(r.now) ? null : r.path);
+    if (r.status === "D" && r.old) {
+      if (removed.has(r.old)) added.set(r.old, null);
+      removed.add(r.old);
+    }
+  }
+  return rows.filter(r => r.status !== "A").map(r => {
+    const to = r.status === "D" && r.old ? added.get(r.old) : r.status === "M" && /^100(?:644|755)$/.test(r.after ?? "") ? r.path : null;
+    return { path: r.path, target: to && dirname(to) === dirname(r.path) && /^:100(?:644|755)$/.test(r.before ?? "") ? to : null };
+  });
+}
+async function unconfirmedEdits(ctx: RunContext, head: string, edits: ReturnType<typeof previousTests>, mine: TestRef[], ran: CaseBook,
+  independent: (path: string, text: string) => boolean, until: number, vitestConfig?: string): Promise<string[]> {
+  const failures: string[] = [];
+  const active = (book: CaseBook, path: string) => {
+    const records = book.get(path), list = records?.[0];
+    if (records?.length !== 1 || !list?.length || list.some(r => !r.id || r.status !== "passed")) return null;
+    const cases = new Map(list.map(r => [r.id, r]));
+    return cases.size === list.length ? cases : null;
+  };
+  const blob = (sha: string, path: string) => safeGit(ctx.repoDir, ["show", sha + ":" + path], { maxBuffer: 200_000, timeout: 5000 });
+  for (const { path, target } of edits) {
+    if (failures.length >= CHANGE_TESTS) break;
+    const t = mine.find(x => x.path === target), current = target && active(ran, target);
+    const confirm = async () => {
+      if (!t || !current || !reportsCases(t.runner) || performance.now() + 1000 >= until ||
+          (t.runner === "node" && !plainNode(ctx.repoDir, t.path, ctx.repoDir))) return false;
+      const text = blob(ctx.baseSha, path), source = blob(head, t.path);
+      if (!text || /[\0\uFFFD]/.test(text + source) || !independent(path, text) ||
+          (path !== t.path ? text !== source : testFileWeakened(ctx.repoDir, ctx.baseSha, head, path, "M"))) return false;
+      const lines = priorAssertionLines(t.runner, text);
+      if (!lines) return false;
+      const original: CaseBook = new Map();
+      const check = await checkOnHead(ctx, head, t.runner, t.path, { source, text, marker: "" }, original, until, vitestConfig);
+      const prior = active(original, t.path);
+      if (check.outcome !== "no" || performance.now() >= until || !prior ||
+          [...prior.values()].some(r => !current.has(r.id) || (path !== t.path && !sameCase(r, current.get(r.id)!)))) return false;
+      for (const line of lines) {
+        const probe = assertionProbe(t.runner, text, line);
+        if (probe === "straight") continue;
+        if (!probe || !await reached(ctx, head, t.runner, t.path, line, { ...probe, source }, original, until, vitestConfig)) return false;
+      }
+      return true;
+    };
+    if (!await confirm().catch(() => false)) failures.push(safeTestPath(path));
+  }
+  return failures;
+}
+
 /** The checks of a change that no run of this engine made (`loki verify <base>`): each test file the change adds or edits, then the tests that were there and read
  *  the changed code, run on the change and on the code before it. Both hand in what the last rule reads (util/label_gate.ts); the first that stands ends it. */
-export async function changeChecks(repoDir: string, baseSha: string, head: string, runDir: string): Promise<Candidate[]> {
+export async function changeChecks(repoDir: string, baseSha: string, head: string, runDir: string, report?: (scope: ChangeSearch) => void, passedRunner?: string): Promise<Candidate[]> {
   const ctx = { repoDir, baseSha, runDir, emit: () => {} } as unknown as RunContext; // the readers below take these four of it
-  const rawDiff = (await safeGitRun(repoDir, ["diff-tree", "-r", "-z", "--raw", "--no-renames", baseSha, head], { timeoutMs: 20000 })).stdout.split("\0"), at = (st: string): string[] => rawDiff.filter((f, i) => i % 2 === 1 && f && rawDiff[i - 1]!.trim().split(" ").pop() === st);
-  const added = at("A"), modified = at("M"), cs = await codeSymbols(ctx, rawDiff, head), refs = impactedRefs(buildTestMap(repoDir), rawDiff.filter((f, i) => i % 2 === 1 && f));
-  const mine = refs.filter((r) => added.includes(r.path) || modified.includes(r.path)).slice(0, CHANGE_TESTS), old = refs.filter((r) => !mine.includes(r)).slice(0, OLD_TESTS), pctx: ProvenanceCtx = { addedFiles: added, modifiedFiles: modified, wallFiles: [] };
-  const onHead = (l: typeof refs): Obj[] => l.map((r) => { const x = baseProofRunner(60_000, undefined, repoDir).run(repoDir, [r]); return { name: `${r.runner}:${r.path}`, result: x.pass > 0 && x.fail === 0 ? "pass" : "fail", n: x.pass + x.fail }; });
-  const own = (await failThenPass(ctx, onHead(mine), pctx, head, cs, "", new Set(), rawDiff)).candidates;
-  return own.some((c) => whyNot(c) === "") ? own : [...own, ...await oldTests(ctx, onHead(old), pctx, head, cs, "", rawDiff, head)];
+  const listing = await safeGitRun(repoDir, ["diff-tree", "-r", "-z", "--raw", "--no-abbrev", "--no-renames", baseSha, head], { timeoutMs: 20000 });
+  if (listing.exitCode !== 0 || !listing.stdout.endsWith("\0")) return [];
+  const rawDiff = listing.stdout.split("\0"), at = (st: string): string[] => rawDiff.filter((f, i) => i % 2 === 1 && f && rawDiff[i - 1]!.trim().split(" ").pop() === st);
+  const added = at("A"), modified = at("M"), cs = await codeSymbols(ctx, rawDiff, head), paths = rawDiff.filter((f, i) => i % 2 === 1 && f);
+  const map = buildTestMap(repoDir, { cargoProof: passedRunner === "cargo-test" && cargoSourceOnly(paths) });
+  const runner = passedRunner?.replace(/-test$/, "");
+  const refs = impactedRefs(map, paths).filter((t) => !runner || t.runner === runner);
+  const edits = passedRunner ? previousTests(rawDiff) : [], priority = new Set(edits.map(e => e.target));
+  const touched = new Set([...added, ...modified]), changed = refs.filter((r) => touched.has(r.path));
+  if (priority.size) changed.sort((a, b) => Number(priority.has(b.path)) - Number(priority.has(a.path)));
+  const mine = changed.slice(0, CHANGE_TESTS);
+  const { vitestConfig, globals } = diffTestConfig(repoDir, baseSha, paths, refs.length ? passedRunner : undefined, refs);
+  const facts = changeFacts(ctx, cs, "", head);
+  const independent = (t: TestRef) => !passedRunner || oldTestIndependent(t.path, facts, globals, paths);
+  const old = refs.filter((r) => !touched.has(r.path)), pctx: ProvenanceCtx = { addedFiles: added, modifiedFiles: modified, wallFiles: [] };
+  const importsChange = (path: string) => (map.jsImports?.[path] ?? map.pyImports?.[path])?.files.some((p) => touched.has(p) && !isTestSidePath(p));
+  const exact = runner === "node" ? old.filter((r) => importsChange(r.path)) : [];
+  const limit = OLD_TESTS * 4, overflow = Math.max(0, exact.length - limit);
+  const direct = new Set(exact.slice(0, limit).filter((r) => plainNode(repoDir, r.path, repoDir)).map((r) => r.path));
+  // Exact imports first. A basename match is useful for discovery, never a
+  // reason to hold an otherwise valid change for a different package.
+  if (direct.size) old.sort((a, b) => Number(direct.has(b.path)) - Number(direct.has(a.path)));
+  const missing = new Set<string>(), cases: CaseBook = new Map(), red = new Map<string, Map<string, number>>();
+  const edited: CaseBook = new Map(), until = performance.now() + 60_000;
+  const onHead = (l: typeof refs, book?: CaseBook): Obj[] => l.map((r) => {
+    const capture = book === edited && !priority.has(r.path) ? undefined : book;
+    const ms = capture ? Math.floor(until - performance.now()) : 60_000;
+    if (ms < 1000) {
+      if (direct.has(r.path)) red.set(r.path, new Map());
+      return { name: r.runner + ":" + r.path, result: "not run", n: 0 };
+    }
+    const reader = baseProofRunner(ms, undefined, repoDir, { vitestConfig, cases: capture });
+    const x = reader.run(repoDir, [r]);
+    if (capture === edited && (!x.pass || x.fail || x.not_run || reader.lastClass[r.path])) edited.delete(r.path);
+    if (capture && direct.has(r.path) && (!x.pass || x.fail || reader.lastClass[r.path] || !capture.get(r.path)?.[0]?.some((c) => c.status === "passed"))) {
+      red.set(r.path, nodeFailures(repoDir, r.path, reader.lastOut[r.path] ?? ""));
+      return { name: r.runner + ":" + r.path, result: "fail", n: x.pass + x.fail };
+    }
+    return { name: `${r.runner}:${r.path}`, result: x.pass > 0 && x.fail === 0 ? "pass" : "fail", n: x.pass + x.fail };
+  });
+  const own = (await failThenPass(ctx, onHead(mine, edited), pctx, head, cs, "", new Set(), rawDiff)).candidates;
+  const scope: ChangeSearch = { existing: old.length, considered: 0, changed: changed.length, changed_considered: mine.length };
+  if (direct.size || !proofStands(own).ok) own.push(...await oldTests(ctx, [], pctx, head, cs, "", rawDiff, head, {
+    files: old, required: direct.size, missing, run: (files) => onHead(files.filter(independent), cases), report: (n) => { scope.considered = n; }, vitestConfig, cases,
+  }));
+  // A weaker passing example cannot discharge a separate, previously failing
+  // comparison if the same named check no longer demonstrably runs.
+  const lost = proofStands(own).ok ? [...missing].filter(importsChange) : [];
+  if (red.size || scope.considered < direct.size || overflow || lost.length) {
+    scope.direct = await directChecks(ctx, head, red, cases, overflow + Math.max(0, direct.size - scope.considered), until);
+    scope.direct.missing.push(...lost.map(safeTestPath));
+  }
+  if (edits.length && proofStands(own).ok) {
+    const prior = (path: string, text: string) => oldTestIndependent(path, {
+      change: facts.change, files: { ...facts.files, read: p => p === path ? text : facts.files.read(p) },
+    }, globals, paths);
+    const unresolved = await unconfirmedEdits(ctx, head, edits, mine, edited, prior, until, vitestConfig);
+    if (unresolved.length) scope.prior_unconfirmed = unresolved;
+  }
+  report?.(scope);
+  return own;
 }
 /** #769: which test files a round of work on a finding changed that fail, on an assertion, on the code as it was before that round (`from`) and passed in the last
  *  verify, on the code after it (`head`). [] when none does or it could not be measured. */
@@ -674,9 +956,40 @@ function checksOf(v: unknown, pc: ProvenanceCtx, preRed: readonly string[] = [],
   return v.filter((c): c is Obj => !!c && typeof c === "object").map((c) => ({
     name: String(c.name ?? ""),
     cmd: String(c.cmd ?? ""),
+    ...(typeof c.cwd === "string" && c.cwd ? { cwd: c.cwd } : {}),
+    ...(Array.isArray(c.argv) && c.argv.length && c.argv.every((a) => typeof a === "string") ? { argv: c.argv } : {}),
     result: c.result === "pass" || (c.result === "fail" && c.owner !== "harness") ? c.result : "not_run" as const, // never-worse-than-raw floor: a gate that failed for a harness reason is not a code failure; it seals not_run (NOT PROVEN), never FAILED
     ...(typeof c.duration_s === "number" ? { duration_s: c.duration_s } : {}), ...(c.owner === "harness" && c.result !== "pass" ? { owner: "harness" as const } : {}), provenance: checkProvenance(String(c.name ?? ""), pc), ...(typeof c.n === "number" ? { n: c.n } : {}), ...(typeof c.count === "string" ? { count: c.count } : {}), ...(c.result === "fail" && preRed.includes(String(c.name ?? "")) ? { pre_red: true as const } : {}), ...(c.result !== "pass" && c.result !== "fail" && repoSkipped.includes(String(c.name ?? "")) ? { repo_skipped: true as const } : {}), ...scanWhy(c, lineAt), // pre_red (FC-PR-BODY-PUBLIC-HYGIENE); n: TEN-GATES-03-F1 verify --require-exogenous counts only executed proof (n > 0); additive like provenance
   } as ReceiptCheck)); // a duration is the check's own measured time, or it is left out
+}
+
+/** An existing named assertion must stand alone and match the actual file
+ *  check. The sealer and the signed receipt reader use the same test. */
+export function priorCase(proof: ProofBlock, checks: readonly ReceiptCheck[], required?: string): string | null {
+  const measured = readProof({ proof });
+  if (proof.children !== undefined || proof.stands !== true || !measured?.stands || measured.by !== proof.by) return null;
+  for (const c of proof.candidates) {
+    if (required !== undefined && c.id !== required) continue;
+    if (c.reading !== "old-test" || c.author !== "old" || c.before !== "assertion" || c.after !== "pass" ||
+        !c.statement?.text.trim() || !Number.isSafeInteger(c.statement.line) || c.statement.line < 1 || !c.rests_on?.kept.some((s) => s.trim()) ||
+        c.rests_on.invented.length || !Array.isArray(c.unentered) || !proofStands([c]).ok) continue;
+    if (proof.candidates.filter((other) => other.id === c.id).length !== 1) continue;
+    const files = checks.filter((check) => {
+      const at = check.name.indexOf(":"), file = check.name.slice(at + 1);
+      return at > 0 && reportsCases(check.name.slice(0, at)) && !!file && c.id.startsWith(file + " > ") && c.id.slice(file.length + 3).trim();
+    });
+    const check = files[0];
+    if (files.length === 1 && check?.provenance === "exogenous" && isExecutedProof(check) && Number.isSafeInteger(check.n) && !check.repo_skipped && !check.pre_red) return c.id;
+  }
+  return null;
+}
+
+/** The entire request must be one explicit link. A partial title, another
+ *  line, an extra link or even a sentence before the link adds other work. */
+export function soleCheck(task: string): string | undefined {
+  if (!task.startsWith("[check: ") || task.length > 500 || /[^\S ]|[\p{Cc}\p{Cf}]/u.test(task)) return undefined;
+  const { text, links } = splitLinks(task), id = links[0];
+  return !text && links.length === 1 && id && task === `[check: ${id}]` && /^[^\s>\[\]]+ > [^\s\[\]](?:[^\[\]]*[^\s\[\]])?$/.test(id) ? id : undefined;
 }
 
 export function renderReceiptMd(r: Receipt): string {
@@ -856,13 +1169,22 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const proveChecks = async (): Promise<Candidate[]> => { const r = o.prove as Partial<ProveRecord> | undefined, asks = r?.status === "ran" && r.base === "run" ? (r.asks ?? []).flatMap((a) => (a.result === "proved" && typeof a.base === "object" && typeof a.base.exit === "number" && a.base.exit !== NOT_RUN_HERE_EXIT ? [{ c: { item: a.id, what: a.text, ok: true, real: true as const, cmd: a.cmd_line, kind: "runner" as const }, base: a.base }] : [])) : []; if (asks.length === 0) return []; const head = asks.map((a) => a.c); return ownProofOf(head, head, asks.map(({ c, base }) => ({ item: c.item, what: c.what, ok: base.exit === 0, exit: Number(base.exit), out: base.tail, printed: base.tail })), false, 0, true, await stepJudge("separate")).candidates?.map((c) => { const a = asks.find((x) => c.id.endsWith(x.c.what.slice(0, 120))); return { ...c, beyond: beyondByText(outsideFacts()?.stated ?? [], a?.c.cmd ?? c.statement?.text ?? "", "", outsideFacts()?.prose ?? { values: ["?"], names: [] }), unentered: null }; }) ?? []; };
     // THE CHECKS FOR THE LAST RULE (util/label_gate.ts), cheapest first and no further than the first that stands: the Wall, the prove stage's scripts, the change's own tests, the steps of the kept proof script, then the tests that were there before.
     const held: Candidate[] = [], stands = (): boolean => proofStands(held).ok;
+    let priorMemo: Promise<Candidate[]> | undefined;
+    const requested = o.intake?.source === "text" && o.intake.task_sha256 === sha256(taskText) ? soleCheck(taskText) : undefined;
+    const priorTests = () => priorMemo ??= timed("tests from before the change on the base commit", async () => {
+      // An earlier batch can stop the search once a different case stands.
+      const suffix = requested && ":" + requested.split(" > ")[0];
+      const rows = suffix ? [...vraw].sort((a, b) => Number(String(b.name).endsWith(suffix)) - Number(String(a.name).endsWith(suffix))) : vraw;
+      const found = await oldTests(ctx, rows, pctx, head, await csOf(), taskText, rawDiff);
+      return requested ? found.sort((a, b) => Number(b.id === requested) - Number(a.id === requested)) : found;
+    });
     let gatherMemo: Promise<boolean> | null = null; const gather = (): Promise<boolean> => (gatherMemo ??= (async () => {
       const take = (cs: readonly Candidate[]): boolean => { held.push(...cs.map((c) => (c.author === "change" ? c : { ...c, beyond: c.beyond ?? "not known" as const, unentered: c.unentered ?? null }))); return stands(); }; // what nobody measured is said to be unmeasured, so the last rule holds it
       const wall = noWall ? [] : await wallChecks();
       if (take(wall) || take(await proveChecks())) return true;
       if (!ftpGate) return stands();
       if (take((await own())?.candidates ?? []) || take((await ftp()).candidates)) return true;
-      return take(await timed("tests from before the change on the base commit", async () => oldTests(ctx, vraw, pctx, head, await csOf(), taskText, rawDiff)));
+      return take(await priorTests());
     })());
     const exoProof = hasExogenousProof(vraw, pctx), there = alreadyOk || (exoProof && !unshown(o)); // `there`: for a claim that the work was already done only, FC-16: an executed pass that no agent of this run wrote (TEN-GATES-02, D104). It also passes without a change, so it never shows one
     const pinLift = !isOff(process.env["LOKI_E10_DEFECT_PIN"]); // on by default, =0 opts out: lifts the cap only for the exact pinned file:line of a pure value replacement; the rewritten file never counts as proof and the receipt note is always on
@@ -952,18 +1274,53 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       return p.exitCode === 0 ? askedReader(issueAsks, p.stdout, isTestFile) : undefined;
     };
     const lineCheck = issueAsks.length && !((reusedRead || (unchanged && askedBefore !== "read again")) && proofRun) && diffOk && diff.stdout !== "" && (verdict3a === "VERIFIED" || verdict3a === "NOT_PROVEN") ? await timed("acceptance line check", async () => issueLineCheck(ctx, issueAsks, head, vraw.map((c) => ({ name: String(c.name), result: String(c.result) })), typeof o.implement?.final_reply === "string" ? o.implement.final_reply : "", lineFacts, await askedFor())) : null; // runs on NOT PROVEN too, so every pull request shows each line's status
-    const byRule = issueAsks.length && proofRun ? ruleStatus(issueAsks, proofRun, proofBaseCapOn() ? proofBase : null, runNames(o.intake)) : null, byReader = issueAsks.length ? issueAcceptanceStatus(issueAsks, lineCheck?.marks, lineCheck?.evidence, lineCheck?.reasons) : null, advisory = byReader && !byRule ? needNumbers(byReader, null) /* no measurement stands behind a reading */ : byReader; // FIXED RULE: when Loki ran the proof itself, a line is met by count (a passing check of Loki's own helper for its number, none failing); the model's reading is a note beside it, never the verdict
+    const byRule = issueAsks.length && (proofRun || o.intake?.spec_sha256) ? ruleStatus(issueAsks, proofRun, proofBaseCapOn() ? proofBase : null, runNames(o.intake), o.intake?.spec_sha256) : null, byReader = issueAsks.length ? issueAcceptanceStatus(issueAsks, lineCheck?.marks, lineCheck?.evidence, lineCheck?.reasons) : null, advisory = byReader && !byRule ? needNumbers(byReader, null) /* no measurement stands behind a reading */ : byReader; // FIXED RULE: when Loki ran the proof itself, a line is met by count (a passing check of Loki's own helper for its number, none failing); the model's reading is a note beside it, never the verdict
     const thereRead = !byRule && !unshown(o) ? thereRows(issueAsks, thereStop(o)) : null, thereSt = thereRead ? needNumbers(thereRead, alreadyRun) /* a number read in the code is not a measured one */ : null;
-    const issueSt0 = thereSt ?? (byRule ? byRule.map((r, i) => ({ ...r, ...(advisory && advisory[i]!.status === "unmet" && r.status === "met" ? { note: `reviewer note: ${advisory[i]!.reason ?? ""}`.slice(0, 300) } : {}) })) : advisory), asked = maskAsked(!lineCheck && askedBefore && askedBefore !== "read again" ? askedBefore : askedResult(lineCheck?.readings, !issueAsks.length ? undefined : !askedReaderOn() ? "the asked reader is off" : lineCheck?.parts ? READ_IN_PARTS : lineCheck?.not_reviewed ?? (lineCheck && !lineCheck.readings ? "the change could not be read" : undefined))), askedN = askedNotes(asked), issueSt = askedRows(issueSt0, askedN.unmet), storyDir = verdict3a === "SPEC_CONFLICT" || verdict3a === "ALREADY_SATISFIED" ? null : ctx.runDir, issueNotes = !issueSt || verdict3a === "SPEC_CONFLICT" || verdict3a === "ALREADY_SATISFIED" || unshown(o) ? [] /* every line that is not met is an open item, whatever else holds the label */ : !byRule && lineCheck?.not_reviewed ? [`acceptance not reviewed: ${lineCheck.not_reviewed}`] : notAddressedNotes(issueSt as never);
-    const ownL = issueSt && byRule && noWall && ownForRows(ownMemo !== null, ftpRes ? ftpRes.ok : null) ? await own() : null, split = ownL?.by_item, addedPaths = rawDiff.flatMap((m, i) => (i % 2 === 0 && rawDiff[i + 1] && (m.trim().split(" ").pop() ?? "") === "A" ? [rawDiff[i + 1]!] : [])), issueRows0 = issueSt && split ? (issueSt as { status: string }[]).map((r, i) => { if (r.status !== "met") return r; const s = split[String(i + 1)], e = proofRun?.lines[String(i + 1)], counted = e ? e.proved - (e.inert ?? 0) : 0; const by = issueRowBasis(s, counted, proofRun?.checks, String(i + 1), addedPaths, isTestFile); return by ? { ...r, by } : r; }) : issueSt, issueRows = markDisputed(issueRows0, [...(xr?.notes ?? []).filter(isUnmetNote), ...(xr?.reasons ?? [])]); // D2: met by this change, or already met before it (never when a step reads a file the change added, #679); the verdict still reads issueSt
-    const allLinesMet = !!issueSt && (byRule ? true : !!lineCheck && !lineCheck.not_reviewed) && notAddressedNotes(issueSt as never).length === 0, unfinished = unfinishedNotes(o.implement); // #841: with every acceptance line met on a proof an independent prover wrote, work the session left undone outside them is disclosed; when the session that wrote the code also wrote the proof, it caps at NOT PROVEN
+    const issueSt0 = thereSt ?? (byRule ? byRule.map((r, i) => ({ ...r, ...(advisory && advisory[i]!.status === "unmet" && r.status === "met" ? { note: `reviewer note: ${advisory[i]!.reason ?? ""}`.slice(0, 300) } : {}) })) : advisory);
+    const asked = maskAsked(!lineCheck && askedBefore && askedBefore !== "read again" ? askedBefore : askedResult(lineCheck?.readings, !issueAsks.length ? undefined : !askedReaderOn() ? "the asked reader is off" : lineCheck?.parts ? READ_IN_PARTS : lineCheck?.not_reviewed ?? (lineCheck && !lineCheck.readings ? "the change could not be read" : undefined))), askedN = askedNotes(asked);
+    // Evidence can come from the code, the executed proof or a review. Only
+    // the first form requires a code location.
+    type IssueRow = NonNullable<typeof issueSt0>[number];
+    const readRows = askedRows<IssueRow>(issueSt0, askedN.unmet);
+    // A single explicit check can be the whole task. The unchanged case
+    // already ran in both trees. A model reading or a different passing
+    // case cannot supply the missing execution.
+    const single = !process.env.LOKI_UNIT_ID && !process.env.LOKI_SPLIT_PART && !process.env.LOKI_MILESTONE &&
+      diffOk && !merged && !refused && !wallDone && !externalRun(o);
+    const observed = requested && single && verdict3a === "VERIFIED" && !grp.section && !grp.problems &&
+      o.verify?.tree === tree && o.verify.verify_scope === "complete" && o.intake?.base_sha === ctx.baseSha
+      ? priorCase(maskProof(proofBlock(await priorTests().catch(() => []))), checks, requested) : null;
+    const author = o.implement?.proof_author as Obj | undefined;
+    const sole = observed && noWall && !proofRun && o.implement?.exit === "done" && author?.status === "no script" &&
+      !author.reuse_failed && Array.isArray(author.iteration_ids) && author.iteration_ids.length > 0 &&
+      Array.isArray(author.restored) && !author.restored.length && Array.isArray(author.created) && !author.created.length &&
+      !listed.length && issueAsks.length === 1 && issueAsks[0] === taskText && fallbackLines(o.plan, o.intake).source === "title" &&
+      lineCheck && !lineCheck.not_reviewed && readRows?.length === 1 && readRows[0]?.status === "met" ? observed : null;
+    const issueSt = sole ? readRows!.map(r => ({ ...r, test: sole, evidence: `Loki ran ${sole}. Its assertion failed before the change and passed afterward.` })) : readRows;
+    const storyDir = verdict3a === "SPEC_CONFLICT" || verdict3a === "ALREADY_SATISFIED" ? null : ctx.runDir, issueNotes = !issueSt || verdict3a === "SPEC_CONFLICT" || verdict3a === "ALREADY_SATISFIED" || unshown(o) ? [] /* every line that is not met is an open item, whatever else holds the label */ : !byRule && lineCheck?.not_reviewed ? [`acceptance not reviewed: ${lineCheck.not_reviewed}`] : notAddressedNotes(issueSt);
+    const ownL = issueSt && byRule && noWall && ownForRows(ownMemo !== null, ftpRes ? ftpRes.ok : null) ? await own() : null, split = ownL?.by_item, addedPaths = rawDiff.flatMap((m, i) => (i % 2 === 0 && rawDiff[i + 1] && (m.trim().split(" ").pop() ?? "") === "A" ? [rawDiff[i + 1]!] : [])), issueRows0 = issueSt && split ? issueSt.map((r, i) => { if (r.status !== "met") return r; const s = split[String(i + 1)], e = proofRun?.lines[String(i + 1)], counted = e ? e.proved - (e.inert ?? 0) : 0; const by = issueRowBasis(s, counted, proofRun?.checks, String(i + 1), addedPaths, isTestFile); return by ? { ...r, by } : r; }) : issueSt, issueRows = markDisputed(issueRows0, [...(xr?.notes ?? []).filter(isUnmetNote), ...(xr?.reasons ?? [])]); // D2: met by this change, or already met before it (never when a step reads a file the change added, #679); the verdict still reads issueSt
+    const allLinesMet = !!issueSt && (byRule ? true : !!lineCheck && !lineCheck.not_reviewed) && notAddressedNotes(issueSt).length === 0, unfinished = unfinishedNotes(o.implement); // #841: with every acceptance line met on a proof an independent prover wrote, work the session left undone outside them is disclosed; when the session that wrote the code also wrote the proof, it caps at NOT PROVEN
     // the fresh-install step the prover wrote for a change that cannot break an install: a failure there alone was not caused by this change
     const freshOnly = !freshCan && needs.length > 0 && !!proofRun && proofRun.failed > 0 && Object.entries(proofRun.lines).every(([n, l]) => l.failed === 0 || Number(n) === issueOwn.length + 1);
     const proofNotes = proofRun && proofRun.exit !== 0 && !freshOnly ? [`Loki's own re-run of the session's proof script did not pass (exit ${proofRun.exit === null ? "none" : proofRun.exit}, ${proofRun.failed} FAILED line(s))`] : [];
     const droppedNotes = (proofRun?.dropped ?? []).map((d) => `check not counted: it read nothing of the product or the tree when it ran: ${maskOutbound(d)} (disclosed, does not cap by itself: a line with no other passing check reads NOT MET)`);
     if (freshOnly) droppedNotes.push("the fresh-install step failed, and this change touches nothing an install reads, so it was already broken before it (disclosed, does not cap)");
     // ---- RW-02 ONE ROAD (lane rw-02, one line): a text task with its own acceptance list and no run of Loki's own is held below VERIFIED (proof_rerun.ts noOwnProofNotes) ----
-    const ownProofNotes = thereStop(o) ? [] /* nothing was built, so no proof session was due */ : noOwnProofNotes(o.intake?.source, listed.length, proofRun, process.env, outsider, Math.max(issueAsks.length, outsider ? 1 : 0)); // THIN-WRAP (#712): a run proved by an independent session that left no script is held too, whatever its source and lines
+    const ownProofNotes = thereStop(o) || sole ? [] : noOwnProofNotes(o.intake?.source, listed.length, proofRun, process.env, outsider, Math.max(issueAsks.length, outsider ? 1 : 0)); // THIN-WRAP (#712): a run proved by an independent session that left no script is held too, whatever its source and lines
+    // A receipt bearing a spec digest must account for every frozen criterion.
+    // Model readings and an independent check of only the first line do not suffice.
+    let specHold: string | null = null;
+    if (o.intake?.spec_sha256 || process.env.LOKI_E10_SPEC_SHA256) {
+      const hash = process.env.LOKI_E10_SPEC_SHA256;
+      const spec = hash && hash === o.intake?.spec_sha256 && process.env.LOKI_E10_SPEC_PATH && process.env.LOKI_E10_SPEC_PATH === o.intake?.spec_path ? specSnapshot(ctx.runDir, hash) : null;
+      if (!spec || listed.length !== spec.criteria.length || spec.criteria.some((line, i) => line !== listed[i]))
+        specHold = "The frozen specification is missing, changed or was not checked.";
+      else if (!proverWroteProof(o.implement) || spec.criteria.some((_, i) => byRule?.[i]?.status !== "met"))
+        specHold = "Every acceptance criterion of the specification needs an independent passing check.";
+      if (specHold) ownProofNotes.push(specHold);
+    }
+    if (requested && !observed && verdict3a === "VERIFIED")
+      ownProofNotes.push("The requested prior test did not independently show a failing assertion before the change and a pass afterward.");
     // ---- end RW-02 ----
     // TWO READERS: the count decides, with one exception. A check can pass for a line it does not prove (an API response counted for "build the UI"): when the
     // acceptance check and the independent review, two separate readings, both find the same line not delivered, the label is held and both reasons are shown.
@@ -984,7 +1341,9 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...openD.map((d) => ({ note: defectLine(d), cause: defectCause(d) })), ...because("loki", fullGap === null ? [] : [fullGap]), // every open reviewer finding lowers the label: handed to the builder once (cause change), then the person's (cause person)
       ...because("loki", reviewGapNotes(reviewGaps(xr, changeFiles))), // a changed code file no reviewer saw
       ...because("person", [...openDecisionNotes(o), ...carriedDecisions(o).filter((l) => !revHolds.includes(l))]), ...revHolds.map((note) => ({ note, cause: reviewCause(note) })), ...because("change", named.holds)];
-    const openNotes = open.map((x) => x.note), verdictAll: Verdict = label(openNotes.length > 0 && verdict3a === "VERIFIED" ? "NOT_PROVEN" : verdict3a, held), shows = proofBlock(heldFirst(held, (c) => whyNot(c) === ""), { defects: ledger, tree }); // shows: the record with the ledger, which is what the receipt carries // THE LAST RULE (util/label_gate.ts): VERIFIED only on a check that failed before the change, on what it asserts, for a reason the change did not make up. FALSEVER-OPEN-DECISION: an open either/or the run picked itself, or a behavior change or regression check the run could not settle, is never VERIFIED
+    const openNotes = open.map((x) => x.note);
+    const missingProof = (openNotes.length > 0 && verdict3a === "VERIFIED") || (specHold && verdict3a === "ALREADY_SATISFIED");
+    const verdictAll: Verdict = label(missingProof ? "NOT_PROVEN" : verdict3a, held), shows = proofBlock(heldFirst(held, (c) => whyNot(c) === ""), { defects: ledger, tree }); // shows: the record with the ledger, which is what the receipt carries // THE LAST RULE (util/label_gate.ts): VERIFIED only on a check that failed before the change, on what it asserts, for a reason the change did not make up. FALSEVER-OPEN-DECISION: an open either/or the run picked itself, or a behavior change or regression check the run could not settle, is never VERIFIED
     const again = verdictAll === "VERIFIED" ? readProof({ proof: maskProof(shows), supply: supply.block, tree }) : null; // the record is judged again as a reader of the receipt will judge it
     const keptOff = again && !again.stands ? `Loki could not finish checking: the checks the receipt keeps read differently from all it ran: ${again.why}` : null, verdict3: Verdict = keptOff === null ? verdictAll : "NOT_PROVEN";
     const built = modelReviewRan(xr) ? null : buildReviewOf(o.implement, ctx.runId), editedAfter = built ? changedSinceReview(ctx.repoDir, built.tree, head) : null, covered = !!built && editedAfter?.length === 0; // the review of the build stands for this head only when nothing changed after it
@@ -1009,7 +1368,10 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...clRes.filter((r) => r.result === "not_run").map((r) => `checklist item ${r.id} not run: ${r.detail} (disclosed, does not cap)`),
       ...(typeof o.verify?.checklist_problem === "string" ? [`checklist not read: ${o.verify.checklist_problem} (disclosed, does not cap)`] : []),
       ...(strs(o.verify?.changed_files).includes(".loki-checklist.json") ? ["checklist file changed by this change; the base commit's version was used (disclosed, does not cap)"] : [])];
+    const stopped: StageResult = { status: "failed", data: {}, reason: "Verification stopped before the receipt could be signed." };
+    if (signal?.aborted) return { failed: stopped };
     const publish = async (): Promise<StageResult> => {
+    if (signal?.aborted) return stopped;
     for (const d of strs(o.fix?.hook_refused)) reasons.push({ kind: "commit hook refused", detail: d, cause: "change" }); // a closure round's, known only after this reading was made (machine.ts)
     { const cu = issueAsks.length ? updateRepoCard({ repoDir: ctx.repoDir, runId: ctx.runId, baseSha: whole.baseSha, headSha: head, script: (() => { try { return readFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), "utf8"); } catch { return null; } })(), proof: proofRun, gauges, checks: (Array.isArray(o.verify?.checks) ? (o.verify!.checks as Obj[]) : []).map((c) => ({ name: String(c.name), cmd: String(c.cmd ?? ""), result: String(c.result) })), needs: needs.filter((n) => n !== UNREAD_SERVICE) }) : null; if (cu) ctx.emit("repo.card", "seal", { when: "written", wrote: cu.wrote, facts: cu.facts, setup: cu.setup, ...(cu.why ? { why: cu.why } : {}) }); } // REPO CARD: written at publish, once per run
     const wp = verdict3 === "VERIFIED" && commitWallEnabled() ? wpAll : { files: [], notes: wpAll.notes }, wallKept = verdict3 === "VERIFIED" && !commitWallEnabled() ? wpAll.files : []; // J2: off by default, the sealed copy, its hash and the rerun command stay in the run dir and the receipt for (const n of wp.notes) notProven.add(n); if (verdict3 === "NOT_PROVEN") for (const n of wpAll.clauseGap) notProven.add(n); // FC-VERIFIED-PR-WITHOUT-ITS-TEST: only on VERIFIED, after the receipt's head, tree and diff are fixed
@@ -1018,7 +1380,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const reproved = wallPub0 ? new RealBaseTestRunner().runEach(ctx.repoDir, wp.files.map((f) => ({ runner: f.runner as RunnerName, path: f.rel })), 2, true) : null, reprovedBad = reproved ? (await reproved).flatMap((r, i) => (r.pass === 1 ? [] : [wp.files[i]!.rel])) : [];
     for (const rel of reprovedBad) { notProven.add(`Wall test fails at its committed path: ${rel}`); reasons.push({ kind: "Wall test fails at its committed path", detail: rel, cause: "loki" }); } // held_by names this hold too: it is the one publish adds
     if (reprovedBad.length > 0 && !wallDone) { await g(ctx)(["update-ref", "HEAD", "HEAD^"]); await g(ctx)(["read-tree", "HEAD"]); } // drop the child: nothing unproven is published
-    const wallPub = wallPub0 && reprovedBad.length === 0, verdict: Verdict = reprovedBad.length > 0 ? "NOT_PROVEN" : verdict3;
+    const wallPub = wallPub0 && reprovedBad.length === 0; let verdict: Verdict = reprovedBad.length > 0 ? "NOT_PROVEN" : verdict3;
     for (const n of [...unusedNotes, ...named.notes]) notProven.add(n);
     for (const n of baseNotes) notProven.add(n); for (const n of droppedNotes) notProven.add(n);
     if (allLinesMet && proverWroteProof(o.implement)) for (const n of unfinished) notProven.add(`${n} (outside the acceptance lines, every one of which is met by a proof an independent session wrote; disclosed, does not cap)`); // #841
@@ -1105,7 +1467,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const read = ctx.cost.read(ctx.repoDir, iterIds), noModel = iterIds.length === 0 && (read.totalCount ?? 0) === 0 && noModelUsed(readEvents(join(ctx.runDir, "events.jsonl")), join(ctx.repoDir, ".loki")), cost = noModel ? { ...read, usd: 0 } : read, odd = storedOdd(cost.records); // no session and no call: it cost nothing
     for (const l of storyNotes({ runDir: storyDir, odd })) notProven.add(l); // the odd input count (the total is unchanged) and the rounds: read here, because a closure round writes its facts after the reading it is about
     if (iterIds.length === 0 && !noModel) notProven.add("cost not measured (no iteration ids recorded)");
-    if (cost.unmetered) notProven.add("cost unmetered (CLI invoker; recorded as 0)");
+    if (cost.unmetered) notProven.add("cost not measured for one or more CLI sessions");
     // ponytail: events.jsonl is supervisor-written and may lag the worker; the supervisor re-hashes at receipt.sealed if exactness matters
     const eventsPath = join(ctx.runDir, "events.jsonl");
     const wallFiles = Array.isArray(o.wall?.files) ? (o.wall.files as { path: string; sha256: string }[]) : [];
@@ -1116,7 +1478,11 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     const models = externalRun(o) ? null : policyStatement(policyInForce(ctx.provider, ctx.model), judgeOff() ? null : judgeModel(), readEvents(eventsPath));
 
     if (vLift.length > 0) for (const n of vLifted.notes) notProven.delete(n); // UNRUNNABLE-CHECK: a line that says a lifted check holds the label is replaced by its "could not run here" line
+    // Include the requested case in the signed receipt without repeating its comparison.
+    const prior = single && verdict === "VERIFIED" && (observed || process.env.LOKI_RECORD_PRIOR_TEST === "1")
+      ? await priorTests().then(cs => observed ? cs.filter(c => c.id === observed) : cs).catch(() => null) : null;
     const body: Omit<Receipt, "receipt_sha256" | "verification"> = {
+      ...(prior ? { prior_test: { schema: "loki.prior-test/1" as const, base_sha: ctx.baseSha, head_sha: head, tree, proof: maskProof(proofBlock(prior)) } } : {}),
       schema: "loki.v10.receipt/1",
       ...(vLift.length > 0 ? { could_not_run: vLift } : {}),
       ...(gatherMemo !== null || ledger.length > 0 ? { proof: maskProof(shows) } : {}), // the record of the last rule: which check the label rests on, or what each one lacks
@@ -1172,15 +1538,20 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...(models ? { model_policy: models } : {}), ...(pushRefused ? { push_refused: pushRefused } : {}),
       ...(supply.block ? { supply: supply.block } : {}), ...verifiedReceiptBlock(), // RW-03: present only under LOKI_VERIFIED=1, so every other receipt is byte-stable
       ...(tw.length ? { test_weakening: { findings: tw, held: weakeningHeldFiles(tw) } } : {}), ...(driftOn() && issueRows ? ((d) => { ctx.emit("drift.report", "seal", { decided: d?.decided_on_its_own.length ?? 0, differently: d?.done_differently.length ?? 0, missing: d?.asked_but_missing.length ?? 0, closing_table: d?.closing_table ?? "none" }); return d ? { drift: { ...d, ...(o.implement?.contract ? { contract: true } : {}) } } : {}; })(driftOf({ reply: str(o.implement?.final_reply) ?? "", asks: maskRows(issueRows as object[]) as never, scopeNotes: [...strs(o.commit?.scope_notes), ...strs(o.commit?.not_proven)] })) : {}), // E10 TEST WEAKENING and DRIFT: report only
-      ...(o.intake?.issue_preflight ? { issue_preflight: o.intake.issue_preflight } : {}), ...pinnedUpdatesBlock(o.implement), ...releaseNoteSkipBlock(o.implement), ...selfReviewReceiptBlock(o.implement), ...readingReceiptBlock(o.intake), ...releaseRefsReceiptBlock(o.implement), ...(o.implement?.scratch_cleanup ? { scratch_cleanup: o.implement.scratch_cleanup } : {}), ...(issueSt ? { issue_acceptance: maskRows(issueRows as object[]), issue_acceptance_source: listed.length ? "issue" : fallbackLines(o.plan, o.intake).source, issue_acceptance_judge: byRule ? "count of Loki-run checks" : "model reading (no proof run)" } : {}), ...(proofRun ? { proof_rerun: { exit: proofRun.exit, seconds: proofRun.seconds, proved: proofRun.proved, failed: proofRun.failed, stopped: proofRun.stopped, left: proofRun.left, script_chars: proofRun.script_chars, tail: receiptTail(proofRun.tail), ...(proofRun.reused ? { reused: true as const, ...(proofRun.measured_at ? { measured_at: proofRun.measured_at } : {}) } : {}) } } : {}), ...(proofBase ? { proof_base: { available: proofBase.available, ...(proofBase.why ? { why: proofBase.why } : {}), seconds: proofBase.seconds, ...(proofBase.cached ? { cached: true } : {}), base_checks: proofBase.base_checks, base_proved: proofBase.base_proved, passing: proofBase.head_proved, also_pass_on_base: proofBase.same_total, lines_with_no_check_of_the_change: baseEmpty, cap: proofBaseCapOn() } } : {}), ...(lineCheck ? { issue_acceptance_check: { model: lineCheck.model, outcome: lineCheck.outcome, usd: lineCheck.usd, calls: lineCheck.calls, ...(lineCheck.votes !== undefined ? { votes: lineCheck.votes } : {}), input_chars: lineCheck.input_chars, diff_cut: lineCheck.diff_cut, diff_truncated: lineCheck.diff_truncated } } : {}), ...(namedOpen.length ? { named_unchanged: namedOpen.map((s) => ({ symbol: s.symbol, path: s.path, line: s.line, reason: s.why })) } : {}), ...specReceiptBlock(process.env), ...triageReceiptBlock(o.intake), ...unitSpecReceiptBlock(process.env), ...intentRevisionsBlock(ctx.intentRevisions), ...seededCorpusBlock(), ...sealAccuracyBlock(rawDiff.filter((_, i) => i % 2 === 1), checks, ctx.model), ...contextCoverageBlock(o.implement, rawDiff, ctx.repoDir), ...attemptsReceiptBlock(o.implement), ...envCardReceiptBlock(ctx.runDir), ...proveReceiptBlock(o), // Q1 ENV CARD and PROVE: each only when built // GAME10-03; L022 context recall and precision
+      ...(o.intake?.issue_preflight ? { issue_preflight: o.intake.issue_preflight } : {}), ...pinnedUpdatesBlock(o.implement), ...releaseNoteSkipBlock(o.implement), ...selfReviewReceiptBlock(o.implement), ...readingReceiptBlock(o.intake), ...releaseRefsReceiptBlock(o.implement), ...(o.implement?.scratch_cleanup ? { scratch_cleanup: o.implement.scratch_cleanup } : {}), ...(issueSt ? { issue_acceptance: maskRows(issueRows as object[]), issue_acceptance_source: o.intake?.spec_sha256 ? "spec" : listed.length ? "issue" : fallbackLines(o.plan, o.intake).source, issue_acceptance_judge: byRule || sole ? "count of Loki-run checks" : "model reading (no proof run)" } : {}), ...(proofRun ? { proof_rerun: { exit: proofRun.exit, seconds: proofRun.seconds, proved: proofRun.proved, failed: proofRun.failed, stopped: proofRun.stopped, left: proofRun.left, script_chars: proofRun.script_chars, tail: receiptTail(proofRun.tail), ...(proofRun.reused ? { reused: true as const, ...(proofRun.measured_at ? { measured_at: proofRun.measured_at } : {}) } : {}) } } : {}), ...(proofBase ? { proof_base: { available: proofBase.available, ...(proofBase.why ? { why: proofBase.why } : {}), seconds: proofBase.seconds, ...(proofBase.cached ? { cached: true } : {}), base_checks: proofBase.base_checks, base_proved: proofBase.base_proved, passing: proofBase.head_proved, also_pass_on_base: proofBase.same_total, lines_with_no_check_of_the_change: baseEmpty, cap: proofBaseCapOn() } } : {}), ...(lineCheck ? { issue_acceptance_check: { model: lineCheck.model, outcome: lineCheck.outcome, usd: lineCheck.usd, calls: lineCheck.calls, ...(lineCheck.votes !== undefined ? { votes: lineCheck.votes } : {}), input_chars: lineCheck.input_chars, diff_cut: lineCheck.diff_cut, diff_truncated: lineCheck.diff_truncated } } : {}), ...(namedOpen.length ? { named_unchanged: namedOpen.map((s) => ({ symbol: s.symbol, path: s.path, line: s.line, reason: s.why })) } : {}), ...specReceiptBlock(process.env), ...triageReceiptBlock(o.intake), ...unitSpecReceiptBlock(process.env), ...intentRevisionsBlock(ctx.intentRevisions), ...seededCorpusBlock(), ...sealAccuracyBlock(rawDiff.filter((_, i) => i % 2 === 1), checks, ctx.model), ...contextCoverageBlock(o.implement, rawDiff, ctx.repoDir), ...attemptsReceiptBlock(o.implement), ...envCardReceiptBlock(ctx.runDir), ...proveReceiptBlock(o), // Q1 ENV CARD and PROVE: each only when built // GAME10-03; L022 context recall and precision
     };
 
     for (const l of sealContract(ctx.repoDir, body, rawDiff, checks, process.env, o.intake?.contract_snapshot as ContractSnapshot | undefined)) notProven.add(l); // D65-SPEC: additive receipt.contract, LOKI_CONTRACT=1 only
+    if (signal?.aborted) return stopped;
     // Sign first so a failed key lands in NOT PROVEN before hashing.
     body.not_proven = [...notProven]; const na = [...new Set([...deepG.notSelected, ...strs(o.verify?.not_applicable)])]; if (na.length) body.not_applicable = na;
     let hash = receiptSha256(body);
     const sig = signReceipt(ctx.runId, hash);
     if (!sig.jwt) {
+      if (observed && verdict === "VERIFIED") {
+        verdict = body.verdict = "NOT_PROVEN";
+        body.held_by = [{ kind: "open note", cause: "loki", detail: SIGNING_UNAVAILABLE }];
+      }
       body.not_proven = [...notProven, SIGNING_UNAVAILABLE];
       hash = receiptSha256(body);
     }
@@ -1193,7 +1564,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
 
     recordRun(process.env, ctx.repoDir, ranModel(o.implement, ctx.model, o.fix), verdict, cost.usd, cost.unmetered === true, totalS, undefined, { runDir: ctx.runDir, runId: ctx.runId }); try { hooks.sealed?.(ctx.runDir, JSON.parse(JSON.stringify(receipt), (_k, v) => (v && typeof v === "object" ? Object.freeze(v) : v))); } catch (e) { process.stderr.write(`ai-bom skipped: ${(e as Error).message}\n`); }
     const signed = sig.jwt !== null, modelsLine = models ? policyPrLine(models) : null;
-    const data = { ...(wallPub ? { wall_published: { files: wp.files.map((f) => f.rel), cmds: [...new Set(wp.files.map((f) => f.cmd))] } } : {}), ...(wallKept.length ? { wall_kept: { files: wallKept.map((f) => f.rel), sha256: wallKept.map((f) => createHash("sha256").update(f.bytes).digest("hex")), cmds: [...new Set(wallKept.map((f) => f.cmd))], sealed_dir: sealedWallDir(ctx.runDir) } } : {}), receipt_path: path, receipt_sha256: hash, signed, kid: sig.kid, verdict, not_proven: receipt.not_proven, ...(issueSt ? { issue_acceptance: issueSt.map((s, i) => ({ line: s.line, status: s.status, checks: proofRun?.lines[String(i + 1)]?.proved ?? (typeof (s as { test?: unknown }).test === "string" ? 1 : 0), ...(typeof (s as { code?: unknown }).code === "string" ? { code: (s as { code?: string }).code, test: (s as { test?: string }).test ?? null } : {}), ...("reason" in s && typeof s.reason === "string" && s.reason ? { reason: maskOutbound(s.reason) } : {}) })), issue_acceptance_source: listed.length ? "issue" : fallbackLines(o.plan, o.intake).source } : {}), ...(receipt.context ? { context: receipt.context } : {}), ...(mp ? { mutation_line: mp.line } : {}), ...(modelsLine ? { route_line: modelsLine } : {}), ...storyFacts({ runDir: storyDir, held: flagSplit.held, notes: xr?.notes, places: xr?.places, asked, odd }) };
+    const data = { ...(wallPub ? { wall_published: { files: wp.files.map((f) => f.rel), cmds: [...new Set(wp.files.map((f) => f.cmd))] } } : {}), ...(wallKept.length ? { wall_kept: { files: wallKept.map((f) => f.rel), sha256: wallKept.map((f) => createHash("sha256").update(f.bytes).digest("hex")), cmds: [...new Set(wallKept.map((f) => f.cmd))], sealed_dir: sealedWallDir(ctx.runDir) } } : {}), receipt_path: path, receipt_sha256: hash, signed, kid: sig.kid, verdict, not_proven: receipt.not_proven, ...(issueSt ? { issue_acceptance: issueSt.map((s, i) => ({ line: s.line, status: s.status, checks: proofRun?.lines[String(i + 1)]?.proved ?? (typeof (s as { test?: unknown }).test === "string" ? 1 : 0), ...(typeof (s as { code?: unknown }).code === "string" ? { code: (s as { code?: string }).code, test: (s as { test?: string }).test ?? null } : {}), ...("reason" in s && typeof s.reason === "string" && s.reason ? { reason: maskOutbound(s.reason) } : {}) })), issue_acceptance_source: o.intake?.spec_sha256 ? "spec" : listed.length ? "issue" : fallbackLines(o.plan, o.intake).source } : {}), ...(receipt.context ? { context: receipt.context } : {}), ...(mp ? { mutation_line: mp.line } : {}), ...(modelsLine ? { route_line: modelsLine } : {}), ...storyFacts({ runDir: storyDir, held: flagSplit.held, notes: xr?.notes, places: xr?.places, asked, odd }) };
     try { recordRunVerdict(ctx.repoDir, ctx.runId, verdict); } catch { /* memory is best-effort */ }
     // v11.7 LESSONS: after the receipt files are final, outside the receipt body (receipt_sha256 is unchanged). Cited only when signed.
     if (process.env["LOKI_AUTO_LEARN_PR"] !== "0") { try { appendReceiptFact(ctx.repoDir, { runId: ctx.runId, verdict, receiptSha256: signed ? hash : null, title: str(ctx.outputs().intake?.title) ?? `run ${ctx.runId}`, headSha: receipt.head_sha, receipt, task: str(o.intake?.task) }); } catch { /* memory is best-effort */ } }

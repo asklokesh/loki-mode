@@ -27,7 +27,7 @@ const dec = await import(join(CP, "server/routes/decisions.ts"));
 const { computeReceiptHash } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
 const { actorStore } = await import(join(CP, "server/actor.ts"));
-const { Hono } = await import("hono");
+const { Hono } = await import(Bun.resolveSync("hono", CP));
 
 const out: string[] = [];
 const leg = (name: string, f: () => void | Promise<void>) => Promise.resolve().then(f).then(() => out.push(`PASS ${name}`), (e: Error) => out.push(`FAIL ${name}: ${e.message}`));

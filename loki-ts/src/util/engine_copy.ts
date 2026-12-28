@@ -29,7 +29,7 @@ export async function startsRun(argv: readonly string[]): Promise<boolean> {
 
 const sha = (file: string): string => createHash("sha256").update(readFileSync(file)).digest("hex").slice(0, 16);
 /** The entry is the one asked for and every part it was built with is there: the entry carries one hash over them (scripts/build.ts). */
-function wholeBundle(root: string, hash: string): boolean {
+export function wholeBundle(root: string, hash: string): boolean {
   const entry = join(root, BUNDLE), dist = dirname(entry);
   if (sha(entry) !== hash) return false;
   const want = /^\/\/ parts ([0-9a-f]{64})$/m.exec(readFileSync(entry, "utf8"))?.[1];

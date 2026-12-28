@@ -1,4 +1,5 @@
 // loki-ts/src/engine10/stages/intake.ts -- E-04 Intake (ENGINE.md section 4). Deterministic: dirty-tree refusal, branch creation, .git/info/exclude, the issue already-done check, repo map / test map build, plus one cached Project Model discovery session (EL-W1-01). No PRD. Task arrives as literal text (LOKI_E10_TASK_TEXT) or issue.json (LOKI_E10_ISSUE_JSON, default <runDir>/issue.json); outputs task text, title, repo, resumed for later stages.
+import { validOrderContext } from "../../util/context_pack.ts";
 import { askedSha } from "../../util/work_record.ts";
 import { clipWords, stderrIsTty, taskTitle } from "../../util/term_width.ts"; import { readJudgedSize, SPLIT_PART_ENV } from "../sizing.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,12 +13,11 @@ import { hooks } from "../hooks.ts"; import { judgeModel, judgeOff } from "../..
 import { snapshotContract } from "../../features/contract.ts";
 import { intakeBaseMerge, intakeMergeSource, intakePrBase, lazyZeroBaseline, stackedOnLokiRun, startFromRefusal, unmergedEvidence, unmergedEvidenceNote } from "../../util/base_guard.ts";
 import { ignoreSnapshot } from "../../util/check_result.ts"; import { intakeProjectModel } from "../../project_model/discover.ts"; import { INSTALL_CAP_MS, intakeDeps, type DepsTiming, type IntakeTiming } from "../../project_model/install.ts"; import { sha256 } from "./seal.ts"; import { splitDirty, untrackedAtIntake, snapshotUntracked } from "../../e10ext/preexisting_dirty.ts";
-import { issueAcceptance } from "../../util/intent_card.ts"; import { fullSpecText } from "../../util/spec_file.ts"; import { safeGit } from "../../util/safe_git.ts"; import { hiddenRunnerConfigs } from "../../features/runner_config.ts"; import { baseOnDemandOn, multiPackageRepo, baselineCmdS, BASELINE_CMD_TIMEOUT_S, ensureProfile, intakeBudgetNote, intakeCapS, readinessNotice, writeBaselineRecord, repoReadiness, SUITE_BASELINE_BUDGET_S } from "../../runner/repo_profile.ts";
+import { issueAcceptance } from "../../util/intent_card.ts"; import { fullSpecText, specRequest, specSnapshot } from "../../util/spec_file.ts"; import { safeGit } from "../../util/safe_git.ts"; import { hiddenRunnerConfigs } from "../../features/runner_config.ts"; import { baseOnDemandOn, multiPackageRepo, baselineCmdS, BASELINE_CMD_TIMEOUT_S, ensureProfile, intakeBudgetNote, intakeCapS, readinessNotice, writeBaselineRecord, repoReadiness, SUITE_BASELINE_BUDGET_S } from "../../runner/repo_profile.ts";
 import { GUIDE_FILES, snapshotGuides } from "../../project_model/guides.ts"; import { filesAtRef, instructionRef, KNOW_DIR } from "../../e10ext/knowledge_facts.ts"; import { verifyCommandRows } from "../../project_model/package_suite.ts"; import { untestableReason } from "../testmap.ts";
 import { triageOfTask } from "../../features/triage.ts";
 import { confirmPreflightStop, preflightOverturnLine, readPreflight, type PreflightReport } from "../../features/issue_preflight.ts";
 export interface IntakeOptions { taskText?: string; issueJsonPath?: string; }
-interface IssueFields { state: string | null }
 function git(repoDir: string, args: string[]): string { return safeGit(repoDir, args).trim(); }
 /** Tracked-only dirty check: untracked files never block Intake. */
 function dirtyTrackedFiles(repoDir: string): string[] {
@@ -40,16 +40,12 @@ export function excludeLokiDir(repoDir: string): void {
   mkdirSync(dirname(path), { recursive: true }); const sep = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
   appendFileSync(path, `${sep}${add.join("\n")}\n`);
 }
-function loadIssue(path: string): IssueFields {
-  const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-  return { state: typeof raw.state === "string" ? raw.state.toLowerCase() : null };
-}
 /** The person asked for the build whatever is there (--fresh): nothing that says "already done" ends the run before it. */
 const buildAnyway = (env: NodeJS.ProcessEnv = process.env): boolean => env.LOKI_E10_ALREADY_DONE_CHECK === "0";
 /** The already-there reader runs for issue tasks (an issue can be stale) and when LOKI_E10_ALREADY_DONE_CHECK=1; =0 never (a person who asked to build it anyway), nor with no model to judge what it finds. A direct task skips it: the implement session already answers LOKI_ALREADY_DONE with file:line evidence, so the outcome stays reachable without a second session (h2h 2026-11-01: 20 of 48 runs paid for it, none was already done). */
 export const alreadyDoneCheckOn = (source: "text" | "issue", env: NodeJS.ProcessEnv = process.env): boolean => !buildAnyway(env) && !judgeOff(env) && judgeModel(env) !== null && ((source === "issue" && !env[SPLIT_PART_ENV]) || env.LOKI_E10_ALREADY_DONE_CHECK === "1"); // #827: a part of a split or a program (its issue file is the driver's, never a stale issue) asks no separate already-done session; its implement session still answers LOKI_ALREADY_DONE
 /** True only on a deterministic, positive signal: a false negative (state unknown) must never claim already-done. */
-function isAlreadyDone(issue: IssueFields): boolean { return issue.state === "closed"; } // gh 2.105.0 reports no merged flag on closedByPullRequestsReferences, so the issue state is the only signal here (loki-mode#723); the preflight stop checks the merged pull request itself
+function isAlreadyDone(state: unknown): boolean { return typeof state === "string" && state.toLowerCase() === "closed"; } // gh 2.105.0 reports no merged flag on closedByPullRequestsReferences, so the issue state is the only signal here (loki-mode#723); the preflight stop checks the merged pull request itself
 export async function runIntake(ctx: RunContext, signal: AbortSignal, opts: IntakeOptions = {}): Promise<StageResult> {
   const t0 = Date.now(); if (signal.aborted) return { status: "failed", data: {}, reason: "aborted before intake started" };
   const { blocking: dirty, preexisting } = splitDirty(ctx.repoDir, dirtyTrackedFiles(ctx.repoDir));
@@ -66,32 +62,44 @@ export async function runIntake(ctx: RunContext, signal: AbortSignal, opts: Inta
   const issueJsonPath = opts.issueJsonPath ?? process.env.LOKI_E10_ISSUE_JSON ?? join(ctx.runDir, "issue.json");
   const taskText = opts.taskText ?? process.env.LOKI_E10_TASK_TEXT;
   let source: "text" | "issue"; let taskSha256: string;
-  let task = taskText ?? "";
+  let task = taskText ?? "", asked: { asked_sha256?: string; has_order_context?: true } = {};
   let alreadySatisfied = false;
   let preflight: PreflightReport | null = null; // issue intake preflight (features/issue_preflight.ts): the supervisor's gh and git report, read back from the run dir
   if (existsSync(issueJsonPath)) {
+    if (process.env.LOKI_E10_SPEC_SHA256) return { status: "failed", data: {}, reason: "Conflicting specification and issue inputs." };
     source = "issue";
     const raw = readFileSync(issueJsonPath, "utf8");
     taskSha256 = sha256(raw);
-    const i = JSON.parse(raw) as { title?: unknown; body?: unknown; repo?: unknown; number?: unknown };
+    const i = JSON.parse(raw) as { title?: unknown; body?: unknown; repo?: unknown; number?: unknown; state?: unknown; order_context?: unknown };
+    // Read both identities from the same snapshot. Only title and body are the customer's words.
+    asked = { asked_sha256: askedSha(`${String(i.title ?? "")}\n\n${String(i.body ?? "")}`) };
+    if (process.env[SPLIT_PART_ENV] === "1" && i.order_context !== undefined) {
+      if (!validOrderContext(i.order_context, i.title)) return { status: "failed", data: {}, reason: "invalid order context in the part's issue" };
+      asked.has_order_context = true;
+    }
     task = [i.title, i.body].filter((x) => typeof x === "string" && x !== "").join("\n\n");
     const recorded = readPreflight(ctx.runDir); preflight = confirmPreflightStop(recorded, ctx.repoDir, baseSha); const overturned = preflightOverturnLine(recorded, preflight); if (overturned) process.stderr.write(`${overturned}\n`); if (preflight) ctx.emit("issue.preflight", "intake", { issue: preflight.issue, calls: preflight.calls, seconds: preflight.seconds, prior_art: preflight.prior_art.length, covering_open: preflight.prior_art.filter((r) => r.kind === "pr" && r.state === "OPEN" && r.closes === "yes").map((r) => r.number), unknown: preflight.unknown.length, stop: preflight.stop?.kind ?? null });
-    alreadySatisfied = (isAlreadyDone(loadIssue(issueJsonPath)) && !buildAnyway()) || preflight?.stop !== undefined; // a merged pull request that closes the issue and is on this base stops the run with its evidence
+    alreadySatisfied = (isAlreadyDone(i.state) && !buildAnyway()) || preflight?.stop !== undefined; // a merged pull request that closes the issue and is on this base stops the run with its evidence
   } else if (taskText !== undefined) {
     source = "text";
     taskSha256 = sha256(taskText);
   } else {
     return { status: "failed", data: {}, reason: "no task text and no issue.json: nothing to intake" };
   }
+  // Preserve the original task hash. The spec digest is a separate receipt field.
+  const specHash = process.env.LOKI_E10_SPEC_SHA256;
+  const spec = specHash && process.env.LOKI_E10_SPEC_PATH ? specSnapshot(ctx.runDir, specHash) : null;
+  if ((specHash || process.env.LOKI_E10_SPEC_PATH) && !spec)
+    return { status: "failed", data: {}, reason: "The frozen specification is missing or changed." };
+  task = specRequest(task, spec);
   const origin = readOriginUrl(ctx.repoDir);
   // resumed is constant false: the engine has no resume.
   const evidence = hooks.runtimeEvidence?.(task) ?? null; // GAME10-08a: pasted traces, request/response pairs and tracker URLs, recorded with a content hash; data only, never run
-  const asks = source === "issue" || workRoadOn() ? issueAcceptance(source === "text" ? fullSpecText(task) : task) : []; // BIG-SPEC: a spec given as its file has its acceptance lines read from the whole file, not the head the task carries // RW-02 ONE ROAD: a text task on the work road has its own acceptance list read the same way // Q1 ISSUE-ACCEPTANCE: the issue's own acceptance list, verbatim (util/intent_card.ts); absent when it has none, so other runs keep their keys
+  const asks = spec ? spec.criteria : source === "issue" || workRoadOn() ? issueAcceptance(source === "text" ? fullSpecText(task) : task) : []; // BIG-SPEC: a spec given as its file has its acceptance lines read from the whole file, not the head the task carries // RW-02 ONE ROAD: a text task on the work road has its own acceptance list read the same way // Q1 ISSUE-ACCEPTANCE: the issue's own acceptance list, verbatim (util/intent_card.ts); absent when it has none, so other runs keep their keys
   const cont = existsSync(join(ctx.runDir, "continue.json")) ? await import("../../commands/issues_run.ts").then((m) => { const c = m.readContinue(ctx.runDir); return c ? { c, block: m.continueTaskBlock(c) } : null; }) : null; // #687: a continued draft; its holds join the request as the work
   if (existsSync(join(ctx.runDir, "continue.json")) && (!cont || cont.c.base_sha !== baseSha)) return { status: "failed", data: {}, reason: cont ? `continue: the run started at ${baseSha.slice(0, 12)}, not at the draft's base ${cont.c.base_sha.slice(0, 12)}` : "continue: continue.json is unreadable; nothing was changed" };
   if (cont) task += cont.block;
-  const asked = source === "issue" ? ((): { asked_sha256?: string } => { try { const i = JSON.parse(readFileSync(issueJsonPath, "utf8")) as { title?: unknown; body?: unknown }; return { asked_sha256: askedSha(`${String(i.title ?? "")}\n\n${String(i.body ?? "")}`) }; } catch { return {}; } })() : {}; // the person's own words, so a later start sees an edit of them and nothing else
-  const common = { ...(startBranch ? { start_branch: startBranch } : {}), ...intakePrBase(ctx.repoDir, process.env, startBranch, startFrom !== null), ...intakeMergeSource(ctx.repoDir), ...(preflight ? { issue_preflight: preflight } : {}), ...(asks.length ? { issue_acceptance: asks } : {}), ...(evidence ? { runtime_evidence: evidence } : {}), ...(stacked ? { stacked_loki_skip: stacked } : {}), ...asked, task, ...(cont ? { continued_from: { pr_url: cont.c.pr_url, branch: cont.c.branch, head_sha: cont.c.head_sha, holds: cont.c.holds.length, ...(cont.c.for_person?.length ? { for_person: cont.c.for_person } : {}), ...(cont.c.continues ? { continues: { run_id: cont.c.continues.run_id, lines_met: cont.c.continues.lines_met, lines_total: cont.c.continues.lines_total, findings: cont.c.continues.findings, fix_run: cont.c.continues.fix_run, proof_reused: !!cont.c.continues.proof } } : {}) } } : {}), ...(source === "issue" ? { title: clipWords(task.split("\n")[0]!.trim(), 72) /* E1: cut at a word with "...", never mid-word; the full task stays in data.task */ } : ((mt) => ({ title: taskTitle(task, mt), title_source: mt ? "model" : "task" }))(readJudgedSize(ctx.runDir)?.title)) /* CLEAN-TITLE: a text task gets the title the intake judge wrote (or its first clause); the full task stays in data.task */, repo: githubRepoFromUrl(origin) ?? origin, resumed: false, contract_snapshot: snapshotContract(ctx.repoDir), preexisting_untracked: untrackedAtIntake(ctx.repoDir), preexisting_untracked_blobs: snapshotUntracked(ctx.repoDir), ...(Object.keys(preexisting).length > 0 ? { preexisting_dirty: preexisting } : {}) };
+  const common = { ...(spec ? { spec_sha256: spec.sha256, spec_path: process.env.LOKI_E10_SPEC_PATH } : {}), ...(startBranch ? { start_branch: startBranch } : {}), ...intakePrBase(ctx.repoDir, process.env, startBranch, startFrom !== null), ...intakeMergeSource(ctx.repoDir), ...(preflight ? { issue_preflight: preflight } : {}), ...(asks.length ? { issue_acceptance: asks } : {}), ...(evidence ? { runtime_evidence: evidence } : {}), ...(stacked ? { stacked_loki_skip: stacked } : {}), ...asked, task, ...(cont ? { continued_from: { pr_url: cont.c.pr_url, branch: cont.c.branch, head_sha: cont.c.head_sha, holds: cont.c.holds.length, ...(cont.c.for_person?.length ? { for_person: cont.c.for_person } : {}), ...(cont.c.continues ? { continues: { run_id: cont.c.continues.run_id, lines_met: cont.c.continues.lines_met, lines_total: cont.c.continues.lines_total, findings: cont.c.continues.findings, fix_run: cont.c.continues.fix_run, proof_reused: !!cont.c.continues.proof } } : {}) } } : {}), ...(source === "issue" ? { title: clipWords(task.split("\n")[0]!.trim(), 72) /* E1: cut at a word with "...", never mid-word; the full task stays in data.task */ } : ((mt) => ({ title: taskTitle(task, mt), title_source: mt ? "model" : "task" }))(readJudgedSize(ctx.runDir)?.title)) /* CLEAN-TITLE: a text task gets the title the intake judge wrote (or its first clause); the full task stays in data.task */, repo: githubRepoFromUrl(origin) ?? origin, resumed: false, contract_snapshot: snapshotContract(ctx.repoDir), preexisting_untracked: untrackedAtIntake(ctx.repoDir), preexisting_untracked_blobs: snapshotUntracked(ctx.repoDir), ...(Object.keys(preexisting).length > 0 ? { preexisting_dirty: preexisting } : {}) };
   if (alreadySatisfied) {
     // Deterministic exit: no repo/test map needed, and never a session/LLM call.
     return { status: "completed", data: { ...common, ignore_snapshot: ignoreSnapshot(ctx.repoDir), task_sha256: taskSha256, source, base_sha: baseSha, tree, branch: ctx.branch, already_satisfied: true, ...(preflight?.stop ? { evidence: preflight.stop.evidence, covered_by_pr: preflight.stop.pr } : {}) } };

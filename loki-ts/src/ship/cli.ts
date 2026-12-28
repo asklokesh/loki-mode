@@ -3,6 +3,7 @@
 // `journeys` and `deliver`.
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { ROLLBACK_ACTION, ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { originRepo } from "../integrations/delivery.ts";
 import { sendShip } from "../trace/send.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
@@ -11,15 +12,15 @@ import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
 import { liveUrl, type AfterDeploy } from "./after_deploy.ts";
 import { deliveryOf, headChecks, localDeps, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
-import { ended, mayBeArmed, readRecords, step } from "./deliver.ts";
-import { checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
+import { ended, mayBeArmed, readRecords, step, UNREADABLE_DELIVERIES } from "./deliver.ts";
+import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
-import { createDatabase } from "./database.ts";
-import { acceptHeld, actAt, baseOf, linesFor, moveTo, placeOf, prepare, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
-import { HOLD_CLASSES, holdsOf, holdStates, NO_ENGINEERS, waitingFor, approversOf, type HoldClass } from "./holds.ts";
+import { createDatabase, rebindDatabase } from "./database.ts";
+import { phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place } from "./environments.ts";
+import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
-import { deployProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
+import { deployProgram, planProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { repoId } from "../util/repo_record.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
@@ -33,24 +34,35 @@ const HELP = `loki deploy: moving a proven build to production
   loki deploy to <environment> --target T [--commit C] [--by NAME]    Move a build there. Preview takes any build; staging needs it healthy on
                                                           preview; production needs VERIFIED, healthy on staging, a yes, and every hold answered
   loki deploy plan [environment] [--target T] [--commit C] [--json]     What a deploy would change, and nothing else: no record, no yes, nothing stored
-  loki deploy yes --target T --environment E [--commit C] --by NAME [--via TEXT]     Say yes to a target (production: to one build); --via
+  loki deploy yes --target T --environment E [--commit C] --by NAME [--sha256 DIGEST] [--via TEXT]     Say yes to the reviewed target and optional build. --via
                                                           says where it was said (for example slack:U123) and needs --by to be a named approver
-  loki deploy program <id> --target T --environment E [--by NAME] [--json]     A change across repositories: every step in its order. When one fails, the
+  loki deploy yes --target T --environment preview --preview-writes --sha256 DIGEST --by NAME
+                                                          Trust the exact local fixture and checks reviewed in the target configuration
+  loki deploy program <id> --plan --target T --environment E [--sha256 DIGEST] [--json]     Review signed order, owners and local holds offline.
+                                                          Exit 0 means local checks passed only. Nothing moves or acquires authorization.
+  loki deploy program <id> --target T --environment E [--by NAME] [--sha256 DIGEST] [--json]     A change across repositories: every step in its order. When one fails, the
                                                           ones that moved are taken back in reverse; when its new build is held, they stay
                                                           until a person accepts it (then run this again) or takes the change back
-  loki deploy program <id> --rollback --target T --environment E --by NAME --reason TEXT     Take back every step that is there, in reverse order
+  loki deploy program <id> --rollback --target T --environment E --by NAME --reason TEXT [--sha256 DIGEST]     Try to restore each eligible build in reverse order. A failure can stop the rollback early.
+                                                          For all program commands, --sha256 pins the reviewed composite_sha256
+                                                          --require-workspace-digest refuses a workspace without this pin
   loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
   loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
   loki deploy accept --target T --environment E --by NAME --reason TEXT     Take a build that is held there, when it answers
   loki deploy secrets form|set|list|remove|run            Values a step needs, kept outside every agent session
+  loki deploy database rebind --target T --environment E --id DB --commit FULL_SHA --sha256 DIGEST --by NAME
+                                                          Confirm an existing local rehearsal database against a signed migration and healthy baseline
   loki deploy database create --target T --environment E --by NAME
-  loki deploy rollback --target T --environment E --by NAME --reason TEXT     Take the last deploy back, code and data
-  loki deploy incident --commit C --link URL --by NAME    Link an incident to the build that caused it
+  loki deploy rollback --target T --environment E --by NAME --reason TEXT [--classification policy|defect|unknown]
+      ${ROLLBACK_ACTION}.
+      ${ROLLBACK_LIMITS}
+      Classification defaults to unknown.
+  loki deploy incident --commit C --link URL --by NAME [--target T]    Link an incident to a build
   loki deploy history [--target T] [--json]               Every deploy, check and rollback
   loki deploy watch <target> [--on | --off]               Say what looking after this app is doing now, or turn it on or off (asks the Hub); --sha256 says yes to a job file you read
 
 Targets, approvers and the allow list are in .loki/policies.json under "production" (docs/DEPLOYMENT.md).
-${NO_ENGINEERS}
+${HOLD_NOTICE}
 `;
 const SECRETS_HELP = `loki deploy secrets: values kept outside every agent session
 
@@ -66,15 +78,17 @@ Steps: ${STEPS.join(", ")}. A production secret needs --expires, at most 24h, an
 const MERGE_HELP = `loki merge policy: which VERIFIED changes may merge without a reviewer
 
   loki merge policy [--json]                  Each kind, whether it may merge alone, and the record behind it
-  loki merge policy allow KIND... --by NAME   Allow kinds (${CATEGORIES.join(", ")})
-  loki merge policy take-back KIND --by NAME  That kind needs a reviewer again
-  loki merge policy none --by NAME            Every kind needs a reviewer again
+  loki merge policy allow KIND... --by NAME [--github-app-id N]   Allow kinds (${CATEGORIES.join(", ")})
+  loki merge policy take-back KIND --by NAME [--json]  That kind needs a reviewer again
+  loki merge policy none --by NAME [--json]            Every kind needs a reviewer again
+    ok reports the policy change. reach_complete reports whether all known requests were reached. Either failure exits 1.
   loki merge policy log [--json]              Who allowed or took back what, and why
   loki merge policy check [--base B] [--head H | --pr N] [--post]    Exit 0: may merge without a reviewer; 1: needs one, and why. --post reports it on the commit
-  loki merge policy rule [--branch main]      The GitHub branch rule that makes the code host enforce it
+  loki merge policy rule [--branch main] [--github-app-id N]       Preview the GitHub ruleset
 
 The bar: of the newest ${EARN_BAR.window} settled changes of a kind by Loki here, ${EARN_BAR.kept} reviewed or checked and stood, and none taken back.
-Loki does not merge: your branch rule does. With delivery on (loki deliver on), Loki reports the status on its pull requests itself; check --post is for a repository with delivery off. ${NO_ENGINEERS}
+Unattended delivery requires the same positive GitHub App ID on the signed allow and every matching active status rule.
+The host enforces the sender. Use check --post only for a manual report with delivery off. ${HOLD_NOTICE}
 `;
 
 interface Args { words: string[]; get(name: string): string | null; all(name: string): string[]; has(name: string): boolean; rest: string[]; bad: string | null }
@@ -95,7 +109,10 @@ function argsOf(argv: readonly string[], known: readonly string[]): Args {
       continue;
     }
     const [name, inline] = a.includes("=") ? [a.slice(0, a.indexOf("=")), a.slice(a.indexOf("=") + 1)] : [a, null];
-    if (SWITCHES.has(name)) flags.set(name, ["1"]);
+    const flag = name === "--plan" || name === "--preview-writes" || name === "--merge-only" || name === "--require-workspace-digest";
+    if (flag && known.includes(name) && inline === null) flags.set(name, ["1"]);
+    else if (SWITCHES.has(name)) flags.set(name, ["1"]);
+    else if (flag) bad ??= `unexpected option ${a}`;
     else if (!known.includes(name)) bad ??= `unknown option ${name}`;
     else {
       const v = inline ?? argv[++i];
@@ -153,7 +170,14 @@ const short = (c: string | null): string => (c ? c.slice(0, 12) : "nothing");
 
 function environmentsCmd(p: Place, a: Args): number {
   const now = standings(p.lines);
-  const rows = p.policy.targets.flatMap((t) => t.environments.map((e) => now.find((s) => s.target === t.name && s.environment === e) ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal", database: null }));
+  const rows = p.policy.targets.flatMap((t) => t.environments.map((e) => {
+    const last = now.find((s) => s.target === t.name && s.environment === e);
+    const current = last?.commit ? atSetup(p.lines, t, last) : null;
+    const lost = t.provider === "rehearsal" && current !== false && last?.state !== "unknown" && !rehearsalMatches(p, { target: t.name, environment: e }, last, false);
+    return { ...(last ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal", database: null }),
+      ...(lost ? { state: "unknown", healthy: false, problem: REHEARSAL_CHANGED } : {}),
+      current_target: current, database_status: databaseStatus(p.lines, t, e) };
+  }));
   if (a.has("--json")) {
     out(JSON.stringify({ targets: rows, team: p.policy.team }));
     return 0;
@@ -161,7 +185,10 @@ function environmentsCmd(p: Place, a: Args): number {
   if (!rows.length) out("No target is set up. List one under production.targets in .loki/policies.json (docs/DEPLOYMENT.md).");
   for (const r of rows) {
     const label = r.commit === null ? "" : r.verified ? ", VERIFIED build" : `, ${r.environment === "preview" ? UNPROVEN : "unproven build"}`;
-    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${r.state}${r.healthy ? ", answers" : ", not seen to answer"}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal: nothing leaves this machine)" : ""}${r.database ? `, database ${r.database}` : ""}${r.url ? ` ${r.url}` : ""}`);
+    const state = r.current_target === false ? "historical record only, target changed or unknown" : `${r.state}${r.healthy ? ", answers" : ", not seen to answer"}`;
+    const db = r.database_status ? `, database${r.database ? ` ${r.database}` : ""} (${r.database_status.replace("_", " ")})` : "";
+    if (r.problem) { out(`${r.target} ${r.environment}: last recorded ${short(r.commit)} (rehearsal)${db}. ${r.problem}`); continue; }
+    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${state}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal)" : ""}${db}${r.url ? ` ${r.url}` : ""}`);
   }
   return 0;
 }
@@ -172,7 +199,7 @@ const keysFrom = (t: TargetSpec): string | null => {
   return f ? `the Kubernetes Secret ${f.kubernetes_secret}${f.namespace ? ` in ${f.namespace}` : ""}${f.context ? ` (context ${f.context})` : ""}, read for ${(f.steps ?? ["deploy"]).join(", ")}` : null;
 };
 /** blocked: what is missing before this build can go there, one sentence each; next: the step a person can take now; there: the build is there and runs. */
-interface PlanRow { target: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true; keys_from: string | null; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
+interface PlanRow { target: string; target_sha256: string; environment: string; provider: string; commit: string; ok: boolean; changes: string[]; note: string; unsupported?: true; unlisted?: true; keys_from: string | null; blocked: string[]; next: "preview" | "staging" | "yes" | null; there?: true }
 
 /** `loki deploy plan`: what each deploy would change, read only. No yes is asked, no line is written to the ship record, nothing is stored. */
 async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
@@ -184,7 +211,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
   const rows: PlanRow[] = [];
   for (const t of targets) {
     for (const e of t.environments.filter((x) => !only || x === only)) {
-      const row = { target: t.name, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t), blocked: [] as string[], next: null };
+      const row = { target: t.name, target_sha256: yesTo(t).setup, environment: e, provider: t.provider, commit: c, keys_from: keysFrom(t), blocked: [] as string[], next: null };
       const no = (note: string, more: { unsupported?: true } = {}): void => void rows.push({ ...row, ok: false, changes: [], note, ...more });
       const refusal = adapterRefusal("deploy", t.provider, env);
       if (refusal) { no(refusal); continue; }
@@ -194,9 +221,10 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
         const place = { recordDir: p.recordDir, target: t.name, environment: e };
         const secrets = t.secrets_from || existsSync(storeFile(place, env)) ? stepSecrets(place, t, "deploy", env, p.now()) : {};
         const got = await provider.plan({ id: "plan", repoDir: p.repoDir, recordDir: p.recordDir, target: t, environment: e, commit: c, secrets, env });
-        const now = standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === e), there = now?.commit === c && now.state === "live";
-        const gate = there ? null : await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false });
-        rows.push({ ...row, ok: got.ok, changes: got.changes, note: got.note, ...(got.unsupported ? { unsupported: true as const } : {}), ...(got.unlisted ? { unlisted: true as const } : {}), blocked: gate?.refused ?? [], next: gate?.next ?? null, ...(there ? { there: true as const } : {}) });
+        const now = standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === e), there = now?.commit === c && now.state === "live" && now.healthy && atSetup(p.lines, t, now) && rehearsalMatches(p, row, now);
+        const gate = there && !phaseRefusal(p, t, row, c) ? null : await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false });
+        const lost = gate?.refused.includes(REHEARSAL_CHANGED);
+        rows.push({ ...row, ok: got.ok, changes: lost ? [] : got.changes, note: lost ? REHEARSAL_CHANGED : got.note, ...(got.unsupported ? { unsupported: true as const } : {}), ...(got.unlisted ? { unlisted: true as const } : {}), blocked: gate?.refused ?? [], next: gate?.next ?? null, ...(there ? { there: true as const } : {}) });
       } catch (x) {
         no(`the plan could not be made: ${(x as Error).message.split("\n")[0]!.slice(0, 200)}`);
       }
@@ -208,9 +236,10 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
   else {
     for (const r of rows) {
       out(`${r.target} ${r.environment} (${r.provider}), build ${short(r.commit)}:`);
+      out(`  Target SHA-256 ${r.target_sha256}`);
       if (r.unsupported || r.unlisted) out(`  ${r.note}`);
       else if (!r.ok) out(`  no plan: ${r.note}`);
-      else {
+      else if (!r.blocked.includes(REHEARSAL_CHANGED)) {
         for (const ch of r.changes) out(`  would ${ch}`);
         out(r.changes.length ? `  ${r.note}` : `  nothing would change: ${r.note}`);
       }
@@ -232,21 +261,41 @@ function yesCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): number {
   if (!listed) throw new Error(`${target} in ${where} is not on the allow list in .loki/policies.json`);
   const c = a.get("--commit") ? commit(p, a.get("--commit")) : null;
   const via = a.get("--via");
+  const setup = yesTo(listed);
+  const writes = a.has("--preview-writes");
+  if (writes && (where !== "preview" || !listed.preview_writes || c || via || !a.get("--sha256"))) throw new Usage("--preview-writes needs a preview target with approved check hashes and the --sha256 from its plan. It cannot approve a build or be sent via another service.");
+  if (a.get("--sha256") !== null && a.get("--sha256") !== setup.setup) throw new Error("The target differs from the reviewed configuration. Read the plan again before approving.");
   if (via !== null && !p.policy.approvers.some((x) => x.name === by)) throw new Error(`${by} is not a named approver for ${target}, so no yes was recorded`);
-  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: { ...yesTo(listed), ...(via !== null ? { via: redactSecrets(via).slice(0, 120) } : {}), ...actAt(p, c) } });
-  out(`Recorded: ${by} says yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ""}.`);
+  appendShip(p.recordDir, { id: newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target, environment: where, commit: c, by, data: { ...setup, ...(writes ? { preview_writes: true } : {}), ...(via !== null ? { via: redactSecrets(via).slice(0, 120) } : {}), ...actAt(p, c) } });
+  out(writes ? `${by} approved the isolated preview fixture for ${target}.` : `Recorded: ${by} says yes to ${target} in ${where}${c ? ` for build ${short(c)}` : ""}.`);
   if (where === "production" && !c) out("This covers the target (for example its database). A production deploy also needs a yes for the build: add --commit.");
   return 0;
 }
 
 const STEP_WORDS: Record<string, string> = { accepted: "deployed", "rolled back": "taken back" };
+function printEffects(rows: ProgramMove["reconciliation"]): void {
+  if (!rows?.length) return;
+  for (const r of rows) {
+    out(`  ${r.environment} customer effects: ${r.reason}`);
+    if (r.totals) out(`    At ${r.observed_at}: ${r.totals.settled} of ${r.totals.expected} settled, ${r.totals.pending} pending, ${r.totals.failed} failed, ${r.totals.duplicate} duplicate, ${r.totals.unknown} unknown.`);
+    if (r.boundary_sha256) out(`    Report ${r.boundary_sha256} in ~/${r.file} after ${r.not_before} (maximum age ${r.max_age_s}s).`);
+  }
+  out("  The application report is operator controlled. Loki cannot independently confirm external effects.");
+}
 function printProgram(m: ProgramMove, reverse: boolean): void {
   const rows = reverse ? m.rolled_back : m.moved;
   for (const r of m.refused) err(`  - ${r}`);
-  out(`${reverse ? "Taking back" : "Deploying"} program ${m.program} to ${m.environment} of ${m.target}${m.rehearsal ? " (rehearsal: nothing leaves this machine)" : ""}: ${m.order.join(", then ")}`);
+  out(`${reverse ? "Taking back" : "Deploying"} program ${m.program} to ${m.environment} of ${m.target}${m.rehearsal ? " (rehearsal)" : ""}: ${m.order.join(", then ")}`);
+  if (m.composite_sha256) out(`  Program SHA-256 ${m.composite_sha256}`);
   for (const r of rows) out(`  ${r.step}: ${STEP_WORDS[r.end] ?? r.end}${r.commit ? ` at ${short(r.commit)}` : ""}${r.say[0] ? `; ${r.say[0]}` : ""}`);
-  if (!reverse && m.rolled_back.length) for (const r of m.rolled_back) out(`  taken back ${r.step}: ${r.end}`);
-  out(m.ok ? `Program ${m.program}: ${reverse ? "every step is back" : "every step is deployed"}.` : `Program ${m.program}: not done.${m.refused.length ? " Nothing moved." : ""}`);
+  if (!reverse) for (const r of m.rolled_back) out(`  rollback ${r.step}: ${r.end}${r.say[0] ? "; " + r.say[0] : ""}`);
+  const untouched = m.refused.length && ![...m.moved, ...m.rolled_back].some((r) => r.ship_id);
+  out(m.ok ? `Program ${m.program}: ${m.reconciliation ? "infrastructure move complete" : m.rehearsal ? "rehearsal complete" : reverse ? "each eligible build was restored" : "every step is deployed"}.` : `Program ${m.program}: not done.${untouched ? " Nothing moved." : ""}`);
+  for (const row of m.rolled_back) {
+    for (const note of row.say.slice(1)) if (note !== ROLLBACK_LIMITS) out(`  ${row.step}  ${note}`);
+  }
+  if (m.rolled_back.some((r) => r.ship_id)) out(ROLLBACK_LIMITS);
+  printEffects(m.reconciliation);
   const at = m.moved.find((r) => r.step === m.waits);
   if (!at) return;
   if (at.end === "held") {
@@ -254,17 +303,71 @@ function printProgram(m: ProgramMove, reverse: boolean): void {
     out(`  loki deploy accept --dir "${at.repo_dir}" --target ${m.target} --environment ${m.environment} --by "<name>" --reason "<why>"`);
   } else out(`Nobody knows whether the new build of ${at.step} is there, so the steps before it stay. Look at it, then run the same command again.`);
   out("To take the change back instead:");
-  out(`  loki deploy program ${m.program} --rollback --target ${m.target} --environment ${m.environment} --by "<name>" --reason "<why>"`);
+  out(`  loki deploy program ${m.program} --rollback --target ${m.target} --environment ${m.environment} --by "<name>" --reason "<why>"${m.composite_sha256 ? " --sha256 " + m.composite_sha256 : ""}`);
 }
 
-async function programCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
+// Git can append traces inside a checkout and inherit a different repository from a hook.
+// The policy reader also invokes git directly. Scope the guard to this one CLI operation.
+async function localReview<T>(read: () => Promise<T>): Promise<T> {
+  const guard: NodeJS.ProcessEnv = {
+    GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1",
+    GIT_NO_REPLACE_OBJECTS: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_TRACE2: "0", GIT_TRACE2_EVENT: "0", GIT_TRACE2_PERF: "0",
+    GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null",
+    GIT_CONFIG_KEY_1: "core.fsmonitor", GIT_CONFIG_VALUE_1: "",
+  };
+  const saved: NodeJS.ProcessEnv = {};
+  for (const key of Object.keys(process.env)) if (key.startsWith("GIT_") && key !== "GIT_CONFIG_GLOBAL") {
+    saved[key] = process.env[key];
+    delete process.env[key];
+  }
+  try {
+    Object.assign(process.env, guard);
+    return await read();
+  } finally {
+    for (const key of Object.keys(guard)) delete process.env[key];
+    Object.assign(process.env, saved);
+  }
+}
+
+function showPlan(p: Awaited<ReturnType<typeof planProgram>>): void {
+  out(`Local review of ${p.program} for ${p.target} / ${p.environment}. ${p.ok ? "Local checks passed." : "Held."} Nothing moved. This is not authorization.`);
+  if (p.composite_sha256) out(`Signed ${p.signed_verdict}, current outcome ${p.outcome ?? "unknown"}. SHA256 ${p.composite_sha256}`);
+  if (p.prerequisite) out(`Needs ${p.workspace ? "this signed program accepted" : "each build healthy"} in ${p.prerequisite} first.`);
+  for (const [i, s] of p.steps.entries()) {
+    const phase = s.proofs.map(r => r.phase).filter(Boolean).join(", ");
+    out(`  ${i + 1}. ${s.service ?? s.step}${phase ? " (" + phase + ")" : ""} at ${s.commit} (${s.label})`);
+    out(`     Owners: ${s.owners.join(", ") || "none recorded"}. ${s.checked ? "Inspected" : "Not inspected"} (${s.provider ?? "target unknown"}).`);
+    if (s.approval_by) out(`     Recorded production approval by ${s.approval_by}.`);
+    if (s.recorded?.state === "unknown") {
+      if (s.recorded.pointer === "matches_unconfirmed_start") out("     The local preview file matches the signed start. Completion and health are unconfirmed.");
+      else if (s.recorded.pointer) out("     The local preview file differs or cannot be read. Completion and health are unconfirmed.");
+      else out("     Deployment state and health are unconfirmed.");
+    } else if (s.recorded) out(`     Last recorded ${s.recorded.state} at ${s.recorded.commit ?? "unknown"} from ${s.recorded.deployment}.`);
+    for (const h of s.holds) out(`     ${h.class}: ${h.approved_by ? "answered by " + h.approved_by : "needs " + (h.approvers.join(" or ") || "a named approver")}`);
+  }
+  printEffects(p.reconciliation);
+  if (p.rollback_order.length) out(`Signed rollback order: ${p.rollback_order.join(" then ")}`);
+  for (const why of p.refused) out(`Held: ${why}`);
+  for (const what of p.checked) out(`Checked: ${what}`);
+  for (const what of p.unchecked) out(`Not checked: ${what}`);
+}
+
+async function programCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
   byPerson(env);
   const id = a.words[1];
   if (!id) throw new Usage("name the program: loki deploy program <id> --target T --environment E");
-  const ask = { program: id, target: need(a.get("--target"), "--target"), environment: environment(a.get("--environment")) };
+  const ask = { program: id, target: need(a.get("--target"), "--target"), environment: environment(a.get("--environment")),
+    composite_sha256: a.get("--sha256") ?? undefined, require_workspace_digest: a.has("--require-workspace-digest") };
+  if (a.has("--plan")) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(id) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(ask.target)) throw new Usage("invalid program id or target");
+    const plan = await localReview(() => planProgram(dir, ask, env));
+    if (a.has("--json")) out(JSON.stringify(plan));
+    else showPlan(plan);
+    return plan.ok ? 0 : 1;
+  }
   const reverse = a.has("--rollback");
   const by = reverse || a.get("--by") || env["LOKI_ACTOR"] ? person(a, env) : "program deploy";
-  const m = reverse ? await rollBackProgram(p.repoDir, { ...ask, by, reason: redactSecrets(need(a.get("--reason"), "--reason")).slice(0, 300) }, env) : await deployProgram(p.repoDir, { ...ask, by }, env);
+  const m = reverse ? await rollBackProgram(dir, { ...ask, by, reason: redactSecrets(need(a.get("--reason"), "--reason")).slice(0, 300) }, env) : await deployProgram(dir, { ...ask, by }, env);
   if (a.has("--json")) out(JSON.stringify(m));
   else printProgram(m, reverse);
   return m.ok ? 0 : 1;
@@ -273,7 +376,7 @@ async function programCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<nu
 async function holdsCmd(p: Place, a: Args): Promise<number> {
   const head = commit(p, a.get("--commit"));
   const target = p.policy.targets.find((t) => t.name === a.get("--target"));
-  const live = target ? baseOf(linesFor(p.lines, target), target.name, "production") : null;
+  const live = target ? baseOf(linesFor(p.lines, target), target, "production") : null;
   const base = a.get("--base") ? commit(p, a.get("--base")) : live;
   const r = await verifiedReceipt(p.repoDir, p.recordDir, head);
   const states = holdStates(holdsOf(changeOf(p.repoDir, base, head), "why" in r ? "" : r.asked), head, p.policy, p.lines);
@@ -281,7 +384,7 @@ async function holdsCmd(p: Place, a: Args): Promise<number> {
     out(JSON.stringify({ commit: head, base, holds: states }));
     return states.every((s) => s.approved_by) ? 0 : 1;
   }
-  out(NO_ENGINEERS);
+  out(HOLD_NOTICE);
   if (!states.length) out(`Build ${short(head)} touches none of them.`);
   for (const s of states.filter((x) => x.approved_by)) out(`${s.class}: ${s.approved_by} answered at ${s.approved_at}`);
   const waiting = waitingFor(states, head, p.policy);
@@ -371,11 +474,11 @@ async function secretsCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<nu
 }
 
 /** What each check after a deploy found, in one line. */
-const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}${c.lines ? `; app proof: ${c.lines.note}` : ""}`;
+const checksSay = (c: AfterDeploy): string => `health: ${c.health.note}; scripts: ${c.scripts.length ? c.scripts.map((s) => `${s.script} ${s.ok ? "passed" : s.note}`).join(", ") : "none listed"}; errors: ${c.errors.note}${c.lines ? `; app proof: ${c.lines.note} (${c.lines.observation ?? "unknown"})` : ""}${c.preview_writes ? `; ${c.preview_writes.note}` : ""}`;
 
 const programSays = (d: Record<string, unknown>): string => {
-  const n = (k: string): number => (Array.isArray(d[k]) ? (d[k] as unknown[]).length : 0);
-  return `program ${String(d["program"])}: ${d["ok"] === false ? "did not finish" : d["reverse"] ? "taken back" : "deployed"}; ${n("order")} steps, ${n("moved")} moved, ${n("rolled_back")} taken back`;
+  const count = (k: string, end?: string): number => Array.isArray(d[k]) ? d[k].filter((r) => !end || r?.end === end).length : 0;
+  return `program ${String(d["program"])}: ${d["ok"] === false ? "did not finish" : d["rehearsal"] ? "rehearsal complete" : d["reverse"] ? "taken back" : "deployed"}; ${count("order")} steps, ${count("moved", "accepted")} accepted, ${count("rolled_back", "rolled back")} taken back`;
 };
 function historyCmd(p: Place, a: Args): number {
   const only = a.get("--target");
@@ -387,7 +490,7 @@ function historyCmd(p: Place, a: Args): number {
   if (!lines.length) out("Nothing has been deployed through Loki here.");
   for (const l of lines) {
     const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; unseen?: boolean; data?: { note?: string } } | null; data_back?: { note?: string }; reason?: string; class?: string; link?: string; id?: string; finding?: { plain?: string }; withdrawn?: boolean };
-    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? "the files went back to" : "went back to"} ${short(d.rolled_back.to ?? null)}; ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
+    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? `the files went back to ${short(d.rolled_back.to ?? null)}` : d.end === "rolled back" && d.rolled_back.to ? `went back to ${short(d.rolled_back.to)}` : "rollback incomplete. Check the running build"}. ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, l.kind === "rollback" ? `classification: ${l.data["classification"] ?? "unknown"}` : null, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
     out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${said ? `  ${said}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
   }
   return 0;
@@ -438,18 +541,37 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
   }
 }
 
-const FLAGS = ["--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256"];
+const FLAGS = ["--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id"];
 export const DEPLOY_WORDS = ["environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
 
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   const a = argsOf(argv, FLAGS);
   const verb = a.words[0];
+  // A missing value or a delimiter may hide --plan from the parser. Never let that fall through to an action.
+  const nested = argv[0] === "secrets" && argv[1] === "run" && argv.includes("--");
+  const own = nested ? argv.slice(0, argv.indexOf("--")) : argv;
+  const plans = own.filter(v => v === "--plan" || v.startsWith("--plan="));
+  if (plans.length) {
+    const allowed = new Set(["--plan", "--target", "--environment", "--sha256", "--require-workspace-digest", "--dir", "--json", "--help", "-h"]);
+    if (a.bad || !a.has("--plan") || plans.length !== 1 || verb !== "program" || argv.includes("--") ||
+        [...FLAGS, ...SWITCHES].some(k => a.has(k) && (!allowed.has(k) || a.all(k).length > 1)))
+      return usage("use --plan alone with program ID, --target, --environment and optional --dir, --sha256, --require-workspace-digest or --json");
+  }
   if (a.bad) return usage(a.bad);
-  if (!verb || (a.has("--help") && verb !== "secrets")) {
+  if (a.has("--preview-writes") && verb !== "yes") return usage("--preview-writes is only valid for a preview fixture approval");
+  if (a.has("--require-workspace-digest") && verb !== "program") return usage("--require-workspace-digest is only valid for a program");
+  const rebind = verb === "database" && a.words[1] === "rebind";
+  if (!rebind && a.has("--id")) return usage("--id is only valid for database rebind");
+  if (a.all("--sha256").length > 1) return usage("supply one reviewed --sha256 digest");
+  if (!rebind && a.has("--sha256") && verb !== "yes" && verb !== "watch" && verb !== "program") return usage("--sha256 is only valid for a target, program or job approval");
+  if (a.has("--classification") && verb !== "rollback") return usage("--classification is only valid for rollback");
+  if (!verb || (a.has("--help") && verb !== "secrets") || (a.has("--plan") && a.has("-h"))) {
     out(HELP);
     return 0;
   }
   try {
+    if (verb === "program" && (a.words.length !== 2 || argv.includes("--"))) return usage("supply exactly one program id");
+    if (a.has("--plan")) return await programCmd(a.get("--dir") ?? process.cwd(), a, env);
     const p: Place = { ...placeOf(a.get("--dir") ?? process.cwd(), env), tell: (line) => err(`  ${line}`) };
     const told = async (code: number): Promise<number> => (await sendShip([p.recordDir], env), code); // a yes, an answer and an incident are acts of the trace too; a move sends its own
     switch (verb) {
@@ -463,7 +585,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       case "approve": return await told(approveCmd(p, a, env));
       case "secrets": return await secretsCmd(p, a, env);
       case "incident": return await told(incidentCmd(p, a, env));
-      case "program": return await programCmd(p, a, env);
+      case "program": return await programCmd(p.repoDir, a, env);
       case "watch": return await watchCmd(p, a, env);
       case "to": {
         byPerson(env);
@@ -480,11 +602,22 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       case "rollback": {
         byPerson(env);
         const where = environment(a.get("--environment"));
-        return printMove(`rollback of ${where}`, await rollBack(p, { target: need(a.get("--target"), "--target"), environment: where, by: person(a, env), reason: need(a.get("--reason"), "--reason").slice(0, 300) }));
+        const classification = a.get("--classification") ?? "unknown";
+        if (classification !== "policy" && classification !== "defect" && classification !== "unknown") throw new Usage("--classification must be policy, defect or unknown");
+        return printMove(`rollback of ${where}`, await rollBack(p, { target: need(a.get("--target"), "--target"), environment: where, by: person(a, env), classification, reason: redactSecrets(need(a.get("--reason"), "--reason")).slice(0, 300) }));
       }
       case "database": {
         byPerson(env);
-        if (a.words[1] !== "create") throw new Usage("use: loki deploy database create");
+        if (rebind) {
+          if (a.has("--via") || a.words.length !== 2) throw new Usage("A database rebind needs a local operator.");
+          const id = need(a.get("--id"), "--id");
+          const why = await rebindDatabase(p, { target: need(a.get("--target"), "--target"), environment: environment(a.get("--environment")), by: person(a, env),
+            id, commit: need(a.get("--commit"), "--commit"), setup: need(a.get("--sha256"), "--sha256") });
+          if (why) throw new Error(why);
+          out(`Confirmed the existing rehearsal database ${id}. Deploy the same baseline before moving to another build.`);
+          return 0;
+        }
+        if (a.words[1] !== "create") throw new Usage("use: loki deploy database create or rebind");
         const r = await createDatabase(p, { target: need(a.get("--target"), "--target"), environment: environment(a.get("--environment")), by: person(a, env) });
         if ("refused" in r) return printMove("the database", { ok: false, refused: r.refused, id: null, end: null, statement: null, say: [] });
         out(`Created ${r.id}. Its address is stored for the deploy as ${r.names.join(", ")}; no session and no record holds it.`);
@@ -494,7 +627,8 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
     }
   } catch (e) {
     if (e instanceof Usage) return usage(e.message);
-    err(`loki deploy ${verb}: ${(e as Error).message}`);
+    if (a.has("--plan")) err("loki deploy program: the local plan could not be checked");
+    else err(`loki deploy ${verb}: ${(e as Error).message}`);
     return 1;
   }
 }
@@ -506,13 +640,17 @@ function gh(args: string[], env: NodeJS.ProcessEnv): string {
 }
 
 export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const a = argsOf(argv, ["--base", "--head", "--pr", "--branch", "--dir", "--by"]);
+  const a = argsOf(argv, ["--base", "--head", "--pr", "--branch", "--dir", "--by", "--github-app-id"]);
   const verb = a.words[0] ?? "show";
-  if (a.bad) return usage(a.bad);
+  if (a.bad) return usage(a.bad, "merge policy");
   if (a.has("--help") || verb === "help") {
     out(MERGE_HELP);
     return 0;
   }
+  const raw = a.get("--github-app-id");
+  const app = raw === null ? undefined : Number(raw);
+  if (raw !== null && (!(verb === "allow" || verb === "rule") || a.all("--github-app-id").length !== 1 || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(app)))
+    return usage("supply one positive integer --github-app-id on allow or rule", "merge policy");
   try {
     const dir = a.get("--dir") ?? process.cwd();
     if (verb === "allow" || verb === "none" || verb === "take-back") {
@@ -520,35 +658,53 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
       const by = person(a, env);
       let kinds = a.words.slice(1);
       if (verb === "none") kinds = [...(await aloneState(dir, env)).kinds.filter((k) => k.allowed).map((k) => k.category as string), ...productionPolicy(dir).merge_without_review];
-      else if (!kinds.length || (verb === "take-back" && kinds.length > 1)) return usage(`merge policy ${verb} takes ${verb === "allow" ? "one or more kinds" : "one kind"} of change (${CATEGORIES.join(", ")})`);
+      else if (!kinds.length || (verb === "take-back" && kinds.length > 1)) return usage(`${verb} takes ${verb === "allow" ? "one or more kinds" : "one kind"} of change (${CATEGORIES.join(", ")})`, "merge policy");
       const unknown = kinds.filter((k) => !(CATEGORIES as readonly string[]).includes(k));
       if (verb !== "none" && unknown.length) throw new Error(`unknown kind of change: ${unknown.join(", ")} (there are: ${CATEGORIES.join(", ")})`);
+      if (verb !== "allow") {
+        const answers = [];
+        for (const kind of new Set(kinds)) answers.push(await takeBackAlone(dir, kind, { by, why: "taken back by a person" }, env));
+        const ok = answers.every((r) => r.ok);
+        const warnings = answers.map((r) => r.say);
+        let reach_complete = answers.every((r) => r.reach_complete === true);
+        if (verb === "none") {
+          // A retry may find no permitted categories even though the host still holds an earlier request.
+          const rows = readRecords(placeOf(dir, env).recordDir);
+          if (rows.unreadable || rows.some(mayBeArmed)) {
+            if (reach_complete) warnings.push(rows.unreadable ? UNREADABLE_DELIVERIES : "An automatic merge may still be pending. Check the open pull requests on the code host.");
+            reach_complete = false;
+          }
+          if (ok && reach_complete) warnings.push("Every change needs a reviewer.");
+        }
+        if (a.has("--json")) out(JSON.stringify({ ok, reach_complete, say: warnings.join(" ") }));
+        else for (const line of warnings) (ok && reach_complete ? out : err)(line);
+        return ok && reach_complete ? 0 : 1;
+      }
       let code = 0;
       for (const kind of new Set(kinds)) {
-        const r = verb === "allow" ? await allowAlone(dir, kind, by, env) : await takeBackAlone(dir, kind, { by, why: "taken back by a person" }, env);
+        const r = await allowAlone(dir, kind, by, env, app);
         if (r.ok) out(r.say);
         else {
           err(`loki merge policy: ${r.say}`);
           code = 1;
         }
       }
-      if (verb === "none" && code === 0) out("Every change needs a reviewer.");
-      if (verb === "allow" && code === 0) out("Nothing merges until your branch rule asks for it: loki merge policy rule. With delivery on, Loki reports that status on its pull requests itself.");
+      if (code === 0 && app) out(`Preview the required branch rule with loki merge policy rule --github-app-id ${app}. This command does not configure GitHub.`);
       return code;
     }
     if (verb === "rule") {
-      out(JSON.stringify(branchRule(a.get("--branch") ?? "main"), null, 2));
-      err("Save it to a file and add it with: gh api --method POST repos/OWNER/NAME/rulesets --input FILE. Then turn on auto-merge in the repository. With delivery on (loki deliver on), Loki reports the required status itself.");
+      out(JSON.stringify(branchRule(a.get("--branch") ?? "main", app), null, 2));
+      err(app ? "Preview only. Verify the expected App ID and all existing protections with the repository owner." : "Unbound template only. Unattended delivery requires --github-app-id on the permit and matching ruleset.");
       return 0;
     }
     if (verb === "show" || verb === "log") {
       const state = await aloneState(dir, env);
       if (a.has("--json")) out(JSON.stringify(verb === "log" ? state.log : state));
       else if (verb === "show") out([state.say, ...state.kinds.map((k) => `  ${k.say}`)].join("\n"));
-      else out(state.log.map((l) => `${l.at.slice(0, 16).replace("T", " ")}  ${l.act === "allow" ? "allowed" : "taken back"}  ${l.category}  by ${l.by ?? "Loki"}${l.why ? `: ${l.why}` : ""}${l.pr_url ? ` ${l.pr_url}` : ""}`).join("\n") || "Nothing was allowed or taken back here.");
+      else out(state.log.map((l) => `${l.at.slice(0, 16).replace("T", " ")}  ${l.act === "allow" ? "allowed" : "taken back"}  ${l.category}  by ${l.by ?? "Loki"}${l.github_app_id ? `  GitHub App ${l.github_app_id}` : ""}${l.why ? `: ${l.why}` : ""}${l.pr_url ? ` ${l.pr_url}` : ""}`).join("\n") || "Nothing was allowed or taken back here.");
       return 0;
     }
-    if (verb !== "check") return usage(`unknown: merge policy ${verb}`);
+    if (verb !== "check") return usage(`unknown: ${verb}`, "merge policy");
     const p = placeOf(dir, env);
     const pr = a.get("--pr") ? (JSON.parse(gh(["pr", "view", a.get("--pr")!, "--json", "headRefOid,baseRefOid,number"], env)) as { headRefOid: string; baseRefOid: string; number?: number }) : null;
     const checks = pr ? await headChecks(dir, String(pr.number ?? a.get("--pr")), env) : null;
@@ -564,7 +720,7 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
     }
     return answer.may ? 0 : 1;
   } catch (e) {
-    if (e instanceof Usage) return usage(e.message);
+    if (e instanceof Usage) return usage(e.message, "merge policy");
     err(`loki merge policy: ${(e as Error).message}`);
     return 1;
   }
@@ -579,10 +735,13 @@ const JOURNEYS_HELP = `loki journeys: what a person says this app must do, check
   loki journeys confirm ID --by NAME                  Sign that journey as it is now
   loki journeys remove ID --by NAME
   loki journeys check [--at COMMIT|live] [--url ADDRESS] [--target T] [--json]
+    A supplied --url is diagnostic only and cannot satisfy the delivery check.
+    Automatic merge of runtime changes also needs signed coverage examples in .loki/journeys.json.
 `;
 const DELIVER_HELP = `loki deliver: take the pull requests Loki opened to merged, deployed and watched
 
-  loki deliver on --by NAME [--target T]... [--until DATE] [--limit-usd N]
+  loki deliver on --by NAME [--target T [--sha256 DIGEST]]... [--until DATE] [--limit-usd N]
+  loki deliver on --by NAME --merge-only              Require that this repository has no deployment targets
   loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every armed merge
   loki deliver status [--json]
   loki deliver step [--json]                          One pass: at most one act per change
@@ -604,7 +763,7 @@ async function checkAt(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<nu
   const p = placeOf(dir, env);
   const where = at === "live" ? "live" : commit(p, at);
   let got: Awaited<ReturnType<typeof checkJourneys>>;
-  if (url) got = await checkJourneys(dir, { at: where, url, prove: where !== "live", ...(a.get("--target") ? { target: a.get("--target")! } : {}) }, env);
+  if (url) got = await checkJourneys(dir, { at: where, url, observeOnly: true, ...(a.get("--target") ? { target: a.get("--target")! } : {}) }, env);
   else if (where === "live") {
     const t = p.policy.targets.find((x) => !a.get("--target") || x.name === a.get("--target"));
     const e = t?.environments.includes("production") ? "production" : "staging";
@@ -612,7 +771,7 @@ async function checkAt(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<nu
     if (!t || !live) return answerWith(a, false, "No live address is known: give --url ADDRESS.");
     got = await checkJourneys(dir, { at: "live", url: live, target: t.name }, env);
   } else {
-    const ran = await withAppAt(dir, where, env, (u) => checkJourneys(dir, { at: where, url: u, prove: true }, env));
+    const ran = await checkBuildJourneys(dir, where, env);
     if (!ran.ok) return answerWith(a, false, `Cannot tell: ${ran.reason}.`);
     got = ran.value;
   }
@@ -672,25 +831,36 @@ export async function runJourneysCli(argv: readonly string[], env: NodeJS.Proces
 
 async function deliverOnCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
   const by = person(a, env);
+  const names = a.all("--target"), pins = a.all("--sha256");
+  if (new Set(names).size !== names.length || (pins.length && pins.length !== names.length) || (a.has("--merge-only") && names.length))
+    throw new Usage("Choose distinct targets with one optional digest per target in the same order, or --merge-only with no targets.");
   const limit = a.get("--limit-usd") === null ? null : Number(a.get("--limit-usd"));
   if (limit !== null && !(Number.isFinite(limit) && limit >= 0)) throw new Usage("--limit-usd is a number of dollars");
   const view = await deliveryOf(dir, env);
+  if (view.unreadable) return answerWith(a, false, UNREADABLE_DELIVERIES);
+  if (!view.available_targets) return answerWith(a, false, "Review the unreadable delivery targets in the policy before enabling delivery.");
+  if (a.has("--merge-only") && view.available_targets.length) return answerWith(a, false, "This repository has deployment targets. Review them before enabling delivery.");
+  const targets = names.length ? names : view.available_targets.map((t) => t.name);
+  const target_sha256 = pins.length ? pins : targets.map((n) => view.available_targets!.find((t) => t.name === n)?.target_sha256 ?? "");
   const limit_say = limit === null ? "not set" : `${limit} USD`;
   if (!a.has("--json")) {
     out(["Loki will:", ...WILL.map((w) => `  - ${w}`), "Still yours:", ...STILL_YOURS.map((w) => `  - ${w}`), `Price: ${view.price.say}`, `Money limit: ${limit_say}`].join("\n"));
   }
-  const targets = a.all("--target");
-  const r = await deliverOn(dir, { by, ...(targets.length ? { targets } : {}), until: a.get("--until"), limit_usd: limit }, env);
+  const r = await deliverOn(dir, { by, targets, target_sha256, until: a.get("--until"), limit_usd: limit }, env);
   return answerWith(a, r.ok, r.say, { will: WILL, still_yours: STILL_YOURS, price: view.price, limit_say });
 }
 
 async function deliverOffCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
   const by = person(a, env);
   const off = deliverOff(dir, { by, why: redactSecrets(a.get("--why") ?? "turned off by a person").slice(0, 300), act: "off" }, env);
-  if (!off.ok) return answerWith(a, false, off.say);
-  const deps = localDeps(dir, env);
+  if (!off.ok && !off.unwritten) return answerWith(a, false, off.say);
+  // An authorized stop must still cancel known requests if the local write fails.
+  // Even a concurrent new switch must not turn this cancellation pass into a normal pass.
+  const deps = localDeps(dir, env), state = deps.state;
+  deps.state = () => ({ ...state(), on: false });
+  const record = placeOf(dir, env).recordDir, records = readRecords(record);
   const failed: string[] = [];
-  for (const r of readRecords(placeOf(dir, env).recordDir).filter(mayBeArmed)) {
+  for (const r of records.filter(mayBeArmed)) {
     try {
       const after = await step(r, deps); // off: its first rule disarms
       if (!ended(after)) failed.push(`${r.pr_url} could not be disarmed: ${after.waits ?? "the code host gave no reason"}`);
@@ -699,7 +869,9 @@ async function deliverOffCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Prom
     }
   }
   failed.push(...(await disarmAllByPerson(dir, by, env)));
-  return answerWith(a, failed.length === 0, [off.say, ...failed].join(" "));
+  const unreadable = records.unreadable || readRecords(record).unreadable;
+  if (unreadable) failed.push(UNREADABLE_DELIVERIES);
+  return answerWith(a, off.ok && failed.length === 0, [off.say, ...failed].join(" "), unreadable ? { unreadable } : {});
 }
 
 async function deliverUndoCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<number> {
@@ -712,9 +884,10 @@ async function deliverUndoCmd(dir: string, a: Args, env: NodeJS.ProcessEnv): Pro
 }
 
 export async function runDeliverCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const a = argsOf(argv, ["--by", "--target", "--until", "--limit-usd", "--why", "--head", "--dir"]);
+  const a = argsOf(argv, ["--by", "--target", "--sha256", "--merge-only", "--until", "--limit-usd", "--why", "--head", "--dir"]);
   const verb = a.words[0] ?? "status";
   if (a.bad) return usage(a.bad, "deliver");
+  if ((a.has("--merge-only") || a.has("--sha256")) && verb !== "on") return usage("--merge-only and --sha256 apply only to deliver on", "deliver");
   if (a.has("--help") || a.has("-h") || verb === "help") {
     out(DELIVER_HELP);
     return 0;
@@ -724,7 +897,7 @@ export async function runDeliverCli(argv: readonly string[], env: NodeJS.Process
     if (verb === "status") {
       const v = await deliveryOf(dir, env);
       const say = a.has("--json") ? v.say : [v.say, `Money limit: ${v.limit_say}`, v.journeys.say, v.host.say, ...v.changes.map((c) => `  ${c.pr_url}: ${c.say}`)].join("\n");
-      return answerWith(a, true, say, v);
+      return answerWith(a, !v.unreadable, say, v);
     }
     byPerson(env); // a pass acts with the person's sign-in, and the rest are a person's acts
     if (verb === "step") {

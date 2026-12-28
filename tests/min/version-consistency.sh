@@ -27,6 +27,7 @@ expect() {
     [ "$n" -ge "$want" ] && ok "$f carries $text" || bad "$f does not carry $text (found $n line(s), want $want)"
 }
 
+expect SKILL.md "<!-- Loki Mode v$VERSION_NOW -->" 2
 expect package.json "\"version\": \"$VERSION_NOW\"" 1
 expect server.json "\"version\": \"$VERSION_NOW\"" 2
 expect plugins/loki-mode/.claude-plugin/plugin.json "\"version\": \"$VERSION_NOW\"" 1

@@ -277,4 +277,5 @@ export function mount(ctx: RouteCtx): void {
       .finally(() => { busy = false; });
   }, EVERY_MS);
   timer.unref();
+  ctx.onClose?.(() => clearInterval(timer));
 }

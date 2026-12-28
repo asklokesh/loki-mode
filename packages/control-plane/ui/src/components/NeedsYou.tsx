@@ -107,24 +107,29 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
     const t = setTimeout(() => go(wait.a), BUSY_EVERY_S * 1000);
     return () => clearTimeout(t);
   }, [wait]); // eslint-disable-line react-hooks/exhaustive-deps
-  const cur = actions.find((a) => a.id === open) ?? null;
-  const ready = (a: NeedAction): boolean => a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
+  const cur = actions.find((a) => a.id === open && !a.instead) ?? null;
+  const ready = (a: NeedAction): boolean => (a.id !== "put_batch_live" || asked["confirm"] === "production") && a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
   return (
     <div className="lk-field" data-testid="actions">
       <div className="lk-door">
         {actions.map((a, i) => {
           if (a.instead) return actions.findIndex((x) => x.instead === a.instead) === i ? <Note key={a.id}>{a.instead}</Note> : null; // said once for all it stands for
+          if (a.id === "put_batch_live" && cur === a) return null; // only the confirmed submit can approve this batch
           const kind = main && a.primary ? "main" : "quiet";
           if (a.method === "LINK") {
             const ext = /^https?:/i.test(a.path), h = ext ? safeHttpsHref(a.path) : a.path;
             return h ? <Button key={a.id} kind={kind} href={h} {...(ext ? { target: "_blank", rel: "noopener noreferrer" } : {})}>{a.label}</Button> : null;
           }
           const form = a.ask.length > 0 || a.confirm;
-          return <Button key={a.id} kind={kind} busy={busy && open !== a.id && !form} disabled={busy || merge.busy || (!!armed && merges(a))} aria-expanded={form ? open === a.id : undefined} onClick={() => (form ? setOpen(open === a.id ? null : a.id) : go(a))}>{a.label}</Button>;
+          return <Button key={a.id} kind={kind} busy={busy && open !== a.id && !form} disabled={busy || merge.busy || (!!armed && merges(a))} aria-expanded={form ? open === a.id : undefined} onClick={() => {
+            if (!form) return go(a);
+            setAsked({});
+            setOpen(open === a.id ? null : a.id);
+          }}>{a.label}</Button>;
         })}
       </div>
       {cur ? (
-        <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (ready(cur)) go(cur); }}>
+        <form className="lk-field" onSubmit={(e) => { e.preventDefault(); if (!busy && !merge.busy && ready(cur)) go(cur); }}>
           {cur.confirm ? <p className="lk-text">{cur.confirm}</p> : null}
           {cur.ask.map((f) => <TextField key={f.name} label={f.label} kind={f.name === "confirm" ? "code" : "text"} value={asked[f.name] ?? ""} required={f.required} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} />)}
           <div className="lk-line"><Button kind="main" type="submit" disabled={busy || merge.busy || !ready(cur)}>{cur.label}</Button><Button kind="plain" onClick={() => setOpen(null)}>Cancel</Button></div>
@@ -207,8 +212,8 @@ function Reading({ r, onDone }: { r: RiskView; onDone: () => void }) {
 /** The group an older server leaves out: what the need is, the way the server's own order reads it. */
 const groupOf = (n: Need): NeedGroup => n.group ?? (n.odd ? "harm" : n.kind === "question" ? "questions" : n.kind === "hold" ? "yes" : "review");
 const titleOf = (n: Need): string => firstSentence(n.id.startsWith("deploy:") ? `Deploy: ${n.title}` : n.about ?? n.title, 160);
-const seenIds = (n: Need): string[] => (n.members && n.members.length > 0 ? n.members.map((m) => m.id) : [n.id]);
-const canSee = (n: Need): boolean => (groupOf(n) === "stopped" || groupOf(n) === "old") && !!n.actions?.some((a) => a.id === "seen");
+const seenRows = (n: Need) => (n.members?.length ? n.members : [{ id: n.id, run_id: n.run?.run_id }]).flatMap(({ id, run_id }) => run_id ? [{ id, run_id }] : []);
+const canSee = (n: Need): boolean => n.kind !== "question" && n.items.length === 0 && (groupOf(n) === "stopped" || groupOf(n) === "old") && !!n.actions?.some((a) => a.id === "seen");
 const firstLabel = (n: Need): string => n.actions?.find((a) => !a.instead)?.label ?? (n.kind === "question" ? "Answer" : "Open");
 
 /** The label and the count of a card, as the list of work shows them (server proof). A record that was changed reads from the run's own lines. */
@@ -236,8 +241,11 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
     return { t: `Answer sent. ${r.applies ?? ""}`.trim(), bad: false };
   } : undefined;
   const asked = n.question && (n.run || goal);
+  // A spec conflict already shows the question and its choices. Keep any other open promises.
+  const promises = (l?.left_items ?? []).filter((i) => !asked || bare(i.what) !== bare("one question for you: " + n.question!.summary));
   const result = l ? resultSay(l) : n.why;
   const rec = n.odd?.record ? (n.odd.record === "edited" ? "Edited record" : "Not signed") : null;
+  const batch = actions.find((a) => a.id === "put_batch_live");
   return (
     <SidePanel held title={GROUP_WORDS[g]} full={n.link} onClose={onClose}>
       <div>
@@ -245,7 +253,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
         {n.by_itself ? <p className="lk-sm lk-long">{n.by_itself}</p> : null}
         <p className="lk-facts">{sealFor(n)}{wordFor(n)}{more ? <span>{more}</span> : null}{n.risk ? <span>{n.risk.tier === "high" ? <b>{TIER_WORD.high}</b> : TIER_WORD[n.risk.tier]}</span> : null}{rec ? <b>{rec}</b> : null}{n.repo ? <span>{repoName(n.repo)}</span> : null}{n.at ? <Time at={n.at} /> : null}</p>
       </div>
-      {asked ? <section className="lk-field"><h3 className="lk-label">The work is paused until you answer</h3><QuestionCard card={n.question!} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></section> : (
+      {asked ? <section className="lk-field"><h3 className="lk-label">{goal ? "Question for this goal" : "Question for this run"}</h3><QuestionCard card={n.question!} source={n.run?.source_id ?? ""} run={n.run?.run_id ?? goal?.run_id ?? ""} sendTo={sendTo} onSent={finish} /></section> : (
         <>
           {!result || bare(result) === bare(titleOf(n)) ? null : <section className="lk-field"><h3 className="lk-label">Result</h3><p>{result}</p></section>}
           {l?.next ? <section className="lk-field"><h3 className="lk-label">What to do now</h3><p>{l.next}</p></section> : null}
@@ -254,7 +262,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {n.stand_in ? <NewHost ask={n.stand_in} onDone={again} /> : null}
       {n.jobs ? <Jobs n={n} onDone={again} /> : null}
       {n.items.length > 0 && n.run ? <section className="lk-field"><h3 className="lk-label">Waiting for your yes</h3><Items n={n} onDone={finish} /></section> : null}
-      {l && l.left_items.length > 0 ? <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={l.left_items.map((i) => ({ text: i.what, state: "not" as const }))} /></section> : null}
+      {promises.length > 0 ? <section className="lk-field"><h3 className="lk-label">Promises</h3><PromiseList items={promises.map((i) => ({ text: i.what, state: "not" as const }))} /></section> : null}
       {n.risk ? <Reading r={n.risk} onDone={again} /> : null}
       {n.app ? <p><b>{n.app.name}</b> {n.app.folder ? <span className="lk-f3">{n.app.folder}</span> : null}</p> : null}
       {n.odd?.kind === "paused" && n.run ? <PausedPlaces source={n.run.source_id} run={n.run.run_id} places={n.odd.places} /> : null}
@@ -262,8 +270,8 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {n.members && n.members.length > 1 ? <section className="lk-field"><h3 className="lk-label">The {n.members.length} that stand here</h3><ul className="lk-left">{n.members.map((m) => <li key={m.id}><span>{firstSentence(m.title, 120)}</span>{m.at ? <Time at={m.at} /> : <span />}</li>)}</ul></section> : null}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
       {n.wrote ? <section className="lk-field"><h3 className="lk-label">{n.wrote.say}</h3><p className="lk-text">{n.wrote.text}</p></section> : null}
-      {actions.length > 0 ? <ActionButtons actions={actions} onDone={finish} main /> : null}
-      {l?.left_raw ? <details><summary>Details</summary><pre className="lk-code">{l.left_raw}</pre></details> : null}
+      {actions.length > 0 ? <ActionButtons key={String(batch?.instead ?? batch?.body?.digest ?? "")} actions={actions} onDone={finish} main /> : null}
+      {l?.left_raw ? <details><summary>{asked ? "What blocked the run" : "Details"}</summary><pre className="lk-code">{l.left_raw}</pre></details> : null}
       <FactList items={[["Repository", repoName(n.repo)], ["Asked by", n.asked_by ? <Person key="p" name={n.asked_by} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={n.link}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />
     </SidePanel>
   );
@@ -357,7 +365,8 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
 export interface NeedsViewProps { a: NeedsAnswer | null; error: string | null; loading: boolean; onRetry: () => void; onDone: () => void; onMore?: () => void; /** what an old address to a question says now: answered or gone */ told?: QuestionState | null; /** drawn in the list's head: the age of a kept answer */ top?: ReactNode; /** the person's own name, for the Mine chip; null: the chip is not drawn */ me?: string | null; /** rows from this browser's memory: they open their page and carry no button */ stale?: boolean }
 
 /** The first list of Home, pure in its props. The count is a.count, else a.total: the server's. */
-export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = null, top = null, me = null, stale = false }: NeedsViewProps) {
+export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = null, top = null, me = null, stale: cached = false }: NeedsViewProps) {
+  const stale = cached || !!error;
   const route = useRoute(), q = route.query ?? {}, openKey = q["open"] ?? null, person = q["person"] ?? null, repo = q["repo"] ?? null, kind = q["kind"] ?? null;
   const [oldOpen, setOldOpen] = useState(false);
   const rows: Need[] = a ? (a.queue ?? [...a.items, ...(a.changes ?? []).filter((c) => !a.items.some((i) => i.id === c.id)), ...(a.odd ?? []).filter((c) => !a.items.some((i) => i.id === c.id))]) : [];
@@ -370,11 +379,11 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   const look = (n: Need): void => setQuery({ open: keyOf(n) });
   const shown = rows.filter((n) => !kind || groupOf(n) === kind);
   const counts = a?.groups;
-  const seen = (ids: string[]): void => {
+  const seen = (ids: ReturnType<typeof seenRows>): void => {
     if (ids.length === 0) return;
     markSeen(ids).then((r) => {
       const n = r.marked.length;
-      toast({ text: n > 0 ? `Marked ${n} as seen.${r.skipped.length ? ` ${r.skipped.length} could not be marked: ${r.skipped[0]!.why}` : ""}` : `Nothing was marked: ${r.skipped[0]?.why ?? "none of them could be"}.`, error: n === 0, ...(n > 0 ? { undo: () => void undoSeen(r.marked.map((m) => m.id)).then(() => { pulse(); onDone(); }, (e: Error) => toast({ text: e.message, error: true })) } : {}) });
+      toast({ text: n > 0 ? `Marked ${n} as seen.${r.skipped.length ? ` ${r.skipped.length} could not be marked: ${r.skipped[0]!.why}` : ""}` : `Nothing was marked: ${r.skipped[0]?.why ?? "none of them could be"}.`, error: n === 0, ...(n > 0 ? { undo: () => void undoSeen(r.marked, r.at).then(({ back }) => { if (back.length < n) toast({ text: "Some marks changed. Review the current list.", error: true }); pulse(); onDone(); }, (e: Error) => toast({ text: e.message, error: true })) } : {}) });
       pulse(); onDone();
     }, (e: Error) => toast({ text: e.message, error: true }));
   };
@@ -386,11 +395,11 @@ export function NeedsView({ a, error, loading, onRetry, onDone, onMore, told = n
   const heads: Group<Need>[] = [...alike].map(([k, v]) => ({ id: `alike:${k}`, label: v.length === v[0]!.alike!.size ? v[0]!.alike!.label : `${v.length} of ${v[0]!.alike!.label}`, count: v.length, rows: v, ...(stale ? {} : { action: <AcceptGroup rows={v} onDone={onDone} /> }) }));
   const groups: Group<Need>[] = NEED_GROUPS.map((g) => {
     const mine = shown.filter((n) => groupOf(n) === g && !together.has(n)), count = !kind && counts ? counts[g] - [...together].filter((n) => groupOf(n) === g).length : mine.length;
-    const clear = mine.filter(canSee);
+    const clear = mine.filter(canSee).flatMap(seenRows);
     return {
       id: g, label: GROUP_WORDS[g], count, rows: g === "old" && !oldOpen ? [] : mine,
       ...(g === "old" && !stale ? { fold: { open: oldOpen, onToggle: () => setOldOpen(!oldOpen) } } : {}),
-      ...(!stale && clear.length > 1 && (g === "stopped" || oldOpen) ? { action: <Button small={!touch} kind="plain" onClick={() => seen(clear.flatMap(seenIds))}>Mark all {clear.length} as seen</Button> } : {}),
+      ...(!stale && clear.length > 1 && (g === "stopped" || oldOpen) ? { action: <Button small={!touch} kind="plain" onClick={() => seen(clear)}>Mark {clear.length} as seen</Button> } : {}),
     };
   }).filter((g) => g.count > 0 || g.rows.length > 0);
   groups.unshift(...heads);

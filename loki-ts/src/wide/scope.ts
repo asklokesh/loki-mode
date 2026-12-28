@@ -8,6 +8,7 @@ import type { Answer, Knowledge, KnowledgeMap } from "../knowledge/knowledge.ts"
 import { LOCAL, type SourceRow } from "../knowledge/store.ts";
 import { fence } from "../util/pr_lessons.ts";
 import { redactSecrets } from "../util/redact.ts";
+import { identTokens, taskKeywords } from "../util/relevance.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { changeTry } from "./counts.ts";
 import { LOKI } from "./types.ts";
@@ -20,6 +21,8 @@ export interface SourceRead {
   /** Null: not read; cause says why. */
   folder: string | null; cause: string | null;
   hits: Hit[]; hits_total: number; hits_more: boolean; owners: string[]; needs: string[];
+  dependencyNote?: string;
+  events?: { topic: string; role: "producer" | "consumer" }[];
 }
 
 /** The most lines the index is asked for at once (knowledge.ts MAX_LIMIT); fewer back means the answer is complete. */
@@ -84,14 +87,14 @@ function attempt<T>(fn: () => T): Attempt<T> {
  *  signed-in person a source they may not read is absent and never named. */
 export function readSources(k: Knowledge, who: Reader, signs: readonly Sign[], only: readonly string[] | null): SourceRead[] {
   const wanted = only === null ? null : new Set(only.map((n) => n.toLowerCase()));
-  const owner = who.asker === LOCAL;
-  const rows = k.store.sources().filter((s) => s.kind === "code" && (wanted === null || wanted.has(s.name.toLowerCase())));
+  const owner = who.asker === LOCAL && !who.run;
+  const rows = k.store.sources().filter((s) => s.kind === "code" && (!who.repos || who.repos.includes(s.name.toLowerCase())) && (wanted === null || wanted.has(s.name.toLowerCase())));
   const used = signs.filter((s) => s.query.trim() !== "");
   const cause = new Map<string, string>(); // source id: why it was not read
 
   // The whole map is refused when any source the reader may read is stale. Every folder's rights have just been read again (readScope), so the snapshots
   // now say which ones are stale, by the same rule as knowledge/access.ts allowedSources; ask again about the rest.
-  let reader = who;
+  let reader = wanted ? { ...who, repos: rows.map((s) => s.name.toLowerCase()) } : who;
   let got = attempt(() => k.map(reader));
   const visible = new Set<string>(); // sources of rows that the reader may name
   if ("refusal" in got && got.refusal.code === "stale_snapshot") {
@@ -175,7 +178,11 @@ export function readSources(k: Knowledge, who: Reader, signs: readonly Sign[], o
     const why = cause.get(r.id) ?? null;
     const owners = [...new Set((inMap.get(r.id)?.owners ?? []).map((o) => o.owner))];
     const needs = [...new Set((map?.edges ?? []).filter((e) => e.from === r.name && e.to !== r.name && names.has(e.to)).map((e) => e.to))];
-    return { repo: r.name, source_id: r.id, folder: why === null ? folders.get(r.id) ?? null : null, cause: why, hits: list, hits_total: list.length, hits_more: more.has(r.id), owners, needs };
+    const events = (map?.events ?? []).filter((e) => e.producer === r.name || e.consumer === r.name)
+      .map((e) => ({ topic: e.topic, role: e.producer === r.name ? "producer" as const : "consumer" as const }));
+    const review = map?.unresolved?.find((e) => e.from === r.name || e.to === r.name);
+    const dependencyNote = review ? oneLine(`Dependency needs review. ${review.name} (${posix.basename(review.path)}${review.line ? `:${review.line}` : ""})`) : undefined;
+    return { repo: r.name, source_id: r.id, folder: why === null ? folders.get(r.id) ?? null : null, cause: why, hits: list, hits_total: list.length, hits_more: more.has(r.id), owners, needs, ...(events.length ? { events } : {}), ...(dependencyNote ? { dependencyNote } : {}) };
   }).sort((a, b) => a.repo.toLowerCase().localeCompare(b.repo.toLowerCase()));
 }
 
@@ -199,6 +206,7 @@ const PLACE_RULES = [
  *  puts a source with a hit "out": only a person does. */
 export async function placeItems(text: string, signs: readonly Sign[], sources: readonly SourceRead[], ask: Ask): Promise<WideItem[]> {
   const out: WideItem[] = [];
+  const words = new Set(identTokens(redactSecrets(text)));
   for (const s of sources) {
     const kept = keptHits(s.hits);
     const item: WideItem = {
@@ -244,6 +252,14 @@ export async function placeItems(text: string, signs: readonly Sign[], sources: 
         item.place = "unsure"; item.reason = reason || "The lines found do not settle it.";
       }
     }
+    // Direction comes only from the connected export. Matching words can suggest inspection, never inclusion or order.
+    if (item.place === "unsure") {
+      const roles = new Set(s.events?.filter((e) => {
+        return taskKeywords(e.topic).length >= 2 && identTokens(e.topic).every((t) => words.has(t));
+      }).map((e) => e.role));
+      if (roles.size === 1) item.reason = "Review as a possible event " + [...roles][0] + ". Check Service dependencies or run loki knowledge sources for the current trace." + (signs.length ? " " + item.reason : " No code search terms were available.");
+    }
+    if (s.dependencyNote) item.reason = `${item.reason} ${s.dependencyNote}`;
     out.push(item);
   }
   return out;
@@ -338,6 +354,33 @@ const MODEL_LINES = 40;
 const PER_REPO = 4;
 const MAX_NAMES = 5;
 
+/** Direct callers can need review even when only the provider contains the search term. Use only the edges of the read scope.
+ *  Recompute after the entire batch of decisions, preserving human placements and every other reason for uncertainty. */
+export function reviewCallers(items: readonly WideItem[]): WideItem[] {
+  const selected = new Set(items.filter((i) => i.place === "in" && i.folder !== null && i.state !== "left_out").map((i) => i.repo));
+  const changed: WideItem[] = [];
+  for (const i of items) {
+    const automatic = i.place === "out" || (i.place === "unsure" && i.out_before_review);
+    if (!automatic || i.placed_by.kind !== "loki" || i.state !== "none" || i.folder === null || i.hits_total !== 0) {
+      delete i.out_before_review;
+      continue;
+    }
+    const dep = i.needs.find((n) => selected.has(n));
+    if (dep !== undefined) {
+      const reason = `It depends on ${dep}, which needs the change; no line was found here.`;
+      if (i.place === "unsure" && i.reason === reason) continue;
+      i.out_before_review ??= { reason: i.reason, sampled: i.sampled === true };
+      i.place = "unsure"; i.reason = reason; delete i.sampled;
+    } else if (i.out_before_review) {
+      i.place = "out"; i.reason = i.out_before_review.reason;
+      if (i.out_before_review.sampled) i.sampled = true;
+      delete i.out_before_review;
+    } else continue;
+    changed.push(i);
+  }
+  return changed;
+}
+
 /** What a source read says, put with what the item already holds. */
 function joined(item: WideItem, read: SourceRead): SourceRead {
   return { ...read, hits: [...item.hits, ...read.hits], hits_total: item.hits_total + read.hits_total, hits_more: item.hits_more || read.hits_more, owners: item.owners, needs: item.needs, folder: item.folder ?? read.folder };
@@ -390,7 +433,7 @@ export async function widen(rec: WideRecord, k: Knowledge, who: Reader, from: "f
     if (!loki || item.place === "in") { takeHits(item, r); continue; }
     if (from === "pilot") {
       takeHits(item, r);
-      if (item.place === "out") { item.place = "unsure"; item.placed_by = LOKI; item.reason = `The pilot removed ${met(r)}, and ${r.hits[0]?.path ?? "a file"} here still has it.`.slice(0, 300); moved.push(item.repo); }
+      if (item.place === "out" || item.out_before_review) { item.place = "unsure"; item.placed_by = LOKI; item.reason = `The pilot removed ${met(r)}, and ${r.hits[0]?.path ?? "a file"} here still has it.`.slice(0, 300); moved.push(item.repo); }
       continue;
     }
     const placed = (await placeItems(rec.text, signs, [joined(item, r)], ask))[0]!;
@@ -405,14 +448,7 @@ export async function widen(rec: WideRecord, k: Knowledge, who: Reader, from: "f
     for (const p of placed) { rec.items.push(p); moved.push(p.repo); }
     rec.items.sort((a, b) => a.repo.toLowerCase().localeCompare(b.repo.toLowerCase()));
   }
-  // A repository that has none of the words but needs one that does is looked at by a person.
-  const inNames = new Set(rec.items.filter((i) => i.place === "in").map((i) => i.repo));
-  for (const i of rec.items) {
-    const dep = i.needs.find((n) => inNames.has(n));
-    if (i.place === "out" && i.placed_by.kind === "loki" && i.hits_total === 0 && dep !== undefined) {
-      i.place = "unsure"; i.reason = `It depends on ${dep}, which needs the change; no line was found here.`; moved.push(i.repo);
-    }
-  }
+  for (const i of reviewCallers(rec.items)) moved.push(i.repo);
   const unread = rec.items.filter((i) => i.place === "unread").length;
   rec.read = { sources: rec.items.length, read: rec.items.length - unread, unread };
   rec.signs = signs;

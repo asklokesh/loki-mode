@@ -12,6 +12,7 @@ import { readCell } from "../../db/unreadable.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
+import { validOrderContext } from "../../../../../loki-ts/src/util/context_pack.ts";
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { SPREAD_LONGEST_MS } from "../../../../../loki-ts/src/runner/endings.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
@@ -295,12 +296,13 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     if (rq.decide === true ? rq.answer !== undefined : typeof rq.answer !== "string" || rq.answer.trim() === "" || rq.answer.length > 4000) return bad("an answer item carries either request.answer (1 to 4000 characters) or request.decide true", "bad_answer");
   }
   if (kind === "part") { // F5 (#828): the driver's deterministic key is the ref, so a restarted driver gets the same item back (dedupe below), never a second one
-    const m = PART_REF_RE.exec(ref), rq = request as Record<string, unknown>, issue = rq.issue as { title?: unknown; body?: unknown } | null | undefined;
+    const m = PART_REF_RE.exec(ref), rq = request as Record<string, unknown>, issue = rq.issue as { title?: unknown; body?: unknown; order_context?: unknown } | null | undefined;
     if (!m || key !== ref || repo === null) return bad("a part item needs ref and dedupe_key part:<program key>:<part>:a<attempt> and its repository", "bad_part");
     if (rq.program !== `prog-${m[1]}` || rq.part !== m[2] || rq.attempt !== Number(m[3]) || rq.branch !== `loki/p-${m[1]}/${m[2]}/a${m[3]}`) return bad("a part item's program, part, attempt and branch must match its ref", "bad_part");
     if (!partOriginOk(rq.origin) || typeof rq.base_sha !== "string" || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(rq.base_sha) || typeof rq.run_id !== "string" || !/^e10-[A-Za-z0-9-]{1,80}$/.test(rq.run_id)) return bad("a part item needs the origin to fetch from (https, ssh or an absolute path, no credential), the base commit and the run id", "bad_part");
     if (typeof rq.change_id !== "string" || !/^program-[0-9a-f]{16}$/.test(rq.change_id) || typeof rq.provider !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(rq.provider)) return bad("a part item needs the program's change id and provider", "bad_part");
     if (!issue || typeof issue.title !== "string" || typeof issue.body !== "string" || issue.title.trim() === "" || typeof rq.slice !== "string" || rq.slice.trim() === "") return bad("a part item carries its task (slice) and its issue file (title and body, its tagged goal lines word for word)", "bad_part");
+    if (issue.order_context !== undefined && !validOrderContext(issue.order_context, issue.title, m[2])) return bad("invalid order context for this part", "bad_part");
   }
   if (kind === "scan") { // a scan of one repository's dependency files (routes/holes.ts); only a worker that asks for kind scan by name takes it
     if (repo === null || repo.startsWith("checkout.local/") || ref !== `scan:${repo}`) return bad("a scan item needs ref scan:<owner/name> and that repository", "bad_scan");

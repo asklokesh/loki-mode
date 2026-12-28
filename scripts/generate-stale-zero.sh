@@ -24,7 +24,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 CHECK=0
 # Single source for everything this script may write; --check and release.sh both read it.
-OUTPUT_PATHSPEC="loki-ts/data/skill-guide.md docs/coding-agents.md README.md wiki helm deploy/helm docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md"
+OUTPUT_PATHSPEC="loki-ts/data/skill-guide.md docs/coding-agents.md README.md wiki helm deploy/helm docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md docs/exit-codes.md"
 if [ "${1:-}" = "--outputs" ]; then
     printf '%s\n' $OUTPUT_PATHSPEC
     exit 0
@@ -61,6 +61,10 @@ cd "$ROOT_DIR"
 
 bun loki-ts/scripts/gen-command-lists.ts inline >"$WORK/inline.md"
 replace_block loki-ts/data/skill-guide.md commands "$WORK/inline.md"
+for block in run-exits pr-exits verify-exits; do
+    bun loki-ts/scripts/gen-command-lists.ts "$block" >"$WORK/$block.md"
+    replace_block docs/exit-codes.md "$block" "$WORK/$block.md"
+done
 
 python3 scripts/adapter_list.py readme >"$WORK/adapters.md"
 replace_block docs/coding-agents.md adapters "$WORK/adapters.md"

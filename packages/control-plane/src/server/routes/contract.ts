@@ -34,7 +34,7 @@ const MAX_BODY = START_BODY_MAX, MAX_STDOUT = 256 * 1024, MAX_STDERR = 16 * 1024
 const OPTION_KEYS = ["provider", "model", "budget", "roles", "split"] as const;
 const ID = /^ctr_[0-9a-f]{24}$/;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/; // tab and newline are text: a description may run over several lines
-const SOURCES = new Set(["issue", "task", "contract"]);
+const SOURCES = new Set(["issue", "task", "contract", "spec"]);
 
 export interface DryRunResult { exit: number | null; stdout: string; stderr: string; timedOut: boolean }
 export type DryRunner = (argv: string[], cwd: string, env: Record<string, string>, timeoutMs: number) => Promise<DryRunResult>;
@@ -65,7 +65,8 @@ interface Preview {
 }
 
 /** Text from the child is data for the page: no control characters, cut to n characters. */
-const text = (v: unknown, n = 500): string => (typeof v === "string" ? v.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, n) : "");
+const plain = (v: unknown): string => typeof v === "string" ? v.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/[\u0000-\u001f\u007f]/g, " ").trim() : "";
+const text = (v: unknown, n = 500): string => plain(v).replace(/\s+/g, " ").slice(0, n);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const lastLine = (s: string): string => s.split("\n").map((l) => text(l)).filter((l) => l !== "").pop() ?? "";
@@ -79,7 +80,7 @@ export function readDryRun(stdout: string): { ok: boolean; reason: string | null
   let j: unknown;
   try { j = JSON.parse(line ?? ""); } catch { return null; }
   if (!isObj(j) || typeof j.ok !== "boolean" || !Array.isArray(j.acceptance) || !Array.isArray(j.cannot)) return null;
-  const acceptance = j.acceptance.filter(isObj).map((a) => ({ line: text(a.line), source: text(a.source, 20) })).filter((a) => a.line !== "" && SOURCES.has(a.source)).slice(0, 100);
+  const acceptance = j.acceptance.filter(isObj).map((a) => ({ line: a.source === "spec" ? plain(a.line).slice(0, 500) : text(a.line), source: text(a.source, 20) })).filter((a) => a.line !== "" && SOURCES.has(a.source)).slice(0, 100);
   const m = isObj(j.merges) ? j.merges : null;
   const merges = m ? { state: ["yes", "no", "unknown"].includes(String(m.state)) ? String(m.state) : "unknown", action: text(m.action, 40), target: typeof m.target === "string" ? text(m.target, 200) : null, line: typeof m.line === "string" ? text(m.line, 1000) : null } : null;
   const e = isObj(j.estimate) ? j.estimate : null;

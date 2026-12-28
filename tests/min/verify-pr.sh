@@ -218,7 +218,10 @@ if [ "$k1" = 0 ] && grep -qx '    with: { require-verified: true }' <<< "$keepf"
    && ! grep -q 'require-verified' "$kwf" && grep -q 'Kept from it: nothing' <<< "$keep2"
 then ok "L3f init --force carries require-verified and a server file's runner labels over, never a commented one, and says what it did not keep"; else bad "L3f $k1: $keep1 | $keep2 | $keepf"; fi
 has "L3b init says what to do next" "$init1" "git add .github/workflows/loki-verify.yml"
-has "L3c init says how to reach VERIFIED: a loki-test fence in the issue" "$init1" "loki-test path="
+has "L3c init names the optional test format" "$init1" "loki-test path="
+has "L3g init requires an existing test on the base" "$init1" "test already on the base commit"
+has "L3h init and the decision agree on tests supplied in the issue" "$init1" "A fence alone cannot give VERIFIED"
+has "L3i init names both timing and the independent check" "$init1" "Check line in the linked issue before the first commit"
 # FIT1-FIT9: init says what the check can run, read from the tracked files alone (nothing runs, no network).
 fitrepo() { local d="$T/fit/$1"; mkdir -p "$d" && git -C "$d" init -q; (cd "$d" && eval "$2"; git add -A; L verify-pr init 2>&1); }
 VT='{"name":"a","scripts":{"test":"vitest run"},"devDependencies":{"vitest":"^2"}}'

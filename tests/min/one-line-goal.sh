@@ -550,7 +550,8 @@ PY
     || bad "follow at a real terminal gave: $FTTY"
 
 # ---- MW (Builder 2): mirror, base, lock, batch, caps and leases (tests/min/fixtures/managed-worktrees.ts, MW_SET=mirror) ----
-MWD="$T/mw"; mkdir -p "$MWD/shim" "$MWD/home"; mw_git="$(command -v git)"
+# The temporary HOME and the worker scratch area must be siblings. Both can live inside the suite's temp directory.
+MWD="$T/mw"; mkdir -p "$MWD/shim" "$MWD/home" "$MWD/scratch"; mw_git="$(command -v git)"
 cat > "$MWD/shim/git" <<SH
 #!/bin/sh
 printf '%s\n' "\$*" >> "$MWD/git.log"
@@ -559,7 +560,7 @@ exec "$mw_git" "\$@"
 SH
 chmod +x "$MWD/shim/git"
 git config --file "$MWD/gitconfig" user.name mw; git config --file "$MWD/gitconfig" user.email mw@example.invalid
-(cd "$ROOT/loki-ts" && env -u GIT_CONFIG_SYSTEM HOME="$MWD/home" GIT_CONFIG_GLOBAL="$MWD/gitconfig" PATH="$MWD/shim:$PATH" MW_T="$MWD" MW_SET=mirror MW_GITLOG="$MWD/git.log" ROOT="$ROOT" LOKI_RECORD_LOOKUP=0 \
+(cd "$ROOT/loki-ts" && env -u GIT_CONFIG_SYSTEM HOME="$MWD/home" TMPDIR="$MWD/scratch" GIT_CONFIG_GLOBAL="$MWD/gitconfig" PATH="$MWD/shim:$PATH" MW_T="$MWD" MW_SET=mirror MW_GITLOG="$MWD/git.log" ROOT="$ROOT" LOKI_RECORD_LOOKUP=0 \
     ${TO[@]+"${TO[@]}"} bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/managed-worktrees.ts" 2>&1) > "$MWD/out"
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done < "$MWD/out"
 grep -qx 'MW-DONE' "$MWD/out" || { bad "MW: the managed-worktree fixture did not finish"; tail -15 "$MWD/out" | sed 's/^/    | /'; }
@@ -1042,7 +1043,7 @@ rm -f "$OW/checks.json"; rm -f "$OW/fixes.log"; ow "$OWN" start acme/one#7
     && ok "joins JW2: what Loki could not fix there waits for the person at the next start, and is not tried again" || { bad "joins JW2 next start: rc $RC, fixes $(cat "$OW/fixes.log" 2>/dev/null | wc -l)"; ow_show; }
 rm -f "$OW/threads.json"
 
-ow_new 15; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; JW3="$(ow_runs "$OWN")"; git clone -q "$OW/origin.git" "$OW/mover"; echo moved > "$OW/mover/NEWS.txt"; git -C "$OW/mover" add NEWS.txt; git -C "$OW/mover" commit -q -m "news"; git -C "$OW/mover" push -q origin main; JW3_TIP="$(git --git-dir "$OW/origin.git" rev-parse main)"
+ow_new 15; ow_stop "$OWN" "$OWN/calc.ts" start acme/one#7; JW3="$(ow_runs "$OWN")"; git clone -q "$OW/origin.git" "$OW/jw3-mover" || { bad "JW3 could not clone the new main checkout"; finish; }; echo moved > "$OW/jw3-mover/NEWS.txt"; git -C "$OW/jw3-mover" add NEWS.txt; git -C "$OW/jw3-mover" commit -q -m "news"; git -C "$OW/jw3-mover" push -q origin main; JW3_TIP="$(git --git-dir "$OW/origin.git" rev-parse main)"
 ow "$OWN" start acme/one#7
 [ "$RC" = 0 ] && [ "$(ow_runs "$OWN")" = "$JW3" ] && grep -q '^loki: main moved since this run started; merged in, and everything is checked again on it$' <<< "$OUT" && [ "$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print(r["base_sha"], r["verdict"])' "$OWN/.loki/runs/$JW3/receipt.json" 2>&1)" = "$JW3_TIP VERIFIED" ] \
     && [ "$(git --git-dir "$OW/origin.git" diff --name-only "main...loki/$JW3" | sort | tr '\n' ' ')" = "calc.ts " ] && ok "joins JW3: main moved while a run was stopped, so it is merged in first, and the label and the pull request rest on the new base" \
@@ -1099,7 +1100,7 @@ ow "$OWN" start acme/one#7; JW8B="$(ow_runs "$OWN" | tail -1)"; JW8="$(python3 -
 # What that run publishes, from the same two starts. A finished request stays finished when only Loki touched the issue.
 #   JW11 the red loki/deep-verify an older Loki left on the head follows loki/receipt (plant: engine10-push.sh drops it)
 #   JW12 one edit puts the new Loki label on and takes the old one off, on the pull request and on the issue (plant: pr.ts applyLokiLabel drops nothing)
-#   JW13 a run that called no model cost $0.00: the end, the receipt and the next start say so (plant: child_ledger.ts noModelUsed is never true)
+#   JW13 unpriced main sessions plus $0.024 priced children remain a lower bound after a free retry. A run that called no model cost $0.00: the end, the receipt and the next start say so (plant: child_ledger.ts noModelUsed is never true)
 #       its pull request keeps the earlier run's shape of the change, which did not change (plant: pr.ts sameChange undefined asks a model for them again)
 #       and the start reads that run's receipt, not the one of the run whose commit is the head (plant: issues_run.ts latestAttempt asks the commit first)
 #   JW14 Loki's label on the issue, a secret in its text and a record of an older Loki are no edit; a person's word is (plant: work_record.ts askedSha keeps the tracker's section)
@@ -1109,7 +1110,7 @@ grep -q "^api repos/acme/one/statuses/$JW8H -f state=success -f context=loki/dee
     && ok "joins JW12: one edit each sets Loki's one label on the pull request and the issue" || { bad "joins JW12: $(grep -- '-label' "$OW/gh.log" | tr '\n' '|')"; }
 JW13="$(python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1]+"/receipt.json")); x=json.load(open(sys.argv[1]+"/result.json")); print(r["cost"]["usd"], x["cost_usd"], any("cost not measured" in n for n in r["not_proven"]))' "$OWN/.loki/runs/$JW8B" 2>&1)"
 printf '[{"name":"loki: safe to merge"}]' > "$OW/labels.json"; rm -f "$OW/oldlabels"; JW8O="$OUT"; : > "$OW/stub.log"; ow "$OWN" start acme/one#7
-[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)(, quoted \$[0-9.]+ to \$[0-9.]+)?$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, \$0\.02\.$' <<< "$OUT" && grep -q 'multiply  (calc\.ts)' "$OW/prs/8" && ! grep -q '"outcome":"started"' "$OWN/.loki/runs/$JW8B/judgments.jsonl" \
+[ "$JW13" = "0 0 False" ] && grep -Eq '^Cost: +\$0\.00 \(no model was used\)(, quoted \$[0-9.]+ to \$[0-9.]+)?$' <<< "$JW8O" && grep -q '^loki: This issue so far: 2 runs, at least \$0\.024 (1 run without a full price)\.$' <<< "$OUT" && grep -q 'multiply  (calc\.ts)' "$OW/prs/8" && ! grep -q '"outcome":"started"' "$OWN/.loki/runs/$JW8B/judgments.jsonl" \
     && ok "joins JW13: a run that called no model cost nothing, in its end, its receipt and the next start, and the pull request keeps what the earlier run said about the change" || { bad "joins JW13: '$JW13' $(grep '^Cost' <<< "$JW8O") | $(grep 'so far' <<< "$OUT")"; }
 JW14A="$RC $(grep -c '^loki: Nothing is left for Loki to do; ' <<< "$OUT") $(wc -l < "$OW/stub.log" | tr -d ' ')"
 python3 -I - "$OW/home19/.loki/repos/github.com/acme/one/work" <<'PY'

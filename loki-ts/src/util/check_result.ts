@@ -23,10 +23,20 @@ import { declaresPythonDep } from "./lock_ecosystems.ts";
 import { UNITTEST_DISCOVER_ARGS } from "./python_build_check.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "./safe_git.ts";
 import { CONNECTION_ENV } from "../engine10/session.ts";
-import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "./redact.ts";
+import { maskOutbound, redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "./redact.ts";
 import { clauseGapOf, extractClauses, weakAssertionNote } from "./spec_file.ts";
 import { langOf, maskCode, symbolSpans } from "./context_pack.ts";
 import { escapeRegex } from "./regex_escape.ts";
+
+/** Preserve the runnable command before any display formatting or temporary reporter options.
+ *  Opaque holdouts and arguments that need masking must never travel as runnable text. */
+export function invocation(root: string, dir: string, argv: string[], mask = (s: string): string => s): { cwd?: string; argv?: string[] } {
+  const cwd = relative(root, dir) || ".";
+  if (isAbsolute(cwd) || cwd === ".." || cwd.startsWith("../")) return {};
+  const text = argv.join(" ");
+  const sensitive = /(?:^|\s)--?(?:[\w.-]+[-_.])?(?:password|passwd|secret|token|api[-_]key|authorization)(?=[\s=])/i;
+  return { cwd, ...(!sensitive.test(text) && argv.every((a) => maskOutbound(a) === a) && maskOutbound(mask(text)) === text ? { argv: [...argv] } : {}) };
+}
 
 /** FC-69: the ONE child env for every harness-run test or verify command. A user's FORCE_COLOR=3 makes node:test, pytest, jest and
  *  friends emit ANSI that defeats line-anchored result parsers; FORCE_COLOR=0 + NO_COLOR=1 keeps the output plain. CI is left as is.
@@ -2453,9 +2463,60 @@ export function failureClassOf(text: string): FailureClass {
   if (/\btest timed out\b|exceeded timeout of|\bTimeoutError\b|^E?\s*Failed: Timeout/im.test(t)) return "timeout";
   return /\bAssertionError\b|\bERR_ASSERTION\b|^E?\s*assert\b|\bexpect(?:ed)?\b|_test\.go:\d+: |DID NOT RAISE|assertion .* failed/im.test(t) ? "assertion" : "crash";
 }
+/** An unchanged integration test can still take its inputs, oracle or choice of
+ * assertions from changed code. Limit proof to unconditional calls on scalar
+ * literals. Discovery and the normal full suite remain unrestricted. */
+export function directCargoCases(src: string): string[] {
+  if (!src || src.length > 200_000) return [];
+  const text = blankComments(src, "test.rs").trim();
+  const imports = /use\s+\w+(?:::\w+)+\s*;\s*/y, test = /#\[test\]\s*fn\s+([a-zA-Z_]\w*)\s*\(\s*\)\s*\{([^{}]*)\}\s*/y;
+  const check = /(?:std::)?assert_eq!\s*\(\s*(?:\w+::)*\w+\s*\(([^()]*)\)\s*,\s*([^(),]+),?\s*\)\s*;?\s*/y;
+  const literal = (x: string) => /^(?:true|false|-?\d[\d_]*(?:\.\d[\d_]*)?|"[^"\\]*")$/.test(x.trim());
+  const names = new Set<string>();
+  for (let at = 0; at < text.length;) {
+    imports.lastIndex = test.lastIndex = at;
+    if (imports.test(text)) { at = imports.lastIndex; continue; }
+    const m = test.exec(text);
+    if (!m || names.has(m[1]!)) return [];
+    names.add(m[1]!);
+    const body = m[2]!.trim();
+    if (!body) return [];
+    for (let pos = 0; pos < body.length;) {
+      check.lastIndex = pos;
+      const a = check.exec(body);
+      if (!a || !literal(a[2]!) || !a[1]!.split(",").every(literal)) return [];
+      pos = check.lastIndex;
+    }
+    at = test.lastIndex;
+  }
+  return [...names];
+}
+/** A standard libtest equality failure in a pre-existing Cargo integration test. Require the
+ *  complete single-target result, the failing test and its own assert_eq! source location.
+ *  A panic in the library, a helper, a compiler message, or another test is not that evidence. */
+function cargoEquality(out: string, path: string, src: string): boolean {
+  const text = stripAnsi(out), ids = readableFailIds("cargo", text), lines = cargoLines(text);
+  const id = ids[0], segs = cargoSegs(lines), group = segs[0];
+  if (ids.length !== 1 || !id || !directCargoCases(src).includes(id) || segs.length !== 1 || !group ||
+      !/^tests\/[A-Za-z0-9_][A-Za-z0-9_-]*\.rs$/.test(path)) return false;
+  const targets = text.split("\n").filter((l) => /^\s*Running /.test(l));
+  if (targets.length !== 1 || !targets[0]!.trim().startsWith("Running " + path + " (")) return false;
+  const tail = /^test result: FAILED\. (\d+) passed; 1 failed; 0 ignored; 0 measured; 0 filtered out;/.exec(group.body.at(-1) ?? "");
+  if (!tail || +tail[1]! + 1 !== group.n || group.body.at(-2)?.trim() !== id || group.body.at(-3) !== "failures:" ||
+      lines.filter((l) => /^---- .+ stdout ----$/.test(l)).length !== 1 || lines.filter((l) => /^test .+ \.\.\. FAILED$/.test(l)).length !== 1) return false;
+  const i = lines.indexOf("---- " + id + " stdout ----"), panic = /^thread '(\w+)'(?: \(\d+\))? panicked at ([^:]+):(\d+):(\d+):$/.exec(lines[i + 1] ?? "");
+  if (i < 0 || !panic || panic[1] !== id || panic[2] !== path || lines.filter((l) => l.includes("panicked at ")).length !== 1 ||
+      lines[i + 2] !== "assertion `left == right` failed" ||
+      !/^\s*left: \S/.test(lines[i + 3] ?? "") || !/^\s*right: \S/.test(lines[i + 4] ?? "")) return false;
+  const rows = src.split(/\r?\n/), at = +panic[3]! - 1, column = +panic[4]! - 1, row = rows[at];
+  if (!row || column < 0 || !/^(?:std::)?assert_eq!\s*\(/.test(row.slice(column)) || /macro_rules!|use [^;]*assert_eq\b|#\s*\[\s*path\s*=|\binclude(?:_str|_bytes)?!\s*\(/.test(src)) return false;
+  const before = rows.slice(0, at).concat(row.slice(0, column)).join("\n");
+  return /[;{]\s*$/.test(before) && new RegExp("(?:^|\\n)\\s*#\\[test\\]\\s*fn\\s+" + id + "\\s*\\(\\s*\\)\\s*\\{[^{}]*$").test(before);
+}
 /** The class of one test file's run on the base commit. `status` null: the run was stopped by its time limit or never started. */
-export function baseFailureClass(runner: string, output: string, status: number | null, reported?: ReportedErrors, src = ""): FailureClass {
+export function baseFailureClass(runner: string, output: string, status: number | null, reported?: ReportedErrors, src = "", oldCargoPath?: string): FailureClass {
   if (status === null) return "timeout";
+  if (runner === "cargo" && status === 101 && oldCargoPath && cargoEquality(output, oldCargoPath, src)) return "assertion";
   if (assertionFailure(runner, output, reported, src)) return "assertion";
   const read = failureClassOf(output);
   return read === "assertion" ? "crash" : read; // assertionFailure already said it was not red by assertion
@@ -2705,6 +2766,17 @@ export function resolveTool(repoDir: string, bin: string, fallback: string, last
 export function goTestNames(file: string): string[] {
   try { return [...new Set([...readFileSync(file, "utf8").matchAll(/^func\s+((?:Test|Fuzz|Example)[\p{L}\p{N}_]*)\s*\(/gmu)].map((m) => m[1]!).filter((n) => n !== "TestMain"))]; } catch { return []; }
 }
+/** Resolve plain npm aliases for report selection and repeatability. The gate still executes npm test itself. */
+export function packageTestEntry(scripts: Record<string, unknown> = {}): { script: string; hooks: boolean } {
+  let name = "test", hooks = false;
+  for (let hop = 0; ; hop++) {
+    hooks ||= !!scripts["pre" + name] || !!scripts["post" + name];
+    const body = scripts[name], script = typeof body === "string" ? body.trim() : "";
+    const next = /^npm\s+run\s+([\w:.-]+)$/.exec(script)?.[1];
+    if (!next || typeof scripts[next] !== "string" || hop === 3) return { script, hooks };
+    name = next;
+  }
+}
 /** DECLARED-NODE-LAUNCHER (LOKI_E10_DECLARED_NODE_LAUNCHER, default on, =0 opts out): the repo's own package.json test script names how its node:test files
  *  run. A script that starts node's test runner through a launcher (`tsx --test tests/**\/*.test.ts`, `node --import tsx --test`) is the repo's declared
  *  command, so a "node" test file and the "node" full suite use that launcher, not a bare `node --test` (realpr 05 on 11.200.0: `node --test` could not
@@ -2722,7 +2794,7 @@ export function declaredNodeLauncher(dir: string, env: NodeJS.ProcessEnv = proce
     for (const seg of body.split(/\s*(?:&&|;)\s*/)) {
       const w = seg.trim().split(/\s+/).filter(Boolean), at = w.indexOf("--test");
       if (at < 1 || w.some((x) => !/^[\w@./:=*+-]+$/.test(x)) || w.slice(0, at).some((x) => /^[A-Za-z_]\w*=/.test(x))) continue;
-      const prog = w[0] === "npx" ? w.slice(1, at).filter((x) => x !== "--no-install") : w.slice(0, at), rest = w.slice(at + 1);
+      const prog = w[0] === "npx" ? w.slice(1, at).filter((x) => x !== "--no-install") : w.slice(0, at), rest = w.slice(at + 1).filter((x) => x !== "--test-reporter=tap");
       if (prog.length === 0 || (prog.length === 1 && prog[0] === "node") || rest.some((x) => x.startsWith("-"))) continue;
       return { launcher: [...prog, "--test"], paths: rest };
     }
@@ -2820,13 +2892,107 @@ function rootProjectsBreakSite(repoDir: string, site: PackageSiteLike): boolean 
     return root !== null && own !== null && /\bprojects\s*:/.test(root) && /from\s+["'](?:\.\.\/)+vite(?:st)?\.config/.test(own);
   } catch { return false; }
 }
-export function commandFor(t: TestRef, repoDir: string, api?: ProjectApi | null): { cwd: string; cmd: string; args: string[]; argv: string[]; interpreter?: Interpreter; pkgRoot: string } {
+/** Repeat only an unchanged test selection. A different launcher, configuration, or setup
+ *  can change what an old assertion means even when its file was never edited. */
+export function diffTestConfig(root: string, baseSha: string, changed: string[], runner?: string, tests: readonly TestRef[] = []): { vitestConfig?: string; globals: ReadonlySet<string> } {
+  const globals = new Set<string>(), empty = { globals };
+  if (!runner) return empty;
+  const unavailable = (): never => { throw new Error("Single-file comparison needs the same test runner, selection, configuration and setup as the project suite."); };
+  if (runner === "npm-test") return unavailable();
+  const stable = (file: string): string => {
+    if (!/^[\w-][\w./-]*$/.test(file) || file.split("/").some((s) => !s || s === "." || s === "..")) return unavailable();
+    const absolute = join(root, file);
+    if (realpathSync(absolute) !== absolute || !lstatSync(absolute).isFile() || statSync(absolute).size > 200_000) return unavailable();
+    const now = readFileSync(absolute, "utf8");
+    return now === safeGit(root, ["show", baseSha + ":" + file]) ? now : unavailable();
+  };
+  const checkSetup = (s: unknown) => {
+    if (typeof s !== "string" || !/\.[cm]?[jt]s$/.test(s)) return unavailable();
+    for (const line of stable(s.replace(/^\.\//, "")).split(";").filter((l) => l.trim())) {
+      // A computed value, import, or call can depend on the change.
+      const assignment = /^\s*((?:globalThis|process\.env)\.[A-Za-z_$][\w$]*)\s*=\s*(.+?)\s*$/.exec(line);
+      if (!assignment || !["string", "number", "boolean"].includes(typeof Bun.JSON5.parse(assignment[2]!))) return unavailable();
+      globals.add(assignment[1]!);
+    }
+  };
+  const entry = existsSync(join(root, "package.json"));
+  if (!/^(node-test|bun-test|vitest|jest|mocha)$/.test(runner)) {
+    // npm can also dispatch a Python command. A selector or wrapper is not a direct pytest run.
+    if (runner === "pytest" && entry) {
+      const { script, hooks } = packageTestEntry(JSON.parse(stable("package.json")).scripts);
+      if (script && !script.includes("no test specified") && (hooks || script !== "pytest")) return unavailable();
+    }
+    return empty;
+  }
+  if (changed.some((p) => /(?:^|\/)(?:package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|bunfig\.toml|\.npmrc|\.env(?:\..*)?|(?:vite(?:st)?|jest)\.config\..+|\.mocharc.*)$/.test(p))) return unavailable();
+  try {
+    const pkg = entry ? JSON.parse(stable("package.json")) : {};
+    const { script, hooks } = packageTestEntry(pkg.scripts);
+    if (hooks || tests.some((t) => t.runner !== runner.replace(/-test$/, ""))) return unavailable();
+    if (runner === "bun-test") {
+      if (script !== "bun test" || existsSync(join(root, "bunfig.toml"))) return unavailable();
+      return empty;
+    }
+    // The suite uses its own file list. The independent comparison may run
+    // another existing test directly, with the same launcher and setup.
+    const fileArgument = (arg: string) => /^(?:\.\/)?[\w*][\w./*-]*\.[cm]?[jt]sx?$/.test(arg) && !arg.split("/").includes("..");
+    if (runner === "node-test") {
+      if (!script || script.includes("no test specified")) return empty;
+      const declared = /^node\s+(?:(?:--import|--require|-r)(?:\s+|=)(\.\/[\w./-]+)\s+)?--test(?:\s+--test-reporter=tap)?((?:\s+\S+)*)$/.exec(script);
+      if (!declared || !declared[2]!.split(/\s+/).filter(Boolean).every(fileArgument)) return unavailable();
+      if (declared[1]) {
+        if (!declaredNodeLauncher(root)) return unavailable();
+        checkSetup(declared[1]);
+      }
+      return empty;
+    }
+    const names = readdirSync(root);
+    if (runner === "jest" || runner === "mocha") {
+      if (pkg[runner] || names.some((n) => /^jest\.config\.|^\.mocharc/.test(n))) return unavailable();
+      if (runner === "jest" ? !/^jest(?:\s+--runInBand)?$/.test(script) :
+          script !== "mocha" || tests.some((t) => !/^test\/[^/]+\.[cm]?js$/.test(t.path))) return unavailable();
+      return empty;
+    }
+    const args = script.split(/\s+/);
+    if (args.shift() !== "vitest") return unavailable();
+    let file: string | undefined;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!;
+      if (/^(?:run|--run|--maxWorkers=[1-9]\d*%?)$/.test(arg) || fileArgument(arg)) continue;
+      const opt = arg === "--config" || arg === "-c" ? args[++i] : /^--config=(.+)$/.exec(arg)?.[1];
+      if (file || !opt || !/\.[cm]?[jt]s$/.test(opt)) return unavailable();
+      file = opt.replace(/^\.\//, "");
+    }
+    if (!file) {
+      const auto = names.filter((n) => VITEST_CFG.test(n));
+      if (auto.length > 1) return unavailable();
+      file = auto[0];
+    }
+    if (!file) return empty;
+    const raw = stable(file).trim().replace(/;\s*$/, "");
+    const value = /^(?:export\s+default\s+|module\.exports\s*=\s*)(\{[\s\S]*\})$/.exec(raw)?.[1] ??
+      /^import\s*\{\s*defineConfig\s*\}\s*from\s*["']vitest\/config["']\s*;?\s*export\s+default\s+defineConfig\(\s*(\{[\s\S]*\})\s*\)$/.exec(raw)?.[1];
+    if (!value) return unavailable();
+    const obj = Bun.JSON5.parse(value) as { test?: Record<string, unknown> }, test = obj.test;
+    if (Object.keys(obj).length !== 1 || !test || typeof test !== "object" || Array.isArray(test) || (test.environment && test.environment !== "node") ||
+        Object.keys(test).some((k) => !["globals", "include", "exclude", "isolate", "setupFiles", "environment", "testTimeout", "hookTimeout", "maxWorkers", "passWithNoTests"].includes(k))) return unavailable();
+    const setup = test.setupFiles === undefined ? [] : Array.isArray(test.setupFiles) ? test.setupFiles : [test.setupFiles];
+    if (setup.length > 8) return unavailable();
+    setup.forEach(checkSetup);
+    return { vitestConfig: file, globals };
+  } catch { return unavailable(); }
+}
+export function commandFor(t: TestRef, repoDir: string, api?: ProjectApi | null, vitestConfig?: string): { cwd: string; cmd: string; args: string[]; argv: string[]; interpreter?: Interpreter; pkgRoot: string } {
   const found = siteFor(api, repoDir, t.path) ?? (t.runner === "vitest" ? ownVitestSite(repoDir, t.path) : null), site = found && t.runner === "vitest" && rootProjectsBreakSite(repoDir, found) ? null : found;
   const base = site?.cwd ?? repoDir, rel = site?.file ?? t.path, mod = t.runner === "go" ? goModDir(base, rel) : base; // go resolves the module from the cwd: a go.mod below the base needs the run to start there
   const [cmd, args, interpreter] = runnerCmd(mod === base ? (site ? { runner: t.runner, path: site.file } : t) : { runner: t.runner, path: relative(mod, join(base, rel)) }, mod === base ? repoDir : mod);
   // REPO-GUIDES: the way this package's own guide says to run one test file (project_model/guides.ts); a build-tool stack keeps its committed verify.test_command.
   const generic = [cmd, ...args].join(" "), guided = mod === base && !BUILD_TOOL_RUNNERS.has(t.runner);
   const doc = guided ? guideFile(base, t.runner, rel, generic, repoDir) : null;
+  if (t.runner === "vitest" && vitestConfig) {
+    if (base !== repoDir || doc) throw new Error("A nested package or project guide selects a different Vitest command.");
+    args.splice(args.length - 1, 0, "--config", vitestConfig);
+  }
   if (doc) return { cwd: base, cmd: doc.argv[0]!, args: doc.argv.slice(1), argv: doc.argv, pkgRoot: site?.root ?? "." };
   // A package below the root with no documented command of its own: a root guide that forbids the discovered form still holds (run from the root, repo-relative path).
   const rootDoc = guided && site && base !== repoDir ? guideFile(repoDir, t.runner, relative(repoDir, join(base, rel)), generic, repoDir, true) : null;
@@ -2962,7 +3128,7 @@ export function firstFileLineAnchor(desc: string): string | null {
  *  VAR=value words taken out. vars: the NAMES of the variables set for it, sorted, never a value.
  *  A test file's record carries its path as `name`: the proof runs it with another command than verify would, on the same tree (proof_rerun.ts testFileResult). */
 export interface CheckKey { tree: string; cwd: string; command: string; vars: string[] }
-export interface CheckRecord extends CheckKey { v: 1; name: string; by: "proof" | "verify" | "seal"; result: "pass" | "fail" | "not_run"; n: number | null; seconds: number | null /* measured for this check alone, else null */; reason?: string; migrated?: string /* the repository's command that made the tables of the database Loki started for it */; at: string }
+export interface CheckRecord extends CheckKey { argv?: string[]; v: 1; name: string; by: "proof" | "verify" | "seal"; result: "pass" | "fail" | "not_run"; n: number | null; seconds: number | null /* measured for this check alone, else null */; reason?: string; migrated?: string /* the repository's command that made the tables of the database Loki started for it */; at: string }
 const INLINE_VAR = /^([A-Za-z_]\w*)=(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])*\s+/;
 /** The key of a command line on a tree: `env A=1 B=2 npm test` and `npm test` with vars A and B are one key. */
 export function checkKey(tree: string, command: string, cwd = ".", vars: readonly string[] = []): CheckKey {

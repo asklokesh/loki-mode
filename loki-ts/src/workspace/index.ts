@@ -7,33 +7,117 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { oneLine, workspaceOf } from "../plan/orders.ts";
-import { readProgram } from "../plan/record.ts";
+import { programKey, readProgram } from "../plan/record.ts";
 import { hostUrl } from "../util/code_host.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { maskForModel } from "../util/redact.ts";
-import { resolveCap } from "../e10ext/budget_cap.ts";
-import { checkoutOf, inferEdges, localRoots, orderRepos, REF_RE } from "./select.ts";
+import { budgetStart, parseCapUsd, resolveCap, unenforceableNote } from "../e10ext/budget_cap.ts";
+import { resolveRunProvider } from "../runner/state.ts";
+import { agentModelVar, unsupportedProviderMessage, VALID_PROVIDERS } from "../runner/types.ts";
+import { canonicalSessionPin } from "../util/claude_model.ts";
+import { checkoutOf, earlierClients, inferEdges, localRoots, orderRepos, REF_RE } from "./select.ts";
 import type { RepoEntry } from "./config.ts";
-import { loadSchema, loadWorkspaces, unusedKeys } from "./config.ts";
+import { loadSchema, loadWorkspaces, unusedKeys, workspaceEnabled } from "./config.ts";
 import type { Workspaces } from "./config.ts";
 
 const say = (s: string): void => { process.stdout.write(`${s}\n`); };
-const USAGE = "Usage: loki workspace list | show <name> | infer <name> | run <name> <owner/repo#N | task text> | status [<run-id>]";
+const USAGE = `Usage: loki workspace list | show <name> | infer <name> | run <name> <owner/repo#N | task text> | status [<run-id>]
+Run options: --no-pr | --pr, --fresh, --parallel N, --max-cost USD (or --budget or --budget-limit),
+  --provider NAME, --session-model TIER | --model NAME, --brief TEXT | -- TEXT
+Use --no-pr to keep changes on local branches. Issue lookup, missing clones and provider calls may still use the network.
+Use --brief or -- to treat an issue reference as literal task text. See docs/WORKSPACES.md.`;
 const known = (workspaces: Workspaces): string => Object.keys(workspaces).sort().join(", ") || "none";
 const unknown = (name: string, workspaces: Workspaces): void => say(`workspace: unknown workspace '${name}' (known: ${known(workspaces)})`);
 
+/** One parser for both workspace entry points. A build constraint must either reach the driver or stop the run here. */
+export interface WorkspaceOptions {
+  provider?: string; sessionModel?: string; model?: string; maxCost?: string; noPr?: boolean; fresh?: boolean; parallel?: number; literal?: boolean;
+}
+type Request = { brief: string; options: WorkspaceOptions } | { error: string; code: number };
+export function workspaceRequest(args: readonly string[]): Request {
+  const options: WorkspaceOptions = {}, words: string[] = [];
+  const fail = (error: string, code = 2): Request => ({ error, code });
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--") { options.literal = true; words.push(...args.slice(i + 1)); break; }
+    if (!a.startsWith("-")) { words.push(a); continue; }
+    if (a === "--no-pr" || a === "--pr") {
+      if (options.noPr !== undefined) return fail("choose --pr or --no-pr once");
+      options.noPr = a === "--no-pr"; continue;
+    }
+    if (a === "--fresh") { options.fresh = true; continue; }
+    const eq = a.indexOf("="), key = eq < 0 ? a : a.slice(0, eq);
+    if (!["--brief", "--provider", "--session-model", "--model", "--max-cost", "--budget-limit", "--budget", "--parallel"].includes(key)) return fail(`does not support ${key}`, 64);
+    const v = eq < 0 ? args[++i] : a.slice(eq + 1);
+    if (!v?.trim() || v.trim().startsWith("-")) return fail(`${key} requires a value`);
+    if (key === "--brief") {
+      if (options.literal) return fail("--brief may be given only once");
+      options.literal = true; words.push(v);
+    } else if (key === "--provider") {
+      if (options.provider) return fail("--provider may be given only once");
+      if (!VALID_PROVIDERS.has(v)) return fail(unsupportedProviderMessage("workspace", "--provider", v).trim());
+      options.provider = v;
+    } else if (key === "--session-model" || key === "--model") {
+      if (options.model || options.sessionModel) return fail("choose a model once");
+      if (key === "--model") options.model = v.trim();
+      else try { options.sessionModel = canonicalSessionPin(v); } catch (e) { return fail((e as Error).message); }
+    } else if (key === "--parallel") {
+      if (options.parallel || !/^[1-9]\d*$/.test(v) || !Number.isSafeInteger(Number(v))) return fail("--parallel needs one positive integer");
+      options.parallel = Number(v);
+    } else {
+      if (options.maxCost) return fail("choose one cost limit");
+      if (parseCapUsd(v) === null) return fail("--max-cost must be a positive number of US dollars");
+      options.maxCost = v;
+    }
+  }
+  const brief = words.join(" ").trim();
+  return brief ? { brief, options } : fail("needs a brief or an issue ref");
+}
+
+/** Resolve the same provider precedence as a single-repository start, without changing another concurrent run's environment. */
+export function workspaceRunOptions(home: string, opts: WorkspaceOptions, source: NodeJS.ProcessEnv = process.env) {
+  const { provider, refusal } = resolveRunProvider(opts.provider, source, home);
+  if (refusal || !VALID_PROVIDERS.has(provider)) return { error: refusal || unsupportedProviderMessage("workspace", "provider", provider).trim() };
+  const cap = resolveCap(opts.maxCost ?? null, home, source);
+  if ("error" in cap) return cap;
+  const warning = unenforceableNote(provider, cap.usd);
+  if (warning) return { error: warning.replace(/^warning: /, "") };
+  const env: NodeJS.ProcessEnv = { ...source, LOKI_PROVIDER: provider };
+  const agentVar = agentModelVar(provider);
+  if (agentVar) {
+    if (opts.sessionModel) return { error: `--session-model requires claude, use --model for ${provider}` };
+    if (opts.model) env[agentVar] = opts.model;
+  } else {
+    let tier = opts.sessionModel;
+    if (opts.model) {
+      if (/^(small|medium|high|planning|development|fast|opus|sonnet|haiku|fable)$/i.test(opts.model)) tier = opts.model;
+      else if (/^(openrouter|ollama|lmstudio|llamacpp|vllm|custom)\//.test(opts.model)) env.LOKI_MODEL_ROUTE = opts.model;
+      else env.LOKI_MODEL_OVERRIDE = opts.model;
+    }
+    if ((tier && (env.LOKI_MODEL_OVERRIDE || env.LOKI_MODEL_ROUTE)) || (opts.model && env.LOKI_MODEL_OVERRIDE && env.LOKI_MODEL_ROUTE))
+      return { error: "the requested model conflicts with a configured model route or override" };
+    try {
+      const pin = canonicalSessionPin(tier ?? env.LOKI_SESSION_MODEL);
+      if (pin) env.LOKI_SESSION_MODEL = pin;
+    } catch (e) { return { error: (e as Error).message }; }
+  }
+  return { provider, capUsd: cap.usd, capSource: cap.source, env, noPr: opts.noPr ?? false, parallel: opts.parallel, fresh: opts.fresh };
+}
+
 export function show(name: string, workspaces: Workspaces, out: (s: string) => void = say): number {
-  const ws = workspaces[name];
+  const ws = Object.hasOwn(workspaces, name) ? workspaces[name] : undefined;
   if (!ws) { out(`workspace: unknown workspace '${name}' (known: ${known(workspaces)})`); return 2; }
   out(name);
   for (const e of ws.repos ?? []) out(`${e.repo ?? "?"}  path: ${e.path || "(clone)"}${e.after?.length ? `; after: ${e.after.join(", ")}` : ""}`);
   out(`integration: ${ws.integration?.command || "not configured"}`);
+  if (ws.integration?.proof) out(`proof: ${ws.integration.proof.script} (${ws.integration.proof.assertion})`);
+  if (ws.integration?.compatibility) out(`compatibility: ${ws.integration.compatibility.script} (${ws.integration.compatibility.assertion})`);
   return 0;
 }
 
 /** Prints suggested `after:` edges from manifests, imports and generator configs; never writes loki.yaml. */
 export function infer(name: string, workspaces: Workspaces, out: (s: string) => void = say): number {
-  const ws = workspaces[name];
+  const ws = Object.hasOwn(workspaces, name) ? workspaces[name] : undefined;
   if (!ws) { out(`workspace: unknown workspace '${name}' (known: ${known(workspaces)})`); return 2; }
   const entries = (ws.repos ?? []).filter((e) => typeof e.repo === "string");
   const roots = localRoots(entries);
@@ -47,12 +131,18 @@ export function infer(name: string, workspaces: Workspaces, out: (s: string) => 
     out(`  after: [${proposed[e.repo]!.join(", ")}]`);
     for (const d of proposed[e.repo]!) { const w = evidence[`${e.repo}\u0000${d}`]; if (w) out(`    ${d}: ${w}`); }
   }
+  const leads = earlierClients(roots, proposed);
+  if (leads.length) {
+    out("\nEarlier client settings to review. These do not change the order.");
+    for (const lead of leads) out("  " + lead);
+    out("Check whether the client still uses this service and request an independent test before implementation.");
+  }
   return 0;
 }
 
-/** A finished goal, as its deploy needs it: the checkout that keeps its record, the id `loki deploy program` takes (null when it changed only that checkout, so
- *  there is no signed order), and what it built in each repository, in the order to deploy. */
-export interface WorkspaceGoal { home: string; program: string | null; builds: { repo: string; dir: string; commit: string }[] }
+/** A workspace always carries its program id, including a change in its home repository alone.
+ *  A single-repository goal without a signed order uses the legacy null path. */
+export interface WorkspaceGoal { home: string; program: string | null; composite_sha256?: string; builds: { repo: string; dir: string; commit: string }[] }
 export interface RunResult { rc: number; goal: WorkspaceGoal | null }
 const failed = (rc: number): RunResult => ({ rc, goal: null });
 
@@ -73,16 +163,25 @@ export function cloneMissing(entries: readonly RepoEntry[], home: string | null,
 }
 
 /** What a finished goal built: the steps of its signed order, else the one branch it made in its own checkout. */
-export function finishedGoal(home: string, goal: string): WorkspaceGoal | null {
+export async function finishedGoal(home: string, goal: string): Promise<WorkspaceGoal | null> {
   const p = readProgram(home, goal);
   if (!p?.rec.complete) return null;
   const id = basename(p.path, ".json"), order = join(dirname(p.path), `${id}.composite`, "composite.json");
-  if (existsSync(order)) {
-    const { steps } = JSON.parse(readFileSync(order, "utf8")) as { steps: { name: string; title: string; head: string }[] };
-    return { home, program: id, builds: steps.map((s) => ({ repo: s.title || s.name, dir: s.name === "." ? home : p.rec.repos?.[s.name]?.path ?? home, commit: s.head })) };
+  const { commitOf } = await import("../ship/change.ts");
+  if (p.rec.workspace || p.rec.workspace_result || Object.keys(p.rec.repos ?? {}).length || existsSync(order)) {
+    const { readProgramBuilds } = await import("../ship/program_deploy.ts");
+    const { statement, dirs, refused, digest } = await readProgramBuilds(home, { program: id }, process.env);
+    if (refused.length || !digest || statement.verdict !== "VERIFIED" || statement.goal_sha256 !== programKey(goal)) return null;
+    const builds: WorkspaceGoal["builds"] = [];
+    for (const s of statement.steps) {
+      const dir = dirs.get(s.name);
+      if (!dir || commitOf(dir, s.head) !== s.head || commitOf(dir, `refs/heads/${s.branch}`) !== s.head) return null;
+      builds.push({ repo: s.title || s.name, dir, commit: s.head });
+    }
+    return builds.length ? { home, program: id, composite_sha256: digest, builds } : null;
   }
-  const tip = safeGitSpawn(home, ["rev-parse", "--verify", "-q", `refs/heads/${p.rec.branch}^{commit}`], { encoding: "utf8" });
-  return tip.status === 0 ? { home, program: null, builds: [{ repo: basename(home), dir: home, commit: tip.stdout.trim() }] } : null;
+  const tip = p.rec.branch ? commitOf(home, `refs/heads/${p.rec.branch}`) : null;
+  return tip && tip === p.rec.label_on?.tree ? { home, program: null, builds: [{ repo: basename(home), dir: home, commit: tip }] } : null;
 }
 
 /** An issue ref is read with gh and becomes the goal's words (data, never instructions); any other text is the goal as typed. */
@@ -98,32 +197,55 @@ function goalOf(brief: string): { goal: string } | { why: string } {
 }
 
 /** One workspace run: a goal started in a member checkout, so the driver finds the other members in that repository's loki.yaml. */
-async function runGoal(name: string, brief: string, workspaces: Workspaces): Promise<RunResult> {
-  const ws = workspaces[name];
+async function runGoal(name: string, brief: string, workspaces: Workspaces, options: WorkspaceOptions): Promise<RunResult> {
+  try { return await checkedGoal(name, brief, workspaces, options); }
+  catch (e) { say(`workspace: ${(e as Error).message.split("\n")[0]}`); return failed(2); }
+}
+async function checkedGoal(name: string, brief: string, workspaces: Workspaces, options: WorkspaceOptions): Promise<RunResult> {
+  const ws = Object.hasOwn(workspaces, name) ? workspaces[name] : undefined;
   if (!ws) { unknown(name, workspaces); return failed(2); }
   let ordered: RepoEntry[];
   try { ordered = orderRepos(ws); } catch (e) { say(`workspace: ${name}: ${(e as Error).message}`); return failed(2); }
   const dead = unusedKeys({ workspaces: { [name]: ws } }, loadSchema());
   if (dead.length) say(`workspace ${name}: ${dead.join(", ")} in loki.yaml ${dead.length === 1 ? "has" : "have"} no effect any more; you can delete ${dead.length === 1 ? "it" : "them"}`);
   const top = safeGitSpawn(process.cwd(), ["rev-parse", "--show-toplevel"], { encoding: "utf8" });
-  const here = top.status === 0 ? resolve(top.stdout.trim()) : "", mine = here ? workspaceOf(here) : null;
-  const pick = (): string | undefined => (mine?.name === name ? here : ordered.map(checkoutOf).find((d) => existsSync(join(d, ".git"))));
+  const here = top.status === 0 ? resolve(top.stdout.trim()) : "", mine = here ? workspaceOf(here, process.env, name) : null;
+  const pick = (): string | undefined => mine ? here : ordered.map((e) => checkoutOf(e)).find((d) => existsSync(join(d, ".git")));
   const had = pick();
-  if (!had || workspaceOf(had)?.name === name) { // a checkout that cannot carry the goal is said below, before anything is cloned
-    const lost = cloneMissing(ordered, mine?.name === name ? mine.home : null);
-    if (lost) { say(`workspace ${name}: ${lost}. Nothing was started.`); return failed(2); }
+  // Check supplied constraints before a clone, issue lookup or model call. A newly cloned member may then lower the cap.
+  const preliminary = workspaceRunOptions(had ?? process.cwd(), options);
+  if ("error" in preliminary) { say(`workspace: ${preliminary.error}`); return failed(2); }
+  if (had && !workspaceOf(had, process.env, name)) {
+    say(`workspace ${name}: the configuration in ${had} does not name it for that checkout. Add the workspaces block there`); return failed(2);
   }
+  const lost = cloneMissing(ordered, mine?.home ?? null);
+  if (lost) { say(`workspace ${name}: ${lost}. Nothing was started.`); return failed(2); }
   const home = had ?? pick();
-  if (!home) { say(`workspace: no repository of '${name}' has a checkout where its path: says; clone one there, or take the path out so that Loki clones it, and run again`); return failed(2); }
-  if (workspaceOf(home)?.name !== name) { say(`workspace ${name}: the loki.yaml in ${home} does not name it for that checkout, so a goal there would not reach the other repositories; add the workspaces block to it`); return failed(2); }
-  const cap = resolveCap(null, home); // the limit a person set for their runs holds for this goal too
-  if ("error" in cap) { say(`workspace: ${cap.error}`); return failed(2); }
-  const g = goalOf(brief);
+  if (!home) { say(`workspace: no repository of '${name}' has a checkout where its path: says. Clone one there or remove path: and run again`); return failed(2); }
+  const workspace = workspaceOf(home, process.env, name);
+  if (!workspace) { say(`workspace ${name}: the configuration in ${home} does not name it for that checkout. Add the workspaces block there`); return failed(2); }
+  if (workspace.missing.length || workspace.outside.length) {
+    say(`workspace ${name}: missing or outside the allowed folders: ${[...workspace.missing, ...workspace.outside].join(", ")}`); return failed(2);
+  }
+  const effective = workspaceRunOptions(home, options);
+  if ("error" in effective) { say(`workspace: ${effective.error}`); return failed(2); }
+  const same = (w: typeof ws) => {
+    const { command, proof, compatibility } = w.integration ?? {};
+    return JSON.stringify([orderRepos(w).map((e) => [e.repo, checkoutOf(e), e.after ?? []]), command,
+      proof && [proof.script, proof.assertion, proof.essential], compatibility && [compatibility.script, compatibility.assertion]]);
+  };
+  if (same(workspace.config) !== same(ws)) { say(`workspace ${name}: the selected configuration and the one in ${home} disagree. Resolve the difference and run again`); return failed(2); }
+  const g = options.literal ? { goal: brief } : goalOf(brief);
   if ("why" in g) { say(`workspace: ${brief} could not be read (${g.why})`); return failed(2); }
   say(`workspace ${name}: working from ${home}`);
   const { startProgram } = await import("../plan/driver.ts");
-  const rc = await startProgram({ repoDir: home, goal: g.goal, explicit: true, noPr: false, capUsd: cap.usd, provider: process.env["LOKI_PROVIDER"] || "claude" });
-  return { rc, goal: rc === 0 ? finishedGoal(home, g.goal) : null };
+  const { capSource, ...run } = effective, cap = { usd: run.capUsd, source: capSource };
+  const stopped = await budgetStart(home, `prog-${programKey(g.goal).slice(0, 16)}`, cap, run.env, { provider: run.provider });
+  if (stopped !== null) return failed(stopped);
+  const warning = unenforceableNote(run.provider, cap.usd);
+  if (warning) { say(`workspace: ${warning}`); return failed(2); }
+  const rc = await startProgram({ repoDir: home, goal: g.goal, explicit: true, ...run, capUsd: cap.usd, workspace });
+  return { rc, goal: rc === 0 ? await finishedGoal(home, g.goal) : null };
 }
 
 /** Every run recorded by an older version of Loki, oldest first: workspace, run id and its evidence (or an unreadable marker). */
@@ -156,7 +278,7 @@ export function status(baseDir: string, runId: string | null, say: (s: string) =
 
 /** `loki workspace ...`. Config errors exit 2; workspaces may be passed in (a test, or a caller that already read loki.yaml). */
 export async function runWorkspaceCli(argv: readonly string[], given?: Workspaces): Promise<number> {
-  if (process.env["LOKI_WORKSPACES"] === "0") { say("loki workspace is disabled (LOKI_WORKSPACES=0). Unset it to use workspaces."); return 2; }
+  if (!workspaceEnabled()) { say("loki workspace is disabled (LOKI_WORKSPACES=0). Unset it to use workspaces."); return 2; }
   if (!argv.length || ["-h", "--help", "help"].includes(argv[0]!)) { say(USAGE); return argv.length ? 0 : 2; }
   let workspaces = given;
   if (!workspaces) {
@@ -173,15 +295,19 @@ export async function runWorkspaceCli(argv: readonly string[], given?: Workspace
   if (cmd === "infer" && rest.length === 1) return infer(rest[0]!, workspaces);
   if (cmd === "show" && rest.length === 1) return show(rest[0]!, workspaces);
   if (cmd === "status" && rest.length <= 1) return status(process.cwd(), rest[0] ?? null, say);
-  if (cmd === "run" && rest.length >= 2) return (await runGoal(rest[0]!, rest.slice(1).join(" "), workspaces)).rc;
+  if (cmd === "run" && rest.length >= 2) {
+    const req = workspaceRequest(rest.slice(1));
+    if ("error" in req) { say(`workspace: ${req.error}`); return req.code; }
+    return (await runGoal(rest[0]!, req.brief, workspaces, req.options)).rc;
+  }
   say(USAGE.replace("<owner/repo#N | task text>", "<issue-ref>"));
   return 2;
 }
 
 /** `loki start --workspace NAME <brief>`: the same goal, reached from the primary command. */
-export async function runWorkspaceStart(name: string, brief: string): Promise<RunResult> {
-  if (process.env["LOKI_WORKSPACES"] === "0") { say("loki workspace is disabled (LOKI_WORKSPACES=0). Unset it to use workspaces."); return failed(2); }
+export async function runWorkspaceStart(name: string, brief: string, options: WorkspaceOptions = {}): Promise<RunResult> {
+  if (!workspaceEnabled()) { say("loki workspace is disabled (LOKI_WORKSPACES=0). Unset it to use workspaces."); return failed(2); }
   const l = loadWorkspaces();
   if (l.errors.length) { for (const e of l.errors) say(`workspace: config error: ${e}`); return failed(2); }
-  return runGoal(name, brief, l.workspaces);
+  return runGoal(name, brief, l.workspaces, options);
 }

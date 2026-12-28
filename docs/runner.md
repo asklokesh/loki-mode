@@ -116,6 +116,16 @@ Put the label on a ticket, or comment `/loki start`, and the ticket's title and 
 
 A yes for one deploy target can be said from chat by a named approver: `approve deploy <target> <preview|staging|production>`, with a commit (7 to 40 hex) after the environment when the yes is for one build. Write the approver as `id=Full Name` in `LOKI_SLACK_APPROVERS` or `LOKI_LINEAR_APPROVERS` (`U123=Ada Lovelace,U456=Grace Hopper`). The Hub records it as `loki deploy yes --by "Ada Lovelace" --via slack:U123` does, and the name must also be an entry of `production.approvers` in `.loki/policies.json`, or the Hub refuses and says so. Someone who is not on the approvers list gets the same refusal as for `approve`, and an approver written as a bare id (no name) is told a deploy target cannot be approved from there. Words after the environment and commit are never read, so nothing is recorded for them. An agent cannot say yes for a person.
 
+### Recover a conversation after a restart
+
+Keep the listener's working folder. It saves the original repository, initiator and connection in `.loki/runner/chat.json` or `.loki/runner/tracker.json`. The channel or team must still point at that repository and the initiator must still be allowed to start work. The person replying must also have permission for that action.
+
+If a signed event identified the workspace, updates pause after a restart until an authorized participant replies in that same workspace and thread. To check in without answering, reply with `/loki status` on the Linear ticket or mention Loki followed by `/loki status` in the Slack thread.
+
+Check the listener's local log for the queue item and reason when a conversation pauses. A changed connection or missing authorization on an older record leaves the work on the original Hub. Review it there, or start a new goal in a new thread. Disconnecting a listener cannot withdraw an operation the Hub has already accepted. Stop that work on the Hub.
+
+Use a separate listener folder per workspace. Some events omit workspace IDs. In that case the listener relies on the configured Hub and provider addresses, the repository mapping and the original initiator. Give each Linear workspace a distinct, stable `LOKI_LINEAR_ACCOUNT` name. A credential change alone cannot tell the listener whether a workspace changed.
+
 ## What the runner holds
 
 It holds the Hub's token, the model sign-in and a GitHub token that can push and open pull requests. Give it nothing else. A deploy credential set on the runner by mistake (a hosting token, a cloud key, a cluster config) is removed before a run starts, so no build session and no check can read it. List a name in `session.keep_env` in `~/.config/loki-mode/settings.json` when your tests need it.

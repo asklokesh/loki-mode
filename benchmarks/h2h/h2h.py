@@ -123,7 +123,8 @@ def _version(cmd):
     try:
         with tempfile.TemporaryDirectory() as empty:
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, cwd=empty, stdin=subprocess.DEVNULL)
-        return (r.stdout or r.stderr).strip().splitlines()[0] if (r.stdout or r.stderr).strip() else None
+        lines = (r.stdout or r.stderr).strip().splitlines()
+        return lines[0] if r.returncode == 0 and lines else None
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -679,6 +680,15 @@ def score(task, repo, env, log_path):
     return 1 if rc == 0 else 0, out[-1500:]
 
 
+def price(x):
+    return type(x) in (int, float) and 0 <= x <= sys.float_info.max
+
+
+def measured(data):
+    return (price(data.get("usd")) and data.get("source") != "cli-invoker-unmetered"
+            and data.get("cost_status") != "unmeasured")
+
+
 def raw_metrics(stdout_path):
     try:
         text = Path(stdout_path).read_text()
@@ -686,9 +696,11 @@ def raw_metrics(stdout_path):
         data = json.loads(text[start:]) if start >= 0 else {}
     except (OSError, ValueError):
         data = {}
-    cost = data.get("total_cost_usd")
+    cost = data.get("total_cost_usd") if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        data = {}
     return {
-        "cost_usd": cost if isinstance(cost, (int, float)) else None,
+        "cost_usd": cost if price(cost) else None,
         "sessions": 1 if data else 0,
         "turns": data.get("num_turns"),
         "models": sorted((data.get("modelUsage") or {}).keys()),
@@ -701,7 +713,7 @@ def _ts(s):
     return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
 
 
-def loki_metrics(repo):
+def loki_metrics(repo, prior=()):
     """Cost, sessions and the per-stage breakdown from the run's own records:
     .loki/runs/<id>/events.jsonl (engine10/events.ts envelopes {seq, ts, run, type, stage, data};
     one `cost` event per model session with data.usd, data.model, data.duration_ms, written by
@@ -713,12 +725,12 @@ def loki_metrics(repo):
     run_dir = None
     try:
         rid = json.loads(eng.read_text()).get("run_id")
-        if rid and (runs / rid).is_dir():
+        if rid and rid not in prior and (runs / rid).is_dir():
             run_dir = runs / rid
     except (OSError, ValueError):
         pass
     if run_dir is None and runs.is_dir():
-        cands = sorted((p for p in runs.iterdir() if (p / "events.jsonl").is_file()), key=lambda p: p.stat().st_mtime)
+        cands = sorted((p for p in runs.iterdir() if p.name not in prior and (p / "events.jsonl").is_file()), key=lambda p: p.stat().st_mtime)
         run_dir = cands[-1] if cands else None
     if run_dir is None:
         return {"cost_usd": None, "sessions": 0, "fix_rounds": 0, "run_id": None, "stages": {}, "verdict": None, "models": []}
@@ -727,15 +739,20 @@ def loki_metrics(repo):
         receipt = receipt if isinstance(receipt, dict) else {}
     except (OSError, ValueError):
         receipt = {}
-    events = []
+    events, damaged = [], 0
     for line in (run_dir / "events.jsonl").read_text().splitlines():
-        try:
-            events.append(json.loads(line))
-        except ValueError:
+        if not line.strip():
             continue
+        try:
+            event = json.loads(line)
+            if not isinstance(event, dict) or (event.get("data") is not None and not isinstance(event["data"], dict)):
+                raise ValueError
+            events.append(event)
+        except ValueError:
+            damaged += 1
     stages = {}
     started = {}
-    stage_cost_total, priced, unpriced = 0.0, 0, 0
+    stage_cost_total, priced, unpriced = 0.0, 0, damaged
     models = set()
     session_models = []  # [stage, model] for every model session, in order
     for e in events:
@@ -749,12 +766,13 @@ def loki_metrics(repo):
             s["runs"] += 1
         elif typ == "cost":
             s["sessions"] += 1
-            if isinstance(data.get("usd"), (int, float)):
+            if measured(data):
                 s["cost_usd"] += data["usd"]
                 stage_cost_total += data["usd"]
                 priced += 1
             else:
                 unpriced += 1
+                s["unpriced_sessions"] = s.get("unpriced_sessions", 0) + 1
             if data.get("model"):
                 models.add(str(data["model"]))
             session_models.append([st, str(data.get("model") or "unknown")])
@@ -763,31 +781,51 @@ def loki_metrics(repo):
     child_usd, child_n = 0.0, 0
     ledger = repo / ".loki" / "metrics" / "child-sessions.jsonl"
     rid = run_dir.name
-    if ledger.is_file():
-        for line in ledger.read_text().splitlines():
-            try:
-                c = json.loads(line)
-            except ValueError:
+    try:
+        lines = ledger.read_text().splitlines()
+    except FileNotFoundError:
+        lines = []
+    except (OSError, UnicodeError):
+        lines = []
+        unpriced += 1
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            c = json.loads(line)
+        except ValueError:
+            # The TS ledger writes the owner first. A torn row with no certain owner is unpriced.
+            owner = re.match(r'\s*\{\s*"run_id"\s*:\s*"([^"]+)"', line)
+            if owner and owner[1] != rid:
                 continue
-            if c.get("run_id") == rid:
-                u = c.get("usd")
-                if isinstance(u, (int, float)):
-                    child_usd += u
-                    child_n += 1
+            c = {"run_id": rid}
+        if not isinstance(c, dict) or c.get("run_id") != rid:
+            continue
+        child_n += 1
+        usage = any(price(c.get(k)) and c[k] > 0 for k in ("input_tokens", "output_tokens", "cache_creation_tokens", "cache_read_tokens"))
+        if measured(c) and (c["usd"] or usage):
+            child_usd += c["usd"]
+        else:
+            unpriced += 1
     completed = next((e for e in reversed(events) if e.get("type") == "run.completed"), None)
     cdata = (completed or {}).get("data") or {}
     own_total = cdata.get("cost_usd")
-    total = own_total if isinstance(own_total, (int, float)) else (stage_cost_total + child_usd if priced else None)
+    known = stage_cost_total + child_usd
+    # Older records may lack a total. An explicit null or incomplete session is never a full bill.
+    total = own_total if "cost_usd" in cdata else known if priced or child_n else None
+    if not completed or unpriced or not price(total) or (total < known and not math.isclose(total, known)):
+        total = None
     for s in stages.values():
         for k in ("cost_usd", "seconds", "session_seconds"):
             s[k] = round(s[k], 4)
     return {
         "cost_usd": total,
+        "known_cost_usd": total if total is not None else known,
         "stage_cost_usd": round(stage_cost_total, 6),
         "child_cost_usd": round(child_usd, 6),
         "child_sessions": child_n,
         "unpriced_sessions": unpriced,
-        "sessions": priced + unpriced + child_n,
+        "sessions": sum(s["sessions"] for s in stages.values()) + child_n,
         "run_id": rid,
         "verdict": cdata.get("verdict"),
         # One fix.round event per fix session the engine ran (engine10/stages/fix.ts).
@@ -975,7 +1013,7 @@ def reset_lap(repo, base0):
     git(repo, "clean", "-fdq", "-e", ".loki")
 
 
-def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1):
+def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1, checkpoint=None):
     """Every step of one sequence, in order, in ONE repo copy with ONE throwaway HOME, so whatever
     Loki records about a run is there for the next. Each step is scored by its own hidden tests,
     which are removed again before the next step starts; the step's result (contestant work as
@@ -989,6 +1027,8 @@ def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1):
     recs = []
     nsteps = len(seq["steps"])
     for lap, i in ((lap, i) for lap in range(1, laps + 1) for i in range(1, nsteps + 1)):
+        if checkpoint and not checkpoint():
+            break
         st = seq["steps"][i - 1]
         if i == 1 and lap > 1:
             reset_lap(repo, base0)
@@ -1002,6 +1042,7 @@ def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1):
         if i == 1:
             rec["lap_start_clean"] = git(repo, "rev-parse", "HEAD^{tree}").strip() == git(repo, "rev-parse", f"{base0}^{{tree}}").strip()
         before = loki_branches(repo)
+        prior = {p.name for p in (repo / ".loki/runs").glob("*")} if config.startswith("loki") else set()
         before_ids = {l["id"] for l in run_lessons(repo, home) if l.get("category") in RECURRING and (l.get("seen") or 0) > 0}
         if config == "oracle":
             apply_oracle(st, repo)
@@ -1015,7 +1056,7 @@ def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1):
         branch = loki_branch_checkout(repo, base, before) if config.startswith("loki") else None
         files = changed_files(repo, base)
         if config.startswith("loki"):
-            m = loki_metrics(repo)
+            m = loki_metrics(repo, prior)
             m["loki_outcome"] = LOKI_EXIT.get(rc, "OTHER")
             m["loki_tail"] = tail_text(d / f"step{i}.out", 800)
             m.update(step_learning(repo, home, before_ids, m.get("run_id")))
@@ -1032,6 +1073,8 @@ def run_sequence(config, seq, rep, work, timeout_s, keep_dir, laps=1):
                     "files_changed": len(files), "files": files, "hidden_leaked_before_scoring": leaked,
                     "scored_branch": branch, "hidden_tail": tail if not passed else "", **m})
         recs.append(rec)
+        if checkpoint:
+            checkpoint(rec)
     if not keep_dir:
         shutil.rmtree(d, ignore_errors=True)
     return recs
@@ -1046,10 +1089,12 @@ def summarize_sequences(results, configs):
             if not rs:
                 continue
             passed = sum(r["pass"] for r in rs)
-            costs = [r["cost_usd"] for r in rs if isinstance(r.get("cost_usd"), (int, float))]
+            known, missing, total = amounts(rs)
             rows.append({
                 "config": c, "steps": label, "n": len(rs), "passed": passed, "pass_ci95": wilson(passed, len(rs)),
-                "total_cost_usd": round(sum(costs), 4), "cost_per_pass_usd": round(sum(costs) / passed, 4) if passed else None,
+                "total_cost_usd": round(total, 4) if total is not None else None,
+                "known_cost_usd": round(known, 4), "cost_unmeasured": missing,
+                "cost_per_pass_usd": round(total / passed, 4) if passed and total is not None else None,
                 "median_s": round(statistics.median(r["seconds"] for r in rs), 1),
                 "mean_sessions": round(statistics.mean(r.get("sessions") or 0 for r in rs), 2),
                 "mean_fix_rounds": round(statistics.mean(r.get("fix_rounds") or 0 for r in rs), 2),
@@ -1073,7 +1118,23 @@ def first_pass(r):
 
 
 def _cost(r):
-    return r["cost_usd"] if isinstance(r.get("cost_usd"), (int, float)) else None
+    cost, lower = r.get("cost_usd"), r.get("known_cost_usd")
+    if (not price(cost) or r.get("unpriced_sessions") or r.get("complete", True) is not True or r.get("timed_out", False) is not False
+            or r.get("source") == "cli-invoker-unmetered" or r.get("cost_status") == "unmeasured"
+            or (lower is not None and (not price(lower) or lower > cost))):
+        return None
+    return cost
+
+
+def subtotal(r):
+    known = r.get("known_cost_usd")
+    return max(known if price(known) else 0.0, r["cost_usd"] if price(r.get("cost_usd")) else 0.0)
+
+
+def amounts(rs):
+    known = sum(subtotal(r) for r in rs)
+    missing = sum(_cost(r) is None for r in rs)
+    return known, missing, None if missing else known
 
 
 def summarize_curve(results, configs):
@@ -1100,7 +1161,7 @@ def summarize_curve(results, configs):
                 n, k = len(g), sum(bool(r["pass"]) for r in g)
                 costs = [x for x in map(_cost, g) if x is not None]
                 ends[label] = {"run_index": idx, "n": n, "passed": k, "pass_ci95": wilson(k, n),
-                               "cost_per_pass_usd": round(sum(costs) / k, 4) if k and costs else None}
+                               "cost_per_pass_usd": round(sum(costs) / k, 4) if k and len(costs) == n else None}
             fvl.append({"config": c, **ends})
     return {"by_run_index": rows, "first_vs_last": fvl}
 
@@ -1192,53 +1253,56 @@ def main_sequences(a, ap):
     out = Path(a.out) if a.out else HERE / "results" / f"{dt.date.today().isoformat()}-{sha}-learning.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp_root = Path(os.environ.get("TMPDIR") or "/tmp").resolve()
-    work = Path(tempfile.mkdtemp(prefix="loki-h2h.", dir=tmp_root))
     results = json.loads(Path(a.resume).read_text())["runs"] if a.resume else []
-    done = {(r["config"], r["sequence"], r["rep"]) for r in results}
+    sizes = {sq["id"]: len(sq["steps"]) * a.laps for sq in seqs}
+    done = {}
+    for r in results:
+        key = (r["config"], r["sequence"], r["rep"])
+        done.setdefault(key, []).append(r.get("run_index", r.get("step")))
+    for (_, sid, _), indices in done.items():
+        if sid in sizes and (any(type(i) is not int for i in indices) or sorted(indices) != list(range(1, sizes[sid] + 1))):
+            ap.error(f"cannot resume partial sequence {sid}: its working tree and learning state are not available")
+    work = Path(tempfile.mkdtemp(prefix="loki-h2h.", dir=tmp_root))
     queue = [(rep, sq, c) for rep in range(1, a.reps + 1) for sq in seqs for c in configs if (c, sq["id"], rep) not in done]
     lock = threading.Lock()
-    state = {"stopped": None}
+    spend = Spend(a, results)
 
     def save():
         doc = {"benchmark": "h2h-learning", "loki_sha": sha, "date": dt.datetime.now().isoformat(timespec="seconds"),
                "citable": all(p["citable"] for p in provs), "provenance": provs,
-               "configs": configs, "reps": a.reps, "laps": a.laps, "jobs": a.jobs, "timeout_s": a.timeout, "stopped": state["stopped"],
-               "loki_env": loki_env_overrides(), "sequences": [sq["id"] for sq in seqs], "summary": summarize_sequences(results, configs),
+               "configs": configs, "reps": a.reps, "laps": a.laps, "jobs": a.jobs, "timeout_s": a.timeout, "stopped": spend.stopped,
+               "spend": spend.report(), "loki_env": loki_env_overrides(), "sequences": [sq["id"] for sq in seqs], "summary": summarize_sequences(results, configs),
                "curve": summarize_curve(results, configs), "paired": paired_all(results, configs), "runs": results}
         out.write_text(json.dumps(doc, indent=2) + "\n")
+
+    def checkpoint(row=None):
+        with lock:
+            if row is None:
+                return spend.admit()
+            results.append(row)
+            spend.record(row)
+            log(f"h2h:   {row['config']} {row['task']} rep {row['rep']}: pass={row['pass']} exit={row['exit_code']} {row['seconds']}s "
+                f"cost={row.get('cost_usd')} lessons_before={row['lessons_before']}")
+            save()
 
     def worker():
         while True:
             with lock:
-                if state["stopped"] or not queue:
+                if not queue or not spend.admit():
                     return
-                spent = ledger_total(a.ledger)
-                if a.budget is not None and spent >= a.budget:
-                    state["stopped"] = f"budget {a.budget} reached (ledger {spent:.4f})"
-                    return
+                spent = spend.known
                 rep, sq, c = queue.pop(0)
                 log(f"h2h: {c} sequence {sq['id']} rep {rep} (ledger ${spent:.4f}, {len(queue)} queued)")
             try:
-                recs = run_sequence(c, sq, rep, work, a.timeout, a.keep, laps=a.laps)
+                run_sequence(c, sq, rep, work, a.timeout, a.keep, laps=a.laps, checkpoint=checkpoint)
             except Exception as exc:
-                recs = [{"config": c, "sequence": sq["id"], "step": 0, "task": sq["id"], "rep": rep, "pass": 0, "seconds": 0.0,
+                checkpoint({"config": c, "sequence": sq["id"], "step": 0, "task": sq["id"], "rep": rep, "pass": 0, "seconds": 0.0,
                          "exit_code": None, "timed_out": False, "files_changed": 0, "files": [], "cost_usd": None,
                          "hidden_leaked_before_scoring": [], "lessons_before": {"run": 0, "receipt": 0, "worked_example": 0},
-                         "harness_error": repr(exc)[:300], "harness_traceback": traceback.format_exc()[-1500:]}]
-            with lock:
-                results.extend(recs)
-                if a.ledger and c not in CHECK_CONFIGS:
-                    with open(a.ledger, "a") as fh:
-                        for r in recs:
-                            fh.write(json.dumps({"config": c, "task": r["task"], "rep": rep, "cost_usd": r.get("cost_usd"),
-                                                 "at": dt.datetime.now().isoformat()}) + "\n")
-                for r in recs:
-                    log(f"h2h:   {c} {r['task']} rep {rep}: pass={r['pass']} exit={r['exit_code']} {r['seconds']}s "
-                        f"cost={r.get('cost_usd')} lessons_before={r['lessons_before']}")
-                save()
+                         "harness_error": repr(exc)[:300], "harness_traceback": traceback.format_exc()[-1500:]})
 
     try:
-        if any(c not in CHECK_CONFIGS for c in configs) and queue:
+        if any(c not in CHECK_CONFIGS for c in configs) and queue and spend.admit():
             ok, detail = auth_ok(work)
             if not ok:
                 log(f"h2h: claude auth does not resolve under the throwaway HOME; refusing to run\n{detail}")
@@ -1279,7 +1343,9 @@ def main_sequences(a, ap):
     if any(r["hidden_leaked_before_scoring"] or r.get("stale_hidden") for r in results):
         log("h2h: hidden test files were visible to a contestant before scoring")
         return 4
-    return 5 if any(r.get("harness_error") for r in results) else 0
+    if spend.stopped:
+        log(f"h2h: stopped: {spend.stopped}")
+    return 5 if spend.failed or any(r.get("harness_error") for r in results) else 0
 
 
 def pct(vals, q):
@@ -1424,7 +1490,7 @@ def proof_road(results):
 
     def of(ps):
         priced = [(a["cost_usd"], b["cost_usd"]) for a, b in ps
-                  if isinstance(a.get("cost_usd"), (int, float)) and isinstance(b.get("cost_usd"), (int, float))]
+                  if _cost(a) is not None and _cost(b) is not None]
         proved, plain = sum(a for a, _ in priced), sum(b for _, b in priced)
         wrong = lambda r: r.get("exit_code") == 0 and not r["pass"]
         return {"pairs": len(ps), "priced_pairs": len(priced), "proved_usd": round(proved, 4), "plain_usd": round(plain, 4),
@@ -1443,15 +1509,16 @@ def summarize(results, configs):
         if not rs:
             continue
         secs = [r["seconds"] for r in rs]
-        costs = [r["cost_usd"] for r in rs if isinstance(r.get("cost_usd"), (int, float))]
+        known, missing, total = amounts(rs)
         passed = sum(r["pass"] for r in rs)
         row = {
             "config": c, "n": len(rs), "passed": passed,
             "pass_rate": round(passed / len(rs), 4), "pass_ci95": wilson(passed, len(rs)),
             "median_s": round(statistics.median(secs), 1), "p90_s": round(pct(secs, 0.9), 1),
-            "total_cost_usd": round(sum(costs), 4), "cost_per_task_usd": round(sum(costs) / len(rs), 4),
-            "cost_per_pass_usd": round(sum(costs) / passed, 4) if passed else None,
-            "cost_unmeasured": len(rs) - len(costs),
+            "known_cost_usd": round(known, 4), "total_cost_usd": round(total, 4) if total is not None else None,
+            "cost_per_task_usd": round(total / len(rs), 4) if total is not None else None,
+            "cost_per_pass_usd": round(total / passed, 4) if passed and total is not None else None,
+            "cost_unmeasured": missing,
             "mean_sessions": round(statistics.mean(r.get("sessions") or 0 for r in rs), 2),
             "mean_fix_rounds": round(statistics.mean(r.get("fix_rounds") or 0 for r in rs), 2) if c.startswith("loki") else None,
             "timeouts": sum(1 for r in rs if r["timed_out"]),
@@ -1463,15 +1530,16 @@ def summarize(results, configs):
         if scored:
             acc = sum(r["accepted"] for r in scored)
             ci = wilson(acc, len(scored))
-            per_task = sum(r["cost_usd"] for r in scored if isinstance(r.get("cost_usd"), (int, float))) / len(scored)
+            cost = amounts(scored)[2]
+            per_task = cost / len(scored) if cost is not None else None
             row.update({
                 "accepted": acc, "accepted_n": len(scored), "accept_ci95": ci,
                 "runs_with_test_edits": sum(1 for r in scored if r.get("test_edits")),
                 "runs_weakening_tests": sum(1 for r in scored if r.get("test_weakened")),
-                "cost_per_accepted_usd": round(per_task / (acc / len(scored)), 4) if acc else None,
+                "cost_per_accepted_usd": round(per_task / (acc / len(scored)), 4) if acc and per_task is not None else None,
                 # $ per accepted task = $ per task / acceptance rate, so the acceptance rate's Wilson bounds give
                 # its interval (cost per task held at its measured mean).
-                "cost_per_accepted_ci95": [round(per_task / ci[1], 4), round(per_task / ci[0], 4) if ci[0] else None],
+                "cost_per_accepted_ci95": [round(per_task / ci[1], 4), round(per_task / ci[0], 4) if ci[0] else None] if per_task is not None else None,
             })
         if c.startswith("loki"):
             row.update(verdict_stats(rs))
@@ -1487,7 +1555,8 @@ def markdown(rows, results, configs):
            "| $ / accepted | sessions | fix rounds | verdict agrees | false VERIFIED | timeouts |",
            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        unm = f" ({r['cost_unmeasured']} unmeasured)" if r["cost_unmeasured"] else ""
+        unm = f" known ({r['cost_unmeasured']} unmeasured)" if r["cost_unmeasured"] else ""
+        per_task = f"{r['cost_per_task_usd']:.4f}" if r["cost_per_task_usd"] is not None else "-"
         ci = r["pass_ci95"]
         hard = r["by_difficulty"].get("hard")
         cpp = f"{r['cost_per_pass_usd']:.4f}" if r["cost_per_pass_usd"] is not None else "-"
@@ -1501,7 +1570,7 @@ def markdown(rows, results, configs):
             acc, cpa = "- | -", "-"
         out.append(f"| {r['config']} | {r['passed']}/{r['n']} ({r['pass_rate'] * 100:.0f}%) | {ci[0] * 100:.0f}-{ci[1] * 100:.0f}% "
                    f"| {acc} | {f'{hard[0]}/{hard[1]}' if hard else '-'} | {r['median_s']} | {r['p90_s']} "
-                   f"| {r['total_cost_usd']:.4f}{unm} | {r['cost_per_task_usd']:.4f} | {cpp} | {cpa} | {r['mean_sessions']} | {fr} "
+                   f"| {r['known_cost_usd']:.4f}{unm} | {per_task} | {cpp} | {cpa} | {r['mean_sessions']} | {fr} "
                    f"| {agree} | {r.get('false_verified', '-')} | {r['timeouts']} |")
     boxed = [r for r in rows if (r.get("sandbox") or {}).get("runs")]
     out += [""] + [f"Held by the container sandbox: {r['config']} {r['sandbox']['held']} of {r['sandbox']['runs']} runs ({r['sandbox']['holds']} holds)" for r in boxed] if boxed else []
@@ -1512,6 +1581,9 @@ def markdown(rows, results, configs):
                 f"| {r['escalated_runs']} |" for r in moves]
     road = proof_road(results)
     if road:
+        sample = road["all"]
+        if sample["priced_pairs"] < sample["pairs"]:
+            out.append(f"Paired costs cover {sample['priced_pairs']} of {sample['pairs']} pairs with both prices.")
         out += ["", "| proving promise lines by default | pairs | $ proved | $ plain | times the cost | solved proved | solved plain "
                 "| false VERIFIED proved | false VERIFIED plain |", "|---|---|---|---|---|---|---|---|---|"]
         for name, x in [("every task", road["all"])] + [(f"size {z}", v) for z, v in road["by_size"].items()]:
@@ -1523,16 +1595,91 @@ def markdown(rows, results, configs):
         cells = []
         for c in configs:
             rs = [r for r in results if r["task"] == t and r["config"] == c]
-            cost = sum(r["cost_usd"] or 0 for r in rs)
-            cells.append(" ".join(f"{'PASS' if r['pass'] else 'FAIL'} {r['seconds']:.0f}s" for r in rs) + (f" ${cost:.3f}" if rs else "") if rs else "-")
+            cost, missing, _ = amounts(rs)
+            suffix = " known, total unpriced" if missing else ""
+            cells.append(" ".join(f"{'PASS' if r['pass'] else 'FAIL'} {r['seconds']:.0f}s" for r in rs) + (f" ${cost:.3f}{suffix}" if rs else "") if rs else "-")
         out.append(f"| {t} | " + " | ".join(cells) + " |")
     return "\n".join(out)
 
 
-def ledger_total(path):
-    if not path or not Path(path).is_file():
-        return 0.0
-    return sum(json.loads(l).get("cost_usd") or 0 for l in Path(path).read_text().splitlines() if l.strip())
+def ledger_fields(pairs):
+    row = dict(pairs)
+    if len(row) != len(pairs):
+        raise ValueError("duplicate ledger field")
+    return row
+
+
+class Spend:
+    """One writer per ledger. Call admit and record under the scheduler lock."""
+    def __init__(self, args, results):
+        self.path = Path(args.ledger) if args.ledger else None
+        self.limit = args.budget
+        self.stopped = None
+        self.failed = False
+        previous = [r for r in results if r["config"] not in CHECK_CONFIGS]
+        self.known, self.missing, _ = amounts(previous)
+        if self.path and not self.path.parent.is_dir():
+            self.fail("missing directory for spend ledger")
+        if self.path:
+            entries = []
+            try:
+                lines = self.path.read_text().splitlines(keepends=True)
+            except FileNotFoundError:
+                lines = []
+            except (OSError, UnicodeError):
+                lines = []
+                self.fail("cannot read the spend ledger")
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line, object_pairs_hook=ledger_fields)
+                    if not isinstance(row, dict):
+                        raise ValueError
+                    entries.append(row)
+                    if not line.endswith("\n"):
+                        raise ValueError
+                except (ValueError, RecursionError):
+                    self.fail("interrupted or invalid spend ledger")
+            ledger, unknown, _ = amounts(entries)
+            if self.limit is not None and self.known > ledger and not math.isclose(self.known, ledger):
+                self.fail("resume costs exceed the spend recorded in the ledger")
+            self.known, self.missing = max(self.known, ledger), max(self.missing, unknown)
+        self.check()
+
+    def fail(self, why):
+        self.stopped = why
+        self.failed = True
+
+    def check(self):
+        if not price(self.known):
+            self.fail("invalid cumulative spend")
+        elif self.limit is not None and self.missing and (not self.failed or self.stopped.startswith("unpriced spend")):
+            self.fail(f"unpriced spend prevents a budget check ({self.known:.4f} USD known)")
+
+    def report(self):
+        return {"scope": "ledger" if self.path else "results", "known_cost_usd": self.known if price(self.known) else None,
+                "total_cost_usd": None if self.failed or self.missing else self.known, "unpriced_runs": self.missing}
+
+    def admit(self):
+        if not self.stopped and self.limit is not None and self.known >= self.limit:
+            self.stopped = f"budget {self.limit} reached (ledger {self.known:.4f})"
+        return not self.stopped
+
+    def record(self, row):
+        if row["config"] in CHECK_CONFIGS:
+            return
+        self.known += subtotal(row)
+        self.missing += int(_cost(row) is None)
+        if self.path:
+            try:
+                with self.path.open("a") as fh:
+                    fh.write(json.dumps({"config": row["config"], "task": row["task"], "rep": row["rep"],
+                                         "cost_usd": _cost(row), "known_cost_usd": subtotal(row),
+                                         "at": dt.datetime.now().isoformat()}) + "\n")
+            except OSError:
+                self.fail("cannot append the spend ledger")
+        self.check()
 
 
 def select_tasks(tasks, configs, named):
@@ -1554,21 +1701,25 @@ def main(argv=None):
     ap.add_argument("--tasks", default="", help="comma list of task ids from the suite (default: all)")
     ap.add_argument("--reps", type=int, default=1)
     ap.add_argument("--timeout", type=int, default=600, help="contestant timeout in seconds (default 600)")
-    ap.add_argument("--budget", type=float, default=None, help="stop before starting a run once the ledger total reaches this many USD")
-    ap.add_argument("--ledger", default=os.environ.get("H2H_LEDGER", ""), help="JSONL file of spend across invocations (one line per run)")
+    ap.add_argument("--budget", type=float, default=None, help="check completed runs or learning steps against this USD limit before starting another. "
+                    "Timeouts and unknown prices stop dispatch with exit 5. Without --ledger count this invocation and resumed results.")
+    ap.add_argument("--ledger", default=os.environ.get("H2H_LEDGER", ""), help="single-writer JSONL spend history, one row per completed run or learning step. "
+                    "Reuse the same ledger with --resume. Reconcile interrupted in-flight charges before resuming.")
     ap.add_argument("--out", default="", help="results JSON path (default results/<date>-<shortsha>.json)")
     ap.add_argument("--keep", action="store_true", help="keep each run's work dir and print its path")
     ap.add_argument("--jobs", type=int, default=1, help="runs in flight at once (default 1); the budget check can "
-                    "overshoot by at most jobs-1 runs, and wall times are measured under that concurrency")
+                    "overshoot by the cost of work in progress, and wall times are measured under that concurrency")
     ap.add_argument("--sequences", default="", help="learning protocol: comma list of sequence ids under sequences/ "
                     f"(or 'all'); configs from {SEQUENCE_CONFIGS + SEQUENCE_RAW_CONFIGS + CHECK_CONFIGS}")
     ap.add_argument("--laps", type=int, default=1, help="with --sequences: run every sequence this many times in a row in "
                     "the same repo (reset to base between laps, .loki memory kept); run_index counts across laps")
     ap.add_argument("--resume", default="", help="results JSON from an interrupted invocation: its runs are kept "
-                    "and every (config, task, rep) already in it is skipped")
+                    "and every (config, task, rep) already in it is skipped. Only whole learning sequences can resume.")
     ap.add_argument("--allow-dirty", action="store_true", help="run Loki configs from a tree with uncommitted changes; "
                     "the results file is stamped citable: false")
     a = ap.parse_args(argv)
+    if a.budget is not None and not price(a.budget):
+        ap.error("--budget must be finite and nonnegative")
     if a.reps < 1 or a.jobs < 1 or a.laps < 1:
         ap.error("--reps, --jobs and --laps must be at least 1")
     if a.sequences:
@@ -1610,17 +1761,14 @@ def main(argv=None):
     queue = [(rep, task, c) for rep in range(1, a.reps + 1) for task in tasks for c in configs
              if (c, task["id"], rep) not in done]
     lock = threading.Lock()
-    state = {"stopped": None}
+    spend = Spend(a, results)
 
     def worker():
         while True:
             with lock:
-                if state["stopped"] or not queue:
+                if not queue or not spend.admit():
                     return
-                spent = ledger_total(a.ledger)
-                if a.budget is not None and spent >= a.budget:
-                    state["stopped"] = f"budget {a.budget} reached (ledger {spent:.4f})"
-                    return
+                spent = spend.known
                 rep, task, c = queue.pop(0)
                 log(f"h2h: {c} {task['id']} rep {rep} (ledger ${spent:.4f}, {len(queue)} queued)")
             try:
@@ -1635,16 +1783,13 @@ def main(argv=None):
                        "harness_traceback": traceback.format_exc()[-1500:]}
             with lock:
                 results.append(rec)
-                if a.ledger and c not in CHECK_CONFIGS:
-                    with open(a.ledger, "a") as fh:
-                        fh.write(json.dumps({"config": c, "task": task["id"], "rep": rep, "cost_usd": rec.get("cost_usd"),
-                                             "at": dt.datetime.now().isoformat()}) + "\n")
+                spend.record(rec)
                 log(f"h2h:   {c} {task['id']} rep {rep}: pass={rec['pass']} exit={rec['exit_code']} {rec['seconds']}s "
                     f"cost={rec.get('cost_usd')} sessions={rec.get('sessions')} files={rec['files_changed']}")
-                write_results(out, results, configs, sha, a, state["stopped"])
+                write_results(out, results, configs, sha, a, spend.stopped, spend)
 
     try:
-        if any(c not in CHECK_CONFIGS + CALIBRATE_CONFIGS for c in configs) and queue:
+        if any(c not in CHECK_CONFIGS + CALIBRATE_CONFIGS for c in configs) and queue and spend.admit():
             ok, detail = auth_ok(work)
             if not ok:
                 log(f"h2h: claude auth does not resolve under the throwaway HOME; refusing to run\n{detail}")
@@ -1654,15 +1799,15 @@ def main(argv=None):
             t.start()
         for t in threads:
             t.join()
-        if state["stopped"]:
-            log(f"h2h: stopped: {state['stopped']}")
+        if spend.stopped:
+            log(f"h2h: stopped: {spend.stopped}")
     finally:
         if work.name.startswith("loki-h2h.") and work.parent == tmp_root and not a.keep:
             shutil.rmtree(work, ignore_errors=True)
     order = {(c, t["id"], r): i for i, (r, t, c) in enumerate(
         (r, t, c) for r in range(1, a.reps + 1) for t in tasks for c in configs)}
     results.sort(key=lambda r: order.get((r["config"], r["task"], r["rep"]), len(order)))
-    write_results(out, results, configs, sha, a, state["stopped"])
+    write_results(out, results, configs, sha, a, spend.stopped, spend)
     rows = summarize(results, configs)
     print(markdown(rows, results, configs))
     print(f"\nresults: {out}")
@@ -1674,10 +1819,10 @@ def main(argv=None):
     if errors:
         log(f"h2h: {len(errors)} runs hit a harness error (recorded as failed): {errors[0]['harness_error']}")
         return 5
-    return 0
+    return 5 if spend.failed else 0
 
 
-def write_results(out, results, configs, sha, a, stopped):
+def write_results(out, results, configs, sha, a, stopped, spend=None):
     doc = {
         "benchmark": "h2h-b1", "suite": a.suite, "loki_sha": sha, "date": dt.datetime.now().isoformat(timespec="seconds"),
         # Every invocation that added runs to this file, newest first; citable only if all of them were.
@@ -1687,6 +1832,8 @@ def write_results(out, results, configs, sha, a, stopped):
         "loki_env": loki_env_overrides(), "tasks": sorted({r["task"] for r in results}),
         "summary": summarize(results, configs), "runs": results,
     }
+    if spend:
+        doc["spend"] = spend.report()
     road = proof_road(results)
     if road:
         doc["proof_road"] = road

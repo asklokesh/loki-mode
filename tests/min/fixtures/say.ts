@@ -79,7 +79,7 @@ const legs: Record<string, () => Promise<void>> = {
     eq(auth.requiredScope("POST", "/v1/ship/yes", true), "runs:write", "and on a Hub other machines reach");
     const { agentActorOf } = await import(join(ROOT, "packages/control-plane/src/server/agent_actor.ts"));
     void agentActorOf; // an agent's credential holds runs:read alone (agent_actor.ts), which is below runs:write, so the guard refuses it before the route runs
-    const { Hono } = await import("hono");
+    const { Hono } = await import(Bun.resolveSync("hono", join(ROOT, "packages/control-plane")));
     const { actorStore } = await import(join(ROOT, "packages/control-plane/src/server/actor.ts"));
     const { openDb } = await import(join(ROOT, "packages/control-plane/src/db/migrate.ts"));
     const { mount } = await import(join(ROOT, "packages/control-plane/src/server/routes/ship.ts"));

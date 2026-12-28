@@ -4,7 +4,7 @@
 //   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy, rollback or acceptance of a held deploy (loki.deploy/1, checked by `loki verify <file>`)
 // A line opens a gate only when its signature holds against a key this machine has: a line somebody typed into the file reads as untrusted.
 import { randomBytes } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { signatureHolds } from "../integrations/delivery.ts";
 import { readEvents } from "../engine10/events.ts";
@@ -107,18 +107,35 @@ function parsed(text: string): ReadLine | null {
   return { ...(body as unknown as ShipLine), trusted: signatureHolds(j, (kid) => pubFor(kid)) };
 }
 
+/** wellFormed preserves structure separately from trust. A scoped reader must check each relevant signature. */
+interface Journal { lines: ReadLine[]; wellFormed: boolean; complete: boolean }
+function journalOf(text: string): Journal {
+  const lines: ReadLine[] = [], rows = text.split("\n");
+  let wellFormed = text.endsWith("\n");
+  if (wellFormed) rows.pop();
+  for (const row of rows) {
+    const line = parsed(row);
+    if (line) lines.push(line);
+    else wellFormed = false;
+  }
+  return { lines, wellFormed, complete: wellFormed && lines.every((l) => l.trusted) };
+}
+
 /** Every readable line in file order. A torn line is skipped; an unsigned or edited one is returned with trusted false. Never throws. */
 export function readShip(recordDir: string): ReadLine[] {
-  let text = "";
+  try { return journalOf(readFileSync(shipFile(recordDir), "utf8")).lines; }
+  catch { return []; }
+}
+
+/** For decisions that depend on no later action, report unreadable or unsigned evidence
+ * while retaining the readable history. A new record has no journal until its first action. */
+export function readShipJournal(recordDir: string): Journal {
   try {
-    text = readFileSync(shipFile(recordDir), "utf8");
-  } catch {
-    return [];
-  }
-  return text.split("\n").filter((l) => l.trim() !== "").flatMap((l) => {
-    const line = parsed(l);
-    return line ? [line] : [];
-  });
+    const path = shipFile(recordDir), stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return { lines: [], wellFormed: true, complete: true };
+    if (stat.isFile() && stat.nlink === 1) return journalOf(readFileSync(path, "utf8"));
+  } catch { /* unknown */ }
+  return { lines: [], wellFormed: false, complete: false };
 }
 
 // ---------- what is where ----------
@@ -135,7 +152,10 @@ export const nowOf = (l: ReadLine): Now | null => {
   return n && typeof n === "object" && ["live", "held", "unknown"].includes(n.state) ? n : null;
 };
 /** A line that says what is in an environment. An acceptance is one: the same build is there, and it is not held any more. */
-export const isMove = (l: ReadLine): boolean => l.trusted && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept") && l.target !== null && l.environment !== null;
+const withdrawn = (l: ReadLine): boolean => l.trusted && l.kind === "deploy" && l.data["end"] === "withdrawn" &&
+  l.data["rehearsal"] === true && l.data["phase_effects"] === true && l.data["phased"] === true &&
+  typeof l.data["retained"] === "string" && typeof l.data["program_move"] === "string" && !nowOf(l);
+export const isMove = (l: ReadLine): boolean => l.trusted && !withdrawn(l) && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept") && l.target !== null && l.environment !== null;
 
 /** The build that was live in a place just before the first move that put `commit` there, or null when the record shows none. */
 export function liveBefore(lines: readonly ReadLine[], target: string, environment: Environment, commit: string): string | null {
@@ -153,12 +173,20 @@ export function liveBefore(lines: readonly ReadLine[], target: string, environme
 export function standings(lines: readonly ReadLine[]): Standing[] {
   const out = new Map<string, Standing>();
   const databases = new Map<string, string>();
-  for (const l of lines.filter((x) => x.trusted && x.kind === "database")) {
+  for (const l of lines.filter((x) => x.trusted && x.kind === "database" && x.data["end"] !== "started")) {
     const key = `${l.target} ${l.environment}`;
     databases.set(key, String(l.data["id"]));
     out.set(key, { commit: null, state: "empty", healthy: false, url: null, target: l.target!, environment: l.environment!, deploy: l.id, at: l.at, verified: false, rehearsal: l.data["rehearsal"] === true, database: String(l.data["id"]) });
   }
+  // A signed withdrawal before activation is not a new owner. Suppress only
+  // the exact matching reservation, leaving any uncertain start visible.
+  const held = lines.filter(withdrawn);
   for (const l of lines.filter(isMove)) {
+    if (l.kind === "deploy" && l.data["end"] === "started" && l.data["phased"] === true && l.data["phase_effects"] === true && !l.data["data"] &&
+        held.some(h => h.id === l.id && h.target === l.target && h.environment === l.environment && h.commit === l.commit &&
+          h.data["program_move"] === l.data["program_move"] && h.data["target_sha256"] === l.data["target_sha256"] &&
+          h.data["retained"] === out.get(`${l.target} ${l.environment}`)?.deploy &&
+          lines.indexOf(h) > lines.indexOf(l) && lines.filter(x => x.id === l.id).length === 2)) continue;
     const n = nowOf(l);
     const taken = l.kind === "accept" ? out.get(`${l.target} ${l.environment}`) : undefined; // the deploy that put it there stays the one it is known by
     if (n) out.set(`${l.target} ${l.environment}`, { ...n, target: l.target!, environment: l.environment!, deploy: taken?.deploy ?? l.id, at: taken?.at ?? l.at, verified: shippedVerified(lines, n.commit), rehearsal: l.data["rehearsal"] === true, database: databases.get(`${l.target} ${l.environment}`) ?? null });

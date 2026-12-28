@@ -198,7 +198,7 @@ const got: string[] = [];
 const hook = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: async (req) => { got.push(await req.text()); return new Response("ok"); } });
 const toldRows = () => a.db.$client.query("select outcome from notice_record where question_key like 'delivery:taken:%'").all() as { outcome: string }[];
 const own = tn.tenantOf(a.db, null) ?? "";
-const env = { LOKI_WEBHOOK_URL: `http://127.0.0.1:${hook.port}/x`, LOKI_WEBHOOK_SECRET: "stand-in-secret", LOKI_CONTROL_PUBLIC_URL: "http://127.0.0.1:1" };
+const env = { LOKI_NOTIFY_ORDER: "webhook", LOKI_WEBHOOK_URL: `http://127.0.0.1:${hook.port}/x`, LOKI_WEBHOOK_SECRET: "stand-in-secret", LOKI_CONTROL_PUBLIC_URL: "http://127.0.0.1:1" };
 const step = { repo: "red/api", change: "4", state: "taken_back", say: "A journey failed twice after this change went live.", by: null };
 await tellDelivery(a.db, own, step, {});
 say("K10 with no channel nothing is sent and no row is written", got.length === 0 && toldRows().length === 0, [got, toldRows()]);
@@ -219,7 +219,7 @@ say("K11 the pass after the press does not tell it again", got.length === 2 && a
 await Promise.all([tellDelivery(a.db, own, { ...pressed, change: "6" }, env), tellDelivery(a.db, own, { ...pressed, change: "6", by: null }, env)]);
 say("K11 two at once tell it once", got.length === 3, got);
 // plant: tellDelivery without its notAllBack half (a take-back that was refused is told to nobody)
-const { NOT_ALL_BACK } = await import(join(cp, "../../../loki-ts/src/ship/deliver.ts"));
+const { NOT_ALL_BACK, newRecord, readRecords, writeRecord } = await import(join(cp, "../../../loki-ts/src/ship/deliver.ts"));
 for (const say of [`${NOT_ALL_BACK} the target refused.`, "Delivery is off for this repository."]) await tellDelivery(a.db, own, { repo: "red/api", change: "9", state: "stopped", say, by: null }, env);
 say("K11 a take-back that was refused is told as not taken back whole, and another stop is not told", got.length === 4 && got[3]?.includes("A change could not be taken back whole") && !got[3].includes("was taken back from production"), got);
 got.pop();
@@ -230,20 +230,40 @@ for (const argv of [["init", "-q"], ["remote", "add", "origin", "https://github.
 const { localRepos } = await import(`${cp}/db/schema.ts`);
 a.db.insert(localRepos).values({ sourceId: "src-me-tool", realpath: checkout, name: "tool", discoveredAt: "2026-12-01T00:00:00Z" }).run();
 const { shipRecordDir } = await import(`${root}/loki-ts/src/ship/ledger.ts`);
-const records = join(shipRecordDir(checkout, process.env), "deliver");
-mkdirSync(records, { recursive: true });
-const record = (change: string, state: string) => writeFileSync(join(records, `${change}.json`), JSON.stringify({ v: 1, change, state, targets: [], done: [], steps: [{ by: "ann", say: `ann took production back. Change ${change}.` }] }));
-record("7", "taken_back");
-record("8", "watching");
+const records = shipRecordDir(checkout, process.env);
+const repo = "me/tool";
+for (const [change, state] of [["7", "taken_back"], ["8", "watching"]] as const) {
+  const ids = { goal: null, work: null, run: null, session: null };
+  const r = newRecord({ repo, change, pr_url: `https://github.com/${repo}/pull/${change}`, branch: "loki/x", base: "main", title: "A change",
+    head: null, run_id: null, ids, trace_id: null, targets: ["web"], now: new Date("2026-12-01T00:00:00Z") });
+  r.state = state;
+  const line = state === "taken_back" ? `ann took production back. Change ${change}.` : `Change ${change} is still live.`;
+  r.steps.push({ n: 0, at: r.opened_at, state, act: state === "taken_back" ? "take_back" : null, by: "ann", say: line,
+    ok: true, undo: null, undone: false, ids, trace_id: null });
+  writeRecord(records, r, "create");
+}
+const loaded = readRecords(records);
+say("K11 the Hub can read both delivery records", loaded.unreadable === 0 && loaded.length === 2 && loaded[0]?.state === "taken_back" && loaded[1]?.state === "watching", [loaded.unreadable, loaded.length]);
 Object.assign(process.env, env);
-const press = (change: string) => call("POST", "/v1/ship/delivery/undo", "owner-token", { repo: "me/tool", change, step: 0 });
-const first = await press("7");
-await wait(500);
-say("K11 the press of a take-back sends one notice", first.status === 200 && got.length === 4 && got[3]?.includes("Change 7."), [first, got.slice(3)]);
-await press("7");
-await press("8");
-await wait(500);
-say("K11 a second press, or an undo that left the change live, sends none", got.length === 4, got.slice(3));
+const press = async (change: string) => {
+  const response = await call("POST", "/v1/ship/delivery/undo", "owner-token", { repo, change, step: 0 });
+  // The route queues the notice without waiting. Join the same per-change queue with no channel so only the route can send.
+  await tellDelivery(a.db, own, { ...pressed, repo, change, say: "No channel." }, {});
+  return response;
+};
+const toolRows = () => a.db.$client.query("select question_key, outcome from notice_record where question_key like 'delivery:taken:me/tool:%'").all() as { question_key: string; outcome: string }[];
+const first = await press("7"), sent = toolRows();
+say("K11 the press of a take-back sends one notice", first.status === 200 && got.length === 4 && got[3]?.includes("Change 7.") &&
+  sent.length === 1 && sent[0]?.outcome === "delivered" && sent[0].question_key.startsWith("delivery:taken:me/tool:7:"), [first, got.slice(3), sent]);
+const second = await press("7"), live = await press("8");
+say("K11 a second press, or an undo that left the change live, sends none", second.status === 200 && live.status === 200 && got.length === 4 &&
+  JSON.stringify(toolRows()) === JSON.stringify(sent), [second.status, live.status, got.slice(3), toolRows()]);
+// A 200 from the stub alone cannot authorize a notice. The old abbreviated record lacks the fields the reader checks.
+writeFileSync(join(records, "deliver", "9.json"), JSON.stringify({ v: 1, change: "9", state: "taken_back", targets: [], done: [],
+  steps: [{ by: "ann", say: "ann took production back. Change 9." }] }));
+const damaged = await press("9");
+say("K11 a successful command with an unreadable record sends no notice", damaged.status === 200 && readRecords(records).unreadable === 1 &&
+  got.length === 4 && JSON.stringify(toolRows()) === JSON.stringify(sent), [damaged.status, got.slice(3), toolRows()]);
 for (const k of Object.keys(env)) delete process.env[k];
 hook.stop(true);
 

@@ -1927,9 +1927,16 @@ PY
 )"
 }
 RVROOT="$T/realvitest"
-rv_install() { # rv_install <version>: npm-install real vitest into its own dir; silent when it worked
-    mkdir -p "$RVROOT/$1" && printf '{"private":true}\n' > "$RVROOT/$1/package.json"
-    (cd "$RVROOT/$1" && ${TOM[@]+"${TOM[@]}"} npm install "vitest@$1" --no-audit --no-fund --silent >/dev/null 2>&1) && [ -x "$RVROOT/$1/node_modules/.bin/vitest" ] && mkdir -p "$RVROOT/$1/global/bin" "$RVROOT/$1/global/lib" && ln -s ../../node_modules/.bin/vitest "$RVROOT/$1/global/bin/vitest" # TOM (900 s): an install is not a 60 s check
+rv_install() { # A local versioned dependency tree keeps the real runner cases available without network or installation.
+    local dest="$RVROOT/$1" pre="${RV_PREINSTALLED_ROOT:-}/$1/node_modules"
+    mkdir -p "$dest" && printf '{"private":true}\n' > "$dest/package.json" || return 1
+    if [ -n "${RV_PREINSTALLED_ROOT:-}" ]; then
+        [ -x "$pre/.bin/vitest" ] && [ "$(node -p 'require(process.argv[1]).version' "$pre/vitest/package.json")" = "$1" ] || return 1
+        cp -R "$pre" "$dest/node_modules" || return 1
+    else
+        (cd "$dest" && ${TOM[@]+"${TOM[@]}"} npm install "vitest@$1" --no-audit --no-fund --silent >/dev/null 2>&1) || return 1
+    fi
+    [ -x "$dest/node_modules/.bin/vitest" ] && mkdir -p "$dest/global/bin" "$dest/global/lib" && ln -s ../../node_modules/.bin/vitest "$dest/global/bin/vitest"
 }
 unit_rv() { # unit_rv <version> <case>
     local ver="$1" RVOUT RVRC RVS
@@ -3052,7 +3059,7 @@ const oc = s.childEnv(call, { provider: "opencode" }); out.push(`opencode=${"OPE
 console.log(out.join(" "));' 2>&1 | tail -1)"
 has "session env: secret-shaped names are withheld (count only) while toolchain, proxy, provider login and Loki's own names stay" "$SS" "toolchain=true withheld=6 gone=true auth=true registry=true:3 bedrock=true opencode=true"
 S10="$ROOT/loki-ts/src/engine10/session.ts" SUP="$ROOT/loki-ts/src/engine10/supervisor.ts"
-grep -qF '...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -qF 'const executor = cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider);' "$S10" && grep -q 'launchSession(executor, cmd, args' "$S10" \
+grep -qF '...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env)' "$S10" && [ "$(grep -c 'spawn(cmd, args' "$S10")" = "1" ] && grep -qF 'const base = cfg.env ?? process.env;' "$S10" && grep -qF 'const executor = cfg.childCommand ? "process" : sessionExecutor(base, cfg.provider);' "$S10" && grep -qF 'box: cfg.childCommand ? "process" : sessionExecutor(base, cfg.provider)' "$S10" && grep -q 'launchSession(executor, cmd, args' "$S10" \
     && ok "session.started carries what confined the session (runIsolation: the tier, the network, the push rule, the names given) and the withheld count, and every session process starts through launchSession" || bad "session.started tier/count or launchSession wiring missing"
 grep -q 'process.stdout.write(`${headLines.join("\\n")}\\n${isoTier.line}\\n`)' "$SUP" \
     && grep -q 'if (isoTier.refuse) { process.stderr.write(`loki: ${isoTier.refuse}\\n`)' "$SUP" && ! grep -q 'engine legacy' "$SUP" \

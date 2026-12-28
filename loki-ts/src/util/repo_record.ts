@@ -517,17 +517,45 @@ export function appendLine(file: string, line: unknown): void {
   } finally { closeSync(fd); }
 }
 
-/** Start lines in file order, each paired with its newest end line (same run_id and host_id; a stopped run that went on ends again) or null. Corrupt lines are skipped. */
-export function listRuns(dir: string): { start: RunStart; end: RunEnd | null }[] {
-  try { return parseRuns(readFileSync(join(dir, "runs.jsonl"), "utf8")); } catch { return []; }
+/** The ordinary readers still return every readable row. A decision also needs to know
+ * whether a missing row could have changed that answer. Writers terminate every row. */
+interface HistoryRead { complete: boolean; parse: (line: string, name: string) => unknown }
+function parsedRow(text: string, file: string, status?: HistoryRead): unknown {
+  try { return status ? status.parse(text, file) : JSON.parse(text); }
+  catch { return null; }
 }
-function parseRuns(text: string): { start: RunStart; end: RunEnd | null }[] {
+function historyText(file: string, status?: HistoryRead): string {
+  try {
+    const info = lstatSync(file, { throwIfNoEntry: false });
+    if (!info) return "";
+    if (!info.isFile() || info.nlink !== 1) throw new Error("Not a regular history file");
+    const text = readFileSync(file, "utf8");
+    if (status && (!text.endsWith("\n") || /(^|\n)[ \t\r]*\n/.test(text))) status.complete = false;
+    return text;
+  } catch {
+    if (status) status.complete = false;
+    return "";
+  }
+}
+
+/** Start lines in file order, each paired with its newest end line (same run_id and host_id; a stopped run that went on ends again) or null. Corrupt lines are skipped. */
+export function listRuns(dir: string, status?: HistoryRead): { start: RunStart; end: RunEnd | null }[] {
+  return parseRuns(historyText(join(dir, "runs.jsonl"), status), status);
+}
+function parseRuns(text: string, status?: HistoryRead): { start: RunStart; end: RunEnd | null }[] {
   const out: { start: RunStart; end: RunEnd | null }[] = [], byKey = new Map<string, { start: RunStart; end: RunEnd | null }>();
   for (const l of text.split("\n")) {
     if (!l.trim()) continue;
-    let j: unknown; try { j = JSON.parse(l); } catch { continue; }
-    if (isStart(j)) { const k = `${j.host_id}\0${j.run_id}`; if (!byKey.has(k)) { const p = { start: j, end: null }; byKey.set(k, p); out.push(p); } }
-    else if (isEnd(j)) { const p = byKey.get(`${j.host_id}\0${j.run_id}`); if (p) p.end = j; }
+    const j = parsedRow(l, "runs.jsonl", status);
+    if (isStart(j)) {
+      const k = `${j.host_id}\0${j.run_id}`;
+      if (!byKey.has(k)) { const p = { start: j, end: null }; byKey.set(k, p); out.push(p); }
+      else if (status) status.complete = false;
+    } else if (isEnd(j)) {
+      const p = byKey.get(`${j.host_id}\0${j.run_id}`);
+      if (p) p.end = j;
+      else if (status) status.complete = false;
+    } else if (status) status.complete = false;
   }
   return out;
 }
@@ -642,7 +670,13 @@ export interface RunOutcome {
   later_fix?: { sha: string } | false | null; // null: not read
   closed_by?: "author" | "other" | "bot" | null;
 }
-export interface AfterDeployEvent { kind: "rollback" | "incident"; at: string; id: string; environment: string | null; commit: string; link: string | null }
+export interface AfterDeployEvent {
+  kind: "rollback" | "incident"; at: string; id: string; environment: string | null; commit: string; link: string | null;
+  target?: string | null; deploy_id?: string | null; change_commit?: string; classification?: "policy" | "defect" | "unknown";
+  /** A later edit to the same lines or a revert was observed on this target. Neither establishes incident resolution. */
+  later_edit?: { commit: string; build: string; deploy_id: string };
+  revert?: { commit: string; build: string; deploy_id: string };
+}
 const STATES = ["open", "draft", "merged", "closed"], EDITS = ["as-delivered", "edited", "unknown"];
 const numOrNull = (v: unknown): boolean => v === null || (typeof v === "number" && Number.isFinite(v) && v >= 0);
 const isReview = (v: unknown): boolean => v === undefined || v === null || (isObj(v) && ["others", "approvals", "asked", "rounds", "own"].every((k) => numOrNull(v[k]) && v[k] !== null) && numOrNull(v["open_minutes"]));
@@ -661,10 +695,15 @@ export function appendOutcome(dir: string, o: RunOutcome): void {
   appendLine(join(dir, "outcomes.jsonl"), o);
 }
 /** The latest outcome per run id (file order), corrupt lines skipped. Never throws. */
-export function readOutcomes(dir: string): Map<string, RunOutcome> {
+export function readOutcomes(dir: string, status?: HistoryRead, visit?: (o: RunOutcome) => void): Map<string, RunOutcome> {
   const m = new Map<string, RunOutcome>();
-  let text = ""; try { text = readFileSync(join(dir, "outcomes.jsonl"), "utf8"); } catch { return m; }
-  for (const l of text.split("\n")) { if (!l.trim()) continue; try { const j: unknown = JSON.parse(l); if (isOutcome(j)) m.set(j.run_id, j); } catch { /* skipped */ } }
+  for (const l of historyText(join(dir, "outcomes.jsonl"), status).split("\n")) {
+    if (!l.trim()) continue;
+    const j = parsedRow(l, "outcomes.jsonl", status);
+    if (!isOutcome(j)) { if (status) status.complete = false; continue; }
+    visit?.(j);
+    m.set(j.run_id, j);
+  }
   return m;
 }
 

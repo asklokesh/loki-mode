@@ -275,5 +275,16 @@ export function recordPartialStreamCost(lokiRoot: string, iterationId: string, i
 
 /** P12-22r: shared ledger. One JSON line per priced cost, written with a single O_APPEND write (atomic for small lines). Sum = spend of every unit. */
 export function ledgerSum(path: string): number | null {
-  try { let t = 0, seeded = false; for (const l of readFileSync(path, "utf8").split("\n")) { if (!l) continue; const r = JSON.parse(l) as { usd?: unknown; seed?: unknown }, u = r.usd; if (r.seed === true) { if (seeded) continue; seeded = true; } /* first seed wins when units carry different seeds */ if (typeof u === "number" && Number.isFinite(u) && u > 0) t += u; } return t; } catch { return null; }
+  try {
+    let sum = 0, seeded = false;
+    for (const line of readFileSync(path, "utf8").split("\n")) {
+      if (!line) continue;
+      const { usd, seed } = JSON.parse(line) as { usd?: unknown; seed?: unknown };
+      if (typeof usd !== "number" || !Number.isFinite(usd) || usd < 0) return null;
+      if (seed === true) { if (seeded) continue; seeded = true; }
+      sum += usd;
+      if (!Number.isFinite(sum)) return null;
+    }
+    return sum;
+  } catch { return null; }
 }

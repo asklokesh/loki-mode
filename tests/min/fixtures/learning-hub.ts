@@ -33,7 +33,7 @@ Object.assign(learningIo, {
   decide: async (_d: string, id: string, what: string) => { calls.push(`${what} ${id}`); return { ok: true, say: `${what} ${id} done` }; },
   aloneState: async () => alone(),
   allowAlone: async (_d: string, kind: string, by: string) => { calls.push(`allow ${kind}`); signed = by; return kind === "docs" ? { ok: false, say: UNDER } : { ok: true, say: `${kind} allowed` }; },
-  takeBackAlone: async (_d: string, kind: string) => { calls.push(`take-back ${kind}`); return { ok: true, say: `${kind} taken back` }; },
+  takeBackAlone: async (_d: string, kind: string) => { calls.push(`take-back ${kind}`); return { ok: true, say: `${kind} taken back`, reach_complete: kind !== "tests" }; },
   cardParts: async () => null,
 });
 
@@ -132,7 +132,9 @@ await row("H11 a person who is no administrator is not offered an allow and is r
   const no = await api("POST", "/v1/learning/alone/allow", di, { repo: "acme/api", kind: "tests" });
   eq(no.status, 403, "allow");
   const back = await api("POST", "/v1/learning/alone/take-back", di, { repo: "acme/api", kind: "tests" });
-  eq(back.status, 200, "take back");
+  eq([back.status, back.json.ok, back.json.reach_complete], [200, true, false], "policy taken back, cancellation incomplete");
+  const complete = await api("POST", "/v1/learning/alone/take-back", di, { repo: "acme/api", kind: "docs" });
+  eq([complete.status, complete.json.ok, complete.json.reach_complete], [200, true, true], "all known requests reached");
 });
 await row("H8 a failing loopView leaves loop null and alone still there", async () => {
   Object.assign(learningIo, { loopView: async () => { throw new Error("the ledger is unreadable"); } });
@@ -281,24 +283,92 @@ await row("H14 a viewer's GET of delivery and of journeys carries no act", async
   const j = await api("GET", "/v1/ship/journeys?repo=acme/api", wi);
   eq([j.status, j.json.can, j.json.journeys[0].can], [200, [], []], "journeys");
 });
+const { needsOfDelivery } = await import(join(CP, "server/routes/needs.ts"));
+const staged = () => ({
+  repo: "github.com/acme/api", state: { on: true, targets: ["web"] }, can: ["off"], failing: [], taken_back: [],
+  changes: [{ change: "1", pr_url: "https://github.com/acme/api/pull/1", title: "Add an export.", state: "waiting_for_yes", waits: null, run_id: "r1", steps: [{ n: 1, state: "waiting_for_yes", at: "2026-12-22T09:00:00Z" }] }],
+  batches: [{ target: "web", commit: "a".repeat(40), target_sha256: "d".repeat(64), changes: ["1"], approvers: ["ana"], rehearsal: false, say: "" }],
+});
+const approval = (v: ReturnType<typeof staged>, by: string) => ({ ...needsOfDelivery("acme/api", v, by)[0].actions[0].body, confirm: "production" });
+await row("H15b a stale batch, changed permission, stop or hold rejects production before any delivery command", async () => {
+  const { stopNow, liftStop } = await import(join(CP, "server/stopper.ts"));
+  const before = ran.length, who = person("acme", "ana", "admin"), saved = deliveryIo.deliveryAsks;
+  let v = staged();
+  const body = approval(v, "ana");
+  const submit = async (want: string, data = body, token = who) => {
+    const r = await api("POST", "/v1/ship/delivery/yes", token, data);
+    eq([r.status, r.json.code, ran.length], [want === "bad_request" ? 400 : 409, want, before], want);
+    v = staged();
+  };
+  try {
+    deliveryIo.deliveryAsks = () => v;
+    await submit("bad_request", { ...body, confirm: "yes" });
+    await submit("bad_request", { ...body, digest: undefined });
+    await submit("not_an_approver", body, person("acme", "walt", "admin"));
+    v.batches = []; await submit("batch_changed");
+    v.batches[0]!.target_sha256 = "b".repeat(64); await submit("batch_changed");
+    v.batches[0]!.commit = "c".repeat(40); await submit("batch_changed");
+    v.batches[0]!.approvers = ["walt"]; await submit("batch_changed");
+    v.batches[0]!.rehearsal = true; await submit("batch_changed");
+    v.batches[0]!.changes.push("2"); await submit("batch_changed");
+    v.state.on = false; await submit("batch_held");
+    v.state.targets = ["api"]; await submit("batch_held");
+    v.changes[0]!.state = "stopped"; await submit("batch_held");
+    Object.assign(v.changes[0]!, { waits: "A journey failed." }); await submit("batch_held");
+    Object.assign(v, { failing: [{ change: "31" }] }); await submit("batch_held");
+    for (const [kind, target] of [["all", "*"], ["org", "acme"], ["run", "r1"]]) {
+      const stop = await stopNow(sqlite, { kind, target, org: kind === "all" ? null : "acme", reason: "fixture", by: "ana", driver: null });
+      try { await submit("stopped"); } finally { liftStop(sqlite, stop.id, "ana"); }
+    }
+    deliveryIo.deliveryAsks = () => { throw new Error("unreadable ledger"); };
+    await submit("unreadable");
+  } finally { deliveryIo.deliveryAsks = saved; }
+});
+await row("delivery on binds exactly the displayed target settings and refuses unreadable, stale or new targets before any command", async () => {
+  const first = ran.length, asks = deliveryIo.deliveryAsks, who = person("acme", "mai", "admin");
+  const hash = "e".repeat(64), targets = [{ name: "web", target_sha256: hash, rehearsal: true }];
+  const submit = (body: object) => api("POST", "/v1/ship/delivery/on", who, { repo: "acme/api", ...body });
+  const picked = { targets: ["web"], target_sha256: [hash] };
+  try {
+    deliveryIo.deliveryAsks = () => ({ ...staged(), can: ["on"], available_targets: targets });
+    for (const bad of [{}, { targets: ["web"] }, { ...picked, merge_only: true }, { targets: ["web", "web"], target_sha256: [hash, hash] }])
+      eq((await submit(bad)).status, 400, "incomplete request");
+    for (const old of [{ merge_only: true }, { ...picked, target_sha256: ["a".repeat(64)] }, { ...picked, targets: ["missing"] }])
+      eq((await submit(old)).status, 409, "changed destination");
+    deliveryIo.deliveryAsks = () => ({ ...staged(), can: ["on"], available_targets: undefined });
+    eq((await submit(picked)).status, 409, "unreadable");
+    eq(ran.length, first, "no command for any rejected request");
+    deliveryIo.deliveryAsks = () => ({ ...staged(), can: ["on"], available_targets: targets });
+    eq((await submit(picked)).status, 200, "target accepted by the stand-in");
+    eq(ran.at(-1)!.slice(1), ["deliver", "on", "--target", "web", "--sha256", hash, "--by", "mai", "--json"], "exact target and digest");
+    deliveryIo.deliveryAsks = () => ({ ...staged(), can: ["on"], available_targets: [] });
+    eq((await submit({ merge_only: true })).status, 200, "no configured targets");
+    eq(ran.at(-1)!.slice(1), ["deliver", "on", "--merge-only", "--by", "mai", "--json"], "merge only");
+  } finally { deliveryIo.deliveryAsks = asks; }
+});
 await row("H15 a recorded yes stays a yes when the step after it fails, its row carries the ids of the step, and a name that cannot be signed is refused", async () => { // plant: refuse on any command that is not ok; sign with the machine's account
   const run = deliveryIo.run, ids = { goal: "g1", work: "w1", run: "r1", session: null };
   Object.assign(deliveryIo, { run: async (argv: string[]) => (ran.push(argv), argv[1] === "deploy" ? { exit: 0, stdout: "Recorded.\n", stderr: "" } : { exit: 1, stdout: `${JSON.stringify({ ok: false, say: "The host did not answer.", steps: [{ change: "1", ok: true, say: "s", ids, trace_id: "t1" }] })}\n`, stderr: "" }) });
-  const body = { repo: "acme/api", target: "web", commit: "a".repeat(40), confirm: "production" };
+  const v = staged(), asks = deliveryIo.deliveryAsks;
+  v.batches[0]!.approvers = ["gu"];
+  deliveryIo.deliveryAsks = () => v;
+  const body = approval(v, "gu");
   const r = await api("POST", "/v1/ship/delivery/yes", person("acme", "gu", "admin"), body);
   const last = sqlite.query("select result, detail from actions where kind = 'delivery.yes' order by id desc").get() as { result: string; detail: string }, detail = JSON.parse(last.detail);
   eq([r.status, r.json.ok, last.result, detail.trace_id, detail.run], [200, true, "ok", "t1", "r1"], "yes");
+  eq(ran.at(-2)?.slice(1), ["deploy", "yes", "--target", "web", "--environment", "production", "--commit", body.commit, "--sha256", body.target_sha256, "--by", "gu", "--via", "hub"], "only the reviewed policy");
   const before = ran.length;
   const odd = await api("POST", "/v1/ship/delivery/off", person("acme", "a".repeat(90), "admin"), { repo: "acme/api" });
   eq([odd.status, odd.json.code, ran.length], [409, "name_unusable", before], "odd name");
-  Object.assign(deliveryIo, { run });
+  Object.assign(deliveryIo, { run, deliveryAsks: asks });
 });
 await row("H16 a delivery card names its changes and when they came to wait, opens the Delivery tab, is a button for a named approver only, and goes when a person answered", async () => { // plant: always draw the button
-  const { needsOfDelivery } = await import(join(CP, "server/routes/needs.ts"));
-  const change = { change: "1", pr_url: "https://github.com/acme/api/pull/1", title: "Add an export.", state: "waiting_for_yes", steps: [{ n: 1, state: "waiting_for_yes", at: "2026-12-22T09:00:00Z" }] };
-  const view = (answered: boolean) => ({ changes: [change], failing: [], batches: [{ target: "web", commit: "a".repeat(40), changes: ["1"], approvers: ["ana"], say: "" }], taken_back: [{ change: "1", pr_url: change.pr_url, at: "2026-12-22T09:00:00Z", say: "The change was taken back.", revert_url: null, answered }], can: ["off"] });
+  const view = (answered: boolean) => ({ ...staged(), taken_back: [{ change: "1", pr_url: staged().changes[0]!.pr_url, at: "2026-12-22T09:00:00Z", say: "The change was taken back.", revert_url: null, answered }] });
   const [taken, batch] = needsOfDelivery("acme/api", view(false), "ana");
-  eq([taken.title, batch.why, batch.at, batch.link, batch.actions[0].instead], ["Taken back: Add an export", "Put it live? Add an export.", "2026-12-22T09:00:00Z", "#repo/acme%2Fapi/delivery", null], "for the approver");
+  eq([taken.title, batch.why, batch.at, batch.link, batch.actions[0].instead], ["Taken back: Add an export", "Put it live? Add an export. Target web, build aaaaaaaaaaaa.", "2026-12-22T09:00:00Z", "#repo/acme%2Fapi/delivery", null], "for the approver");
+  const rehearsal = staged(); rehearsal.batches[0]!.rehearsal = true;
+  const [local] = needsOfDelivery("acme/api", rehearsal, "ana");
+  eq([local.title, local.why, local.actions[0].label], ["Staging rehearsal passed for web", "Rehearse production locally? Add an export. Target web, build aaaaaaaaaaaa.", "Rehearse production"], "rehearsal");
   const other = needsOfDelivery("acme/api", view(true), "bo");
   eq([other.length, other[0].actions[0].instead], [1, "The yes to production comes from ana."], "for anybody else");
 });

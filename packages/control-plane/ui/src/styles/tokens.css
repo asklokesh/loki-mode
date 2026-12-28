@@ -1,5 +1,4 @@
-/* Loki tokens: the one place a colour, size, space, corner or shadow is written. Parts and pages use these names only.
-   Dark and density only reassign the same names. The dark block also applies under prefers-color-scheme when no theme is set. */
+/* Define design tokens here. Theme and density override the same names. */
 @import "./seal.css";
 :root{
   --bg:#F4F3F1; --bg-sub:#ECEAE6; --bg-raised:#FBFAF9; --bg-hover:#E6E4DF; --bg-selected:#E9E2FB;

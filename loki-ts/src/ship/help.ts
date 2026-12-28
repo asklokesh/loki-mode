@@ -1,5 +1,6 @@
 // The text of `loki deploy --help`.
 
+import { ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { HOST_HELP } from "./adapters/index.ts";
 import { BOLD, NC } from "./record.ts";
 
@@ -15,16 +16,20 @@ export const DEPLOY_HELP: readonly string[] = [
   "Looking after the app: loki deploy watch <target> [--on | --off]  (what it is doing now, or turn it on or off; asks the Hub)",
   "",
   BOLD + "A change that spans several repositories" + NC,
+  "  loki deploy program <id> --plan --target T --environment E [--sha256 DIGEST] [--json]",
+  "  Review signed order, owners and local holds offline. Nothing moves.",
+  "  Exit 0 covers local checks only. Live health and approval still need review.",
   "  loki deploy program <id> --target T --environment E [--by NAME] [--json]",
   "  The order, the builds and their labels are read from the program's signed",
   "  statement. Every step is checked before the first one moves, and one refusal",
-  "  refuses all. Steps then move one after the other; if one fails, those that",
-  "  moved are taken back in reverse. If one is held, they stay: accept it and",
-  "  run the same command again to go on with the rest, or take the change back.",
-  "  Add --rollback --by NAME --reason TEXT to take back every step that is",
-  "  there, in the statement's reverse order.",
-  "  A repository that changes in two steps goes this way to preview only; past",
-  "  preview, move its two builds one by one.",
+  "  refuses all. Steps move in order. If a step fails, Loki may attempt to",
+  "  undo earlier moves. If a build is held, check it before continuing.",
+  "  Add --rollback --by NAME --reason TEXT to try to restore eligible builds",
+  "  in reverse order. Loki tries to reverse any migrations it applied.",
+  "  A rollback can stop partway. " + ROLLBACK_LIMITS,
+  "  With a signed compatibility path, phased preview and staging require a",
+  "  local rehearsal target and the reviewed --sha256 digest. Other two-step",
+  "  changes go together only to preview.",
   "",
   "  loki deploy yes ... --via TEXT says where the yes was said (for example",
   "  slack:U123); it is refused unless --by is a named approver in",

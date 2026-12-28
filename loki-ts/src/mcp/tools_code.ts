@@ -23,9 +23,10 @@ const graphQuery: ToolDef = {
     const graph = join(path, "graphify-out", "graph.json");
     if (!existsSync(graph))
       return { ok: false, hint: `no knowledge graph found at ${graph}. Build one first: \`graphify ${path}\` (deterministic AST parse, no LLM, no network).` };
-    if (!Bun.which("graphify"))
+    const tool = Bun.which("graphify", { PATH: process.env["PATH"] ?? "" });
+    if (!tool)
       return { ok: false, hint: "graphify is not installed on PATH" };
-    const p = await run(["graphify", "query", String(a["question"]), "--budget", String(a["budget"])], { cwd: path, timeoutMs: 120000 });
+    const p = await run([tool, "query", String(a["question"]), "--budget", String(a["budget"])], { cwd: path, timeoutMs: 120000 });
     if (p.timedOut)
       return { ok: false, error: "graphify query timed out after 120s" };
     const out = p.stdout.trim();

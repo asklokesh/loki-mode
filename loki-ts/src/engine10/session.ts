@@ -1,4 +1,5 @@
 // E-07: SessionRunner. Runs one provider session in its own OS process group so the whole tree can be killed together at limitS (ENGINE.md 10). E-32: the child re-enters via cli.ts's `engine10 session` route.
+import { SPLIT_PART_ENV } from "./sizing.ts";
 import { IMAGE_ROOT, REPO_ROOT } from "../util/paths.ts";
 import { maskCaptured, maskForModel, maskTokens } from "../util/redact.ts";
 import { coldFields, readRunning, RUNNING_STALE_S, runningFilePath, runningNow, type RunningCommand } from "../runner/sdk_stream_parser.ts";
@@ -50,6 +51,7 @@ export const HEARTBEAT_MS_DEFAULT = 30_000; // E-68 (augmentiq #52 P0): a provid
 export type EmitFn = (type: string, stage: string | null, data: Record<string, unknown>) => void;
 // provider, model and emit are bound per run on this factory config, since SessionRunOptions carries only per-call fields.
 export interface SessionRunnerConfig {
+  env?: NodeJS.ProcessEnv; // program planning has its own provider, pin and cost limit
   provider: string; // "claude" is special-cased; anything else is generic
   model?: string;
   emit?: EmitFn; // ENGINE.md section 5: heartbeat, session.started, session.ended
@@ -60,8 +62,7 @@ export interface SessionRunnerConfig {
 /** Recorded when a claude run has no configured model: the provider CLI runs its own default, exactly like raw `claude -p` (L1). */
 export { PROVIDER_DEFAULT_MODEL }; // label lives in util/claude_model.ts (a leaf the runner can import without a cycle)
 /** The model a session really runs: the override, else the session pin, else a configured pin, else the provider's own default (no --model flag, L1 never below raw). */
-export function resolveModel(provider: string): string {
-  const e = process.env;
+export function resolveModel(provider: string, e: NodeJS.ProcessEnv = process.env): string {
   if (e.LOKI_MODEL_OVERRIDE) return e.LOKI_MODEL_OVERRIDE;
   const routed = provider === "claude" ? modelRouteModel(e) : null; // OC-MODELS: a model route names the real model
   if (routed) return routed;
@@ -74,9 +75,9 @@ export function resolveModel(provider: string): string {
 /** ROLE-MODELS: the call's options with its role's model applied. The role is opts.role, else the stage's (stageRole). A model an older per-call
  *  variable chose (pinSource "specific") wins. roleModel on the result marks a role pin: childEnv then pins it past the session pin
  *  and the provider's tier mapping (LOKI_E10_ROLE_MODEL), and on opencode passes it as LOKI_OPENCODE_MODEL. Every started model is noted per role. */
-export function withRoleModel(opts: SessionRunOptions, provider: string): SessionRunOptions {
+export function withRoleModel(opts: SessionRunOptions, provider: string, env: NodeJS.ProcessEnv = process.env): SessionRunOptions {
   if (opts.pinSource === "policy" && opts.model) return { ...opts, roleModel: opts.model }; // the model policy already read the roles
-  const role = opts.role ?? stageRole(opts.stage), m = opts.pinSource === "specific" ? undefined : roleModel(role, process.env, provider);
+  const role = opts.role ?? stageRole(opts.stage), m = opts.pinSource === "specific" ? undefined : roleModel(role, env, provider);
   const out = m === undefined ? opts : { ...opts, model: m, roleModel: m };
   return out;
 }
@@ -84,10 +85,10 @@ export function withRoleModel(opts: SessionRunOptions, provider: string): Sessio
  *  then the session pin, then the tier's own variable, then the default), so an unpinned fast-tier plan session is not named by the development tier. */
 export function startedModelOf(opts: SessionRunOptions, provider: string, e: NodeJS.ProcessEnv = process.env): string { // the runner's cfg.model is the run model, never sent to the child, so it is not read here
   if (opts.model) return opts.model;
-  if (provider !== "claude") return resolveModel(provider);
+  if (provider !== "claude") return resolveModel(provider, e);
   const forced = e["LOKI_MODEL_OVERRIDE"] || sessionPinModel(e), T = String(opts.tier).toUpperCase();
   if (forced) return forced;
-  return e[`LOKI_CLAUDE_MODEL_${T}`] || e[`LOKI_MODEL_${T}`] || (opts.tier === "fast" ? (e["LOKI_ALLOW_HAIKU"] === "true" ? "haiku" : "sonnet") : resolveModel(provider));
+  return e[`LOKI_CLAUDE_MODEL_${T}`] || e[`LOKI_MODEL_${T}`] || (opts.tier === "fast" ? (e["LOKI_ALLOW_HAIKU"] === "true" ? "haiku" : "sonnet") : resolveModel(provider, e));
 }
 /** Multi-agent sessions (Claude Code's ultracode, runner/providers.ts ultracodeCall), decided once here: only when the person named them with LOKI_E10_ULTRACODE=1,
  *  never by the size of the work. null: not asked for (the session is unchanged). An ask the model or the Claude Code version cannot serve runs plain, with a note. */
@@ -185,7 +186,8 @@ function cacheStarted(env: NodeJS.ProcessEnv): { cache_ttl: "5m" | "1h"; cache_t
 }
 
 export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+  const base = cfg.env ?? process.env;
+  const env: NodeJS.ProcessEnv = { ...base };
   delete env[IN_SESSION_CONTAINER_ENV]; // only the container executor says so
   delete env["LOKI_E10_SEAL_EXISTING_PATCH"]; // CW-12 B2: defense in depth, no session env ever carries the external diff path
   env["LOKI_ITERATION"] = opts.iterationId;
@@ -205,7 +207,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   if (opts.stage !== "implement" && opts.stage !== "fix") delete env["LOKI_TOOL_DOOR_URL"]; // only a building session may reach the company tools
   const closed = env[OWN_FOLDER_ENV] ? [] : closedToSessions();
   if (closed.length > 0) env[CLOSED_PATHS_ENV] = JSON.stringify(closed);
-  if (ultracodeDecision(opts, cfg)?.on) env[ULTRACODE_SESSION_ENV] = "1"; else delete env[ULTRACODE_SESSION_ENV]; // ULTRACODE: the one decision; an inherited or sessionEnv value never decides it
+  if (ultracodeDecision(opts, cfg, base)?.on) env[ULTRACODE_SESSION_ENV] = "1"; else delete env[ULTRACODE_SESSION_ENV]; // ULTRACODE: the one decision; an inherited or sessionEnv value never decides it
   let connWithheld = 0; // SESSION-KEEP: a connection setting the person listed (session.keep_env) is kept; a secret-shaped one removed here counts as withheld
   if (opts.sessionEnv?.["LOKI_SCRATCH"]) for (const k of Object.keys(env)) if (CONNECTION_ENV.test(k) && !userKeepsName(k)) { if (secretShapedName(k, env[k])) connWithheld++; delete env[k]; } // an issue run's implement session is told to start its own database and apply migrations: it must never inherit settings that point at the user's
   if (opts.pathAppend?.length) env["PATH"] = [...(env["PATH"] ?? "").split(":").filter(Boolean), ...opts.pathAppend].join(":"); // candidate 1 env card: append only
@@ -219,17 +221,17 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   // Only ever ADD variables here; never blank an inherited var for a non-claude provider (LOKI_HOST_GUARD gates resolveAdapter's fail-closed throw).
   if (cfg.provider === "claude") {
     // LOKI_E10_INVOKER=cli selects the claude CLI invoker (falls back to "legacy" when LOKI_SDK_LOOP is unset).
-    if (process.env["LOKI_E10_INVOKER"] === "cli") delete env["LOKI_SDK_LOOP"];
+    if (base["LOKI_E10_INVOKER"] === "cli") delete env["LOKI_SDK_LOOP"];
     else env["LOKI_SDK_LOOP"] = "1";
     env["LOKI_HOST_GUARD"] = "1";
     if (env[ULTRACODE_SESSION_ENV] === "1") delete env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"]; else env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"; // an engine stage never needs background work; a Bash at its timeout stops instead of auto-backgrounding and pinning a finished session. ULTRACODE: a Workflow runs as a background task (sdk-tools.d.ts WorkflowOutput: status async_launched, taskType local_workflow), and with this variable set Claude Code does not keep the session for a background agent after its reply, so an ultracode session runs without it; the watchdog reads its nested task frames
-    if (process.env["LOKI_E10_STAGE"]) delete env["LOKI_E10_MAX_TURNS"]; clampBashTimeoutEnv(env, opts.limitS); retryWatchdogEnv(env, opts.limitS, env["LOKI_RETRY_WATCHDOG"] === "0" ? null : sessionBinaryVersion(process.env)); if (opts.maxTurns && opts.maxTurns > 0) env["LOKI_E10_MAX_TURNS"] = String(Math.min(Number(env["LOKI_E10_MAX_TURNS"]) || opts.maxTurns, opts.maxTurns)); pinBashShellEnv(env); if (opts.maxOutputTokens) env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(opts.maxOutputTokens); // a nested run inside a stage session inherits the derived cap, never an explicit user value; Wall author output bound, other stages keep the inherited value
-    if (opts.sessionEnv?.["LOKI_SCRATCH"] && fullSessionOn(process.env)) { env["LOKI_E10_FULL_SESSION"] = "1"; /* background tasks stay off: a headless session that starts its proof as a background task ends its turn "waiting for the completion notification", which never comes (Haiku did this in 4 of 9 runs; those sessions were unfinished and unpriced). Servers still start from the shell with & or nohup; a foreground command has the 600s Bash limit, the same limit Loki gives its own proof run */ if (process.env["LOKI_E10_PREFIX"] === undefined) env["LOKI_E10_PREFIX"] = "off"; } else delete env["LOKI_E10_FULL_SESSION"]; // FULL SESSION: an issue run's implement session and its resumes run as plain Claude Code does (own system prompt, all tools, background shells); every other stage stays lean
+    if (base["LOKI_E10_STAGE"]) delete env["LOKI_E10_MAX_TURNS"]; clampBashTimeoutEnv(env, opts.limitS); retryWatchdogEnv(env, opts.limitS, env["LOKI_RETRY_WATCHDOG"] === "0" ? null : sessionBinaryVersion(process.env)); if (opts.maxTurns && opts.maxTurns > 0) env["LOKI_E10_MAX_TURNS"] = String(Math.min(Number(env["LOKI_E10_MAX_TURNS"]) || opts.maxTurns, opts.maxTurns)); pinBashShellEnv(env); if (opts.maxOutputTokens) env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = String(opts.maxOutputTokens); // a nested run inside a stage session inherits the derived cap, never an explicit user value; Wall author output bound, other stages keep the inherited value
+    if (opts.sessionEnv?.["LOKI_SCRATCH"] && fullSessionOn(base)) { env["LOKI_E10_FULL_SESSION"] = "1"; /* background tasks stay off: a headless session that starts its proof as a background task ends its turn "waiting for the completion notification", which never comes (Haiku did this in 4 of 9 runs; those sessions were unfinished and unpriced). Servers still start from the shell with & or nohup; a foreground command has the 600s Bash limit, the same limit Loki gives its own proof run */ if (process.env["LOKI_E10_PREFIX"] === undefined) env["LOKI_E10_PREFIX"] = "off"; } else delete env["LOKI_E10_FULL_SESSION"]; // FULL SESSION: an issue run's implement session and its resumes run as plain Claude Code does (own system prompt, all tools, background shells); every other stage stays lean
     if (env["LOKI_E10_PREFIX"] === undefined) env["LOKI_E10_PREFIX"] = "lean"; // TEN-COST-13: lean cache-stable prefix by default; an explicit user value (including off) wins
-    const forced = process.env["LOKI_MODEL_OVERRIDE"] || sessionPinModel(process.env); // the override, else the session pin (after the override, ahead of the per-tier vars; throws on an unrecognized pin)
+    const forced = base["LOKI_MODEL_OVERRIDE"] || sessionPinModel(base); // the override, else the session pin (after the override, ahead of the per-tier vars; throws on an unrecognized pin)
     if (forced) for (const t of ["PLANNING", "DEVELOPMENT", "FAST"]) env[`LOKI_CLAUDE_MODEL_${t}`] = forced;
   }
-  if (cfg.provider === "claude" && (!opts.model || opts.model === PROVIDER_DEFAULT_MODEL) && resolveModel("claude") === PROVIDER_DEFAULT_MODEL) env["LOKI_E10_MODEL_DEFAULT"] = "1"; // providers.ts then omits --model
+  if (cfg.provider === "claude" && (!opts.model || opts.model === PROVIDER_DEFAULT_MODEL) && resolveModel("claude", base) === PROVIDER_DEFAULT_MODEL) env["LOKI_E10_MODEL_DEFAULT"] = "1"; // providers.ts then omits --model
   commandBoundsEnv(env, { provider: cfg.provider, limitS: opts.limitS, root: REPO_ROOT, log: join(opts.cwd ?? process.cwd(), ".loki", `bounds-${opts.iterationId}.jsonl`) }); // after pinBashShellEnv above: the bounded shell runs /bin/bash itself
   const { effort, escalated } = sessionEffortFor(opts); // ER-01: a user LOKI_E10_EFFORT (already in env) wins over opts and the policy; ER-05: a resumed session keeps its effort
   if (escalated) cfg.emit?.("effort_escalation_cache_reset", opts.stage, { session_id: opts.iterationId, resume_session_id: opts.resumeSessionId, ...escalated });
@@ -245,7 +247,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
     env[`LOKI_CLAUDE_MODEL_${t}`] = pin;
     env[`LOKI_MODEL_${t}`] = pin;
   }
-  const caps = cfg.provider === "claude" && env["LOKI_E10_FULL_SESSION"] !== "1" ? hooks.effort?.caps?.(opts.stage, opts.roleModel || process.env["LOKI_MODEL_OVERRIDE"] || sessionPinModel(process.env) || (pin && pin !== PROVIDER_DEFAULT_MODEL ? pin : "") || opts.model || cfg.model || resolveModel(cfg.provider)) : undefined; // A whole-issue session (LOKI_E10_FULL_SESSION, set above) has no turn or token cap on any model: the 45-turn Haiku cap was sized from small bench tasks and cut every Haiku issue run off mid-work. E5: the model the call really runs on (override, session pin, router pin, then the run model); Haiku implement and fix sessions stop at a turn and token cap, and a fix with no product edit
+  const caps = cfg.provider === "claude" && env["LOKI_E10_FULL_SESSION"] !== "1" ? hooks.effort?.caps?.(opts.stage, opts.roleModel || base["LOKI_MODEL_OVERRIDE"] || sessionPinModel(base) || (pin && pin !== PROVIDER_DEFAULT_MODEL ? pin : "") || opts.model || cfg.model || resolveModel(cfg.provider)) : undefined; // A whole-issue session (LOKI_E10_FULL_SESSION, set above) has no turn or token cap on any model: the 45-turn Haiku cap was sized from small bench tasks and cut every Haiku issue run off mid-work. E5: the model the call really runs on (override, session pin, router pin, then the run model); Haiku implement and fix sessions stop at a turn and token cap, and a fix with no product edit
   if (caps) env["LOKI_E10_STOP_RULES"] = JSON.stringify(caps); else delete env["LOKI_E10_STOP_RULES"];
   // SESSION-SECRETS (#827, fleet lane 3): last, so nothing above re-adds one. Secret-shaped names leave the session's environment except the
   // provider's own auth (and a configured model route's token); everything else, toolchain and proxy variables included, is kept. Counts, plus the names the person kept (session.keep_env), never a value.
@@ -254,6 +256,7 @@ export function childEnv(opts: SessionRunOptions, cfg: SessionRunnerConfig): Nod
   const own = new Set(Object.keys(opts.sessionEnv ?? {})), authEnv = cfg.provider === "claude" ? { ...userAuthSettings(env).env, ...env } : env;
   secretsWithheld.set(env, withholdSessionSecrets(env, (k) => own.has(k) || providerAuthName(k, cfg.provider, authEnv, routeVars), undefined, connWithheld));
   for (const k of outer.outerOnlyEnv) delete env[k];
+  if (base[SPLIT_PART_ENV] === "1") delete env.LOKI_E10_ISSUE_JSON; // the parent reads the issue, each stage receives its own brief
   return env;
 }
 const secretsWithheld = new WeakMap<NodeJS.ProcessEnv, { withheld: number; registryKept: number }>();
@@ -504,7 +507,7 @@ export function recordCost(cfg: SessionRunnerConfig, opts: SessionRunOptions, st
   if (own !== dest && existsSync(own)) { mkdirSync(dirname(dest), { recursive: true }); copyFileSync(own, dest); }
   const ownPartial = partialUsagePath(ownRoot, opts.iterationId), destPartial = partialUsagePath(cfg.lokiRoot, opts.iterationId); // E-98e: killed session's partial-usage snapshot, same copy
   if (ownPartial !== destPartial && existsSync(ownPartial)) { mkdirSync(dirname(destPartial), { recursive: true }); copyFileSync(ownPartial, destPartial); }
-  const model = opts.model ?? cfg.model ?? resolveModel(cfg.provider); // opts.model (E-45/E-64 pin) wins, matching session.started's precedence
+  const model = opts.model ?? cfg.model ?? resolveModel(cfg.provider, cfg.env); // opts.model (E-45/E-64 pin) wins, matching session.started's precedence
   if (process.env["LOKI_E10_INVOKER"] === "cli" && cfg.provider === "claude" && status !== "killed" && !existsSync(dest)) { // D48: the CLI invoker (stub) reports no cost; record 0 with a marker, never null
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, JSON.stringify({ total_cost_usd: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0, model, source: UNMETERED }));
@@ -604,8 +607,9 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
   let allowOnce: string[] = []; // E1: config paths a spec conflict named, editable by the very next session only (the resume)
   return {
     run(opts: SessionRunOptions): Promise<SessionResult & { stderrTail: string }> {
-      opts = withRoleModel(opts, cfg.provider); // ROLE-MODELS: a set role replaces the call's model exactly (never capped, never dropped on opencode); unset, nothing changes
-      if (opts.roleModel === undefined) { if (cfg.provider !== "claude" && opts.model) opts = { ...opts, model: undefined }; else if (cfg.provider === "claude" && opts.model) opts = { ...opts, model: capToSessionPin(opts.model) }; } // a stage pin (Wall's claude tier) cannot reach opencode; a LOKI_SESSION_MODEL run never starts a session above its pin (runner/model_rank.ts)
+      const base = cfg.env ?? process.env;
+      opts = withRoleModel(opts, cfg.provider, base); // ROLE-MODELS: a set role replaces the call's model exactly (never capped, never dropped on opencode); unset, nothing changes
+      if (opts.roleModel === undefined) { if (cfg.provider !== "claude" && opts.model) opts = { ...opts, model: undefined }; else if (cfg.provider === "claude" && opts.model) opts = { ...opts, model: capToSessionPin(opts.model, base) }; } // a stage pin (Wall's claude tier) cannot reach opencode; a LOKI_SESSION_MODEL run never starts a session above its pin (runner/model_rank.ts)
       const start = Date.now();
       // A signal aborted before run() never fires the listener below, so it never spawns.
       if (opts.signal.aborted || sessionsCancelled()) return Promise.resolve({ exit: null, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: true, stderrTail: "" });
@@ -614,7 +618,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         boundarySaid.add(why);
         return { exit: 1, markers: { done: false, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: why, neverStarted: true };
       };
-      const boundary = cfg.childCommand || cfg.provider === "claude" ? undefined : isolationTier(cfg.provider, process.env).refuse;
+      const boundary = cfg.childCommand || cfg.provider === "claude" ? undefined : isolationTier(cfg.provider, base).refuse;
       if (boundary) return Promise.resolve(refused(boundary));
       const env = childEnv(opts, cfg);
       const seatRunId = process.env["LOKI_E10_RUN_ID"] ?? "", seatCwd = opts.cwd ?? process.cwd(), seatRepo = cfg.lokiRoot ? dirname(resolve(cfg.lokiRoot)) : seatCwd; // the run's repository: a Wall or attempt session works in another folder
@@ -622,7 +626,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         actsFor = actorOf(seatRepo, null).who ?? accountName();
         if (seatRunId) outsideRoot(seatRepo);
       }
-      const seat: SessionSeat = { runId: seatRunId, sessionId: opts.iterationId, stage: opts.stage, provider: cfg.provider, role: roleOfStage(opts.stage), agentId: agentIdOf(seatRunId, opts.iterationId), forPerson: actsFor, repoDir: seatRepo, runDir: cfg.lokiRoot && seatRunId ? join(cfg.lokiRoot, "runs", seatRunId) : null, cwd: seatCwd, box: cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider) === "process" ? "process" : "container" };
+      const seat: SessionSeat = { runId: seatRunId, sessionId: opts.iterationId, stage: opts.stage, provider: cfg.provider, role: roleOfStage(opts.stage), agentId: agentIdOf(seatRunId, opts.iterationId), forPerson: actsFor, repoDir: seatRepo, runDir: cfg.lokiRoot && seatRunId ? join(cfg.lokiRoot, "runs", seatRunId) : null, cwd: seatCwd, box: cfg.childCommand ? "process" : sessionExecutor(base, cfg.provider) === "process" ? "process" : "container" };
       for (const f of outer.sessionEnv) Object.assign(env, f(seat, process.env));
       const fenceCwd = opts.cwd ?? process.cwd(), fenceOn = fenceEnabled(opts.stage, process.env); // E1
       const fenceRunId = process.env["LOKI_E10_RUN_ID"], fenceRunDir = fenceRunId ? join(cfg.lokiRoot ?? join(fenceCwd, ".loki"), "runs", fenceRunId) : null;
@@ -650,7 +654,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
       const sessionId = opts.iterationId;
       // stderr is piped and kept (tail only, E-61) for stage.failed diagnostics; always drained via the "data" listener below so a full pipe can never stall the child.
       const guardSnap = isGuarded(cfg.provider) && cfg.lokiRoot ? beginGuard(opts.cwd ?? process.cwd(), cfg.lokiRoot) : null; // PARITY-ENFORCE
-      const executor = cfg.childCommand ? "process" : sessionExecutor(process.env, cfg.provider);
+      const executor = cfg.childCommand ? "process" : sessionExecutor(base, cfg.provider);
       let child: ChildProcess;
       try {
         child = launchSession(executor, cmd, args, { cwd: opts.cwd, env, sessionId, provider: cfg.provider, runDir: seat.runDir, onRow: (r) => cfg.emit?.(r.type, opts.stage, r.data) }); // #828, #897: a container per session when the run asked for one or its agent needs one; childCommand: a test's own child
@@ -677,7 +681,7 @@ export function createSessionRunner(cfg: SessionRunnerConfig): SessionRunner {
         killGroupWithGrace(pgid, executor === "box" ? BOX_KILL_GRACE_MS : undefined);
       };
       const uc = ultracodeDecision(opts, cfg), ultra = uc?.on === true; const ranNow: Parameters<typeof longestCommands>[0][number][] = []; // ULTRACODE: the decision childEnv made
-      const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider)); // ROLE-MODELS: the receipt's models_by_role
+      const startedRole = opts.role ?? stageRole(opts.stage); noteRoleModel(startedRole, startedModelOf(opts, cfg.provider, base)); // ROLE-MODELS: the receipt's models_by_role
       cfg.emit?.("session.started", opts.stage, { session_id: sessionId, agent_id: seat.agentId, role: seat.role, acts_for: seat.forPerson, provider: cfg.provider, model: opts.model ?? cfg.model ?? null, pgid: pgid ?? null, ...runIsolation({ ...env, LOKI_PROVIDER: cfg.provider }), secrets_withheld: secretsWithheldFrom(env), registry_credentials_kept: registryCredentialsKeptIn(env), secrets_kept_by_user: sessionSecretsOf(env)?.keptByUser ?? 0, ...(sessionSecretsOf(env)?.keptByUserNames.length ? { secrets_kept_by_user_names: sessionSecretsOf(env)!.keptByUserNames } : {}), ...((h) => (h ? { secrets_hint: h } : {}))(takeKeepHint(env)), ...(containerDropped.has(child) ? { env_not_in_container: containerDropped.get(child) } : {}), ...(opts.roleModel ? { model_role: startedRole } : {}), ...(cfg.provider === "claude" ? cacheStarted(env) : {}), ...(uc ? { ultracode: uc.on ? "requested" : false, ...(uc.on ? {} : { ultracode_note: uc.note }) } : {}) }); // ULTRACODE: only when it was asked for, so every other session's event is unchanged; "requested" until the session's own stream shows a nested task (session.ended)
       const onAbort = () => kill("aborted");
       const limitTimer = armTimer(() => kill("limit"), opts.limitS * 1000); // NO-DEFAULT-BUDGET: limitS Infinity (no time limit) arms nothing

@@ -118,7 +118,7 @@ export function sumResultCosts(lokiRoot: string, iterations: string[], context: 
     if (unmetered) out.unmetered = true;
     if (rec["estimated"] === true) out.estimated = true;
     const noUsage = !unmetered && inTok === 0 && outTok === 0 && cacheR === 0 && cacheC === 0;
-    if (typeof c !== "number" || !Number.isFinite(c) || noUsage) {
+    if (unmetered || typeof c !== "number" || !Number.isFinite(c) || c < 0 || noUsage) {
       out.missing.push(iter); // dollars unknown for this session: the usd sum stays unknown too
       continue;
     }

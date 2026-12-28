@@ -3,6 +3,20 @@ export const CHANGE_HELP = `loki verify - check the change in this folder and wr
 
 USAGE:
     loki verify [<base-ref>] [options]
+    loki verify [<e10-run-id>|<receipt.json>] [--json] [--explain]
+    loki verify [<e10-run-id>|<receipt.json>] --require-prior-test
+    loki verify [<e10-run-id>|<receipt.json>] --export-dsse
+    loki verify <PR URL> [options]
+
+ROUTING:
+    With no arguments, verify checks the newest run receipt when available.
+    Otherwise it checks the change. Use --base REF for any branch name,
+    including e10-* names. Use -- before a path beginning with a dash.
+    --json alone checks the change. With a run ID it reports receipt integrity.
+    --pubkey FILE checks a receipt against a supplied Ed25519 public key.
+    --allow-unsigned permits an intact unsigned receipt without a key check.
+    --export-dsse prints an eligible verified receipt as a signed envelope.
+    --fast scans local files. A PR URL selects verify-pr.
 
 DESCRIPTION:
     Checks the commits since this branch left its base, merge-base(base, HEAD)..HEAD,
@@ -34,11 +48,11 @@ OPTIONS:
     --no-cache         With --fast: read every file again.
     --explain          Print every gate that ran, what ran it, how it ended and what
                        was compared, before the verdict.
-    --check-fresh      Check nothing again: read <out>/evidence.json and say whether
-                       it still holds. FRESH (0) when HEAD is the graded commit and
-                       the working tree is clean (.loki/ does not count), STALE (2)
-                       when either changed, ERROR (3) when there is no evidence or
-                       it cannot be read.
+    --check-fresh      Read <out>/evidence.json without rerunning tests. FRESH (0)
+                       requires a clean checkout during grading and now, with the
+                       same base and HEAD commits. STALE (2) means something moved
+                       or the checkout was unclean. ERROR (3) means missing or
+                       unreadable evidence. Recheck old reports without a base pin.
     --hosted           Add what the embedded Autonomi Verify engine says under
                        "hosted" in evidence.json. The verdict and the exit code stay
                        as they are, and nothing changes when it cannot run.
@@ -49,6 +63,11 @@ OPTIONS:
     --max-age <DUR>    With a receipt: refuse one whose signed issue time is older
                        than DUR (Ns, Nm, Nh, Nd or seconds), is missing, or is more
                        than 300s in the future. Exits 2 (UNCHECKED).
+    --require-prior-test
+                       Require a signed run receipt showing an unchanged test
+                       failing before the fix and passing afterward. Set
+                       LOKI_RECORD_PRIOR_TEST=1 at start. Exit 4 if a verified
+                       receipt lacks the comparison. Cannot accept unsigned runs.
     --require-exogenous
                        With a run receipt: exit 4 when a VERIFIED receipt has no
                        passing check the agent could not shape, or records no
@@ -82,7 +101,12 @@ VERDICT:
     BLOCKED    a finding at or above the blocking severity
 
     A gate that does not apply is skipped and changes nothing. Only commits count:
-    commit your changes first.
+    commit your changes first. For independent proof, Loki considers related
+    unchanged files in groups of 8. It stops at sufficient proof, after 32 files,
+    or before starting another group after a minute. Up to 20 added or edited
+    test files are checked separately. The report shows the search counts.
+    An edited or removed test can hold a change. Loki replays supported
+    original comparisons on the new code. Keep independent checks intact.
 
 EXIT CODES:
     0  VERIFIED

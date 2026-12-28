@@ -9,13 +9,15 @@
 //               for the size when it is known, else no number and the sentence in estimate_line).
 import { existsSync, readFileSync, statSync } from "node:fs";
 import type { ParsedStartOpts } from "./start.ts";
+import type { LoadedSpec } from "../util/spec_file.ts";
 
-export interface AcceptanceLine { line: string; source: "issue" | "task" | "contract" }
+export interface AcceptanceLine { line: string; source: "issue" | "task" | "contract" | "spec" }
 export interface ContractPreview {
   ok: boolean;
   exit: number;
   reason: string | null;
-  input: { kind: "issue" | "text" | "prd"; value: string };
+  input: { kind: "issue" | "text" | "prd" | "spec"; value: string };
+  spec_sha256?: string;
   lines: string[];
   warnings: string[];
   acceptance: AcceptanceLine[];
@@ -29,23 +31,25 @@ const ISSUE_REF = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}#[1-9]
 const ISSUE_URL = /^https:\/\/github\.com\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100}\/issues\/[1-9][0-9]{0,8}$/;
 const MAX_LINE = 500;
 // A line read from an issue or a file is data: printed without control characters and cut, never run.
-const clean = (s: string): string => s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_LINE);
+const plain = (s: string): string => s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+const clean = (s: string): string => plain(s).replace(/\s+/g, " ").slice(0, MAX_LINE);
 /** The last non-empty line of an error message (a failed child's message carries its whole command first). */
 const lastLine = (m: string): string => m.split("\n").map((l) => l.trim()).filter((l) => l !== "").pop() ?? m;
 const splitLines = (s: string): string[] => s.split("\n").map((l) => l.replace(/\s+$/, "")).filter((l) => l !== "");
 
 export interface ContractDeps {
-  dryRun?: (o: ParsedStartOpts, repoDir: string, env: NodeJS.ProcessEnv, out: (s: string) => void, err: (s: string) => void) => Promise<number>;
+  dryRun?: (o: ParsedStartOpts, repoDir: string, env: NodeJS.ProcessEnv, out: (s: string) => void, err: (s: string) => void, onSpec?: (spec: LoadedSpec) => void) => Promise<number>;
   fetchIssue?: (ref: string) => { title: string; body: string; labels?: string[] };
 }
 
 /** Runs the text dry run with its output captured, then, only when it passed, adds what the run would start with. Prints one JSON object on stdout. */
 export async function dryRunContract(o: ParsedStartOpts, repoDir: string, env: NodeJS.ProcessEnv, out: (s: string) => void = (s) => process.stdout.write(s), deps: ContractDeps = {}): Promise<number> {
-  const spec = o.prdPath || o.specPath || "";
-  const kind: ContractPreview["input"]["kind"] = !o.brief && (ISSUE_REF.test(spec) || ISSUE_URL.test(spec)) ? "issue" : !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? "prd" : "text";
+  const spec = o.specPath ?? o.prdPath ?? "";
+  const kind: ContractPreview["input"]["kind"] = o.specPath !== undefined ? "spec" : !o.brief && (ISSUE_REF.test(spec) || ISSUE_URL.test(spec)) ? "issue" : !o.brief && spec !== "" && existsSync(spec) && statSync(spec).isFile() ? "prd" : "text";
   let so = "", se = "";
   const dryRun = deps.dryRun ?? (await import("./start.ts")).dryRunStart;
-  const exit = await dryRun(o, repoDir, env, (s) => { so += s; }, (s) => { se += s; });
+  let edited: LoadedSpec | undefined;
+  const exit = await dryRun(o, repoDir, env, (s) => { so += s; }, (s) => { se += s; }, (s) => { edited = s; });
   const p: ContractPreview = { ok: exit === 0, exit, reason: null, input: { kind, value: clean(spec) }, lines: splitLines(so), warnings: splitLines(se), acceptance: [], merges: null, estimate: null, estimate_line: null, cannot: [] };
   if (exit !== 0) {
     p.reason = p.warnings.length > 0 ? p.warnings[p.warnings.length - 1]! : `the dry run exited ${exit}`;
@@ -55,7 +59,15 @@ export async function dryRunContract(o: ParsedStartOpts, repoDir: string, env: N
   const seen = new Set<string>();
   const add = (line: string, source: AcceptanceLine["source"]): void => { const l = clean(line); if (l !== "" && !seen.has(`${source}\0${l}`)) { seen.add(`${source}\0${l}`); p.acceptance.push({ line: l, source }); } };
   const { issueAcceptance } = await import("../util/intent_card.ts");
-  if (kind === "issue") {
+  if (kind === "spec") {
+    if (!edited) {
+      out(JSON.stringify({ ...p, ok: false, exit: 2, reason: "Edited specification was not checked." }) + "\n");
+      return 2;
+    }
+    p.spec_sha256 = edited.sha256;
+    // Positions are proof identifiers. Preserve duplicates and spaces in quoted example values.
+    for (const line of edited.criteria) p.acceptance.push({ line: plain(line), source: "spec" });
+  } else if (kind === "issue") {
     try {
       const i = (deps.fetchIssue ?? (await import("../engine10/fetch_issue.ts")).fetchIssue)(spec);
       const task = [i.title, i.body].filter((x) => typeof x === "string" && x !== "").join("\n\n"); // the task text intake builds from issue.json

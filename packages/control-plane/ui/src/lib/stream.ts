@@ -18,8 +18,9 @@ export interface HubWatch {
   down?(): void;
   /** the stream is open again, or has another holder: read once what may have been missed */ up?(): void;
   /** this sign-in ended */ end?(): void;
+  /** the sign-in still works, but its rights changed */ access?(): void;
 }
-type Msg = { t: "run"; source: string; run: string } | { t: "asks" } | { t: "up" } | { t: "down" } | { t: "end" } | { t: "seen"; visible: boolean };
+type Msg = { t: "run"; source: string; run: string } | { t: "asks" } | { t: "up" } | { t: "down" } | { t: "end" } | { t: "access" } | { t: "seen"; visible: boolean };
 
 /** How long no tab has to be in view before the holder closes the stream. */
 export const QUIET_MS = 30_000;
@@ -41,6 +42,7 @@ function follow(on: HubWatch, retryMs: number, signedAs: string, again: () => vo
     else if (m.t === "up") on.up?.();
     else if (m.t === "down") on.down?.();
     else if (m.t === "end") on.end?.();
+    else if (m.t === "access") on.access?.();
   };
   const tell = (m: Msg): void => { chan?.postMessage(m); hear(m); }; // a channel never hands a tab its own message
 
@@ -76,10 +78,13 @@ function follow(on: HubWatch, retryMs: number, signedAs: string, again: () => vo
               if (kind === "run") tell({ t: "run", source: String(data.source ?? ""), run: String(data.run ?? "") });
               else if (kind === "hello" && Array.isArray(data.pushes) && data.pushes.includes("asks")) { pushes = true; tell({ t: "asks" }); }
               else if (kind === "asks") tell({ t: "asks" });
+              else if (kind === "access") tell({ t: "access" });
+              else if (kind === "end") { ended = true; tell({ t: "end" }); return; }
             }
           }
         }
       } catch { miss(); /* dropped or aborted: retry below */ }
+      missed = true; // a scope change may have arrived while disconnected, even after a single dropped connection
       await wait();
     }
   };

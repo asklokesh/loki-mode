@@ -17,9 +17,13 @@ export const defaultAnswerDir = (env: NodeJS.ProcessEnv = process.env): string =
 
 const NO_REASON = "The run is blocked on a spec conflict.";
 /** The card a BLOCKED (spec conflict) run is waiting on, or null when it is not blocked. */
-export function blockedCard(evs: EventEnvelope[], verdict: string | null): QuestionCard | null {
+export function blockedCard(evs: EventEnvelope[], verdict: string | null): (QuestionCard & { revision: string }) | null {
   if (verdict !== "SPEC_CONFLICT") return null;
-  return questionOf(evs) ?? { summary: NO_REASON, choices: [], details: NO_REASON, source: "fallback", decidable: true };
+  const card: QuestionCard = questionOf(evs) ?? { summary: NO_REASON, choices: [], details: NO_REASON, source: "fallback", decidable: true };
+  // The same words after a resume are a new question. Bind the visible choices as well as the attempt.
+  const end = evs.findLast((e) => e.type === "run.completed");
+  const revision = createHash("sha256").update(JSON.stringify([end?.run, end?.seq, card])).digest("hex");
+  return { ...card, revision };
 }
 /** The plain question a BLOCKED run is waiting on (the card summary, never cut mid-word), or null when it is not blocked. */
 export function blockedQuestion(evs: EventEnvelope[], verdict: string | null): string | null {

@@ -1,6 +1,6 @@
 // The receipt card of a run in the browser: read it, make its PNG, copy, save and share it. New file: lib/detail.ts holds the run's events and its receipt, no picture.
-import { base, failIfNotOk, type Lowered } from "../api";
-import { headers, runPath, saveBlob } from "./detail";
+import { base, failIfNotOk, saveBlob, saveExport, type Lowered } from "../api";
+import { headers, runPath } from "./detail";
 
 export interface CardShow { repo: boolean; ask: boolean; cost: boolean }
 export type CardShape = "wide" | "tall";
@@ -30,7 +30,7 @@ export async function getCard(source: string, run: string, show: CardShow): Prom
   if (typeof a?.svg?.wide !== "string" || typeof a.svg.tall !== "string" || !Array.isArray(a.card?.rows)) throw new Error("The Hub's answer about this card could not be read. Reload the page.");
   return a as CardAnswer;
 }
-export const saveCardPdf = async (source: string, run: string, show: CardShow): Promise<void> => saveBlob(await (await read(source, run, show, true)).blob(), `loki-receipt-${run}.pdf`);
+export const saveCardPdf = (source: string, run: string, show: CardShow): Promise<void> => saveExport(`loki-receipt-${run}.pdf`, async () => (await read(source, run, show, true)).blob());
 
 export const svgSrc = (svg: string): string => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 /** The SVG drawn at its own size on a canvas, as a PNG. */

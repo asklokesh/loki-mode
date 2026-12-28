@@ -1,7 +1,7 @@
 // The work detail's own data: a run's events (paged, then live), the receipt verify and download calls, and the pure readings the detail tabs draw
 // (the stage bar, the running sentence, cost per stage, the plain feed). New file: api.ts belongs to the Foundation lane and has no client for the
 // events, run stream, verify or artifact routes; these use its exported authToken and failIfNotOk so every call is authorised and worded the same way.
-import { authToken, base, failIfNotOk, type Lowered, type RunDetail, type RunRow, type TimelineStage } from "../api";
+import { authToken, base, downloadFile, failIfNotOk, type Lowered, type RunDetail, type RunRow, type TimelineStage } from "../api";
 import { STAGES, STAGE_MAP, duration, moneyText, stageIndex, type RunSection } from "./model";
 
 export const headers = (extra: Record<string, string> = {}): Record<string, string> => { const t = authToken(); return t ? { ...extra, authorization: `Bearer ${t}` } : extra; };
@@ -156,20 +156,7 @@ export function verifySentence(v: Pick<VerifyResult, "integrity" | "outcome" | "
 }
 
 /** GET .../receipt as a file the browser saves. A plain link would carry no bearer header, so it is fetched first. */
-export async function downloadReceipt(source: string, run: string): Promise<void> {
-  const res = await fetch(`${base()}${runPath(source, run)}/receipt`, { headers: headers() });
-  await failIfNotOk(res);
-  saveBlob(await res.blob(), `receipt-${run}.json`);
-}
-/** Bytes the page holds, as a file the browser saves. */
-export function saveBlob(blob: Blob, name: string): void {
-  const url = URL.createObjectURL(blob);
-  try {
-    const a = document.createElement("a");
-    a.href = url; a.download = name;
-    document.body.appendChild(a); a.click(); a.remove();
-  } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-}
+export const downloadReceipt = (source: string, run: string): Promise<void> => downloadFile(`${runPath(source, run)}/receipt`, `receipt-${run}.json`);
 
 // ---- pure readings ----
 

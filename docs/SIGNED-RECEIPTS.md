@@ -73,6 +73,14 @@ The receipt is the statement of a run. Its format is published as a JSON schema,
 
 A change to the schema needs a version bump and a new line in `schemas/statement.schema.sha256`; a test compares the file's hash with the version. A receipt is signed with the local key named in `verification.kid`; what an outside identity signs is the pull request check above.
 
+## A signed workspace
+
+A workspace stores the statement in `.loki/milestones/<id>.composite/composite.json`. Keep the whole folder, including the child receipts. Verify it with `loki verify <path-to-composite.json>`. When transporting it, follow the public key instructions below. Check the signed business outcome as well as the integrity result. For example, a correctly signed report can say `NOT_PROVEN`. A library caller that checks only `verifyReceipt(...).verdict` has checked integrity and still needs the outcome and the deployment rules.
+
+The statement ties the goal and ordered changes to the participating commits and their individual receipts. For a configured workspace proof, it records the fixed script digest, named assertion, essential services and observations for each tested combination. Each observation includes the commit of every member and a digest of the output. Raw output and checkout locations are omitted from these observations. The proof must still match the current workspace settings before use in delivery.
+
+The statement records what the runner observed. It cannot establish that a test represents every customer need, that the runner was trustworthy or that these versions are serving customers. Use the [workspace exercise](WORKSPACES.md) to review the examples. For promotion, also check the [deployment result](DEPLOYMENT.md), including whether it was a rehearsal.
+
 ## Honest limits
 
 - A signature proves **provenance and integrity**, not correctness. The

@@ -138,6 +138,7 @@ const UNREADABLE_JOB = "What the Hub stored about this job cannot be read, so it
 export function mount(ctx: RouteCtx): void {
   const sqlite = ctx.sqlite ?? ctx.db.$client;
   const keeper: Keeper = startKeeper(ctx);
+  ctx.onClose?.(keeper.stop);
   const noAgent = (c: Context): Response | null => {
     // JSON only, as every other route that changes something: a page of another site cannot send it without asking first
     if (!(c.req.header("content-type") ?? "").toLowerCase().startsWith("application/json")) return c.json({ error: "content-type must be application/json" }, 400);

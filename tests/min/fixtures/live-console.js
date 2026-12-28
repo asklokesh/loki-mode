@@ -224,7 +224,7 @@ const legs = {
   // says so, a second press while the first is in flight does nothing more, and the run goes on untouched.
   "o-opens-this-run": async () => {
     const base = "http://127.0.0.1:5999", d = dash({ base, known: "run" }), { t, con, stdin } = setup(120, 40, { dashboard: d.deps, onCancel: () => { d.calls.cancel++; } });
-    start(con, 4); stdin.press("o"); stdin.press("o"); await settle();
+    start(con, 4); stdin.press("o"); stdin.press("o"); await dashboardSettled(con);
     const url = controlRunLink(base, "/nonexistent-repo", "e10-test-run");
     if (d.opened.length !== 1 || d.opened[0].join(" ") !== `open ${url}`) return `the browser was started with ${JSON.stringify(d.opened)}, want one "open ${url}"`;
     if (d.calls.ensure !== 1) return `the dashboard was looked for ${d.calls.ensure} times for two presses in a row, want 1`;
@@ -240,7 +240,7 @@ const legs = {
     const base = "http://127.0.0.1:5999", here = process.cwd(), name = here.split("/").pop();
     for (const [known, want, words] of [["repository", `${base}/#/repo/${encodeURIComponent(name)}`, "this repository's page (the dashboard does not have this run yet)"], ["nothing", `${base}/`, "the dashboard's home page (the dashboard does not have this run yet)"]]) {
       const d = dash({ base, known, repo: name }), { t, con, stdin } = setup(150, 40, { dashboard: d.deps, repoDir: here });
-      start(con, 3); stdin.press("o"); await settle();
+      start(con, 3); stdin.press("o"); await dashboardSettled(con);
       if (d.opened.length !== 1 || d.opened[0][1] !== want) return `${known}: the browser was started with ${JSON.stringify(d.opened)}, want ${want}`;
       if (!con.frame().includes(`opened ${words} in your browser`)) return `${known}: the panel does not say which page:\n${con.frame().join("\n")}`;
       const bad = onePanel(t, con, known); if (bad) return bad;
@@ -253,7 +253,7 @@ const legs = {
     const base = "http://127.0.0.1:5999", url = controlRunLink(base, "/nonexistent-repo", "e10-test-run");
     for (const [label, env, tty, cols] of [["LOKI_NO_BROWSER=1, wide", { NO_COLOR: "1", LOKI_NO_BROWSER: "1" }, true, 200], ["LOKI_NO_BROWSER=1, 90 columns", { NO_COLOR: "1", LOKI_NO_BROWSER: "1" }, true, 90], ["no terminal", { NO_COLOR: "1" }, false, 90], ["link longer than the window", { NO_COLOR: "1", LOKI_NO_BROWSER: "1" }, true, 48]]) {
       const d = dash({ base, known: "run", tty }), { t, con, stdin } = setup(cols, 40, { dashboard: d.deps, env });
-      start(con, 3); stdin.press("o"); await settle();
+      start(con, 3); stdin.press("o"); await dashboardSettled(con);
       if (d.opened.length !== 0) return `${label}: a browser was started: ${JSON.stringify(d.opened)}`;
       const f = con.frame(), line = f.find((l) => l.includes(url));
       if (!line) return `${label}: the link is not on the panel:\n${f.join("\n")}`;
@@ -276,7 +276,7 @@ const legs = {
       ["60 columns", 60, dash({ fail: new Error("it did not answer within 5 s (see ~/.loki/control/serve.log)") }).deps, { NO_COLOR: "1" }, null],
     ]) {
       const { t, con, stdin } = setup(cols, 40, { dashboard: deps, env });
-      start(con, 3); stdin.press("o"); await settle(60);
+      start(con, 3); stdin.press("o"); await dashboardSettled(con);
       const f = con.frame(), line = f.find((l) => l.startsWith("could not start the dashboard"));
       if (!line || !line.endsWith(tail) || (want && line !== want) || line.length > cols - 1) return `${label}: the panel shows "${line ?? "(no such line)"}"`;
       if (f.filter((l) => l.includes("could not start")).length !== 1) return `${label}: more than one line`;
@@ -303,7 +303,14 @@ const legs = {
   },
 };
 const { controlRunLink } = await import(new URL("../util/run_outputs.ts", `file://${process.argv[2]}`).pathname);
-const settle = async (n = 12) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 5)); };
+// A cold import can take longer than the old fixed 60 ms pause. Wait for the panel to leave its opening state.
+async function dashboardSettled(con) {
+  const until = performance.now() + 5000;
+  while (con.frame().some((line) => line.includes("opening the dashboard"))) {
+    if (performance.now() >= until) throw new Error("dashboard did not finish opening");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
 /** Stand-ins for the o key: a dashboard at `base` that knows the run, only the repository, or nothing; the real page choice
  *  (dashboardTarget) and the real browser rules (openBrowser, as macOS with `open` on PATH) run against them; what would be spawned is recorded. */
 function dash({ base = "http://127.0.0.1:5999", known = "run", repo = "", tty = true, fail = null } = {}) {

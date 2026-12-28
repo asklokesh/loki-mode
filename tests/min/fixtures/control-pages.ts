@@ -306,6 +306,26 @@ await leg("959 queue: one list holds every question, approval and hold of the ca
   eq([after.items, after.why], [[], "Everything that held it is approved. Review the pull request, then merge it."], "it no longer asks for that yes");
   h.close();
 });
+await leg("spec acceptance: the Hub, live console and pull request retain the source of the lines", async () => {
+  const h = hub(), { RunPage } = await view("WorkDetail.tsx"), { LiveConsole } = await import(join(LK, "e10ext/console.ts")), { acceptanceHead } = await import(join(LK, "engine10/stages/pr.ts"));
+  const line = "Empty baskets cost zero", rows = [{ line, status: "met" }], from = "from the specification";
+  const intake = { type: "stage.completed", stage: "intake", data: { spec_sha256: "a".repeat(64), issue_acceptance: [line] } };
+  const proof = { type: "proof.rerun", stage: null, data: { source: "issue", statuses: rows } };
+  const seal = { type: "stage.completed", stage: "seal", data: { issue_acceptance_source: "spec", issue_acceptance: rows } };
+  for (const [id, events] of [["e10-intake", [intake]], ["e10-proof", [intake, proof]], ["e10-seal", [seal]]] as const) {
+    await h.ship("src-p", id, [{ type: "run.started", data: { task_source: "text" } }, ...events]);
+    const d = (await h.ask("GET", `/v1/runs/src-p/${id}`)).json;
+    eq(d.acceptance_source, "spec", id);
+    const page = text(draw(RunPage, { r: d, d, err: null, section: "promised", back: null, onGone: () => undefined, events: [] }));
+    ok(page.includes(from) && page.includes(line), `Hub: ${id}`);
+    const con = new LiveConsole({ hookStd: false, stdin: null, write: () => {} });
+    for (const event of events) con.onEvent(event);
+    ok(con.frame(true).join("\n").includes(from), `console: ${id}`);
+    con.clear();
+  }
+  ok(acceptanceHead("VERIFIED", seal.data).includes(from), "pull request");
+  h.close();
+});
 await leg("proof sentence: a row with every promise met and no pass says what is missing, every other row reads as before, and no stored label moves", async () => {
   const h = hub(), seal = (met: number) => ({ type: "stage.completed", stage: "seal", data: { issue_acceptance: Array.from({ length: 17 }, (_, i) => ({ status: i < met ? "met" : "not_met" })) } });
   const run = (id: string, met: number, verdict: string, left: string[]) => h.ship("src-p", id, [{ type: "run.started", data: { task_source: "text", origin_repo: "acme/shop" } }, seal(met), { type: "run.completed", data: { verdict, not_proven: left } }]);
@@ -343,6 +363,18 @@ await leg("959: a goal gives one entry for each question, each line Loki propose
   eq(needsOfGoal(goalRow({ plan_waits: true, asked_at: { plan: "2026-12-20T09:00:00Z" } }), () => null).map((n: any) => [n.kind, n.at]), [["hold", "2026-12-20T09:00:00Z"]], "since when it waits");
   const line = { v: 1, id: "ship-1", kind: "deploy", at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "c", by: "ana", trusted: true, data: { end: "held", now: { commit: "c", state: "held", healthy: true, url: null }, decision: { action: "hold", reason: "the error count could not be read" } } };
   eq(needsOfDeploys("acme/shop", [line]).map((n: any) => [n.kind, n.title, n.why]), [["hold", "web in production", "A build is there and nobody has accepted it. The error count could not be read."]], "a held deploy");
+  const action = needsOfDeploys("acme/shop", [line])[0].actions.find((a: any) => a.id === "roll_back");
+  const { doorsOf } = await import(join(CP, "server/routes/ship.ts"));
+  const door = doorsOf("acme/shop", [{ ...line, state: "held" }], true, () => "a".repeat(40))[0].actions.find((a: any) => a.id === "take_back");
+  for (const candidate of [action, door]) {
+    eq(candidate.ask.map((a: any) => [a.name, a.required]), [["reason", true], ["confirm", true]], "rollback still asks for a reason and production confirmation");
+    for (const phrase of ["web in production", "migrations", "later writes", "queued jobs", "actions already sent"]) ok(candidate.confirm.includes(phrase), candidate.confirm);
+    ok(!candidate.confirm.includes("code and data"), "no blanket recovery promise");
+  }
+  ok(door.confirm.includes("build aaaaaaaaaaaa"), "the specific earlier build stays visible");
+  const unseen = { ...line, kind: "rollback", data: { end: "held", now: line.data.now, rolled_back: { unseen: true } } };
+  const waiting = needsOfDeploys("acme/shop", [unseen])[0].why;
+  ok(waiting.includes("Check which build is running") && waiting.includes("pending migrations"), waiting);
 });
 await leg("959: the page draws one question, one approval and one hold in plain words, each with its answer on it; empty, failed, loading and not-allowed each have a sentence and a next step", async () => {
   const { NeedsView } = await view("NeedsYou.tsx");
@@ -441,7 +473,7 @@ await leg("987 route: the facts of the owner's own sources come with their sourc
   h.close();
 });
 await leg("987 states: the page draws a fresh, a stale and a retired fact with where it came from, the two counts with what they were measured on, and a sentence for every state of the page", async () => {
-  const { KnowledgeView, sourceColumns } = await view("Knowledge.tsx");
+  const { KnowledgeView, sourceColumns, mineOf } = await view("Knowledge.tsx");
   const { DataTable } = await view("Table.tsx");
   const fact = (id: string, state: string, o: Record<string, unknown> = {}) => ({ id, source: "acme/shop", kind: "issue", title: `Fact ${id}`, text: `Fact ${id}`, date: "2026-12-01T00:00:00Z", commit: "abcdef1234567", url: "https://github.com/acme/shop/issues/1", path: null, state, ...o });
   const sources = [{ id: "a", name: "acme/shop", kind: "code", synced_at: null, commit: "c", items: { current: 1, stale: 1, retired: 1 }, behind: true, note: null }];
@@ -455,6 +487,13 @@ await leg("987 states: the page draws a fresh, a stale and a retired fact with w
   ok(rows.includes("acme/shop It has changed since it was read. Repository on this computer never 1 1 1"), `the source row: ${rows}`);
   ok(!html.includes("javascript:"), "a link that is not https");
   const say = (o: Record<string, unknown>): string => text(draw(KnowledgeView, { ...on, ...o }));
+  const named = [{ kind: "code", name: "price/api" }, { kind: "code_host", name: "github:stock/api" }, { kind: "code", name: "stock/api" }];
+  eq(mineOf("github.com/stock/api", named).map((x: any) => x.name), ["stock/api", "github:stock/api"], "the owner and complete repository name decide which facts appear");
+  eq(mineOf("other/api", named), [], "a shared last name is insufficient");
+  const review = { from: "shop/checkout", to: "stock/api", name: "Ambiguous trace service name", kind: "unresolved", path: "trace.json", line: 1 };
+  const map = { sources, edges: [], unresolved: [review] };
+  ok(say({ map, scope: "stock/api" }).includes("1 to review Ambiguous trace service name") && !say({ map, scope: "price/api" }).includes(review.name), "unresolved evidence is distinct and scoped");
+  ok(!say({ map: { sources } }).includes("Service dependencies"), "a server with no map is not an empty graph");
   ok(say({ facts: { ...facts, measured: null } }).startsWith("Stale facts given as true not measured The check has not run on this computer."), `never measured: ${say({ facts: { ...facts, measured: null } }).slice(0, 300)}`);
   eq([say({ sources: null, facts: null }), say({ err: { status: 403, message: "x" } }), say({ sources: [], facts: { ...facts, facts: [], total: 0 } }), say({ err: { status: 409, message: "x" } })].map((x) => x.split(". ")[0]!.slice(0, 60)),
     ["Reading what is known", "Not shown from here What Loki knows is read from the compute", "Nothing to learn from yet Loki has not been connected to a f", "Checked too long ago Who may read these sources was checked "], "loading, not allowed, empty, too old");
@@ -474,7 +513,7 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
   const line = (id: string, kind: string, data: Record<string, unknown>, o: Record<string, unknown> = {}) => ({ id, kind, at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "1234567890", by: null, trusted: true, data, ...o });
   const history = [
     line("ship-1", "deploy", { end: "accepted", statement: "deploys/ship-1.json", checks: checks(), decision: { action: "accept", reason: "the app answers and every check that ran passed", by: "rule" } }, { commit: "aaaaaaa111" }),
-    line("ship-2", "deploy", { end: "rolled back", statement: "deploys/ship-2.json", checks: checks({ health: { status: "FAILED_HEALTH", url: null, note: "answered 500" }, scripts: [] }), decision: { action: "roll_back", reason: "the app answered 500", by: "model" }, rolled_back: { ok: true, to: "aaaaaaa111", data: { note: "the deploy changed no data" } } }),
+    line("ship-2", "deploy", { end: "rolled back", statement: "deploys/ship-2.json", checks: checks({ health: { status: "FAILED_HEALTH", url: null, note: "answered 500" }, scripts: [] }), decision: { action: "roll_back", reason: "the app answered 500", by: "model" }, rolled_back: { ok: true, to: "aaaaaaa111", data: { note: "no migration was recorded for reversal" } } }),
     line("ship-3", "rollback", { end: "rolled back", reason: "prices were wrong", rolled_back: { ok: true, to: "bbbbbbb222" } }, { by: "ana" }),
     line("ship-4", "yes", {}, { trusted: false, by: "eve" }),
     line("ship-5", "approval", { class: "production-data" }, { target: null, environment: null, by: "sam" }),
@@ -485,13 +524,27 @@ await leg("1016 history: a deploy and a rollback are listed under their environm
   // the record of a place is in the side panel of its app
   const html = draw(DeploysView, { ...on, open: "github.com/acme/shop|web", repos: [{ repo: "github.com/acme/shop", environments: [now, { ...now, environment: "preview", state: "held" }], history }] });
   const t = text(html);
-  for (const w of ["web acme/shop Production Taken back It answered when it was last checked. This build shipped with a VERIFIED receipt and is there since 2026-12-20.", "The app answered 500. It went back to aaaaaaa.", "Does it answer: answered 500", "No acceptance script ran against it.", "Data: The deploy changed no data.", "Taken back by ana: prices were wrong. It went back to bbbbbbb.", `Live ${Math.floor((Date.now() - Date.parse(now.at)) / 86_400_000)}d ago, build aaaaaaa The app answers and every check that ran passed.`, "1 of 1 acceptance script passed against it.", "Errors after it: 0 new errors in 300 seconds (2 allowed)", "signed statement: deploys/ship-1.json", "This line is not signed by this computer, so nothing relies on it.", "Preview Held A build is there and nobody has accepted it.", "loki deploy accept --target web --environment preview", "Accepted by ana: the script reads an old label. It was held because: The total is wrong.", "A safety finding was accepted by sam: GET /api/prices returns data to a visitor who has not signed in. The reason: The price list is public.", "Approvals and notes (2)", "Approved production data by sam."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  for (const w of ["web acme/shop Production Taken back It answered when it was last checked. Build bbbbbbb had a VERIFIED receipt on 2026-12-20.", "The app answered 500. It went back to aaaaaaa.", "Does it answer: answered 500", "No acceptance script ran against it.", "Data: No migration was recorded for reversal.", "Taken back by ana: prices were wrong. It went back to bbbbbbb.", `Live ${Math.floor((Date.now() - Date.parse(now.at)) / 86_400_000)}d ago, build aaaaaaa The app answers and every check that ran passed.`, "1 of 1 acceptance script passed against it.", "Errors after it: 0 new errors in 300 seconds (2 allowed)", "signed statement: deploys/ship-1.json", "This line is not signed by this computer, so nothing relies on it.", "Preview Held A build is there and nobody has accepted it.", "loki deploy accept --target web --environment preview", "Accepted by ana: the script reads an old label. It was held because: The total is wrong.", "A safety finding was accepted by sam: GET /api/prices returns data to a visitor who has not signed in. The reason: The price list is public.", "Approvals and notes (2)", "Approved production data by sam."]) ok(t.includes(w), `missing: ${w} in ${t}`);
+  const rehearsal = draw(DeploysView, { ...on, open: "r|web", repos: [{ repo: "r", environments: [{ ...now, rehearsal: true }], history: [line("local", "deploy", { end: "accepted", rehearsal: true })] }] });
+  ok(rehearsal.includes('data-mark="Rehearsal"') && !rehearsal.includes('data-mark="Live"') && !rehearsal.includes("https://shop.example.com"), "a rehearsal never looks like a live app");
+  const unsigned = draw(DeploysView, { ...on, open: "r|web", repos: [{ repo: "r", environments: [], history: [line("old", "deploy", { end: "accepted", checks: checks() }, { trusted: false })] }] });
+  ok(unsigned.includes('data-mark="Unknown"') && !unsigned.includes('data-mark="Live"') && !unsigned.includes("Passed"), "an unsigned line cannot prove a deployment or a check");
   const over = draw(DeploysView, { ...on, open: "r|web", repos: [{ repo: "r", environments: [], history: [line("ship-6", "deploy", { end: "held", checks: checks({ errors: { state: "watched", note: "7 new errors", new_errors: 7, allowed: 2 } }) })] }] });
   const red = /data-state="Failed"[^>]*><b>Failed<\/b><\/span> /;
   ok(new RegExp(`${red.source}Errors after it: 7 new errors`).test(over) && !red.test(draw(DeploysView, { ...on, open: "r|web", repos: [{ repo: "r", environments: [], history: [line("ship-7", "deploy", { end: "accepted", checks: checks() })] }] })), "more errors than allowed look like a pass");
   const cannotSee = text(draw(DeploysView, { ...on, open: "r|web", repos: [{ repo: "r", environments: [], history: [line("ship-10", "rollback", { end: "held", reason: "prices were wrong", rolled_back: { ok: true, to: "bbbbbbb222", unseen: true, data: { note: "the data waits for a person" } } }, { by: "ana" }), line("ship-11", "accept", { end: "held", reason: "it runs", data_back: { note: "the reversal failed" } }, { by: "ana" })] }] }));
   ok(cannotSee.includes("Waits for you") && cannotSee.includes("The files of build bbbbbbb are back in the repository. Loki cannot see when they run") && !/Take-back failed|It went back to/.test(cannotSee), `a take-back nobody can see yet: ${cannotSee}`);
   ok(cannotSee.includes("Still held") && cannotSee.includes("Data: The reversal failed.") && !cannotSee.includes("Accepted by a person"), "an accept whose data did not go back reads as accepted");
+  const unfinished = (data: object) => text(draw(DeploysView, { ...on, open: "r|web", repos: [{ repo: "r", environments: [], history: [line("ship-12", "rollback", data, { by: "ana" })] }] }));
+  for (const data of [{ end: "started" }, { end: "held", rolled_back: { ok: false, to: null } }, { end: "held", rolled_back: { ok: false, to: "bbbbbbb222", data: { note: "check the migration" } } }]) {
+    const partial = unfinished(data);
+    ok(!/Taken back by|It went back to/.test(partial) && partial.includes("Check the running build"), partial);
+  }
+  ok(!cannotSee.includes("Taken back by"), "an unseen version was only requested");
+  const simulated = unfinished({ end: "rolled back", rehearsal: true, rolled_back: { ok: true, to: "bbbbbbb222" } });
+  ok(simulated.includes("Rollback rehearsed by ana") && !simulated.includes("Taken back by"), simulated);
+  const unknown = text(draw(DeploysView, { ...on, open: "r|web", repos: [{ repo: "r", environments: [], history: [line("ship-13", "rollback", { end: "rolled back", rolled_back: { ok: true, to: "bbbbbbb222", data: { note: "all rows restored" } } }, { by: "ana", trusted: false })] }] }));
+  ok(unknown.includes("Unverified record") && !/Taken back by|It went back to|[Aa]ll rows restored/.test(unknown), unknown);
   ok(t.indexOf("Taken back by ana") < t.indexOf("The app answered 500"), "the newest first");
   const say = (o: Record<string, unknown>): string => text(draw(DeploysView, { ...on, ...o })).replace("Deploys and rollbacks Scorecard ", "").replace("What is live where, since when, and what is waiting for a yes.", "").trim();
   eq([say({}), say({ repos: [] }).split(". ")[0], say({ err: { status: 403, message: "x" } }).split(". ")[0], say({ err: { status: 500, message: "The control service hit an error." } })], ["Reading what was deployed", "Nothing has been deployed through this Hub yet", "What is live is read on the computer that runs this Hub Open the Hub there", "Something went wrong The control service hit an error. Reading what was deployed failed. Try again"], "the four states");
@@ -784,7 +837,26 @@ await leg("1016 changes: a change across repositories is one card with its order
   const held = P("p2", "2026-12-21T10:00:00Z", "staging", { ok: false, moved: [row("api", "accepted"), row("web", "held"), row("worker", "not reached")], back: [row("api", "rolled back")] });
   eq([pm.stoppedAt(held), pm.stoppedAt(P("p1", "2026-12-21T09:00:00Z", "preview", { moved: steps.map((x) => row(x, "accepted")) }))], ["It stopped at step 2 of 3, web: did not pass, and its new build is not there. The step before it was taken back.", null], "where it stopped");
   const live = P("p3", "2026-12-21T11:00:00Z", "staging", { moved: steps.map((x) => row(x, "accepted")) }), back = P("p4", "2026-12-21T12:00:00Z", "staging", { reverse: true, back: [row("worker", "rolled back"), row("web", "rolled back"), row("api", "rolled back")] });
+  const completedRollback = pm.wentThrough(back, true);
+  ok(completedRollback.includes("build") && completedRollback.includes("queued jobs") && completedRollback.includes("actions already sent"), completedRollback);
   const lead = (...ls: unknown[]) => pm.leadOf(pm.changesOf(ls)[0]);
+  const rehearsed = { ...live, data: { ...live.data, rehearsal: true } }, untrusted = { ...live, trusted: false };
+  eq([pm.standingOf(rehearsed), pm.standingOf(untrusted), lead(untrusted)], ["rehearsal", "unknown", { lead: null, other: null }], "unconfirmed moves do not count as live or open an action");
+  const partial = P("rb", "2026-12-21T13:00:00Z", "staging", { reverse: true, ok: false, back: [row("worker", "not there"), row("web", "failed"), row("api", "not reached")] });
+  const halted = pm.stoppedAt(partial);
+  ok(!!halted && halted.includes("Later steps were not checked") && !/still live|were taken back/.test(halted), "a skipped step is neither live nor rolled back");
+  eq(lead(rehearsed), { lead: null, other: null }, "rehearsing is not permission to put a change live");
+  const simulated = text(draw(pm.ChangeView, { repo: "acme/app", c: pm.changesOf([rehearsed])[0], canDecide: true, onDone: () => {} }));
+  ok(simulated.includes("Rehearsal") && simulated.includes("1 api Simulated") && !/\bLive\b|Put live|Take back/.test(simulated), "every simulated step is labelled");
+  const outcomes = (p: typeof rehearsed, canDecide = true) => text(draw(pm.ChangeView, {
+    repo: "acme/app", c: pm.changesOf([{ ...p, effects_required: true }])[0], canDecide, onDone: () => {} }));
+  const checking = outcomes(rehearsed);
+  ok(checking.includes("Checking the application report") && !/Put live|Take back|Approve/.test(checking), "a read-only check for a trusted rehearsal");
+  ok(outcomes(rehearsed, false).includes("local owner"), "reader cannot refresh");
+  for (const item of [simulated, outcomes({ ...rehearsed, trusted: false }), outcomes({ ...rehearsed, data: { ...rehearsed.data, rehearsal: false } })])
+    ok(!item.includes("Customer outcomes"), "old, unsigned and real moves have no rehearsal report");
+  const stoppedSimulation = pm.stoppedAt({ ...partial, data: { ...partial.data, rehearsal: true } });
+  ok(!!stoppedSimulation && stoppedSimulation.includes("rehearsal stopped") && !/live/.test(stoppedSimulation), "a partial rehearsal does not report a live step");
   // its new build is there and held: the step before it stays, and the change is taken back or goes on after a yes
   const wait = (now: Record<string, string>) => P("p6", "2026-12-21T14:00:00Z", "staging", { ok: false, waits: "web", moved: [row("api", "accepted"), row("web", "held"), row("worker", "not reached")], now }), waits = wait({ api: "live", web: "held" }), said = wait({ api: "live", web: "live" });
   eq([pm.stoppedAt(waits), pm.standingOf(waits), lead(waits)], ["It waits at step 2 of 3, web: its new build is there, on hold. The step before it stays, because that build may need it. Accept that build on its own card, then put the change live again to go on with the rest, or take the change back.", "waiting", { lead: "back", other: "live" }], "held");
@@ -801,6 +873,32 @@ await leg("1016 changes: a change across repositories is one card with its order
   eq([lead(live), lead(live, back), lead(held), lead(live, P("p5", "2026-12-21T13:00:00Z", "staging", { reverse: true, ok: false, back: [row("worker", "rolled back"), row("web", "failed"), row("api", "not reached")] }))], [{ lead: "back", other: "live" }, { lead: "live", other: null }, { lead: "live", other: null }, { lead: "back", other: "live" }], "which button leads");
   const repo = (history: unknown[], programs: unknown[]) => ({ repo: "github.com/acme/web", environments: [], history, programs });
   const on = { tab: "deploys", err: null, onRetry: () => undefined };
+  // Replay one selected row, never the newest of another folder or the current action form.
+  const undo = { ...back, goal_words: "Return stock", data: { ...back.data, rehearsal: true, composite_sha256: "c".repeat(64), release_sha256: "d".repeat(64) } };
+  const forward = { ...rehearsed, goal_words: "Test stock", at: "2026-12-21T13:30:00+02:00" };
+  const alternate = { ...undo, data: { ...undo.data, order: ["worker"], rolled_back: [row("worker", "not there")], release_sha256: "e".repeat(64) } };
+  const recorded = (repos: unknown[], open?: string) => text(draw(DeploysView, { ...on, tab: "history", open, canDecide: true, repos }));
+  const history = recorded([repo([], [forward, undo])]);
+  ok(history.includes("History 2") && history.includes("Rollback rehearsal") && history.indexOf("Return stock") < history.indexOf("Test stock"), "both moves in time order, including an offset");
+  eq(pm.changesOf([forward, undo])[0].latest.id, undo.id, "Now and History agree on the newest move");
+  eq(pm.stamp(forward.at), "2026-12-21 11:30 UTC", "offset time is displayed in UTC");
+  const tied = recorded([repo([], [forward, { ...undo, at: forward.at }])]);
+  ok(tied.indexOf("Return stock") < tied.indexOf("Test stock"), "newest entry first on the same timestamp");
+  const scoped = draw(DeploysView, { ...on, filter: "acme/web", repos: [repo([], [undo])] });
+  ok(scoped.includes("#live/history?repo=acme%2Fweb"), "switching tabs keeps the repository filter");
+  const selected = "move:github.com/acme/web|p4";
+  const sameId = { ...repo([], [alternate]), repo: "github.com/demo/web" };
+  const read = recorded([sameId, repo([], [forward, undo])], selected);
+  for (const w of ["1 worker Simulated rollback", "2 web Simulated rollback", "Merged release", "d".repeat(64), "c".repeat(64), "It does not confirm a deployment."]) ok(read.includes(w), `history lacks ${w}: ${read.slice(-300)}`);
+  ok(!/Put live|Take back|Who decides this/.test(read) && !read.includes("e".repeat(64)), "read only, no other repository's evidence");
+  ok(recorded([sameId], selected).includes("That move is unavailable") && !recorded([sameId], selected).includes("Signed record"), "a missing repository cannot switch the selected result");
+  const rejected = recorded([repo([], [{ ...undo, trusted: false }])], selected);
+  ok(rejected.includes("Unverified record") && !/Signed record|Simulated rollback|Return stock/.test(rejected), "no reliance on an untrusted line");
+  for (const entry of [[], [repo([], [])]]) ok(recorded(entry).includes("No rollout history yet") && !recorded(entry).includes("Clear filters"), "empty history is not a failed search");
+  const stoppedHistory = recorded([repo([], [{ ...partial, data: { ...partial.data, rehearsal: true } }])], "move:github.com/acme/web|rb");
+  ok(stoppedHistory.includes("Rehearsal stopped") && stoppedHistory.includes("Not reached") && !/Put live|Take back/.test(stoppedHistory), "partial simulation");
+  const previous = recorded([repo([], [live, four])], "move:github.com/acme/web|p3");
+  ok(previous.includes("Every step was live when it ended.") && previous.includes("1 api Accepted") && !previous.includes("Every step is live."), "historical deployment is not today's state");
   // a change is opened in the side panel
   const card = text(draw(DeploysView, { ...on, open: "change:prog-1", canDecide: true, repos: [repo([], [held, live])] }));
   ok(draw(DeploysView, { ...on, open: "change:prog-1", canDecide: true, repos: [repo([], [held, live])] }).includes('title="Change prog-1"'), "the id of the change is kept");

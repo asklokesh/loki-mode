@@ -110,7 +110,7 @@ export const EVENT_TYPES = [
   "network.allowed", // a host a person allowed in the Hub for this repository, once in a run: host, by, until, grant
   "package.asked", // a new npm package a container session wanted, and what the goal's grants said: session_id, target, allowed, grant or why
   "escalated", "cap.hit", "cap.sized", "tamper.detected", "receipt.sealed", "pr.opened",
-  "proof.rerun", "proof.base", "proof.relevance", "proof.kept", "proof.author", "reading.order", "review.since", "review.moved", "pr.findings", "acceptance.round", "review.early", "review.cost", "review.discarded", "judge", "repo.card", "knowledge.pack", "knowledge.folder", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "cancel_requested", "cancel_effective", "loop.repeat", "next.decided" /* fix_in_run.ts NextDecision: what the run does after a check that did not pass, and who decided */, "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "product.run", "test.weakening", "drift.report", "issue.preflight",
+  "proof.rerun", "proof.base", "proof.relevance", "proof.search", "proof.kept", "proof.author", "reading.order", "review.since", "review.moved", "pr.findings", "acceptance.round", "review.early", "review.cost", "review.discarded", "judge", "repo.card", "knowledge.pack", "knowledge.folder", "rungs", "seal.steps", "verify.steps", "deep.started", "deep.completed", "receipt.addendum", "run.completed", "log.sealed", "variant", "route", "route.escalated", "provider.failover", "project_model.fallback", "intent.revised", "steer.discarded", "cancel_requested", "cancel_effective", "loop.repeat", "next.decided" /* fix_in_run.ts NextDecision: what the run does after a check that did not pass, and who decided */, "deps.install", "scaffold.applied", "watchdog.silent", "attempts.selected", "nrd.completed", "s1b.resumed", "env.card", "scratch.cleanup", "prove.started", "prove.ask", "prove.completed", "contract.frozen", "product.run", "test.weakening", "drift.report", "issue.preflight",
   "policy.decided", "approval.recorded", "deploy.recorded", "change.linked",
   "standards.brief", "standards.check", "standards.checked", // D1 standards packs: reported only (STANDARDS_EVENT_REQUIRED below)
   "receipt.unsigned", // pr stage: the receipt comment carries no signed envelope; data.reason says why
@@ -206,7 +206,11 @@ export const labelVersionOf = (record: unknown): number => {
 /** Rows in groups of one label definition version, the newest first. A report counts labels inside one group and never over two (#939). */
 export function byLabelVersion<T>(rows: readonly T[], versionOf: (row: T) => number): { version: number; rows: T[] }[] {
   const groups = new Map<number, T[]>();
-  for (const row of rows) groups.set(versionOf(row), [...(groups.get(versionOf(row)) ?? []), row]);
+  for (const row of rows) {
+    const version = versionOf(row), group = groups.get(version);
+    if (group) group.push(row);
+    else groups.set(version, [row]);
+  }
   return [...groups].sort(([a], [b]) => b - a).map(([version, rs]) => ({ version, rows: rs }));
 }
 /** How a report names a group. */
@@ -315,7 +319,8 @@ export interface RunContext {
   provider: string;
   model: string;
   deep: boolean;
-  capS: number; overCap?: () => boolean; // D60-5: priced cost reached the per-run dollar cap
+  capS: number; overCap?: () => boolean;
+  costStop?: () => import("../e10ext/budget_cap.ts").CostStop | null;
   emit(type: EventType, stage: StageName | null, data: Record<string, unknown>): void;
   sessions: SessionRunner;
   build?: { model: string }; // the model the build is on now, shared by every copy of this context (runner/router/policy.ts escalateBuild moves it)
@@ -332,6 +337,8 @@ export interface RunContext {
 export interface ReceiptCheck {
   name: string;
   cmd: string;
+  cwd?: string; // Repository-relative working folder. Missing on older records.
+  argv?: string[]; // Replay arguments of a direct check, including the executable. Never split cmd to recover these.
   result: "pass" | "fail" | "not_run";
   owner?: "harness"; // additive: a non-pass check the harness (not the code) owns
   duration_s?: number /* measured for this check; absent when it was not */; provenance?: import("../util/check_result.ts").CheckProvenance; n?: number; count?: string /* FC-FULL-SUITE-EXIT-CODED-SCRIPT */; pre_red?: true; repo_skipped?: true; /* FC-REPO-SKIPPED-TEST-DOWNGRADES: not_run, zero tests on base and head, file untouched; additive */ // FC-PR-BODY-PUBLIC-HYGIENE pre_red: a fail that also fails on base, additive; TEN-GATES-02 provenance, TEN-GATES-03-F1 n (executed test count): additive; absent on older receipts, which still verify byte-stable
@@ -397,12 +404,14 @@ export interface Receipt {
   /** UNRUNNABLE-CHECK: the checks that could not run on the base commit or on the change, stayed failed or not run on this receipt, and did not hold the label; absent when none. */
   could_not_run?: string[];
   /** OWN-PROOF (G3): Loki's run of the kept proof script in a copy of the checkout with the change's non-test files put back to the base commit. */
-  own_proof?: { ok: boolean; steps: string[]; seconds: number; checks_control: number; checks_without: number; built?: true; why?: string; by_item?: Record<string, { change: number; before: number }>; before?: { step: string; lines: string[] }[] };
+  own_proof?: { without_checks?: import("./proof_rerun.ts").WithoutCheck[]; ok: boolean; steps: string[]; seconds: number; checks_control: number; checks_without: number; built?: true; why?: string; by_item?: Record<string, { change: number; before: number }>; before?: { step: string; lines: string[] }[] };
   /** GAUGE: one entry per number the task asks for. Both left out when no line names a number, so other receipts keep their hash. */
   gauges?: { n: number; line: string; name: string; command: string; unit: string; asked: string; before: { mid: number; spread: number; runs: number } | null; after: { mid: number; spread: number; runs: number } | null; verdict: import("../util/gauge.ts").GaugeVerdict; said: string }[];
   gauges_worse?: string[];
   /** The record of the last rule (util/label_gate.ts): the checks the label rests on, or for a label built from parts the record of each part. A reader judges it again. */
   proof?: import("../util/label_gate.ts").ProofBlock;
+  /** Optional comparison of untouched, pre-existing tests. Its absence never changes the standard verdict. */
+  prior_test?: { schema: "loki.prior-test/1"; base_sha: string; head_sha: string; tree: string; proof: import("../util/label_gate.ts").ProofBlock };
   seal_steps?: { step: string; seconds: number; reused?: true }[];
   /** T2: the counted outcome for METRICS: "yes" | "no" | "inconclusive". */
   mutation_outcome?: "yes" | "no" | "inconclusive";
@@ -435,7 +444,7 @@ export interface Receipt {
     measured_sessions: number;
     total_sessions: number;
     partial_usd: number;
-    source?: string; // D48: "cli-invoker-unmetered" when usd is a recorded 0, absent otherwise
+    source?: string; // D48: "cli-invoker-unmetered" when a session had no provider price. Older receipts can contain a placeholder zero.
     children?: import("../util/child_ledger.ts").ChildBucket; // present only when the run had child sessions: usd, partial_usd and the session counts include them; input_tokens, output_tokens and per_model are stage sessions only
   };
   /** RECEIPT-TRUTH (receipt_time.ts): stages is a disjoint partition of total_s (first event to seal; a parallel group is one "a+b" bucket); wall_s = the stage buckets without setup, orchestration and seal. Additive; consumers read it through reconciledTotalS. */

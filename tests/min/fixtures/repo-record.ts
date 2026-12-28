@@ -769,11 +769,13 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const sha = g(d, "rev-parse", "HEAD");
     rr.appendOutcome(dir, { v: 1, run_id: "e10-o22", pr_url: "https://github.com/acme/o22/pull/1", read_at: "2026-12-20T00:00:00Z", verdict: "VERIFIED", state: "merged", merged_at: "2026-12-01T00:00:00Z", delivered_head: sha, final_head: sha, edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] }, reverted: false, checks: null, merge_sha: sha, merge_checks: null, after_deploy: [], review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 }, later_fix: false });
     const ship = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
-    ship.appendShip(dir, { id: "ship-22", kind: "deploy", at: "2026-12-21T00:00:00Z", target: "web", environment: "production", commit: sha, by: null, data: { end: "rolled back", now: { commit: null, state: "held", healthy: false, url: null } } });
+    const move = { kind: "deploy" as const, target: "web", environment: "production" as const, commit: sha, by: null };
+    ship.appendShip(dir, { ...move, id: "ship-21", at: "2026-12-20T23:00:00Z", data: { end: "rolled back", now: { commit: null, state: "held", healthy: false, url: null } } });
+    ship.appendShip(dir, { ...move, id: "ship-22", at: "2026-12-21T00:00:00Z", data: { end: "rolled back", rolled_back: { ok: true, to: null }, now: { commit: null, state: "off", healthy: false, url: null } } });
     const { gh, calls } = fakeGh({}), said: string[] = [];
     await rc.runOutcomes(false, true, { repoDir: d, gh, out: (s: string) => said.push(s) });
     eq([calls.length, rr.readOutcomes(dir).get("e10-o22")?.after_deploy.map((e: { kind: string; id: string }) => [e.kind, e.id])], [0, [["rollback", "ship-22"]]], "recorded");
-    yes(said.join("").includes("after deploy: rollback 2026-12-21"), said.join(""));
+    yes(said.join("").includes("after deploy: rollback (unknown) 2026-12-21 web"), said.join(""));
   });
   await leg("O4 gh cannot answer: the reading names the pull request it stopped at and tries no other, nothing is stored, the table says why; no sign-in call is made first", async () => {
     const { d, dir } = seedRecord("o4", [{ id: "e10-o4", url: "https://github.com/acme/o4/pull/3", verdict: "VERIFIED" }]);
@@ -1202,11 +1204,47 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const t = "Add paging\n\nTen rows a page.", same = (x: string) => wr.askedSha(x) === wr.askedSha(t);
     eq([same(`${t}\n\n## ${wr.CONTINUE_HEAD}\nmore`), same(`${t}\n\n## ${wr.LEFT_HEAD}\nmore`), same("Add paging\r\n\r\nTen rows a page. \n"), same(`${t} Or twenty.`)], [true, true, true, false], "text"); yes(wr.askedSha(`${t}\n\n## Issue tracker context\n\nLabels: a`) === wr.askedSha(`${t}\n\n## Issue tracker context\n\nLabels: a, loki`), "labels");
     const w = work("w10", [{ ...partial, held: [], end: { verdict: "VERIFIED", cost_usd: 1 } }], [became("e10-b", "merged")]); eq([kind(w, { asked_sha256: wr.askedSha("t") }), kind(w, { asked_sha256: wr.askedSha("t and more") })], ["already_done", "start"], "a merged issue asked again, then edited");
-    eq([wr.spentSay(w), wr.spentSay(work("w10n", [])), wr.spentSay(work("w10u", [{ ...stopped, end: null }, partial]))], ["This issue so far: 1 run, $1.00", null, "This issue so far: 2 runs, $3.00 (the cost of 1 not measured)"], "what it has cost");
+    eq([wr.spentSay(w), wr.spentSay(work("w10n", [])), wr.spentSay(work("w10u", [{ ...stopped, end: null }, partial]))], ["This issue so far: 1 run, $1.00", null, "This issue so far: 2 runs, at least $3.00 (1 run without a full price)"], "what it has cost");
+  });
+  await leg("W10p an unpriced main session keeps measured children in the running total without counting them twice", () => {
+    const root = join(T, "work", "w10p"), folder = seedRun(root, { ...partial, end: { verdict: "VERIFIED", cost_usd: 0 } });
+    const seeded = JSON.parse(readFileSync(join(folder, "receipt.json"), "utf8"));
+    const amount = (cost: Record<string, unknown>) => {
+      writeFileSync(join(folder, "receipt.json"), JSON.stringify({ ...seeded, cost }));
+      const w = wr.workOf(ref, [{ folder }], new Map());
+      return [w.cost.usd, w.attempts[0]?.usd, w.cost.unmeasured, wr.spentSay(w)];
+    };
+    const mixed = { usd: 0, source: "cli-invoker-unmetered", partial_usd: 0.008, measured_sessions: 1, total_sessions: 2 };
+    eq(amount(mixed), [0.008, null, 1, "This issue so far: 1 run, at least $0.008 (1 run without a full price)"], "lower bound");
+    eq(amount({ ...mixed, partial_usd: 0.123456789 })[3], "This issue so far: 1 run, at least $0.12345678 (1 run without a full price)", "never round up");
+    eq(amount({ ...mixed, measured_sessions: 3 }), [0, null, 1, "This issue so far: 1 run, cost not measured"], "invalid counts");
+    eq(amount({ usd: 0, measured_sessions: 0, total_sessions: 0 }), [0, 0, 0, "This issue so far: 1 run, $0.00"], "free");
+    eq(amount({ usd: 0.5, partial_usd: 0.5, measured_sessions: 1, total_sessions: 1 }), [0.5, 0.5, 0, "This issue so far: 1 run, $0.50"], "count once");
   });
   await leg("TR1 the tree of a result is the tree the commit records, with .loki files the repository tracks and Loki's own run files beside them", () => {
     const d = mkRepo("tr1"); mkdirSync(join(d, ".loki", "runs"), { recursive: true }); writeFileSync(join(d, ".loki", "STATUS.txt"), "s"); g(d, "add", "-A"); g(d, "commit", "-qm", "tracked"); writeFileSync(join(d, "new.txt"), "n"); writeFileSync(join(d, ".loki", "runs", "x"), "r"); writeFileSync(join(d, ".loki", "STATUS.txt"), "changed");
     const before = sg.resultTree(d), old = sg.treeSnapshot(d); g(d, "add", "new.txt"); g(d, "commit", "-qm", "work"); eq([before, sg.resultTree(d)], [g(d, "rev-parse", "HEAD^{tree}"), before], "same id before and after the commit"); yes(old !== before, "treeSnapshot is another id here"); yes(g(d, "status", "--porcelain").includes(".loki/STATUS.txt"), "the folder is untouched");
+  });
+  await leg("TR2 a linked worker sees its own changes on every read without writing either real index", async () => {
+    const { worktreeTree } = await import(join(ROOT, "loki-ts/src/engine10/proof_rerun.ts"));
+    const parent = mkRepo("tr2"), dir = join(T, "tr2 linked");
+    g(parent, "worktree", "add", "-q", "--detach", dir, "HEAD");
+    const index = (d: string) => readFileSync(g(d, "rev-parse", "--path-format=absolute", "--git-path", "index")).toString("hex");
+    writeFileSync(join(parent, "a.txt"), "parent\n");
+    g(parent, "add", "a.txt");
+    writeFileSync(join(dir, ".gitignore"), "*.tmp\n");
+    writeFileSync(join(dir, "staged.tmp"), "included\n");
+    g(dir, "add", "-f", "staged.tmp");
+    writeFileSync(join(dir, "ignored.tmp"), "excluded\n");
+    writeFileSync(join(dir, "a.txt"), "worker\n");
+    writeFileSync(join(dir, "new.ts"), "export const n = 2;\n");
+    const before = [index(parent), index(dir)];
+    const [a, b, other] = await Promise.all([worktreeTree(dir), worktreeTree(dir), worktreeTree(parent)]);
+    eq([index(parent), index(dir)], before, "both real indexes unchanged");
+    if (!a || !b || !other || a !== b || a === other) throw Error("missing or inconsistent checkout tree");
+    eq([g(dir, "show", a + ":a.txt"), g(parent, "show", other + ":a.txt")], ["worker", "parent"], "own files");
+    eq(g(dir, "ls-tree", "--name-only", a).split("\n"), [".gitignore", "a.txt", "new.ts", "staged.tmp"], "new and explicitly staged, never ignored");
+    eq(await worktreeTree(T), null, "unreadable checkout");
   });
   await leg("CK1 a check result is found by its tree and command, however its variables were written, and never on another tree", () => {
     const d = join(T, "ck1"); mkdirSync(d); const A = "a".repeat(40), B = "b".repeat(40), cmd = "npx --no-install vitest run t/x.test.ts";

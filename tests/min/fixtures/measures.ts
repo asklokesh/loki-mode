@@ -123,6 +123,21 @@ const emptyFigs = SIX.concat(IDS).map((id: string) => fig(id, {}, P, empty));
 leg("M19 an empty store gives sentences, not zeros", emptyFigs.every((g: any) => g.text !== "0" && g.text.length > 4 && g.value === null) && /nothing/i.test(C.sentence(empty, {}, P)), emptyFigs.map((g: any) => g.text));
 const wk = C.weeks(facts, {}, 13);
 leg("M20 thirteen Monday weeks, the newest marked so far", wk.length === 13 && wk.every((w: any) => new Date(w.from).getUTCDay() === 1) && wk[12].so_far === true && wk[11].so_far === false && wk[12].from === "2026-12-21T00:00:00.000Z", [wk[12]]);
+for (const scope of [{}, { repo: "ACME/API" }, { model: "medium model" }, { person: "ana" }]) {
+  const match = C.weeks(facts, scope, 13).every((w: any) => {
+    const cost = C.figure("spent", facts, scope, w, addr);
+    return ["delivered", "not_delivered", "settled", "kept"].every((id) => w[id] === C.rowsOf(id, facts, scope, w).length)
+      && w.spent_usd === (cost.n ? cost.value : 0);
+  });
+  leg(`M20a-${Object.keys(scope)[0] ?? "all"} weekly totals equal their own drill-downs for ${JSON.stringify(scope)}`, match);
+}
+{
+  const attempt = (started_at: string, usd: number | null, partial_usd: number) => ({ ...pieces[0].tries[0], started_at, usd, partial_usd });
+  const tries = [attempt("2026-12-14T00:30:00+01:00", null, 0.25), attempt("2026-12-13T16:00:00-08:00", 0.125, 0),
+    attempt("2026-12-21T00:00:00Z", null, 0), attempt("2026-12-28T00:00:00Z", 5, 0)];
+  const buckets = C.weeks({ ...facts, pieces: [{ ...pieces[0], tries }] }, {}, 4).map((w: any) => w.spent_usd);
+  leg("M20b exact UTC Mondays separate empty, partial, priced and unpriced weeks", JSON.stringify(buckets) === "[0,0.25,0.125,null]", buckets);
+}
 leg("M21 the CSV has the contract's header and one line per figure", C.csvOf(SIX.map((id: string) => fig(id)), P).split("\n")[0] === "measure,name,value,text,from,to,definition" && C.csvOf(SIX.map((id: string) => fig(id)), P).trim().split("\n").length === 7, null);
 leg("M22 a scope narrows the figures and the rows alike", fig("sessions", { repo: "ACME/API" }).n === rows("sessions", { repo: "acme/api" }).length && fig("sessions", { repo: "acme/api" }).n < 25 && fig("delivered", { model: "large model" }).n === rows("delivered", { model: "large model" }).length, null);
 leg("M23 the other scopes keep n equal to the rows", ["org", "team", "model", "person"].every((k) => IDS.every((id) => fig(id, { [k]: k === "team" ? "web" : k === "org" ? "acme" : k === "model" ? "large model" : "ana" }).n === rows(id, { [k]: k === "team" ? "web" : k === "org" ? "acme" : k === "model" ? "large model" : "ana" }).length)), null);
@@ -207,6 +222,11 @@ leg("M41 rounds inside runs and later runs are one count, a run with no record i
   const total = (split: unknown, receipt: boolean): any => S.stageRows(one, L.runSpans("s/r", events, split), [], [], [], undefined, undefined, new Map([["s/r", { seconds: 110, receipt }]]));
   const sum = (a: any): number => a.rows.reduce((n: number, r: any) => n + (r.median_ms ?? 0), 0), with_ = total(L.receiptSplit(sha, body), true), without = total(null, false), rest = (a: any): any => a.rows.find((r: any) => r.key === "unassigned");
   const row = (version: string, verdict: string | null, wallS: number | null, sigChecked = 1) => ({ lokiVersion: version, endedAt: NOW, verdict, tampered: 0, attested: 1, sigChecked, reread: null, labelVersion: 1, wallS });
+  const { byLabelVersion } = await import(join(root, "loki-ts/src/engine10/types.ts"));
+  let reads = 0;
+  const groups = byLabelVersion(["1a", "2a", "1b", "2b"], (r: string) => { reads++; return Number(r[0]); });
+  leg("M42a one version lookup per run, newest labels first and input order inside each group", reads === 4 &&
+    JSON.stringify(groups) === JSON.stringify([{ version: 2, rows: ["2a", "2b"] }, { version: 1, rows: ["1a", "1b"] }]), [reads, groups]);
   const v = byLokiVersion([row("13.9.0", "VERIFIED", 10), row("13.9.0", "NOT_PROVEN", 30), row("13.10.0", null, null), row("13.8.0", "VERIFIED", null, 0)]);
   leg("M42 the stage rows add up to the run from the receipt or the events, saying which, and no version has a rate over nothing",
     L.receiptSplit(sha, { time: { ...body.time, total_s: 101 } }) === null && sum(with_) === 110000 && rest(with_).median_ms === 21000 && /receipt's time split for 1 of 1 run$/.test(rest(with_).note) && sum(without) === 110000 && rest(without).median_ms === 75000 && /own durations/.test(rest(without).note)

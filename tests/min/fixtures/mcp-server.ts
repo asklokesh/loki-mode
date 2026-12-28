@@ -2,7 +2,8 @@
 // Most legs talk to a real `bin/loki mcp` over stdio through the MCP SDK's own client (the shim, the bundle and the server, as an editor starts them);
 // a few call the tool modules in this process with a stand-in for the outside thing (bin/loki, the Hub).
 // No model, no network beyond loopback. Usage: bun mcp-server.ts <repo root> <work folder>
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -287,8 +288,8 @@ sleep 1
     ok(ticks >= 3, `the server could do nothing else while a verify ran (${ticks} ticks in 0.4 s)`);
     const envSeen = readFileSync(seenEnv, "utf8");
     ok(envSeen.includes("LOKI_NO_BROWSER=1") && !/auth-tok-1|hub-tok-1|slack-tok-1/.test(envSeen), "a token of this server, the Hub or Slack reached the loki it started");
-    ok(vv.verified === true && vv.exit_code === 0 && vv.output.includes("verify args: verify"), `verify: ${JSON.stringify(vv)}`);
-    // Planted defect: give the words whatever the exit code of the check.
+    ok(vv.verified === false && vv.exit_code !== 0 && vv.verdict === null, `verify: ${JSON.stringify(vv)}`);
+    // Neither a stand-in's zero exit nor a hand-written verdict can stand in for a receipt.
     writeFileSync(join(d, "edited.json"), '{"verdict":"FAILED"}');
     const typed = await v10Verify(join(d, "edited.json"), "");
     ok(typed.verified === false && typed.verdict === null && typed.sealed_as === null && typed.why === null, `a receipt that does not check out gave its word: ${JSON.stringify(typed)}`);
@@ -319,6 +320,133 @@ sleep 1
     setLokiBin(null);
     for (const k of ["LOKI_STUB_ENV", "LOKI_MCP_AUTH_TOKEN", "LOKI_CONTROL_TOKEN", "SLACK_BOT_TOKEN"])
       delete process.env[k];
+  }
+});
+
+// Real stdio server and CLI, signed fixture receipts. The signing key lives only in this leg's temporary HOME.
+await leg("loki_v10_verify checks the signed run, outcome, checkout and trusted key without grading a diff", async () => {
+  const { PROOF } = await import(join(ROOT, "tests/min/fixtures/proof.ts"));
+  const { computeReceiptHash } = await src("engine10/verify_cmd.ts");
+  const { signReceipt } = await src("util/receipt_signer.ts");
+  const { repoId, recordDir, appendRun } = await src("util/repo_record.ts");
+  const d = proj(), repo = join(d, "repo"), other = join(d, "other"), home = proj();
+  const env = { HOME: home, LOKI_RECEIPT_SIGNING_KEY: "", LOKI_RECEIPT_SIGNING_KEY_FILE: "", LOKI_RECEIPT_RETIRED_PUBKEYS: "" };
+  const previous = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  const g = (dir: string, ...args: string[]) => {
+    const r = git(dir, ...args);
+    ok(!r.status, `fixture git ${args[0]} failed`);
+    return r.stdout.trim();
+  };
+  const change = (dir: string, name: string, text: string, reason = name) => {
+    writeFileSync(join(dir, name), text);
+    g(dir, "add", name);
+    g(dir, "commit", "-qm", reason);
+  };
+  for (const path of [repo, other]) {
+    mkdirSync(path);
+    g(path, "init", "-q");
+    change(path, "city.txt", path === repo ? "Bath" : "Bathurst");
+  }
+  change(repo, "city.txt", "BATH");
+  const make = (dir: string, id: string, verdict = "VERIFIED", extra: Rec = {}) => {
+    const path = join(dir, ".loki/runs", id);
+    mkdirSync(path, { recursive: true });
+    const tree = g(dir, "rev-parse", "HEAD^{tree}");
+    const r: Rec = { schema: "loki.v10.receipt/1", run_id: id, base_sha: g(dir, "rev-parse", "HEAD^"), head_sha: g(dir, "rev-parse", "HEAD"), tree, proof: PROOF, verdict, events_sha256: createHash("sha256").digest("hex"), time: { stages: {} }, ...extra };
+    r.receipt_sha256 = computeReceiptHash(r);
+    r.verification = signReceipt(id, r.receipt_sha256);
+    ok(r.verification.jwt, "the fixture was not signed");
+    const file = join(path, "receipt.json");
+    writeFileSync(file, JSON.stringify(r));
+    return { file, r };
+  };
+  const c = await open(d, [], { ...env, LOKI_VERIFY_ALLOW_UNSIGNED: "1", LOKI_VERIFY_ALLOW_HEAD_DRIFT: "1" });
+  const check = async (args: Rec, expected: string | null, scope = "head") => {
+    const { obj: v, isError } = await call(c, "loki_v10_verify", args);
+    const pass = expected === "VERIFIED" || expected === "ALREADY_SATISFIED";
+    ok(!isError && v.verified === pass && (v.exit_code === 0) === pass && v.verdict === expected &&
+      (expected ? v.scope === scope && v.run_id && v.head_sha : v.sealed_as === null && !v.run_id),
+    `expected ${expected} (${scope}), received ${JSON.stringify(v).slice(0, 400)}`);
+    return v;
+  };
+  const latest = { repo_path: repo };
+  Object.assign(process.env, env);
+  try {
+    ok((await check(latest, null)).exit_code === 66, "a project without a run got a verdict");
+    const explicit = join(repo, "main");
+    writeFileSync(explicit, "not a receipt");
+    await check({ receipt_path: explicit }, null);
+    ok(!existsSync(join(repo, ".loki/verify/evidence.json")), "a receipt request graded a diff");
+    const { file, r } = make(repo, "e10-1");
+    await check(latest, "VERIFIED");
+    await check({ receipt_path: file }, "VERIFIED");
+    await check({ receipt_path: file, repo_path: other }, null);
+    const copy = join(other, "receipt.json");
+    writeFileSync(copy, JSON.stringify(r));
+    await check({ receipt_path: copy }, null);
+    const portable = join(d, "receipt.json");
+    writeFileSync(portable, JSON.stringify(r));
+    await check({ receipt_path: portable }, "VERIFIED", "receipt");
+    const config = join(repo, "loki.yaml");
+    const key = generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" });
+    writeFileSync(config, `receipts:\n  trusted_keys:\n    - ${JSON.stringify(key)}\n`);
+    await check({ receipt_path: file }, null);
+    rmSync(config);
+    for (const text of ["{", JSON.stringify({ ...r, verdict: "FAILED" }), JSON.stringify({ ...r, verification: {} })]) {
+      writeFileSync(file, text);
+      await check(latest, null);
+    }
+    writeFileSync(file, JSON.stringify(r));
+    const newer = make(repo, "e10-2", "NOT_PROVEN");
+    ok((await check(latest, "NOT_PROVEN")).exit_code === 4, "a signed nonpassing outcome was lost");
+    writeFileSync(newer.file, JSON.stringify(r));
+    await check(latest, null);
+    make(repo, "e10-2b", "VERIFIED", { proof: null });
+    ok((await check(latest, "NOT_PROVEN")).sealed_as === "VERIFIED", "a stored word overrode the current rule");
+    make(repo, "e10-3", "ALREADY_SATISFIED");
+    await check(latest, "ALREADY_SATISFIED");
+    change(repo, "road.txt", "North");
+    await check(latest, null);
+    const name = "city.test.js", text = "require('node:assert/strict').equal(require('node:fs').readFileSync('city.txt', 'utf8'), 'BATH')";
+    const wall = { files: [{ path: join(repo, name), sha256: createHash("sha256").update(text).digest("hex") }] };
+    make(repo, "e10-3a", "VERIFIED", { wall });
+    change(repo, name, text, "Loki-Wall-Publish: e10-3a");
+    await check(latest, "VERIFIED");
+    mkdirSync(join(repo, ".loki/runs/e10-3b"));
+    ok((await check(latest, null)).exit_code === 66, "an earlier receipt counted for a newer run");
+    const record = recordDir(repoId(repo)), id = "e10-4", tree = join(record, "worktrees", id);
+    mkdirSync(join(record, "worktrees"), { recursive: true });
+    g(repo, "worktree", "add", "-q", "--detach", tree, "HEAD");
+    change(tree, "road.txt", "South");
+    const register = (run: string, path: string) => {
+      appendRun(record, { ev: "start", run_id: run, host_id: "fixture", source_id: "fixture", path, kind: "managed", issue: null, branch: run, started_at: new Date().toISOString() });
+      make(path, run);
+    };
+    register(id, tree);
+    ok((await check(latest, "VERIFIED", "managed_head")).run_id === id, "wrong managed receipt");
+    writeFileSync(config, 'receipts:\n  trusted_keys:\n    - invalid\n');
+    await check(latest, null);
+    rmSync(config);
+    change(tree, "next.txt", "East");
+    await check(latest, null);
+    const unrelated = join(record, "worktrees", "e10-5");
+    g(other, "worktree", "add", "-q", "--detach", unrelated, "HEAD");
+    change(unrelated, "road.txt", "West");
+    register("e10-5", unrelated);
+    await check(latest, null);
+    const archive = "e10-6";
+    make(repo, archive);
+    mkdirSync(join(record, "runs"), { recursive: true });
+    renameSync(join(repo, ".loki/runs", archive), join(record, "runs", archive));
+    appendRun(record, { ev: "start", run_id: archive, host_id: "fixture", source_id: "fixture", path: join(record, "worktrees", archive), kind: "managed", issue: null, branch: archive, started_at: new Date().toISOString() });
+    ok((await check(latest, "VERIFIED")).run_id === archive, "the matching archived receipt was lost");
+    change(repo, "next.txt", "East");
+    await check(latest, null);
+  }
+  finally {
+    for (const [k, value] of Object.entries(previous))
+      if (value === undefined) delete process.env[k]; else process.env[k] = value;
+    await c.close();
   }
 });
 

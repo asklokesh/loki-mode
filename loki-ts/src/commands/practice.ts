@@ -51,8 +51,8 @@ export interface PracticeDeps {
   /** The tree the merged change started from, exported under `workDir`. */
   baseTree(ref: PrRef, workDir: string): string;
   /** Asked before each build is paid for, about the person's own checkout: the spend limits and the model endpoints an admin set. A sentence when the build may not
-   *  start, else null, with what is left to spend, the endpoints, the saved provider and the person's own sign-in put where the build finds them. `spent`: what this practice cost so far. */
-  allowed?(checkout: string, change: number, spent: number, buildEnv: NodeJS.ProcessEnv): Promise<string | null>;
+   *  start, else null, with what is left to spend, the endpoints, the saved provider and the person's own sign-in put where the build finds them. `spent`: the cost so far, or null if any build has no measured price. */
+  allowed?(checkout: string, change: number, spent: number | null, buildEnv: NodeJS.ProcessEnv): Promise<string | null>;
   build(tree: string, task: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<{ usd: number | null; seconds: number; runDir: string | null }>;
   /** lokiTree null: the merged change itself. */
   judge(ref: PrRef, lokiTree: string | null): VerifyPrResult | Promise<VerifyPrResult>;
@@ -90,11 +90,18 @@ const span = (v: number[], n: number): [number, number] => [Math.min(...v) * n, 
 const plural = (n: number, one: string): string => `${n} ${one}${n === 1 ? "" : "s"}`;
 const dollars = (usd: readonly [number, number]): string => `$${usd[0].toFixed(2)} to $${usd[1].toFixed(2)}`;
 const inMinutes = (wall: number[], n: number): [number, number] | null => (wall.length ? (span(wall, n).map((s) => Math.max(1, Math.round(s / 60))) as [number, number]) : null);
+function measured(row: PracticeRow | null | undefined): row is PracticeRow & { usd: number } {
+  return !!row && Number.isFinite(row.seconds) && row.seconds > 0 && typeof row.usd === "number" && Number.isFinite(row.usd) && row.usd >= 0;
+}
+
 /** What the changes practised in this folder cost, where it was measured. */
 function practisedCosts(repoDir: string): number[] {
   const root = join(repoDir, ".loki", "practice");
   const list = (d: string): string[] => { try { return readdirSync(d); } catch { return []; } };
-  return list(root).flatMap((repo) => list(join(root, repo)).filter((f) => ROW_FILE.test(f)).flatMap((f) => readJson<PracticeRow>(join(root, repo, f))?.usd || []));
+  return list(root).flatMap((repo) => list(join(root, repo)).filter((f) => ROW_FILE.test(f)).flatMap((f) => {
+    const row = readJson<PracticeRow>(join(root, repo, f));
+    return measured(row) ? [row.usd] : [];
+  }));
 }
 
 /** The likely price of n builds: from the finished runs here, else from the runs of other projects that ship with Loki (`rows` stands in for them in a test), else not known. */
@@ -139,7 +146,7 @@ export function practiceSummary(dir: string): PracticeSummary | null {
     ...(models ? { models } : {}),
     repo: job.repo, wanted: job.asked, asked: units.length, done: rows.length, built: count("built") - ofAlone("built"), not_built: count("not_built") - ofAlone("not_built"), no_judge: count("no_judge") - unread, issue_unread: unread, blocked: count("blocked"),
     unreviewed: { asked: units.filter((u) => alone.has(u.n)).length, built: ofAlone("built"), not_built: ofAlone("not_built"), ...own(true) }, ...own(false), not_reviewed: job.not_reviewed, passed: job.passed,
-    usd: rows.length && ran.every((r) => r.usd !== null) ? ran.reduce((s, r) => s + r.usd!, 0) : null, // no row ran a build: 0
+    usd: rows.length && ran.every(measured) ? ran.reduce((s, r) => s + r.usd, 0) : null, // no row ran a build: 0
     minutes: ran.length ? Math.max(1, Math.round(ran.reduce((s, r) => s + r.seconds, 0) / 60)) : null,
     running: isRunning(dir, job), stopped: job.stopped_at !== null, price: job.price, rows: rows.map((r) => ({ ...r, reviewed: !alone.has(r.number), said: SAID[r.result] ?? r.result })),
   };
@@ -535,7 +542,8 @@ async function practiceOne(dir: string, repo: string, change: PracticeChange, de
     sealedTree(deps.baseTree(ref, checkout), tree, env);
     rmSync(checkout, { recursive: true, force: true }); // it holds the merged change
     const checkoutOf = resolve(dir, "../../..");
-    const spentSoFar = practiceSummary(dir)?.rows.reduce((s, r) => s + (r.usd ?? 0), 0) ?? 0;
+    const summary = practiceSummary(dir);
+    const spentSoFar = summary?.done === 0 ? 0 : summary?.usd ?? null;
     const no = (await deps.allowed?.(checkoutOf, change.number, spentSoFar, env)) ?? null;
     if (no !== null) return { ...row, result: "blocked", reason: no };
     if (signal.aborted) return null;
@@ -652,7 +660,8 @@ export function productionPracticeDeps(env: NodeJS.ProcessEnv, host: string): Pr
       const asked = { ...env };
       const room: Parameters<typeof budgetStart>[2] = { usd: 0, source: cap.source }; // only what an admin or a budget leaves
       if ((await budgetStart(checkout, `practice-${change}`, room, asked, { provider: rp.provider })) !== null) return "A spend limit or the list of model endpoints set for this repository does not allow this build, so it was not started.";
-      const left = room.usd > 0 ? room.usd - spent : null; // the Hub does not count a practice, so its own cost so far is taken off here
+      if (room.usd > 0 && spent === null) return "A previous build has no measured price, so the remaining repository budget cannot be checked. This build was not started.";
+      const left = room.usd > 0 && spent !== null ? room.usd - spent : null; // the Hub does not count a practice, so its own cost so far is taken off here
       if (left !== null && left <= 0) return "The spend limit set for this repository is reached, so this build was not started.";
       const usd = Math.min(cap.usd > 0 ? cap.usd : Infinity, left ?? Infinity);
       if (Number.isFinite(usd)) buildEnv["LOKI_BUDGET_LIMIT"] = String(usd);

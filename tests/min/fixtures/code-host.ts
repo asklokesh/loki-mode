@@ -250,11 +250,17 @@ for (const kind of ["gitlab", "forgejo"] as const) {
 {
   const { localDeps } = await import("../../../loki-ts/src/ship/deliver_local.ts");
   const dir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-forward.")), r = join(dir, "work"), host = "127.0.0.1:9", realFetch = globalThis.fetch;
+  const bare = join(dir, "origin.git"), origin = `http://${host}/o/r.git`;
+  gitOut(["init", "--quiet", "--bare", bare]);
   gitOut(["init", "--quiet", r]);
-  gitOut(["remote", "add", "origin", `http://${host}/o/r.git`], r);
+  gitOut(["remote", "add", "origin", origin], r);
+  gitOut(["config", "protocol.allow", "never"], r);
+  gitOut(["config", "protocol.file.allow", "always"], r);
+  gitOut(["config", `url.${bare}.insteadOf`, origin], r);
+  if (gitOut(["remote", "get-url", "origin"], r) !== bare) throw new Error("the test remote must be local");
   gitOut(["commit", "--quiet", "--allow-empty", "-m", "one"], r);
   const inBase = gitOut(["rev-parse", "HEAD"], r);
-  gitOut(["update-ref", "refs/remotes/origin/main", inBase], r);
+  gitOut(["push", "-q", "origin", "HEAD:refs/heads/main"], r);
   gitOut(["commit", "--quiet", "--allow-empty", "-m", "two"], r);
   const outside = gitOut(["rev-parse", "HEAD"], r);
   // a merge commit on another base: "two" is in it as the second parent, and was never its tip
@@ -271,9 +277,11 @@ for (const kind of ["gitlab", "forgejo"] as const) {
   try {
     const [yes, no] = [await commitOf(inBase), await commitOf(outside)];
     say(yes === inBase && no === null, `delivery: a merged head that is in the fetched base is the merged commit, one that is not leaves it unread (${String(yes)} | ${String(no)})`);
-    gitOut(["update-ref", "refs/remotes/origin/main", joined], r);
+    gitOut(["push", "-q", "origin", `${joined}:refs/heads/main`], r);
     const [under, tip] = [await commitOf(outside), await commitOf(inBase)];
     say(under === null && tip === inBase, `delivery: a head that came in under a merge commit is not the merged commit, an earlier tip of the base is (${String(under)} | ${String(tip)})`);
+    gitOut(["update-ref", "-d", "refs/heads/main"], bare);
+    say(gitOut(["rev-parse", "refs/remotes/origin/main"], r) === joined && await commitOf(inBase) === null, "delivery: a cached base cannot prove a fast-forward when the remote branch no longer exists");
   } finally {
     globalThis.fetch = realFetch;
     rmSync(dir, { recursive: true, force: true });
@@ -384,14 +392,23 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   const sent: string[][] = [];
   const merger = githubAdapter({ gh: async (argv) => {
     sent.push(argv);
-    const out = argv[1] === "repos/o/r" ? { allow_auto_merge: true } : argv[1] === "repos/o/r/rules/branches/main" ? [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "loki/merge" }] } }] : {};
+    const out = argv[1] === "repos/o/r" ? { allow_auto_merge: true } : argv[1] === "repos/o/r/rules/branches/main" ? [{ type: "pull_request", parameters: { required_approving_review_count: 1 } }, { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: [{ context: "loki/merge", integration_id: 314159 }] } }, { type: "required_status_checks", parameters: { required_status_checks: [{ context: "lint" }] } }] : {};
     return { code: 0, stdout: JSON.stringify(out), stderr: "" };
   } });
   const head = "b".repeat(40);
   const took = async (run: () => Promise<{ ok: boolean }>): Promise<string> => { sent.length = 0; const r = await run(); return `${r.ok} ${JSON.stringify(sent)}`; };
   const want = (...argvs: string[][]): string => `true ${JSON.stringify(argvs)}`;
   const rules = await merger.branchRules({ ...ask, branch: "main" });
-  say(rules.ok && rules.value.required_statuses.join() === "loki/merge" && rules.value.required_reviews === 1 && rules.value.pull_request && rules.value.auto_merge, "github: the rules of a branch are read");
+  say(rules.ok && rules.value.required_statuses.join() === "loki/merge,lint" && rules.value.strict_statuses?.join() === "loki/merge" && rules.value.required_reviews === 1 && rules.value.pull_request && rules.value.auto_merge, "github: a status is strict only when its own rule requires the latest base");
+  say(rules.ok && JSON.stringify(rules.value.status_sources) === JSON.stringify([{ context: "loki/merge", integration_id: 314159 }, { context: "lint", integration_id: null }]), "github: the active rules identify the expected sender for each status");
+  const queryRules = (rows: unknown[], repo: unknown = { allow_auto_merge: true }) => githubAdapter({ gh: async (argv) =>
+    ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "repos/o/r" ? repo : rows) }) }).branchRules({ ...ask, branch: "main" });
+  const ids = [314159, 9911, "314159", -1, 0, null, undefined, 2.5, Number.MAX_SAFE_INTEGER + 1];
+  const mixed = await queryRules([{ type: "required_status_checks", parameters: { strict_required_status_checks_policy: true,
+    required_status_checks: ids.map((integration_id) => ({ context: "loki/merge", integration_id, app_id: 314159, creator: { id: 314159 } })) } }]);
+  say(mixed.ok && JSON.stringify(mixed.value.status_sources?.map((s) => s.integration_id)) === JSON.stringify([314159, 9911, null, null, null, null, null, null, null]), "github: duplicate rules retain every sender and unbound IDs never fall back to account or classic protection IDs");
+  for (const result of [await queryRules(Array(30).fill({ type: "deletion" })), await queryRules([], {})])
+    say(!result.ok && result.unsure === true, "github: a potentially partial rule page or missing repository setting is inconclusive");
   say((await took(() => merger.branchRules({ ...ask, branch: "main" }))) === want(["api", "repos/o/r/rules/branches/main"], ["api", "repos/o/r"]), "github: the two reads of branch rules");
   say((await took(() => merger.armMerge({ ...ask, change: "7", head }))) === want(["pr", "merge", "7", "--repo", "o/r", "--auto", "--merge", "--match-head-commit", head]), "github: arming is gh's own auto-merge held to the head");
   say((await took(() => merger.disarmMerge({ ...ask, change: "7" }))) === want(["pr", "merge", "7", "--repo", "o/r", "--disable-auto"]), "github: disarming turns auto-merge off");
@@ -401,13 +418,28 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   say(no.every((r) => !r.ok) && sent.length === 0, "github: a head, change or branch that is not in form never reaches gh");
   const blind = await githubAdapter({ gh: async () => ({ code: 1, stdout: "", stderr: "HTTP 404" }) }).branchRules({ ...ask, branch: "main" });
   say(!blind.ok && blind.unsure === true, "github: rules that cannot be read are unsure");
+  for (const invalid of [null, { type: "pull_request", parameters: { required_approving_review_count: -1 } },
+    { type: "required_status_checks", parameters: { required_status_checks: [null] } },
+    { type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }], strict_required_status_checks_policy: "true" } }]) {
+    const got = await githubAdapter({ gh: async (argv) => ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "repos/o/r" ? { allow_auto_merge: true } : [invalid]) }) }).branchRules({ ...ask, branch: "main" });
+    say(!got.ok && got.unsure === true, "github: an incomplete branch rule is never a permissive one");
+  }
   // plant: drop the ignore filter, isCrossRepository, baseRefName or the 5xx from CUT
   const facts = githubAdapter({ gh: async (argv) => ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "checks" ? [{ name: "Loki merge policy", bucket: "fail" }, { name: "loki/receipt", bucket: "fail" }, { name: "build", bucket: "pass" }]
-    : argv[1] === "list" ? [{ number: 9, url: "https://github.com/o/r/pull/9", title: "t", headRefName: "loki/a", isDraft: false, isCrossRepository: true }] : { state: "OPEN", headRefOid: head, baseRefName: "release", autoMergeRequest: null }) }) });
+    : argv[1] === "list" ? [{ number: 9, url: "https://github.com/o/r/pull/9", title: "t", headRefName: "loki/a", isDraft: false, isCrossRepository: true }] : { state: "OPEN", headRefOid: head, baseRefName: "release", isDraft: true, isCrossRepository: false, autoMergeRequest: null }) }) });
   const [own, all, listed, state] = [await facts.checks({ ...ask, change: "9", ignore: ["Loki merge policy", "loki/receipt"] }), await facts.checks({ ...ask, change: "9" }), await facts.listChanges({ ...ask, branchPrefix: "loki/" }), await facts.mergeState({ ...ask, change: "9" })];
   say(own.ok && own.value.state === "green" && all.ok && all.value.state === "red", "github: Loki's own statuses can be left out of the checks");
   say(all.ok && all.value.red?.join() === "Loki merge policy,loki/receipt" && own.ok && own.value.red?.length === 0 && own.value.running?.length === 0, "github: a red check is named");
   say(listed.ok && listed.value[0]?.fork === true && state.ok && state.value.base === "release", "github: a change from another repository and the branch it merges into are said");
+  say(state.ok && state.value.draft === true && state.value.fork === false, "github: the current draft and fork status are read again on every look");
+  for (const rows of [[{ name: "ci", bucket: "unknown" }], [null], [{}]]) {
+    const unreadable = await githubAdapter({ gh: async () => ({ code: 0, stderr: "", stdout: JSON.stringify(rows) }) }).checks({ ...ask, change: "9" });
+    say(!unreadable.ok && unreadable.unsure === true, "github: an unreadable check is never green");
+  }
+  for (const code of [1, 8]) {
+    const inconsistent = await githubAdapter({ gh: async () => ({ code, stderr: "", stdout: JSON.stringify([{ name: "build", bucket: "pass" }]) }) }).checks({ ...ask, change: "9" });
+    say(!inconsistent.ok && inconsistent.unsure === true, "github: a failing or pending exit with only green rows is inconclusive");
+  }
   const late = await githubAdapter({ gh: async () => ({ code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" }) }).armMerge({ ...ask, change: "7", head });
   const killed = await githubAdapter({ gh: async () => ({ code: 137, stdout: "", stderr: "" }) }).armMerge({ ...ask, change: "7", head });
   say(!late.ok && late.unsure === true && !killed.ok && killed.unsure === true, "github: a server error or a stopped gh while arming is unsure, never a refusal");

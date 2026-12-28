@@ -201,6 +201,12 @@ jobs:
               except Exception: return {}
           r, e = load(sys.argv[1]), load(sys.argv[2]) if sys.argv[2] else {}
           cost = r.get("cost") if isinstance(r.get("cost"), dict) else {}
+          # The CLI marker can coexist with priced sessions in the same receipt.
+          unmetered = cost.get("source") == "cli-invoker-unmetered"
+          partial = unmetered or cost.get("measured_sessions") != cost.get("total_sessions") or cost.get("usd") is None
+          known = cost.get("partial_usd") if partial else cost.get("usd")
+          if partial and not (type(known) in (int, float) and 0 < known < 100000):
+              known = None
           checks = [c for c in (r.get("checks") or []) if isinstance(c, dict)]
           res = {
               "rc": int(os.environ.get("RC", "1") or 1),
@@ -209,8 +215,8 @@ jobs:
               "checks_passed": sum(1 for c in checks if c.get("result") == "pass"),
               "checks_total": len(checks),
               "not_proven": len(r.get("not_proven") or []),
-              "cost_usd": None if cost.get("source") == "cli-invoker-unmetered" else cost.get("usd") if cost.get("usd") is not None else (cost.get("partial_usd") or None),
-              "cost_partial": cost.get("measured_sessions") != cost.get("total_sessions"),
+              "cost_usd": known,
+              "cost_partial": partial,
           }
           if e:
               # a split issue: each slice's own label (the first word of its outcome); the publish job checks each one again
@@ -368,7 +374,15 @@ jobs:
           if not isinstance(r, dict): r = {}
           def word(v): return v if isinstance(v, str) and re.fullmatch(r"[A-Z_]{3,24}", v) else "-"
           def count(v): return str(v) if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 100000 else "-"
-          def money(v): return "%.2f" % v if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 100000 else "-"
+          def money(v):
+              if type(v) not in (int, float) or not 0 <= v < 100000: return "-"
+              if r.get("cost_partial") is not True: return "%.2f" % v
+              # A lower bound rounded up to a cent could overstate the measured bill.
+              from decimal import Decimal, ROUND_DOWN
+              value = Decimal(str(v)).quantize(Decimal("0.000001"), rounding=ROUND_DOWN)
+              if not value: return "-"
+              integer, cents = format(value, "f").split(".")
+              return integer + "." + cents.rstrip("0").ljust(2, "0")
           def digest(v): return v[:16] if isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) else "-"
           print(word(r.get("verdict"))); print(money(r.get("cost_usd")))
           print(count(r.get("checks_passed"))); print(count(r.get("checks_total")))

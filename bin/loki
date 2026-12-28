@@ -29,14 +29,32 @@ SCRIPT_DIR=$(dirname "$SCRIPT_PATH")
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)
 BASH_CLI="$REPO_ROOT/autonomy/loki"
 
-# GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE of ANOTHER repository would point every read of this folder elsewhere (and give its verdict), so they are
+# Fixed offline tour and read-only deployment plans never enter a live route.
+# Check the whole argument list before startup can heal links, report usage,
+# launch a provider or create completions in the user's home.
+_loki_local_review() {
+    case "${1:-}" in tour|deploy) ;; *) return 1 ;; esac
+    local arg
+    for arg in "${@:2}"; do
+        case "$1:$arg" in
+            tour:--delivery|tour:--delivery=*|deploy:--plan|deploy:--plan=*) return 0 ;;
+            deploy:--) if [ "${2:-}" = secrets ] && [ "${3:-}" = run ]; then return 1; fi ;;
+        esac
+    done
+    return 1
+}
+
+# GIT_DIR, GIT_COMMON_DIR, GIT_WORK_TREE and GIT_INDEX_FILE of ANOTHER repository would point every read of this folder elsewhere (and give its verdict), so they are
 # dropped here, the one entry. Those of this folder's own repository stay: git sets them inside a hook, a partial commit's temporary index included.
-if [ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}" ]; then
+if ! _loki_local_review "$@" && [ -n "${GIT_DIR:-}${GIT_WORK_TREE:-}${GIT_INDEX_FILE:-}${GIT_COMMON_DIR:-}" ]; then
     _loki_abs() { (cd "${1:-/nonexistent}" 2>/dev/null && pwd -P); }
     _loki_own() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR git "$@" 2>/dev/null; }
     _loki_common="$(_loki_abs "$(_loki_own rev-parse --git-common-dir || true)" || true)"
     _loki_top="$(_loki_abs "$(_loki_own rev-parse --show-toplevel || true)" || true)"
     _loki_keep=1
+    if [ -n "${GIT_COMMON_DIR:-}" ]; then
+        [ -n "$_loki_common" ] && [ "$(_loki_abs "$GIT_COMMON_DIR" || true)" = "$_loki_common" ] || _loki_keep=0
+    fi
     if [ -z "$_loki_common" ]; then
         # no repository of its own (a separate work tree setup): kept only for a folder inside the named work tree
         _loki_wt="$(_loki_abs "${GIT_WORK_TREE:-}" || true)"
@@ -106,15 +124,18 @@ _loki_bash_or_refuse() {
 # reach the legacy loop, so it is refused before any route split.
 case "${1:-}" in
     quick|run|demo|tour)
-        for _loki_a1 in "${@:2}"; do
-            case "$_loki_a1" in
-                --attempts|--attempts=*)
-                    echo "loki: --attempts is only supported by 'loki start --attempts N --no-pr' (the Loki 10 engine). 'loki $1' would run the removed legacy loop; drop --attempts or use 'loki start --attempts N --no-pr'." >&2
-                    exit 2
-                    ;;
-            esac
-        done
-        unset _loki_a1
+        # The offline delivery route checks its entire flag list and returns its own usage code.
+        if ! _loki_local_review "$@"; then
+            for _loki_a1 in "${@:2}"; do
+                case "$_loki_a1" in
+                    --attempts|--attempts=*)
+                        echo "loki: --attempts is only supported by 'loki start --attempts N --no-pr' (the Loki 10 engine). 'loki $1' would run the removed legacy loop; drop --attempts or use 'loki start --attempts N --no-pr'." >&2
+                        exit 2
+                        ;;
+                esac
+            done
+            unset _loki_a1
+        fi
         ;;
 esac
 
@@ -135,6 +156,56 @@ fi
 # an empty config (/dev/null) instead of the repo's bunfig.toml. The cwd itself is unchanged,
 # so commands still operate on the user's repo.
 _LOKI_BUN_SAFE=(--no-env-file --config=/dev/null)
+# Loki 10 bun resolver: bun on PATH, then an npm-installed @oven/bun-* optional
+# dependency under REPO_ROOT (the per-platform packages ship the binary and have no
+# install scripts; node_modules/bun/bin/bun.exe is a legacy fallback). A candidate counts only if `--version` exits 0
+# within 2s. Prints the path, or nothing.
+_loki_bun_probe() {
+    local c="$1" t p w rc
+    t=$(command -v timeout || command -v gtimeout || true)
+    if [ -n "$t" ]; then "$t" -k 1 2 "$c" --version >/dev/null 2>&1; return $?; fi
+    "$c" --version >/dev/null 2>&1 &
+    p=$!
+    ( sleep 2; kill -9 "$p" 2>/dev/null ) >/dev/null 2>&1 &
+    w=$!
+    { wait "$p"; } 2>/dev/null; rc=$?
+    kill "$w" 2>/dev/null
+    return $rc
+}
+_loki_bun() {
+    local c
+    c=$(command -v bun 2>/dev/null || true)
+    if [ -n "$c" ] && _loki_bun_probe "$c"; then printf '%s\n' "$c"; return 0; fi
+    for c in "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun.exe "$REPO_ROOT/node_modules/bun/bin/bun.exe"; do
+        [ -x "$c" ] && _loki_bun_probe "$c" && { printf '%s\n' "$c"; return 0; }
+    done
+    return 0
+}
+if _loki_local_review "$@"; then
+    unset BUN_OPTIONS BUN_CONFIG_PRELOAD NODE_OPTIONS
+    for _key in "${!GIT_@}"; do [ "$_key" = GIT_CONFIG_GLOBAL ] || unset "$_key"; done
+    unset _key
+    export GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_CONFIG_COUNT=2
+    export GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=
+    export GIT_TRACE2=0 GIT_TRACE2_EVENT=0 GIT_TRACE2_PERF=0
+    export BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 DO_NOT_TRACK=1 GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=
+    _lb="$(_loki_bun)"
+    if [ -z "$_lb" ]; then echo "loki: local review needs a working Bun runtime." >&2; exit 1; fi
+    _entry="$REPO_ROOT/loki-ts/dist/loki.js"
+    if [ -f "$REPO_ROOT/loki-ts/src/cli.ts" ] && { [ ! -f "$_entry" ] || [ "${BUN_FROM_SOURCE:-}" = 1 ] ||
+            [ -n "$(find "$REPO_ROOT/loki-ts/src" -type f -newer "$_entry" -print -quit 2>/dev/null)" ]; }; then
+        _entry="$REPO_ROOT/loki-ts/src/cli.ts"
+    fi
+    if [ ! -f "$_entry" ]; then echo "loki: the local review engine is missing." >&2; exit 1; fi
+    if [ "$1" = tour ]; then
+        case "$_lb" in /*) ;; *) _lb="$(pwd -P)/$_lb" ;; esac
+        cd "$REPO_ROOT"
+        exec env -i HOME="${TMPDIR:-/tmp}" TMPDIR="${TMPDIR:-/tmp}" PATH="$PATH" DO_NOT_TRACK=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 \
+            "$_lb" --no-install "${_LOKI_BUN_SAFE[@]}" "$_entry" "$@"
+    fi
+    exec "$_lb" --no-install "${_LOKI_BUN_SAFE[@]}" "$_entry" "$@"
+fi
+unset -f _loki_local_review
 if [ -n "${LOKI_TS_ENTRY:-}" ]; then
     # A wrong path is named, not left to Bun's "Module not found"; bash still answers meanwhile.
     if [ ! -f "$LOKI_TS_ENTRY" ]; then
@@ -317,13 +388,16 @@ fi
 case "${1:-}" in
     start|quick|--model|--model=*)
         _lm_has=0
-        for _lm_a in "$@"; do case "$_lm_a" in --model|--model=*) _lm_has=1 ;; esac; done
+        # Workspace starts resolve the provider (including a saved provider) before interpreting the model.
+        for _lm_a in "$@"; do case "$_lm_a" in --) break ;; --workspace|--workspace=*) _lm_has=0; break ;; --model|--model=*) _lm_has=1 ;; esac; done
         if [ "$_lm_has" = "1" ]; then
-            _lm_out=(); _lm_model=""; _lm_prov=""; _lm_skip=0; _lm_pnext=0
+            _lm_out=(); _lm_model=""; _lm_prov=""; _lm_skip=0; _lm_pnext=0; _lm_literal=0; _lm_tail=()
             for _lm_a in "$@"; do
+                if [ "$_lm_literal" = 1 ]; then _lm_tail+=("$_lm_a"); continue; fi
                 if [ "$_lm_skip" = "1" ]; then case "$_lm_a" in -*) _lm_model=""; break ;; esac; _lm_model="$_lm_a"; _lm_skip=0; continue; fi
                 if [ "$_lm_pnext" = "1" ]; then _lm_prov="$_lm_a"; _lm_pnext=0; fi
                 case "$_lm_a" in
+                    --) _lm_literal=1; _lm_tail+=(--); continue ;;
                     --model) _lm_skip=1; continue ;;
                     --model=*) _lm_model="${_lm_a#--model=}"; continue ;;
                     --provider) _lm_pnext=1 ;;
@@ -346,9 +420,9 @@ case "${1:-}" in
                 echo "loki: --model requires a value (for example ollama/qwen3-coder or openrouter/<id>)." >&2
                 exit 2
             fi
-            set -- ${_lm_out[@]+"${_lm_out[@]}"}
+            set -- ${_lm_out[@]+"${_lm_out[@]}"} ${_lm_tail[@]+"${_lm_tail[@]}"}
         fi
-        unset _lm_has _lm_out _lm_model _lm_prov _lm_skip _lm_pnext _lm_a
+        unset _lm_has _lm_out _lm_model _lm_prov _lm_skip _lm_pnext _lm_a _lm_literal _lm_tail
         ;;
 esac
 
@@ -446,31 +520,6 @@ if [ "${LOKI_LEGACY_BASH:-0}" = "1" ] || [ "${LOKI_LEGACY_BASH:-}" = "true" ]; t
     _loki_bun_command "${1:-}" || _loki_bash_or_refuse "$@"
 fi
 
-# Loki 10 bun resolver: bun on PATH, then an npm-installed @oven/bun-* optional
-# dependency under REPO_ROOT (the per-platform packages ship the binary and have no
-# install scripts; node_modules/bun/bin/bun.exe is a legacy fallback). A candidate counts only if `--version` exits 0
-# within 2s. Prints the path, or nothing.
-_loki_bun_probe() {
-    local c="$1" t p w rc
-    t=$(command -v timeout || command -v gtimeout || true)
-    if [ -n "$t" ]; then "$t" -k 1 2 "$c" --version >/dev/null 2>&1; return $?; fi
-    "$c" --version >/dev/null 2>&1 &
-    p=$!
-    ( sleep 2; kill -9 "$p" 2>/dev/null ) >/dev/null 2>&1 &
-    w=$!
-    { wait "$p"; } 2>/dev/null; rc=$?
-    kill "$w" 2>/dev/null
-    return $rc
-}
-_loki_bun() {
-    local c
-    c=$(command -v bun 2>/dev/null || true)
-    if [ -n "$c" ] && _loki_bun_probe "$c"; then printf '%s\n' "$c"; return 0; fi
-    for c in "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun "$REPO_ROOT"/node_modules/@oven/bun-*/bin/bun.exe "$REPO_ROOT/node_modules/bun/bin/bun.exe"; do
-        [ -x "$c" ] && _loki_bun_probe "$c" && { printf '%s\n' "$c"; return 0; }
-    done
-    return 0
-}
 # ROLE-MODELS: the hook autonomy/route.sh calls for an engine10 dry-run (_route_role_preview). Args: the provider, then the KEY=VALUE role
 # settings of this call. Prints the per-role lines (rc 0), or the refusal on stderr (rc 2); rc 3 when there is no Bun or no TS entry.
 _loki_role_preview() {
@@ -833,33 +882,11 @@ case "v10" in
                 done
                 unset _sa
                 ;;
-            status|verify)
-                # `loki verify <PR url>` is verify-pr (the Bun route below); `loki verify [run] --sarif` writes the run's SARIF (export --sarif).
-                if [ "$1" = "verify" ] && declare -F _route_pr_url >/dev/null 2>&1 && [ -n "$(_route_pr_url "${2:-}")" ]; then
+            verify)
+                # A PR URL is the verify-pr alias. Bun owns all remaining verify
+                # arguments, including receipt IDs, so direct and shell calls agree.
+                if declare -F _route_pr_url >/dev/null 2>&1 && [ -n "$(_route_pr_url "${2:-}")" ]; then
                     set -- verify-pr "${@:2}"
-                elif [ "$1" = "verify" ]; then
-                    _sx=(); _sx_on=0
-                    for _sa in "${@:2}"; do if [ "$_sa" = "--sarif" ]; then _sx_on=1; else _sx+=("$_sa"); fi; done
-                    if [ "$_sx_on" = "1" ]; then _e10=1; _e10_hard=1; _e10_args=(export-sarif ${_sx[@]+"${_sx[@]}"}); fi
-                    unset _sx _sx_on _sa
-                fi
-                if [ "$1" = "verify" ] && [ "$_e10" = "0" ]; then
-                    for _pk in "$@"; do
-                        case "$_pk" in --pubkey|--pubkey=*|--require-exogenous|--label-version|--label-version=*) _e10=1; _e10_hard=1 ;; esac
-                    done
-                    unset _pk
-                fi
-                # Bare `loki verify` (or a v10 run id, e10-*) follows the newest run when one exists, so a
-                # FAILED default run is never VERIFIED. Any flag (--fast, --json, unknown) is about the change in this folder (loki-ts/src/verify).
-                if [ "$1" = "verify" ] && [ "$_e10" = "0" ] && case "${2:-}" in ""|e10-*) true ;; *) false ;; esac; then
-                    _r10=""
-                    for _d in "${LOKI_DIR:-.loki}"/runs/e10-*/; do [ -d "$_d" ] && _r10="$_d"; done
-                    # A run works in a worktree of its own by default, so this folder may hold none of it: ask where the newest one is.
-                    if [ -z "$_r10" ] && _r10b="$(_loki_bun)" && [ -n "$_r10b" ]; then
-                        _r10="$("$_r10b" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" internal run-home ${2:+"$2"} 2>/dev/null)" || _r10=""
-                    fi
-                    if [ -n "$_r10" ]; then _e10=1; fi
-                    unset _r10 _r10b _d
                 fi
                 ;;
             # SPEC-FIRST-INTENT: only `plan ... --spec` is a v10 command; every other plan call stays on the legacy CLI.

@@ -1,7 +1,7 @@
 // What Loki knows about your repositories, where each fact came from and what is stale (#knowledge, and the Knowledge tab of one repository). Drawn from GET /v1/knowledge
 // and GET /v1/knowledge/facts. A fact is text somebody else wrote: it is drawn as text, and its link only when it is https.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { getFacts, getKnownSources, HttpError, syncKnowledge, type FactsAnswer, type FactState, type KnownFact, type KnownSource } from "../api";
+import { getFacts, getKnownSources, HttpError, syncKnowledge, type FactsAnswer, type FactState, type KnownFact, type KnownSource, type KnownSources, type KnownDependency } from "../api";
 import { day, safeHttpsHref } from "../lib/model";
 import { href, setQuery, useRoute } from "../lib/router";
 import { Button, Fold, FoldLine, Tip, type AboutLineProps } from "./Controls";
@@ -30,7 +30,7 @@ const measure = (label: string, m: { cases: number; served: number } | null): Re
 
 export function sourceColumns(onSync: (id: string | null) => void, busy: string | null): Column<KnownSource>[] {
   return [
-    { key: "name", label: "Source", cell: (x) => <><a className="lk-name lk-cut" href={`#knowledge?source=${encodeURIComponent(x.name)}`}>{x.name}</a>{x.behind || x.note ? <span className="lk-f3 lk-xs"> {x.behind ? "It has changed since it was read. " : ""}{x.note ?? ""}</span> : null}</> },
+    { key: "name", label: "Source", cell: (x) => <><a className="lk-name lk-cut" href={`#knowledge?source=${encodeURIComponent(x.name)}`}>{x.name}</a>{x.owners?.length ? <span className="lk-line lk-xs">Owned by {x.owners.map((o) => o.owner).join(", ")} ({x.owners[0]!.source})</span> : null}{x.behind || x.note ? <span className="lk-f3 lk-xs"> {x.behind ? "It has changed since it was read. " : ""}{x.note ?? ""}</span> : null}</> },
     { key: "kind", label: "Kind", w: 200, from: 1280, cell: (x) => KIND[x.kind] ?? x.kind },
     { key: "read", label: "Read", w: 112, cell: (x) => (x.synced_at ? <Time at={x.synced_at} /> : "never") },
     { key: "fresh", label: "Fresh", w: 80, num: true, cell: (x) => x.items.current },
@@ -57,12 +57,43 @@ const factColumns: Column<KnownFact>[] = [
   { key: "state", label: "State", w: 112, cell: (f) => <Tip text={STATE[f.state].means}><StateWord word={STATE[f.state].word} weight={STATE[f.state].weight} /></Tip> },
 ];
 
+/** Show uncertain observations first. Never present a candidate target as an observed dependency. */
+function Dependencies({ map, scope }: { map: KnownSources; scope?: string }) {
+  const [open, setOpen] = useState(false), [limit, setLimit] = useState(20);
+  const inScope = (e: KnownDependency): boolean => !scope || e.from === scope || e.to === scope;
+  const edges = map.edges?.filter(inScope) ?? [], review = map.unresolved?.filter(inScope) ?? [];
+  const events = map.events?.filter((e) => !scope || e.producer === scope || e.consumer === scope) ?? [];
+  const count = edges.length + review.length + events.length;
+  if (map.edges === undefined && map.unresolved === undefined && !events.length) return null;
+  const behind = new Set(map.sources.filter((x) => x.behind).map((x) => x.name));
+  const link = (name: string) => <a className="lk-name" href={`#knowledge?source=${encodeURIComponent(name)}`}>{name}</a>;
+  const rows = [...review, ...events.map((e): KnownDependency => ({ kind: "event", from: e.producer, to: e.consumer, name: e.project + "/" + e.topic, path: e.path + " · Row " + e.row + " · " + e.observed_at, line: 0 })), ...edges];
+  const file = (path: string) => /^(\/|[a-z]:\\)/i.test(path) ? path.split(/[/\\]/).pop() : path;
+  return <>
+    <Fold label="Service dependencies" count={count} open={open} onToggle={() => setOpen((v) => !v)} />
+    {review.length && !open ? <p className="lk-xs lk-long"><StateWord word={`${review.length} to review`} weight="look" /> {review[0]!.name}</p> : null}
+    {open ? <div className="lk-rows">
+      <p className="lk-f3 lk-xs">{count ? "Each row cites a declaration or a trace. Review uncertain matches before removing an interface." : "No dependencies found in these sources. Unconnected services and runtime calls can be missing."}</p>
+      {rows.slice(0, limit).map((e, i) => (
+        <div key={i} className="lk-block"><p className="lk-long">
+          {i < review.length ? <><StateWord word="Needs review" weight="look" /> {[...new Set([e.from, e.to].filter(Boolean))].join(" and ")}. {e.name}</>
+            : e.kind === "event" ? <>Event report. {link(e.from)} sent {e.name} to {link(e.to)}. For review only.</>
+            : <>{link(e.from)} {e.kind === "trace" ? "called" : "uses"} {link(e.to)}{e.kind === "trace" ? null : ` through ${e.name}`}</>}
+          <span title={e.path} className="lk-line lk-f3 lk-xs">{i < review.length ? "Evidence" : e.kind} · {file(e.path)}{e.line ? `:${e.line}` : ""}{behind.has(e.from) || behind.has(e.to) ? " · Source changed since indexing" : ""}</span>
+        </p></div>
+      ))}
+      {count > limit ? <Button small onClick={() => setLimit((n) => n + 20)}>Show more dependencies</Button> : null}
+    </div> : null}
+  </>;
+}
+
 export interface KnowledgeViewProps {
+  map?: KnownSources; scope?: string;
   sources: readonly KnownSource[] | null; facts: FactsAnswer | null; /** status 409: who may read a source was checked too long ago */ err: { status: number; message: string } | null; loading: boolean;
   busy: string | null; msg: { t: string; bad: boolean } | null; onSync: (id: string | null) => void; onRetry: () => void; onMore: () => void; filtered: boolean; bar?: ReactNode;
 }
 /** The page, pure in its props. */
-export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, bar = null }: KnowledgeViewProps) {
+export function KnowledgeView({ sources, map, scope, facts, err, loading, busy, msg, onSync, onRetry, onMore, filtered, bar = null }: KnowledgeViewProps) {
   const [fold, setFold] = useState(false);
   const said = msg ? <Note tone={msg.bad ? "bad" : "ok"}>{msg.t}</Note> : null;
   let body: ReactNode;
@@ -77,6 +108,7 @@ export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync,
       <Tiles flat>{measure("Stale facts given as true", facts.measured?.stale ?? null)}{measure("Facts shown to someone who may not read them", facts.measured?.leaks ?? null)}</Tiles>
       {facts.measured ? <p className="lk-f3 lk-xs">Measured <Time at={facts.measured.at} /> on cases Loki plants to catch itself. They say nothing about the facts below.</p> : null}
       {said}
+      {map ? <Dependencies map={map} scope={scope} /> : null}
       <Fold label="Where it comes from" open={fold} onToggle={() => setFold((o) => !o)} count={sources.length} />
       {fold ? <><DataTable label="Sources" flush columns={sourceColumns(onSync, busy)} rows={[...sources]} rowId={(x) => x.id} summary={(x) => ({ title: x.name, facts: `${KIND[x.kind] ?? x.kind} · ${x.items.current} fresh · ${x.items.stale} stale` })} />
         <div><Button small busy={busy === "all"} disabled={busy !== null} onClick={() => onSync(null)}>Read all again</Button></div></> : null}
@@ -96,9 +128,10 @@ export function KnowledgeView({ sources, facts, err, loading, busy, msg, onSync,
 
 const errOf = (e: unknown): { status: number; message: string } => ({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message });
 /** The sources named for one repository. */
-const mineOf = (repo: string, sources: readonly KnownSource[]): KnownSource[] => {
-  const short = repo.split("/").pop()?.toLowerCase() ?? "";
-  return sources.filter((x) => x.name.toLowerCase() === repo.toLowerCase() || x.name.toLowerCase().endsWith(`/${short}`) || x.name.toLowerCase().includes(`:${repo.toLowerCase()}`));
+export const mineOf = (repo: string, sources: readonly KnownSource[]): KnownSource[] => {
+  const id = (s: string): string => s.toLowerCase().replace(/^(?:github:|github\.com\/)/, "");
+  const exact = sources.filter((x) => (x.kind === "code" || x.kind === "code_host") && id(x.name) === id(repo));
+  return exact.sort((a, b) => Number(a.kind !== "code") - Number(b.kind !== "code"));
 };
 
 /** noCopy: this Hub has no copy of the repository, so the one line that says so stands for every part that reads its files. */
@@ -110,13 +143,13 @@ export function KnowledgeLine({ noCopy = false, ...p }: AboutLineProps & { noCop
     getKnownSources().then((a) => { if (live) setN(mineOf(p.repo, a.sources).length); }, () => { if (live) setBroken(true); });
     return () => { live = false; };
   }, [p.repo, p.open, again]);
-  const quiet = noCopy ? <>Connect its folder to read this. <a href={href.settings("connections")}>Open Connections</a></> : n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : null;
+  const quiet = n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : noCopy && n === 0 ? <>Connect its folder to read this. <a href={href.settings("connections")}>Open Connections</a></> : null;
   return (
     <FoldLine label="What Loki knows" state={n ? `${n} source${n === 1 ? "" : "s"} read` : null} quiet={quiet} open={p.open} onToggle={p.onToggle}>
       {p.open ? <>
         {p.repo.includes("/") && !p.folder && !noCopy ? <Learning key={p.repo} repo={p.repo} /> : null}
         {noCopy ? null : <KnowledgeFolder key={`folder ${p.repo}`} repo={p.repo} />}
-        {n === 0 ? null : <Knowledge repo={p.repo} />}
+        {n === 0 ? null : <Knowledge key={p.repo} repo={p.repo} />}
         <BuiltChapters repo={p.repo} />
       </> : null}
     </FoldLine>
@@ -126,7 +159,8 @@ export function KnowledgeLine({ noCopy = false, ...p }: AboutLineProps & { noCop
 /** repo: one repository (its About line draws this); the sources and facts shown are the ones named for it. */
 export function Knowledge({ repo }: { repo?: string } = {}) {
   const route = useRoute();
-  const [sources, setSources] = useState<KnownSource[] | null>(null);
+  const [map, setMap] = useState<KnownSources>();
+  const sources = map?.sources ?? null;
   const [facts, setFacts] = useState<FactsAnswer | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -136,32 +170,43 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
   const turn = useRef(0);
   const mine = repo && sources ? mineOf(repo, sources) : null;
   const specs = [
-    ...(repo ? [] : [{ key: "source", label: "Source", options: (sources ?? []).map((x) => ({ value: x.name, label: x.name })) }]),
+    ...(repo && (mine?.length ?? 0) < 2 ? [] : [{ key: "source", label: "Source", options: (mine ?? sources ?? []).map((x) => ({ value: x.name, label: x.name })) }]),
     { key: "state", label: "State", options: (Object.keys(STATE) as FactState[]).map((k) => ({ value: k, label: STATE[k].word.toLowerCase() })) },
   ];
-  const keys = new Set([...specs.map((x) => x.key), "q"]), values: Record<string, string> = { ...Object.fromEntries(Object.entries(route.query ?? {}).filter(([k, v]) => keys.has(k) && v)), ...(repo && mine && mine[0] ? { source: mine[0].name } : {}) };
-  const key = JSON.stringify(values);
+  const keys = new Set(["source", "state", "q"]), values: Record<string, string> = Object.fromEntries(Object.entries(route.query ?? {}).filter(([k, v]) => keys.has(k) && v));
+  const key = JSON.stringify([repo, values]);
+  const scoped = (rows: KnownSource[]) => {
+    if (!repo) return values;
+    const allowed = mineOf(repo, rows);
+    const source = allowed.find((x) => x.name === values["source"]) ?? allowed[0];
+    return source ? { ...values, source: source.name } : null;
+  };
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
     // typing in the search box asks once it rests
     const t = setTimeout(() => {
-      Promise.all([getKnownSources(), getFacts(values)]).then(([a, b]) => {
+      getKnownSources().then(async (a) => {
         if (my !== turn.current) return;
-        setSources(a.sources);
+        const query = scoped(a.sources);
+        const b = query ? await getFacts(query) : null;
+        if (my !== turn.current) return;
+        setMap(a);
         setFacts(b);
         setErr(null);
       }).catch((e: unknown) => { if (my === turn.current) setErr(errOf(e)); }).finally(() => { if (my === turn.current) setLoading(false); });
     }, 200);
-    return () => clearTimeout(t);
+    return () => { clearTimeout(t); ++turn.current; };
   }, [key, again]); // eslint-disable-line react-hooks/exhaustive-deps -- key holds values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {
+    const query = scoped(sources ?? []);
+    if (!query || loading) return;
     const my = turn.current;
     setLoading(true);
-    getFacts(values, facts?.next_cursor ?? null).then((x) => {
+    getFacts(query, facts?.next_cursor ?? null).then((x) => {
       if (my === turn.current) setFacts((had) => (had ? { ...x, facts: [...had.facts, ...x.facts] } : x));
-    }).catch((e: unknown) => setErr(errOf(e))).finally(() => setLoading(false));
+    }).catch((e: unknown) => { if (my === turn.current) setErr(errOf(e)); }).finally(() => { if (my === turn.current) setLoading(false); });
   };
   const sync = (id: string | null): void => {
     setBusy(id ?? "all");
@@ -169,6 +214,6 @@ export function Knowledge({ repo }: { repo?: string } = {}) {
     syncKnowledge(id).then(() => setMsg({ t: "Read again.", bad: false }), (e: Error) => setMsg({ t: e.message, bad: true })).finally(() => { setBusy(null); retry(); });
   };
   if (repo && mine && mine.length === 0 && !loading) return <Empty small icon="book" title="No facts have been read from its sources yet" action={<Button href={href.settings("connections")}>Open Connections</Button>}>Connect its folder in Settings, Connections, and Loki reads its facts from there.</Empty>;
-  return <KnowledgeView sources={mine ?? sources} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
+  return <KnowledgeView sources={mine ?? sources} map={map} scope={scoped(sources ?? [])?.["source"]} facts={facts} err={err} loading={loading} busy={busy} msg={msg} onSync={sync} onRetry={retry} onMore={more} filtered={Object.keys(values).length > 0}
     bar={<FilterBar filters={filtersOf(specs, route.query, setQuery)} search={{ value: values["q"] ?? "", onChange: (v) => setQuery({ q: v || null }), placeholder: "Search facts" }} />} />;
 }

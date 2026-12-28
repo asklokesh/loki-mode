@@ -501,7 +501,16 @@ export const SCRATCH_MARKER = ".loki-scratch-owned", SCRATCH_RECORD = "scratch.j
 export const TASK_MEMORY_SUBDIR = "task-memory";
 export interface SessionScratch { dir: string; since: number; nonce: string }
 export function createSessionScratch(runDir?: string, record: string = SCRATCH_RECORD): SessionScratch {
-  const base = existsSync("/tmp") ? realpathSync("/tmp") : realpathSync(tmpdir());
+  // Keep local review work under its private run marker. An ordinary session still needs a short path for Unix sockets.
+  let base = existsSync("/tmp") ? realpathSync("/tmp") : realpathSync(tmpdir());
+  const run = process.env["LOKI_RUN_TMP"];
+  if (run && run.startsWith(base + "/") && /^loki-run\.[A-Za-z0-9]{8}$/.test(run.slice(base.length + 1))) {
+    try {
+      const marker = join(run, ".loki-run-owned"), a = lstatSync(run), b = lstatSync(marker);
+      if (a.isDirectory() && b.isFile() && b.size <= 256 && a.uid === process.getuid?.() && b.uid === a.uid &&
+          (a.mode & 0o777) === 0o700 && (b.mode & 0o777) === 0o600 && readFileSync(marker, "utf8") === run + "\n") base = run;
+    } catch { /* no valid private run root */ }
+  }
   const dir = realpathSync(mkdtempSync(join(base, "lk-")));
   chmodSync(dir, 0o700);
   writeFileSync(join(dir, SCRATCH_MARKER), dir, { mode: 0o600 });
@@ -545,12 +554,6 @@ function carriesNonce(pids: number[], nonce: string): Set<number> {
   if (existsSync("/proc/self/environ")) { for (const pid of pids) { try { if (readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(needle)) out.add(pid); } catch { /* gone */ } } return out; }
   for (let i = 0; i < pids.length; i += 40) for (const l of psOut(["eww", "-o", "pid=,command=", "-p", pids.slice(i, i + 40).join(",")], 8000).split("\n")) { const p = /^\s*(\d+)\s/.exec(l); if (p && (` ${l} `).includes(` ${needle} `)) out.add(Number(p[1])); }
   return out;
-}
-/** A process's resolved working directory (linux /proc, else lsof), or "". */
-function cwdOf(pid: number): string {
-  try { return readlinkSync(`/proc/${pid}/cwd`); } catch { /* not linux, or gone */ }
-  const r = spawnSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8", timeout: 3000 });
-  return (r.stdout ?? "").split("\n").find((l) => l.startsWith("n"))?.slice(1) ?? "";
 }
 const portOf = (pid: number): number | null => { const r = spawnSync("lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:LISTEN", "-Fn"], { encoding: "utf8", timeout: 3000 }); const m = /\nn[^\n]*:(\d+)/.exec(`\n${r.stdout ?? ""}`); return m ? Number(m[1]) : null; };
 /** #713 RUN MARKER: a script the harness runs gets a read-only descriptor on the scratch's marker file as descriptor 3, opened by a small sh wrapper that then
@@ -607,8 +610,10 @@ function holdersIn(dir: string, skip: Set<number>): number[] | null {
  *  the run outside the scratch: that directory is removed once every owned process is gone and no other live process sits in it or holds a file in it. */
 export function ownedProcesses(s: SessionScratch): (Cand & { why: string; outside?: string })[] {
   const c = candidates(s.since), pids = c.map((x) => x.pid), nonce = s.nonce ? carriesNonce(pids, s.nonce) : new Set<number>(), marker = holdsFile(pids, join(s.dir, SCRATCH_MARKER)), owned = new Map<number, Cand & { why: string; outside?: string }>();
+  // Read each eligible working directory in the same snapshot. One lsof per process made verification cost grow with every other run.
+  const folders = cwdsOf(pids.filter(pid => !nonce.has(pid) || marker.has(pid)), true);
   for (const x of c) {
-    const cwd = nonce.has(x.pid) && !marker.has(x.pid) ? "" : cwdOf(x.pid);
+    const cwd = folders.get(x.pid) ?? "";
     const why = nonce.has(x.pid) ? "environment" : marker.has(x.pid) ? "holds the run's marker" : inside(cwd, s.dir) ? "working directory" : x.command.split(/\s+/).some((w) => w.startsWith("/") && inside(w.replace(/[,;:]+$/, ""), s.dir)) ? "command line" : null;
     if (!why) continue;
     const top = marker.has(x.pid) && cwd && !inside(cwd, s.dir) ? outsideTempDir(cwd, s.since, s.dir) : null;
@@ -618,9 +623,9 @@ export function ownedProcesses(s: SessionScratch): (Cand & { why: string; outsid
   return [...owned.values()];
 }
 /** The working folders of these processes (linux /proc, else one lsof). One that cannot be read is not in it. */
-function cwdsOf(pids: number[]): Map<number, string> {
+function cwdsOf(pids: number[], literal = false): Map<number, string> {
   const out = new Map<number, string>(); let pid = 0;
-  if (existsSync("/proc/self/cwd")) { for (const p of pids) { try { out.set(p, readlinkSync(`/proc/${p}/cwd`).replace(/ \(deleted\)$/, "")); } catch { /* gone, or not ours */ } } return out; }
+  if (existsSync("/proc/self/cwd")) { for (const p of pids) { try { const path = readlinkSync(`/proc/${p}/cwd`); out.set(p, literal ? path : path.replace(/ \(deleted\)$/, "")); } catch { /* gone, or not ours */ } } return out; }
   if (pids.length) for (const l of (spawnSync("lsof", ["-nPw", "-a", "-p", pids.join(","), "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 8000 }).stdout ?? "").split("\n")) { if (l.startsWith("p")) pid = Number(l.slice(1)); else if (l.startsWith("n")) out.set(pid, l.slice(1)); }
   return out;
 }
@@ -687,9 +692,10 @@ export interface ScratchSuspect { pid: number; name: string; port: number; cwd: 
 export interface ScratchCleanup { dir: string; stopped: ScratchProc[]; left: ScratchProc[]; removed: boolean; kept?: string; outside_removed?: string[]; outside_kept?: { dir: string; pids: number[] }[]; suspects?: ScratchSuspect[] }
 function suspectProcesses(s: SessionScratch, skip: Set<number>): ScratchSuspect[] {
   const out: ScratchSuspect[] = [];
-  for (const x of candidates(s.since)) {
-    if (x.ppid !== 1 || skip.has(x.pid) || !alive(x.pid)) continue;
-    const cwd = cwdOf(x.pid); if (!cwd || inside(cwd, s.dir) || !outsideTempDir(cwd, s.since, s.dir)) continue;
+  const rows = candidates(s.since).filter(x => x.ppid === 1 && !skip.has(x.pid) && alive(x.pid));
+  const folders = cwdsOf(rows.map(x => x.pid), true);
+  for (const x of rows) {
+    const cwd = folders.get(x.pid); if (!cwd || inside(cwd, s.dir) || !outsideTempDir(cwd, s.since, s.dir)) continue;
     const port = portOf(x.pid); if (port !== null) out.push({ pid: x.pid, name: procName(x.command), port, cwd: cwd.slice(0, 200) });
   }
   return out.slice(0, 20);

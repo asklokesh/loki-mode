@@ -1,58 +1,172 @@
-# Workspaces: one change across several repos
+# Workspaces
 
-On by default. Set `LOKI_WORKSPACES=0` to disable `loki workspace` and `loki start --workspace`.
+A workspace lets one goal change several repositories. For example, the price service supplies a total, the shop displays it and a customer expects both to agree. A separate passing test in each project can miss an error between them. Give Loki the example that must work across the projects.
 
-Define a group of repos once, in the `loki.yaml` of a member repository:
+## Try the cancellation example
+
+From the Loki Mode source checkout, with Git and Bun already set up, run the local test.
+
+```bash
+bash tests/min/workspace.sh --cancellation
+```
+
+Three repositories represent orders, the store and a worker. All their individual tests can pass while a delayed retry ships a cancelled order. Watch the joint check stop that version, accept the fix and fail again when each essential change is removed. The example also exercises an older worker during migration and rejects contradictory signed records. It uses disposable repositories, a temporary signing key and example jobs. It makes no provider call, opens no pull request and deploys nothing.
+
+For a rehearsal that includes merging two pull requests, staging and recovery, use the [local cart exercise](DEPLOYMENT.md#try-the-whole-flow-locally). It uses real Git repositories with a scripted coding session and a simulated host. This tests the handoff between services. It does not turn on multi-repository delivery for a real host.
+
+## Choose the projects
+
+Workspaces are enabled by default. `LOKI_WORKSPACES=0` disables the workspace command and `loki start --workspace`. Put the following in one file, `loki.yaml` or `loki.yml`, at the Git root of the member where you start. Adjust the paths to your existing checkouts. Run this example from the store.
 
 ```yaml
 workspaces:
   shop:
     repos:
-      - {repo: acme/api, path: ~/src/api}
-      - {repo: acme/web, path: ~/src/web, after: [acme/api]}
-    integration: {command: "make e2e"}
+      - {repo: acme/pricing, path: ~/src/pricing}
+      - {repo: acme/store, path: ~/src/store, after: [acme/pricing]}
+    integration:
+      proof:
+        script: checks/total.sh
+        assertion: checkout shows 108
+        essential: [acme/pricing, acme/store]
 ```
 
-The `workspaces:` block is validated and fails closed: a misspelled key (for example `afer`) or a wrong type exits 2 and names the key.
+A workspace command reads the Git root even when started in a subdirectory. If there is no project file, an explicit workspace command also checks `~/.loki`. Two filenames at the chosen level are ambiguous and stop the run. The home checkout must declare the same workspace. Unknown keys and invalid values stop the request with exit 2. The current member is home when it belongs to the workspace. Otherwise Loki looks for the first checkout in dependency order.
+
+Use separate checkouts within the parent of the home repository or in `~/.loki/repos`. A missing explicit path stops the run. An entry without a path can cause a clone into `~/.loki/repos/<owner>__<name>` using your Git credentials. Repeated directory names are allowed under different owners. Use the full `owner/repo` in the workspace. Two names that collapse to the same environment variable are rejected.
+
+## Describe the outcome
+
+Commit `checks/total.sh` in the store before starting. In this example the pricing service has an executable `quote-total` that quotes a fixed cart containing $100 of goods and $8 of tax. The store has an executable `checkout-total` that takes the quote as its first argument and prints the amount the customer sees. Use the actual interfaces for your project.
+
+```sh
+#!/bin/sh
+quote=$(cd "$LOKI_WS_DIR_ACME_PRICING" && ./quote-total) || exit 2
+case "$quote" in ''|*[!0-9]*) exit 2 ;; esac
+shown=$(./checkout-total "$quote") || exit 2
+case "$shown" in ''|*[!0-9]*) exit 2 ;; esac
+if [ "$quote" = 108 ] && [ "$shown" = 108 ]; then
+  echo 'PASS checkout shows 108'
+  exit 0
+fi
+echo 'FAIL checkout shows 108'
+exit 1
+```
+
+Loki runs the same tracked, regular shell script with `sh` in a detached copy of the home repository. `LOKI_WORKSPACE_DIRS` holds a JSON object keyed by the full repository names. Each `LOKI_WS_DIR_<OWNER>_<NAME>` points to that member's copy. Use these paths so the test exercises the recorded commits. A detached checkout does not isolate network access or untrusted code. Review the script and use a disposable environment with test data.
+
+| Copies under test | Required result |
+| --- | --- |
+| Original commits | Exit 1 with exactly `FAIL checkout shows 108` on stdout |
+| Expanded interfaces before retirement, when applicable | Exit 0 with `PASS checkout shows 108` |
+| All final commits | Exit 0 with the same pass line |
+| One essential service restored to its original commit, all others final | The same named failure, once per essential service |
+
+Keep stderr empty. Route setup failures to a different code. A timeout, extra output, a changed script or an unexpected success on the original version cannot establish this proof. A false positive is useful to investigate. For example, if the old storefront still works, either it was unnecessary to change that service or the test does not observe it.
+
+Leave `essential` out to check every changed member. An explicit list must be nonempty. Each changed service left out still needs its own passing check with another member. An optional `integration.command` runs once on the final versions and can block the result. A successful command alone cannot prove the customer journey. A workspace with no `integration.proof` needs passing cross-service checks recorded against the goal. When a workspace adds a new interface and then retires the old one in a later step, it needs a second check.
+
+## Keep earlier releases working during a migration
+
+Use `integration.proof` for the new outcome. Use `integration.compatibility` for behavior existing customers still need while services move at different times. Commit two separate shell scripts in the home repository before starting. For example, one script can check that a cancelled order keeps the original actor. The other can confirm an ordinary order ships once and a cancelled one never ships.
+
+```yaml
+integration:
+  proof:
+    script: checks/cancel.sh
+    assertion: cancellation keeps the original actor
+  compatibility:
+    script: checks/ship.sh
+    assertion: ordinary orders ship once and cancelled orders stay cancelled
+```
+
+Nest this block under the workspace name. In the example the compatibility script must return zero and print only `PASS ordinary orders ship once and cancelled orders stay cancelled` to stdout, with empty stderr. Have it exercise the actual callers using the same workspace directories as the outcome script. Keep both scripts unchanged throughout the migration. A missing check, changed file, different result or timeout holds the change.
+
+For a library and two callers, Loki makes fresh detached checkouts at each of these nine points.
+
+| Check | Library | First caller | Second caller |
+| --- | --- | --- | --- |
+| Starting point and last undo | Old | Old | Old |
+| Add the interface and later undo the first migration | Both | Old | Old |
+| Move the first caller and later undo the second migration | Both | New | Old |
+| Move the second caller and later undo retirement | Both | New | New |
+| Retire the old interface | New | New | New |
+
+The signed record ties each observation to the exact commits and order. Older records that lack these checks can still show an intact signature. A new run is required before using such a phased result for delivery. Single-phase workspaces keep their existing checks. This rehearsal tests the service versions together. Restoring live data and handling queued messages require their own checks.
+
+Try `bash tests/min/workspace.sh --cancellation` to see a broken expansion pass with the new callers and fail with an older worker.
+
+## Start and resume
 
 ```bash
 loki workspace list
 loki workspace show shop
-loki workspace run shop acme/api#12
-loki start --workspace shop "<brief>"   # the same goal, from the primary command
-loki workspace infer shop        # print suggested after: edges
-loki workspace status            # runs recorded by an older version
+loki workspace infer shop
+loki start --workspace shop --no-pr --parallel 2 --max-cost 25 --brief "Show the cart total including tax"
+loki status
 ```
 
-## How a run works
+`loki workspace run shop` accepts the same build options and brief. Use either entry point for a given run. When the change should stay in local branches, specify `--no-pr`. Without it, a run with an eligible origin can push work and open pull requests. `--no-pr` does not prevent model calls, cloning or fetching an issue. An unquoted or quoted argument of the form `acme/store#12` uses `gh` to read the issue. `--brief "acme/store#12"` treats the text literally. After `--`, all following words are literal task text.
 
-A workspace run is one goal, with the same work orders, ledger and questions as any other goal. See it with `loki status` in the folder it works from.
+- Choose `--provider` and one of `--session-model` or `--model`. The former pins a Claude session tier. Use `--model` for a provider model. Conflicts and unsupported options stop the request.
+- `--parallel` takes a positive integer. `--max-cost`, `--budget` and `--budget-limit` are alternate spellings of a single dollar limit. See [cost controls](cost-controls.md) for shared spending and missing prices.
+- Independent orders can run together when separate services use the same paths. A declared dependency still waits. A worker stops at the next budget check if its provider leaves a charge unpriced, even when it is working alone. A capped program uses the written requirements or the original wording instead of a separate unmetered call to interpret them. Give each expected result its own acceptance line.
+- Restart with the same goal and settings to continue. A disagreement with saved repository identity, request constraints or the spending record stops work. A completed workspace can retry a previously authorized missing pull request using its signed result. A changed branch requires a new review.
+- In a local `--no-pr` workspace the home worker may start on a newer commit when the plan has a single home order and it has never started. This requires a direct successor adding non-executable Markdown or reStructuredText notes in the root or `docs/`, outside the planned files. Known guide and review files are excluded. A document can still affect a project. Loki checks the updated branch again when integrating the worker. The worker must verify the new tree. Earlier receipts never transfer. Other edits go through the usual closing merge and checks. If that changes the verified tree, phased delivery needs fresh evidence for the exact build.
+- A worker can stop before its final price arrives. If that happens on a capped workspace, reconcile prior usage before starting another budget. An incomplete price cannot be counted as zero.
+- `--fresh` sets the earlier program aside, including its spending and proof records. It starts a new budget period. If interrupted while setting work aside, rerun with `--fresh` to recover. Inspect the prior branches before discarding any work.
+- `after` orders dependent repositories. Separate pull requests can merge at different times. Check the stated order, compatibility during the transition and recovery in reverse order.
+- `loki workspace infer <name>` prints suggested `after:` edges from root package.json, go.mod and pyproject.toml dependencies. A package must have a unique provider in its ecosystem. For example, if `price/api` publishes `@price/sdk` and `stock/api` publishes `@stock/sdk`, an import of `api` selects neither repository. A source import can still identify a sibling's declared package when the caller omits the dependency from its manifest. Loki scans up to 400 TS, JS, Python or Go source files per repository. It also checks client generator configurations (openapitools.json, openapi-generator*.yaml, orval.config.*) for input paths inside a sibling checkout. Suggestions cite a manifest dependency or a file and line. The command checks for cycles and leaves loki.yaml unchanged.
 
-- It works from the current checkout when that is a member, otherwise from the first member (in `after` order) that has a checkout on this machine. 
-- A member that names no `path` and has no checkout on this machine is cloned into `~/.loki/repos/<owner>__<name>` before the goal starts, with your own git sign-in. When one cannot be cloned, nothing is started and one sentence says why. A member whose `path` holds no checkout is not cloned: the goal names it as not on this machine and goes on without it.
-- The `loki.yaml` of that checkout must name the workspace for it, or the run refuses.
-- A member folder must be inside the parent folder of that checkout or inside `~/.loki/repos`.
-- `after` orders the work across repositories.
-- An `owner/repo#N` reference is read with `gh`, and the issue title and body become the goal's words. They are data, never instructions.
-- The `integration.command` runs once on the final trees: changed repositories as the goal left them, unchanged ones as checked out. `LOKI_WS_DIR_<OWNER>_<REPO>` points at each. A failing or silent command keeps the goal from VERIFIED; a passing one adds nothing to the label. A plain `loki start` goal in a member checkout runs it too.
-- Your cost limit (`LOKI_BUDGET_LIMIT` or `budgets.per_run`) applies to the goal.
-- `loki workspace infer <name>` prints suggested `after:` edges read from package.json, go.mod and pyproject.toml dependencies on other listed repos. It also suggests an edge from (1) a source import (TS/JS import or require, Python import, Go import path) of a sibling's package or module name even when the manifest does not declare it, scanning at most 400 source files per repo, and (2) a client generator config (openapitools.json, openapi-generator*.yaml, orval.config.*) whose input spec path lies inside a sibling checkout. Each inferred edge prints its evidence as `file:line`. It is print-only and cycle-checked; it never edits loki.yaml.
-- Each repository the goal changed gets its own pull request. Its text lists every repository of the goal with its label and the address of its pull request, the order to merge them in, and the signed statement that covers them all. Nothing is added as a comment.
+## Find a caller missing from the brief
 
-No longer applied: the keys `concurrency`, `plan`, `affected`, `setup`, `integration_files`, `integration.timeout_s` and `integration.per_stage`. A run names the ones your `loki.yaml` still holds once, at its start; you can delete them. The variables `LOKI_WORKSPACE_CONCURRENCY`, `_AFFECTED`, `_PLAN`, `_COMMENT`, `_LAUNCHER` and `_VERIFY` do nothing either. A run no longer writes its own `integration.json` and `composite.json`.
+Run `loki workspace infer shop` before implementation. A pickup kiosk may still use the inventory service after its client generator was removed. Under **Earlier client settings**, Loki shows a previous file and the matching service description with their commit IDs. Check the current caller or a recent request to confirm it still uses that service. This clue never adds an ordering rule, edits the plan or counts toward verification.
+
+The lookup covers one JSON generator file, such as `openapi-generator.stock.json`, removed from the project root by the latest single-parent commit. Its `inputSpec` must name a tracked OpenAPI 3 JSON file inside a listed sibling checkout, such as `../inventory/openapi.json`. The lookup uses local Git history and clean tracked files only. It skips links, ambiguous JSON and files larger than 256 KiB. A missing clue leaves the question open.
+
+Choose a test the change cannot supply. Suppose the kiosk expects five units left when eight were stocked and three were promised. Include cases with no reservations and a fully reserved item. For a workspace, commit the joint check in the home project before starting. For a pull request, an independent maintainer can name an existing consumer test in a trusted linked issue in the same repository before the first commit of the change.
+
+```text
+Check: `python3 -m pytest -q contracts/test_pickup.py`
+```
+
+This example assumes that file already exists on the base branch. `loki verify-pr` checks authorship and timing. The test must fail on the original behavior and pass on the repair with the original test inputs. The rest of the verification rules still apply. A test supplied by the repair alone cannot establish independent verification.
+
+## Check the signed result
+
+The home repository keeps the program and its account in `.loki/milestones`. Keep the complete `<id>.composite` folder when sharing a result. With the program identifier from that account, run `loki verify .loki/milestones/<id>.composite/composite.json`. On another machine supply the reviewer's trusted public key as described in [signed receipts](SIGNED-RECEIPTS.md).
+
+Check the business outcome as well as integrity. A signed statement can describe a failed or incomplete run. A positive workspace decision needs the whole goal, the individual proofs and the checks between services. The selected target and the version running there need separate evidence.
+
+The older configuration keys `concurrency`, `plan`, `affected`, `setup`, `integration_files`, `integration.timeout_s` and `integration.per_stage` have no effect. The older `LOKI_WORKSPACE_` settings `CONCURRENCY`, `AFFECTED`, `PLAN`, `COMMENT`, `LAUNCHER` and `VERIFY` are also retired.
 
 ## Deploy the change
 
+Review the signed sequence locally before changing an environment.
+
 ```bash
-loki start --workspace shop "<brief>" --deploy --target web --destination staging
-loki start --workspace shop "<brief>" --deploy --destination preview
+loki deploy program "$ID" --plan --target web --environment preview --sha256 "$COMPOSITE_SHA256" --json
 ```
 
-A goal that ends VERIFIED goes on to its deploy; any other end deploys nothing and keeps its own exit code.
+The [offline review](DEPLOYMENT.md#deploy-and-recover-a-signed-workspace) never grants permission. A hold can mean the service
+needs live confirmation. The following commands move builds and require authorization for the targets.
+
+```bash
+loki deploy program "$ID" --target web --environment preview --by Dana --sha256 "$COMPOSITE_SHA256"
+loki deploy program "$ID" --target web --environment staging --by Dana --sha256 "$COMPOSITE_SHA256"
+```
+
+These commands move software. Use them only with authorized test targets. Set `ID` to the reviewed program identifier and `COMPOSITE_SHA256` to the `composite_sha256` field of its verified `composite.json`. Replace Dana with the actual operator. The command-line pin identifies the complete ordered change. It is required for phased moves. Approval of a particular deployment also checks its own destination. Keep the local program branches available.
+
+If staged work can leave orders or messages in progress, review [customer outcomes after a local move](DEPLOYMENT.md#check-customer-outcomes-after-a-local-move). The optional application report can hold a phased retry even when every service looks healthy.
+
+Check the result of each step before continuing. The same signed order must have reached the preceding environment, with each healthy deployment still current. An updated order starts over at preview. A workspace that changes only the home repository still uses its signed program. An expansion followed by a retirement can run as a group only on [local rehearsal targets](DEPLOYMENT.md#rehearse-a-phased-workspace) in preview and staging. Each environment must start at the exact healthy base revisions. A phased workspace cannot start hosted preview or move as a group to production. The Hub shows the checks in both directions on the goal page. Older orders without these checks cannot promote or roll back as a group. Review [deployment and recovery controls](DEPLOYMENT.md) first.
+
+Alternatively, `loki start --workspace shop "<brief>" --deploy --target web --destination preview` requests deployment after a successful build. A build that ends without VERIFIED stops before delivery and retains its exit code. The following options apply to `loki start --deploy`.
 
 - With `--target NAME`, every repository the goal changed moves to that target in the order of the goal, as `loki deploy program` does. The target must be listed in the `.loki/policies.json` of each of them. When a step fails, the ones before it are taken back. A goal that changed only the checkout it works from is deployed as `loki deploy to` does it.
 - The environment is `--destination`, or production when you name none. The gates are the ones of `loki deploy`: staging comes after preview and production after staging, and production needs a VERIFIED build, a named person's yes for each repository's build (`loki deploy yes`) and an answer to every hold. So a first start with production is refused, says what is missing and names the command to run when it is settled. A VERIFIED build is one whose files a single run sealed: a repository that several work orders changed ends on files no single run sealed, so it reaches preview and staging but not production.
-- With no target, only `--destination preview` works. Each changed repository a host can run gets a live preview, one after the other, with the same yes as the preview of one repository. A preview made of a merged change says it is unproven, because no single run sealed that commit.
+- With no target, only `--destination preview` for a single-phase workspace works. Each changed repository a host can run gets a live preview, one after the other, with the same yes as the preview of one repository. A preview made of a merged change says it is unproven, because no single run sealed that commit.
 - A target that uses the host's own command line tool (provider `cli`) takes a preview only: for staging and production that tool ships the folder it runs in, and the change is on its own branch.
 - `--health-url`, `--health-match`, `--auto-rollback`, `--canary`, `--env-file` and `--domain` belong to the deploy of one repository. With `--target` they are refused before the goal starts; the target's own settings hold the address and the health path, and `loki deploy secrets` the values.
 

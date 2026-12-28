@@ -1,7 +1,7 @@
 // One place that loads the runs and the repositories and refreshes them when the server's event stream says a run changed. Events are gathered, one reload at most every EVENTS_EVERY_MS.
 import { useLive } from "./touch";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { answerAsk, authToken, followSignIn, forgetAnswers, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getStops, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, recordMoved, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type StopView, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
+import { answerAsk, authToken, checkAccess, scopedSignIn, followSignIn, forgetAnswers, getAsks, getDoor, getMe, moveToken, waitForHub, noDoor, type Door, type PendingAsk, getNeeds, getRepoIssues, getRunners, getStartRequest, getStops, getViews, getWork, getWorkIndex, getWorkspace, HttpError, listAllRuns, notServed, ownsHub, probeWhoami, putMe, recordMoved, type Need, type NeedsAnswer, type RunRow, type SavedView, type StartAck, type StopView, type Viewer, type WhoAmI, type Workspace, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkQuery, type WorkResponse } from "../api";
 import { repoName, runKey, runTitle, startView, tenancyFrom, workHref, type GoalRow } from "./model";
 import type { RecentWork } from "../components/Shell";
 import { hubGet } from "./pages";
@@ -40,6 +40,7 @@ const hearAsks = (pushed: boolean, frame: boolean): void => { asksPushed = pushe
 
 export interface Data { runs: RunRow[]; repos: string[]; /** source id to folder name, for runs that name no repository */ folders: Readonly<Record<string, string>>; error: string | null; /** this tab holds no sign-in the Hub takes: nothing can be read until the person signs in */ signedOut: boolean; loading: boolean; tick: number; reload: () => void; /** #743: the service stopped answering (two failed stream connections in a row) */ down: boolean;
   /** the tab held a sign-in and the Hub no longer takes it: the sign-in page says it ended */ ended: boolean;
+  /** The sign-in still works but the open views were loaded under different permissions. */ accessChanged: boolean;
   /** the Hub refused to list anything for this person: they have no rights to open it */ forbidden: boolean;
   /** the Hub did not answer (no answer, 502, 503) and nothing is loaded yet: it is starting again, which is never a sign-out; the page asks again by itself */ restarting: boolean }
 
@@ -48,6 +49,7 @@ export const EVENTS_EVERY_MS = 2000;
 export const runsDigest = (rows: readonly RunRow[]): string => digest(JSON.stringify(rows.map((x) => [x.source_id, x.run_id, x.status, x.current_stage, x.verdict, x.effective_verdict, x.pr_url, x.pr_state?.state, x.ended_at])));
 
 export function useData(): Data {
+  const [closed, setClosed] = useState<"changed" | "ended" | null>(null);
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [ws, setWs] = useState<{ repos: string[]; folders: Record<string, string> }>({ repos: [], folders: {} });
   const [error, setError] = useState<string | null>(null);
@@ -95,14 +97,24 @@ export function useData(): Data {
       const wait = last + EVENTS_EVERY_MS - Date.now();
       if (wait <= 0) now(); else timer = setTimeout(now, wait);
     };
-    const look = (): void => { if (unread && document.visibilityState !== "hidden") { unread = false; soon(); } };
+    const close = (reason: "changed" | "ended"): void => {
+      clearKept();
+      setClosed((was) => was === "ended" ? was : reason); // even an older in-flight answer must not reopen this page
+    };
+    const check = (): void => { void checkAccess().then((why) => { if (why) close(why); }); };
+    const look = (): void => {
+      if (document.visibilityState === "hidden") return;
+      check();
+      if (unread) { unread = false; soon(); }
+    };
     document.addEventListener("visibilitychange", look);
     const stop = watchHub({
       run: soon,
       asks: () => hearAsks(true, true),
       down: () => { wasDown = true; setDown(true); hearAsks(false, false); },
-      up: () => { setDown(false); if (wasDown) { wasDown = false; force = true; } soon(); }, // after an outage every page reads again, changed runs or not
-      end: () => read(false),
+      up: () => { check(); setDown(false); if (wasDown) { wasDown = false; force = true; } soon(); }, // after an outage every page reads again, changed runs or not
+      access: () => close("changed"),
+      end: () => authToken() ? close("ended") : read(false),
     });
     return () => { stop(); clearTimeout(timer); document.removeEventListener("visibilitychange", look); };
   }, [read]);
@@ -113,7 +125,8 @@ export function useData(): Data {
     window.addEventListener("loki-hub-changed", reload);
     return () => window.removeEventListener("loki-hub-changed", reload);
   }, [reload]);
-  return { runs, repos: ws.repos, folders: ws.folders, error, signedOut, loading, tick, reload, down, ended, forbidden, restarting };
+  return { runs, repos: ws.repos, folders: ws.folders, error, signedOut: signedOut || closed === "ended", loading, tick, reload, down,
+    ended: ended || closed === "ended", accessChanged: closed === "changed", forbidden, restarting };
 }
 
 /** The stops of this Hub and whether this person may stop: read on each tick and after any stop or lift; nobody may until it is read. */
@@ -141,6 +154,7 @@ export function useStops(tick: unknown, on = true): { stops: StopView[]; inForce
 const KEPT = "loki.kept.";
 // A kept list belongs to one sign-in (lib/stream.ts who: a digest of the token, "local" with none). The token itself is never stored.
 export function keep<T>(key: string, v: T): void {
+  if (scopedSignIn()) return; // a scoped token can lose a repository while this tab is closed
   try { localStorage.setItem(KEPT + key, JSON.stringify({ v, at: Date.now(), who: who() })); } catch { /* storage blocked or full: nothing is kept */ }
 }
 /** Null unless this same sign-in kept it; another sign-in's record, or a broken one, is removed. */
@@ -151,7 +165,7 @@ export function kept<T>(key: string): { v: T; at: number } | null {
     type Rec = { v?: T; at?: unknown; who?: unknown } | null;
     let r: Rec = null;
     try { r = JSON.parse(raw) as Rec; } catch { /* half written: removed below */ }
-    if (r && r.who === who() && typeof r.at === "number" && r.v !== undefined) return { v: r.v, at: r.at };
+    if (!scopedSignIn() && r && r.who === who() && typeof r.at === "number" && r.v !== undefined) return { v: r.v, at: r.at };
     localStorage.removeItem(KEPT + key);
   } catch { /* storage blocked */ }
   return null;
@@ -353,7 +367,7 @@ export function readGoals(force = false, get: <T>(path: string) => Promise<T> = 
   if (goalsBusy || (!force && goalsAt && now() - goalsAt < GOALS_EVERY_MS) || !goalsNow.served || !goalsNow.here) return;
   goalsBusy = true; goalsAt = now();
   return get<GoalsRead>("/v1/programs").then((d) => goalsPut({ ...goalsNow, data: { read_at: d.read_at, programs: Array.isArray(d.programs) ? d.programs : [], skipped: Array.isArray(d.skipped) ? d.skipped : [] }, error: null, loading: false }),
-    (e: unknown) => goalsPut(notServed(e) ? { ...goalsNow, served: false, loading: false } : e instanceof HttpError && e.status === 403 ? { ...goalsNow, here: false, loading: false } : { ...goalsNow, error: (e as Error).message || "Could not read the goals.", loading: false }))
+    (e: unknown) => goalsPut(notServed(e) || (e instanceof HttpError && e.code === "scope_missing") ? { ...goalsNow, served: false, loading: false } : e instanceof HttpError && e.status === 403 ? { ...goalsNow, here: false, loading: false } : { ...goalsNow, error: (e as Error).message || "Could not read the goals.", loading: false }))
     .finally(() => { goalsBusy = false; });
 }
 /** What was last read, without subscribing (a test reads it; pages use useGoals). */
@@ -370,15 +384,21 @@ export function useGoals(tick = 0): GoalsState {
 
 /** One action at a time and what came of it, said beside the button that did it (components/Shell.tsx Said). f answers with the sentence to show; a refusal shows the
  *  server's own. */
-export type Said = { t: string; bad: boolean } | null;
-export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (f: () => Promise<string>) => Promise<boolean> } {
+export type Said = { t: string; bad: boolean; warn?: boolean } | null;
+type ActMessage = string | { t: string; warn: boolean };
+export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (f: () => Promise<ActMessage>) => Promise<boolean> } {
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<Said>(null);
-  const act = async (f: () => Promise<string>): Promise<boolean> => {
+  // The button is disabled on the next render. Guard a second submission in the same turn too.
+  const pending = useRef(false);
+  const act = async (f: () => Promise<ActMessage>): Promise<boolean> => {
+    if (pending.current) return false;
+    pending.current = true;
     setBusy(true);
     setSaid(null);
     try {
-      setSaid({ t: await f(), bad: false });
+      const message = await f();
+      setSaid(typeof message === "string" ? { t: message, bad: false } : { ...message, bad: false });
       pulse();
       onDone?.();
       return true;
@@ -386,6 +406,7 @@ export function useAct(onDone?: () => void): { busy: boolean; said: Said; act: (
       setSaid({ t: (e as Error).message, bad: true });
       return false;
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   };
@@ -402,10 +423,19 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
   const turn = useRef(0), drawn = useRef(0), of = `${f.repo ?? ""} ${f.person ?? ""}`, asked = useRef(of);
   asked.current = of;
   const a = got?.of === of ? got.a : null; // the answer to another filter is never shown, or kept, as the answer to this one
+  const failed = (my: number, e: Error): void => {
+    if (asked.current !== of || my < drawn.current) return;
+    drawn.current = my;
+    if (e instanceof HttpError && (e.status === 401 || e.status === 403)) {
+      setGot(null);
+      try { localStorage.removeItem(KEPT + "home.needs"); } catch { /* storage blocked */ }
+    }
+    setError(e.message);
+  };
   useEffect(() => {
     const my = ++turn.current;
     setLoading(true);
-    pageRead(() => { if (my === turn.current) getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x }); setError(null); } }).catch((e: Error) => { if (my === turn.current) setError(e.message); }).finally(() => { if (my === turn.current) setLoading(false); }); });
+    pageRead(() => { if (my === turn.current) getNeeds(null, f).then((x) => { if (asked.current === of && my > drawn.current) { drawn.current = my; setGot({ of, a: x }); setError(null); } }).catch((e: Error) => failed(my, e)).finally(() => { if (my === turn.current) setLoading(false); }); });
   }, [tick, again, f.repo, f.person]); // eslint-disable-line react-hooks/exhaustive-deps -- f is read by its two values
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   const more = (): void => {
@@ -414,7 +444,7 @@ export function useNeeds(tick: unknown, f: { repo?: string | null; person?: stri
     getNeeds(a?.next_cursor ?? null, f).then((x) => {
       const add = (had: Need[], now: Need[]): Need[] => [...had, ...now.filter((i) => !had.some((o) => o.id === i.id))];
       if (my === turn.current) setGot((was) => { const had = was?.of === of ? was.a : null; return { of, a: had ? { ...x, items: add(had.items, x.items), ...(x.queue ? { queue: add(had.queue ?? [], x.queue) } : {}) } : x }; });
-    }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
+    }).catch((e: Error) => { if (my === turn.current) failed(my, e); }).finally(() => { if (my === turn.current) setLoading(false); });
   };
   return { a, error, loading, retry, more };
 }

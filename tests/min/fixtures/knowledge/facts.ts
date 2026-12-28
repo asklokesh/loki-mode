@@ -45,8 +45,9 @@ const deliver = async (d: string, base: string, runId: string, push: (b: string,
   return { line, seen, runDir };
 };
 
-await leg("a change holds nothing of Loki's: after a run that learned something the folder, its branches and AGENTS.md and CLAUDE.md are as they were, whatever loki.yaml says; only knowledge: {write: true} gets a pull request, and that one holds its own file alone (plant: writeConsent on by default)", async () => {
-  for (const [yaml, asks] of [[null, false], ["knowledge: {write: false}\n", false], ["knowledge: {write: false, delivery: separate-pr}\n", false], ["knowledge:\n  pointer: true\n", false], [OPTIN, true], ["knowledge:\n  delivery: separate-pr\n", true]] as [string | null, boolean][]) {
+await leg("a change holds nothing of Loki's: after a run that learned something the folder, its branches and AGENTS.md and CLAUDE.md are as they were, whatever loki.yaml says; only an explicit or legacy opt-in gets a pull request, and that one holds its own file alone (plant: writeConsent on by default)", async () => {
+  const { onboardYaml } = await import(join(ROOT, "loki-ts/src/commands/onboard.ts"));
+  for (const [yaml, asks] of [[null, false], [onboardYaml(), true], ["knowledge: {write: false}\n", false], ["knowledge: {write: false, delivery: separate-pr}\n", false], ["knowledge:\n  pointer: true\n", false], [OPTIN, true], ["knowledge:\n  delivery: separate-pr\n", true]] as [string | null, boolean][]) {
     const [d, base] = repo({ "AGENTS.md": "# Agents\n", "CLAUDE.md": "# Claude\n", ...(yaml === null ? {} : { "loki.yaml": yaml }) }); put(d, { "calc.ts": "export const add = (a: number, b: number) => b + a;\n" });
     const r = await deliver(d, base, "e10-quiet");
     eq([git(d, "status", "--porcelain"), git(d, "rev-parse", "HEAD"), r.seen.length, r.line !== null], ["M calc.ts", base, asks ? 1 : 0, asks], `loki.yaml ${JSON.stringify(yaml)}`);
@@ -58,6 +59,8 @@ await leg("the loki.yaml schema says what a run does: write is off unless asked 
   const py = `import json, sys; sys.path.insert(0, ${JSON.stringify(join(ROOT, "autonomy/lib"))}); import loki_yaml as y; s = y.load_schema(); k = s["properties"]["knowledge"]; c = json.loads(sys.argv[1]); print(json.dumps([k["properties"]["write"]["default"], y.validate(c, s), [n.split(":")[0] for n in y.unused(c, s)]]))`;
   const say = (c: unknown) => JSON.parse(spawnSync("python3", ["-B", "-c", py, JSON.stringify(c)], { encoding: "utf8" }).stdout);
   eq([say({ knowledge: { write: true, pointer: true, delivery: "pr" } }), say({ knowledge: { write: true } })], [[false, [], ["knowledge.pointer", "knowledge.delivery"]], [false, [], []]], "an older file, a new one");
+  eq([say({ knowledge: { delivery: "separate-pr" } }), say({ knowledge: { delivery: "separate-pr", write: false } })],
+    [[false, [], []], [false, [], ["knowledge.delivery"]]], "the only opt-in must not be called unused");
 });
 
 await leg("a run writes one checked/ file per new fact, line 1 the word, with the verified test command cited to package.json (plant: renderFile drops the symbol line)", () => {
@@ -214,6 +217,8 @@ await leg("cli: loki knowledge off then on edits knowledge.write in loki.yaml an
   const [e] = repo(); K.setKnowledgeWrite(e, false); eq(readFileSync(join(e, "loki.yaml"), "utf8"), "knowledge:\n  write: false\n", "new file");
   const [g] = repo({ "loki.yaml": "knowledge:\n  write: false # team choice\n" }); K.setKnowledgeWrite(g, true); eq(readFileSync(join(g, "loki.yaml"), "utf8"), "knowledge:\n  write: true # team choice\n", "block form keeps the comment");
   const r = spawnSync("bun", [join(ROOT, "loki-ts/src/cli.ts"), "knowledge", "off"], { cwd: e, encoding: "utf8", env: { ...process.env, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
+  const h = spawnSync("bun", [join(ROOT, "loki-ts/src/cli.ts"), "knowledge", "--help"], { cwd: e, encoding: "utf8", env: { ...process.env, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
+  ok(h.status === 0 && /off by default/i.test(h.stdout) && h.stdout.includes("separate-pr") && h.stdout.includes("LOKI_KNOWLEDGE=off"), "knowledge help agrees with consent");
   ok(r.status === 0 && /already has knowledge\.write set to false/.test(r.stdout), `cli: ${r.stdout}${r.stderr}`);
 });
 

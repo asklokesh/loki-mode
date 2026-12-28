@@ -269,6 +269,157 @@ if (SET === "mirror") {
     const bc = await import(`${ROOT}/loki-ts/src/e10ext/budget_cap.ts`), noop = () => {};
     const good = join(T, "nocap-ledger.jsonl"); writeFileSync(good, JSON.stringify({ pid: 1, usd: 99 }) + "\n");
     const bad = join(T, "nocap-not-a-dir", "x", "ledger"); writeFileSync(join(T, "nocap-not-a-dir"), "file");
+    const reserved = (part: string) => bc.capMeter(noop, {
+      LOKI_E10_MAX_COST_USD: "1", LOKI_PROGRAM_PART_LIMIT: part, LOKI_BUDGET_LEDGER: join(T, "reserve.jsonl"),
+    });
+    const tiny = reserved(String(1e-7)), priced = reserved("0.50");
+    const emit = priced.emit as (...a: any[]) => void;
+    emit("cost", "implement", { usd: 0 });
+    const zero = priced.remaining();
+    emit("cost", "implement", { usd: null });
+    check(tiny.remaining() === 1e-7 && reserved("unset").over() && zero === 0.5 && priced.over() && priced.remaining() === 0,
+      "MW caps: a tiny share survives string conversion, invalid and unmeasured shares stop, measured zero stays zero", JSON.stringify([tiny.remaining(), zero, priced.remaining()]));
+    const active = reserved("0.25");
+    (active.emit as (...a: any[]) => void)("cost", "implement", { usd: 0.25 });
+    const full = bc.capMeter(noop, { LOKI_E10_MAX_COST_USD: "5", LOKI_BUDGET_LEDGER: good });
+    check(priced.costStop() === "unpriced" && reserved("unset").costStop() === "ledger"
+      && active.costStop() === "share" && full.costStop() === "cost" && !reserved("1").over(),
+      "MW caps: a missing price, broken record, reserved share and whole budget produce distinct stops", JSON.stringify([priced.costStop(), active.costStop(), full.costStop()]));
+    const cl = await import(`${ROOT}/loki-ts/src/util/child_ledger.ts`);
+    const sub = join(T, "child-meter"), env = {
+      LOKI_E10_MAX_COST_USD: "5", LOKI_PROGRAM_PART_LIMIT: "2", LOKI_BUDGET_LEDGER: join(T, "child-meter.jsonl")
+    };
+    mkdirSync(join(sub, "metrics"), { recursive: true });
+    const childFile = join(sub, "metrics", "child-sessions.jsonl");
+    const child = (run_id: string, usd: number | null) => JSON.stringify({ run_id, usd, output_tokens: 2, ...(usd === null && { cost_status: "unmeasured" }) }) + "\n";
+    writeFileSync(childFile, child("other", null) + child("job", 0.5));
+    const limit = bc.capMeter(noop, env, undefined, cl.childSpendDelta(sub, "job"));
+    const left = limit.remaining();
+    writeFileSync(childFile, child("job", 0.25) + child("job", null), { flag: "a" });
+    const marker = reserved("0.5");
+    (marker.emit as (...a: any[]) => void)("cost", "implement", { source: "cli-invoker-unmetered", usd: 0 });
+    check(left === 2 && limit.costStop() === "unpriced" && limit.remaining() === 0 && limit.over()
+      && bc.ledgerSum(env.LOKI_BUDGET_LEDGER) === 0.25 && marker.costStop() === "unpriced",
+      "MW caps: a missing child price or unmetered zero stops a share without losing or repeating any known charge",
+      JSON.stringify([left, limit.costStop(), limit.remaining(), marker.costStop(), bc.ledgerSum(env.LOKI_BUDGET_LEDGER)]));
+    // These are the same tool-less requests the worker makes at seal, after the last ordinary stage boundary.
+    const savedRun = process.env.LOKI_E10_RUN_ID;
+    try {
+      process.env.LOKI_E10_RUN_ID = "job";
+      const childMeter = (id: string, share: number, limit = 5) => {
+        const root = join(T, "seal-" + id), ledger = root + ".ledger";
+        const meter = bc.capMeter(noop, { LOKI_E10_MAX_COST_USD: String(limit), LOKI_PROGRAM_PART_LIMIT: String(share), LOKI_BUDGET_LEDGER: ledger }, undefined, cl.childSpendDelta(root, "job"));
+        const sent: number[] = [];
+        const ask = cl.withChildLedger(async (amount: number | null, failure = false) => {
+          sent.push(sent.length + 1);
+          await Promise.resolve();
+          return { exitCode: failure ? 1 : 0, stdout: JSON.stringify({ total_cost_usd: amount, is_error: failure, usage: { input_tokens: 1, output_tokens: 1 } }) };
+        }, root, "issue-acceptance");
+        const batch = (...calls: [number | null, boolean?][]) => cl.withChildBudget(meter.remaining, () => Promise.allSettled(calls.map((a) => ask(...a))));
+        return { meter, root, sent, batch, sum: () => bc.ledgerSum(ledger) };
+      };
+      const first = childMeter("parallel", 0.5);
+      const settled = await first.batch([0], [0.25, true], [0.25], [1]);
+      check(first.sent.length === 3 && settled[3]?.status === "rejected" && first.sum() === 0.5 && first.meter.costStop() === "share" && first.sum() === 0.5,
+        "MW child cap: measured zero continues, a priced failure counts, and an exact share stops the queued request without double billing");
+      const resumed = childMeter("parallel", 2, 0.75);
+      await resumed.batch([0.25], [1]);
+      check(resumed.sent.length === 1 && resumed.sum() === 0.75 && resumed.meter.costStop() === "cost",
+        "MW child cap: restart keeps the shared total and only adds new calls");
+      const unknown = childMeter("missing", 2);
+      await unknown.batch([0.125], [null], [1]);
+      const retry = childMeter("missing", 2);
+      await retry.batch([1]);
+      check(unknown.sent.length === 2 && retry.sent.length === 0 && retry.sum() === 0.125 && retry.meter.costStop() === "unpriced",
+        "MW child cap: missing prices stop the next call and retry, keeping the known amount");
+      const torn = childMeter("partial", 2);
+      await torn.batch([0.125]);
+      writeFileSync(join(torn.root, "metrics", "child-sessions.jsonl"), '{"run_id":"job"', { flag: "a" });
+      await torn.batch([1]);
+      check(torn.sent.length === 1 && torn.sum() === 0.125 && torn.meter.costStop() === "unpriced",
+        "MW child cap: an interrupted entry blocks more work without erasing paid calls");
+      const exact = childMeter("decimal", 0.1);
+      await exact.batch(...Array.from({ length: 11 }, (): [number] => [0.01]));
+      check(exact.sent.length === 10 && exact.meter.remaining() === 0 && exact.meter.costStop() === "share",
+        "MW child cap: ten cents spent a cent at a time cannot authorize another call", String(exact.sent.length));
+      // Exercise the real provider gates using only a local CLI script and in-memory SDKs.
+      const inv = await import(`${ROOT}/loki-ts/src/runner/sdk_invoker.ts`);
+      const saved = { ...process.env };
+      let alarm: ReturnType<typeof setTimeout> | undefined;
+      try {
+        for (const k of ["ANTHROPIC_API_KEY", "LOKI_SDK_OAUTH_DEV", "LOKI_E10_MAX_COST_USD"]) delete process.env[k];
+        const model = "claude-haiku-4-5", args = (root: string) => ({ model, prompt: "small", system: "test", maxTokens: 200, timeoutMs: 5000, thinking: "off" as const, ledger: { lokiDir: root, phase: "reader" } });
+        const routes = async () => {
+          const cli = join(T, "budget-cli");
+          process.env.LOKI_CLAUDE_CLI = cli;
+          writeFileSync(cli, `#!/bin/sh
+if [ "$1" = "--help" ]; then echo '  --max-budget-usd <n>'; exit; fi
+test "$1" = "-p" || exit 1
+while [ "$#" -gt 0 ] && [ "$1" != "--max-budget-usd" ]; do shift; done
+printf '{"result":"%s","total_cost_usd":0.125,"usage":{"input_tokens":1}}\\n' "$2"
+`, { mode: 0o700 });
+          const cliPart = childMeter("cli", 0.25);
+          const reads = await cl.withChildBudget(cliPart.meter.remaining, () => Promise.all([1,2,3].map(() => inv.toolLessViaCli(args(cliPart.root)))));
+          check(reads[0]?.text === "0.25" && reads[1]?.text === "0.125" && reads[2]?.outcome === "budget" && cliPart.sum() === 0.25,
+            "MW child cap: Claude print calls see each live residual and the queued third request is blocked", JSON.stringify(reads));
+          const noFlag = join(T, "without-flag");
+          writeFileSync(noFlag, '#!/bin/sh\nif [ "$1" = "--help" ]; then echo "  --print"; else printf "%s" "$*"; fi\n', { mode: 0o700 });
+          const passthrough = (argv: string[]) => cl.withChildBudget(() => 0.5, () => cl.runChildCli(argv));
+          const foreign = await passthrough([noFlag, "-p", "hello"]);
+          process.env.LOKI_CLAUDE_CLI = noFlag;
+          const unsupported = await passthrough([noFlag, "-p", "hello"]);
+          check(foreign.stdout === "-p hello" && unsupported.stdout === "-p hello",
+            "MW child cap: no Claude budget flag for another reader or a CLI that does not advertise it");
+          process.env.LOKI_CLAUDE_CLI = cli;
+          inv.__resetSdkClientForTests();
+          inv.__setToolLessBackoffForTests(() => 0);
+          const budgets: unknown[] = [];
+          inv.__setToolLessQueryForTests(async function* (q: { options: Record<string, unknown> }) {
+            budgets.push(q.options.maxBudgetUsd);
+            if (budgets.length > 1) throw Object.assign(new Error("rate limit"), { status: 429 });
+            yield { type: "result", subtype: "success", result: "yes", total_cost_usd: 0.125, usage: { input_tokens: 1 } };
+          });
+          const agent = childMeter("agent", 0.1250001);
+          await cl.withChildBudget(agent.meter.remaining, () => Promise.all([1,2,3].map(() => inv.toolLessCall(args(agent.root)))));
+          check(budgets.length === 2 && budgets[0] === 0.1250001 && budgets[1] === 0.1250001 - 0.125 && agent.sum() === 0.125 && agent.meter.costStop() === "unpriced",
+            "MW child cap: SDK receives the unrounded residue and a missing charge blocks retry", JSON.stringify(budgets));
+          let calls = 0;
+          inv.__setTokenCounterForTests(async () => 1);
+          inv.__setSdkClientForTests({ messages: { create: async () => ({ model, content: [{ type: "text", text: "yes" }], stop_reason: ++calls === 1 ? "max_tokens" : "end_turn", usage: { input_tokens: 100, output_tokens: 1 } }) } });
+          const judge = childMeter("judge", 1);
+          const replies: import("../../../loki-ts/src/runner/sdk_invoker.ts").ToolLessResult[] = await cl.withChildBudget(judge.meter.remaining, () => Promise.all([1,2].map(() => inv.toolLessCall(args(judge.root)))));
+          check(calls === 3 && replies.length === 2 && replies.every(r => r.outcome.kind === "ok" && r.usd !== null) &&
+            replies.reduce((sum, reply) => sum + (reply.usd ?? NaN), 0) === judge.sum(),
+            "MW child cap: the API retry completes and queued requests report only their own costs", JSON.stringify([calls, replies, judge.sum()]));
+          calls = 0;
+          const tiny = childMeter("retry", 1e-7);
+          const held = await cl.withChildBudget(tiny.meter.remaining, () => inv.toolLessCall(args(tiny.root)));
+          check(calls === 1 && held.outcome.kind === "budget" && tiny.meter.costStop() === "share",
+            "MW child cap: a priced truncation crossing the reservation cannot retry");
+          calls = 0;
+          inv.__setSdkClientForTests({ baseURL: "https://api.anthropic.com", messages: { create: async () => ({
+            model, content: [{ type: "text", text: "ok" }], stop_reason: ++calls === 1 ? "refusal" : "end_turn", usage: { input_tokens: 100, output_tokens: 1 },
+          }) } });
+          const fallback = childMeter("fallback", 1);
+          const retryResult = await cl.withChildBudget(fallback.meter.remaining, () => inv.toolLessCall({ ...args(fallback.root), model: "claude-opus-5" }));
+          check(calls === 2 && retryResult.outcome.kind === "ok" && retryResult.usd === fallback.sum(),
+            "MW child cap: API refusal fallback settles without reentering its queue", JSON.stringify([calls, retryResult, fallback.sum()]));
+          let entered = 0, both!: () => void;
+          const parallel = new Promise<void>((resolve) => { both = resolve; });
+          await cl.withChildBudget(() => null, () => Promise.all([1,2].map(() => cl.budgetedChild(async () => { if (++entered === 2) both(); await parallel; }))));
+          check(entered === 2, "MW child cap: uncapped readers still enter in parallel");
+        };
+        await Promise.race([routes(), new Promise<never>((_, reject) => { alarm = setTimeout(() => reject(new Error("child budget queue stalled")), 15000); })]);
+      } finally {
+        clearTimeout(alarm);
+        inv.__resetSdkClientForTests(); inv.__setToolLessQueryForTests(null); inv.__setToolLessBackoffForTests(null); inv.__setTokenCounterForTests(null);
+        for (const k of ["ANTHROPIC_API_KEY", "LOKI_SDK_OAUTH_DEV", "LOKI_E10_MAX_COST_USD", "LOKI_CLAUDE_CLI"]) {
+          if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+        }
+      }
+    } finally {
+      if (savedRun === undefined) delete process.env.LOKI_E10_RUN_ID; else process.env.LOKI_E10_RUN_ID = savedRun;
+    }
     const ov = (cap: string, ledger: string) => bc.capMeter(noop as never, { LOKI_E10_MAX_COST_USD: cap, LOKI_BUDGET_LEDGER: ledger }).over();
     check([ov("0", good), ov("0", bad), ov("", bad), ov("5", bad), ov("5", good)].join() === "false,false,false,true,true",
       "MW NOCAP capMeter: no cap never stops for an inherited ledger (usable or unusable); a cap still stops at the ledger total and fails closed on an unusable ledger", [ov("0", good), ov("0", bad), ov("", bad), ov("5", bad), ov("5", good)].join());

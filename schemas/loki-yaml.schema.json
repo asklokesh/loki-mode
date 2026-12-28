@@ -147,9 +147,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "write": { "type": "boolean", "default": false, "description": "true: after a run opens its pull request, what it learned is offered in a pull request of its own that adds one file, .loki-knowledge/runs/<date>-<run id>.md, every fact citing a file and a symbol. loki knowledge on|off sets it." },
+        "write": { "type": "boolean", "default": false, "description": "Opt in to a separate pull request for new facts and eligible notes in .loki-knowledge/ after the work pull request opens. Set this with loki knowledge on or off. LOKI_KNOWLEDGE=off disables delivery." },
         "pointer": { "type": "boolean", "deprecated": true, "description": "not used any more, Loki never edits AGENTS.md or CLAUDE.md; you can delete this line." },
-        "delivery": { "type": "string", "enum": ["pr", "separate-pr"], "deprecated": true, "description": "not needed any more, write: true always means a pull request of its own; you can delete this line once write: true is set." }
+        "delivery": { "type": "string", "enum": ["pr", "separate-pr"], "deprecated": true, "description": "Legacy separate-pr opts in only when write is absent. Set write to true or false before removing this key to keep your intended choice." }
       }
     },
     "receipts": {
@@ -203,6 +203,25 @@
             "additionalProperties": false,
             "properties": {
               "command": { "type": "string", "minLength": 1 },
+              "compatibility": {
+                "description": "Required for a workspace with expansion and retirement. An unchanged, tracked shell script must print PASS <assertion> and exit 0 before any change, after each step and after each reversal.",
+                "type": "object", "additionalProperties": false,
+                "required": ["script", "assertion"],
+                "properties": {
+                  "script": { "type": "string", "minLength": 1, "description": "Path relative to the workspace's home checkout, distinct from the outcome proof." },
+                  "assertion": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\r\\n]+$" }
+                }
+              },
+              "proof": {
+                "description": "Run an unchanged, tracked shell contract on detached base and candidate checkouts. Its only result line must be FAIL <assertion> (exit 1) then PASS <assertion> (exit 0).",
+                "type": "object", "additionalProperties": false,
+                "required": ["script", "assertion"],
+                "properties": {
+                  "script": { "type": "string", "minLength": 1, "description": "Path relative to the workspace's home checkout." },
+                  "assertion": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\r\\n]+$" },
+                  "essential": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" }, "description": "Each listed owner/repo must independently reproduce the failure when returned to its base. Omit this field to check every changed member." }
+                }
+              },
               "timeout_s": { "type": "integer", "minimum": 1, "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." },
               "per_stage": { "type": "boolean", "deprecated": true, "description": "not used any more, a workspace run is one goal; you can delete this line." }
             }

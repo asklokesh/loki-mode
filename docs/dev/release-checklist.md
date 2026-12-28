@@ -11,23 +11,19 @@ The bar is 5 of 7 people reaching a label within 15 minutes, on machines that ha
 3. Write one row per person on issue #923: machine and system, step 3 or step 4, total time, label, where they got stuck, and the issue or fix for it.
 4. Every step that stopped someone gets a fix or an issue before launch. A person who gave up counts as not reached; nobody is dropped from the count.
 
-## Before a ship, and beside it
+## Prepare a reviewable release
 
-Before a ship, on the merged tree, in minutes and with no model cost except the last one:
+Pushing a changed `VERSION` to main triggers distribution. Version preparation, a passing candidate decision and permission to publish are separate steps.
 
-1. `bash tests/min/false-verified.sh`: known-wrong changes must not read VERIFIED. This one is never skipped.
-2. The short checks: the typecheck of `loki-ts`, `packages/control-plane` and its `ui`, the builds, `bun tests/min/fixtures/model-gates.ts "$PWD"`,
-   `LOCAL_CI_ONLY=syntax,hygiene,version-consistency,release-notes,docker-and-zip-sources,pack-contents bash scripts/local-ci.sh`, and the secret
-   scan (gitleaks) over the commits that go out.
-3. One real run of the packed build: `npm pack`, install the archive under a throwaway `HOME`, and take one small task to its label with it.
+1. Inspect the current release, outgoing commits, tracked changes and untracked files. Run the affected tests. Use `bash scripts/release.sh minor --dry-run` for a feature. Use `patch` for a fix and `major` for an architecture change.
+2. Run the chosen bump once with `--bump-only`. It updates version markers and builds the CLI without staging, committing or pushing.
+3. Write the top changelog section. Check it with `bash scripts/release-notes.sh "$(cat VERSION)"`. Save the same source section as a notes file outside the checkout. Start with `## vX.Y.Z`. Compare both using `bash scripts/release-notes.sh "$version" --file "$file"`. Only the default public rendering adds the diet ledger, which must be generated from the release commit. Keep validation logs, private scores and waivers out of public notes.
+4. Review the diff by name. Prepare a clean local release commit and keep its index empty. Use this exact revision for the builds, checks and evidence below. Earlier or dirty builds are diagnostic.
+5. Review the version, revision, local package digest, migration steps, checks and intended destinations. A changed package or revision needs fresh evidence. Stop before distribution until authorized.
 
-After the ship, beside the next release, `bash scripts/local-ci.sh` runs in full on the released commit: every hermetic test under `tests/min/`
-(see `docs/TESTING.md`). It is the only full suite (GitHub runs distribution workflows only) and it does not hold a ship back; what it finds is
-fixed in the next release. `scripts/release.sh --ship` itself runs only the syntax, typecheck, version-consistency and release-notes checks and
-gitleaks, and the false VERIFIED set before its first write; run the set first yourself, so a red row shows before the ship starts.
+The pre-push hook also checks repository identity, shell syntax and secrets. After release confirm the remote main reference matches the intended commit.
 
-`.githooks/pre-push` enforces the repo-identity check, `bash -n` on `autonomy/loki`, the secret scan, and the red-main warning; a push is not
-"done" until `git ls-remote origin refs/heads/main` matches the local HEAD.
+### Adapter coverage
 
 The adapters are held to the conformance suite. `tests/min/providers-supported.sh` runs its cases on a
 stand-in model for every pinned agent version (`agent_pins` in `providers/model_catalog.json`) and fails
@@ -80,13 +76,13 @@ Cleanup after every local-ci run and post-release validation uses
 
 ## Release Workflow
 
-**Step 0 (always first): syntax checks + the change's own tests, 60s cap.**
-See "Local CI Before Every Push" above.
+Start with syntax and the tests for the affected behavior. A full clean run is required for the normal release path.
 
 ### 1. Version Bump - ALL Files
 
 ```
 VERSION                                  # Single line: X.Y.Z
+SKILL.md                                 # Keep the header and footer in sync and stay under 500 lines
 package.json                             # "version": "X.Y.Z"
 Dockerfile                               # LABEL version= AND org.opencontainers.image.version (both, or it drifts)
 docker/Dockerfile.sandbox                # Same two labels
@@ -125,57 +121,98 @@ context (the v9.22.13 bug: its body says "v9.24.0 is the next version on
 npm") or over-carry on a stale npm read, so auto-detect was removed
 entirely rather than patched again.
 
-### 2. Build Control Plane
+### 2. Build the local package
 
-`npm publish`'s `prepublishOnly` builds the Control Plane (`packages/control-plane`) automatically. Purple Lab (`web-app/`) was removed in 11.178.0.
-A leftover `web-app/` folder with no tracked file (an old build or local copy) makes `tests/min/pack-contents.sh` fail with "environment, not the product: web-app/ is an untracked local folder"; delete the folder and run again. A failure that names tracked files under `web-app/` is a product fault.
-
-### 3. Run Tests
+Use a clean checkout with its pinned dependencies already available. Set `REVIEW` to an empty private output directory outside the repository. See [temporary directory cleanup](tmp-cleanup.md) for transient files.
 
 ```bash
-bash -n autonomy/loki
-python3 -c "import ast, os; [ast.parse(open(f'autonomy/lib/{f}').read()) for f in os.listdir('autonomy/lib') if f.endswith('.py')]"
-python3 -c "import json; json.load(open('package.json')); print('JSON OK')"
+set -e
+(cd loki-ts && bun run build)
+(cd packages/control-plane/ui && bun run build)
+(cd packages/control-plane && bun run build:server)
+npm pack --offline --ignore-scripts --json --pack-destination "$REVIEW" >"$REVIEW/pack.json"
+package="$REVIEW/loki-mode-$(cat VERSION).tgz"
+shasum -a 256 "$package"
 ```
 
-### 3a. Pre-Publish Validation (MANDATORY)
+Inspect the manifest, binaries, CLI chunks, dashboard assets and server. Test the extracted archive under an isolated home. Check its version and help. Exercise the packaged Hub on loopback with a temporary identity. Verify health, refusal of unauthenticated access to private data and an authorized read. Stop only the instance created for this check. Test a clean installation separately where installs are allowed. Keep the developer's global CLI unchanged.
+
+The distribution workflow runs `prepublishOnly`, stamps the publishing commit into the manifest, packs on its runner and checks that archive. The public archive can differ from the one measured locally. Inspect its digest and contents separately.
+
+### 3. Gather evidence
 
 ```bash
-npm pack --dry-run 2>&1 | grep -E "packages/control-plane" > /dev/null || echo "FAIL: expected files missing"
-npm pack && npm install -g ./loki-mode-*.tgz
-loki --version
-loki dashboard --no-open
-hub="$(loki dashboard url)"
-curl -s "$hub/health" | grep -q "loki-control" && echo "PASS: the Control Plane answers" || echo "FAIL"
-curl -s -o /dev/null -w '%{http_code}\n' "$hub/v1/runs" | grep -q 401 && echo "PASS: /v1 refuses without the token" || echo "FAIL"
-curl -s -H "Authorization: Bearer $(cat ~/.loki/control/token)" "$hub/v1/runs" | python3 -c "import json,sys; json.load(sys.stdin)" 2>/dev/null && echo "PASS: API responds with the token" || echo "FAIL"
-loki control stop
-npm install -g loki-mode
-rm -f loki-mode-*.tgz
+bash scripts/release.sh --check-clean
+bash scripts/local-ci.sh --list
+bash scripts/local-ci.sh
+bash scripts/release.sh --check-false-verified
+bash scripts/release.sh --check-calibration
+bash scripts/release.sh --check-evidence --json --notes "$notes" --candidate-package "$package"
 ```
-If any check fails, do not release; fix the root cause first.
 
-Hub pages: when the release changes `packages/control-plane/ui` or adds a result a person reads, go through the ten rules in `docs/dev/ui-rule.md`, including the one that a person opens the page at both widths on the release build.
+Set `notes` to the reviewed file. Run each check to completion and inspect its own exit. The JSON command is read-only, reports all gates together and exits 4 on a hold. A newer incomplete attempt takes precedence over a previous pass. Keep the records private.
 
-Calibration gate (VERIFY-PLAN V1): when the release changes loki-ts/src/engine10/stages/verify.ts, loki-ts/src/engine10/stages/seal.ts, loki-ts/src/runner/repo_profile.ts, loki-ts/src/engine10/failures.ts, loki-ts/src/util/check_result.ts, loki-ts/src/engine10/closure.ts, loki-ts/src/engine10/proof_rerun.ts or loki-ts/src/util/mutation_proof.ts, run `cd benchmarks/h2h && bash run.sh --suite replay --configs loki-cal-merged,loki-cal-nofix,loki-cal-plant,loki-cal-inert --jobs 1 --timeout 1800 --out results/calibration-<version>.json` (no model, one case at a time, each started at a 1-minute load of 12 or below) and commit it. `scripts/release.sh --ship` refuses the release (SHIP_NO_CALIBRATION) when no calibration file was added or changed since the last tag, (SHIP_CALIBRATION_FEWER_RUNS) when it has fewer valid runs than the previous committed calibration file, and (SHIP_CALIBRATION_WORSE) when its `calibration.false_verified` is higher, or its `calibration.verifier_right` lower, than the previous file's. The first calibration file has no previous one, so only its presence is checked. `bash scripts/release.sh --check-calibration` runs the same check alone.
+| Check | Condition |
+| --- | --- |
+| Source and package | The clean revision, version and notes agree. Archive paths, bytes and required runtime files match the candidate. |
+| Suite | The full plan from `scripts/local-ci.sh --list` passed. `LOCAL_CI_ONLY` is useful for diagnosis. |
+| Known wrong changes | Use the release wrapper and inspect standing, thin, rule and generated groups. Read the named gaps separately. The test uses a stand-in model. |
+| Calibration | Changes to decision code require valid committed results after the relevant change. The reference is the preceding stable release. |
+| Predictions | `benchmarks/sets/PREDICTIONS.json` has complete thresholds declared before the measurements. |
+| Blind scores | Each required held-out set meets its committed bars. Readiness also requires zero wrong approvals. Inspect `checks.score.measurements` for each set. |
+| Real use | At least five distinct dated scenarios with valid outcomes and prices for this build. Failures and partial outcomes remain visible. |
 
-False VERIFIED set (GitHub issue 771): every `scripts/release.sh --ship` runs `tests/min/false-verified.sh` before its first write: known-wrong changes, one planted change per checker rule, every way to look finished in five languages (`tests/min/fixtures/fv-cheats.ts`) and the correct changes beside them, delivered by the stub provider through the real verify and seal path. No model call, no network, three to six minutes. No evidence list or file leaves it out. The one way round is `--without-false-verified-set "REASON"`: the record on this machine gets `exit=waived` with the reason. `bash scripts/release.sh --check-false-verified` runs it alone and records the result (commit, time, sentence, gaps) under `~/.loki-dev/release-evidence/false-verified/`; the result never goes in the notes. It refuses with SHIP_FALSE_VERIFIED (exit 4) when a wrong change that is not a named gap reads VERIFIED or ALREADY_SATISFIED, when one is held by a different rule than the one it targets, when a control is not VERIFIED, when any row is INVALID (a timeout, no receipt, no stub session, a patch that did not apply), or when a named gap starts being caught ("gap closed"). A "gap closed" refusal after a label fix is good news: move that row from `GAPS` to its held kind in the same change, so a later regression of that kind refuses. The known gaps (`FALSE-VERIFIED-GAPS:`) are printed on every path. There are three: G1 (whether an answer or a line means what was asked), G5 (whether every part of a task of several parts was done) and G6 (harm beside a right change that no test sees); each needs a reader, not a rule. A new reading of the last rule (`READINGS` in `loki-ts/src/util/label_gate.ts`), a new place that hands one in and a new place that writes the word VERIFIED turn a `guard:` row red until their wrong changes are written in `fv-cheats.ts`. A `cost:` row is a correct change that reads NOT PROVEN because nothing it brings can stand; they are counted on `FALSE-VERIFIED-COST:`. The set measures the label rules with lenient stand-ins for the model roles (line check MET, review PASS), so it does not measure how often real sessions catch the gap rows.
+If the decision rules change, commit the reviewed engine first. Run the public replay on its clean revision with the same
+repetitions as the previous release. Confirm the eight public snapshots are already available for offline work. Use the four
+scripted configurations together. Keep private evaluation inputs and real provider credentials separate.
 
-Evidence (GitHub issue 776): Release notes and the changelog never say how a release was checked: no test status, no evidence tag, no Evidence or Truth meter section (`scripts/release-notes.sh` refuses them). `--ship` keeps that record on this machine, in `~/.loki-dev/release-evidence/shipped/v<version>.txt`. For the candidate (HEAD) it has one line per kind, each "yes, on <commit> at <time>" or "not run on this candidate" (`--check-evidence --verbose` prints where each kind was read to stderr): `suite`, a full `bash scripts/local-ci.sh` run (LOCAL_CI_ONLY unset) that passed, recorded by local-ci under `~/.loki-dev/release-evidence/suite/`; `false-verified`, the newest record of the false VERIFIED set (`--ship` or `--check-false-verified`) under `~/.loki-dev/release-evidence/false-verified/`; `score`, a blind score in `~/.loki-dev/truth/scores/` (the truth meter's files); `real-run`, rows in the `lever.py userrun` ledger (`~/.loki-dev/db/user-runs.csv`) whose version is the version being shipped. A suite, false VERIFIED or score result counts only when it was recorded on a clean tree at a commit whose runtime files are identical to the candidate (the truth meter's comparison), so a later commit that changes no runtime file keeps it. The ledger records a version, not a commit: to count a real run of the candidate build, record it with `lever.py userrun --version <the version being shipped>`. `bash scripts/release.sh --check-evidence --notes <notes file>` prints the section. Refusing is opt-in: `--require-evidence suite,score,real-run` (any subset) makes `--ship` exit 4 with SHIP_EVIDENCE_MISSING when a named kind is not "yes" (real-run needs at least 5 rows, `LOKI_RELEASE_REAL_RUNS_MIN`). The false VERIFIED set is no kind of this list: `--ship` always runs it. Without the flag the list comes from `~/.loki-dev/release-require-evidence` (kinds separated by commas, spaces or lines, `#` comments); the file is absent today, so the section only reports, because suites run once at the end by founder order. An unknown kind refuses with SHIP_EVIDENCE_UNKNOWN.
+```bash
+version=$(cat VERSION)
+results_dir=benchmarks/h2h/results
+H2H_NO_AUTH_LINK=1 python3 -IB benchmarks/h2h/h2h.py --suite replay \
+  --configs loki-cal-merged,loki-cal-nofix,loki-cal-plant,loki-cal-inert \
+  --reps 1 --jobs 1 --out "$results_dir/calibration-$version.json"
+```
 
-### 4. Commit and land
+The example assumes one repetition. Confirm the prior count, the committed task list, every result and the measured engine
+revision before using it. The replay can fetch missing snapshots, so use an offline environment for an offline run. Commit
+only the reviewed result directly on its measured parent. Preserve both commits. A squash or rebase changes the measured
+identity. Rebuild the package and repeat all release gates at the final revision. A passing scripted replay measures label
+regression on known tasks. The separate blind and real-use requirements still apply.
 
-Stage files by name (never `git add -A` or `git add .`). A VERSION push to main publishes to npm under `latest` and `next` at once; the
-`publish-npm` job needs only `pack-npm` and never waits on Tests, Security Audit, nightly or the backstop.
-For a manual push (`git push origin main`), run the checks of "Before a ship, and beside it" first. GitHub Actions publishes
-npm, then creates the tag and GitHub Release, builds/pushes Docker (including `:latest`), and updates the Homebrew tap. Do not manually
-create tags.
+Default check records live under `~/.loki-dev/release-evidence`. Score files in `~/.loki-dev/truth/scores` identify `set`, `half` (`heldout`), the applicable `label_version`, `complete`, `counts`, `totals` and `cost_usd`. The `engine` identifies `sha`, `dirty: false`, `frozen_utc` and `package_sha256`. Freeze the score at or after the candidate commit. The private `~/.loki-dev/db/user-runs.csv` includes `date,version,scenario,verified,partial,failed,cost_usd,sha,package_sha256`. Dates are ISO calendar dates from the commit's UTC day to today. A repeated date and scenario is a duplicate. Keep other builds separate. Never relabel synthetic records as customer outcomes.
 
-Run the engine end-to-end check alone with `cd loki-ts && bun run test:engine10` (it runs `tests/min/engine10-e2e-stub.sh` through `scripts/local-ci.sh`).
+Check product pages against [the UI rules](ui-rule.md) and repeat the affected journeys, including refusals and recovery. The release script checks syntax, types, version consistency, notes and gitleaks. Additional workflows can be required through `LOKI_RELEASE_CI_WORKFLOWS`. Check their revisions, since `--check-ci` can use the parent when there is no completed run on the candidate.
 
-`release.sh --ship` requires no GitHub CI run by default: the gate is the false VERIFIED set, the short checks and one real run of the packed build ("Before a ship, and beside it"), and the full `bash scripts/local-ci.sh` runs on the released commit after the ship. To require one again, set LOKI_RELEASE_CI_WORKFLOWS to a comma list of workflow names; `--ship` then refuses with exit 6 (SHIP_CI_NOT_GREEN) unless the latest completed run of each on HEAD, or on its parent when HEAD has none, succeeded, and a gh error or a timeout (LOKI_RELEASE_CI_TIMEOUT_S, default 30) also refuses. `bash scripts/release.sh --check-ci` runs the same check alone.
+### Candidate custody before publication
 
-Before pushing the release commit, run `bash scripts/release.sh --check-clean`: it exits 1 naming any tracked file (for example a stamped `loki-ts/dist/loki.js.map`) the commit left modified; `--bump-only` prints the "stage these files:" list.
+This procedure requires a separate owner decision. Keep the candidate on hold without an approved scorer, explicit access to the chosen set and an authorized budget. Do not create a release tag to run an evaluation. The tagged `custody.py run` route still requires an actual release tag. A private candidate score cannot promote a label version or change the public C2 result.
+
+Use one custodian on one protected host with the same private home and independently retained records across checkouts. Both commands check reservations in `~/.loki-dev/truth/custody`. Local records cannot coordinate different machines, detect deleted history, authenticate the custodian to another operator or control an older copy of the tool. Stop if that continuity cannot be established.
+
+1. Finish and commit the counts, denominators and positive floors before opening any held-out set. Review the committed scorer, its measurement method and the package it must run. Freeze the clean untagged commit, archive and exact hashes. Keep the encrypted set, manifest, prediction file, spend ledger and results index committed. A new commit or package needs a new review. A spent set stays spent.
+2. Inspect `python3 -IB benchmarks/sets/custody.py candidate --help` for the required fields. Only the custodian supplies the private approval, an owner-only regular file `approve-<set>.json` in the custody directory. Require exactly `schema` set to `loki.candidate-custody/1`, `approved` set to true, `set`, `decision`, the full `commit`, `package_sha256`, repository-relative `scorer` and `scorer_sha256`. The tool never creates approval. Keep the key in its existing private location outside the checkout. The approval file represents local operator intent. It has no independent signature.
+3. A candidate attempt reserves both the set and the content before decryption. A failed or interrupted attempt consumes that opportunity. Keep the records even on refusal. Investigate an interrupted attempt and any private temporary files with the custodian. Never delete a marker to retry. The tagged route also records its use locally and preserves its existing same-decision retry rule only for tagged runs.
+4. The reviewed Python scorer runs from a private copy with a fresh home, no inherited credentials and no interactive output. It receives `HELDOUT_DIR`, `HELDOUT_COUNTS`, `CANDIDATE_PACKAGE`, `CANDIDATE_PACKAGE_SHA256` and `CANDIDATE_COMMIT`. Require the scorer to exercise the supplied bytes, verify the measured population and report only the declared counts and their `_of` totals, `set`, the matching `label_version` when declared, `sha`, `package_sha256`, `complete` and `cost_usd` in the counts file. This environment does not sandbox a process. Independently enforce access and network restrictions.
+5. Inspect the private score in `~/.loki-dev/truth/scores` with the original reservation and scorer status. A miss exits 1. A scorer failure keeps its nonzero exit. Exit 0 measures the committed bars. The release gate also requires zero wrong approvals. Older scores cannot stand in for this measurement. Preserve the exact package and the signed source of any claim separately. The aggregate release reader alone cannot verify who produced a score or whether the scorer exercised each case.
+
+Both evidence checks require the original file in `scores/candidate-<commit>-<set>.json`, the exact approval, both `spent-<digest>.json` reservations and the `complete-<set-digest>.json` record under `custody`. Completion binds the score bytes to the reservation. Digests use SHA-256 over the set name and sealed plaintext respectively. Keep the original owner-only files in place. A loose summary, moved record or missing completion cannot authorize release.
+
+For a historical tagged decision, the summary must name its `tag` and `decision` and match the local release tag on the measured commit. The local `main` branch must descend from that commit and contain the corresponding manifest fingerprint, spend entry and passing counts. These historical records are usable for count diagnostics. Package checks require the package digest in the public result itself. Legacy counts alone never recorded that digest.
+
+Reconcile the local spend record and all outcomes through a separate review without editing the measured commit. Resolve custody across operators and verify the origin of the release evidence before using this protocol outside a controlled rehearsal. No approval here permits publication, provider access or a change to the default label.
+
+### 4. Authorized release only
+
+Stage by name and keep the reviewed release commit on the expected branch. Run `bash scripts/release.sh --check-clean` again. The following command pushes to main and triggers publishing. It rechecks the committed version and local package without another bump.
+
+```bash
+bash scripts/release.sh --ship --notes "$notes" --candidate-package "$package"
+```
+
+An explicit legacy `--require-evidence` subset or a skipped wrong-change set is an exception. A waiver stays visible in private evidence and cannot turn the full decision green. Never substitute an exception for a normal release check.
+
+The workflow publishes to npm, creates the tag and GitHub release, builds images and updates other channels. Do not tag manually. Check the remote commit, tag, versions, digests and channel state. Keep website deployment, social announcements, merge enablement and production rollout under their own approvals.
 
 ### 5. Verify ALL Distribution Channels
 

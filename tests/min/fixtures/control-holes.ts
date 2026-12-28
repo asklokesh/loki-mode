@@ -66,10 +66,10 @@ const incidentStandIn = async () => ({
     git("commit", "-q", "--allow-empty", "-m", "paging");
     const sha = git("rev-parse", "HEAD"), at = new Date(Date.now() - 600_000), ids = { goal: null, work: null, run: null, session: null };
     const records = ship.shipRecordDir(dir);
-    const rec = ship.newRecord({ repo, change: "7", pr_url: `https://github.com/${repo}/pull/7`, branch: "loki/x", base: "main", title: "Paging", head: sha, run_id: null, ids, trace_id: null, targets: [], now: at });
+    const rec = ship.newRecord({ repo, change: "7", pr_url: `https://github.com/${repo}/pull/7`, branch: "loki/x", base: "main", title: "Paging", head: sha, run_id: null, ids, trace_id: null, targets: ["prod"], now: at });
     ship.writeRecord(records, { ...rec, state: "watching", merge_commit: sha });
     const { appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
-    appendShip(records, { id: newShipId(at), kind: "deploy", at: at.toISOString(), target: "prod", environment: "production", commit: sha, by: "suite", data: { now: { commit: sha, state: "live", healthy: true, url: null } } });
+    appendShip(records, { id: newShipId(at), kind: "deploy", at: at.toISOString(), target: "prod", environment: "production", commit: sha, by: "suite", data: { end: "accepted", rehearsal: false, now: { commit: sha, state: "live", healthy: true, url: null } } });
     const schema = await import(join(CP, "db/schema.ts"));
     g.db.insert(schema.localRepos).values({ sourceId: "00000000000000a1", realpath: dir, name: "inc", discoveredAt: at.toISOString() }).run();
   },
@@ -359,10 +359,13 @@ await leg("signals of one cause are one incident with one start", async () => {
     eq((await read())[0].incident.well.state, "not yet", "one of three resolved is not well");
     eq((await api(g, "POST", "/v1/signals", p, resolved.slice(1))).status, 200, "resolved taken");
     eq([(await read())[0].incident.well.state, via("%")], ["well", items], "well, nothing started");
-    // the queue only holds the start here: its run, which ended and was closed, is written as the index would hold it
-    const w = sql.query("select change_id c, org_id o from queue_items").get() as { c: string; o: string }, ended = new Date().toISOString();
-    g.db.insert(schema.runs).values({ sourceId: "00000000000000a1", runId: "e10-paging", orgId: w.o, changeId: w.c, endedAt: ended, partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0 }).run();
-    g.db.insert(schema.workIndex).values({ id: "w-paging", orgId: w.o, changeId: w.c, state: "closed", bucket: "history", proofLabel: "failed", title: "Paging", latestSource: "00000000000000a1", latestRun: "e10-paging", updatedAt: ended, stateSince: ended }).run();
+    // Complete the queued start and derive the closed item from the stopped run as a cold Hub does.
+    const w = sql.query("select id, change_id c, org_id o from queue_items").get() as { id: string; c: string; o: string }, ended = new Date().toISOString();
+    sql.query("update queue_items set state = 'done', finished_at = ?, updated_at = ? where id = ?").run(ended, ended, w.id);
+    g.db.insert(schema.runs).values({ sourceId: "00000000000000a1", runId: "e10-paging", orgId: w.o, changeId: w.c, startedBy: `queue:${w.id}`, endedAt: ended, verdict: "STOPPED", partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0, outputTokens: 0, lastSeq: 1, tampered: 0 }).run();
+    const { rebuildWork } = await import(join(CP, "server/work_index.ts"));
+    rebuildWork(g.db);
+    eq(sql.query("select state, bucket from work_index where change_id = ?").get(w.c), { state: "closed", bucket: "history" }, "the repair ended before the new signal");
     await Bun.sleep(5); // the next signal is of a later moment
     await send("paging breaks");
     const back = (await read())[0];

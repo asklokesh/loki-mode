@@ -1,6 +1,7 @@
 // The door to a running app: Open your app, Put it in staging, Put it live, Take back staging or live, from the server's repo.door (GET /v1/ship/history). New file: Live, a finished
 // run's page and a finished goal all show the same door, and Goals.tsx held a private copy. A put button first shows the plan (GET /v1/ship/plan) with how its
 // provider was tried; the yes sends that plan's digest, and a plan that changed meanwhile is shown again. Buttons exist only for what the server listed.
+import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
 import { href } from "../lib/router";
 import { useEffect, useState } from "react";
 import { doAction, getShipHistory, HttpError, type AppDoor as DoorOf, type NeedAction, type PlanView, type ShipPlanAnswer } from "../api";
@@ -26,7 +27,6 @@ export function appHref(url: string | null | undefined): string | null {
   return onThisComputer(url) && ["127.0.0.1", "localhost", "[::1]"].includes(globalThis.location?.hostname ?? "") ? url! : null;
 }
 export const localSay = (url: string): string => `It answers at ${url} on the computer that runs this Hub. Open the Hub there to open it.`;
-const PLAN_CHANGED = "The plan changed since you looked. Read it again.";
 
 /** The line beside a plan: how its provider was tried before. "not run" says so; it is never worded as a pass. */
 export const triedLine = (t: PlanView["tried"]): string => {
@@ -70,32 +70,40 @@ export const Told = ({ said }: { said: { t: string; bad: boolean } | null }) => 
 /** One put button: press reads the plan, the yes sends its digest. Production also asks for the word. A yes that could not work is not offered: the plan says what is
  *  missing, with the button for that step when a person can take it here. */
 function Put({ repo, target, a, onDone, environment = (typeof a.body?.["environment"] === "string" ? a.body["environment"] : ENV_OF[a.id]) ?? "staging" }: { repo: string; target: string; a: NeedAction; onDone: () => void; environment?: string }) {
-  const [plan, setPlan] = useState<ShipPlanAnswer | null>(null), [typed, setTyped] = useState(""), [again, setAgain] = useState(false);
+  const [plan, setPlan] = useState<ShipPlanAnswer | null>(null), [typed, setTyped] = useState("");
   const read = useAct(), send = useAct(onDone), phone = usePhone();
-  const look = (): void => void read.act(async () => { setPlan(await planDeploy(repo, target, environment)); setTyped(""); return ""; });
-  const needsWord = a.ask.some((f) => f.name === "confirm"), can = !!plan && plan.plans.length > 0 && plan.plans.every((p) => p.ok && !p.unsupported && !p.there && !(p.blocked ?? []).length), ready = can && (!needsWord || typed === environment), step = plan?.plans[0]?.next ?? null;
+  const look = (): void => void read.act(async () => { setTyped(""); setPlan(null); setPlan(await planDeploy(repo, target, environment)); return ""; });
+  const row = plan?.plans[0], matches = !!row && plan?.plans.length === 1 && row.target === target && row.environment === environment && !!row.commit && !!plan.digest;
+  const may = matches && plan?.can_decide === true, step = may ? row.next : null;
+  const needsWord = environment === "production" || a.ask.some((f) => f.name === "confirm");
+  const can = may && row.ok && !row.unsupported && !row.there && !row.next && !(row.blocked ?? []).length;
+  const ready = can && !read.busy && !send.busy && (!needsWord || typed === environment);
   const yes = (): void => {
     if (!plan || !ready) return;
     void send.act(async () => {
       try { const r = await moveDeploy({ repo, target, environment, digest: plan.digest, ...(needsWord ? { confirm: typed } : {}) }); setPlan(null); return r.say || "Done."; } catch (e) {
-        if (e instanceof HttpError && e.code === "plan_changed") { setAgain(true); setPlan(await planDeploy(repo, target, environment)); throw new Error(PLAN_CHANGED); }
+        if (e instanceof HttpError && ["plan_changed", "plan_blocked", "outcome_unknown"].includes(e.code ?? "")) {
+          setTyped(""); setPlan(null);
+          if (e.code === "plan_changed") setPlan(await planDeploy(repo, target, environment));
+          if (e.code === "outcome_unknown") onDone();
+        }
         throw e;
       }
     });
   };
   return (
     <div data-testid="put">
-      <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} aria-expanded={!!plan} onClick={() => (plan ? setPlan(null) : look())}>{a.label}</Button></div>
+      <div className={phone ? "lk-field" : "lk-line"}><Button full={phone} busy={read.busy} disabled={send.busy} aria-expanded={!!plan} onClick={() => (plan ? setPlan(null) : look())}>{a.label}</Button></div>
       {plan ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); yes(); }}>
-          {again ? <Note>{PLAN_CHANGED}</Note> : null}
           <p>This is what would change in {environment}. Nothing is changed until you say yes.</p>
           <PlanText plans={plan.plans} environment={environment} />
+          {row && !matches ? <Note tone="bad">The plan does not identify one build for {target} in {environment}. Read it again.</Note> : !plan.can_decide ? <Note>Only the owner of this Hub can move a build here.</Note> : null}
           {needsWord && can ? <TextField label={`Type ${environment} to confirm`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
           <div className="lk-line">{can ? <Button type="submit" kind="main" busy={send.busy} disabled={!ready}>{`Yes, ${a.label.toLowerCase()}`}</Button> : null}<Button onClick={() => setPlan(null)}>{can ? "Cancel" : "Close"}</Button></div>
         </form>
       ) : null}
-      {plan && step === "yes" ? <SayYes repo={repo} target={target} commit={plan.plans[0]!.commit} onDone={look} /> : null}
+      {row && step === "yes" && environment === "production" ? <SayYes key={row.commit} repo={repo} target={target} commit={row.commit} onDone={look} /> : null}
       {plan && (step === "preview" || step === "staging") ? <Put repo={repo} target={target} environment={step} a={{ ...a, id: "put_staging", label: FIRST[step], ask: [], primary: false }} onDone={() => { onDone(); look(); }} /> : null}
       <Told said={read.said?.bad ? read.said : null} />
       <Told said={send.said} />
@@ -107,13 +115,13 @@ function Put({ repo, target, a, onDone, environment = (typeof a.body?.["environm
 function Back({ a, onDone }: { a: NeedAction; onDone: () => void }) {
   const [open, setOpen] = useState(false), [asked, setAsked] = useState<Record<string, string>>({});
   const { busy, said, act } = useAct(onDone), phone = usePhone();
-  const ready = a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
+  const ready = a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "") && (a.body?.["environment"] !== "production" || asked["confirm"] === "production");
   return (
     <div data-testid="back">
       <div className={phone ? "lk-field" : "lk-line"}><Button kind="harm" aria-expanded={open} onClick={() => setOpen(!open)}>{a.label}</Button></div>
       {open ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); if (ready) void act(() => doAction(a, asked)).then((ok) => { if (ok) setOpen(false); }); }}>
-          <p>{a.confirm ?? "This takes the last deploy back, code and data."}</p>
+          <p>{a.confirm ?? rollbackPrompt()}</p>
           {a.ask.map((f) => <TextField key={f.name} label={f.label} kind={f.name === "confirm" ? "code" : "text"} required={f.required} value={asked[f.name] ?? ""} onChange={(e) => setAsked({ ...asked, [f.name]: e.target.value })} autoComplete="off" />)}
           <div className="lk-line"><Button type="submit" kind="harm" busy={busy} disabled={!ready}>{a.label}</Button><Button onClick={() => setOpen(false)}>Cancel</Button></div>
         </form>
@@ -123,7 +131,7 @@ function Back({ a, onDone }: { a: NeedAction; onDone: () => void }) {
   );
 }
 
-export const NOT_THIS = "This is the app as it is on the main copy, not this change. The change is in it once it is merged.";
+export const NOT_THIS = "These controls are for the app, not this change. Check the build in each environment to see what is running.";
 /** The running address: on a phone it is written out to read and copy, and the link is a full-width button. */
 function Address({ at, label }: { at: string; label?: string }) {
   const phone = usePhone();
@@ -140,7 +148,10 @@ export function DoorActions({ repo, door, onDone = () => undefined }: { repo: st
   const instead = [...new Set(door.actions.map((a) => a.instead).filter((x): x is string => !!x))];
   return (
     <div className="lk-door" data-testid="door-actions">
-      {door.actions.filter((a) => !a.instead).map((a) => (ENV_OF[a.id] ? <Put key={a.id} repo={repo} target={door.target} a={a} onDone={onDone} /> : a.id === "take_back" ? <Back key={a.label} a={a} onDone={onDone} /> : null))}
+      {door.actions.filter((a) => !a.instead).map((a) => {
+        const key = `${repo}/${door.target}/${a.id}/${String(a.body?.["environment"] ?? a.label)}`;
+        return ENV_OF[a.id] ? <Put key={key} repo={repo} target={door.target} a={a} onDone={onDone} /> : a.id === "take_back" ? <Back key={key} a={a} onDone={onDone} /> : null;
+      })}
       {instead.map((x) => <p key={x} className="lk-f2 lk-sm">{x}</p>)}
     </div>
   );

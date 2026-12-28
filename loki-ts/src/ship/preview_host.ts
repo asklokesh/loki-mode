@@ -1,6 +1,7 @@
 // Where a preview runs. The app of one commit is started from a clean copy with services of its own (startFresh), and a loopback-only proxy in front of it
 // adds the Point script to html answers. New file: nothing owned a place where a preview runs.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, createServer as createTcp } from "node:net";
@@ -11,8 +12,10 @@ import { PROOF_HELPER, PROOF_HELPER_SH } from "../engine10/proof_rerun.ts";
 import { databaseHostsOf } from "../features/app_safety.ts";
 import type { CheckResult } from "../runner/box/conformance.ts";
 import { plainTestEnv } from "../util/check_result.ts";
+import { safeGit } from "../util/safe_git.ts";
 import { NO_PG, PG_NAMES } from "./database.ts";
 import { POINT_SCRIPT, readPoint, type Point } from "./point.ts";
+import type { TargetSpec } from "./targets.ts";
 
 export interface PreviewHost { name: string; front(appAddress: string, port: number): Promise<{ address: string; stop(): Promise<void> }> }
 export type OnPoint = (p: Point) => Promise<{ ok: boolean; say: string }>;
@@ -160,6 +163,81 @@ function seeded(dir: string, env: Record<string, string>): string {
 }
 
 export type CleanStart = { url: string; data: string; pid: number | null; stop(): void } | { why: string };
+
+/** Trusted, operator-pinned HTTP fixture and checks only. Node permissions reduce ambient access. They are not an untrusted-code sandbox.
+ *  No app server is started. Each pass gets an empty directory, a local Request handler and an in-process fetch that cannot address the deployed app. */
+const REPLAY_WRITE = String.raw`
+import { writeSync } from "node:fs";
+if (!process.allowedNodeEnvironmentFlags.has("--allow-net") || !process.permission ||
+    ["net", "child", "worker", "addons", "fs.read", "fs.write"].some(k => process.permission.has(k))) process.exit(3);
+const { default: serve } = await import("./handler.mjs");
+if (typeof serve !== "function") process.exit(3);
+const routes = new Set(JSON.parse(process.env.ROUTES));
+const dropped = process.env.DROP === "1";
+let writes = 0, denied = 0, pending = 0, refused = false;
+process.on("exit", () => writeSync(1, "\n" + JSON.stringify({writes, denied, pending, refused, left: routes.size})));
+const declared = new Set(routes);
+globalThis.fetch = async (input, init) => {
+  const r = new Request(input, init);
+  const u = new URL(r.url), route = r.method + " " + u.pathname;
+  const write = !["GET", "HEAD", "OPTIONS"].includes(r.method);
+  if (u.origin !== process.env.APP_URL || (write && !declared.has(route))) {
+    refused = true;
+    throw Error("outside this fixture");
+  }
+  if (write && dropped) { denied++; return new Response(null, {status: 404}); }
+  pending++;
+  const response = await serve(r);
+  if (!(response instanceof Response)) throw Error("no Response");
+  if (write && response.ok) { writes++; routes.delete(route); }
+  pending--;
+  return response;
+};
+await import("./check.mjs");
+`;
+
+export interface WriteLine { n: number; state: "shown" | "failed" | "unknown"; writes: number; reason: string; check: string }
+
+/** The same approved check twice. The second pass must see a refused write and fail. Neither pass takes a URL, a credential or a working copy. */
+export function replayWrite(repo: string, commit: string, approved: NonNullable<TargetSpec["preview_writes"]>, script: string, expected: string, n: number, routes: string[], until: number): WriteLine {
+  const hash = (s: string): string => createHash("sha256").update(s).digest("hex");
+  const check = hash(script);
+  const unknown = (reason: string): WriteLine => ({ n, check, state: "unknown", writes: 0, reason });
+  const node = typeof Bun === "undefined" ? process.execPath : Bun.which("node");
+  if (!node || check !== expected || !approved.checks.includes(check)) return unknown("Node or the approved check is missing");
+  if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit) || !routes.length || !routes.every((route) => /^(POST|PUT|PATCH|DELETE) \/[^?#\s]*$/.test(route))) return unknown("the commit or write routes are not supported");
+  try {
+    const handler = safeGit(repo, ["cat-file", "blob", `${commit}:${approved.handler}`], { maxBuffer: 1_048_576 });
+    if (hash(handler) !== approved.sha256) return unknown("the fixture changed since it was approved");
+    const run = (drop: boolean) => {
+      const remaining = until - Date.now();
+      if (remaining < 1) return null;
+      const cwd = mkdtempSync(join(realpathSync(tmpdir()), "loki-preview-write-"));
+      try {
+        writeFileSync(join(cwd, "handler.mjs"), handler, { mode: 0o600 });
+        writeFileSync(join(cwd, "check.mjs"), script, { mode: 0o600 });
+        const p = spawnSync(node, ["--permission", `--allow-fs-read=${cwd}`, `--allow-fs-write=${cwd}`, "--input-type=module", "-e", REPLAY_WRITE], {
+          cwd, env: { HOME: cwd, TMPDIR: cwd, APP_URL: "http://preview.invalid", RECORD_DIR: cwd, DROP: drop ? "1" : "0", ROUTES: JSON.stringify(routes) },
+          encoding: "utf8", timeout: Math.min(15_000, remaining), killSignal: "SIGKILL", maxBuffer: 1_048_576, stdio: ["ignore", "pipe", "ignore"],
+        });
+        if (p.error || (p.status !== 0 && p.status !== 1)) return null;
+        const r = JSON.parse(p.stdout.trim().split("\n").at(-1)!) as { refused: boolean; pending: number; writes: number; denied: number; left: number };
+        return r.refused === false && r.pending === 0 ? { ...r, exit: p.status } : null;
+      } finally {
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    };
+    const test = run(false);
+    if (!test) return unknown("the restricted check could not run to completion");
+    if (test.exit !== 0) return { n, check, state: "failed", writes: test.writes, reason: "the approved check failed on the isolated fixture" };
+    if (!test.writes || test.left) return unknown("the check did not exercise every declared write");
+    const control = run(true);
+    if (!control || control.exit !== 1 || !control.denied) return unknown("the check did not fail when the writes were refused");
+    return { n, check, state: "shown", writes: test.writes, reason: "the approved check passed and failed when writes were refused" };
+  } catch {
+    return unknown("the approved fixture, runner or result was unavailable");
+  }
+}
 
 /** The app of one commit, from a clean copy, with services of its own and no key. Everything it makes is under one folder, which stop removes. */
 export async function cleanStart(repo: string, commit: string, signal?: AbortSignal): Promise<CleanStart> {

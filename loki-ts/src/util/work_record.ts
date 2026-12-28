@@ -8,6 +8,7 @@ import { basename, join } from "node:path";
 import { canonicalIssueRef, changeIdFor, fold, questionOf, readEvents } from "../engine10/events.ts";
 import { FIX_RUN_HEAD } from "../engine10/sizing.ts"; import { ISSUE_CONTEXT_HEAD } from "../engine10/fetch_issue.ts";
 import { readReceiptJson, readRunResult, RESULT_FILE, runEndedOf, runResultOf, type LeftItem, type RunEnded } from "../engine10/hold_labels.ts";
+import { receiptDollars } from "./child_ledger.ts";
 import type { EventEnvelope } from "../engine10/types.ts";
 import { readShip, standings, type Standing } from "../ship/ledger.ts";
 import { redactEventData } from "./redact.ts";
@@ -117,7 +118,9 @@ export const movedOn = (a: WorkAttempt, pr: WorkPr | null): boolean => !!pr && p
 /** What this work has cost so far, for the start line; null before the first run. */
 export function spentSay(w: WorkRecord): string | null {
   const n = w.attempts.length, un = w.cost.unmeasured; if (!n) return null;
-  const usd = un === n ? "cost not measured" : `$${w.cost.usd.toFixed(2)}${un ? ` (the cost of ${un} not measured)` : ""}`;
+  const known = w.cost.usd;
+  const usd = un === 0 ? `$${known.toFixed(2)}` : known === 0 ? "cost not measured" :
+    `at least $${known.toLocaleString("en-US", { useGrouping: false, minimumFractionDigits: 2, maximumFractionDigits: 8, roundingMode: "floor" })} (${un} ${un === 1 ? "run" : "runs"} without a full price)`;
   return `This ${w.kind === "issue" ? "issue" : "goal"} so far: ${n} run${n === 1 ? "" : "s"}, ${usd}`;
 }
 /** The open items a run of Loki can work on: not what only a person can settle, and not what could not be read yet. */
@@ -186,9 +189,11 @@ export function workOf(ref: WorkRef, runs: readonly RunSource[], outcomes: Reado
     const receipt = readReceiptJson(join(s.folder, "receipt.json")), run_id = s.run_id ?? ev[0]!.run ?? basename(s.folder), intake = ev.findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data, end = ev.findLast((e) => e.type === "run.completed");
     const res = readRunResult(s.folder, run_id) ?? runResultOf({ runId: run_id, events: ev, receipt }), ended = runEndedOf(ev), pr_url = res.pr_url ?? readPublished(s.folder)?.url ?? null;
     const branch = s.branch ?? str(ev.find((e) => e.type === "run.started")?.data["branch"]);
-    w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.label === "ALREADY_SATISFIED" ? res.label : ended === "stopped" ? res.verdict : res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: res.cost_usd,
+    const { costUsd, partial } = receiptDollars(receipt?.["cost"] ?? { usd: res.cost_usd });
+    w.attempts.push({ run_id, started_at: s.started_at ?? ev[0]!.ts, ended_at: s.ended_at ?? end?.ts ?? null, ended, verdict: res.label === "ALREADY_SATISFIED" ? res.label : ended === "stopped" ? res.verdict : res.verdict ?? str(end?.data["verdict"]), folder: s.folder, checkout: s.checkout ?? null, branch, settled: fold(ev).completed, usd: costUsd,
       ...(res.label === "ALREADY_SATISFIED" ? { there: { base: str(receipt?.["base_sha"]), target: str((intake?.["pr_base"] as { target?: unknown } | undefined)?.target), tested: Array.isArray(receipt?.["checks"]) && (receipt["checks"] as { result?: unknown }[]).some((c) => c?.result === "pass") || (receipt?.["proof_rerun"] as { exit?: unknown } | null | undefined)?.exit === 0 } } : {}) });
-    if (res.cost_usd === null) w.cost.unmeasured++; else w.cost.usd += res.cost_usd;
+    if (costUsd === null) w.cost.unmeasured++;
+    w.cost.usd += costUsd ?? partial?.usd ?? 0;
     w.title = str(intake?.["title"]) ?? w.title; if (intake) w.asked_sha256 = str(intake["asked_sha256"]); w.branch = branch ?? w.branch;
     if (pr_url) { const o = outcomes.get(run_id) ?? null; w.outcome = o; w.pr = { url: pr_url, state: o?.state ?? null, head: o?.final_head ?? null, run_id, merged_at: o?.merged_at ?? null, read_at: o?.read_at ?? null }; }
     if (ended !== "finished") continue;

@@ -6,7 +6,7 @@ import { basename, extname, join } from "node:path";
 import type { CapturedCase, Runtime } from "./capture.ts";
 import type { Captured } from "./record.ts";
 import { difference, PY_CALLS, replay } from "./replay.ts";
-import { newPath, oldPath, type Slice, switchVariable } from "./slices.ts";
+import { newPath, oldPath, programRunner, type Slice, switchVariable } from "./slices.ts";
 import { commitPaths, git, withCheckout } from "./tree.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
 
@@ -14,12 +14,12 @@ import { escapeRegex } from "../util/regex_escape.ts";
 export const TESTS_DIR = "loki_transform";
 export const testsPath = (slice: Pick<Slice, "id">): string => `${TESTS_DIR}/${slice.id}`;
 
-const note = (slice: Slice, mark: string): string =>
+const note = (slice: Pick<Slice, "id">, mark: string): string =>
   `${mark} Written by Loki: runs the new code when ${switchVariable(slice)} is "new", else the old code beside this file.`;
 
 /** The switch for one old file. The old side runs in the same process where the language allows it, so $0, arguments and input stay what they were.
  *  Whether the switch is invisible is never assumed: the recorded tests are run through it before any new code is asked for. */
-export function switchText(slice: Slice, file: string, old: string): string {
+export function switchText(slice: Pick<Slice, "id" | "kind" | "twin" | "runner">, file: string, old: string): string {
   const v = switchVariable(slice);
   const first = old.split("\n")[0]!;
   const name = basename(file, extname(file));
@@ -88,7 +88,7 @@ if [ "\${${v}:-}" = new ]; then exec "\${loki_here}/${next}" "$@"; fi
 
 /** The test runs in a process of its own: another test of the repository may have loaded the same module on the other side already.
  *  A call slice's test calls its functions. A command slice's test runs its program, always on the new side, and fails when the new program is missing or not executable. */
-const testText = (slice: Slice): string => {
+const testText = (slice: Pick<Slice, "id" | "kind" | "twin" | "runner" | "files">): string => {
   const v = switchVariable(slice);
   const run = slice.kind === "call"
     ? `"--check", os.path.join(HERE, "cases.jsonl")]`
@@ -113,9 +113,34 @@ class Behaviour(unittest.TestCase):
         run = [sys.executable, os.path.join(os.path.dirname(HERE), "py_calls.py"), "--root", ROOT, ${run}
         found = subprocess.Popen(run, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         text = found.communicate()[0].decode("utf-8", "replace")
-        self.assertEqual(0, found.returncode, text)
+        self.assertEqual(found.returncode, 0, text)
 `;
 };
+
+/** The recorded test drives a replacement executable through its original switch.
+ * Treat the new path as the subject, never as a fixture, only when the complete
+ * generated command test, dispatcher and comparison program still match. */
+export function recordedProgram(path: string, added: string, read: (path: string) => string | null): boolean {
+  const id = /^loki_transform\/([a-z][a-z0-9_]*)\/test_behaviour\.py$/.exec(path)?.[1];
+  const relative = (p: string) => p.split("/").every((n) => /^[\w.-]+$/.test(n) && n !== "." && n !== ".." && n !== ".git");
+  if (!id || !added.endsWith("__new") || !relative(added)) return false;
+  const test = read(path), file = test?.split("\n")[1], runner = /"--runner", "(sh|bash|python|perl|ruby|node)"/.exec(test ?? "")?.[1];
+  if (!test || !file || !relative(file) || !runner) return false;
+  const expected = programRunner(file, "");
+  if (runner !== expected && !(expected === "sh" && runner === "bash")) return false;
+  const part = { id, kind: "command" as const, files: [file], runner };
+  const slice = newPath(part, file) === added ? part : { ...part, twin: true as const };
+  if (newPath(slice, file) !== added || testText(slice) !== test) return false;
+  const old = read(oldPath(file)), cases = read(`${testsPath(slice)}/cases.jsonl`);
+  if (old === null || programRunner(file, old) !== runner || read(file) !== switchText(slice, file, old) || !cases?.trim()) return false;
+  try {
+    return read(`${TESTS_DIR}/py_calls.py`) === readFileSync(PY_CALLS, "utf8") &&
+      cases.trim().split("\n").every(line => {
+        const c = JSON.parse(line);
+        return !c.entry && Array.isArray(c.args) && Number.isInteger(c.want?.exit);
+      });
+  } catch { return false; }
+}
 
 /** Whether a slice's recorded test (testText) hands the new code an input that `task` does not write: one value of a recorded call or run (an argument, the standard input, a file)
  *  that stands nowhere in it. The inputs are in the file of cases, not in the test's text, so the readers of a test's text cannot see them. False for any other test. */

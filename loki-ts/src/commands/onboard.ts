@@ -17,7 +17,7 @@ export function onboardYaml(): string {
   return [
     "# Loki settings for this repository. Schema: https://autonomi.dev/schemas/loki-yaml.schema.json",
     "knowledge:",
-    "  write: true        # what a run learns comes as a small pull request of its own, one new file under .loki-knowledge/runs/; without this it stays on the machine that ran it",
+    "  write: true        # opt in to separate pull requests for checked facts and eligible notes under .loki-knowledge/",
     "receipts:",
     "  pr_comment: true   # one comment per run on its pull request with the signed receipt; its summary shows cost only on a private repository (the signed envelope includes it)",
     "  trusted_keys: []   # public keys from `loki keys export` whose receipts count as verified; add them by reviewed pull request",

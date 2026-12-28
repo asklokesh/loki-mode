@@ -285,7 +285,7 @@ CR="$T/capped"; FIX="$ROOT/tests/min/fixtures/e2e"; CTOK="cap-suite-$$-$RANDOM"
 cp -R "$FIX/repo" "$CR"; git -C "$CR" init -q -b main; git -C "$CR" config user.name cap; git -C "$CR" config user.email cap@example.invalid
 git -C "$CR" add calc.ts calc.test.ts bunfig.toml; git -C "$CR" commit -q -m base; git -C "$CR" remote add origin https://github.com/acme/capped.git
 (cd "$T/audit" && exec env LOKI_CONTROL_TOKEN="$CTOK" LOKI_CONTROL_DB="$T/audit/hub.db" PORT=0 bun "$CP/src/server/serve.ts" >"$T/audit/hub.log" 2>&1) & cap_pid=$!
-trap 'kill "$cap_pid" 2>/dev/null; _min_cleanup' EXIT
+trap '_min_signal_job "$cap_pid"; _min_cleanup' EXIT
 i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$T/audit/hub.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
 CURL="$(sed -n 's/^loki-control listening on \(http:[^ ]*\)/\1/p' "$T/audit/hub.log" | head -1 | sed 's:/*$::')"
 cap_run() { (cd "$CR" && env LOKI_CONTROL=1 LOKI_CONTROL_AUTOSTART=0 LOKI_CONTROL_URL="$CURL" LOKI_CONTROL_TOKEN="$CTOK" LOKI_ACTOR=mia LOKI_CLAUDE_CLI="$FIX/bin/claude" LOKI_E10_INVOKER=cli \
@@ -299,7 +299,7 @@ i=0; while [ $i -lt 50 ] && ! curl -s -H "authorization: Bearer $CTOK" "$CURL/v1
 ce="$(env LOKI_CONTROL=0 LOKI_CONTROL_URL="$CURL" LOKI_CONTROL_TOKEN="$CTOK" bash "$ROOT/autonomy/loki" audit export 2>&1 | grep '"action":"run.start"')"
 [ "$c1" = 200 ] && grep -q '"actor":"mia"' <<< "$ce" && grep -q '"session":"ci"' <<< "$ce" && grep -q '"trigger":"ci"' <<< "$ce" && grep -q '"login_kind":"subscription"' <<< "$ce" \
     && ok "raised, the run goes, and loki audit export names who started it, how, and the kind of login" || bad "raised: put $c1: $ce / $(tail -c 300 <<< "$co")"
-kill "$cap_pid" 2>/dev/null; wait "$cap_pid" 2>/dev/null; trap _min_cleanup EXIT
+_min_signal_job "$cap_pid"; wait "$cap_pid" 2>/dev/null; trap _min_cleanup EXIT
 
 # ---- Loki Hub server routes (/v1/work, /v1/runners, checks, merge): driver tests/min/fixtures/control-hub.ts, in-process, scratch git repos ----
 echo "TEST: control plane Hub routes (work grouping, hidden rule, checks and diff, merge, runners, tenancy)"
@@ -338,7 +338,7 @@ QD="$T/queue2"; mkdir -p "$QD"
 # Every Hub asks for its token now, on this machine too: the servers, the workers, curl and the proxy below all use this one (a 401 anywhere turns the proofs red).
 QTOK="queue-suite-$$-$RANDOM$RANDOM"
 qpids=(); hpids=()
-trap 'for p in "${qpids[@]:0:2}"; do kill "$p" 2>/dev/null; done; _min_cleanup' EXIT
+trap 'for p in "${qpids[@]:0:2}"; do _min_signal_job "$p"; done; _min_cleanup' EXIT
 qserve() { (cd "$QD" && exec env LOKI_CONTROL_TOKEN="$QTOK" LOKI_QUEUE=control LOKI_CONTROL_DB="$QD/control.db" PORT=0 LOKI_QUEUE_MAX_ACTIVE=3 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
     bun "$CP/src/server/serve.ts" >"$QD/$1.log" 2>&1) & qpids+=("$!"); }
 qurl() { local i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$QD/$1.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
@@ -396,7 +396,7 @@ PY
         *) bad "two-process proof: $verdict" ;;
     esac
 fi
-for p in "${qpids[@]:0:2}"; do kill "$p" 2>/dev/null; wait "$p" 2>/dev/null; done # the two servers; the workers were waited for above
+for p in "${qpids[@]:0:2}"; do _min_signal_job "$p"; wait "$p" 2>/dev/null; done # the two servers; the workers were waited for above
 trap _min_cleanup EXIT
 
 # The same rule at the store, where the race window is widest: four processes lease and finish 400 items as fast as they can on one file with a
@@ -462,7 +462,7 @@ fi
 #    killed with every process (server and workers) mid-way and continues when they are started again. Read back from the store.
 echo "TEST: campaigns across processes (kill the client half way, two clients at once, kill every process and restart)"
 KD="$T/camp"; mkdir -p "$KD"; kpids=()
-trap 'for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; done; _min_cleanup' EXIT
+trap 'for p in "${kpids[@]}"; do _min_signal_job "$p" KILL; done; _min_cleanup' EXIT
 kserve() { (cd "$KD" && exec env LOKI_CONTROL_TOKEN="$QTOK" LOKI_QUEUE=control LOKI_CONTROL_DB="$KD/control.db" PORT="${2:-0}" LOKI_QUEUE_MAX_ACTIVE=4 LOKI_QUEUE_MAX_ACTIVE_PER_REPO=2 \
     bun "$CP/src/server/serve.ts" >"$KD/$1.log" 2>&1) & kpids+=("$!"); KSRV="$!"; }
 kurl() { local i=0; while [ $i -lt 100 ] && ! grep -q 'listening on' "$KD/$1.log" 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
@@ -491,7 +491,7 @@ PY
     for r in b1 b2 b3; do for n in $(seq 1 1000); do echo "acme/$r#$n"; done; done > "$KD/big.txt"
     kcli "$PX" create big --file "$KD/big.txt" --concurrency 4 >"$KD/cut.log" 2>&1 & cutpid=$!; kpids+=("$cutpid")
     i=0; while [ $i -lt 200 ] && [ "$(kq "select count(*) from campaign_items" 2>/dev/null || echo 0)" -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
-    kill -9 "$cutpid" 2>/dev/null; wait "$cutpid" 2>/dev/null
+    _min_signal_job "$cutpid" KILL; wait "$cutpid" 2>/dev/null; kpids=("${kpids[@]:0:2}")
     cut_items="$(kq "select count(*) from campaign_items")"; cut_sealed="$(kq "select coalesce(max(sealed), -1) from campaigns")"
     kcli "$KU" start big >"$KD/start-cut.log" 2>&1; start_cut_rc=$?
     kcli "$KU" create big --file "$KD/big.txt" --concurrency 4 >"$KD/c1.log" 2>&1 & p1=$!
@@ -514,9 +514,10 @@ PY
         LOKI_CONTROL_TOKEN="$QTOK" B2_WORKER_LEASE_SEC=10 bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$1" "$KD/$r" "$KD/ran-$r.txt" "$KD/stop" >>"$KD/w-$r.log" 2>&1 & kpids+=("$!"); done; }
     kwork "$KU"
     i=0; while [ $i -lt 300 ] && [ "$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")" -lt 12 ]; do sleep 0.05; i=$((i + 1)); done
-    for p in "${kpids[@]: -3}"; do kill -9 "$p" 2>/dev/null; wait "$p" 2>/dev/null; done # the workers first, then one more takes an item and dies with the server, so something is always held at the kill
+    for p in "${kpids[@]: -3}"; do _min_signal_job "$p" KILL; wait "$p" 2>/dev/null; done # the workers first, then one more takes an item and dies with the server, so something is always held at the kill
     curl -s -o /dev/null -X POST -H "authorization: Bearer $QTOK" -H 'content-type: application/json' --data '{"owner":"killed","lease_seconds":10}' "$KU/v1/queue/lease"
-    for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; done; for p in "${kpids[@]}"; do wait "$p" 2>/dev/null; done; kpids=()
+    kpids=("${kpids[@]:0:2}") # only the server and proxy are still active
+    for p in "${kpids[@]}"; do _min_signal_job "$p" KILL; done; for p in "${kpids[@]}"; do wait "$p" 2>/dev/null; done; kpids=()
     at_kill="$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")"
     held="$(kq "select count(*) from queue_items where state = 'leased'")"
     kserve s2; KU2="$(kurl s2)"
@@ -543,7 +544,7 @@ PY
     echo "  killed with $at_kill of 60 done; after restart: $rv"
     case "$rv" in OK\ *) ok "kill every process mid-campaign ($at_kill of 60 done), start server and workers again: the campaign finishes, all 60 done, only items held at the kill ran twice" ;; *) bad "restart: $rv" ;; esac
 fi
-for p in "${kpids[@]}"; do kill -9 "$p" 2>/dev/null; wait "$p" 2>/dev/null; done
+for p in "${kpids[@]}"; do _min_signal_job "$p" KILL; wait "$p" 2>/dev/null; done
 trap _min_cleanup EXIT
 
 # ---- Contract before spending (Hub): driver tests/min/fixtures/control-contract.ts. Route legs in-process with a stub dry run and a stub spawn;
@@ -679,13 +680,24 @@ const steps = view([need({ steps: ["Open a terminal.", "Run claude auth login."]
 const app = view([need({ app: { name: "todo-app", folder: "/apps/todo-app" }, actions: [act("open", "Open its page", "LINK", "#work/w1")] })]);
 const rec = view([need({ lines: null, odd: { kind: "edited", say: "x", record: "edited" } })]);
 const none = (can: boolean) => renderToStaticMarkup(h(Shell, { menu: "home", title: "Home", open: false, onStart() {}, onToggleTheme() {}, theme: null, canStart: can }, null));
-const css = await Bun.file(ui + "/src/styles/parts.css").text(), data = await Bun.file(ui + "/src/lib/data.ts").text();
+const css = await Bun.file(ui + "/src/styles/parts.css").text();
+const { useAct } = await import(ui + "/src/lib/data.ts"), { usePulse } = await import(ui + "/src/lib/pulse.ts");
+let submit, done = 0;
+function Read() { submit = useAct(() => { done += 1; }).act; return String(usePulse()); }
+const read = () => Number(renderToStaticMarkup(h(Read))), start = read();
+const first = submit(async () => "Done");
+let repeats = 0;
+const second = submit(async () => { repeats += 1; return "Repeat"; });
+const changed = (await first) && !(await second) && repeats === 0 && read() === start + 1 && done === 1;
+const warned = await submit(async () => ({ t: "Check the result", warn: true }));
+const denied = await submit(async () => { throw new Error("Held"); });
+const refreshed = changed && warned && !denied && read() === start + 2 && done === 2;
 console.log([
   /<ol[^>]*>[\s\S]*Open a terminal\.[\s\S]*Run claude auth login\.[\s\S]*<\/ol>[\s\S]*Start it again[\s\S]*Mark as seen/.test(steps),
   />todo-app<[\s\S]*\/apps\/todo-app[\s\S]*Open its page/.test(app),
   /Could cause harm[\s\S]*>Edited record</.test(rec),
   /aria-label="New work"/.test(none(true)) && !/aria-label="New work"/.test(none(false)),
-  /setSaid\(\{ t: await f\(\), bad: false \}\);\s*pulse\(\);/.test(data),
+  refreshed,
   /\.lk-phone \.lk-i\{display:none\}/.test(css),
 ].join(","));
 ' 2>&1 | tail -1)"
