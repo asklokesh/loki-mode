@@ -1781,7 +1781,7 @@ assert r["sample"]=="loki tour" and "PRIVATE_TEXT" not in str(r) and "SHOULD_NOT
 # Isolate PATH and credentials so neither the host daemon nor a configured model can affect readiness.
 obbin="$T/onboard-bin"; mkdir "$obbin"
 ob_probe() {
-    (cd "$obd" && env -i HOME="$T" PATH="$obbin" LOKI_NO_UPDATE_CHECK=1 LOKI_TELEMETRY_DISABLED=true \
+    (cd "$obd" && env -i HOME="$T" PATH="$obbin" LOKI_VPR_DOCKER="${LOKI_VPR_DOCKER:-}" LOKI_NO_UPDATE_CHECK=1 LOKI_TELEMETRY_DISABLED=true \
         "$(command -v bun)" "$LOKI_TS_ENTRY" onboard "$@")
 }
 printf '#!/bin/sh\necho unexpected >> "%s/calls"\nexit 1\n' "$obbin" >"$obbin/gh"
@@ -1812,6 +1812,7 @@ echo unknown >"$obbin/version"
 ob_case 2 unreachable
 echo 27.0.1 >"$obbin/version"
 ob_case 0 running
+LOKI_VPR_DOCKER="$obbin/missing" ob_case 2 not_checked docker
 ob_json="$(ob_probe --json)" && [[ "$ob_json" != *preflight* ]] \
     && [ "$(cat "$obbin/calls")" = "$(printf 'info --format {{.ServerVersion}}\n%.0s' 1 2 3)" ] \
     && ok "only explicit preflight probes Docker info, without login or pull" || bad "unexpected onboarding probes"

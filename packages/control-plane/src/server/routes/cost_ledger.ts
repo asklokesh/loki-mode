@@ -369,6 +369,7 @@ function acceptedCost(db: Db, view: View | undefined, q: Record<string, string> 
       if (row.costUsd === null && row.partialUsd > 0) add("Run", row.partialUsd);
       continue;
     }
+    const missingBefore = missing;
     // A review split can describe the same iteration as a cost event. Session ids alone
     // cannot identify invoices: quota retries reuse them.
     const reviewed = new Set(reviews.map((e) => e.data.cost_iteration).filter(Boolean));
@@ -404,6 +405,7 @@ function acceptedCost(db: Db, view: View | undefined, q: Record<string, string> 
     const stored = row.costUsd ?? row.partialUsd;
     const extra = micros(stored - raw - split);
     if (extra > 0) add("Other work", extra);
+    if (row.costUsd === null && missing === missingBefore) add("Run", null);
     if (row.costUsd !== null && micros(raw - duplicate) > micros(row.costUsd)) add("Run", null);
   }
   const accepted = changes.size;

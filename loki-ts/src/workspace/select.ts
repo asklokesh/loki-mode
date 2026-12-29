@@ -133,6 +133,7 @@ function openapiEvidence(root: string, roots: Record<string, string | null>): Re
 function eventOperations(doc: Record<string, unknown> | null) {
   const obj = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
   const name = (v: unknown): v is string => typeof v === "string" && /^[\w][\w.-]{0,99}$/.test(v) && redactSecrets(v) === v;
+  const address = (v: unknown): v is string => typeof v === "string" && /^[\w][\w./-]{0,99}$/.test(v) && redactSecrets(v) === v;
   if (!doc || typeof doc.asyncapi !== "string" || !/^3\.\d+\.\d+$/.test(doc.asyncapi)) return [];
   const channels = obj(doc.channels), ops = Object.entries(obj(doc.operations));
   if (ops.length > 128) return [];
@@ -142,7 +143,7 @@ function eventOperations(doc: Record<string, unknown> | null) {
     const key = ref.slice("#/channels/".length);
     if (!name(key) || !Object.hasOwn(channels, key)) return [];
     const channel = obj(channels[key]), topic = channel.address;
-    if (!name(topic) || "$ref" in channel || "$ref" in op) return [];
+    if (!address(topic) || "$ref" in channel || "$ref" in op) return [];
     return [{ id, topic, sends: op.action === "send" }];
   });
 }

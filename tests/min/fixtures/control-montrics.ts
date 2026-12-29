@@ -584,6 +584,20 @@ for (const [who, token] of askers) {
   say("9.5 one merge includes the earlier failure, one invoice and one review, with repair unpriced",
     result.accepted === 1 && result.tries === 2 && result.known_usd === 3.5 && result.missing === 1 &&
     result.total_usd === null && result.per_accepted_usd === null && result.stages.some((s: any) => s.stage === "Repair" && s.missing === 1), result);
+  const { a: isolated, tokens: users } = hub();
+  const partial = eventsOf("partial", "red/api", "running", 3, issue);
+  partial.push(
+    ev("partial", 2, at(3, 2), "cost", invoice, "implement"),
+    ev("partial", 3, at(3, 3), "receipt.sealed", { verdict: "VERIFIED", signed: false, receipt_sha256: "c".repeat(64), path: null, not_proven: [] }, "seal"),
+    ev("partial", 4, at(3, 4), "run.completed", { verdict: "VERIFIED", pr_url: pr }),
+  );
+  await ingest(isolated, "src-cost", "partial", partial);
+  isolated.db.update(schema.runs).set({ costUsd: null, partialUsd: 2 }).run();
+  isolated.db.insert(schema.prOutcomes).values({ prUrl: pr, repo: "red/api", state: "merged", mergedAt: at(2), checkedAt: at(1) }).run();
+  const incomplete = (await call(isolated, "GET", path, users.ann!)).body;
+  say("9.5 a priced stage with an incomplete run has no unit cost",
+    incomplete.accepted === 1 && incomplete.known_usd === 2 && incomplete.missing === 1 &&
+    incomplete.total_usd === null && incomplete.per_accepted_usd === null, incomplete);
   const other = await read(tokens.cat!);
   say("9.5 costs stay inside the caller's organisation", other.accepted === 0 && other.known_usd === 0, other);
   const invalid = await call(a, "GET", "/v1/montrics/accepted-cost", tokens.ann!);

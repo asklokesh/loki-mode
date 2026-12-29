@@ -405,12 +405,16 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
   };
   const repos = ["checkout", "billing", "shipping", "other"].map(name => ({ repo: "shop/" + name, path: join(T, "event-" + name) }));
   for (const e of repos) { mkdirSync(e.path); git(e.path, "init", "-q", "-b", "main"); }
+  const impact = async (seed: string) => JSON.parse((await capture(() => cli.runWorkspaceCli(["impact", "shop", seed, "--json"], { shop: { repos } }))).out);
+  save(repos[0]!.path, contract("send", "orders/created"));
+  save(repos[1]!.path, contract("receive", "orders/created"));
+  chk("slash-separated channel addresses include the receiver in review", (await impact("shop/checkout")).review.some((s: string) =>
+    s.includes("Event orders/created:") && s.includes("shop/billing@")));
   const prior = save(repos[0]!.path, contract("send", "cancel.v1"));
   for (const e of repos.slice(1, 3)) save(e.path, contract("receive", "cancel.v1"));
   const other = repos[3]!.path;
   save(other, contract("send", "cancel.v10"));
   const inspect = () => { const o = lines(); cli.infer("shop", { shop: { repos } }, o.say); return o.text(); };
-  const impact = async (seed: string) => JSON.parse((await capture(() => cli.runWorkspaceCli(["impact", "shop", seed, "--json"], { shop: { repos } }))).out);
   const current = await impact("shop/checkout");
   chk("exact event addresses show both receivers without adding an execution step", current.affected.length === 1 && current.review.some((s: string) =>
     s.includes("shop/billing@") && s.includes("shop/shipping@") && s.includes("asyncapi.json#/operations/cancellation") && !s.includes("shop/other@")), current);

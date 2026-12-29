@@ -257,6 +257,8 @@ await leg("an offline organisation restore checks references and audit links, pr
       sqlite.query("insert into runs (org_id,source_id,run_id,started_at,last_seq,partial_usd,measured_sessions,total_sessions,input_tokens,output_tokens,tampered) values (?,?,'same','1',0,0,0,0,0,0,0)").run(org, org);
       sqlite.query("insert into events (source_id,run_id,seq,ts,type,data,line_sha256,received_at) values (?,'same',0,'1','policy.decided',?,'','1')").run(org, JSON.stringify({ subject: org }));
       sqlite.query("insert into actions (id,org_id,ts,actor,kind,target,result) values (?,?,'2','me','run.answer',?,'ok')").run(id, org, org + "/same");
+      // Hub removal leaves the stop action after the run and its source are gone.
+      if (org === "a") sqlite.exec("insert into actions (id,org_id,ts,actor,kind,target,result) values (3,'a','2','service','run.stopped','s/r','ok')");
       sqlite.query("insert into audit (id,org_id,ts,actor,action,detail) values (?,?,'3','me','prune','{}')").run(id, org);
     }
     sqlite.close();
@@ -274,7 +276,7 @@ await leg("an offline organisation restore checks references and audit links, pr
   const restore = ["restore", file, "--org", "a", "--into", dst], before = rows(dst, "b"), empty = rows(dst, "a");
   call(0, "backup", file, "--org", "a");
   const original = readFileSync(file, "utf8"), copy = JSON.parse(original);
-  eq([copy.rows.events.map((e: { source_id: string }) => e.source_id), copy.audit.count], [["a"], 4], "only A and its audit");
+  eq([copy.rows.events.map((e: { source_id: string }) => e.source_id), copy.audit.count], [["a"], 5], "only A and its audit");
   const replace = (data: string) => {
     writeFileSync(file, data);
     writeFileSync(file + ".sha256", createHash("sha256").update(data).digest("hex"));

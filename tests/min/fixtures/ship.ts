@@ -2336,14 +2336,14 @@ await leg("Q2 a gitops deploy waits for a person: the address that answers may s
 });
 /** A gitops target whose database is a stand-in of a provider that is not the rehearsal: the same calls, under a name of its own. */
 const { DATABASE_ADAPTERS } = await import(src("ship/adapters/index.ts"));
-const gitopsWithData = async (what: string): Promise<{ dir: string; config: string; standIn: { run: unknown } }> => {
+const gitopsWithData = async (what: string, extra: Target = {}): Promise<{ dir: string; config: string; standIn: { run: unknown } }> => {
   const standIn = { ...prov.rehearsalDatabase, name: "stand", rehearsal: false };
   DATABASE_ADAPTERS["stand"] = standIn;
   writeFileSync(join(HOME, ".gitconfig"), "[user]\n\tname = t\n\temail = t@example.com\n");
   const config = join(T, `gitops-${what}.git`);
   mkdirSync(config, { recursive: true });
   git(config, "init", "-q", "--bare", "-b", "main");
-  const dir = mkRepo({ targets: [target({ provider: "gitops", database: { provider: "stand" }, gitops: { repo: config, path: "web/{environment}", image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}" } })], approvers });
+  const dir = mkRepo({ targets: [target({ ...extra, provider: "gitops", database: { provider: "stand" }, gitops: { repo: config, path: "web/{environment}", image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}" } })], approvers });
   await makeDb(dir, "preview");
   put(dir, M1);
   eq((await move(dir, "preview")).end, "held", "the first build waits");
@@ -2374,6 +2374,27 @@ await leg("Q3 a gitops rollback leaves the data while the cluster may still run 
   eq([s.data_back.ok, s.data_back.how], [true, "reversal"], "the statement of the acceptance names it");
   eq([(await move(dir, "preview", bad)).end, await facts(dir, "preview")], ["held", withColumn], "the same change can be made again");
   eq([(await takesBack(dir)).end, (await accepts(dir)).end, await facts(dir, "preview")], ["held", "accepted", before], "and taken back again, once");
+});
+await leg("GitOps reverses the new migration when the window closes before dispatch", async () => {
+  const end = "2099-01-01T00:00:00Z";
+  const { dir, config, standIn } = await gitopsWithData("closed", {
+    change_windows: [{ start: "2000-01-01T00:00:00Z", end }],
+  });
+  const before = await facts(dir, "preview"), base = git(config, "rev-parse", "refs/heads/main");
+  const clock = Date.now;
+  standIn.run = async (q: unknown, on: string, sql: string) => {
+    await prov.rehearsalDatabase.run(q, on, sql);
+    if (on === "web-preview" && sql === M2["migrations/002_email.up.sql"]) Date.now = () => Date.parse(end);
+  };
+  put(dir, M2);
+  try {
+    const cut = await move(dir, "preview");
+    has(cut.say, "window closed before dispatch", "dispatch refused");
+    eq([cut.end, await facts(dir, "preview"), git(config, "rev-parse", "refs/heads/main")],
+      ["rolled back", before, base], "only the new migration was reversed");
+  } finally {
+    Date.now = clock;
+  }
 });
 await leg("Q4 an unconfirmed GitOps push keeps the migration until explicit recovery, and a failed reversal stays held", async () => {
   const { dir, config, standIn } = await gitopsWithData("refused");

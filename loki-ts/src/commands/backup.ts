@@ -58,7 +58,6 @@ function checkReferences(db: Database): void {
     "project_repos p left join projects j on j.id=p.project_id where j.id is null",
     "team_repos r left join teams t on t.id=r.team_id left join project_repos p on lower(p.repo)=lower(r.repo) where t.id is null or p.repo is null",
     "member_scopes m left join memberships u using(user_id) left join teams t on t.id=m.subject left join project_repos p on lower(p.repo)=lower(m.subject) where u.user_id is null or case m.scope when 'team' then t.id is null when 'repository' then p.repo is null else 1 end",
-    "actions a left join runs r on a.target=r.source_id||'/'||r.run_id where a.kind like 'run.%' and a.kind!='run.remove' and a.result='ok' and a.target like '%/%' and r.run_id is null",
   ];
   for (const from of missing) if (db.query(`select 1 from ${from} limit 1`).get()) throw new Error(`broken reference in ${from.split(" ")[0]}`);
 }

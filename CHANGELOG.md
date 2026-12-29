@@ -5,6 +5,14 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.112.1 - Recover safely when a deployment window closes
+
+### Recovery and reporting
+
+- When GitOps dispatch is refused after a migration but before any write, Loki attempts to reverse just that migration while it still owns the move. If the write may have reached GitOps, the migration stays on hold for reconciliation.
+- Offline organization recovery retains actions for removed runs. Cost reports keep incomplete totals visible even when individual charges have prices.
+- Verification history counts unavailable merge evidence as blocked. Onboarding respects the Docker executable selected for PR verification. Workspace discovery recognizes slash-separated event addresses.
+
 ## v13.112.0 - Check readiness and follow delivery across services
 
 ### Onboarding and reviews

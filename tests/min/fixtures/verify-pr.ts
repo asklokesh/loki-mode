@@ -124,6 +124,18 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
     breakdown.judged + breakdown.blocked + breakdown.pending + breakdown.not_judged.count === breakdown.asked &&
     breakdown.pending === 1 && !JSON.stringify(breakdown).includes("private-path") && empty.includes("unknown") && !empty.includes("%"),
     JSON.stringify([breakdown, empty]));
+  const unavailable = { verdict: "NOT PROVEN", blocked: false, merge: { state: "unknown" } };
+  const gaps = h.summarize("o/r", 4, [], [
+    { number: 1, label: "NOT PROVEN", result: unavailable },
+    { number: 2, label: "NOT PROVEN", result: { verdict: "NOT PROVEN", obstacle: "timeout" } },
+    { number: 3, label: "BLOCKED" },
+    { number: 4, label: "FAILED" },
+  ]);
+  expect("HIST3c unavailable merges, stalled runs and older blocked rows stay out of both rates",
+    h.labelOfResult(unavailable) === "BLOCKED" && gaps.blocked === 3 && gaps.counts.BLOCKED === 3 &&
+    gaps.by_runner[0].blocked === 3 && gaps.by_runner[0].by_basis.merge_unavailable === 1 &&
+    gaps.judged === 1 && gaps.wrong_holds.of === 1 && gaps.not_proven.of === 1 && gaps.not_proven.count === 0,
+    JSON.stringify(gaps));
   expect("HIST4 the summary prints both rates and no rate for a wrong VERIFIED", /Wrong holds: 1 of 3 \(33%\): #12\./.test(text) && /NOT PROVEN: 1 of 3 \(33%\), 1 of them/.test(text) && !/false.verified/i.test(text) && !/wrong change[^.]*\d/.test(text) && /no number is given/.test(text), text);
   await h.replay(dir, job, () => { calls++; return prs[11]!(); }, () => {});
   expect("HIST5 a second run keeps what is done", calls === 3 && h.secondsPerPr(dir).seconds === 30 && h.defaultN(30) === 120, `${calls} ${JSON.stringify(h.secondsPerPr(dir))}`);

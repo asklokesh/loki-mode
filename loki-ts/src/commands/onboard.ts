@@ -13,8 +13,9 @@ import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 
 const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
 
-function localPreflight(git: boolean) {
-  const docker = Bun.which("docker");
+async function localPreflight(git: boolean) {
+  const { dockerBin } = await import("./verify_pr.ts");
+  const docker = Bun.which(dockerBin(process.env));
   const missing_tools = [...(git ? [] : ["git"]), ...(Bun.which("gh") ? [] : ["gh"]), ...(docker ? [] : ["docker"])];
   let daemon = "not_checked";
   if (docker) {
@@ -60,7 +61,7 @@ export async function runOnboard(args: readonly string[]): Promise<number> {
   const next = test ? `Review ${test.source} and the project instructions before running ${test.command} in a trusted checkout.`
     : checks.some(c => c.kind === "test") ? "Check the missing test tool on PATH. Run loki onboard again after setup."
     : "No root test command found. Try the package folder or check the project instructions.";
-  const preflight = args.includes("--preflight") ? localPreflight(git) : undefined;
+  const preflight = args.includes("--preflight") ? await localPreflight(git) : undefined;
   const info = { preflight, scope: "current_folder", stacks, git_found: git, checks, skipped, executed: false, next, sample: "loki tour" };
   process.stdout.write((args.includes("--json") ? JSON.stringify(info, null, 2) : [
     "Local inspection only. No model call, installation or project commands.",

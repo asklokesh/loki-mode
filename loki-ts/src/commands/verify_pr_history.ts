@@ -70,7 +70,13 @@ export function pickMerged(list: readonly MergedPr[], n: number, repo: string): 
   return { prs, reverted: prs.filter((p) => undone.has(p)), not_judged: window.filter((p) => !isReviewed(p)).map((p) => p.number) };
 }
 
-export const labelOfResult = (r: VerifyPrResult): HistoryLabel => (r.blocked ? "BLOCKED" : r.failed ? "FAILED" : r.verdict);
+function historyLabel(r: VerifyPrResult, outcome: ReturnType<typeof prRoute>["outcome"]): HistoryLabel {
+  if (outcome === "blocked" || outcome === "stalled") return "BLOCKED";
+  return r.failed ? "FAILED" : r.verdict;
+}
+
+export const labelOfResult = (r: VerifyPrResult): HistoryLabel => historyLabel(r, prRoute(r).outcome);
+const rowLabel = (r: HistoryRow): HistoryLabel => r.result ? labelOfResult(r.result) : r.label;
 
 function rowsOf(dir: string, prs: readonly number[]): HistoryRow[] {
   return prs.flatMap((n) => readJson<HistoryRow>(join(dir, `pr-${n}.json`)) ?? []);
@@ -80,23 +86,26 @@ function rowsOf(dir: string, prs: readonly number[]): HistoryRow[] {
 export function summarize(repo: string, asked: number, reverted: readonly number[], rows: readonly HistoryRow[], notJudged: readonly number[] = []): HistorySummary {
   const counts: Record<HistoryLabel, number> = { VERIFIED: 0, TESTED: 0, "NOT PROVEN": 0, FAILED: 0, BLOCKED: 0 };
   const byRunner = new Map<string, HistorySummary["by_runner"][number]>();
+  const judged: HistoryRow[] = [];
   for (const r of rows) {
-    counts[r.label]++;
+    const route = r.result ? prRoute(r.result) : undefined;
+    const label = route ? historyLabel(r.result, route.outcome) : r.label;
+    counts[label]++;
     // Old records and jobs blocked before image selection have no observed runner.
     const observed = r.result?.runner;
     const runner = observed === "node" || observed === "python" || observed === "go" ? observed : "unknown";
-    const basis = r.result ? prRoute(r.result).basis : "unknown";
+    const basis = route?.basis ?? "unknown";
     let group = byRunner.get(runner);
     if (!group) {
       group = { runner, attempted: 0, blocked: 0, no_proof: 0, by_basis: {} };
       byRunner.set(runner, group);
     }
     group.attempted++;
-    if (r.label === "BLOCKED") group.blocked++;
+    if (label === "BLOCKED") group.blocked++;
+    else judged.push({ ...r, label });
     if (r.no_proof) group.no_proof++;
     group.by_basis[basis] = (group.by_basis[basis] ?? 0) + 1;
   }
-  const judged = rows.filter((r) => r.label !== "BLOCKED");
   const kept = judged.filter((r) => !reverted.includes(r.number));
   const wrong = kept.filter((r) => r.label === "FAILED");
   const open = judged.filter((r) => r.label === "NOT PROVEN");
@@ -130,7 +139,7 @@ export async function replay(dir: string, job: HistoryJob, judge: (ref: PrRef) =
   for (const n of job.prs) {
     const file = join(dir, `pr-${n}.json`);
     const had = readJson<HistoryRow>(file);
-    if (had && had.label !== "BLOCKED" && had.label_definition_version === LABEL_DEFINITION_VERSION) continue;
+    if (had && rowLabel(had) !== "BLOCKED" && had.label_definition_version === LABEL_DEFINITION_VERSION) continue;
     const t0 = now();
     const result = await judge({ repo: job.repo, number: n, ...(job.host ? { host: job.host } : {}) });
     const row: HistoryRow = { number: n, label: labelOfResult(result), no_proof: result.noProof === true, reason: result.reasons[0] ?? "", seconds: Math.round((now() - t0) / 100) / 10, label_definition_version: LABEL_DEFINITION_VERSION, result };
@@ -146,7 +155,7 @@ export async function replay(dir: string, job: HistoryJob, judge: (ref: PrRef) =
 /** Seconds a pull request takes here: the mean of the ones replayed before in this repository, else SECONDS_PER_PR. */
 export function secondsPerPr(dir: string): { seconds: number; basis: string } {
   const old = readJson<HistoryJob>(join(dir, "job.json"));
-  const times = old ? rowsOf(dir, old.prs).filter((r) => r.label !== "BLOCKED").map((r) => r.seconds) : [];
+  const times = old ? rowsOf(dir, old.prs).filter((r) => rowLabel(r) !== "BLOCKED").map((r) => r.seconds) : [];
   if (times.length < 3) return SECONDS_PER_PR;
   return { seconds: Math.max(1, times.reduce((a, b) => a + b, 0) / times.length), basis: `the mean of the ${times.length} pull requests of this repository replayed before; single ones took from ${words(Math.min(...times))} to ${words(Math.max(...times))}` };
 }

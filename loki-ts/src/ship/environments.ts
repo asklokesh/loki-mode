@@ -926,7 +926,8 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       blocked = dispatch();
       return !blocked;
     } } : {};
-    if (!blocked) deployed = await provider.deploy({ ...guard,
+    const attempted = !blocked;
+    if (attempted) deployed = await provider.deploy({ ...guard,
       ...(provider.owns && was?.commit ? { expectedDeployment: { ...templateOf(was), commit: was.commit, deploy: was.provider_id ?? was.deploy } } : {}),
       id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment: a.environment, commit: a.commit, secrets: deploySecrets, env: p.env, ...(a.options ? { options: a.options } : {}) });
     // Retire only our reservation, with the original owner and pointer still intact.
@@ -968,9 +969,19 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       now = lost ? { commit: a.commit, state: "unknown", healthy: false, url: null } : { commit: a.commit, state: decision.action === "accept" ? "live" : "held", healthy: checks.health.status === "healthy" && !deployed.unseen, url: live };
       end = decision.action === "accept" ? "accepted" : "held";
     }
-    // A failed GitOps write cannot establish which build the cluster is running.
-    // Preserve applied migrations and require an explicit recovery before acceptance.
-    if (!deployed.ok && (deployed.unsure || target.provider === "gitops") && step?.applied) {
+    if (target.provider === "gitops" && !attempted && step?.applied && owns()) {
+      // Only this move changed the schema. Keep the installed build and its identity.
+      const data = await reverseAll(p, target, a.environment, [step]);
+      const provider_id = was?.commit ? was.provider_id ?? was.deploy : undefined;
+      back = { ok: data.ok, commit: now.commit, code: { ok: true, ref: null, url: now.url, note: deployed.note },
+        data, health: null, ...(provider_id ? { provider_id } : {}) };
+      say.push(data.note);
+      if (provider_id) now.provider_id = provider_id;
+      if (!data.ok) now = { ...now, state: "held", healthy: false };
+      end = data.ok ? "rolled back" : "held";
+    } else if (!deployed.ok && (deployed.unsure || target.provider === "gitops") && step?.applied) {
+      // A failed GitOps write cannot establish which build the cluster is running.
+      // Preserve applied migrations and require an explicit recovery before acceptance.
       say.push("no migration reversal ran because the new build may still arrive");
       now = { commit: a.commit, state: "unknown", healthy: false, url: null };
       end = "held";
