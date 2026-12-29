@@ -2,7 +2,7 @@
 
 Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue into a verified pull request with a receipt you can check. This page covers installing it, a first run, and the options around it.
 
-**Version:** v13.105.0
+**Version:** v13.106.0
 
 For a first look without an account, [review an archive offline](#review-an-archive-offline). Before upgrading a delivery target, [check its rollback baseline](DEPLOYMENT.md#recover-after-an-upgrade-or-target-change).
 

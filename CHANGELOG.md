@@ -5,6 +5,22 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.106.0 - Compare runs and see where the evidence ends
+
+### Run history
+
+- Compare two completed local runs (up to 8 MiB and 50,000 events each) with `loki status --compare <first-run-id> <second-run-id>`. Find the first recorded difference in stage outcomes or test results without sending logs to a model. Use `--json` for automation.
+- The Hub shows gaps in the event sequence and outcomes that were never recorded. When work resumes, the Hub timeline waits for a new recorded end.
+
+### Delivery
+
+- Before handing a build to the provider, `loki deploy --execute` checks the selected signed receipt again against the commit and the current checkout. A withdrawn or replaced receipt stops the handoff. Another machine can verify a sealed log using a trusted signer key.
+- Receipt summaries distinguish what was checked from what remains open.
+
+### GitHub intake
+
+- When you start one issue, Loki handles larger GitHub pull request lists and explains why it stopped when it cannot rule out duplicate work. A pull request number gets a direct suggestion to use `loki verify-pr`.
+
 ## v13.105.0 - Check which orders arrived before advancing a rollout
 
 Two orders went out and two invoices came back. Did each customer get the right invoice? A local rehearsal can now check which operations arrived, catch a duplicate and stop the next step even when every service reports healthy.
