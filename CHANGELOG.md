@@ -5,6 +5,29 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.105.0 - Check which orders arrived before advancing a rollout
+
+Two orders went out and two invoices came back. Did each customer get the right invoice? A local rehearsal can now check which operations arrived, catch a duplicate and stop the next step even when every service reports healthy.
+
+### Delivery across services
+- Set `phase_effects.match_operations` to `true` on every member before creating the rehearsal baselines. Loki compares private sender and receiver reports for the same move. Each expected operation needs exactly one settled result. Existing totals-only policies still work.
+- Both reports could leave out the same order. Use `loki deploy expectations FILE --json` on a separate list of expected operation IDs before the rehearsal. Set `phase_effects.expected_operations_sha256` to the resulting digest on every member to hold the rollout if the sender's list differs.
+- The Hub shows the counts and whether the IDs matched. Operation IDs and report paths stay out of the Hub response. If the accepted preview reports change during staging, Loki stops further steps and can reverse earlier ones. Rolling back code cannot undo payments or messages already sent.
+- These checks apply to phased local rehearsals. Your systems supply the reports. Loki cannot establish that the original list was complete. See `docs/DEPLOYMENT.md` for the report formats.
+
+### Customer journeys
+- Administrators can inspect the covered files, inputs and expected responses in the Hub's Checks tab. Use synthetic examples. If the check or its approval changed while the page was open, refresh before confirming or removing it.
+- On upgrade, Hub clients must send the current journey's `review` value with confirmation and removal requests. In the terminal, use `--review HASH` from `loki journeys list --json` for the same protection. Without it, terminal actions use the current definition.
+- Automatic delivery to a local rehearsal repeats the approved examples on preview before staging, and on staging before the production rehearsal. A wrong answer, missing response, redirect or changed deployment stops promotion. Production still requires a named approval.
+- During a rehearsal, automatic rollback requires a signed earlier pass for the matching deployment and journey. Reinstalling the same commit needs a fresh check. A manual check cannot establish rollback history.
+
+### Verification
+- If the independent verifier reports completion without saving its test, Loki can ask it once to save the missing file. This can cost an extra model call per verifier. If proof is still missing, the result stays unproven and identifies what Loki needs to do.
+- For some Go integer comparisons, either branch gives the same answer at equality. Loki now checks whether the tests catch both always applying the limit and never applying it.
+
+### Release downloads
+- The release workflow collects available npm and Linux image component lists in SPDX format before publishing the GitHub release. An unavailable list produces a warning and can be absent from the downloads.
+
 ## v13.104.0 - Check the change across repositories and follow it to staging
 
 Try `loki tour --delivery`. A scripted store change goes through real local Git merges, preview, staging, a production plan held for review and rollback. The example uses no provider account or remote code host. Add `--json` to inspect the steps.
