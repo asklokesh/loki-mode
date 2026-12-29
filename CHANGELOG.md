@@ -5,6 +5,20 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.110.0 - Run a replicated Hub with a shared PostgreSQL writer
+
+### Kubernetes
+
+- Layer `values-enterprise-ha.yaml` on the enterprise Helm profile to run three Hubs behind one internal Service. Bring a PostgreSQL writer, a shared Hub token and separate queue workers. This profile does not install PostgreSQL, migrate a file store or start coding sessions in new sandboxes.
+- Multiple Hubs in the Autonomi chart request placement across nodes and zones. Rolling updates request one extra pod and keep the desired number available. A disruption budget limits voluntary evictions.
+- Both charts require a PostgreSQL URL naming a host and database when a database Secret is selected. Check existing Secrets before upgrading. A missing address or file path now prevents startup.
+
+### Recovery
+
+- Delivery pauses now reference the audit entry returned by the database, including on PostgreSQL.
+- The Hub exposes `/live` without a database query. PostgreSQL readiness checks a table and the writer state. A read-only connection or a missed probe deadline takes the Hub out of service until a later check succeeds.
+- Keep SQLite on one Hub. For a move to PostgreSQL, stop writers, back up and migrate the data, then verify the new store before directing traffic to it. Upgrade Hubs sharing a store together.
+
 ## v13.109.0 - Check customer results from pull request through rollout
 
 ### Try delivery locally

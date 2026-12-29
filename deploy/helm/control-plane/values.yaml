@@ -72,7 +72,7 @@ probes:
   readiness:
     path: /ready
   liveness:
-    path: /health
+    path: /live
 
 podSecurityContext:
   runAsNonRoot: true

@@ -17,6 +17,7 @@ import type { PgAnswer } from "./pg_worker.ts";
 
 const WRITER_LOCK = 7_061_993; // any fixed number: every Loki Hub on one database uses this one
 const ANSWER_MS = 120_000;
+const READY_MS = 2_000; // below the Hub's Kubernetes probe timeout, even when reconnecting
 
 /** The store's name for a person: host and database, never the user or the password. */
 export function pgLabel(url: string): string {
@@ -136,8 +137,8 @@ export class PgStatement {
 export class PgDatabase {
   readonly filename: string;
   private readonly signal = new Int32Array(new SharedArrayBuffer(4));
-  private readonly port: MessagePort;
-  private readonly worker: Worker;
+  private readonly connect: () => { port: MessagePort; worker: Worker };
+  private active: ReturnType<PgDatabase["connect"]> | null = null;
   private depth = 0;
   private closed = false;
   private asked = 0;
@@ -145,26 +146,30 @@ export class PgDatabase {
   /** Connects, or throws one sentence that names the host and database and never the password. */
   constructor(url: string, o: { readonly?: boolean } = {}) {
     this.filename = pgLabel(url);
-    const { port1, port2 } = new MessageChannel();
-    this.port = port1;
     const setup = [...PG_SETUP(), ...(o.readonly ? ["set default_transaction_read_only = on"] : [])];
-    this.worker = new Worker(workerFile(), { workerData: { signal: this.signal.buffer, port: port2, url, setup }, transferList: [port2] });
-    this.worker.unref();
+    this.connect = () => {
+      const { port1, port2 } = new MessageChannel();
+      const worker = new Worker(workerFile(), { workerData: { signal: this.signal.buffer, port: port2, url, setup }, transferList: [port2] });
+      worker.unref();
+      return { port: port1, worker };
+    };
     try { this.raw("select 1", []); } catch (e) {
       this.close();
       throw new Error(`the database at ${this.filename} did not open: ${(e as Error).message.split("\n")[0]}`);
     }
   }
-  private raw(sql: string, args: unknown[]): { rows: unknown[][]; names: string[]; n: number } {
+  private raw(sql: string, args: unknown[], timeout = ANSWER_MS): { rows: unknown[][]; names: string[]; n: number } {
     if (this.closed) throw new Error(`the database at ${this.filename} is closed`); // as a closed file says: its thread is gone, and waiting for it held the whole process
-    const id = ++this.asked, until = Date.now() + ANSWER_MS;
-    this.port.postMessage({ id, sql, args: args.map((x) => (x === undefined ? null : x)), inTx: this.depth > 0 });
+    const id = ++this.asked, until = performance.now() + timeout;
+    const { port } = this.active ??= this.connect();
+    port.postMessage({ id, sql, args: args.map((x) => (x === undefined ? null : x)), inTx: this.depth > 0 });
     for (;;) {
       const seen = Atomics.load(this.signal, 0);
-      const got = receiveMessageOnPort(this.port) as { message: PgAnswer } | undefined;
+      const got = receiveMessageOnPort(port) as { message: PgAnswer } | undefined;
       if (!got) {
-        if (Date.now() >= until) throw new Error(`the database at ${this.filename} gave no answer in ${ANSWER_MS / 1000} s`);
-        Atomics.wait(this.signal, 0, seen, 1000);
+        const left = until - performance.now();
+        if (left <= 0) throw new Error(`the database at ${this.filename} gave no answer in ${timeout / 1000} s`);
+        Atomics.wait(this.signal, 0, seen, Math.min(1000, left));
         continue;
       }
       if (got.message.id !== id) continue; // the late answer to a question given up on
@@ -208,7 +213,22 @@ export class PgDatabase {
       if (last === 0) for (const s of once) this.raw(s, []);
     })();
   }
-  close(): void { this.closed = true; this.port.close(); void this.worker.terminate(); }
+  /** Probe the actual session, including a table read. A demoted primary may still answer select 1.
+   * Drop a stalled or read-only session so the next request resolves the writer endpoint again. */
+  ready(): boolean {
+    if (this.closed || this.depth) return false;
+    try {
+      if (this.raw("select current_setting('transaction_read_only') = 'off' and not pg_is_in_recovery(), exists(select 1 from sources)", [], READY_MS).rows[0]?.[0] === 1) return true;
+    } catch { /* readiness exposes no database details */ }
+    this.disconnect();
+    return false;
+  }
+  private disconnect(): void {
+    this.active?.port.close();
+    void this.active?.worker.terminate();
+    this.active = null;
+  }
+  close(): void { this.closed = true; this.disconnect(); }
 }
 
 /** Copies every row of a store into an empty one (`loki control copy`: a person's file becomes a team's database). All or nothing: one transaction.

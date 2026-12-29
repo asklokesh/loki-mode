@@ -6,6 +6,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { cleanupLeakedFixtures } from "../db/fixture-cleanup.ts";
 import { isPgUrl, openDb, storeLabel, type Db } from "../db/migrate.ts";
+import { PgDatabase } from "../db/pg.ts";
 import { runs } from "../db/schema.ts";
 import { ingest, strayRun } from "./ingest.ts";
 import { forgetFacts } from "./montrics_facts.ts";
@@ -163,7 +164,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     // localhost and [::1] are other origins than 127.0.0.1 (the browser keeps its sign-in per origin), so a page asked for under those names goes to the recorded address, path and query kept (the browser keeps the #page)
     app.use("*", async (c, next) => {
       const m = /^(localhost|\[::1\])(:\d+)?$/i.exec(c.req.header("host") ?? ""), p = c.req.path;
-      if (m && (c.req.method === "GET" || c.req.method === "HEAD") && !/^\/(v1|scim|auth|health|ready)(\/|$)/.test(p)) return c.redirect(`http://127.0.0.1${m[2] ?? ""}${p}${new URL(c.req.url).search}`, 307);
+      if (m && (c.req.method === "GET" || c.req.method === "HEAD") && !/^\/(v1|scim|auth|health|live|ready)(\/|$)/.test(p)) return c.redirect(`http://127.0.0.1${m[2] ?? ""}${p}${new URL(c.req.url).search}`, 307);
       return next();
     });
     app.use("*", hostGuard()); // a non-loopback Host is refused (DNS rebinding)
@@ -230,9 +231,12 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
   // whether people can sign in here; a store that does not answer never fails /health
   const signIn = (): string | null => { try { return opts.tenancy && providerOrgs(db).length > 0 ? "/auth/login" : null; } catch { return null; } };
   app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: store } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number", act: !!opts.loopbackOnly, sign_in: signIn(), queue: !!opts.queue, hub_work: opts.queue && (!opts.loopbackOnly || hubWorkQueue()) ? "queue" : "local" }));
+  // Unlike /health's sign-in hints, liveness never consults the database.
+  app.get("/live", (c) => c.json({ live: true }));
   app.get("/ready", (c) => {
-    try { sqlite.query("select 1").get(); } catch { return c.json({ ready: false }, 503); } // asked each time: a database that comes back is ready again
-    return c.json({ ready: true });
+    let ready = false;
+    try { ready = sqlite instanceof PgDatabase ? sqlite.ready() : !!sqlite.query("select 1").get(); } catch { /* closed store */ }
+    return c.json({ ready }, ready ? 200 : 503);
   });
 
   app.post("/v1/ingest", async (c) => {
@@ -399,7 +403,7 @@ export function createApp(opts: { dbPath: string; uiDir?: string; answerDir?: st
     headers.set("content-encoding", "gzip");
     return new Response(z.body, { headers });
   };
-  // Static UI with SPA fallback. Registered last so /v1, /health and /ready always win.
+  // Static UI with SPA fallback. Registered last so /v1, /health, /live and /ready always win.
   app.get("*", (c) => {
     let p: string;
     try { p = decodeURIComponent(new URL(c.req.url).pathname); } catch { return c.json({ error: "malformed URL encoding" }, 400); }

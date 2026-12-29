@@ -1,43 +1,30 @@
-{{- if .Values.pdb.enabled }}
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: {{ include "autonomi.fullname" . }}-controlplane
-  labels:
-    {{- include "autonomi.labels" . | nindent 4 }}
-spec:
-  {{- if .Values.pdb.minAvailable }}
-  minAvailable: {{ .Values.pdb.minAvailable }}
-  {{- else }}
-  maxUnavailable: {{ .Values.pdb.maxUnavailable | default 1 }}
-  {{- end }}
-  selector:
-    matchLabels:
-      {{- include "autonomi.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: controlplane
-{{- /*
-A PDB protects a long-running workload from voluntary disruption; it is
-meaningless for a run-to-completion worker Job (pod loss is handled by the
-durable volume + Job retry). The worker PDB renders ONLY in the
-Deployment mode.
-*/}}
-{{- if eq (include "autonomi.workerMode" .) "deployment" }}
+{{- $multiHub := and (gt (int .Values.controlplane.replicas) 1) (include "autonomi.controlDbSecret" .) (dig "multiHub" true .Values.pdb) }}
+{{- $components := list }}
+{{- if or .Values.pdb.enabled $multiHub }}
+{{- $components = append $components "controlplane" }}
+{{- end }}
+{{- /* The Hub-only budget never selects workers. Jobs have no disruption budget. */}}
+{{- if and .Values.pdb.enabled (eq (include "autonomi.workerMode" .) "deployment") }}
+{{- $components = append $components "worker" }}
+{{- end }}
+{{- range $component := $components }}
 ---
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "autonomi.fullname" . }}-worker
+  name: {{ include "autonomi.fullname" $ }}-{{ $component }}
   labels:
-    {{- include "autonomi.labels" . | nindent 4 }}
+    {{- include "autonomi.labels" $ | nindent 4 }}
 spec:
-  {{- if .Values.pdb.minAvailable }}
-  minAvailable: {{ .Values.pdb.minAvailable }}
+  {{- /* Helm's default treats numeric zero as unset. Preserve explicit zero and the old empty-string fallback. */}}
+  {{- if or $.Values.pdb.minAvailable (eq (toString $.Values.pdb.minAvailable) "0") }}
+  minAvailable: {{ $.Values.pdb.minAvailable }}
+  {{- else if eq (toString $.Values.pdb.maxUnavailable) "0" }}
+  maxUnavailable: 0
   {{- else }}
-  maxUnavailable: {{ .Values.pdb.maxUnavailable | default 1 }}
+  maxUnavailable: {{ $.Values.pdb.maxUnavailable | default 1 }}
   {{- end }}
   selector:
     matchLabels:
-      {{- include "autonomi.selectorLabels" . | nindent 6 }}
-      app.kubernetes.io/component: worker
-{{- end }}
+      {{- include (printf "autonomi.%s.selectorLabels" $component) $ | nindent 6 }}
 {{- end }}

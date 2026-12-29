@@ -363,8 +363,9 @@ function repairTakenBack(db: Db, r: Delivering, s: DeliverStep & { change: strin
   const recorded = () => sqlite.query("select 1 x from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ?").get(target, org);
   if (recorded()) return;
   if (sqlite.query("select 1 x from queue_items where json_extract(case when json_valid(request) then request end, '$.via') = ?").get(via)) return;
-  const row = (result: string, say: string): void =>
+  const row = (result: string, say: string): void => {
     recordAction(sqlite, { actor: BY, kind: "delivery.repair", target, result, org, detail: JSON.stringify({ say, item: null, ...(pause ? { pause } : {}) }) });
+  };
   // the change was itself a repair when a repair item, or the change that item belongs to, made its run
   const wasRepair = rec.run_id
     ? sqlite.query(`select 1 x from queue_items where lower(repo) = lower(?) and json_extract(case when json_valid(request) then request end, '$.via') like 'repair:%'
@@ -455,8 +456,7 @@ function dispatchPauses(db: Db, r: Delivering, record: string, rows: ReturnType<
     const detail: PauseDispatch = { key: r.key, change: x.change, commit: x.merge_commit, run: x.run_id,
       n: x.steps.length + 1, activation: on.id, pause };
     const row = { target: `${r.repo}#${x.change}`, org: r.org ?? "", ts: new Date().toISOString(), detail: JSON.stringify(detail) };
-    recordAction(db.$client, { ...row, actor: BY, kind: "delivery.pause", result: "intent" });
-    const { id } = db.$client.query("select last_insert_rowid() id").get() as { id: number };
+    const id = recordAction(db.$client, { ...row, actor: BY, kind: "delivery.pause", result: "intent" });
     pending.set(x.change, { ...row, id });
   }
   return pending;

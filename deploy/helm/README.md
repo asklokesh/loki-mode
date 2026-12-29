@@ -1,6 +1,6 @@
 # Autonomi Loki Mode - Helm Chart
 
-Production Kubernetes deployment for the Autonomi Loki Mode multi-agent autonomous development system.
+Kubernetes deployment options for the Autonomi Hub and Loki Mode workers.
 
 ## Prerequisites
 
@@ -556,15 +556,13 @@ TLS. Rendered with `helm template` only; never installed on a real cluster.
 
 ## Install profiles: enterprise and air-gapped
 
-Two values files sit beside `values-production.yaml` and `values-ha.yaml`.
-`values.yaml` gained new keys, all off or empty by default, and the default
-render is unchanged: with neither file, `helm template` renders the same bytes
-as before these profiles existed (also with `values-production.yaml` and
-`values-ha.yaml`).
+The enterprise profile runs a Hub in a private network. The other profiles
+extend it. The separate `values-ha.yaml` preset scales workers around a single Hub.
 
 | File | For |
 | --- | --- |
 | `values-enterprise.yaml` | A Control Plane inside your own network that keeps its data and is not open |
+| `values-enterprise-ha.yaml` | Layered on the enterprise file for multiple Hubs on external PostgreSQL |
 | `values-airgap.yaml` | Layered on the enterprise file, for a site with no route to the internet |
 
 ```bash
@@ -656,6 +654,71 @@ What this is and is not:
   report it.
 - `deploy/helm/control-plane` (the standalone Control Plane chart) has no
   profile; these files are for `deploy/helm/autonomi`.
+
+## Replicated enterprise Hub
+
+Use this overlay for a **new** installation. Render without contacting a cluster.
+
+```bash
+chart=deploy/helm/autonomi
+helm template factory "$chart" --namespace factory \
+  -f "$chart/values-enterprise.yaml" -f "$chart/values-enterprise-ha.yaml" \
+  --set secrets.existingSecret=hub-auth \
+  --set controlplane.database.existingSecret=hub-db
+```
+
+```text
+Users and CI -> company gateway -> internal Service -> three Hub replicas
+                                                         |
+Independent workers <------ claim and renew via Hub API   |
+                                                         v
+                                    shared PostgreSQL writer and queue
+```
+
+- Supply `hub-auth` with the same `LOKI_CONTROL_TOKEN` for all Hubs and
+  `hub-db` with `LOKI_CONTROL_DB` naming one PostgreSQL writer endpoint and database.
+  Use distinct Secrets. Keep provider credentials off the Hub. Both charts set
+  `LOKI_CONTROL_REQUIRE_POSTGRES=1` for a configured database. File paths,
+  blank values and URLs without a host or database prevent startup.
+- Configure your gateway, TLS and network policies. The inherited defaults admit
+  same-namespace clients and permit DNS and same-namespace outbound traffic.
+  For an external database add its actual destination and port to
+  `security.networkPolicy.egress`, retaining required DNS rules. Restrict
+  `ingressFrom` to the gateway and worker sources. Verify enforcement in the cluster.
+- Connect separately managed workers with scoped worker tokens, `LOKI_CONTROL_URL`,
+  `LOKI_QUEUE=control` and `loki queue work`. Without workers, requests wait.
+  Workers handle repository access and model sessions. A retry can repeat work.
+  Check existing pull requests, deploy records and external effects before retrying.
+  See [runtime boundaries](../../docs/runtime.md) for session isolation limits.
+- This overlay uses three Hubs, advisory node and zone spread, and a budget of
+  one voluntary disruption. Provide capacity for one extra pod during rolling
+  updates. A budget does not protect against node loss. The chart does not
+  provision a database, elect a primary, replicate local files or guarantee uptime.
+- Use `/live` for liveness and `/ready` to route requests. On PostgreSQL, readiness
+  checks a table read, transaction mode and recovery state with a two-second
+  database deadline. A failed check discards the session. The next query must
+  reconnect. Other requests may still block the process. Test a real write
+  separately. Do not automatically repeat a write with unknown commit status.
+
+### Cutover and recovery
+
+Never roll from SQLite to PostgreSQL by simply applying these values. The overlay
+disables local claims. Stop intake, drain workers, back up the old store, stop
+all writers and [migrate the data](../../docs/control-plane-container.md#a-database-for-a-team).
+Verify counts, leases, audit history and a restore before routing traffic. Preserve
+the original volume. Avoid concurrent writers on different databases. For an
+incompatible schema change, use a maintenance window instead of a mixed rollout.
+
+Before production, exercise these cases in a disposable environment. Pause intake
+if a check fails. Route back only after reconciling writes on the authoritative store.
+
+| Exercise | Evidence to retain |
+| --- | --- |
+| Restart one Hub during a run | Other Hubs serve the same run ID and event history. |
+| Demote the writer and promote a replacement | Readiness fails on a replica, recovers on the writer, and a fresh write is visible to another Hub. |
+| Lose a worker during delivery | An expired lease is recovered. The old worker cannot finish the replacement attempt. Count external effects separately. |
+| Roll out an image that cannot become ready | Existing ready replicas stay available. Stop the rollout and restore the previous compatible image. |
+| Restore a database backup | Check the queue and receipts against the code host before workers resume. Record data loss and recovery time. |
 
 ## Air-gapped and restricted-egress installs
 

@@ -31,7 +31,7 @@ const TOKEN = "store-suite-owner-token", J = { "content-type": "application/json
 const ev = (run: string, seq: number, type = seq === 0 ? "run.started" : "stage.started") => ({ v: 1, seq, ts: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), run, type, stage: null, data: seq === 0 ? { origin_repo: "acme/api", provider: "claude" } : { n: seq } });
 
 await leg("two Hub servers on one database, both written to at once: no event is lost, none is kept twice, and every run's row is up to date", async () => {
-  const store = database(), dir = join(T, "two"), env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PORT: "0", LOKI_CONTROL_DB: store, LOKI_CONTROL_TOKEN: TOKEN, LOKI_QUEUE: "control", LOKI_QUEUE_MAX_ACTIVE: "100", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "100", LOKI_CONTROL: "0" };
+  const store = database(), dir = join(T, "two"), env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PORT: "0", LOKI_CONTROL_DB: store, LOKI_CONTROL_REQUIRE_POSTGRES: "1", LOKI_CONTROL_TOKEN: TOKEN, LOKI_QUEUE: "control", LOKI_QUEUE_MAX_ACTIVE: "100", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "100", LOKI_CONTROL: "0" };
   mkdirSync(dir, { recursive: true });
   const servers = [1, 2].map(() => Bun.spawn(["bun", join(CP, "server/serve.ts")], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })); // both make the empty database's tables at once
   try {
@@ -100,10 +100,14 @@ await leg("no Hub statement holds a function only SQLite has that toPg leaves in
 // red when wentOn orders by rowid again, or reconcileDeadRuns asks SQLite how many rows it changed
 await leg("going on after a restart is read on both stores: its rows are ordered by a column Postgres has, and no Hub statement asks SQLite's changes()", async () => {
   const { wentOn } = await import(join(CP, "server/reconcile.ts"));
+  const { recordAction } = await import(join(CP, "server/audit.ts"));
   eq(/\bchanges\(\)/.test(readFileSync(join(CP, "server/reconcile.ts"), "utf8")), false, "a function Postgres does not have");
   for (const store of [":memory:", database()]) {
     const { sqlite, db } = openDb(store);
-    for (const result of ["intent", "ok"]) sqlite.query("insert into actions (ts, actor, kind, target, result, detail) values ('2026-12-01T00:00:00Z', 'test', 'run.went_on', 's/r', ?, 'settled 1')").run(result);
+    for (const result of ["intent", "ok"]) {
+      const id = recordAction(sqlite, { ts: "2026-12-01T00:00:00Z", actor: "test", kind: "run.went_on", target: "s/r", result, detail: "settled 1" });
+      eq(sqlite.query("select result from actions where id = ?").get(id), { result }, "the exact action inserted");
+    }
     eq(wentOn(db, "s", "r")?.result, "ok", `the newest row on ${storeLabel(store).slice(0, 12)}`);
     sqlite.close();
   }
@@ -168,6 +172,44 @@ await leg("a database URL connects or refuses with one line that holds no passwo
     eq([p.exitCode, text.trim().split("\n").length, text.includes(why), text.includes("pgsecret")], [2, 1, true, false], `${cmd.slice(1).join(" ").replace(ROOT, "")} with ${storeLabel(url).slice(0, 12)}: ${text.slice(0, 300)}`);
   }
   eq(readdirSync(dir), ["home"], "no file named after the URL");
+});
+await leg("a Hub requiring Postgres refuses missing or mistaken Secrets before opening a file, including a CLI override", () => {
+  const dir = join(T, "required"); mkdirSync(dir, { recursive: true });
+  const cli = ["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "serve"];
+  for (const cmd of [cli, ["bun", join(CP, "server/serve.ts")]]) {
+    for (const value of [undefined, "", "pgsecret.db", "postgres://user:pgsecret@localhost", "bad-flag", ...(cmd === cli ? ["override"] : [])]) {
+      const env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", LOKI_CONTROL_PORT: "0", PORT: "0",
+        LOKI_CONTROL_REQUIRE_POSTGRES: value === "bad-flag" ? "pgsecret" : "1", ...(value !== undefined ? { LOKI_CONTROL_DB: value === "override" ? `${PG}/postgres` : value } : {}) };
+      const p = Bun.spawnSync(value === "override" ? [...cmd, "--db", "pgsecret.db"] : cmd, { cwd: dir, env, stdin: "ignore", timeout: 10_000 });
+      const text = `${p.stdout}${p.stderr}`;
+      eq([p.exitCode, text.includes("LOKI_CONTROL_REQUIRE_POSTGRES"), text.includes("pgsecret")], [2, true, false], cmd === cli ? "CLI" : "server");
+    }
+  }
+  eq([join(dir, "pgsecret.db"), join(dir, "control.db"), join(dir, ".loki/control/control.db")].some((f) => existsSync(f)), false, "no fallback database");
+});
+await leg("readiness rejects a read-only session and a blocked table, then reconnects without restarting the Hub", async () => {
+  const url = database(), lock = new PgDatabase(url);
+  const hub = createApp({ dbPath: url, loopbackOnly: true, tenancy: true, token: TOKEN, repoDir: T });
+  const probe = async (p: string) => {
+    const r = await hub.app.request(`http://localhost${p}`, { headers: { host: "localhost" } });
+    return [r.status, await r.json()];
+  };
+  try {
+    eq(await probe("/ready"), [200, { ready: true }], "writer");
+    hub.db.$client.exec("set default_transaction_read_only = on");
+    eq(await probe("/ready"), [503, { ready: false }], "read-only connection");
+    eq(await probe("/ready"), [200, { ready: true }], "new writer connection");
+    hub.db.$client.exec("set statement_timeout = 6000");
+    lock.exec("begin"); lock.exec("lock table sources in access exclusive mode");
+    const start = Date.now();
+    eq(await probe("/ready"), [503, { ready: false }], "blocked query");
+    ok(Date.now() - start < 4500, "readiness must beat a 5 s probe timeout");
+    lock.exec("rollback");
+    eq(await probe("/ready"), [200, { ready: true }], "after unblock");
+    hub.db.$client.close();
+    eq(await probe("/live"), [200, { live: true }], "process is alive without the store");
+    eq(await probe("/ready"), [503, { ready: false }], "store closed");
+  } finally { lock.close(); hub.close(); }
 });
 await leg("a connection the database drops is made again: the next call answers, and /ready says so", async () => {
   const url = database(), dir = join(T, "drop"); mkdirSync(join(dir, "repo"), { recursive: true });

@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { discoveryRefusal, gitOrigin, HUB_URL_ENV, instancePath, isLoopbackHttp, isThrowawayPath, readService, servicePath, writeService, type ServiceState } from "../../../packages/control-plane/src/shipper/discover.ts";
 import { ingestAndWatch } from "../../../packages/control-plane/src/shipper/watch.ts";
 import { backfill } from "../../../packages/control-plane/src/shipper/backfill.ts";
-import { isPgUrl, openDb, openReadOnly, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
+import { isPgUrl, openDb, openReadOnly, postgresRefusal, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
 import { recordAction } from "../../../packages/control-plane/src/server/audit.ts";
 import { listSinks, putSink, removeSink } from "../../../packages/control-plane/src/server/audit_stream.ts";
 import { exportLines, isFormat } from "../../../packages/control-plane/src/server/audit_export.ts";
@@ -383,7 +383,7 @@ export const storeAt = (env: NodeJS.ProcessEnv, dbFlag?: string): string => { co
  *  database that does not open (#835: never a file named after a URL, never a password in the line). */
 function storeOrRefuse(args: string[], env: NodeJS.ProcessEnv, who: string): string | null {
   const store = storeAt(env, flag(args, "--db"));
-  let why = storeRefusal(store);
+  let why = postgresRefusal(store, env.LOKI_CONTROL_REQUIRE_POSTGRES) ?? storeRefusal(store);
   if (!why && isPgUrl(store)) { try { openReadOnly(store).close(); } catch (e) { why = (e as Error).message; } }
   if (why) { process.stderr.write(`loki control ${who}: ${why}\n`); return null; }
   return store;

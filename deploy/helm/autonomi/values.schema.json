@@ -43,6 +43,7 @@
       "type": "object",
       "properties": {
         "replicas": { "type": "integer", "minimum": 0 },
+        "spreadKeys": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } },
         "database": { "type": "object", "properties": { "existingSecret": { "type": "string" } } },
         "automountServiceAccountToken": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "tenancy": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
@@ -133,7 +134,7 @@
       }
     },
 
-    "pdb": { "type": "object" },
+    "pdb": { "type": "object", "properties": { "multiHub": { "type": "boolean" } } },
 
     "boxes": {
       "type": "object",

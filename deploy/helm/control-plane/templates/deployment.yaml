@@ -11,6 +11,11 @@ spec:
   replicas: {{ .Values.replicas }}
   strategy:
     type: {{ if and .Values.database.existingSecret (not $claim) }}RollingUpdate{{ else }}Recreate{{ end }}
+    {{- if and .Values.database.existingSecret (gt (int .Values.replicas) 1) }}
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+    {{- end }}
   selector:
     matchLabels:
       {{- include "lcp.selector" . | nindent 6 }}
@@ -51,6 +56,8 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.database.existingSecret }}
                   key: {{ .Values.database.key }}
+            - name: LOKI_CONTROL_REQUIRE_POSTGRES
+              value: "1"
               {{- else }}
               {{- if gt (int .Values.replicas) 1 }}{{ fail "replicas above 1 needs a Postgres store: set database.existingSecret (a SQLite file is for one Hub)" }}{{ end }}
               value: /data/control.db
@@ -108,6 +115,7 @@ spec:
               {{- if .Values.tls.existingSecret }}
               scheme: HTTPS
               {{- end }}
+            timeoutSeconds: 4
             periodSeconds: 10
           livenessProbe:
             httpGet:

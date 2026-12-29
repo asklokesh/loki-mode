@@ -1,0 +1,33 @@
+# The existing HA preset scales workers on SQLite. This separate overlay
+# runs a replicated Hub with external PostgreSQL and independent workers.
+# Layer after values-enterprise.yaml on a NEW release. Supply separate
+# secrets.existingSecret and controlplane.database.existingSecret names.
+# See deploy/helm/README.md before migrating an existing installation.
+profile:
+  enterpriseHA: true
+
+controlplane:
+  replicas: 3
+  tenancy: true
+  probes:
+    readiness:
+      path: /ready
+      periodSeconds: 5
+      timeoutSeconds: 4
+      failureThreshold: 2
+    liveness:
+      path: /live
+
+# No local writer or in-cluster database. Add the database destination to
+# security.networkPolicy.egress if it is outside the release namespace.
+persistence:
+  controlDb:
+    enabled: false
+
+# Queue consumers run in their own environment with scoped credentials.
+worker:
+  enabled: false
+
+pdb:
+  enabled: true
+  maxUnavailable: 1

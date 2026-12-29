@@ -5,7 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createApp } from "./app.ts";
-import { storeLabel } from "../db/migrate.ts";
+import { postgresRefusal, storeLabel } from "../db/migrate.ts";
 import { background, failureOf } from "./error_words.ts";
 import { queueOn } from "./routes/queue.ts";
 import { freshCert, readShare } from "./routes/door.ts";
@@ -22,7 +22,7 @@ if (process.argv.includes(ASK_TOOLS_ARG)) {
 }
 
 // A non-loopback bind needs LOKI_CONTROL_TOKEN. Refuse before opening the DB or binding.
-const refusal = bindRefusal(process.env);
+const refusal = bindRefusal(process.env) ?? postgresRefusal(process.env.LOKI_CONTROL_DB, process.env.LOKI_CONTROL_REQUIRE_POSTGRES);
 if (refusal) {
   console.error(refusal);
   process.exit(2);

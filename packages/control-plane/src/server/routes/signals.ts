@@ -81,7 +81,7 @@ export async function incidentLine(ctx: RouteCtx, a: { org: string; repo: string
     const build = p ? causeFrom(p)?.build : null;
     if (!p || !build) return null;
     if (a.undo && !readRecords(shipRecordDir(a.dir, process.env)).some((x) => x.change === a.change && x.state === "taken_back")) return null;
-    const row = (result: string, say: string): void => recordAction(sqlite, { actor: a.by, kind: "incident.line", target: p.id, result, org: a.org || undefined, detail: JSON.stringify({ say }) });
+    const row = (result: string, say: string): void => { recordAction(sqlite, { actor: a.by, kind: "incident.line", target: p.id, result, org: a.org || undefined, detail: JSON.stringify({ say }) }); };
     const claimed = sqlite.transaction((): "mine" | "done" | "unknown" => {
       const last = sqlite.query("select result from actions where kind = 'incident.line' and target = ? order by id desc limit 1").get(p.id) as { result: string } | null;
       if (last && last.result !== "failed") return last.result === "ok" ? "done" : "unknown";

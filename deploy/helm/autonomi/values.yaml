@@ -81,6 +81,8 @@ controlplane:
   # The store of a team: a Postgres database that several Hubs write to at once. Create the Secret yourself:
   #   kubectl create secret generic loki-hub-db --from-literal=LOKI_CONTROL_DB='postgres://user:password@host/database'
   # Empty: a SQLite file on the volume below, and one replica.
+  # A configured Secret requires Postgres. With several Hubs, updates start
+  # one extra pod and wait for readiness before retiring an existing pod.
   database:
     existingSecret: ""
 
@@ -119,6 +121,14 @@ controlplane:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+
+  # Multiple Hubs prefer distinct nodes and zones within this release.
+  # These are scheduling preferences. Use affinity for hard placement rules.
+  # Set [] to leave placement entirely to your scheduler and affinity rules.
+  # Defaults live in the template to keep the values hash of existing Jobs.
+  # spreadKeys:
+  #   - kubernetes.io/hostname
+  #   - topology.kubernetes.io/zone
 
   # Pod-level annotations (e.g. Prometheus scrape)
   podAnnotations: {}
@@ -729,7 +739,12 @@ security:
 # Pod Disruption Budget
 # ---------------------------------------------------------------------------
 pdb:
+  # Protect the Hub and any long-running worker Deployment.
   enabled: false
+  # Also protect multiple Postgres Hubs when enabled is false, including
+  # Hub-only installs. Set both switches to false to opt out. The template
+  # supplies this default to keep the values hash of existing Jobs.
+  # multiHub: true
   # minAvailable: 1
   maxUnavailable: 1
 

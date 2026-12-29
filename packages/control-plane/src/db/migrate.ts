@@ -15,6 +15,18 @@ export const isPgUrl = (value: string | undefined): boolean => /^postgres(ql)?:\
 /** Why a value names no store the Hub has, or null. A URL of another kind is refused, never turned into a file path (#835), and never echoed. */
 export const storeRefusal = (value: string | undefined): string | null =>
   value !== undefined && !isPgUrl(value) && /^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value.trim()) ? "the Hub keeps its data in a SQLite file or in Postgres (postgres://user@host/database); this is a URL of neither" : null;
+/** Check the operator's requirement before either entry point can create a local store or probe an unintended database. */
+export function postgresRefusal(value: string | undefined, required: string | undefined): string | null {
+  if (required === undefined || required === "0") return null;
+  if (required !== "1") return "LOKI_CONTROL_REQUIRE_POSTGRES must be 1 or 0";
+  if (value && isPgUrl(value)) {
+    try {
+      const url = new URL(value.trim());
+      if (url.hostname && /^\/[^/]+$/.test(url.pathname) && !url.hash) return null;
+    } catch { /* never print the Secret or a URL parser's error */ }
+  }
+  return "LOKI_CONTROL_REQUIRE_POSTGRES=1 requires LOKI_CONTROL_DB to name a Postgres host and database (postgres://host/database)";
+}
 /** The one name of a store, for a record, a page or a comparison: the file's absolute path, or the host and database without user or password. */
 export const storeLabel = (value: string): string => (isPgUrl(value) ? pgLabel(value.trim()) : resolve(value));
 

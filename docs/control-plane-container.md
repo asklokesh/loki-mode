@@ -16,9 +16,12 @@ it the server prints the reason and exits 2 before it opens the database or
 listens. Every `/v1/*` call then needs `Authorization: Bearer <token>`. The token
 is never baked into the image, and no setting turns the refusal off.
 
-Health: `/health` (liveness; reports `version` from the image's VERSION file) and
-`/ready` (answers 200 once the database answers a query, else 503). The image's
-HEALTHCHECK and the Helm readiness probe both call `/ready`.
+Use `/live` for process liveness without a database query and `/health` for version and status.
+The image health check and Helm readiness probe call `/ready`. With PostgreSQL the probe
+checks a table read, recovery state and transaction mode. A missed two-second database
+deadline or a read-only session returns 503 and retires the connection. The next query
+opens a new one. This does not guarantee write permissions or an upper bound on the time
+spent waiting behind other requests.
 
 A SQLite store has one writer: run exactly one Hub per volume. More than one Hub needs the database below.
 
@@ -154,6 +157,7 @@ shipping off. The CI runner must reach the Hub's address.
 | `LOKI_CONTROL_PUBLIC_URL` | unset | the address people open the Hub on; links the Hub makes use it |
 | `LOKI_CONTROL_TLS_CERT`, `LOKI_CONTROL_TLS_KEY` | unset | paths of a certificate and its key (both, PEM): the server itself speaks https |
 | `LOKI_CONTROL_DB` | /data/control.db | SQLite path, or a `postgres://` URL (above) |
+| `LOKI_CONTROL_REQUIRE_POSTGRES` | unset | Set to `1` to require a PostgreSQL URL naming a host and database. Both charts set it when selecting a database Secret. |
 | `LOKI_VERSION_FILE` | /app/VERSION | where `/health` reads the version |
 | `LOKI_TENANCY` | unset (on) | `0` turns off organisations, roles, sign-in and scoped API tokens |
 | `LOKI_QUEUE` | unset | `control` turns on the work queue (`/v1/queue`) |

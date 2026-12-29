@@ -24,11 +24,12 @@ function orgOf(sqlite: Database, target: string | null): string | null {
 /** The detail of an act done through the away address says "away". */
 const whence = (d: string | undefined): string | undefined => (!awayStore.getStore() ? d : d?.startsWith("{") ? `{"from":"away"${d === "{}" ? "" : ","}${d.slice(1)}` : `${d ? `${d}, ` : ""}away`);
 
-/** Writes one actions row through the open handle, inside the caller's transaction when it has one. Throws when it cannot. */
-export function recordAction(sqlite: Database, e: AuditEntry & { ts?: string }): void {
+/** Writes one actions row and returns its own id in the same statement on both stores. Throws when it cannot. */
+export function recordAction(sqlite: Database, e: AuditEntry & { ts?: string }): number {
   const target = clip(e.target, 500);
-  sqlite.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, ?, ?, ?, ?, ?, ?)")
-    .run(e.ts ?? new Date().toISOString(), e.actor ?? actorLabel(), e.kind, target, e.result, clip(whence(e.detail), 2000), e.org ?? orgOf(sqlite, target));
+  const { id } = sqlite.query("insert into actions (ts, actor, kind, target, result, detail, org_id) values (?, ?, ?, ?, ?, ?, ?) returning id")
+    .get(e.ts ?? new Date().toISOString(), e.actor ?? actorLabel(), e.kind, target, e.result, clip(whence(e.detail), 2000), e.org ?? orgOf(sqlite, target)) as { id: number };
+  return id;
 }
 
 /** Records an action. Returns true when the row was written, and never throws: an audit failure must not break the action. */

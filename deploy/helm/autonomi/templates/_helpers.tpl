@@ -169,6 +169,26 @@ airgap (on top of enterprise):
 */}}
 {{- define "autonomi.profile.preflight" -}}
 {{- $ent := include "autonomi.on" (list .Values "profile" "enterprise") }}
+{{- if include "autonomi.on" (list .Values "profile" "enterpriseHA") }}
+{{- if not $ent }}
+{{- fail "profile.enterpriseHA needs values-enterprise.yaml first, then values-enterprise-ha.yaml." }}
+{{- end }}
+{{- if or (lt (int .Values.controlplane.replicas) 2) (not (trim (include "autonomi.controlDbSecret" .))) }}
+{{- fail "profile.enterpriseHA needs at least two Hubs and controlplane.database.existingSecret for a shared PostgreSQL writer." }}
+{{- end }}
+{{- if eq (include "autonomi.controlDbSecret" .) .Values.secrets.existingSecret }}
+{{- fail "profile.enterpriseHA needs a separate database Secret and Hub token Secret." }}
+{{- end }}
+{{- if ne (include "autonomi.workerMode" .) "none" }}
+{{- fail "profile.enterpriseHA serves independently deployed queue workers. Keep worker.enabled=false." }}
+{{- end }}
+{{- if not (include "autonomi.on" (list .Values "controlplane" "tenancy")) }}
+{{- fail "profile.enterpriseHA needs controlplane.tenancy=true for scoped worker tokens." }}
+{{- end }}
+{{- if or (not .Values.security.networkPolicy.enabled) (empty .Values.security.networkPolicy.ingressFrom) (empty .Values.security.networkPolicy.egress) }}
+{{- fail "profile.enterpriseHA requires NetworkPolicy with explicit ingressFrom and egress. An empty list would admit every address." }}
+{{- end }}
+{{- end }}
 {{- $air := include "autonomi.on" (list .Values "profile" "airgap") }}
 {{- if and $air (not $ent) }}
 {{- fail "profile.airgap needs profile.enterprise: layer values-airgap.yaml on values-enterprise.yaml (-f values-enterprise.yaml -f values-airgap.yaml). Without it egress is allow-all and a worker Job renders. There is no override." }}
@@ -346,6 +366,12 @@ a plain value (see the comments inside).
 {{- end }}
 {{- if kindIs "slice" .Values.controlplane.extraEnv }}
 {{- range $e := .Values.controlplane.extraEnv }}
+{{- if and (kindIs "map" $e) (eq (get $e "name") "LOKI_CONTROL_REQUIRE_POSTGRES") }}
+{{- fail "LOKI_CONTROL_REQUIRE_POSTGRES is managed by the chart. Set controlplane.database.existingSecret instead." }}
+{{- end }}
+{{- if and (kindIs "map" $e) (has (get $e "name") (list "LOKI_QUEUE" "LOKI_TENANCY" "LOKI_CONTROL_TOKEN")) (include "autonomi.on" (list $.Values "profile" "enterpriseHA")) }}
+{{- fail "profile.enterpriseHA manages queue, tenancy and token settings. Remove the extraEnv override." }}
+{{- end }}
 {{- if and (kindIs "map" $e) (eq (toString (get $e "name")) "LOKI_CONTROL_DB") }}
 {{- fail "controlplane.extraEnv sets LOKI_CONTROL_DB, which the chart sets itself. For a database set controlplane.database.existingSecret; for a SQLite file set config.controlDb." }}
 {{- end }}

@@ -17,6 +17,12 @@ spec:
   {{- if or $claim (and $db $audit) }}
   strategy:
     type: Recreate
+  {{- else if and $db $many }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   {{- end }}
   selector:
     matchLabels:
@@ -96,6 +102,8 @@ spec:
                 secretKeyRef:
                   name: {{ $db | quote }}
                   key: LOKI_CONTROL_DB
+            - name: LOKI_CONTROL_REQUIRE_POSTGRES
+              value: "1"
               {{- else }}
               value: {{ .Values.config.controlDb | quote }}
               {{- end }}
@@ -108,8 +116,8 @@ spec:
             - name: LOKI_TENANCY
               value: "1"
             {{- end }}
-            {{- if include "autonomi.hubQueueOn" . }}
-            # worker.hubQueue: the Hub's start clicks become work queue items for the worker pods
+            {{- if or (include "autonomi.hubQueueOn" .) (include "autonomi.on" (list .Values "profile" "enterpriseHA")) }}
+            # The enterprise HA profile queues work for separately deployed workers.
             - name: LOKI_QUEUE
               value: "control"
             {{- end }}
@@ -172,6 +180,19 @@ spec:
       {{- with .Values.controlplane.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- if and $db $many }}
+      {{- with dig "spreadKeys" (list "kubernetes.io/hostname" "topology.kubernetes.io/zone") .Values.controlplane }}
+      topologySpreadConstraints:
+        {{- range . }}
+        - maxSkew: 1
+          topologyKey: {{ . | quote }}
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "autonomi.controlplane.selectorLabels" $ | nindent 14 }}
+        {{- end }}
+      {{- end }}
       {{- end }}
       {{- with .Values.controlplane.tolerations }}
       tolerations:

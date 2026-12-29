@@ -620,7 +620,14 @@ ALLOW
     t="$(helm template rel "$H" --set persistence.controlDb.enabled=false --set persistence.auditLogs.enabled=false --set controlplane.replicas=2 2>&1)"; rc=$?
     if [ "$rc" -ne 0 ] && case "$t" in *"single writer"*) true ;; *) false ;; esac; then ok "persistence off and no audit volume with replicas=2 still refuses to render"; else bad "replicas=2 with persistence and the audit volume off rendered (rc=$rc)"; fi
     t="$(bash "$ROOT/deploy/helm/exercise.sh" --render 2>&1)"; rc=$?
-    if [ "$rc" -eq 0 ] && [ "$(grep -c '^PASS  render: ' <<< "$t")" = 2 ]; then ok "chart: two Hubs need the database Secret, and the manifest holds its name and no address"; else bad "exercise --render rc $rc: $(head -c 200 <<< "$t")"; fi
+    if [ "$rc" -eq 0 ] && [ "$(grep -c '^PASS  render: ' <<< "$t")" = 3 ]; then ok "chart: replicated Hub and PostgreSQL writer settings render"; else bad "exercise --render rc $rc: $(head -c 400 <<< "$t")"; fi
+    ha=("${E[@]}" -f "$H/values-enterprise-ha.yaml" --set controlplane.database.existingSecret=hub-db)
+    for setting in controlplane.replicas=1 controlplane.database.existingSecret=loki-control worker.enabled=true controlplane.tenancy=false \
+        'controlplane.extraEnv[0].name=LOKI_CONTROL_REQUIRE_POSTGRES' 'controlplane.extraEnv[0].name=LOKI_QUEUE' security.networkPolicy.egress=null; do
+        if helm template rel "$H" "${ha[@]}" --set "$setting" >/dev/null 2>&1; then bad "enterprise HA accepted $setting"; else ok "enterprise HA refused $setting"; fi
+    done
+    t="$(helm template rel "$H" --set controlplane.replicas=2 --set controlplane.database.existingSecret=hub-db --set worker.enabled=false 2>&1)"
+    [ "$(grep -c '^kind: PodDisruptionBudget$' <<< "$t")" = 1 ] && ok "multiple Hubs get a disruption budget without workers" || bad "missing or extra Hub budget"
     # Plant: drop (?i) or \s* from the config.controlDb test of autonomi.controlplane.preflight (the Hub trims the address and reads it in any case).
     r=""
     for u in postgres://u:DBPLANTED@h/d ' postgres://u:DBPLANTED@h/d' PostgreSQL://u:DBPLANTED@h/d; do
@@ -719,6 +726,11 @@ PY
     has "Hub chart: tenancy=true sets LOKI_TENANCY=1" "$t" $'- name: LOKI_TENANCY\n              value: "1"'
     t="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set replicas=2 2>&1)"; rc=$?
     t2="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set replicas=2 --set database.existingSecret=hub-db 2>&1)"
+    has "Hub chart: require PostgreSQL at runtime" "$t2" $'name: LOKI_CONTROL_REQUIRE_POSTGRES\n              value: "1"'
+    for setting in 'extraEnv[0].name=LOKI_CONTROL_DB' 'secretKeys[0]=LOKI_CONTROL_REQUIRE_POSTGRES'; do
+        t3="$(helm template rel "$HC" --set controlToken.existingSecret=hub-token --set "$setting" 2>&1)"; rc3=$?
+        [ "$rc3" -ne 0 ] && grep -q 'Hub manages its store' <<< "$t3" && ok "Hub refused $setting" || bad "Hub accepted or misreported $setting"
+    done
     [ "$rc" -ne 0 ] && grep -q "needs a Postgres store" <<< "$t" && grep -q "type: RollingUpdate" <<< "$t2" && grep -q "name: hub-db" <<< "$t2" && ! grep -qE "/data/control.db|claimName" <<< "$t2" \
         && ok "Hub chart: two replicas need the Postgres store, which comes from a Secret, and mount no claim that one node holds" || bad "Hub chart: replicas=2 without a database rc $rc: $(head -c 200 <<< "$t")"
 else

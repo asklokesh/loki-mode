@@ -58,6 +58,24 @@ if [ "$render" = 1 ]; then
         echo "FAIL  render: with the Secret: exit $got, $(grep -E 'postgres://|claimName:|control\.db"|Error' <<< "$out" | head -3 | tr '\n' ' ')"
         rc=1
     fi
+    # Test the actual install overlay, including its external worker queue.
+    # Use only placeholder Secret names. Rendering must not contact a cluster.
+    out="$(helm template ex "$chart" -f "$chart/values-enterprise.yaml" -f "$chart/values-enterprise-ha.yaml" \
+        --set secrets.existingSecret=hub-auth --set controlplane.database.existingSecret=hub-db 2>&1)"
+    if [ "$?" = 0 ] && [ "$(grep -c '^kind: Deployment$' <<< "$out")" = 1 ] &&
+       [ "$(grep -c '^kind: PodDisruptionBudget$' <<< "$out")" = 1 ] &&
+       ! grep -Eq '^kind: (PersistentVolumeClaim|Job|ScaledJob)$|claimName:' <<< "$out" &&
+       grep -q 'replicas: 3$' <<< "$out" && grep -q 'type: RollingUpdate' <<< "$out" &&
+       grep -q 'maxUnavailable: 0$' <<< "$out" && grep -q 'maxSurge: 1$' <<< "$out" &&
+       grep -q 'topologyKey: "kubernetes.io/hostname"' <<< "$out" && grep -q 'topologyKey: "topology.kubernetes.io/zone"' <<< "$out" &&
+       grep -q 'path: /live$' <<< "$out" && grep -q 'path: /ready$' <<< "$out" &&
+       grep -A1 'name: LOKI_CONTROL_REQUIRE_POSTGRES$' <<< "$out" | grep -q 'value: "1"' &&
+       grep -A1 'name: LOKI_QUEUE$' <<< "$out" | grep -q 'value: "control"'; then
+        echo "PASS  render: replicated enterprise Hub, writer required, external queue, probes and disruption budget"
+    else
+        echo "FAIL  render: enterprise Hub overlay or its availability settings"
+        rc=1
+    fi
     exit "$rc"
 fi
 [ -n "$context" ] || usage

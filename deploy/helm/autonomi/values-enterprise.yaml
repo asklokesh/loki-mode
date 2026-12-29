@@ -11,17 +11,18 @@
 #     --set secrets.existingSecret=loki-control
 #
 # WHAT THIS IS, PLAINLY
-#   - Version 1 bound: ONE SQLite Control Plane per organisation, persistence
+#   - Default: one SQLite Control Plane per organisation, persistence
 #     on. SQLite is single-writer: the store is one file on one volume, written
 #     by one process. controlplane.replicas is therefore 1 and the rollout
 #     strategy is Recreate (the old pod stops before the new one mounts the
-#     volume). A render with replicas above 1 fails with a message.
+#     volume). Multiple replicas require an external PostgreSQL writer.
 #   - That guard is at render time only. `kubectl scale --replicas=2` (or an
 #     autoscaler) is not prevented by the chart. The runtime guard is the
 #     volume's access mode, ReadWriteOncePod (below), where the cluster supports
 #     it; with ReadWriteOnce two pods on the same node can still mount the store.
 #     The store has no lock of its own that spans machines.
-#   - Not built: a server database, high availability, OIDC sign-in, SCIM.
+#   - For a separate replicated Hub installation use values-enterprise-ha.yaml
+#     on top of this profile. It does not provision or migrate the database.
 #   - This profile has been rendered and linted (helm lint, helm template, the
 #     legs in tests/min/docker-and-zip-sources.sh). It has NOT been installed on
 #     a real cluster. The read-only root filesystem is derived from the paths

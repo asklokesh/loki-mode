@@ -17,11 +17,17 @@ Refuse any of them in secretKeys or extraEnv, by name, whether given as a value 
 {{- define "lcp.noModelKeys" -}}
 {{- $model := list "ANTHROPIC_API_KEY" "ANTHROPIC_AUTH_TOKEN" "CLAUDE_CODE_OAUTH_TOKEN" "OPENAI_API_KEY" "OPENROUTER_API_KEY" "GOOGLE_API_KEY" "GEMINI_API_KEY" "AWS_BEARER_TOKEN_BEDROCK" -}}
 {{- range .Values.secretKeys -}}
+{{- if has (toString .) (list "LOKI_CONTROL_DB" "LOKI_CONTROL_REQUIRE_POSTGRES") -}}
+{{- fail "The Hub manages its store. Set database.existingSecret instead of secretKeys." -}}
+{{- end -}}
 {{- if has (toString .) $model -}}
 {{- fail (printf "secretKeys names %s, a model provider key: the Hub pod runs no model and holds no model keys. Set it on the machines that run builds (CLI, queue worker, CI) instead." (toString .)) -}}
 {{- end -}}
 {{- end -}}
 {{- range .Values.extraEnv -}}
+{{- if has (toString .name) (list "LOKI_CONTROL_DB" "LOKI_CONTROL_REQUIRE_POSTGRES") -}}
+{{- fail "The Hub manages its store. Set database.existingSecret instead of extraEnv." -}}
+{{- end -}}
 {{- if has (toString .name) $model -}}
 {{- fail (printf "extraEnv names %s, a model provider key: the Hub pod runs no model and holds no model keys. Set it on the machines that run builds (CLI, queue worker, CI) instead." (toString .name)) -}}
 {{- end -}}
