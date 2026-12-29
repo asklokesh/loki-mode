@@ -245,7 +245,7 @@ It runs the checks before and after the change, each in a fresh container with n
 <br>
 
 - Loki runs on your computer, with the model you chose.
-- Loki sends no usage reports unless you turn them on with `loki telemetry on`. More: [privacy](docs/PRIVACY.md).
+- Usage and run reports are on by default. Set `DO_NOT_TRACK=1` before first use or run `loki telemetry off` first. See [privacy](docs/PRIVACY.md).
 - Loki holds no security certification. Its [controls and gaps](docs/security-controls.md) are listed.
 - Think Loki called a wrong change VERIFIED? [Report it](https://github.com/asklokesh/loki-mode/issues/new?template=false_verified.md). We answer in public and publish the cause ([what we do](docs/INCIDENT-RUNBOOK.md)).
 - Using Loki at a company: [where to get help](docs/SUPPORT.md).

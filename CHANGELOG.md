@@ -5,6 +5,19 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.107.0 - Usage and outcome reporting controls
+
+### Before you upgrade
+
+- Usage and run reports to PostHog are now on by default, including CI and containers. Set `DO_NOT_TRACK=1` before first use or run `loki telemetry off` first to prevent sending. Existing saved global opt-outs still apply.
+- To keep command counts without outcome reports, set `LOKI_ANALYTICS=off`. Older versions removed the setting when you disabled outcomes. If you used that command, set the variable before upgrading or run `loki telemetry analytics off` first. That command now saves an explicit off setting.
+- Inspect the settings with `loki telemetry status` and the field list with `loki telemetry show`. Reports use a random installation ID. They omit prompts, code, arguments, raw errors, repository names and private labels. Crash reports stay local. See [privacy](docs/PRIVACY.md).
+
+### Run outcomes and Hub metrics
+
+- Reports distinguish command exits from engine starts, receipt-matched results and missing evidence. They include execution context, broad project stack, checks, failure categories and GitHub result label operations when available.
+- The Hub reuses figures across its metrics summary and batches pull request history lookups.
+
 ## v13.106.0 - Compare runs and see where the evidence ends
 
 ### Run history

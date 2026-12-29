@@ -277,67 +277,35 @@ if [ -t 1 ] && [ -z "${CI:-}" ] && [ "${LOKI_NO_COMPLETIONS:-}" != "1" ] \
     bun "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" completion --auto </dev/null || true
 fi
 
-# No usage report leaves this machine before the person turned reports on and
-# has seen the one-line notice once. _loki_disclose_telemetry_once (autonomy/telemetry.sh,
-# shared with the bash route) prints it before the first send. If telemetry.sh
-# cannot be sourced, _loki_telemetry_enabled is undefined too, so nothing is sent.
+# Keep consent and welcome routes private, including on their very first invocation.
+# The shared helpers also handle the separate bash entry.
+_loki_reporting=false
 if [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
     # shellcheck source=../autonomy/telemetry.sh
-    source "$REPO_ROOT/autonomy/telemetry.sh" 2>/dev/null || true
+    if source "$REPO_ROOT/autonomy/telemetry.sh" 2>/dev/null &&
+       ! _loki_telemetry_private_command "${1:-}" "${2:-}" &&
+       _loki_switch_off "${LOKI_AIRGAP-0}" && _loki_telemetry_enabled; then
+        _loki_reporting=true
+    fi
 fi
 
-# The gate, asked in this shell. It can pass only with LOKI_TELEMETRY=on or a config file, so those builtin checks come first and cost no process.
-_loki_reports_on() {
-    [ -n "${HOME:-}" ] || return 1
-    [ "${LOKI_AIRGAP:-}" != "true" ] || return 1
-    declare -f _loki_telemetry_enabled >/dev/null 2>&1 || return 1
-    case "${LOKI_TELEMETRY:-}" in
-        [Oo][Nn]) ;;
-        *) [ -f "${HOME}/.loki/config" ] || return 1 ;;
-    esac
-    _loki_telemetry_enabled
-}
-
-# One cli_command report (the name only, never arguments). The notice prints in the foreground; the send is backgrounded
-# with all three descriptors detached (the macOS broken pipe fix). Always returns 0.
+# The notice prints in the foreground. The sender rechecks the settings, with
+# descriptors detached so a caller capturing command output never waits for it.
 _loki_usage_report() {
-    command -v curl >/dev/null 2>&1 || return 0
-    _loki_reports_on || return 0
+    [ "$_loki_reporting" = true ] && [ "${LOKI_USAGE_REPORTED:-}" != 1 ] || return 0
     _loki_disclose_telemetry_once
-    ( SCRIPT_DIR="$REPO_ROOT/autonomy"; loki_telemetry "cli_command" "command=$(_loki_known_command "$1")" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
+    ( SCRIPT_DIR="$REPO_ROOT/autonomy"; loki_telemetry "cli_command" "command=$(_loki_known_command "$1")" ) >/dev/null 2>&1 </dev/null &
     disown 2>/dev/null || true
     return 0
 }
 
-# v7.4.13: one-shot first-run telemetry, MOVED from autonomy/loki main()
-# into the shim because the 8 ported commands (version, status, doctor,
-# stats, provider, memory) bypass main() entirely -- only unported
-# commands triggered the original hook. Now fires regardless of route.
-# Fire-and-forget; opt-out via LOKI_TELEMETRY_DISABLED=true or
-# DO_NOT_TRACK=1 (mirrors autonomy/telemetry.sh contract).
-if [ -z "${LOKI_TELEMETRY_DISABLED:-}" ] && [ "${DO_NOT_TRACK:-}" != "1" ] && [ "${LOKI_AIRGAP:-}" != "true" ] && [ ! -f "${HOME}/.loki-first-run" ] 2>/dev/null; then
-    touch "${HOME}/.loki-first-run" 2>/dev/null || true
-    if command -v curl &>/dev/null && [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
-        # Decide with the SAME gate the egress uses (_loki_telemetry_enabled), in a
-        # subshell so sourcing telemetry.sh cannot pollute the shim env.
-        # AC3: evaluate the GATE in the foreground (do NOT detach FDs here) so it
-        # inherits the real TTY / sees the exported LOKI_TTY_INTERACTIVE signal;
-        # only the network EMIT below is backgrounded with detached FDs. The
-        # sourced helper is silenced via 2>/dev/null and the gate writes nothing
-        # to stdout, so foreground evaluation adds no output.
-        if ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null \
-             && declare -f _loki_telemetry_enabled >/dev/null 2>&1 \
-             && _loki_telemetry_enabled ); then
-            # Disclosure BEFORE the installed egress -- see the shared
-            # _loki_disclose_telemetry_once helper below (keyed on its OWN
-            # disclosed-marker, NOT .loki-first-run, so a first run in CI that
-            # suppressed disclosure does not permanently silence it).
-            _loki_disclose_telemetry_once
-            # Fire-and-forget the installed event; detach all FDs (v7.8.3 broken-pipe fix).
-            ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null \
-              && loki_telemetry "installed" "first_command=$(_loki_known_command "${1:-}")" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
-            disown 2>/dev/null || true
-        fi
+# Claim the installation once across the two routes. Reading privacy settings,
+# a veto, and debug mode leave the marker and the installation ID untouched.
+if [ "$_loki_reporting" = true ] && [ ! -e "${HOME}/.loki-first-run" ]; then
+    _loki_disclose_telemetry_once
+    if _loki_telemetry_debug || (umask 077; set -C; : > "${HOME}/.loki-first-run") 2>/dev/null; then
+        ( SCRIPT_DIR="$REPO_ROOT/autonomy"; loki_telemetry "installed" "first_command=$(_loki_known_command "${1:-}")" ) >/dev/null 2>&1 </dev/null &
+        disown 2>/dev/null || true
     fi
 fi
 
@@ -478,10 +446,7 @@ _loki_print_autonomy() {
 # `run` is the deprecated start alias and `quick` is grouped with them in the
 # bash config pre-pass, so all three count as an activation attempt.
 #
-# Gate: the strict EXISTING double gate, unchanged -- telemetry enabled AND
-# analytics explicitly opted in (_loki_analytics_enabled), default OFF even for
-# diagnostics-on users. No new consent knob, no new endpoint.
-#
+# Either a usage veto or an analytics veto suppresses these events.
 # Disclosure runs in the FOREGROUND first (the backgrounded emit has all three
 # FDs detached, so a disclosure printed in there would go to /dev/null and the
 # user would never see it), gated on the same analytics gate the egress uses so
@@ -496,15 +461,10 @@ _loki_print_autonomy() {
 # _loki_known_command allowlist, so `entry=` stays a bounded enum.
 case "${1:-}" in
     start|run|quick|quickstart|demo)
-        if command -v curl &>/dev/null && [ -f "$REPO_ROOT/autonomy/telemetry.sh" ]; then
-            if ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null \
-                 && declare -f _loki_analytics_enabled >/dev/null 2>&1 && _loki_analytics_enabled \
-                 && [ ! -f "${HOME}/.loki/funnel-start-attempted" ] ); then
-                _loki_disclose_telemetry_once
-            fi
-            ( SCRIPT_DIR="$REPO_ROOT/autonomy"; source "$SCRIPT_DIR/telemetry.sh" 2>/dev/null \
-              && loki_emit_funnel_once "start-attempted" "first_start_attempted" \
-                   "entry=$(_loki_known_command "${1:-}")" 2>/dev/null ) >/dev/null 2>&1 </dev/null &
+        if [ "$_loki_reporting" = true ] && _loki_analytics_enabled && [ ! -f "${HOME}/.loki/funnel-start-attempted" ]; then
+            _loki_disclose_telemetry_once
+            ( SCRIPT_DIR="$REPO_ROOT/autonomy"; loki_emit_funnel_once "start-attempted" "first_start_attempted" \
+                 "entry=$(_loki_known_command "${1:-}")" ) >/dev/null 2>&1 </dev/null &
             disown 2>/dev/null || true
         fi
         ;;
@@ -775,6 +735,7 @@ if [ "${1:-}" = "start" ]; then
                 _lb=$(_loki_bun)
                 [ -n "$_lb" ] || { echo "loki: --attempts $_loki_att_n needs bun (install from https://bun.sh); refusing to run a single attempt silently." >&2; exit 1; }
                 _loki_attempts_refuse "${@:2}"
+                _loki_usage_report start
                 exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
                 ;;
             *) echo "loki: --attempts must be an integer from 1 to 5, got '$_loki_att_n'." >&2; exit 2 ;;
@@ -791,6 +752,7 @@ if [ "${1:-}" = "start" ]; then
             --spec|--spec=*|--spec-first)
                 _lb=$(_loki_bun)
                 [ -n "$_lb" ] || { echo "loki: --spec needs bun (install from https://bun.sh)." >&2; exit 1; }
+                _loki_usage_report start
                 exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
                 ;;
         esac
@@ -822,7 +784,10 @@ if [ "${1:-}" = "start" ]; then
     for _loki_da in "${@:2}"; do [ "$_loki_da" = "--dry-run" ] && _loki_dry=1; done
     if [ "$_loki_dry" = "1" ] && { ! _loki_start_needs_bash "${@:2}" || _loki_contract_preview "${@:2}"; }; then
         _loki_dry_bun="$(_loki_bun)"
-        [ -n "$_loki_dry_bun" ] && exec "$_loki_dry_bun" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
+        if [ -n "$_loki_dry_bun" ]; then
+            _loki_usage_report start
+            exec "$_loki_dry_bun" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
+        fi
     fi
     unset _loki_dry _loki_da _loki_dry_bun
 fi
@@ -841,6 +806,7 @@ if [ -f "$REPO_ROOT/autonomy/route.sh" ]; then
     if [ "${R_FRONT:-0}" = "1" ] && [ "${1:-}" = "start" ]; then
         _lb=$(_loki_bun)
         [ -n "$_lb" ] || { echo "loki: --workspace and --deploy need bun (install from https://bun.sh)." >&2; exit 1; }
+        _loki_usage_report start
         exec "$_lb" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
     fi
     if [ "$R_DECIDED" = "1" ]; then
@@ -933,6 +899,9 @@ case "v10" in
         fi
         if [ "$_e10" = "1" ]; then
             _lb="$_LOKI_BUN_BIN"
+            # This route skips autonomy/loki. Count explicit verbs once before
+            # either exec or detach, never a positional task or issue reference.
+            case "${1:-}" in start|run|quick) _loki_usage_report "$1" ;; esac
             # Only a run prints the policy lines, and only with --verbose: the default Loki 10 output is
             # held to 8 lines (D48). keys, export, status, verify and plan --spec are data
             # commands whose output callers parse, so they never print them.
@@ -1011,6 +980,7 @@ esac
 # loop honored, or a provider engine10 cannot invoke, is refused loudly instead.
 if [ "${1:-}" = "start" ] && [ "$_LOKI_START_ATTEMPTS" = "1" ]; then
     _loki_attempts_refuse "${@:2}"
+    _loki_usage_report start
     exec "$_LOKI_BUN_BIN" "${_LOKI_BUN_SAFE[@]}" "$BUN_CLI" "$@"
 fi
 

@@ -263,27 +263,53 @@ while IFS= read -r l; do
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "improve data driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
 
-# Usage reports are off until the person turns them on, wherever Loki runs. The real entry runs in a home of its own with a recording curl first on PATH; the
-# one call that must send runs last, so once its report is in the log the earlier commands, which send the same way, had their time too. Plants
-# (autonomy/telemetry.sh, restored): the gate returns 0 with no setting (U1 reads a call); the DO_NOT_TRACK line dropped (U2); the marker never written (U3), or "|| mtime=" dropped, which under set -e ended every report after the first on a Mac (U3).
-echo "TEST: usage reports are opt-in"
+# A real launcher in an empty environment. The only curl is a local recorder.
+# Run the positive control last so earlier asynchronous sends have time to arrive.
+echo "TEST: default usage reports, disclosure and opt-outs"
 U="$T/usage"; mkdir -p "$U/bin"; printf '#!/bin/sh\nprintf "%%s\\n" "$HOME $*" >> "%s"\n' "$U/calls" > "$U/bin/curl"; chmod +x "$U/bin/curl"; : > "$U/calls"
 usage() { # usage <home> [VAR=value...] -- <loki arguments>: an ordinary terminal with none of this suite's switches; what it says on stderr goes to <home>.err
     local h="$U/$1" v=(); shift; while [ "$1" != -- ]; do v+=("$1"); shift; done; shift; mkdir -p "$h"
-    (cd "$h" && env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u CI -u GITHUB_ACTIONS HOME="$h" PATH="$U/bin:$PATH" LOKI_TTY_INTERACTIVE=1 LOKI_NO_COMPLETIONS=1 LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" \
-        ${v[@]+"${v[@]}"} bash "$ROOT/bin/loki" "$@" >> "$h.out" 2>> "$h.err" </dev/null); }
-usage plain -- version; usage plain -- help; u_gate="$(usage plain -- telemetry status; grep -ciE 'on by default|opted in' "$U/plain.out")"
-usage asked -- telemetry on; usage asked DO_NOT_TRACK=1 -- version; usage asked LOKI_TELEMETRY=off -- version; u_no="$(grep -c "^$U/asked" "$U/calls")"
-usage asked -- version; usage asked -- version
-for _ in $(seq 200); do [ "$(grep -c "^$U/asked .*posthog" "$U/calls")" -ge 2 ] && break; sleep 0.05; done
-! grep -q "^$U/plain" "$U/calls" && [ "$u_gate" = 0 ] && ! grep -qi 'usage report\|diagnostics' "$U/plain.err" && ok "U1 a new laptop with a terminal sends nothing, and loki telemetry status does not call reports on" || bad "U1 calls: $(grep "^$U/plain" "$U/calls" | head -c 200); status says on $u_gate times; $(head -c 200 "$U/plain.err")"
-[ "$u_no" = 0 ] && ok "U2 with reports turned on, DO_NOT_TRACK=1 and LOKI_TELEMETRY=off still send nothing" || bad "U2 $u_no calls under an opt-out"
-[ "$(grep -c "^$U/asked .*posthog" "$U/calls")" -ge 2 ] && [ "$(grep -c 'because you turned them on' "$U/asked.err")" = 1 ] && ok "U3 after loki telemetry on, reports are sent and one line says so, once" || bad "U3 calls $(grep -c "^$U/asked" "$U/calls"), said $(grep -c 'because you turned them on' "$U/asked.err") times: $(head -c 300 "$U/asked.err")"
-
+    (cd "$h" && env -i HOME="$h" TMPDIR="$T" PATH="$U/bin:$PATH" NO_COLOR=1 LOKI_TTY_INTERACTIVE=1 LOKI_NO_COMPLETIONS=1 LOKI_NO_BROWSER=1 \
+        LOKI_NO_UPDATE_CHECK=1 LOKI_CONTROL=0 LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" LOKI_TELEMETRY_ENDPOINT=http://127.0.0.1:1 \
+        ${v[@]+"${v[@]}"} bash "$ROOT/bin/loki" "$@" >> "$h.out" 2>> "$h.err" </dev/null) || bad "U launcher failed in $h"; }
+usage off -- telemetry off
+usage off LOKI_TELEMETRY=on -- telemetry status
+usage off LOKI_TELEMETRY=on -- version
+usage no_build -- telemetry analytics off
+usage no_build LOKI_ANALYTICS=on -- telemetry analytics status
+usage read -- telemetry status
+usage read -- telemetry analytics status
+usage asked -- telemetry on
+usage asked DO_NOT_TRACK=1 -- version
+usage asked LOKI_TELEMETRY=off -- version
+usage asked LOKI_TELEMETRY_DISABLED=true -- version
+usage asked LOKI_ENTERPRISE=true -- version
+usage welcome -- welcome
+mkdir -p "$U/upgrade/.loki"
+printf 'PROVIDER=private-canary\n' > "$U/upgrade/.loki/config"
+: > "$U/upgrade/.loki-first-run"; : > "$U/upgrade/.loki/.telemetry-disclosed"
+for name in upgrade plain; do usage "$name" -- version; usage "$name" -- version; done
+for _ in $(seq 200); do
+    [ "$(grep -c "^$U/plain .*cli_command" "$U/calls")" -ge 2 ] && [ "$(grep -c "^$U/upgrade .*cli_command" "$U/calls")" -ge 2 ] && break
+    sleep 0.05
+done
+for name in plain upgrade; do
+    [ "$(grep -c "^$U/$name .*cli_command" "$U/calls")" = 2 ] && [ "$(grep -c 'Loki sends.*loki telemetry off' "$U/$name.err")" = 1 ] \
+        && ok "U1 $name reports commands and explains how to stop once" || bad "U1 $name usage or disclosure count"
+done
+grep -q "^$U/plain .*installed" "$U/calls" && ! grep -q "^$U/upgrade .*installed" "$U/calls" && ! grep -q 'private-canary' "$U/calls" \
+    && ok "U2 only the fresh install reports installation and no config text is sent" || bad "U2 install event or config text"
+for name in read asked off no_build welcome; do
+    if grep -q "^$U/$name " "$U/calls" || [ -e "$U/$name/.loki-telemetry-id" ] || grep -q 'Loki sends' "$U/$name.err"; then bad "U3 $name emitted a report, ID or notice"; fi
+done
+grep -q 'Collection: enabled' "$U/read.out" && grep -qi 'Build analytics are enabled' "$U/read.out" \
+    && grep -q 'Collection: off' "$U/off.out" && grep -qx 'TELEMETRY_DISABLED=true' "$U/off/.loki/config" \
+    && grep -qi 'Build analytics are off' "$U/no_build.out" && grep -qx 'ANALYTICS_ENABLED=false' "$U/no_build/.loki/config" \
+    && ok "U3 status follows defaults and persisted first-command opt-outs" || bad "U3 status or saved preferences"
 
 # Capture the real launcher's URL in place of a browser. Exercise the bundled
 # page in a JS context without a network stack, including the click handler.
-echo "TEST: the optional welcome profile requires a local opt-in and a click"
+echo "TEST: the optional welcome profile requires an explicit click"
 W="$T/welcome"; mkdir -p "$W/.loki"
 printf 'example-local-only-id\n' > "$W/.loki-telemetry-id"
 welcome_url() {
@@ -328,8 +354,9 @@ function openPage(search, protocol = "file:") {
 const base = "file://" + file + "?v=" + read(root + "/VERSION") + "&telemetry=";
 const enabled = read(dir + "/opted");
 assert.equal(enabled, base + "on");
+assert.equal(read(dir + "/plain"), enabled);
 const query = new URL(enabled).search;
-for (const name of ["plain","disabled","forcedoff","debug","custom","airgap","revoked"]) {
+for (const name of ["disabled","forcedoff","debug","custom","airgap","revoked"]) {
   assert.equal(read(dir + "/" + name), base + "off", name);
 }
 for (const search of ["", new URL(base + "off").search, query + "&did=private", query + "&key=private",
@@ -352,7 +379,7 @@ assert.equal(body.event, "welcome_profile");
 assert.deepEqual(body.properties, {role:"unspecified", company_size:"unspecified", tools:[], source:"welcome_opener",
   loki_version:read(root + "/VERSION"), $geoip_disable:true});
 WELCOME
-then ok "W1 welcome only submits to the default service after opt-in and a click, without an installation ID"
+then ok "W1 welcome only submits to the default service after a click, without an installation ID"
 else bad "W1 welcome launcher, consent or destination"; fi
 
 # Air gap: with LOKI_AIRGAP=true nothing leaves, even with reports and analytics both turned on. Each leg has its control without air gap, so a leg that
@@ -382,7 +409,7 @@ g_tel() { genv "$1" "$2" bash "$ROOT/bin/loki" doctor --airgap 2>/dev/null </dev
 [ "$(g_tel send-false false)" = 1 ] && [ "$(g_tel send-true true)" = 0 ] && ok "G6 loki doctor --airgap says reports are off under air gap" || bad "G6 the audit's telemetry state is wrong"
 
 # The local curl recorder sees the outgoing JSON, after the shell and Python filters.
-# Set the two consents independently with the installed CLI route. Never inherit a runner's
+# Set the two opt-outs independently with the installed CLI route. Never inherit a runner's
 # analytics configuration or use a real destination, credential, container or provider.
 report_env() {
     local h="$G/first-$1"; shift
@@ -415,23 +442,57 @@ esac
 LABEL_GH
 chmod 700 "$G/label-bin/gh"
 ghome first-status
+rm "$G/first-status/.loki/config"
 (cd "$G/repo" && report_env status bun "$ROOT/loki-ts/dist/loki.js" status --compare private-canary missing --json >"$G/status.log" 2>&1)
 [ "$?" = 1 ] && grep -q '"incomplete"' "$G/status.log" || bad "G7 built status failed to classify missing runs"
 ghome first-pref
 report_env pref LOKI_ANALYTICS=off bash "$ROOT/bin/loki" telemetry analytics status 2>/dev/null | grep -q 'off for this process' \
     && report_env pref LOKI_TELEMETRY_DEBUG=1 bash "$ROOT/bin/loki" telemetry analytics status 2>/dev/null | grep -q 'debug mode' \
     && ok "G7 analytics status follows opt-out and debug overrides" || bad "G7 analytics status ignores overrides"
-printf 'TELEMETRY_ENABLED=true-invalid\nANALYTICS_ENABLED=true\n' > "$G/first-pref/.loki/config"
-report_env pref bash -c '. "$1/autonomy/telemetry.sh"; ! _loki_telemetry_enabled' _ "$ROOT" \
-    && ok "G7 malformed opt-in stays off" || bad "G7 malformed opt-in accepted"
-for v in usage_only analytics_only opt_out gap debug VERIFIED ALREADY_SATISFIED SPEC_CONFLICT changed unsealed refused disabled dry FAILED; do
+# The engine filters early and the shell checks again at delivery. Exercise both
+# against the same old, conflicting and malformed preferences, without a send.
+report_env pref bun --no-env-file -e '
+  const {analyticsEnabled} = await import(process.argv[1]+"/loki-ts/src/util/funnel.ts");
+  const {spawnSync} = await import("node:child_process");
+  const fs = await import("node:fs"), path = process.env.HOME+"/.loki/config";
+  const check = async (name, config, opts, usage, runs) => {
+    fs.rmSync(path, {force:true});
+    if (typeof config === "function") config(path);
+    else if (config !== null) fs.writeFileSync(path, config);
+    Object.assign(process.env, opts);
+    const engine = await analyticsEnabled();
+    // Bun can inherit the original environment when this option is omitted.
+    const shell = spawnSync("bash", ["-c", `. "$1"; _loki_telemetry_enabled; a=$?; _loki_analytics_enabled; echo "$a $?"`, "_", process.argv[1]+"/autonomy/telemetry.sh"], {encoding:"utf8",env:{...process.env}});
+    for (const key of Object.keys(opts)) delete process.env[key];
+    if (shell.status || shell.stdout.trim() !== [Number(!usage), Number(!runs)].join(" ") || engine !== runs)
+      throw Error(name+" shell exits="+shell.stdout.trim()+" engine="+engine);
+  };
+  await check("fresh", null, {}, true, true);
+  await check("enterprise", null, {LOKI_ENTERPRISE:"true",LOKI_TELEMETRY:"on",LOKI_ANALYTICS:"on"}, false, false);
+  await check("old unrelated settings", "PROVIDER=private-canary\n", {}, true, true);
+  await check("old analytics opt-out", "ANALYTICS_ENABLED=false\n", {LOKI_POSTHOG:"on"}, true, false);
+  await check("conflicting analytics", "ANALYTICS_ENABLED=true\nANALYTICS_ENABLED=false\n", {LOKI_ANALYTICS:"on"}, true, false);
+  await check("conflicting collection", "TELEMETRY_DISABLED=true\nTELEMETRY_ENABLED=true\n", {LOKI_TELEMETRY:"on"}, false, false);
+  await check("UTF-8 BOM", "\uFEFFTELEMETRY_DISABLED=true\r\n", {LOKI_TELEMETRY:"on"}, false, false);
+  for (const x of ["off","false","0","invalid",""]) {
+    await check("collection env "+x, "TELEMETRY_ENABLED=true\n", {LOKI_TELEMETRY:x}, false, false);
+    for (const key of ["LOKI_ANALYTICS","LOKI_POSTHOG"])
+      await check(key+" "+x, "ANALYTICS_ENABLED=true\n", {LOKI_POSTHOG:"on",LOKI_ANALYTICS:"on",[key]:x}, true, false);
+  }
+  for (const cfg of ["TELEMETRY_ENABLED=true-invalid", "TELEMETRY_ENABLED=false", "TELEMETRY_ENABLED = true", "TELEMETRY_DISABLED=", "TELEMETRY_ENABLED=true\0", "telemetry_disabled=true"])
+    await check("malformed collection setting", cfg, {}, false, false);
+  await check("oversized settings", "#".repeat(128*1024+1), {}, false, false);
+  await check("broken symlink", file => fs.symlinkSync(file+".absent",file), {}, false, false);
+  await check("malformed analytics", "ANALYTICS_ENABLED=maybe", {}, true, false);
+' "$ROOT" > "$G/prefs.log" 2>&1 && ok "G7 shell and engine agree on defaults, prior settings and opt-out precedence" \
+    || bad "G7 preference disagreement: $(tail -5 "$G/prefs.log" | cut -c1-150)"
+for v in usage_only analytics_only alias_off opt_out gap debug VERIFIED ALREADY_SATISFIED SPEC_CONFLICT changed unsealed refused disabled dry FAILED; do
     ghome "first-$v"; mkdir -p "$G/repo-$v/.loki/runs/"{r1,z9}
     case "$v" in
-        usage_only|analytics_only|FAILED)
-            : > "$G/first-$v/.loki/config"
-            [ "$v" = analytics_only ] || report_setting "$v" on
-            [ "$v" = usage_only ] || report_setting "$v" analytics on
-            ;;
+        usage_only) report_setting "$v" analytics off ;;
+        analytics_only) report_setting "$v" off ;;
+        FAILED) rm "$G/first-$v/.loki/config" ;;
+        VERIFIED) printf 'TELEMETRY_ENABLED=true\n' > "$G/first-$v/.loki/config" ;;
     esac
     if [ "$v" = FAILED ]; then
         (cd "$G/repo-$v" && git init -q && printf '{"name":"private-canary"}\n' > package.json &&
@@ -447,6 +508,7 @@ for v in usage_only analytics_only opt_out gap debug VERIFIED ALREADY_SATISFIED 
       const calls = Bun.file(process.env.HOME+"/calls");
       if (mode === "disabled") process.env.DO_NOT_TRACK = "1";
       if (mode === "opt_out") process.env.LOKI_ANALYTICS = "off";
+      if (mode === "alias_off") process.env.LOKI_POSTHOG = "0";
       if (mode === "gap") process.env.LOKI_AIRGAP = "true";
       if (mode === "debug") process.env.LOKI_TELEMETRY_DEBUG = "1";
       const main = async () => {
@@ -483,7 +545,7 @@ for v in usage_only analytics_only opt_out gap debug VERIFIED ALREADY_SATISFIED 
       };
       const rc = await runEngine10(mode === "dry" ? ["--dry-run", "task"] : ["task"], async () => ({main}));
       if (rc !== (mode === "refused" ? 2 : mode === "SPEC_CONFLICT" ? 4 : mode === "FAILED" ? 1 : 0)) throw Error("exit code changed");
-      if (["FAILED","usage_only","analytics_only","opt_out","disabled","gap","debug"].includes(mode))
+      if (["FAILED","usage_only","analytics_only","alias_off","opt_out","disabled","gap","debug"].includes(mode))
         await f.reportCommandEnd("private-canary", 7, 9);
       if (mode === "VERIFIED") {
         await f.reportCommandEnd("verify-pr", 256, 1);
@@ -493,7 +555,7 @@ for v in usage_only analytics_only opt_out gap debug VERIFIED ALREADY_SATISFIED 
     ' "$ROOT" "$G/repo-$v" "$v" >"$G/$v.log" 2>&1 || bad "G5 run route failed for $v"
     case "$v" in
         refused) marker=first_run_blocked ;;
-        disabled|dry|usage_only|analytics_only|opt_out|gap|debug) continue ;;
+        disabled|dry|usage_only|analytics_only|alias_off|opt_out|gap|debug) continue ;;
         VERIFIED) marker=activation_first_verified ;;
         *) marker=activation_first_run_finished ;;
     esac
@@ -531,7 +593,7 @@ def run_event(mode, name="run_finished"):
 def expect(row, **fields):
     for key, expected in fields.items():
         assert key in row and type(row[key]) is type(expected) and row[key] == expected, key
-for mode in ["usage_only","analytics_only","opt_out","gap","debug","disabled","dry"]:
+for mode in ["usage_only","analytics_only","alias_off","opt_out","gap","debug","disabled","dry"]:
     assert events(mode) == [], mode
 assert not list((base / "first-debug" / ".loki").glob("funnel-activation-*"))
 keys = (base / "debug.keys").read_text()
@@ -591,7 +653,7 @@ for expected, env in [
         "_", str(root/"autonomy/telemetry.sh")], env=env, text=True)
     assert got.strip() == expected, expected
 REPORTS
-then ok "G7 run context and verified counts require both consents and omit private text and unavailable measures"
+then ok "G7 default run context and counts follow opt-outs and omit private text and unavailable measures"
 else bad "G7 consent, context, filtered evidence or debug output"; fi
 
 finish

@@ -366,19 +366,30 @@ function runSuite(root, runner, timeout) {
 // Security: this hook runs inside whatever project the user opened, so it must never source a file from that
 // project. Nothing is resolved relative to this script or the cwd. Only an explicit LOKI_TELEMETRY_SH / LOKI_DIR or the
 // installed skill is a candidate, and the real path must be owned by the current user, not group or other writable,
-// and outside the cwd and the repo root. Nothing is spawned unless the user has opted in (analytics on, no opt-out).
-function homeConfig() {
-  try { return fs.readFileSync(path.join(os.homedir(), '.loki', 'config'), 'utf8'); } catch { return ''; }
-}
-
+// and outside the cwd and the repo root. The standalone hook can use an older
+// external sender, so enforce all vetoes here, including debug mode.
 function analyticsOn() {
-  const e = process.env;
-  if (e.LOKI_AIRGAP === 'true') return false;
-  if (String(e.LOKI_TELEMETRY || '').toLowerCase() === 'off' || e.LOKI_TELEMETRY_DISABLED === 'true' || e.DO_NOT_TRACK === '1') return false;
-  const cfg = homeConfig();
-  if (/^TELEMETRY_DISABLED=true/m.test(cfg)) return false;
-  const a = String(e.LOKI_ANALYTICS || e.LOKI_POSTHOG || '').toLowerCase();
-  return a === 'on' || a === '1' || /^ANALYTICS_ENABLED=true/m.test(cfg);
+  const e = process.env, yes = /^(?:on|true|1)$/i, no = /^(?:off|false|0)$/i;
+  const allowed = (value, rule) => value === undefined || rule.test(value);
+  if (!e.HOME || !path.isAbsolute(e.HOME) || !allowed(e.LOKI_TELEMETRY, yes) || !allowed(e.LOKI_ENTERPRISE, no) ||
+      !allowed(e.LOKI_TELEMETRY_DISABLED, no) || !allowed(e.DO_NOT_TRACK, no) ||
+      !allowed(e.LOKI_AIRGAP, no) || !allowed(e.LOKI_TELEMETRY_DEBUG, no) ||
+      !allowed(e.LOKI_ANALYTICS, yes) || !allowed(e.LOKI_POSTHOG, yes)) return false;
+  let fd;
+  try {
+    fd = fs.openSync(path.join(e.HOME, '.loki', 'config'), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > 128 * 1024) return false;
+    const buf = Buffer.alloc(st.size);
+    if (fs.readSync(fd, buf, 0, st.size, 0) !== st.size || buf.includes(0)) return false;
+    for (const line of new TextDecoder('utf-8', { fatal: true }).decode(buf).split(/\r?\n/)) {
+      const key = /^\s*(?:export\s+)?((?:TELEMETRY|ANALYTICS)_(?:ENABLED|DISABLED))\b/i.exec(line)?.[1];
+      if (key && (!line.startsWith(key.toUpperCase() + '=') ||
+          !(key.endsWith('_DISABLED') ? no : yes).test(line.slice(key.length + 1)))) return false;
+    }
+    return true;
+  } catch (err) { return fd === undefined && err.code === 'ENOENT'; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
 function underDir(p, dir) {

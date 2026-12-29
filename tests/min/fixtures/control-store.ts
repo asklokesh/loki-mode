@@ -31,7 +31,7 @@ const TOKEN = "store-suite-owner-token", J = { "content-type": "application/json
 const ev = (run: string, seq: number, type = seq === 0 ? "run.started" : "stage.started") => ({ v: 1, seq, ts: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), run, type, stage: null, data: seq === 0 ? { origin_repo: "acme/api", provider: "claude" } : { n: seq } });
 
 await leg("two Hub servers on one database, both written to at once: no event is lost, none is kept twice, and every run's row is up to date", async () => {
-  const store = database(), dir = join(T, "two"), env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, LOKI_NO_UPDATE_CHECK: "1", PORT: "0", LOKI_CONTROL_DB: store, LOKI_CONTROL_TOKEN: TOKEN, LOKI_QUEUE: "control", LOKI_QUEUE_MAX_ACTIVE: "100", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "100", LOKI_CONTROL: "0" };
+  const store = database(), dir = join(T, "two"), env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PORT: "0", LOKI_CONTROL_DB: store, LOKI_CONTROL_TOKEN: TOKEN, LOKI_QUEUE: "control", LOKI_QUEUE_MAX_ACTIVE: "100", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "100", LOKI_CONTROL: "0" };
   mkdirSync(dir, { recursive: true });
   const servers = [1, 2].map(() => Bun.spawn(["bun", join(CP, "server/serve.ts")], { cwd: dir, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" })); // both make the empty database's tables at once
   try {
@@ -164,7 +164,7 @@ await leg("a migration with a full-text table works on both stores: words are fo
 await leg("a database URL connects or refuses with one line that holds no password, and never becomes a file (#835)", async () => {
   const dir = join(T, "refuse"); mkdirSync(join(dir, "home"), { recursive: true });
   for (const [url, why] of [["postgres://u:pgsecret@127.0.0.1:1/loki", "postgres://127.0.0.1:1/loki did not open"], ["mysql://u:pgsecret@h/loki", "a URL of neither"]] as const) for (const cmd of [["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "serve"], ["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "tenancy", "org", "list"], ["bun", join(CP, "server/serve.ts")]]) {
-    const p = Bun.spawnSync(cmd, { cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: join(dir, "home"), TMPDIR: join(dir, "home"), LOKI_NO_UPDATE_CHECK: "1", LOKI_CONTROL_DB: url, LOKI_CONTROL_PORT: "0", PORT: "0" }, stdin: "ignore", timeout: 30_000 }), text = `${p.stdout}${p.stderr}`;
+    const p = Bun.spawnSync(cmd, { cwd: dir, env: { PATH: process.env.PATH ?? "", HOME: join(dir, "home"), TMPDIR: join(dir, "home"), LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", LOKI_CONTROL_DB: url, LOKI_CONTROL_PORT: "0", PORT: "0" }, stdin: "ignore", timeout: 30_000 }), text = `${p.stdout}${p.stderr}`;
     eq([p.exitCode, text.trim().split("\n").length, text.includes(why), text.includes("pgsecret")], [2, 1, true, false], `${cmd.slice(1).join(" ").replace(ROOT, "")} with ${storeLabel(url).slice(0, 12)}: ${text.slice(0, 300)}`);
   }
   eq(readdirSync(dir), ["home"], "no file named after the URL");
@@ -196,7 +196,7 @@ await leg("loki control copy moves a file store into an empty database: every ro
   const file = join(dir, "control.db"), app = createApp({ dbPath: file, repoDir: join(dir, "repo"), answerDir: join(dir, "a"), loopbackOnly: false, token: TOKEN, tenancy: true, owner: "ana" });
   for (const r of ["c1", "c2"]) eq((await app.app.request("http://hub/v1/ingest", { method: "POST", headers: J, body: JSON.stringify({ source: "s", run_id: r, events: [ev(r, 0), ev(r, 1)] }) })).status, 200, "ingest");
   await app.app.request("http://hub/v1/runs/s/c1/answer", { method: "POST", headers: J, body: JSON.stringify({ answer: "x" }) }); app.close();
-  const url = database(), run = () => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "copy", "--to", url, "--db", file], { env: { TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1", PATH: process.env.PATH ?? "", HOME: dir }, stdin: "ignore" });
+  const url = database(), run = () => Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", "copy", "--to", url, "--db", file], { env: { TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PATH: process.env.PATH ?? "", HOME: dir }, stdin: "ignore" });
   const first = run(); eq([first.exitCode, /copied 2 runs, 4 events, 1 actions/.test(String(first.stdout))], [0, true], `${first.stdout}${first.stderr}`);
   const a = openReadOnly(file), { sqlite: b, db } = openDb(url);
   for (const t of ["runs", "events", "changes", "actions", "audit", "orgs", "users", "memberships", "sources"]) { const rows = (h: typeof a) => (h.query(`select * from ${t}`).all() as object[]).map((r) => JSON.stringify(Object.entries(r).sort())).sort(); eq(rows(b), rows(a), t); }

@@ -6,9 +6,18 @@ match the code, the code is the bug; please open an issue.
 
 ## Summary
 
-- Loki sends us nothing unless you turn usage reports on: `loki telemetry on`, or
-  `LOKI_TELEMETRY=on`. That holds on a laptop, in CI and on a company network
-  alike. The same consent rules apply in a container.
+- **Usage and run reports are on by default from 13.107.0**, including
+  upgrades, CI and containers. To prevent the first report, set
+  `DO_NOT_TRACK=1` before launching Loki or make `loki telemetry off` the
+  first command. Apply the setting in each isolated environment. An explicit
+  `LOKI_ENTERPRISE=true` also disables reporting.
+- To keep basic command counts but stop outcomes and activation milestones,
+  run `loki telemetry analytics off`. Run `loki telemetry status` to inspect
+  effective settings. These controls do not report their own use.
+- Earlier versions removed the analytics preference when you turned it off.
+  A missing preference cannot distinguish that action from a fresh install.
+  Set `LOKI_ANALYTICS=off` before upgrading if you want to keep outcomes off.
+  From 13.107.0, disabling outcomes saves `ANALYTICS_ENABLED=false`.
 - When they are on, the first command that sends one prints one line saying so.
   A report holds the operating system family, CPU architecture, Loki version,
   install channel, a traffic class, the command name from a fixed list, and a
@@ -25,15 +34,11 @@ match the code, the code is the bug; please open an issue.
   `~/.loki/config: TELEMETRY_DISABLED=true`.
 - Crash reports are written to your own disk only, with no network call, and only
   while usage reports are on.
-- Command and run analytics need a second yes on top: `loki telemetry
-  analytics on`, `LOKI_ANALYTICS=on` (`1` also works), `LOKI_POSTHOG=on`, or
-  `ANALYTICS_ENABLED=true` in `~/.loki/config`. See sections 4 and 5.
-
 - Known holes (`loki control holes scan`, and the same check inside a run that changes a dependency file) asks a scanner which packages have a known
   hole. With the default scanner that is the ecosystem, name and version of each public package: never code, a path or a repository name, and never a
   name your registry settings or the organisation mark as private. `LOKI_HOLE_SCANNER=none` turns it off. See `docs/known-holes.md`.
 
-## Two collection paths exist
+## Reporting paths
 
 ### 1. Crash reporting (Phase 0: local-only, no network)
 
@@ -57,17 +62,16 @@ Phase 0 behavior:
     GitHub issue URL so you can submit it manually if you choose. Loki Mode does
     not submit anything for you in this version.
 
-### 2. Usage reports (anonymous, off until you turn them on)
+### 2. Usage reports
 
-Once you turn them on, Loki Mode sends anonymous usage reports via PostHog. The
-same switch covers crash reports, and one opt-out stops everything.
+Loki sends reports to PostHog. A random installation ID links related
+reports. Treat it as a pseudonymous identifier. Temporary homes may mint
+new IDs, and shared installations may represent multiple people.
 
-- With usage reports on, two events are sent: `installed` and `cli_command`
-  (`session_start` and `session_end` were sent only by the removed bash loop).
-  Every other event below
-  (`first_start_attempted`, `first_run_blocked`, `seal_hook_decision`,
-  `command_finished`, `run_started`, `run_finished`, and the `activation_*`
-  events) needs the second opt-in described in section 4.
+- Basic reporting covers `installed` and `cli_command`. Only the removed
+  Bash loop sent `session_start` and `session_end`.
+- All other CLI events below depend on the outcome reporting setting.
+  Disabling basic reports also disables outcomes and local crash capture.
 - Endpoint: `https://us.i.posthog.com/capture/` (override with
   `LOKI_TELEMETRY_ENDPOINT`). The PostHog project key is a public ingest key.
 - One allowlisted schema, enforced in the send path of every sender (the bash
@@ -97,15 +101,15 @@ same switch covers crash reports, and one opt-out stops everything.
 
   | Event | Fires | Extra properties |
   |---|---|---|
-  | `installed` | first command ever run | `first_command` (a known loki subcommand, else `other`) |
-  | `cli_command` | each command | `command` (a known loki subcommand, else `other`) |
-  | `first_start_attempted` | first `loki start`, strict opt-in (section 4) | `entry` (a known loki subcommand, else `other`) |
-  | `first_run_blocked` | first run stopped, strict opt-in (section 5) | `blocker` (fixed enum, section 5) |
-  | `activation_install`, `activation_first_start`, `activation_first_run_finished`, `activation_first_verified`, `activation_second_run_within_7d` | once per machine per milestone, strict opt-in (section 4) | `since_install` (lt_1h, lt_1d, lt_7d, lt_30d, ge_30d; a bucket, never a date) |
-  | `seal_hook_decision` | the loki-seal Stop hook decides, strict opt-in (section 4) | `decision` (allow, block), `reason` (none, tests_failed, tests_weakened, no_tests, contract_unverified, released, error) |
-  | `command_finished` | a supported command returns, strict opt-in (section 4) | `command`, `exit_code`, `duration_s`, `execution`, `ci_system`, `git_context` |
-  | `run_started` | the default engine starts, strict opt-in (section 4) | `engine` (engine10), `execution`, `ci_system`, `git_context` |
-  | `run_finished` | a default-route run ends, strict opt-in (section 4) | `engine`, `verdict` (VERIFIED, NOT_PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED, INTERRUPTED, BLOCKED), `duration_s`, `stage_s_<stage>` (seconds per engine stage), `fix_rounds` (count), `provider_failovers` (count), `exit_code` (0 to 255), execution context as above, receipt, failure, check, session and GitHub label fields (section 4), and bucketed `stack`, `provider`, `model_tier`, `lang_bucket`, `repo_size_bucket`, `test_runner`, `cost_bucket`, `token_bucket` (fixed enums in `autonomy/lib/telemetry-schema.json`) |
+  | `installed` | first eligible command on a fresh home | `first_command` (a known loki subcommand, else `other`) |
+  | `cli_command` | eligible commands | `command` (a known loki subcommand, else `other`) |
+  | `first_start_attempted` | first `loki start`, outcome setting (section 4) | `entry` (a known loki subcommand, else `other`) |
+  | `first_run_blocked` | first run stopped, outcome setting (section 5) | `blocker` (fixed enum, section 5) |
+  | `activation_install`, `activation_first_start`, `activation_first_run_finished`, `activation_first_verified`, `activation_second_run_within_7d` | once per machine per milestone, outcome setting (section 4) | `since_install` (lt_1h, lt_1d, lt_7d, lt_30d, ge_30d; a bucket, never a date) |
+  | `seal_hook_decision` | the loki-seal Stop hook decides, outcome setting (section 4) | `decision` (allow, block), `reason` (none, tests_failed, tests_weakened, no_tests, contract_unverified, released, error) |
+  | `command_finished` | a supported command returns, outcome setting (section 4) | `command`, `exit_code`, `duration_s`, `execution`, `ci_system`, `git_context` |
+  | `run_started` | the default engine starts, outcome setting (section 4) | `engine` (engine10), `execution`, `ci_system`, `git_context` |
+  | `run_finished` | a default-route run ends, outcome setting (section 4) | `engine`, `verdict` (VERIFIED, NOT_PROVEN, ALREADY_SATISFIED, SPEC_CONFLICT, FAILED, INTERRUPTED, BLOCKED), `duration_s`, `stage_s_<stage>` (seconds per engine stage), `fix_rounds` (count), `provider_failovers` (count), `exit_code` (0 to 255), execution context as above, receipt, failure, check, session and GitHub label fields (section 4), and bucketed `stack`, `provider`, `model_tier`, `lang_bucket`, `repo_size_bucket`, `test_runner`, `cost_bucket`, `token_bucket` (fixed enums in `autonomy/lib/telemetry-schema.json`) |
 
   The `install` event of older versions is now `installed`. The npm postinstall
   script (`bin/loki-postinstall.js`) names no URL and sends nothing itself. There are no `node_version` or `providers_installed`
@@ -169,20 +173,15 @@ and `$geoip_disable`. The browser uses its own fixed choices outside the CLI
 schema. It sends no CLI installation ID. PostHog sees the request's source
 address. The terminal welcome has no form.
 
-### 4. Command and run analytics (anonymous, STRICT opt-in, default OFF)
+### 4. Command and run analytics
 
 This covers `command_finished`, `run_started`, `run_finished`,
 the `activation_*` milestones, `first_start_attempted` and `seal_hook_decision`.
-They are OFF even for people who turned usage reports on: they need a SECOND,
-explicit opt-in:
-
-- Run `loki telemetry analytics on`, or set `LOKI_ANALYTICS=on` (or `1`, or
-  `LOKI_POSTHOG=on`), or
-- Add `ANALYTICS_ENABLED=true` to `~/.loki/config`.
-
-Set `LOKI_ANALYTICS=off` to override saved analytics consent for a process.
-The same applies to `0` and `false`. The legacy `LOKI_POSTHOG` setting is
-consulted only when `LOKI_ANALYTICS` is empty.
+These are enabled by default when usage reports are enabled.
+To turn off only this group, use `loki telemetry analytics off`,
+`LOKI_ANALYTICS=off` or the older `LOKI_POSTHOG=off` switch. An explicit
+disable wins even if another switch is on. Run `loki telemetry analytics on`
+to restore the saved setting. This cannot override a global opt-out.
 
 The Bun CLI can report a normal return from status, doctor, verify, verify-pr,
 proof, receipt, deploy, control, dashboard, review, report, metrics, stats,
@@ -221,12 +220,10 @@ diffs. Because they sit below the base telemetry gate, every telemetry opt-out
 (`loki telemetry off` / `LOKI_TELEMETRY=off` / `DO_NOT_TRACK=1`) also disables
 them -- opt-out always wins.
 
-### 5. First-run blocker (anonymous, STRICT opt-in, default OFF)
+### 5. First-run blocker
 
-A `first_run_blocked` event naming which CLASS of dependency stopped a first
-run, sent at most ONCE per install. It sits behind the same strict second
-opt-in as run-outcome analytics above (`LOKI_ANALYTICS=on`), so it is off by
-default even with telemetry enabled.
+The outcome setting also controls `first_run_blocked`. This reports a
+dependency category at most once per installation.
 
 It exists because we could see that a first run was ATTEMPTED and nothing about
 whether it succeeded, which made "why does a trial not convert" unanswerable.
@@ -242,10 +239,6 @@ Anything not on that list becomes `other`. It is deliberately coarse: `node` is
 enough to act on, and a version string or an install path would be a leak. It
 NEVER sends paths, versions, hostnames, spec text, or command lines: anything
 but `other` is dropped before it reaches the payload.
-
-This document describes ALL paths. An opt-out always wins and stops everything;
-usage reports and crash reports are turned on together; run-outcome analytics
-and the first-run blocker each need a second yes on top.
 
 ## What is collected (the whitelist)
 
@@ -288,18 +281,18 @@ before whitelisting.
 
 ## How to turn it on and off
 
-Usage reports are off. To turn them on, use ANY one of:
-
-- Run `loki telemetry on` (writes `TELEMETRY_ENABLED=true` to `~/.loki/config`)
-- Set `LOKI_TELEMETRY=on` (exact word `on`, case-insensitive)
-
-To turn them off again, or to make sure nobody can turn them on by mistake (for
-example in a base image), use ANY one of these. An opt-out always wins:
+Usage and outcome reports default to on. Disable them in the shell, CI job,
+container configuration or user profile before running Loki.
 
 - Run `loki telemetry off` (writes `TELEMETRY_DISABLED=true` to `~/.loki/config`)
 - Set `LOKI_TELEMETRY=off`
 - Set `DO_NOT_TRACK=1` (the cross-tool community convention)
 - Set `LOKI_TELEMETRY_DISABLED=true`
+
+Use `loki telemetry on` to clear a stored global opt-out. To inspect the
+event fields without submitting them, set `LOKI_TELEMETRY_DEBUG=1`.
+A readable regular settings file is required if one exists. Conflicting
+switches or malformed reporting settings suppress the affected reports.
 
 If `curl` is not installed, nothing is sent. The same gate covers every path:
 command events, the welcome form and crash reports. The npm postinstall script
@@ -348,20 +341,13 @@ repository, the origin still hashes to an opaque value that leaks no path or
 name. We chose cross-user dedup over per-user unlinkability, and we are stating
 that choice plainly so you can decide whether to opt out.
 
-## Compliance posture
+## Controls and limitations
 
-- Off by default: an untouched install sends us no usage reports and keeps no
-  crash reports, on any machine.
-- Anonymous by design: no PII is in the whitelist; emails and IP addresses are
-  denied outright. The welcome form's role / company-size / tools fields are
-  self-reported and anonymous (no name, email, or IP).
-- Disclosed: this document, and one line on the first command that sends a report
-  after you turn them on.
-- Opt-out is persistent, friction-free, and ALWAYS wins over opt-in. It applies
-  to every collection path.
-- The project id is non-reversible (one-way hash).
-- Deletion: you can delete local reports yourself by removing files under
-  `.loki/crash/`.
+- The default applies to new events. Loki does not upload past local history.
+- Reports exclude free text and request that PostHog skip IP geolocation.
+- The optional profile form requires a separate submission.
+- Delete local crash reports by removing the files under `.loki/crash/`.
+  Removing local data does not delete reports already sent to a service.
 
 ## Not verified
 

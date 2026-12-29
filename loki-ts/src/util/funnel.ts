@@ -12,6 +12,7 @@ import { languageBytes } from "../project_model/linguist.ts";
 import { buildTestMap } from "../engine10/testmap.ts";
 import { currentLabel, STAGE_BUDGETS, type EventEnvelope, type RunnerName } from "../engine10/types.ts";
 import { IMAGE_PROVIDERS, PROVIDERS, VALID_PROVIDERS } from "../runner/types.ts";
+import { reportingConfigAllows, reportingEnvAllows } from "../runner/crash.ts";
 
 export type FunnelKind = "first_run_blocked" | "run_started" | "run_finished" | "command_finished";
 
@@ -21,9 +22,11 @@ export function emitFunnel(kind: FunnelKind, key: string, extra: readonly string
     if (!existsSync(script)) return;
     const fn = kind === "first_run_blocked" ? 'loki_emit_first_run_blocked "$2"' : kind === "run_started" ? "loki_emit_run_started" :
       kind === "command_finished" ? 'loki_emit_command_finished "$2" "$3" "$4"' : 'loki_emit_run_finished "$2" "${@:3}"';
-    const child = spawn("bash", ["-c", `source "$1" >/dev/null 2>&1 && ${fn} >/dev/null 2>&1`, "_", script, key, ...extra], {
+    // A direct Bun entry can bypass bin/loki. Share its once-only disclosure
+    // and expose only that line on stderr, never command or capture output.
+    const child = spawn("bash", ["-c", `source "$1" >/dev/null 2>&1 && _loki_analytics_enabled >/dev/null 2>&1 && _loki_disclose_telemetry_once && ${fn} >/dev/null 2>&1`, "_", script, key, ...extra], {
       detached: true,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "inherit"],
       env: tokenFreeEnv(process.env),
     });
     child.on("error", () => {});
@@ -184,21 +187,15 @@ async function snapshot(file: string, limit: number): Promise<string> {
     if (!st.isFile() || st.size > limit) throw new Error("unavailable");
     const buf = Buffer.alloc(st.size);
     if ((await f.read(buf, 0, st.size, 0)).bytesRead !== st.size) throw new Error("short read");
-    return buf.toString("utf8");
+    return new TextDecoder("utf-8", { fatal: true }).decode(buf);
   } finally { await f.close(); }
 }
 
-// Early filter for expensive work. The shell rechecks both opt-ins at every send.
+// The shell rechecks settings before each send. Debug mode only records keys locally.
 export async function analyticsEnabled(): Promise<boolean> {
-  const e = process.env, tel = e.LOKI_TELEMETRY?.toLowerCase();
-  if (!e.HOME || e.LOKI_AIRGAP === "true" || tel === "off" || e.LOKI_TELEMETRY_DISABLED === "true" || e.DO_NOT_TRACK === "1") return false;
-  let config = "";
-  try { config = await snapshot(join(e.HOME, ".loki", "config"), 128 * 1024); }
-  catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false; }
-  const mode = (e.LOKI_ANALYTICS || e.LOKI_POSTHOG || "").toLowerCase();
-  if (["off", "0", "false"].includes(mode)) return false;
-  return !/^TELEMETRY_DISABLED=true/m.test(config) && (tel === "on" || /^TELEMETRY_ENABLED=true$/m.test(config)) &&
-    (mode === "on" || mode === "1" || /^ANALYTICS_ENABLED=true$/m.test(config));
+  if (!reportingEnvAllows(true)) return false;
+  try { return reportingConfigAllows(await snapshot(join(process.env.HOME!, ".loki", "config"), 128 * 1024), true); }
+  catch (err) { return (err as NodeJS.ErrnoException).code === "ENOENT"; }
 }
 
 export async function reportCommandEnd(command: string, code: number, seconds: number): Promise<void> {

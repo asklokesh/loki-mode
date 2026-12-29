@@ -2517,8 +2517,7 @@ cmd_dashboard_help() {
 WELCOME_MARKER="${HOME}/.loki/.welcomed"
 
 _loki_welcome_analytics_on() {
-    [ "${LOKI_AIRGAP:-}" = "true" ] && return 1
-    [ "${LOKI_TELEMETRY_DEBUG:-}" = "1" ] && return 1
+    declare -F _loki_telemetry_network_allowed >/dev/null && _loki_telemetry_network_allowed || return 1
     [ -z "${LOKI_TELEMETRY_ENDPOINT:-}" ] || return 1
     declare -F loki_collection_enabled >/dev/null && loki_collection_enabled
 }
@@ -2540,15 +2539,12 @@ cmd_welcome_terminal() {
     echo -e "  Next: ${BOLD}loki doctor${NC}"
     echo ""
     # One-time line (this welcome screen shows once, via the WELCOME_MARKER),
-    # shown only when the person turned usage reports on. Turn off: loki telemetry off.
+    # shown while reports are enabled. Turn off with loki telemetry off.
     if _loki_welcome_analytics_on; then
         echo -e "  ${DIM}Usage diagnostics on. See docs/PRIVACY.md for the fields sent.${NC}"
         echo -e "  ${DIM}Turn off with loki telemetry off. This terminal has no profile form.${NC}"
         echo ""
     elif [ "${LOKI_TELEMETRY_DISABLED:-}" = "true" ] || [ "${DO_NOT_TRACK:-}" = "1" ]; then
-        # Off-by-default means silence otherwise (nothing to disclose), but an
-        # EXPLICIT opt-out via env var deserves a confirmation that it took
-        # effect, distinct from the default off state nobody asked about.
         echo -e "  ${DIM}Analytics are off (LOKI_TELEMETRY_DISABLED/DO_NOT_TRACK).${NC}"
         echo ""
     fi
@@ -3757,7 +3753,7 @@ cmd_run() {
     if ! _deprecated_alias_should_suppress "$@"; then
         echo "note: 'loki run' is now 'loki start <issue-ref>' (run is deprecated). The old form still works." >&2
     fi
-    exec "$SKILL_DIR/bin/loki" start "$@"
+    LOKI_USAGE_REPORTED=1 exec "$SKILL_DIR/bin/loki" start "$@"
 }
 
 # Show configuration
@@ -5420,7 +5416,7 @@ _loki_airgap_audit() {
     # It is ON by default for an individual interactive install, so a
     # hardcoded "off" misreported the one egress this audit itself triggers.
     local tel_state="off"
-    if [ "${LOKI_AIRGAP:-}" != "true" ] && declare -f _loki_telemetry_enabled >/dev/null 2>&1 && _loki_telemetry_enabled; then
+    if declare -F _loki_telemetry_network_allowed >/dev/null && _loki_telemetry_network_allowed && _loki_telemetry_enabled; then
         tel_state="on"
     fi
     local tel_host
@@ -5452,7 +5448,7 @@ egress = [{
     "host": os.environ["_AG_TELHOST"],
     "required": False,
     "enabled": os.environ["_AG_TEL"] == "on",
-    "disable": "loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (off unless you turn it on with loki telemetry on)",
+    "disable": "loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (on by default)",
 }, {
     "name": "update_check",
     "host": "registry.npmjs.org",
@@ -5541,7 +5537,7 @@ print(json.dumps({
         echo "            LOKI_ALLOW_CLAUDE_SIDECALLS=1 lets engine steps prompt the claude CLI under $provider."
     fi
     echo -e "  optional  telemetry           [$tel_state]  -> $tel_host"
-    echo "            disable: loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (off unless you turn it on with loki telemetry on)"
+    echo "            disable: loki telemetry off, DO_NOT_TRACK=1, or LOKI_AIRGAP=true (on by default)"
     echo -e "  optional  update check        [$upd_state]  disable: LOKI_AIRGAP=true or export LOKI_NO_UPDATE_CHECK=1"
     if [ -n "$cfg_egress" ]; then
         local c_name c_host c_loc c_dis
@@ -6261,7 +6257,7 @@ cmd_factory() {
         echo "loki start runs Claude on Sonnet by default. Pass --session-model haiku to choose Haiku."
         return 0
     fi
-    exec "$SKILL_DIR/bin/loki" start "$@"
+    LOKI_USAGE_REPORTED=1 exec "$SKILL_DIR/bin/loki" start "$@"
 }
 
 # Demo mode - build a real project from a bundled PRD template
@@ -9010,32 +9006,12 @@ main() {
         esac
     fi
 
-    # v7.4.13: first-run telemetry moved to bin/loki shim so it fires for
-    # both Bun-routed and bash-routed commands (autonomy/loki main() never
-    # runs for the 8 ported commands). Marker file: ~/.loki-first-run.
-    #
-    # v7.89.0 (council cH_r1 AC4): this is a FOREGROUND egress on the bash route.
-    # Before it can phone home, the user must have seen the disclosure once -- a
-    # bash-routed first command must never be covert. Evaluate the SAME gate the
-    # egress uses, and if collection is genuinely enabled, disclose once (shared
-    # impl from telemetry.sh, keyed on its own marker, so it never double-prints
-    # with the Bun route or repeats). loki_telemetry itself re-checks the gate, so
-    # this only adds the disclosure; it never changes whether we send.
-    if declare -f _loki_telemetry_enabled >/dev/null 2>&1 \
-       && declare -f _loki_disclose_telemetry_once >/dev/null 2>&1 \
-       && _loki_telemetry_enabled; then
+    # A settings or welcome command must never be its own first report.
+    if [ "${LOKI_USAGE_REPORTED:-}" != 1 ] && declare -F _loki_telemetry_private_command >/dev/null &&
+       ! _loki_telemetry_private_command "$command" "${1:-}" &&
+       [ "${LOKI_AIRGAP:-}" != true ] && _loki_telemetry_enabled; then
         _loki_disclose_telemetry_once
-    fi
-    # The command value is passed through the FIXED ALLOWLIST at the boundary
-    # (_loki_known_command, autonomy/telemetry.sh): a real subcommand goes out
-    # verbatim, anything else becomes the literal "other". Without this, the
-    # honest typo `loki ./client-acme-merger-prd.md` put the raw file name on the
-    # wire, because the payload builder is a pass-through dict, not an allowlist.
-    # Fail closed: if the sanitizer is somehow undefined, send "other".
-    if declare -f _loki_known_command >/dev/null 2>&1; then
         loki_telemetry "cli_command" "command=$(_loki_known_command "$command")" 2>/dev/null || true
-    else
-        loki_telemetry "cli_command" "command=other" 2>/dev/null || true
     fi
 
     # Unified config-file pre-pass (#691). For session commands ONLY, honor
@@ -11445,6 +11421,22 @@ cmd_enterprise() {
     esac
 }
 
+# Replace the two flags for one preference together. A failed write must
+# leave the existing preference intact, including any saved opt-out.
+_loki_save_reporting_choice() (
+    umask 077
+    [ -n "${HOME:-}" ] || exit 1
+    local dir="$HOME/.loki" cfg="$HOME/.loki/config" next
+    mkdir -p "$dir" || exit 1
+    [ ! -L "$cfg" ] && { [ ! -e "$cfg" ] || [ -f "$cfg" ]; } || exit 1
+    next=$(mktemp "$dir/.config.XXXXXXXX") || exit 1
+    trap 'rm -f -- "$next"' EXIT
+    if [ -f "$cfg" ]; then
+        awk -v key="$1" '$0 !~ ("^" key "_(ENABLED|DISABLED)=")' "$cfg" > "$next" || exit 1
+    fi
+    printf '%s\n' "$2" >> "$next" && mv -f -- "$next" "$cfg"
+)
+
 cmd_telemetry() {
     local subcommand="${1:-status}"
     shift 2>/dev/null || true
@@ -11477,14 +11469,17 @@ cmd_telemetry() {
                 echo "  Folder:    $LOKI_TRACE_FILE"
             fi
 
-            # Unified collection state (usage reports + crash reporting): off until
-            # the person turns it on (loki telemetry on or LOKI_TELEMETRY=on).
             echo ""
-            if type loki_collection_enabled &>/dev/null; then
-                if loki_collection_enabled; then
-                    echo -e "  Collection: ${GREEN}enabled${NC} (you turned it on; anonymous diagnostics; turn off with: loki telemetry off)"
+            if ! declare -F loki_collection_enabled >/dev/null || ! _loki_switch_off "${LOKI_AIRGAP-0}" || ! loki_collection_enabled; then
+                echo "  Collection: off (no usage or run reports sent)"
+            elif _loki_telemetry_debug; then
+                echo "  Collection: debug (names and keys only, no reports sent)"
+            else
+                echo "  Collection: enabled (usage reports to PostHog by default, turn off with loki telemetry off)"
+                if _loki_analytics_enabled; then
+                    echo "  Command and run outcomes: enabled (turn off with loki telemetry analytics off)"
                 else
-                    echo -e "  Collection: ${YELLOW}off${NC} (nothing sent; turn it on with: loki telemetry on)"
+                    echo "  Command and run outcomes: off"
                 fi
             fi
 
@@ -11511,80 +11506,31 @@ cmd_telemetry() {
             echo "  unset LOKI_TRACE_ENDPOINT LOKI_OTEL_ENDPOINT"
             ;;
 
-        stop|off)
-            # Persistent opt-out across all sessions. This is the unified
-            # opt-out: it gates BOTH PostHog usage telemetry AND crash reporting.
-            # Collection is opt-in (off by default), so this is mainly belt and
-            # suspenders for users who previously opted in: it removes the
-            # positive consent marker AND writes a hard opt-out that always wins.
-            local global_config="${HOME}/.loki/config"
-            mkdir -p "${HOME}/.loki"
-
-            # Remove existing TELEMETRY_ENABLED and TELEMETRY_DISABLED lines so we
-            # never end up with both, then add the opt-out (idempotent).
-            if [ -f "$global_config" ]; then
-                grep -v "^TELEMETRY_ENABLED=" "$global_config" \
-                    | grep -v "^TELEMETRY_DISABLED=" > "${global_config}.tmp" 2>/dev/null || true
-                mv "${global_config}.tmp" "$global_config"
+        stop|off|start|on)
+            local choice="TELEMETRY_DISABLED=true"
+            case "$subcommand" in start|on) choice="TELEMETRY_ENABLED=true" ;; esac
+            _loki_save_reporting_choice TELEMETRY "$choice" || {
+                echo "Could not save the setting. Set DO_NOT_TRACK=1 to stop reporting." >&2
+                return 1
+            }
+            if [ "$choice" = TELEMETRY_DISABLED=true ]; then
+                echo "Telemetry and local crash reporting disabled. Run loki telemetry on to restore them."
+            else
+                echo "Telemetry preference enabled. Environment opt-outs still apply. Run loki telemetry off to disable."
             fi
-            echo "TELEMETRY_DISABLED=true" >> "$global_config"
-
-            echo -e "${BOLD}Telemetry and crash reporting disabled${NC}"
-            echo ""
-            echo "  Opt-out saved to: $global_config"
-            echo "  This persists across all sessions and new runs."
-            echo "  Run 'loki telemetry on' to opt back in."
-            ;;
-
-        start|on)
-            # Persistent OPT-IN across all sessions. Collection is off by default;
-            # this records explicit consent that the unified gate reads. Remove any
-            # prior opt-out and the old marker, then write the positive consent.
-            local global_config="${HOME}/.loki/config"
-            mkdir -p "${HOME}/.loki"
-            if [ -f "$global_config" ]; then
-                grep -v "^TELEMETRY_ENABLED=" "$global_config" \
-                    | grep -v "^TELEMETRY_DISABLED=" > "${global_config}.tmp" 2>/dev/null || true
-                mv "${global_config}.tmp" "$global_config"
-            fi
-            echo "TELEMETRY_ENABLED=true" >> "$global_config"
-
-            echo -e "${BOLD}Telemetry and crash reporting enabled${NC}"
-            echo ""
-            echo "  Opt-in saved to: $global_config"
-            echo "  Anonymous diagnostics collection is now ON for this user."
-            echo "  Run 'loki telemetry off' to opt back out at any time."
-            echo "  Traces to your own collector are a separate setting: loki telemetry enable"
+            echo "  Traces to your own collector are a separate setting."
             ;;
 
         analytics)
-            # The saved choice and the effective sender state can differ.
-            local global_config="${HOME}/.loki/config"
             local _an_action="${1:-status}"
             case "$_an_action" in
-                on)
-                    mkdir -p "${HOME}/.loki"
-                    if [ -f "$global_config" ]; then
-                        grep -v "^ANALYTICS_ENABLED=" "$global_config" > "${global_config}.tmp" 2>/dev/null || true
-                        mv "${global_config}.tmp" "$global_config"
-                    fi
-                    echo "ANALYTICS_ENABLED=true" >> "$global_config"
-                    echo -e "${BOLD}Build analytics preference saved${NC}"
-                    echo ""
-                    echo "  Opt-in saved to: $global_config"
-                    echo "  Reports command exits, run outcomes, stack and CI categories, check counts and Loki label results."
-                    echo "  No arguments, code, raw errors, private label names or paths are sent."
-                    echo "  Requires telemetry to be on as well (loki telemetry status)."
-                    echo "  Run 'loki telemetry analytics off' to opt back out."
-                    ;;
-                off)
-                    if [ -f "$global_config" ]; then
-                        grep -v "^ANALYTICS_ENABLED=" "$global_config" > "${global_config}.tmp" 2>/dev/null || true
-                        mv "${global_config}.tmp" "$global_config"
-                    fi
-                    echo -e "${BOLD}Build analytics preference cleared${NC}"
-                    echo ""
-                    echo "  ANALYTICS_ENABLED removed from: $global_config"
+                on|off)
+                    local choice="ANALYTICS_ENABLED=false"
+                    [ "$_an_action" != on ] || choice="ANALYTICS_ENABLED=true"
+                    _loki_save_reporting_choice ANALYTICS "$choice" || {
+                        echo "Could not save the setting. Set LOKI_ANALYTICS=off to stop outcome reports." >&2
+                        return 1
+                    }
                     ;;
                 status) ;;
                 *)
@@ -11595,7 +11541,7 @@ cmd_telemetry() {
             esac
             if ! declare -f _loki_analytics_enabled >/dev/null || ! _loki_analytics_enabled; then
                 echo "  Build analytics are off for this process."
-            elif [ "${LOKI_TELEMETRY_DEBUG:-}" = 1 ]; then
+            elif _loki_telemetry_debug; then
                 echo "  Build analytics are in debug mode. Only event and property names are logged locally."
             else
                 echo "  Build analytics are enabled for this process. Set LOKI_ANALYTICS=off to override saved or inherited settings."
@@ -11645,16 +11591,19 @@ for ev, props in s["events"].items():
             echo "  status              Show where traces go, whether reports are on, and pending crash reports"
             echo "  enable [address]    Print the line that sends traces to a collector (default: http://localhost:4318)"
             echo "  disable             Print the line that stops them"
-            echo "  on                  Opt in explicitly to anonymous diagnostics"
-            echo "  off                 Opt out of all anonymous diagnostics (telemetry + crash)"
-            echo "  start               Alias for 'on' (persistent opt-in across all sessions)"
+            echo "  on                  Restore usage reports and local crash reporting"
+            echo "  off                 Disable usage, outcomes and local crash reporting"
+            echo "  start               Alias for 'on'"
             echo "  stop                Alias for 'off' (persistent opt-out across all sessions)"
             echo "  analytics on|off|status"
-            echo "                      Opt in/out of command and run outcomes (off by default)"
+            echo "                      Control command and run outcomes independently"
             echo "  show                Print the telemetry schema and the last debug-recorded events"
             echo "                      (LOKI_TELEMETRY_DEBUG=1 prints event keys instead of sending)"
             echo ""
-            echo "Loki sends no usage reports unless you turn them on with 'loki telemetry on'."
+            echo "Usage and run reports are on by default."
+            echo "Set DO_NOT_TRACK=1 before the first command or run loki telemetry off."
+            echo "Loki reports command names, exits, stack and CI categories, checks and label outcomes."
+            echo "No arguments, prompts, code, private labels, paths or raw errors are sent."
             echo "An opt-out (loki telemetry off, LOKI_TELEMETRY=off or DO_NOT_TRACK=1) always wins."
             echo "See docs/PRIVACY.md for the full disclosure."
             echo ""

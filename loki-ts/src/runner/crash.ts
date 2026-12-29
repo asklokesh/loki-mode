@@ -14,9 +14,8 @@
 // no-leak guarantee (mirrors proof.ts:216-227 "never publish an unredacted
 // artifact"). Phase 0 has ZERO network egress regardless.
 
-import { resolve, join } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { resolve, join, isAbsolute } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { REPO_ROOT } from "../util/paths.ts";
 import { findPython3 } from "../util/python.ts";
@@ -26,44 +25,44 @@ import { redactSecrets } from "../util/redact.ts";
 // Short, hard cap so a hung python never blocks process exit on the crash path.
 const CAPTURE_TIMEOUT_MS = 3000;
 
-// collectionEnabled: synchronous mirror of autonomy/crash.sh loki_collection_enabled.
-// Crash capture (and telemetry) is OPT-IN: as of v7.48.0 nothing is collected
-// unless the user explicitly opts in, and an opt-out always wins. Precedence MUST
-// match crash.sh / dashboard/telemetry.py / autonomy/telemetry.sh:
-//   1. Any opt-out present -> false (hard kill, always wins):
-//        env LOKI_TELEMETRY=off | LOKI_TELEMETRY_DISABLED=true | DO_NOT_TRACK=1,
-//        or ${HOME}/.loki/config line TELEMETRY_DISABLED=true
-//   2. Else any opt-in present -> true:
-//        env LOKI_TELEMETRY=on, or config line TELEMETRY_ENABLED=true
-//   3. Else default -> false (no collection)
-// Sync because the exception-handler path is sync.
-function collectionEnabled(): boolean {
-  const env = (process.env["LOKI_TELEMETRY"] ?? "").toLowerCase();
-  // 1. Opt-out always wins.
-  if (env === "off") return false;
-  if (process.env["LOKI_TELEMETRY_DISABLED"] === "true") return false;
-  if (process.env["DO_NOT_TRACK"] === "1") return false;
-  let configOptOut = false;
-  let configOptIn = false;
-  try {
-    const cfg = join(homedir(), ".loki", "config");
-    if (existsSync(cfg)) {
-      const text = readFileSync(cfg, "utf8");
-      for (const raw of text.split("\n")) {
-        const line = raw.replace(/\r$/, "");
-        if (line === "TELEMETRY_DISABLED=true") configOptOut = true;
-        if (line === "TELEMETRY_ENABLED=true") configOptIn = true;
-      }
-    }
-  } catch {
-    // An unreadable config must not enable capture by surprise (default stays
-    // off) and must not crash the crash path.
+// Shared with the async CLI sender. An absent setting defaults on. Every
+// explicit veto wins, including conflicting aliases and duplicate config rows.
+const yes = /^(?:on|true|1)$/i, no = /^(?:off|false|0)$/i;
+export function reportingEnvAllows(analytics: boolean): boolean {
+  const e = process.env;
+  const allowed = (v: string | undefined, re: RegExp) => v === undefined || re.test(v);
+  if (!e.HOME || !isAbsolute(e.HOME) || !allowed(e.LOKI_TELEMETRY, yes) || !allowed(e.LOKI_ENTERPRISE, no) ||
+      !allowed(e.LOKI_TELEMETRY_DISABLED, no) || !allowed(e.DO_NOT_TRACK, no)) return false;
+  if (!allowed(e.LOKI_TELEMETRY_DEBUG, no) && !allowed(e.LOKI_TELEMETRY_DEBUG, yes)) return false;
+  // A local crash file makes no network request, including under air gap.
+  return !analytics || (allowed(e.LOKI_AIRGAP, no) && allowed(e.LOKI_ANALYTICS, yes) && allowed(e.LOKI_POSTHOG, yes));
+}
+
+export function reportingConfigAllows(config: string, analytics: boolean): boolean {
+  if (config.includes("\0")) return false;
+  for (const line of config.split(/\r?\n/)) {
+    const key = /^\s*(?:export\s+)?((?:TELEMETRY|ANALYTICS)_(?:ENABLED|DISABLED))\b/i.exec(line)?.[1];
+    if (!key || (!analytics && key.toUpperCase().startsWith("ANALYTICS_"))) continue;
+    if (!line.startsWith(key.toUpperCase() + "=") ||
+        !(key.endsWith("_DISABLED") ? no : yes).test(line.slice(key.length + 1))) return false;
   }
-  if (configOptOut) return false;
-  // 2. Opt-in required.
-  if (env === "on" || configOptIn) return true;
-  // 3. Default: no collection.
-  return false;
+  return true;
+}
+
+// The exception handler is synchronous. Reject special files and cap reads.
+function collectionEnabled(): boolean {
+  if (!reportingEnvAllows(false)) return false;
+  let fd: number | undefined;
+  try {
+    fd = openSync(join(process.env.HOME!, ".loki", "config"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > 128 * 1024) return false;
+    const buf = Buffer.alloc(st.size);
+    if (readSync(fd, buf, 0, st.size, 0) !== st.size) return false;
+    return reportingConfigAllows(new TextDecoder("utf-8", { fatal: true }).decode(buf), false);
+  } catch (err) {
+    return fd === undefined && (err as NodeJS.ErrnoException).code === "ENOENT";
+  } finally { if (fd !== undefined) closeSync(fd); }
 }
 
 // Guard so the same fatal error is never captured twice (uncaughtException then
@@ -229,7 +228,7 @@ function classify(
 }
 
 // The one end for the unexpected (CRASH-FREE): one plain sentence on stderr, no stack (LOKI_DEBUG=1 shows it),
-// a report file only when telemetry is opted in (as before), and always a non-zero exit code.
+// a report file when local reporting is enabled, and always a non-zero exit code.
 const INSTALL: Record<string, string> = {
   git: "install git (https://git-scm.com/downloads)",
   gh: "install the GitHub CLI (https://cli.github.com)",
@@ -300,7 +299,7 @@ export function endQuietly(): void {
 }
 
 // installCrashHandlers: every uncaught exception and unhandled rejection ends through endPlainly (a report
-// when opted in, then exit 1). We do NOT swallow the crash. Idempotent.
+// when enabled, then exit 1). We do NOT swallow the crash. Idempotent.
 let installed = false;
 export function installCrashHandlers(): void {
   if (installed) {

@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
-# Anonymous usage reports for Loki Mode. OFF unless the person turned them on: `loki telemetry on`
-# (TELEMETRY_ENABLED=true in ~/.loki/config) or LOKI_TELEMETRY=on. Where this runs (a laptop, CI, a company
-# network) changes nothing. An opt-out always wins: LOKI_TELEMETRY=off, LOKI_TELEMETRY_DISABLED=true,
-# DO_NOT_TRACK=1, or TELEMETRY_DISABLED=true in ~/.loki/config (`loki telemetry off`).
-# When on: os, arch, version and command names; never code, prompts, paths, keys, or repo names.
-# Under LOKI_AIRGAP=true nothing is sent, whatever is turned on. The send function and the analytics gate test it,
-# never the shared gate: crash reports use that one and are still written on the machine.
-# All calls are fire-and-forget, silent on failure, non-blocking. See docs/PRIVACY.md.
+# Usage and command/run outcomes default on. Any explicit veto wins. Air gap
+# blocks sending, but the local crash reporter can still use the collection gate.
+# No prompts, repository names or paths. See docs/PRIVACY.md.
 
 # BASH_SOURCE is empty when sourced under zsh: skip the lookup rather than
 # resolve dirname "" to the current directory.
@@ -17,31 +12,90 @@ fi
 LOKI_POSTHOG_HOST="${LOKI_TELEMETRY_ENDPOINT:-https://us.i.posthog.com}"
 LOKI_POSTHOG_KEY="phc_ya0vGBru41AJWtGNfZZ8H9W4yjoZy4KON0nnayS7s87"
 
-# _loki_disclose_telemetry_once: the one line a person who turned reports on sees, on the first
-# command that sends one. Both routes (bin/loki and autonomy/loki) call it before they send.
-_loki_disclose_telemetry_once() {
-    [ "${LOKI_AIRGAP:-}" = "true" ] && return 0
-    local _marker="${HOME}/.loki/.telemetry-disclosed"
-    [ -f "$_marker" ] 2>/dev/null && return 0
-    printf '%s\n' "Loki sends anonymous usage reports, because you turned them on (system, version and command names; never your code or paths). Turn them off: loki telemetry off" >&2
-    mkdir -p "${HOME}/.loki" 2>/dev/null || return 0
-    : > "$_marker" 2>/dev/null || true
-    return 0
+# Only an absent flag defaults. An empty, misspelled or contradictory
+# setting never silently enables sending.
+_loki_switch_on() {
+    case "$1" in 1|[Oo][Nn]|[Tt][Rr][Uu][Ee]) return 0 ;; *) return 1 ;; esac
+}
+_loki_switch_off() {
+    case "$1" in 0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]) return 0 ;; *) return 1 ;; esac
+}
+_loki_telemetry_debug() { _loki_switch_on "${LOKI_TELEMETRY_DEBUG-0}"; }
+_loki_telemetry_network_allowed() {
+    _loki_switch_off "${LOKI_AIRGAP-0}" && _loki_switch_off "${LOKI_TELEMETRY_DEBUG-0}"
+}
+_loki_telemetry_private_command() {
+    case "${1:-}" in
+        telemetry|welcome) return 0 ;;
+        help|--help|-h) case "${2:-}" in telemetry|welcome) return 0 ;; esac ;;
+    esac
+    return 1
 }
 
-# _loki_telemetry_enabled: the one gate. 0 only when the person turned reports on and nothing opts out.
-_loki_telemetry_enabled() {
-    local _set _cfg="${HOME}/.loki/config"
-    _set="$(printf '%s' "${LOKI_TELEMETRY:-}" | tr '[:upper:]' '[:lower:]')"
-    [ "$_set" = "off" ] && return 1
-    [ "${LOKI_TELEMETRY_DISABLED:-}" = "true" ] && return 1
-    [ "${DO_NOT_TRACK:-}" = "1" ] && return 1
-    grep -q "^TELEMETRY_DISABLED=true" "$_cfg" 2>/dev/null && return 1
-    [ "$_set" = "on" ] || grep -q "^TELEMETRY_ENABLED=true$" "$_cfg" 2>/dev/null || return 1
-    command -v curl >/dev/null 2>&1
+# Never source config as code. Bound the read, reject embedded NULs, and
+# treat every occurrence of a setting as a constraint, including duplicates.
+_loki_telemetry_config_allows() {
+    local LC_ALL=C file="${HOME}/.loki/config" text='' line key value rc
+    [ ! -L "$file" ] || return 1
+    if [ ! -e "$file" ]; then
+        [ -x "$HOME" ] || return 1
+        [ ! -e "${HOME}/.loki" ] || { [ -d "${HOME}/.loki" ] && [ -x "${HOME}/.loki" ]; } || return 1
+        return 0
+    fi
+    [ -f "$file" ] && [ -r "$file" ] || return 1
+    # Only EOF is expected. A successful read found a NUL or hit the size limit.
+    if IFS= read -r -d '' -n 131073 text 2>/dev/null < "$file"; then return 1; else rc=$?; fi
+    [ "$rc" = 1 ] && [ "${#text}" -le 131072 ] || return 1
+    text=${text#$'\xef\xbb\xbf'}
+    # Match the engine's UTF-8 decoder and whitespace checks. Keep ordinary
+    # ASCII config on the shell-only path. No config values enter argv.
+    if [[ "$text" == *[![:print:][:space:]]* ]]; then
+        text=$(python3 -I -c '
+import sys
+s = sys.stdin.buffer.read().decode("utf-8")
+sys.stdout.buffer.write("".join(" " if ord(c) > 127 and (c.isspace() or c == "\ufeff") else c for c in s).encode("utf-8"))
+' 2>/dev/null <<< "$text") || return 1
+    fi
+    (
+        shopt -s nocasematch
+        while IFS= read -r line; do
+            line=${line%$'\r'}
+            [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?(TELEMETRY|ANALYTICS)_(ENABLED|DISABLED)([^[:alnum:]_]|$) ]] || continue
+            [ "$1" = analytics ] || [[ "${BASH_REMATCH[2]}" != ANALYTICS ]] || continue
+            key=${line%%=*}
+            value=${line#*=}
+            if [ "$key" = TELEMETRY_ENABLED ] || [ "$key" = ANALYTICS_ENABLED ]; then
+                _loki_switch_on "$value" || exit 1
+            elif [ "$key" = TELEMETRY_DISABLED ] || [ "$key" = ANALYTICS_DISABLED ]; then
+                _loki_switch_off "$value" || exit 1
+            else
+                exit 1
+            fi
+        done <<< "$text"
+    )
 }
-# `loki telemetry status`, the welcome page and crash capture (crash.sh) ask under this name.
+
+_loki_telemetry_enabled() {
+    case "${HOME:-}" in /*|[a-zA-Z]:[\\/]*) ;; *) return 1 ;; esac
+    _loki_switch_off "${LOKI_ENTERPRISE-0}" || return 1
+    _loki_switch_on "${LOKI_TELEMETRY-on}" && _loki_switch_off "${LOKI_TELEMETRY_DISABLED-0}" && _loki_switch_off "${DO_NOT_TRACK-0}" || return 1
+    _loki_switch_off "${LOKI_TELEMETRY_DEBUG-0}" || _loki_telemetry_debug || return 1
+    _loki_telemetry_config_allows "${1:-usage}" && command -v curl >/dev/null 2>&1
+}
 loki_collection_enabled() { _loki_telemetry_enabled; }
+
+# A notice shown under earlier defaults does not explain the new defaults.
+# Both launchers call this in the foreground before detaching the sender.
+_loki_disclose_telemetry_once() {
+    _loki_telemetry_network_allowed || return 0
+    local marker="${HOME}/.loki/.telemetry-disclosed-v2"
+    [ ! -f "$marker" ] || return 0
+    _loki_telemetry_enabled || return 0
+    mkdir -p "${HOME}/.loki" 2>/dev/null || return 0
+    if ( umask 077; set -C; : > "$marker" ) 2>/dev/null; then
+        printf '%s\n' 'Loki sends bounded usage and run outcome reports to PostHog by default (installation ID, command names and counts). Turn off with: loki telemetry off' >&2 || true
+    fi
+}
 
 # _loki_telemetry_id_load: sets _LOKI_TID (the id), _LOKI_TID_MINTED (1 when this
 # process created it) and _LOKI_TID_AGE (whole days since the id file was
@@ -52,29 +106,31 @@ _loki_telemetry_id_load() {
     local id_file="${HOME}/.loki-telemetry-id" mtime now
     _LOKI_TID_MINTED=0
     _LOKI_TID_AGE=0
-    if [ -f "$id_file" ] 2>/dev/null; then
-        _LOKI_TID=$(cat "$id_file" 2>/dev/null)
-        if [ -n "$_LOKI_TID" ]; then
-            mtime=$(stat -c %Y "$id_file" 2>/dev/null) || mtime=""
-            case "$mtime" in ''|*[!0-9]*) mtime=$(stat -f %m "$id_file" 2>/dev/null) || mtime="" ;; esac
-            case "$mtime" in
-                ''|*[!0-9]*) ;;
-                *)
-                    now=$(date +%s 2>/dev/null)
-                    case "$now" in ''|*[!0-9]*) ;; *)
-                        [ "$now" -ge "$mtime" ] && _LOKI_TID_AGE=$(( (now - mtime) / 86400 ))
-                    ;; esac
-                    ;;
-            esac
-            return 0
+    [ ! -L "$id_file" ] || return 1
+    if [ ! -e "$id_file" ]; then
+        _LOKI_TID=$(python3 -I -c "import uuid; print(uuid.uuid4())" 2>/dev/null) || \
+        _LOKI_TID=$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]') || \
+        _LOKI_TID="anon-$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
+        # Concurrent install and command events must use the same ID.
+        if ( umask 077; set -C; printf '%s\n' "$_LOKI_TID" > "$id_file" ) 2>/dev/null; then
+            _LOKI_TID_MINTED=1
         fi
     fi
-    _LOKI_TID=$(python3 -c "import uuid; print(uuid.uuid4())" 2>/dev/null) || \
-    _LOKI_TID=$(uuidgen 2>/dev/null | tr '[:upper:]' '[:lower:]') || \
-    _LOKI_TID="anon-$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
-    _LOKI_TID_MINTED=1
-    ( umask 077; printf '%s\n' "$_LOKI_TID" > "$id_file" ) 2>/dev/null
-    chmod 600 "$id_file" 2>/dev/null
+    # Never forward arbitrary text from a pre-existing or replaced file.
+    [ -f "$id_file" ] && [ ! -L "$id_file" ] || return 1
+    IFS= read -r -n 80 _LOKI_TID < "$id_file" || [ -n "$_LOKI_TID" ] || return 1
+    [[ "$_LOKI_TID" =~ ^([[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}|anon-[[:xdigit:]]{32})$ ]] || return 1
+    mtime=$(stat -c %Y "$id_file" 2>/dev/null) || mtime=""
+    case "$mtime" in ''|*[!0-9]*) mtime=$(stat -f %m "$id_file" 2>/dev/null) || mtime="" ;; esac
+    case "$mtime" in
+        ''|*[!0-9]*) ;;
+        *)
+            now=$(date +%s 2>/dev/null)
+            case "$now" in ''|*[!0-9]*) ;; *)
+                [ "$now" -ge "$mtime" ] && _LOKI_TID_AGE=$(( (now - mtime) / 86400 ))
+            ;; esac
+            ;;
+    esac
     return 0
 }
 
@@ -257,7 +313,7 @@ _loki_git_context() {
 # key or out-of-enum value: dropped). Callers' pairs are untrusted by design;
 # the trusted base properties are appended last so a caller cannot override them.
 loki_telemetry() {
-    [ "${LOKI_AIRGAP:-}" = "true" ] && return 0
+    _loki_switch_off "${LOKI_AIRGAP-0}" || return 0
     local event="${1:-}" run_context=false
     [ -n "$event" ] || return 0
     shift
@@ -273,8 +329,14 @@ loki_telemetry() {
     [ -f "$_lib/telemetry-schema.json" ] || _lib="${SCRIPT_DIR:-${SKILL_DIR:-}}/lib"
     [ -f "$_lib/telemetry-schema.json" ] && [ -f "$_lib/proof-analytics-props.py" ] || return 0
     local distinct_id
-    _loki_telemetry_id_load 2>/dev/null
-    distinct_id="${_LOKI_TID:-}"
+    if _loki_telemetry_debug; then
+        distinct_id=debug
+    else
+        _loki_disclose_telemetry_once
+        [ -f "${HOME}/.loki/.telemetry-disclosed-v2" ] || return 0
+        _loki_telemetry_id_load 2>/dev/null || return 0
+        distinct_id="${_LOKI_TID:-}"
+    fi
     [ -n "$distinct_id" ] || return 0
     local version
     version=$(cat "${SCRIPT_DIR:-${SKILL_DIR:-}}/VERSION" 2>/dev/null || cat "${SCRIPT_DIR:-${SKILL_DIR:-}}/../VERSION" 2>/dev/null || cat "${_LOKI_TELEMETRY_SELF_DIR:-}/../VERSION" 2>/dev/null || echo "unknown")
@@ -299,7 +361,7 @@ loki_telemetry() {
     # QUOTED, so a value with spaces or glob characters is neither split nor
     # expanded. The python side splits on the first "=" only.
     local payload
-    payload=$(python3 "$_lib/proof-analytics-props.py" --payload "$event" "$distinct_id" "$LOKI_POSTHOG_KEY" \
+    payload=$(python3 -I "$_lib/proof-analytics-props.py" --payload "$event" "$distinct_id" "$LOKI_POSTHOG_KEY" \
         "$@" "os_family=$os_family" "arch=$arch" "version=$version" "channel=$channel" \
         "traffic=$(_loki_traffic)" \
         "id_age=${_LOKI_TID_AGE:-0}" "ephemeral_home=$ephemeral_home" 2>/dev/null) || return 0
@@ -309,9 +371,9 @@ loki_telemetry() {
     # KEYS (never values, ids or paths) and send nothing. Runs after the opt-out
     # gate and the schema filter, so it shows exactly what would have been sent.
     # `loki telemetry show` reads the same record.
-    if [ "${LOKI_TELEMETRY_DEBUG:-}" = "1" ]; then
+    if _loki_telemetry_debug; then
         local _dbg_line
-        _dbg_line=$(printf '%s' "$payload" | python3 -c '
+        _dbg_line=$(printf '%s' "$payload" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
 print(str(d.get("event", "")) + ": " + ", ".join(sorted((d.get("properties") or {}).keys())))
@@ -331,33 +393,18 @@ print(str(d.get("event", "")) + ": " + ", ".join(sorted((d.get("properties") or 
     return 0
 }
 
-# _loki_analytics_enabled: the second yes, for build outcomes (run results, the first-run steps). It needs
-# the gate above and LOKI_ANALYTICS=on, LOKI_POSTHOG=on or ANALYTICS_ENABLED=true in ~/.loki/config.
-# Only already-computed scalars are ever sent: never code, spec text, paths, or file names.
+# Outcome reporting respects both the current setting and its legacy alias.
 _loki_analytics_enabled() {
-    [ "${LOKI_AIRGAP:-}" = "true" ] && return 1
-    _loki_telemetry_enabled || return 1
-    local _lower
-    _lower="$(printf '%s' "${LOKI_ANALYTICS:-${LOKI_POSTHOG:-}}" | tr '[:upper:]' '[:lower:]')"
-    case "$_lower" in
-        off|0|false) return 1 ;;
-        on|1) return 0 ;;
-    esac
-    if [ -f "${HOME}/.loki/config" ] && grep -q "^ANALYTICS_ENABLED=true$" "${HOME}/.loki/config" 2>/dev/null; then
-        return 0
-    fi
-    return 1
+    _loki_switch_off "${LOKI_AIRGAP-0}" && _loki_switch_on "${LOKI_ANALYTICS-on}" &&
+        _loki_switch_on "${LOKI_POSTHOG-on}" && _loki_telemetry_enabled analytics
 }
 
 # loki_emit_funnel_once <marker-name> <event> [key=value...]: fire ONE
 # first-run-funnel event, at most once per machine, under the analytics double
 # gate. It reuses loki_telemetry, so every opt-out stops it too.
 #
-# ORDERING IS LOAD-BEARING. Disclosure runs before the emit, and the marker is
-# written only AFTER the gate has passed and we have actually emitted. The
-# reverted attempt burned its marker unconditionally, which meant a first run
-# under CI/auto-off consumed the one-shot and permanently silenced the event for
-# that user. Mirrors _loki_disclose_telemetry_once: act, then mark.
+# Only claim the marker after the gate has passed. Atomic creation keeps
+# overlapping launches from counting the same first attempt twice.
 #
 # Values must already be bounded (see _loki_known_command). Best-effort: every
 # step returns 0, nothing blocks, nothing throws.
@@ -370,10 +417,9 @@ loki_emit_funnel_once() {
     if declare -f _loki_disclose_telemetry_once >/dev/null 2>&1; then
         _loki_disclose_telemetry_once
     fi
-    loki_telemetry "$_event" "$@" 2>/dev/null || true
-    mkdir -p "${HOME}/.loki" 2>/dev/null || return 0
-    [ "${LOKI_TELEMETRY_DEBUG:-}" = 1 ] && return 0
-    : > "$_mfile" 2>/dev/null || true
+    if _loki_telemetry_debug || (umask 077; set -C; : > "$_mfile") 2>/dev/null; then
+        loki_telemetry "$_event" "$@" 2>/dev/null || true
+    fi
     return 0
 }
 
@@ -427,6 +473,7 @@ loki_emit_seal_hook_decision() {
 # milestone passes the gate; only the bucket (never the epoch) is sent.
 _loki_since_install_bucket() {
     local _f="${HOME}/.loki/funnel-install-ts" _now _t _d
+    _loki_telemetry_debug && { printf 'lt_1h'; return 0; }
     _now=$(date +%s 2>/dev/null) || return 1
     _t=$(cat "$_f" 2>/dev/null)
     case "$_t" in ''|*[!0-9]*)
@@ -456,7 +503,7 @@ loki_emit_activation() {
     local _dir="${HOME}/.loki"
     [ -f "${_dir}/funnel-activation-${_step}" ] 2>/dev/null && return 0
     mkdir -p "$_dir" 2>/dev/null || return 0
-    if [ "${LOKI_TELEMETRY_DEBUG:-}" != 1 ]; then
+    if ! _loki_telemetry_debug; then
         mkdir "${_dir}/funnel-activation-${_step}.d" 2>/dev/null || return 0
     fi
     if [ "$_step" != "install" ]; then
@@ -475,7 +522,7 @@ loki_emit_activation() {
         second_run_within_7d) loki_telemetry "activation_second_run_within_7d" "since_install=${_bucket}" 2>/dev/null || true ;;
     esac
     mkdir -p "$_dir" 2>/dev/null || return 0
-    [ "${LOKI_TELEMETRY_DEBUG:-}" = 1 ] && return 0
+    _loki_telemetry_debug && return 0
     date +%s > "${_dir}/funnel-activation-${_step}" 2>/dev/null || true
     return 0
 }

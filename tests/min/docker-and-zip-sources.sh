@@ -926,7 +926,7 @@ mkdir -p "$T/agfx/autonomy/__pycache__"
 printf '\x00\x00\x00LOKI_PYC_URL\x00' > "$T/agfx/autonomy/__pycache__/reader.cpython-312.pyc"
 printf 'import os\nu = os.environ.get("LOKI_TXT_URL")\n' > "$T/agfx/autonomy/reader.py"
 [ "$(ag_unlisted "$T/agfx")" = "LOKI_BAR_HOST LOKI_FOO_URL LOKI_TXT_URL " ] && ok "airgap registry: a binary .pyc holding an unlisted name is skipped, while the same kind of name in a text file beside it still goes red" || bad "airgap registry binary skip: gave '$(ag_unlisted "$T/agfx")', want the three text readers only"
-ag_out="$(cd "$T" && env -i PATH="$PATH" HOME="$T/home" LOKI_NO_UPDATE_CHECK=1 LOKI_MIROFISH_URL=https://mirofish.example.invalid/secret-path \
+ag_out="$(cd "$T" && env -i PATH="$PATH" HOME="$T/home" LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 LOKI_MIROFISH_URL=https://mirofish.example.invalid/secret-path \
     LOKI_SERVICENOW_URL=https://acme.example.invalid/secret-path bash "$LOKI_SH" doctor --airgap 2>&1 || true)"
 case "$ag_out" in
     *secret-path*) bad "doctor --airgap printed a URL path, not only the host" ;;
@@ -975,7 +975,7 @@ mkdir -p "$T/fhfx"
 printf 'const U = "https://const.planted.io/x";\nawait fetch("https://fetched.planted.io");\nawait fetch("https://bun.sh/x");\nawait fetch("https://standin.test/demo/x"); // https://comment.planted.io\n' > "$T/fhfx/a.ts"
 fh_left="$(fh_check "$T/fhfx")"
 [ "$fh_left" = "bun.sh const.planted.io fetched.planted.io standin.test" ] && ok "airgap fixed hosts mutation: a new host, and a fetch of a not-called host, go red" || bad "airgap fixed hosts mutation: got '$fh_left'"
-fa() { (cd "$T" && env -i PATH="$PATH" HOME="$T/home" "$@" bash "$LOKI_SH" doctor --airgap --json 2>/dev/null) || true; }
+fa() { (cd "$T" && env -i PATH="$PATH" HOME="$T/home" LOKI_TELEMETRY_DISABLED=true "$@" bash "$LOKI_SH" doctor --airgap --json 2>/dev/null) || true; }
 fa LOKI_AIRGAP=true > "$T/fa-air.json"; fa > "$T/fa-plain.json"
 python3 -I - "$T/fa-air.json" "$T/fa-plain.json" > "$T/fa.res" 2>&1 <<'PY'
 import json, sys

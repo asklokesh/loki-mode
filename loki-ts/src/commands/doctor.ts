@@ -22,7 +22,7 @@ import { commandExists, run } from "../util/shell.ts";
 import { findPython3, runInline } from "../util/python.ts";
 import { BOLD, CYAN, DIM, GREEN, NC, RED, YELLOW } from "../util/colors.ts";
 import { firstRunOpen } from "../util/first_label.ts";
-import { emitFunnel } from "../util/funnel.ts";
+import { analyticsEnabled, emitFunnel } from "../util/funnel.ts";
 import { readEvents } from "../engine10/events.ts";
 import { eventsRelPath } from "../util/engine_origin.ts";
 import { runOwnerAlive } from "../util/run_pid.ts";
@@ -2200,7 +2200,7 @@ async function runText(deps: DoctorDeps = {}): Promise<number> {
       process.stdout.write(`  - ${b}\n`);
     }
     process.stdout.write(`\n`);
-    emitFirstRunBlocked(tally.blockers.join("\n"));
+    if (await analyticsEnabled()) emitFirstRunBlocked(tally.blockers.join("\n"));
     // On a first run cli.ts ends with the one next step, so the reason above is not said twice.
     if (!firstRunOpen()) {
       process.stdout.write(`Then re-run: loki doctor\n`);

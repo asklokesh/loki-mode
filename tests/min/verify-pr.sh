@@ -65,7 +65,7 @@
 #   'collection failure' kept as the error -> E1b; the first output line -> E2; no cleaning -> E1b, E2-E4, E8; a quoted "No module named" counts, or
 #   the pull request's own files not looked at -> E4; FAILED dropped -> E5, E7; the check's words read from the error text -> E6; a suite error that
 #   is also on base -> E7; a saved first error trusted -> E8; LOKI_TELEMETRY_DISABLED removed from the reusable workflow -> NET3; CI no longer turns
-#   reports off in autonomy/telemetry.sh -> NET2; the queue's external_id dropped in one file -> Q5. NET1 is the control.
+#   reports off in autonomy/telemetry.sh -> NET2 (now the explicit workflow opt-out); the queue's external_id dropped in one file -> Q5. NET1 is the control.
 #   Its review, the same day, each planted alone and seen red: only the matcher's name shown -> E1c, E1e, E2b; values read from the stack -> E1c;
 #   pytest's first "E" line, or jest's "unexpected token" line, kept -> E1d; bun's first error, or another test's -> E1e; a usage banner, a package
 #   manager's closing line, tsc or "program: error:" read wrongly -> E2b; cut output read -> E2c; the end of the output called the first error -> E2;
@@ -568,7 +568,7 @@ PY6
 )"
 [ "$w6" = ok ] && ok "W6 both jobs install Bun (oven-sh/setup-bun) before loki" || bad "W6 a job runs loki without Bun first: $w6"
 # NET1-NET4: what the check sends to Loki's makers. The real bin/loki runs as on a GitHub runner: CI set, a home folder never used before, the opt-outs
-# lib.sh sets taken away. curl, wget and the model CLIs are stand-ins that record their call, and every fetch of Bun goes to a recording proxy.
+# lib.sh sets replaced by the workflow setting. curl, wget and the model CLIs are stand-ins that record their call, and every fetch of Bun goes to a recording proxy.
 mkdir -p "$T/nbin"
 for c in curl wget claude opencode; do printf '#!/bin/bash\nprintf "%%s %%s\\n" "%s" "$*" >> "$NET_LOG"\nexit 0\n' "$c" > "$T/nbin/$c"; done; chmod +x "$T/nbin/"*
 cat > "$T/proxy.py" <<'PYN'
@@ -590,19 +590,19 @@ netrun() { local name="$1" v=(); shift; while [ "$1" != -- ]; do v+=("$1"); shif
     export V_LOG="$T/v-net"; mkdir -p "$T/nh-$name" "$T/nw"; : > "$T/net-$name"
     (cd "$T/nw" && env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u LOKI_NO_UPDATE_CHECK HOME="$T/nh-$name" NET_LOG="$T/net-$name" PATH="$T/nbin:$T/gbin:$PATH" CI=true GITHUB_ACTIONS=true "${net_env[@]}" \
         LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" LOKI_VPR_DOCKER="$T/bin/docker" LOKI_VPR_IMAGE=img:1 "${v[@]+"${v[@]}"}" bash "$ROOT/bin/loki" "$@" > "$T/net-$name.out" 2>&1 < /dev/null); nrc=$?; }
-netrun help -- verify-pr --help; n1=$nrc
-netrun check -- verify-pr "o/r#7" --json --out "$T/nw/out"; n2=$nrc
-netrun post -- verify-pr reseal --from "$T/nw/out/verify-pr-result.json" --out "$T/nw/out" --post; n3=$nrc
+netrun help LOKI_TELEMETRY_DISABLED=true -- verify-pr --help; n1=$nrc
+netrun check LOKI_TELEMETRY_DISABLED=true -- verify-pr "o/r#7" --json --out "$T/nw/out"; n2=$nrc
+netrun post LOKI_TELEMETRY_DISABLED=true -- verify-pr reseal --from "$T/nw/out/verify-pr-result.json" --out "$T/nw/out" --post; n3=$nrc
 netrun homeon LOKI_TELEMETRY=on LOKI_TELEMETRY_DISABLED=true -- verify-pr --help; n4=$nrc
-# The same command with reports asked for, last: once its report is in the log, the earlier ones, sent the same way, had their time too.
-netrun control LOKI_TELEMETRY=on -- verify-pr --help
+# The same command with default reports, last: once its report is in the log, the earlier ones, sent the same way, had their time too.
+netrun control -- verify-pr --help
 for _ in $(seq 200); do grep -q '^curl ' "$T/net-control" && break; sleep 0.05; done
 [ ! -s "$T/net.proxy" ] && quiet=1 || quiet=0
 env "${net_env[@]}" bun --no-env-file --config=/dev/null -e 'await fetch("https://loki.invalid/").catch(() => {})' >/dev/null 2>&1
 kill "$net_pid" 2>/dev/null; wait "$net_pid" 2>/dev/null
 if grep -q '^curl .*posthog' "$T/net-control" && grep -q '^proxy CONNECT loki.invalid' "$T/net.proxy"; then ok "NET1 the recorders see a usage report sent with curl and a fetch made by Bun"; else bad "NET1 control: expected both the usage stub and the Bun recorder to receive a call"; fi
 if [ "$n1" = 0 ] && grep -q 'loki verify-pr init' "$T/net-help.out" && [ "$n2" != 2 ] && [ -s "$T/nw/out/verify-pr-result.json" ] && [ "$n3" = 0 ] && grep -q 'check-runs' "$V_LOG.gh" && [ "$quiet" = 1 ] && [ ! -s "$T/net-help" ] && [ ! -s "$T/net-check" ] && [ ! -s "$T/net-post" ]
-then ok "NET2 in CI the help, a whole check and posting its result make no call with curl, wget or Bun's fetch and start no model"; else bad "NET2 $n1/$n2/$n3 quiet=$quiet: $(head -c 130 "$T/net-help") $(head -c 130 "$T/net-check") $(head -c 130 "$T/net-post") $(head -c 300 "$T/net-check.out") $(head -c 200 "$T/net.proxy")"; fi
+then ok "NET2 with the workflow opt-out, help, a whole check and posting its result make no call with curl, wget or Bun's fetch and start no model"; else bad "NET2 $n1/$n2/$n3 quiet=$quiet: $(head -c 130 "$T/net-help") $(head -c 130 "$T/net-check") $(head -c 130 "$T/net-post") $(head -c 300 "$T/net-check.out") $(head -c 200 "$T/net.proxy")"; fi
 envres="$(python3 -I - "$WF" "$SWF" <<'PYE'
 import re, sys
 print(" ".join("ok" if re.search(r"^env:\n(?:  .*\n)*?  LOKI_TELEMETRY_DISABLED: 'true'\n", open(f).read(), re.M) else "bad" for f in sys.argv[1:3]))

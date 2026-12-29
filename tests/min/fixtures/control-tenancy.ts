@@ -663,7 +663,7 @@ await leg("a bind other machines can reach is refused without LOKI_CONTROL_TOKEN
 // the folder's chmod (the mode cell reads 755); ship_hook.ts back to env.LOKI_CONTROL_TOKEN (the run never arrives); session.ts childEnv keeps LOKI_CONTROL_TOKEN.
 const HOME = join(T, "hub-home"), bound = { pid: 0, url: "" };
 mkdirSync(join(HOME, ".loki/control"), { recursive: true, mode: 0o755 }); // as an older install could leave it: open to every user of the machine
-const henv = { PATH: process.env.PATH ?? "", HOME, TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1" };
+const henv = { PATH: process.env.PATH ?? "", HOME, TMPDIR: T, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" };
 // another Loki, first on the PATH, that only says it was run: what a machine with two installs looks like
 const otherBin = join(T, "other-loki"); mkdirSync(otherBin, { recursive: true }); writeFileSync(join(otherBin, "loki"), `#!/bin/sh\necho "$@" >> '${join(T, "other-loki-ran")}'\necho '{}'\n`, { mode: 0o755 });
 const hub = Bun.spawn(["bun", "--no-env-file", join(CP, "server/serve.ts")], { env: { ...henv, PATH: `${otherBin}:${henv.PATH}`, USER: "someone-else",PORT: "0", LOKI_CONTROL_DB: join(HOME, "control.db") }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });

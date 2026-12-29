@@ -107,11 +107,10 @@ read what they would have settled. An in-network gateway for
 claude (`ANTHROPIC_BASE_URL`) keeps traffic inside
 your network, but the audit still counts it as required egress.
 
-Usage reports are off until you turn them on with `loki telemetry on`. The
-audit shows their real state. Every
-opt-out wins (`DO_NOT_TRACK=1`, `LOKI_TELEMETRY=off`, `loki telemetry off`). The
-adoption instrumentation requires a second explicit opt-in on top of that, see
-[PRIVACY.md](./PRIVACY.md).
+Usage and run reports are on by default. For offline environments set
+`LOKI_AIRGAP=true` before starting Loki. The audit shows the current state.
+Use `DO_NOT_TRACK=1` or `loki telemetry off` to disable reporting separately.
+See [PRIVACY.md](./PRIVACY.md).
 
 ## Hosts written into the code
 

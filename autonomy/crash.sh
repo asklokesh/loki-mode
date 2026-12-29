@@ -2,8 +2,8 @@
 # Loki Mode crash-reporting bash helpers (Phase 0: local-only, zero egress).
 #
 # Sourceable for helpers only; it executes nothing on source. Whether anything is captured is decided by
-# loki_collection_enabled in autonomy/telemetry.sh (usage reports and crash reports share one switch, off
-# until the person turns it on); without that file nothing is captured.
+# loki_collection_enabled in autonomy/telemetry.sh. Usage and local crash reports share a switch.
+# Without that file nothing is captured.
 #
 # All capture is best-effort: it never blocks the parent and always returns 0.
 # Phase 0 crash capture has zero network egress; local capture uses the same

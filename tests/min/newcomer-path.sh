@@ -230,7 +230,7 @@ ls "$FH"/.loki/agent-sdk/*/node_modules/@anthropic-ai/claude-agent-sdk-stubplat/
 fo="$(cd "$T" && "${fe[@]}" bun "$ROOT/loki-ts/src/cli.ts" doctor --fetch-agent 2>&1)"; rc=$?
 [ "$rc" -eq 0 ] && [ ! -s "$FLOG" ] && ok "L901 a second fetch finds the copy and downloads nothing" || bad "L901 the second fetch ran npm again (rc $rc): $(cat "$FLOG")"
 FH2="$T/fetch-home2"; mkdir -p "$FH2"; : > "$FLOG"
-fo="$(cd "$T" && env -i HOME="$FH2" PATH="$FB:$BARE" TERM=dumb CI=true FETCH_OFFLINE=1 FETCH_LOG="$FLOG" bun "$ROOT/loki-ts/src/cli.ts" doctor --fetch-agent 2>&1)"; rc=$?
+fo="$(cd "$T" && env -i HOME="$FH2" PATH="$FB:$BARE" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 FETCH_OFFLINE=1 FETCH_LOG="$FLOG" bun "$ROOT/loki-ts/src/cli.ts" doctor --fetch-agent 2>&1)"; rc=$?
 [ "$rc" -ne 0 ] && [ "$(printf '%s\n' "$fo" | grep -c 'could not reach the network')" = 1 ] && has "L901 with no network it refuses in one line that says how to fetch" "$(printf '%s\n' "$fo" | tail -1)" 'run `loki doctor --fetch-agent`' || bad "L901 the offline refusal is not one line (rc $rc): $fo"
 ls "$FH2"/.loki/agent-sdk/ 2>/dev/null | grep -q . && bad "L901 a failed fetch left a folder behind: $(ls "$FH2"/.loki/agent-sdk)" || ok "L901 a failed fetch leaves nothing behind"
 # The same machine, key only, no claude CLI: ready while npm can fetch, not ready with no npm; the Claude Code CLI invoker never asks for the binary.
@@ -252,7 +252,7 @@ PATH="$NOBUN" command -v bun >/dev/null 2>&1 && bad "the no-Bun PATH still has b
 nb_out="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" "$BUNBIN" "$ROOT/loki-ts/src/cli.ts" doctor 2>&1)"; nb_rc=$?
 [ "$nb_rc" -eq 0 ] && ok "doctor exits 0 when Bun runs loki but is not on PATH" || { bad "doctor exited $nb_rc with Bun off PATH"; printf '%s\n' "$nb_out" | grep -E 'FAIL|Blocking|^  - ' | sed 's/^/    | /'; }
 case "$nb_out" in *"FAIL"*Bun*|*"Bun is not installed"*) bad "doctor says Bun is missing while it is running" ;; *) ok "doctor does not call the running Bun missing" ;; esac
-nb_req="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" "$BUNBIN" "$ROOT/loki-ts/src/cli.ts" doctor --requirements 2>&1)"
+nb_req="$(cd "$T" && env -i HOME="$HOME" PATH="$NOBUN" TERM=dumb LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM" "$BUNBIN" "$ROOT/loki-ts/src/cli.ts" doctor --requirements 2>&1)"
 grep -Eq '\[MISS\].*Bun' <<< "$nb_req" && bad "doctor --requirements calls the running Bun missing" || ok "doctor --requirements finds the running Bun"
 grep -q '"id": "bun", "path": "common", "level": "required"' "$ROOT/autonomy/lib/setup-requirements.json" && ok "the requirements table lists Bun as required" || bad "the requirements table does not list Bun as required"
 grep -q 'falls back to the slower bash' "$ROOT/autonomy/lib/setup-requirements.json" && bad "the requirements table still promises a bash fallback" || ok "the requirements table promises no bash fallback"
