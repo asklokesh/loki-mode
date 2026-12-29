@@ -149,7 +149,7 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
       side={rail ? <SideBar entries={MENU.map((m) => entry(m.id))} current={menu} org={org ?? { name: "Loki Hub" }}
         onNew={onNew} quietNew={!!told.ownMain || (menu === "home" && canStart)} recent={recent} onStop={onStop} stopped={stopped} more={[...links, ...find]}
         note={release ? { text: `${release}.`, href: href.settings("hub") } : undefined} person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} /> : mast}
-      top={rail || !titled || crumbs.length > 1 ? <TopBar crumbs={crumbs} titled={titled} onSearch={rail ? onSearch : undefined} unfold={folded && !narrow ? () => setFolded(false) : undefined} /> : null}
+      top={rail || !titled || crumbs.length > 1 ? <TopBar banner={rail} crumbs={crumbs} titled={titled} onSearch={rail ? onSearch : undefined} unfold={folded && !narrow ? () => setFolded(false) : undefined} /> : null}
       phone={<PhoneBar entries={PHONE.map(entry)} current={menu} onNew={onNew} more={{ current: menu === "more" || menu === "repos", groups: groups.filter((g) => g.items.length > 0) }} />}>
       <Sprite />
       {down ? <p className="lk-note lk-bad lk-down" role="status"><span><Say text={SERVICE_DOWN} /></span></p> : null}
