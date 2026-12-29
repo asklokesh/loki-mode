@@ -619,6 +619,14 @@ await leg("B3 issues: owner/name and the record key list labels, updated_at, cov
   const f = await call(t, "/v1/repos/issues?repo=acme/api");
   ghState.prFail = false;
   eq([f.status, f.json.prs_checked, f.json.issues.map((i: any) => i.covered_by_pr)], [200, false, [false, false, false]], "pull requests unreadable");
+  const saved = ghState.prs;
+  try {
+    ghState.prs = Array.from({ length: 501 }, (_, i) => ({ number: i + 1, headRefName: "feature/" + i }));
+    eq([await repos.coveredByPr(ghStub, "Acme/API"), await repos.openLokiPrs(ghStub, "Acme/API")], [null, null], "a cut PR list cannot enable Start");
+    eq(ghState.calls.at(-1)?.at(-1), "501", "ask for one extra PR");
+    ghState.prs = [{ headRefName: "loki/run", title: "Fixed (#21)", body: "" }];
+    eq((await repos.openLokiPrs(ghStub, "Acme/API"))?.get(21)?.cover, "ready", "the CLI title rule also protects the Hub");
+  } finally { ghState.prs = saved; }
   t.close();
 });
 

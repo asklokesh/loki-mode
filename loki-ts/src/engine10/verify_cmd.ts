@@ -8,7 +8,7 @@ import { lokiDir } from "../util/paths.ts"; import { isCancelDone, isResumableDo
 import { applyMaxAge, deployAttestCmd, pubFor, receiptShapeProblem, repeatedNameProblem, takeMaxAge } from "../util/receipt_signer.ts";
 import { isVerifyRunId, latestVerifyRun } from "../verify/command.ts";
 import { latestRunId } from "../commands/run_status.ts"; import { answeredBlockedBetween, isAnsweredResume, sealDrift, tornTail, verifyLogSeals, wallNotComparedNote } from "../util/seal_drift.ts";
-import { readEvents } from "./events.ts"; import type { EventEnvelope } from "./types.ts";
+import { parseEvents } from "./events.ts"; import type { EventEnvelope } from "./types.ts";
 import { isExecutedProof, printable, sealedWallCopy, sealedWallDir, withExplain, type ExplainRec } from "../util/check_result.ts";
 import { kidOf, loadSigningKey, priorCase, receiptSha256, signReceipt } from "./stages/seal.ts";
 import { ATTEST_FILE, exportDsseReceipt, isAttestationFile, isEnvelope, outcomeOf, runIdGuard, verifyAttestation, verifyDsseReceipt } from "../features/receipt_dsse.ts";
@@ -28,10 +28,11 @@ export function receiptAgreement(result: { exit_code: unknown; verdict: unknown;
     /^[0-9a-f]{64}$/.test(result.signed_sha256) && result.receipt_sha256 === result.signed_sha256 ? true : null;
 }
 
-export interface VerifyResult { priorTest?: string | null; verdict: Verdict; reasons: string[]; receiptSha256?: string; programOutcome?: string; inFlight?: true } // inFlight: VERIFIED only up to the signed seal checkpoint (VerifyDeps.inFlight)
+export interface VerifyResult { intake?: string; priorTest?: string | null; verdict: Verdict; reasons: string[]; receiptSha256?: string; programOutcome?: string; inFlight?: true } // inFlight: VERIFIED only up to the signed seal checkpoint (VerifyDeps.inFlight)
 /** The hash seal writes into receipt.json; receiptSha256 strips `verification` and `receipt_sha256` itself. */
 export const computeReceiptHash = (receipt: Record<string, unknown>): string => receiptSha256(receipt as never);
 export interface VerifyDeps {
+  readIntake?: boolean; // only the task from the event prefix covered by a verified receipt
   readPriorTest?: boolean; // requested by the stricter receipt command only
   runsRoot?: string; // overrides lokiDir()/runs, for tests
   pubkey?: KeyObject; // --pubkey: check against this key only, never the local JWKS
@@ -75,8 +76,9 @@ function wallTamperProblem(receiptPath: string, receipt: Record<string, unknown>
   }
   return null;
 }
+interface EventLog { raw: string; events: EventEnvelope[]; boundCount: number }
 /** Also used by resume: the receipt must bind a line-aligned prefix of the events.jsonl beside it. */
-export function checkEventLog(receiptPath: string, receipt: Record<string, unknown>): string | null {
+export function checkEventLog(receiptPath: string, receipt: Record<string, unknown>, capture?: (log: EventLog) => void): string | null {
   const bound = receipt["events_sha256"];
   if (receipt["schema"] === "loki.v10.receipt/1") { // P12-01c: seal.ts always writes these, so absence means an edit (other receipt kinds are not gated)
     const time = receipt["time"] as { stages?: unknown } | null | undefined;
@@ -92,7 +94,7 @@ export function checkEventLog(receiptPath: string, receipt: Record<string, unkno
   }
   const path = join(dirname(receiptPath), "events.jsonl");
   if (!existsSync(path)) return "events.jsonl is missing";
-  const raw = readFileSync(path, "utf8"), events = readEvents(path), all = raw.split("\n").filter((l) => l.trim() !== ""), lines = tornTail(raw) ? all.slice(0, -1) : all; // a torn final line is skipped here and reported UNCHECKED by sealDrift
+  const raw = readFileSync(path, "utf8"), events = parseEvents(raw), all = raw.split("\n").filter((l) => l.trim() !== ""), lines = tornTail(raw) ? all.slice(0, -1) : all; // a torn final line is skipped here and reported UNCHECKED by sealDrift
   if (events.length !== lines.length || events.some((e, i) => e.seq !== i)) return "events.jsonl has a forged, edited or missing line";
   const segs = raw.split("\n"), tail = segs.pop() ?? ""; // the writer only emits whole newline-terminated JSON lines in one write each: a blank line or whitespace anywhere outside a line was added by hand
   // An unterminated tail is a crash mid-write only when it starts like a writer line (no leading whitespace, no raw tab or CR, which JSON.stringify always escapes): a torn cut stays
@@ -101,8 +103,14 @@ export function checkEventLog(receiptPath: string, receipt: Record<string, unkno
   if (!tailOk || segs.some((l) => l === "" || l !== l.trim())) return "events.jsonl has bytes the engine never writes (a blank line or stray whitespace); it was appended to after the seal";
   if (events.some((e) => e.type === "tamper.detected")) return "the supervisor detected events.jsonl being modified during the run";
   const h = createHash("sha256"); // the worker hashed the log as it stood at seal; the supervisor may lag, so any line-boundary prefix may match
-  for (const l of lines) { if (h.copy().digest("hex") === bound) return null; h.update(l + "\n"); }
-  return h.digest("hex") === bound ? null : "events.jsonl does not match the hash recorded at seal";
+  for (let i = 0; i < lines.length; i++) {
+    h.update(lines[i]! + "\n");
+    if (h.copy().digest("hex") === bound) {
+      capture?.({ raw, events, boundCount: i + 1 });
+      return null;
+    }
+  }
+  return "events.jsonl does not match the hash recorded at seal";
 }
 /** True when the log.sealed at `i`, beyond the last run.completed at `done`, may be a resume checkpoint: the completion is one a resume continues from (isResumableDone), and a SPEC_CONFLICT one only counts once an answered run.resumed with a valid answer_sha256 (answerMark, isAnsweredResume) sits between it and `i`. A cancel stop needs no answer. */
 function resumeCheckpointOk(events: readonly EventEnvelope[], done: number, i: number): boolean {
@@ -114,13 +122,13 @@ function resumeCheckpointOk(events: readonly EventEnvelope[], done: number, i: n
 }
 /** A-117: after run.completed the supervisor appends a log.sealed line, signed over the sha256 of every earlier byte plus a tampered flag. A signed receipt needs it
  *  right after run.completed (deep verify may append later events: lines after log.sealed are unauthenticated and no reader may trust them). A sealed receipt with no run.completed is an interrupted run: UNCHECKED, not TAMPERED. */
-function checkLogSeal(receiptPath: string, hash: string, kid: unknown, given?: KeyObject, inFlight = false): { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | "in-flight" | null {
-  const path = join(dirname(receiptPath), "events.jsonl"), events = readEvents(path), done = events.findLastIndex((e) => e.type === "run.completed"); // a cancelled-then-resumed run holds several pairs: the LAST one, after this receipt's seal, is the run's end
+function checkLogSeal(log: EventLog | undefined, hash: string, kid: unknown, given?: KeyObject, inFlight = false): { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | "in-flight" | null {
+  const events = log?.events ?? [], done = events.findLastIndex((e) => e.type === "run.completed"); // a cancelled-then-resumed run holds several pairs: the LAST one, after this receipt's seal, is the run's end
   const rs = events.findIndex((e) => e.type === "receipt.sealed" && e.data["receipt_sha256"] === hash);
   if (rs < 0) return { verdict: "TAMPERED", reason: "events.jsonl has no receipt.sealed event for this receipt" };
   const seals = events.flatMap((e, i) => (e.type === "receipt.sealed" ? [i] : [])); // a run seals one receipt; only an answered BLOCKED run seals once per attempt: each earlier seal is followed by a SPEC_CONFLICT run.completed, then an answered run.resumed, all before the next seal, and this receipt's seal is the last (the signed log.sealed chain covers every attempt)
   if (!seals.every((s, k) => { const n = seals[k + 1]; return n === undefined ? s === rs : answeredBlockedBetween(events, s, n); })) return { verdict: "TAMPERED", reason: "events.jsonl holds more than one receipt.sealed event without an answered BLOCKED run between them; a run seals exactly one receipt" };
-  const raw = readFileSync(path, "utf8"), whole = tornTail(raw) ? raw.slice(0, raw.lastIndexOf("\n") + 1) : raw; // a torn final line is dropped as checkEventLog drops it, so sealDrift reports it UNCHECKED
+  const raw = log?.raw ?? "", whole = tornTail(raw) ? raw.slice(0, raw.lastIndexOf("\n") + 1) : raw; // a torn final line is dropped as checkEventLog drops it, so sealDrift reports it UNCHECKED
   const chain = verifyLogSeals(whole, events, { kid, given, expectSeal: true }); // every cancel seal, not only the last, must hash the lines before it
   if (chain) return { verdict: "TAMPERED", reason: chain };
   // sealLog only ever runs right after a run.completed, so the last log.sealed of an honest log sits at done+1; a later one means the final run.completed was retyped or deleted
@@ -131,7 +139,7 @@ function checkLogSeal(receiptPath: string, hash: string, kid: unknown, given?: K
   if (done < 0) return { verdict: "UNCHECKED", reason: "run did not complete, or the log was truncated (no run.completed in events.jsonl)" };
   const seal = events[done + 1], d = seal?.type === "log.sealed" ? seal.data : null;
   if (!d) return { verdict: "TAMPERED", reason: "events.jsonl has no signed log.sealed line after run.completed" };
-  const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.trim() !== ""), sha = createHash("sha256").update(lines.slice(0, done + 1).join("\n") + "\n").digest("hex");
+  const lines = raw.split("\n").filter((l) => l.trim() !== ""), sha = createHash("sha256").update(lines.slice(0, done + 1).join("\n") + "\n").digest("hex");
   const pub = d["kid"] === kid ? pubFor(kid, given) : undefined; // the line must be signed by the key that signed the receipt
   if (!pub || d["events_sha256"] !== sha || d["tampered"] !== false || typeof d["sig"] !== "string" || !verify(null, Buffer.from(`${sha}:false`), pub, Buffer.from(d["sig"], "base64url"))) return { verdict: "TAMPERED", reason: "log.sealed line is invalid, forged, or records a tamper" };
   if (done < rs) { // the last run.completed predates this receipt's seal: only a validly sealed CANCELLED pair followed by an unfinished resume is honest (the cancel marker is the isCancelDone test, inlined to keep run_outputs.ts's large import graph out of the verifier)
@@ -160,8 +168,8 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
   if (typeof recorded !== "string" || recorded !== computed) return { verdict: "TAMPERED", reasons: [`receipt_sha256 mismatch: recorded ${JSON.stringify(recorded)}, computed ${computed}`] };
   if (receipt["schema"] !== "loki.v10.receipt/1" && receipt["schema"] !== "loki.v10.group/1") return { verdict: "TAMPERED", reasons: [`unrecognized receipt schema ${JSON.stringify(receipt["schema"] ?? null)}; a renamed or removed schema would downgrade the receipt past its checks`] }; // P12-01d
   if (receipt["schema"] === "loki.v10.group/1" && !isPlain(receipt["group"])) return { verdict: "TAMPERED", reasons: ["a loki.v10.group/1 receipt has no group section, which composeGroupReceipt always writes; it was edited or renamed from another schema"] }; // P12-01d
-  let logProblem: string | null;
-  try { logProblem = checkEventLog(receiptPath, receipt); } catch (e) { return { verdict: "UNCHECKED", reasons: [`events.jsonl cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`] }; } // S1 (re-review): an unreadable log was a stack trace with no verdict; it cannot be checked, which is not evidence of tampering
+  let logProblem: string | null, log: EventLog | undefined;
+  try { logProblem = checkEventLog(receiptPath, receipt, (snapshot) => { log = snapshot; }); } catch (e) { return { verdict: "UNCHECKED", reasons: [`events.jsonl cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"})`] }; } // S1 (re-review): an unreadable log was a stack trace with no verdict; it cannot be checked, which is not evidence of tampering
   if (logProblem) return { verdict: "TAMPERED", reasons: [logProblem] };
   const wallProblem = receipt["schema"] === "loki.v10.receipt/1" ? wallTamperProblem(receiptPath, receipt) : null;
   if (wallProblem) return { verdict: "TAMPERED", reasons: [wallProblem] };
@@ -179,10 +187,15 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
   // verification.kid is shown to readers but sits outside receipt_sha256; the signed JWT header kid is the truth, so a forged display kid is TAMPERED.
   const shownKid = (verification as { kid?: unknown }).kid, signedKid = (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid;
   if (shownKid !== undefined && shownKid !== signedKid) return { verdict: "TAMPERED", reasons: ["verification.kid differs from the signing kid in the attestation header (metadata outside the signed digest was edited)"] };
-  const seal = receipt["log_seal"] !== true ? null : checkLogSeal(receiptPath, computed, (JSON.parse(Buffer.from(jwt.split(".")[0]!, "base64url").toString()) as { kid?: unknown }).kid, deps.pubkey, deps.inFlight === true);
+  // Use the same registered signer for the receipt and its log, including on a different machine.
+  const signer = deps.pubkey ?? (deps.trustedKids instanceof Map ? deps.trustedKids.get(String(signedKid)) : undefined);
+  const seal = receipt["log_seal"] !== true ? null : checkLogSeal(log, computed, signedKid, signer, deps.inFlight === true);
   if (seal && seal !== "in-flight") return { verdict: seal.verdict, reasons: [seal.reason] };
   if (gp) return { verdict: gp.verdict, reasons: [gp.reason] };
+  // Later observations may be appended after a seal. They cannot rewrite the task that determines policy holds.
+  const intake = deps.readIntake && log ? log.events.slice(0, log.boundCount).findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data : undefined;
   return { verdict: "VERIFIED", reasons: [], receiptSha256: computed, ...(seal === "in-flight" ? { inFlight: true } : {}),
+    ...(intake ? { intake: [intake["title"], intake["task"]].filter((x) => typeof x === "string").join("\n") } : {}),
     ...(deps.readPriorTest && !seal ? { priorTest: qualifyingPriorTest(receipt) } : {}) };
 }
 /** composite.json: recompute composite_sha256, check every child against disk (TAMPERED first), then the composite signature. Unsigned or unchecked children under a signed composite make it UNCHECKED. */
@@ -204,6 +217,10 @@ async function verifyCompositeFile(receiptPath: string, receipt: Record<string, 
   if (shown !== undefined && shown !== signed) return { verdict: "TAMPERED", reasons: ["verification.kid differs from the signing kid in the attestation header"] };
   if (c.problem) return { verdict: c.problem.verdict, reasons: [c.problem.reason] };
   return { verdict: "VERIFIED", reasons: [], receiptSha256: computed, ...program };
+}
+/** The CLI and the promotion gate verify a staging record under the same checkout trust policy. */
+export function deployChecks(deps: VerifyDeps): import("../util/receipt_signer.ts").DeployDeps {
+  return { pubFor: (k) => pubFor(k, deps.pubkey), verifyReceipt: (p) => verifyReceipt(p, deps), attest: (j, h) => checkAttestation(j, h, deps.pubkey, deps.trustedKids) };
 }
 const attestDeps = (deps: VerifyDeps): Parameters<typeof verifyAttestation>[1] => ({ pubFor: (k) => pubFor(k, deps.pubkey), verifyReceipt: (p) => verifyReceipt(p, deps) });
 /** C1 `loki verify <attestation file>`: the attestation, every file it names beside it, and the receipt through verifyReceipt. An intact attestation of a run that did not verify exits 4, as a receipt does. */
@@ -243,10 +260,10 @@ function checkoutOf(receiptPath: string): string | null {
 /** The registered keys for `loki verify`: loki.yaml receipts.trusted_keys of the checkout it runs in (the list the forge receipt check already reads), so one
  *  list says which machines' receipts count. No list, or `trusted_keys: []` as onboard writes it, leaves deps unchanged. A list whose every entry is
  *  unusable registers nothing and is said so: it never falls back to trusting any key. Imported late: receipt_record.ts imports this module. */
-async function withRegisteredKeys(deps: VerifyDeps): Promise<VerifyDeps> {
+export async function withRegisteredKeys(deps: VerifyDeps, repoDir = process.cwd()): Promise<VerifyDeps> {
   if (deps.trustedKids) return deps;
   const { trustedKeys } = await import("../util/receipt_record.ts");
-  const t = trustedKeys(process.cwd());
+  const t = trustedKeys(repoDir);
   if (t.bad.length) process.stderr.write(`loki verify: skipped ${t.bad.length} loki.yaml receipts.trusted_keys item${t.bad.length === 1 ? "" : "s"} that ${t.bad.length === 1 ? "is" : "are"} not a public Ed25519 JWK\n`);
   return t.keys.size === 0 && t.bad.length === 0 ? deps : { ...deps, trustedKids: t.keys }; // the keys themselves, so a listed key from another machine verifies
 }
@@ -314,7 +331,7 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
   if (ma.raw !== null && (sc >= 0 || exportDsse)) return (process.stderr.write("loki verify: --max-age is not supported with --seal-composite or --export-dsse; freshness was not checked\n"), 2);
   if (sc >= 0) return args.length === 2 && sc === 0 ? sealCompositeCmd(args[1]!) : (process.stderr.write("loki verify: --seal-composite takes exactly one run directory\n"), 2);
   deps = await withRegisteredKeys(deps);
-  const dep = requirePrior ? null : await deployAttestCmd(args, { takePubkey, maxAge: ma.raw, now: deps.now, make: (pkey) => { const d = pkey ? { ...deps, pubkey: pkey } : deps; return { pubFor: (k) => pubFor(k, d.pubkey), verifyReceipt: (p) => verifyReceipt(p, d), attest: (j, h) => checkAttestation(j, h, d.pubkey, d.trustedKids) }; } }); if (dep !== null) return dep; // loki.deploy/1
+  const dep = requirePrior ? null : await deployAttestCmd(args, { takePubkey, maxAge: ma.raw, now: deps.now, make: (pkey) => deployChecks(pkey ? { ...deps, pubkey: pkey } : deps) }); if (dep !== null) return dep; // loki.deploy/1
   const pk = takePubkey(args); if (pk.error) return (process.stderr.write(`loki verify: ${pk.error}\n${/^(unknown option|expected at most one)/.test(pk.error) ? "Usage: loki verify [run-id] (see loki verify --help)\n" : ""}`), 2); // TEN-GATES-25
   args = pk.args;
   if (pk.pubkey) deps = { ...deps, pubkey: pk.pubkey };
@@ -366,7 +383,9 @@ async function verifyMain(args: readonly string[], deps: VerifyDeps, rec: Explai
     process.stdout.write(allowUnsigned ? "attestation: UNSIGNED (accepted by --allow-unsigned; integrity not attested)\n" : "attestation: UNSIGNED, integrity not attested; refusing (pass --allow-unsigned to accept)\n");
     return allowUnsigned ? 0 : RECEIPT_EXIT.UNSIGNED;
   } else if (result.verdict === "VERIFIED") {
-    process.stdout.write(`${deps.pubkey ? `attestation: VERIFIED against the supplied key (kid ${kidOf(deps.pubkey)})` : "attestation: VERIFIED against the local JWKS"}${deps.trustedKids ? ", a key registered in loki.yaml receipts.trusted_keys" : ""}\n`);
+    const registeredOnly = !deps.pubkey && rec.signingKid && deps.trustedKids instanceof Map && deps.trustedKids.has(rec.signingKid) && !pubFor(rec.signingKid);
+    const source = deps.pubkey ? `the supplied key (kid ${kidOf(deps.pubkey)})` : registeredOnly ? "a key registered in loki.yaml receipts.trusted_keys" : "the local JWKS";
+    process.stdout.write(`attestation: VERIFIED against ${source}${deps.trustedKids && !registeredOnly ? ", a key registered in loki.yaml receipts.trusted_keys" : ""}\n`);
     const ind = independentLine(receiptPath); process.stdout.write(`${ind.line}\n`); // TEN-GATES-03
     if (requireExo && ind.k === 0) return (process.stdout.write("require-exogenous: refused, no agent-independent passing check\n"), RECEIPT_EXIT.NOT_VERIFIED);
   }

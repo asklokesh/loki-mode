@@ -253,6 +253,17 @@ while it runs, and each deploy, yes and take-back of its build when it happens. 
 collector could not take is only kept for the next start, and nothing checks it.
 See [environment-variables.md](environment-variables.md).
 
+In the Hub, **Recording** describes the selected run. It flags a missing start, a
+break in event numbering or a run without a recorded end. Consecutive events
+cannot prove that every action was captured. A resumed run waits for its own end.
+
+Tool calls come from the outside log when its chain matches the run's recorded
+digest. Otherwise the timeline uses session summaries, which include at most the
+five longest calls per session. Both sources describe what the session reported.
+Neither records individual tool exits. The timeline shows unknown outcomes for
+these calls, and OpenTelemetry exports them with unset status. This does not
+change the verification verdict or authorize a merge.
+
 ## Logs from older installs
 
 `autonomy/lib/audit_verify.py` now only verifies the hash-chained logs an older install

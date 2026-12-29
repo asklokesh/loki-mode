@@ -226,7 +226,7 @@ export const DEPLOY_SCHEMA = "loki.deploy/1";
 export const TRANSFORM_SCHEMA = "loki.transform/1";
 export interface DeployDeps {
   pubFor(kid: unknown): KeyObject | undefined; // the key for a kid, or undefined (never creates a key)
-  verifyReceipt(path: string): Promise<{ verdict: string; reasons: string[] }>; // engine10 receipt.json check, injected
+  verifyReceipt(path: string): Promise<{ verdict: string; reasons: string[]; receiptSha256?: string }>; // engine10 receipt.json check, injected
   attest(jwt: string, hash: string): { status: string; reason: string | null }; // JWT attestation check, injected
 }
 type DeployResult = { verdict: "VERIFIED" | "TAMPERED" | "UNCHECKED"; reasons: string[] };
@@ -264,6 +264,7 @@ async function checkCited(path: string, hash: string, deps: DeployDeps): Promise
   if (doc["receipt_sha256"] !== undefined) {
     if (doc["receipt_sha256"] !== hash) return { verdict: "TAMPERED", reasons: ["the cited receipt has a different receipt_sha256"] };
     const r = await deps.verifyReceipt(path);
+    if (r.verdict === "VERIFIED" && r.receiptSha256 !== hash) return { verdict: "UNCHECKED", reasons: ["the verified receipt does not match the cited receipt_sha256"] };
     return r.verdict === "VERIFIED" ? { verdict: "VERIFIED", reasons: [] } : { verdict: r.verdict === "TAMPERED" ? "TAMPERED" : "UNCHECKED", reasons: [`cited receipt is ${r.verdict}`, ...r.reasons] };
   }
   const v = (doc["verification"] ?? {}) as { hash?: unknown; attestation?: unknown };

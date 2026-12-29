@@ -462,6 +462,49 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     eq(ir.pushedBranchOf(runDirOf(kRepo, "e10-20261201T000009Z-0000"), "e10-20261201T000009Z-0000"), "loki/e10-20261201T000009Z-0000", "pushed branch");
     eq([...ir.coveredIssues("acme/fixture", [{ headRefName: "loki/issue-11" }, { headRefName: "loki/e10-x", body: "Closes #12" }])].sort(), [11, 12], "coveredIssues");
   });
+  await leg("K5b a PR number passed to start is identified before a claim or a list, including a closed PR", async () => {
+    const slug = "acme/search", repoDir = mkRepo("k5b", true, "https://github.com/acme/search.git");
+    for (const state of ["OPEN", "MERGED", "CLOSED"]) {
+      const calls: string[] = [], out: string[] = [];
+      const rc = await ir.takeStep({ record: null, repoDir, task: slug + "#42", isIssue: true, noPr: false, fresh: false,
+        gh: (a: readonly string[]) => { calls.push(a.join(" ")); return { rc: 0, stdout: JSON.stringify({ state, url: "https://github.com/acme/search/pull/42" }), stderr: "" }; },
+        sh: () => { throw new Error("unexpected claim"); }, out: (s: string) => out.push(s) });
+      eq([rc, calls, out.join("").includes("loki verify-pr acme/search#42")], [2, ["issue view 42 --repo acme/search --json url,state"], true], state);
+    }
+  });
+  await leg("K5c a response over the spawn buffer preserves the last matching PR and errors never quote diagnostics", () => {
+    const slug = "acme/search", repoDir = mkRepo("k5c", true, "https://github.com/acme/search.git");
+    const bin = join(T, "k5c-bin"); mkdirSync(bin);
+    const rows = Array.from({ length: 100 }, (_, i) => ({ number: i + 1, url: "https://github.com/acme/search/pull/" + (i + 1), headRepositoryOwner: { login: "acme" },
+      headRefName: i === 99 ? "loki/issue-42" : "feature/" + i, body: "x".repeat(26000) }));
+    writeFileSync(join(bin, "rows"), JSON.stringify(rows));
+    writeFileSync(join(bin, "gh"), '#!/bin/sh\n[ "$1 $2" = "pr list" ] || exit 1\nexec cat "$DATA"\n', { mode: 0o755 });
+    const opts = { repoDir, slug, number: 42, env: { ...process.env, PATH: bin + ":" + process.env.PATH, DATA: join(bin, "rows") } };
+    eq(ir.readOpenPr(opts)?.pr?.url, rows[99]!.url, "a real gh child returns 2.6MB");
+    for (const [rc, reason, want] of [[1, "ENOBUFS", "output limit"], [124, "", "timed out"], [1, "HTTP 401", "auth status"], [1, "HTTP 429", "rate limit"], [1, "HTTP 502", "service error"], [0, "", "invalid GitHub response"]] as const) {
+      const answer = ir.readOpenPr({ ...opts, gh: () => ({ rc, stdout: "private", stderr: reason.startsWith("HTTP") ? reason + " private" : reason }) });
+      yes(answer?.error?.includes(want) && !answer.error.includes("private"), "unsafe or unclear error: " + answer?.error);
+    }
+  });
+  await leg("K5d a full first page cannot hide an older matching branch or a known URL, and incomplete scans stop", () => {
+    const slug = "acme/search", repoDir = mkRepo("k5d", true, "https://github.com/acme/search.git");
+    const row = (number: number, headRefName = "feature/" + number) => ({ number, headRefName, body: "Fixes #42", title: "x", state: "OPEN", url: "https://github.com/acme/search/pull/" + number, headRepositoryOwner: { login: "acme" } });
+    const first = Array.from({ length: 500 }, (_, i) => row(i + 1));
+    const connection = (nodes: unknown[]) => ({ nodes, totalCount: nodes.length, pageInfo: { hasNextPage: false } });
+    const check = (refs: unknown, detail?: object, known?: string, errors?: unknown) => ir.readOpenPr({ repoDir, slug, number: 42, known, gh: (a: readonly string[]) => ({
+      rc: 0, stdout: JSON.stringify(a[1] === "list" ? first : a[1] === "graphql" ? { errors, data: { repository: { nameWithOwner: slug, refs } } } : detail ?? {}), stderr: "" }) });
+    const older = row(501, "loki/issue-42"), named = row(501);
+    const ref = { name: "issue-42", prefix: "refs/heads/loki/", associatedPullRequests: connection([{ ...older, baseRepository: { nameWithOwner: slug } }]) };
+    eq(check(connection([])), null, "no Loki branches even when thousands of unrelated PRs are open");
+    eq(check(connection([ref]), older)?.pr?.url, older.url, "older matching head");
+    eq(check(connection([]), named, named.url)?.pr?.url, named.url, "known URL on a renamed branch");
+    eq(check(connection([]), { ...named, state: "CLOSED" }, named.url), null, "known closed");
+    const partial = { ...connection([]), pageInfo: { hasNextPage: true } };
+    for (const bad of [check(connection([null])), check(connection([ref, ref])), check(connection([ref]), named), check(partial),
+        check(connection([{ ...ref, associatedPullRequests: partial }])), check({ ...connection([]), totalCount: 1 }),
+        check(connection([]), undefined, undefined, [{ message: "partial response" }]), check(connection([]), {}, named.url)])
+      yes(bad?.error && !bad.error.includes("auth status"), "partial or malformed scan was accepted");
+  });
   await leg("K6 a claim that cannot be taken is never read as taken: an error stops the start, a user who cannot write to the repository goes on towards their own fork", () => {
     const fake = (status: number, stdout: string) => () => ({ status, stdout, stderr: "engine10-push: the remote said no" }), t = (status: number, out: string) => ir.takeClaim({ issue: 6, runId: "r", who: null, sh: fake(status, out), leaseHeld: true });
     eq([t(5, "no push access to acme/fixture\n").kind, t(0, "something else\n").kind, t(1, "").kind, t(1, "").why], ["open", "failed", "failed", "the remote said no"], "kinds");
@@ -668,6 +711,9 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
       [true, false, false, false, false, false, false, true], "only a person of the repository moves a pull request, not Loki, a bot or a stranger");
     const own = { number: 7, headRefName: "loki/x", body: `Closes ${slug}#12`, headRefOid: "a", updatedAt: at1, headRepositoryOwner: { login: "acme" } };
     const mass = async (list: object[], more: object = {}, over: object = {}) => { const plan: string[] = []; await ir.issuesRun({ ...args, json: true, ...more }, { ...deps, gh: (q: readonly string[]) => (q[0] === "pr" && q[1] === "list" ? { rc: 0, stderr: "", stdout: JSON.stringify(list) } : deps.gh(q)), out: (x: string) => { plan.push(x); }, ...over }); return plan.join(""); };
+    let partial = "";
+    await mass(Array.from({ length: 501 }, (_, i) => ({ ...own, number: i + 1 })), {}, { err: (s: string) => { partial += s; } });
+    yes(partial.includes("more than 500 open pull requests"), "mass start accepted a partial list");
     const first = async (list: object[], more: object = {}) => { const r = (JSON.parse(await mass(list, more)) as { decision: string; reason: string }[])[0]!; return [r.decision, r.reason.split(": ").at(-1)]; };
     eq([await first([own]), await first([{ ...own, headRepositoryOwner: { login: "mallory" } }]), await first([{ ...own, number: 9, headRepositoryOwner: { login: "mallory" } }, own]), await first([{ ...own, labels: [{ name: "claude-pr-steward-watching" }] }]), await first([{ ...own, body: `Refs ${slug}#12 (part 1 of 3)` }]), await first([{ ...own, body: `> see #12\nCloses ${slug}#40` }]), await first([own], { noPr: true })],
       [["go_on", "goes on in #7"], ["skip", "it came from a fork"], ["go_on", "goes on in #7"], ["skip", "it carries the label claude-pr-steward-watching"], ["skip", "the issue was split and its parts have their own pull requests"], ["skip", "it names this issue and was opened for something else"], ["skip", "this start opens no pull request"]], "whose pull request a mass start may go on with");

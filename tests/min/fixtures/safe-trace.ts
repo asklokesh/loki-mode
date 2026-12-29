@@ -52,7 +52,17 @@ const calls = Array.from({ length: 7 }, (_, i) => ({ session: "s1", tool: "Bash"
 const listed = [...events, ev("session.commands", 20, "implement", { session_id: "s1", commands: [{ tool: "Bash", seconds: 6, what: SECRET_PATH }], total: 7 })];
 const each = sp.spansOf(listed, tid, undefined, calls).filter((s: any) => s.kind === "tool"), inSession = spans.find((s: any) => s.kind === "session").spanId;
 check(each.length === 7 && new Set(each.map((s: any) => s.spanId)).size === 7 && each.every((s: any) => s.parentSpanId === inSession && !("what" in s.attributes) && Object.values(s.attributes).every((v) => !String(v).includes("/"))), "one tool span per call, with no command in it");
-check(sp.spansOf(listed, tid).filter((s: any) => s.kind === "tool").length === 1, "with no list of calls, the rows of the event stand in");
+const summary = sp.spansOf(listed, tid).filter((s: any) => s.kind === "tool");
+check(summary.length === 1, "with no list of calls, the rows of the event stand in");
+const tools = [...each, ...summary];
+check(tools.every((s: any) => s.ok === null) && JSON.parse(send.bodyOf(tools)).resourceSpans[0].scopeSpans[0].spans.every((s: any) => s.status.code === 0), "neither the outside log nor a session summary proves a tool exit, including in OTLP");
+const partial = sp.spansOf(events.slice(0, 5), tid);
+check(["session", "stage"].every((kind) => partial.some((s: any) => s.kind === kind && s.ok === null)), "open sessions and stages have no successful outcome");
+const resumed = [...events, ev("run.resumed", 42, null, {})];
+check(spanOf(resumed, "run").ok === null && !("loki.label" in spanOf(resumed, "run").attributes) && spanOf([...resumed, ev("run.completed", 44, null, { verdict: "FAILED" })], "run").ok === false, "a resumed run cannot inherit success from a previous completion");
+const resultOf = (result: string) => spanOf([ev("test.result", 1, null, { result })], "check").ok;
+const modelResult = (outcome: string) => spanOf([ev("model.call", 1, null, { outcome })], "model_call").ok;
+check(resultOf("pass") === true && resultOf("fail") === false && resultOf("not_run") === null && resultOf("flaky") === null && modelResult("unmeasured") === null && modelResult("failed") === false && modelResult("ok") === true, "only explicit outcomes count as successful tests or model calls");
 
 // What became of a build: a signed line of the ship record is a span; a line from before lines named their work, one nobody can check and a move with no end are none.
 const shipLine = (id: string, kind: string, data: Record<string, unknown>, more: Record<string, unknown> = {}) => ({ v: 1, id, kind, at: "2026-01-02T00:00:00Z", target: "secret-target", environment: "production", commit: "a".repeat(40), by: "Dana Person", trusted: true, data: { ids: { goal: "g1", work: "w1", run: "run-1", session: null }, trace_id: tid, reason: SECRET_TASK, ...data }, ...more });

@@ -660,6 +660,53 @@ R="$(mkrepo d16a)"; : > "$T/vercel.env"; run "$R" STUB_ENV_LOG="$T/vercel.env"
 [ "$RC" = 1 ] && grep -q "no receipt for this commit" <<< "$ERR" && [ ! -s "$T/vercel.env" ] && [ ! -d "$R/.loki/deploys" ] && ok "D16 no receipt for HEAD: refused with exit 1, the provider command never ran, no record" || bad "D16 no receipt: rc $RC $ERR"
 R="$(mkrepo d16b)"; sealrun "$R" chg-d16b; printf 'edit\n' >> "$R/package.json"; : > "$T/vercel.env"; run "$R" STUB_ENV_LOG="$T/vercel.env"
 [ "$RC" = 1 ] && grep -q "working tree is dirty (1 uncommitted change(s))" <<< "$ERR" && [ ! -s "$T/vercel.env" ] && ok "D16 a dirty tree is refused: the bytes that would ship are not the bytes that were verified" || bad "D16 dirty: rc $RC $ERR"
+# A local verify override must never authorize a deploy. Withdrawing a receipt while
+# the gate is checking it must leave both the provider and the deploy log untouched.
+R="$(mkrepo d16unsigned)"; sealrun "$R" chg-unsigned
+rp="$(ls "$R"/.loki/runs/*/receipt.json)"
+node -e 'const f=require("fs"),p=process.argv[1],r=JSON.parse(f.readFileSync(p));r.verification.jwt=null;f.writeFileSync(p,JSON.stringify(r))' "$rp"
+: > "$T/vercel.args"; run "$R" DEST=staging LOKI_VERIFY_ALLOW_UNSIGNED=1 STUB_ARGS_LOG="$T/vercel.args"
+[ "$RC" = 1 ] && grep -q 'UNSIGNED' <<< "$ERR" && [ ! -s "$T/vercel.args" ] && [ ! -d "$R/.loki/deploys" ] && ok "D16 local acceptance of unsigned receipts never opens deployment" || bad "D16 unsigned rc $RC args $(cat "$T/vercel.args") $ERR"
+R="$(mkrepo d16gone)"; sealrun "$R" chg-gone
+rp="$(ls "$R"/.loki/runs/*/receipt.json)"
+cat > "$T/withdraw.mjs" <<'JS'
+import { appendFileSync, existsSync, renameSync, writeFileSync } from "node:fs";
+const file = process.env.FIXTURE_RECEIPT;
+if (process.argv[2] === "engine10" && process.argv[3] === "verify") {
+  process.once("exit", () => {
+    const mark = process.env.FIXTURE_DIRTY, pending = process.env.FIXTURE_PENDING;
+    if (pending) {
+      if (existsSync(pending)) renameSync(pending, pending.replace(/\.pending$/, ""));
+    } else if (mark) {
+      if (existsSync(mark)) appendFileSync("public/a.txt", "changed during verification");
+      else writeFileSync(mark, "first check");
+    } else if (existsSync(file)) renameSync(file, file + ".withdrawn");
+  });
+}
+await import("./entry.mjs");
+JS
+: > "$T/vercel.args"; LOKI_TS_ENTRY="$T/withdraw.mjs" run "$R" DEST=staging FIXTURE_RECEIPT="$rp" STUB_ARGS_LOG="$T/vercel.args"
+[ -e "$rp.withdrawn" ] && [ "$RC" = 1 ] && [ ! -s "$T/vercel.args" ] && [ ! -d "$R/.loki/deploys" ] && ! grep -q "Evidence gate PASSED" <<< "$OUT" && ok "D16 a withdrawn receipt stops the deploy before the provider" || bad "D16 withdrawn rc $RC args $(cat "$T/vercel.args") $ERR"
+R="$(mkrepo d16changed)"; sealrun "$R" chg-dirty
+: > "$T/vercel.args"; LOKI_TS_ENTRY="$T/withdraw.mjs" run "$R" DEST=staging FIXTURE_DIRTY="$T/verified-once" STUB_ARGS_LOG="$T/vercel.args"
+[ "$RC" = 1 ] && grep -q 'working tree is dirty' <<< "$ERR" && [ ! -s "$T/vercel.args" ] && [ ! -d "$R/.loki/deploys" ] && ok "D16 a tracked edit during final verification stops deployment" || bad "D16 edited rc $RC args $(cat "$T/vercel.args") $ERR"
+R="$(mkrepo d16replacement)"; sealrun "$R" chg-first; sealrun "$R" chg-second
+pending="$R/.loki/runs/e10-20261209T090000Z-chg-second/receipt.json.pending"
+mv "${pending%.pending}" "$pending" || bad "D16 could not prepare the replacement receipt"
+touch -t 202001010000 "$R"/.loki/runs/*/receipt.json
+: > "$T/vercel.args"; LOKI_TS_ENTRY="$T/withdraw.mjs" run "$R" DEST=staging FIXTURE_PENDING="$pending" STUB_ARGS_LOG="$T/vercel.args"
+[ "$RC" = 1 ] && [ ! -e "$pending" ] && grep -q 'authorization changed' <<< "$ERR" && [ ! -s "$T/vercel.args" ] && [ ! -d "$R/.loki/deploys" ] && ok "D16 another signed run cannot replace the selected grant during confirmation" || bad "D16 replacement rc $RC args $(cat "$T/vercel.args") $ERR"
+R="$(mkrepo d16identity)"; sealrun "$R" chg-id
+# No exit code or human verdict line can stand in for the signed identity.
+cat > "$T/no-identity.mjs" <<'JS'
+if (process.argv[2] === "engine10" && process.argv[3] === "verify") {
+  console.log("verdict: VERIFIED");
+  process.exit(0);
+}
+await import("./entry.mjs");
+JS
+: > "$T/vercel.args"; LOKI_TS_ENTRY="$T/no-identity.mjs" run "$R" DEST=staging STUB_ARGS_LOG="$T/vercel.args"
+[ "$RC" = 1 ] && [ ! -s "$T/vercel.args" ] && [ ! -d "$R/.loki/deploys" ] && ok "D16 missing signed identity stops the deploy" || bad "D16 missing identity rc $RC args $(cat "$T/vercel.args") $ERR"
 R="$(mkrepo d16c)"; sealrun "$R" chg-d16c; : > "$T/vercel.env"; run "$R" DEST=production STUB_ENV_LOG="$T/vercel.env"
 [ "$RC" = 1 ] && grep -q "no VERIFIED staging deploy receipt for this SHA" <<< "$ERR" && [ ! -s "$T/vercel.env" ] && ok "D16 production without a VERIFIED staging deploy of the same SHA is refused" || bad "D16 production first: rc $RC $ERR"
 : > "$T/vercel.args"; run "$R" DEST=staging STUB_ARGS_LOG="$T/vercel.args"

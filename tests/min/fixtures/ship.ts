@@ -260,6 +260,80 @@ await leg("E4c the deploy gate of loki deploy says why an older VERIFIED does no
   has([(got as { reason: string }).reason], `receipt ${id} is intact but its run did not verify`, "which receipt");
   has([(got as { reason: string }).reason], "its receipt holds no record of a check that fails without the change", "and why");
 });
+await leg("E4d deployment and merge coverage use the repository's signing policy and the signed run identity", async () => {
+  const dir = mkRepo(), base = head(dir), tip = put(dir, { "app.js": "new version\n" });
+  const id = seal(dir), folder = join(dir, ".loki", "runs", id), policy = join(dir, "loki.yaml");
+  const { createPublicKey, generateKeyPairSync } = await import("node:crypto");
+  const trust = (key: object) => writeFileSync(policy, `receipts:\n  trusted_keys:\n    - ${JSON.stringify(key)}\n`);
+  const agrees = async (ok: boolean, why: string) => {
+    const build = await envs.verifiedReceipt(dir, dir, tip);
+    eq("run_id" in build ? build.run_id : null, ok ? id : null, "build " + why);
+    eq(await envs.uncovered(dir, dir, base, tip) === null, ok, "coverage " + why);
+  };
+  await agrees(true, "local trust");
+  trust(generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }));
+  await agrees(false, "different signer");
+  trust(createPublicKey(loadSigningKey(false)!).export({ format: "jwk" }));
+  await agrees(true, "registered signer");
+  const { renameSync } = await import("node:fs");
+  renameSync(folder, folder + "-other");
+  await agrees(false, "another run's folder");
+});
+await leg("E4e a signed deploy can cite only the receipt the verifier authenticated", async () => {
+  const { verifyDeployRecord, signDeployRecord, pubFor } = await import(src("util/receipt_signer.ts"));
+  const { verifyReceipt, checkAttestation } = await import(src("engine10/verify_cmd.ts"));
+  const dir = mkRepo(), id = seal(dir), path = join(dir, ".loki", "runs", id, "receipt.json");
+  const hash = JSON.parse(readFileSync(path, "utf8")).receipt_sha256;
+  const rec = signDeployRecord({ schema: "loki.deploy/1", receipt_sha256: hash, anchor_sha: head(dir) })!;
+  const checks = { pubFor, verifyReceipt, attest: checkAttestation }, file = join(dir, "record.json");
+  eq((await verifyDeployRecord(file, rec, checks, path)).verdict, "VERIFIED", "correct record");
+  const other = join(dir, ".loki", "runs", seal(dir, { asked: "another run" }), "receipt.json");
+  const changed = { ...checks, verifyReceipt: () => checks.verifyReceipt(other) };
+  eq((await verifyDeployRecord(file, rec, changed, path)).verdict, "UNCHECKED", "another valid receipt");
+});
+await leg("E4f a later log entry cannot replace the request that determines policy holds", async () => {
+  const dir = mkRepo(), id = seal(dir, { asked: "change billing policy" });
+  const file = join(dir, ".loki", "runs", id, "events.jsonl"), before = readFileSync(file, "utf8");
+  const events = before.trim().split("\n").map((l) => JSON.parse(l));
+  const later = { ...events[1], seq: events.length, data: { title: "change wording", task: "change wording" } };
+  writeFileSync(file, before + JSON.stringify(later) + "\n");
+  const got = await envs.verifiedReceipt(dir, dir, head(dir));
+  eq("asked" in got ? got.asked : got.why, "change billing policy\nchange billing policy", "policy input must be signed");
+});
+await leg("E4g a registered build machine can prove its sealed run to a different checkout", async () => {
+  const dir = mkRepo(), base = head(dir), tip = put(dir, { "app.js": "from another machine\n" });
+  const id = seal(dir, { more: { log_seal: true } });
+  const { createPublicKey, generateKeyPairSync } = await import("node:crypto");
+  const signer = createPublicKey(loadSigningKey(false)!).export({ format: "jwk" });
+  const register = (jwk: object) => writeFileSync(join(dir, "loki.yaml"), `receipts:\n  trusted_keys:\n    - ${JSON.stringify(jwk)}\n`);
+  register(signer);
+  const check = async () => envs.verifiedReceipt(dir, dir, tip);
+  const local = await check();
+  eq("run_id" in local ? local.run_id : local.why, id, "locally sealed");
+  const other = generateKeyPairSync("ed25519");
+  const otherKey = join(T, "other-checkout.pem");
+  writeFileSync(otherKey, other.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"] = otherKey;
+  try {
+    register(other.publicKey.export({ format: "jwk" }));
+    yes("why" in await check(), "a signer outside the list stays untrusted");
+    register(signer);
+    const remote = await check();
+    eq("run_id" in remote ? remote.run_id : remote.why, id, "registered public key alone");
+    eq(await envs.uncovered(dir, dir, base, tip), null, "sealed commit coverage");
+    const result = spawnSync(process.execPath, ["--no-env-file", src("cli.ts"), "engine10", "verify", id], {
+      cwd: dir, encoding: "utf8", env: { ...process.env, LOKI_RECEIPT_SIGNING_KEY_FILE: otherKey },
+    });
+    eq(result.status, 0, result.stdout + result.stderr);
+    yes(result.stdout.includes("against a key registered in loki.yaml receipts.trusted_keys") && !result.stdout.includes("local JWKS"), "signer origin");
+    const file = join(dir, ".loki", "runs", id, "events.jsonl");
+    const log = readFileSync(file, "utf8").trim().split("\n");
+    const last = JSON.parse(log.at(-1)!);
+    last.data.sig = "";
+    writeFileSync(file, [...log.slice(0, -1), JSON.stringify(last)].join("\n") + "\n");
+    yes("why" in await check(), "an incomplete log signature must stop authorization");
+  } finally { delete process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"]; }
+});
 await leg("E5 a preview of a build with no receipt is labelled unproven in the statement and in what is printed", async () => {
   const dir = mkRepo();
   const r = await move(dir, "preview");

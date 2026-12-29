@@ -929,19 +929,23 @@ S12="$(cd "$ROOT/loki-ts" && bun -e '
 import { ruleMode, verificationStamp } from "./src/engine10/closure.ts";
 const m = (v: string | undefined, d: "off" | "observe" | "enforce") => ruleMode("K", d, v === undefined ? {} : { K: v });
 console.log("S1", [m("", "observe"), m("0", "enforce"), m("OFF ", "enforce"), m("observe", "off"), m(" Observe", "off"), m("1", "off"), m("enforce", "off"), m("garbage", "enforce"), m(undefined, "off")].join(","));
-const base = { checks: [{ name: "test:calc.test.ts", result: "pass", n: 2 }, { name: "full suite (bun test)", result: "pass" }, { name: "lint:eslint", result: "pass" }], wallFiles: 0, proofRun: null, ownProof: null, ftp: null, alreadyOk: false, there: false, by: null };
+const base = { verdict: "VERIFIED", unchanged: false, checks: [{ name: "test:calc.test.ts", result: "pass", n: 2 }, { name: "full suite (bun test)", result: "pass" }, { name: "lint:eslint", result: "pass" }], wallFiles: 0, proofRun: null, ownProof: null, ftp: null, alreadyOk: false, there: false, by: null };
 const c = (reading: string, author: string) => ({ id: "tests/old.test.ts", reading, author, before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null });
 const s = (o: object) => verificationStamp({ ...base, ...o } as never).proved_by;
-console.log("S2a", s({ alreadyOk: true, there: true, ftp: { ok: true, files: ["x"] } }));
+const present = { verdict: "ALREADY_SATISFIED", unchanged: true, there: true };
+console.log("S2a", s({ ...present, alreadyOk: true, ftp: { ok: true, files: ["x"] } }));
 console.log("S2b", s({ by: c("wall", "separate"), wallFiles: 1 }));
-console.log("S2c", s({ there: true }));
+console.log("S2c", s(present));
 console.log("S2d", s({ by: c("own-test", "change"), ftp: { ok: true, files: ["a.test.ts", "b.test.ts"] } }));
 console.log("S2e", s({ by: c("own-step", "change"), ownProof: { ok: true, steps: 2 } }));
 console.log("S2f", s({ by: c("old-test", "old") }));
 const none = verificationStamp({ ...base, checks: [] } as never);
 console.log("S2g", none.proved_by, JSON.stringify(none.ran));
 console.log("S2h", s({ ftp: { ok: true, files: ["x"] }, ownProof: { ok: true, steps: 2 } }));
-console.log("S2i", s({ wallFiles: 1, there: true }));
+console.log("S2i", s({ ...present, wallFiles: 1 }));
+console.log("S2j", s({ there: true }), s({ ...present, unchanged: false }), ...["FAILED", "NOT_PROVEN", "SPEC_CONFLICT"].map(verdict =>
+  s({ ...present, verdict, alreadyOk: true, by: c("old-test", "old") })));
+for (const reading of ["task-check", "app-script", "scan"]) console.log("S2k", s({ by: c(reading, "separate") }));
 console.log("S2ran", JSON.stringify(verificationStamp(base as never).ran));
 ' 2>&1)"
 has "V7 S1 ruleMode: empty is the default, 0/OFF off, observe in any case observe, 1/enforce enforce, anything else the default" "$S12" "S1 observe,off,off,observe,observe,enforce,enforce,enforce,off"
@@ -954,6 +958,10 @@ has "V7 S2: a test the change left alone that fails on the base commit is named"
 has "V7 S2: nothing ran and nothing proved gives none and ran [none]" "$S12" 'S2g none ["none"]'
 has "V7 S2: with no check that stands for the last rule it says none, whatever the own test and the proof script records say" "$S12" "S2h none"
 has "V7 S2: a Wall that did not pass never reads as the Wall line" "$S12" "S2i an agent-independent passing test"
+has "V7 S2: a changed tree or a held verdict cannot claim proof from a green check" "$S12" "S2j none none none none none"
+has "V7 S2: a task check is not called an unchanged test" "$S12" "S2k a task check: tests/old.test.ts"
+has "V7 S2: the application check names its evidence" "$S12" "S2k an application check: tests/old.test.ts"
+has "V7 S2: the scan names its evidence" "$S12" "S2k a dependency scan: tests/old.test.ts"
 has "V7 S2: ran lists targeted files, the full suite and static checks" "$S12" 'S2ran ["1 targeted test file(s)","full suite (bun test)","1 static check(s)"]'
 S3="$(python3 -I -c '
 import json, sys
@@ -965,6 +973,24 @@ vb = lambda r: (r.get("verified_by") or {}).get("proved_by")
 print("S3", d.get("verdict"), "proved" if vb(d) not in (None, "none") else "proved=%s" % vb(d), "observe-absent" if "observe" not in d else "observe-present", w.get("verdict"), vb(w))
 ' "$HBW" "$HBD")"
 has "V7 S3: a VERIFIED receipt carries verified_by with a proof and no observe key; a run with no proof carries proved_by none" "$S3" "S3 VERIFIED proved observe-absent FAILED none"
+# A pre-existing test passes on both sides. The changed code has no independent proof.
+HBN="$(E2E_STUB_PROVER=off E2E_STUB_PROOF=off hb_run unproved done)"
+if python3 -IB - "$HBN" "$HBD" <<'PY'
+import json, sys
+from pathlib import Path
+held, good = map(Path, sys.argv[1:])
+r = json.loads(held.read_text())
+m = held.with_name("receipt.md").read_text()
+assert r["verification"]["jwt"] and r["verdict"] == "NOT_PROVEN" and not r["proof"]["stands"]
+assert any(c["result"] == "pass" and c["provenance"] == "exogenous" for c in r["checks"])
+assert r["verified_by"]["proved_by"] == "none" and "targeted test" in str(r["verified_by"]["ran"])
+assert "Verified by:" not in m and "Checks run:" in m
+d = json.loads(good.read_text())
+assert d["proof"]["stands"] and d["verification"]["jwt"]
+assert "Verified by: " + d["verified_by"]["proved_by"] in good.with_name("receipt.md").read_text()
+PY
+then ok "V7 S3: signed receipts distinguish running a test from proving the change"
+else bad "V7 S3: proof credit disagrees with the final outcome or its rendered receipt"; fi
 
 
 # --- R2 video evidence: knob, per-page video spec, verify recheck of a video hash, PR Evidence nesting, Before / After cell ---

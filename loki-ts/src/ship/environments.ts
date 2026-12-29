@@ -9,13 +9,13 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { DEPLOY_SCHEMA, repeatedName, signedRecordProblem } from "../util/receipt_signer.ts";
-import { readEvents } from "../engine10/events.ts";
+import { verifyReceipt, withRegisteredKeys, type VerifyDeps } from "../engine10/verify_cmd.ts";
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, type Obj } from "../engine10/types.ts";
 import { copyTree, ensureSub, withGate } from "../util/repo_record.ts";
 import { DEFECT_OPEN_LEAD, NO_RECORD, readVerdict } from "../util/label_gate.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { checkAfter, checkPreviewWrites, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, proofAtReceipt, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
+import { checkAfter, checkPreviewWrites, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { changeOf, type Change } from "./change.ts";
 import { databaseProvider } from "./database.ts";
 import type { DeployOpts } from "./deploy.ts";
@@ -104,7 +104,7 @@ function dataWaits(lines: readonly ReadLine[], target: string, environment: Envi
 
 // ---------- the receipt ----------
 
-export interface BuildReceipt { run_id: string; sha256: string; asked: string; folder: string }
+export interface BuildReceipt { head: string; run_id: string; sha256: string; asked: string; folder: string }
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const PROVEN: readonly unknown[] = ["VERIFIED", "ALREADY_SATISFIED"];
 
@@ -120,8 +120,13 @@ export function actAt(p: Place, commit: string | null): ReturnType<typeof actOf>
   if (commit) { try { tree = safeGit(p.repoDir, ["rev-parse", `${commit}^{tree}`]).trim(); } catch { /* a commit this checkout does not have */ } }
   return actOf(receiptRoots(p.repoDir, p.recordDir), commit ? { commit, tree } : null, p.env, p.act);
 }
+// Verify the very text used for the build decision. Child receipts still come from their own paths.
+function checkBuild(path: string, text: string, deps: VerifyDeps) {
+  return verifyReceipt(path, { ...deps, read: (p) => p === path ? text : readFileSync(p, "utf8") });
+}
 export async function verifiedReceipt(repoDir: string, recordDir: string, commit: string): Promise<BuildReceipt | { why: string; older?: boolean }> {
   const tree = safeGit(repoDir, ["rev-parse", `${commit}^{tree}`]).trim();
+  const deps = await withRegisteredKeys({ readIntake: true }, repoDir);
   let older = false;
   let why = `no Loki run sealed ${commit.slice(0, 12)} or the same files`;
   for (const root of receiptRoots(repoDir, recordDir)) {
@@ -133,13 +138,15 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
     }
     for (const id of ids) {
       const path = join(root, id, "receipt.json");
-      let r: Obj;
+      let r: Obj, text: string;
       try {
-        r = JSON.parse(readFileSync(path, "utf8")) as Obj;
+        text = readFileSync(path, "utf8");
+        r = JSON.parse(text) as Obj;
+        if (!r || r["run_id"] !== id) continue;
       } catch {
         continue;
       }
-      if (r["head_sha"] !== commit && r["tree"] !== tree) continue;
+      if (typeof r["head_sha"] !== "string" || !FULL_SHA.test(r["head_sha"]) || (r["head_sha"] !== commit && r["tree"] !== tree)) continue;
       const read = readVerdict(r); // the one rule for a stored word: a finding still open lowers a stored VERIFIED
       if (!PROVEN.includes(read.verdict)) {
         why = read.why !== null && read.why.startsWith(DEFECT_OPEN_LEAD) ? `run ${id} is not VERIFIED now: ${read.why.replace(/\bDEFECT\b/g, "fault")}`
@@ -149,10 +156,9 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
         older = read.why === NO_RECORD;
         continue;
       }
-      const v = await (await import("../engine10/verify_cmd.ts")).verifyReceipt(path);
-      if (v.verdict === "VERIFIED" && v.receiptSha256) {
-        const intake = readEvents(join(root, id, "events.jsonl")).findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data;
-        return { run_id: id, sha256: v.receiptSha256, folder: join(root, id), asked: [intake?.["title"], intake?.["task"]].filter((x) => typeof x === "string").join("\n") };
+      const v = await checkBuild(path, text, deps);
+      if (v.verdict === "VERIFIED" && v.receiptSha256 && v.receiptSha256 === r["receipt_sha256"]) {
+        return { head: r["head_sha"], run_id: id, sha256: v.receiptSha256, folder: join(root, id), asked: v.intake ?? "" };
       }
       why = `the receipt of run ${id} does not check out here (${v.reasons[0] ?? v.verdict})`;
       older = false;
@@ -167,6 +173,7 @@ export async function verifiedReceipt(repoDir: string, recordDir: string, commit
 export async function uncovered(repoDir: string, recordDir: string, base: string, head: string): Promise<string | null> {
   const git = (args: string[]): string => safeGit(repoDir, args);
   const under = (small: string, big: string): boolean => { try { git(["merge-base", "--is-ancestor", small, big]); return true; } catch { return false; } };
+  // Keep only lookup hints for old runs. The coverage decision below reads and verifies its own snapshot.
   const all = receiptRoots(repoDir, recordDir).flatMap((root) => {
     let ids: string[] = [];
     try { ids = readdirSync(root); } catch { /* no runs kept there */ }
@@ -174,13 +181,13 @@ export async function uncovered(repoDir: string, recordDir: string, base: string
       const path = join(root, id, "receipt.json");
       try {
         const r = JSON.parse(readFileSync(path, "utf8")) as Obj;
-        return FULL_SHA.test(String(r["base_sha"])) ? [{ path, r, from: String(r["base_sha"]) }] : [];
+        return [{ path, id, tip: r["head_sha"], tree: r["tree"] }];
       } catch { return []; }
     });
   });
-  const { verifyReceipt } = await import("../engine10/verify_cmd.ts");
+  const deps = await withRegisteredKeys({}, repoDir);
   const { targetOnly } = await import("../util/pr_lessons.ts");
-  const intact = async (path: string): Promise<boolean> => { const v = await verifyReceipt(path); return v.verdict === "VERIFIED" && !!v.receiptSha256; };
+
   const seen = new Set<string>();
   let gap = head;
   const reaches = async (at: string): Promise<boolean> => {
@@ -190,10 +197,21 @@ export async function uncovered(repoDir: string, recordDir: string, base: string
     gap = at;
     const tree = git(["rev-parse", `${at}^{tree}`]).trim();
     const parents = git(["rev-list", "--parents", "-n", "1", at]).trim().split(" ").slice(1);
-    for (const { path, r, from } of all) {
+    for (const { path, id, tip, tree: indexedTree } of all) {
+      if (tip !== at && !(at === head && indexedTree === tree)) continue;
+      let text: string, r: Obj;
+      try {
+        text = readFileSync(path, "utf8");
+        r = JSON.parse(text) as Obj;
+        if (r["run_id"] !== id) continue;
+      } catch { continue; }
+      const from = r["base_sha"];
+      if (typeof from !== "string" || !FULL_SHA.test(from)) continue;
       if (from === at || !(r["head_sha"] === at || (at === head && r["tree"] === tree)) || !under(from, at)) continue;
       const brought = parents.length === 2 && r["head_sha"] === at && from === parents[0] && under(parents[1]!, base) && targetOnly(r, git, from, at, parents[1]!)?.length === 0;
-      if ((readVerdict(r).verdict === "VERIFIED" || brought) && (await intact(path)) && (await reaches(from))) return true;
+      if (readVerdict(r).verdict !== "VERIFIED" && !brought) continue;
+      const v = await checkBuild(path, text, deps);
+      if (v.verdict === "VERIFIED" && v.receiptSha256 && v.receiptSha256 === r["receipt_sha256"] && await reaches(from)) return true;
     }
     return false;
   };
@@ -696,7 +714,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     if (deployed.ok) {
       const live = liveUrl(target, a.environment, deployed.url);
       p.tell(`checking ${live ?? "nothing: no address is set"}${target.errors ? `, then watching errors for ${target.errors.window_s ?? 300} seconds` : ""}`);
-      const proof = receipt ? proofAtReceipt(join(receipt.folder, "receipt.json")) : proofAtCommit(p.repoDir, a.commit, p.env);
+      const proof = receipt ? { runDir: receipt.folder, head: receipt.head } : proofAtCommit(p.repoDir, a.commit, p.env);
       checks = await checkAfter({ repoDir: p.repoDir, target, live, proof, logs: linesDir(p.recordDir, id), secrets: checksSecrets, errors, env: p.env });
       if (a.environment === "preview" && target.preview_writes && checks.health.status === "healthy") {
         const approved = yesLine(p.lines, target, "preview", null, true);

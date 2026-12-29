@@ -4,7 +4,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
-import { coveredIssues, draftHolds } from "../../../../loki-ts/src/commands/issues_run.ts";
+import { coveredIssues, draftHolds, OPEN_PR_LIMIT } from "../../../../loki-ts/src/commands/issues_run.ts";
 import { findRun, keptRun, listRuns as listRecordRuns, parseRemote, readIssue, readLease, recordDir, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
 import { appsDir, NEW_APP, registryRepos } from "./spawn.ts";
@@ -678,13 +678,23 @@ export function wordsFolder(db: Db, source: string, run: string, originRepo: str
 
 /** GET /v1/repos/issues row. updated_at is gh's updatedAt; leased_by is a live lease from the record (never its folder); last_run from the record's issue file. */
 export type IssueRow = { number: number; title: string; url: string; labels: string[]; updated_at: string | null; covered_by_pr: boolean; open_pr: PrCover | null; live: boolean; starting: boolean; leased_by: { run_id: string; host_id: string; expires_at: string } | null; last_run: string | null };
-export const ISSUES_LIMIT = 200, PRS_LIMIT = 500;
+export const ISSUES_LIMIT = 200, PRS_LIMIT = OPEN_PR_LIMIT;
+type IssuePr = { headRefName: string; title?: string; body?: string; url?: string; isDraft?: boolean; headRepositoryOwner?: { login?: string } };
+async function issuePrList(gh: GhRunner, ownerName: string): Promise<IssuePr[] | null> {
+  // The extra row distinguishes exactly 500 from a partial list. A partial read must keep Start off.
+  const r = await gh(["pr", "list", "--repo", ownerName, "--state", "open", "--json", "number,headRefName,body,title,url,isDraft,headRepositoryOwner", "--limit", String(PRS_LIMIT + 1)]);
+  if (r.code !== 0) return null;
+  try {
+    const rows = JSON.parse(r.stdout) as IssuePr[];
+    return Array.isArray(rows) && rows.length <= PRS_LIMIT && rows.every((p) => p && typeof p.headRefName === "string" && p.headRefName &&
+      (p.body == null || typeof p.body === "string") && (p.title == null || typeof p.title === "string")) ? rows : null;
+  } catch { return null; }
+}
 /** The open issue numbers an open Loki pull request already covers (issues_run.ts coveredIssues, the rule `loki issues run` dedupes by), or null when
  *  gh could not list them. */
 export async function coveredByPr(gh: GhRunner, ownerName: string): Promise<Set<number> | null> {
-  const r = await gh(["pr", "list", "--repo", ownerName, "--state", "open", "--json", "number,headRefName,body,url", "--limit", String(PRS_LIMIT)]);
-  if (r.code !== 0) return null;
-  try { const j = JSON.parse(r.stdout) as unknown; return Array.isArray(j) ? coveredIssues(ownerName, j as { headRefName?: string; body?: string }[]) : null; } catch { return null; }
+  const list = await issuePrList(gh, ownerName);
+  return list && coveredIssues(ownerName, list);
 }
 /** HUB-ACTIONS: what a start of an issue does when an open Loki pull request already covers it, decided by the CLI's own rerun rule
  *  (issues_run.ts openLokiPrGuard): a ready pull request is skipped ("ready"); a draft whose body lists open holds is continued by the start
@@ -693,14 +703,10 @@ export async function coveredByPr(gh: GhRunner, ownerName: string): Promise<Set<
  *  starts a duplicate). Holds are read from the pull request body, as the CLI does in a fresh managed worktree (no local receipt there). */
 export type PrCover = { url: string; draft: boolean; open_holds: number; cover: "ready" | "continue" | "nothing_open" };
 export async function openLokiPrs(gh: GhRunner, ownerName: string): Promise<Map<number, PrCover> | null> {
-  const r = await gh(["pr", "list", "--repo", ownerName, "--state", "open", "--json", "number,headRefName,body,url,isDraft,headRepositoryOwner", "--limit", String(PRS_LIMIT)]);
-  if (r.code !== 0) return null;
-  let list: unknown;
-  try { list = JSON.parse(r.stdout); } catch { return null; }
-  if (!Array.isArray(list)) return null;
+  const list = await issuePrList(gh, ownerName);
+  if (!list) return null;
   const owner = ownerName.split("/")[0]!.toLowerCase(), out = new Map<number, PrCover>();
-  for (const p of list as { headRefName?: string; body?: string; url?: string; isDraft?: boolean; headRepositoryOwner?: { login?: string } }[]) {
-    if (!p || typeof p !== "object") continue;
+  for (const p of list) {
     const login = p.headRepositoryOwner?.login;
     if (typeof login === "string" && login.toLowerCase() !== owner) continue;
     for (const n of coveredIssues(ownerName, [p])) {

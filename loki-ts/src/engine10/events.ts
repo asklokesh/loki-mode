@@ -133,9 +133,12 @@ function parseLine(line: string): EventEnvelope | null {
 }
 /** Reads every valid event. A torn last line (or any unparseable line) is skipped. */
 export function readEvents(path: string): EventEnvelope[] {
-  if (!existsSync(path)) return [];
+  return existsSync(path) ? parseEvents(readFileSync(path, "utf8")) : [];
+}
+/** Parse the same bytes that a reader will check against a seal. */
+export function parseEvents(raw: string): EventEnvelope[] {
   const out: EventEnvelope[] = [];
-  for (const line of readFileSync(path, "utf8").split("\n")) {
+  for (const line of raw.split("\n")) {
     const e = parseLine(line);
     if (e) out.push(e);
   }

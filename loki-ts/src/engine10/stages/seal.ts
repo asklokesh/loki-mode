@@ -1010,7 +1010,11 @@ export function renderReceiptMd(r: Receipt): string {
     ...(r.verdict === "SPEC_CONFLICT" && r.spec_conflict_reason ? [`- Reason: \`${r.spec_conflict_reason}\``] : []),
     `- Run: ${r.run_id}`,
     ...statementLines(r),
-    ...(r.verified_by ? [`- Verified by: ${r.verified_by.proved_by}; ran: ${r.verified_by.ran.join(", ")}`] : []),
+    ...(r.verified_by ? [
+      ...((r.verdict === "VERIFIED" || r.verdict === "ALREADY_SATISFIED") && r.verified_by.proved_by !== "none"
+        ? [`- Verified by: ${r.verified_by.proved_by}`] : []),
+      `- Checks run: ${r.verified_by.ran.join(", ")}`,
+    ] : []),
     `- Base: ${r.base_sha}  Head: ${r.head_sha}`,
     `- receipt_sha256: ${r.receipt_sha256}`,
     `- Signature: ${sig}`,
@@ -1503,7 +1507,16 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
       ...(mergeRes ? { merge_check: mergeRes.check } : {}), // #889: both commit ids, the merged tree, and what voids the label
       ...(ftpRes?.fail_before?.length ? { fail_before: ftpRes.fail_before } : {}), // #890: the class of each of the change's tests on the base commit
       ...(verdict !== "VERIFIED" && reasons.length ? { held_by: reasons.map((r) => ({ ...r, ...holdBasis(r.kind, r.detail, (issueRows ?? null) as never) })) } : {}), // F0: the structured holds that kept the verdict below VERIFIED, as evaluateSeal computed them (absent on a VERIFIED receipt)
-      verified_by: verificationStamp({ review: modelReviewRan(xr) ? `review by ${xr.provider}${xr.reviewer_model ? ` (${xr.reviewer_model})` : ""}` : covered ? `review by ${built!.provider}${built!.reviewer_model ? ` (${built!.reviewer_model})` : ""} while the change was built` : "no review", checks: checks.map((c) => ({ name: c.name, result: c.result, ...(typeof c.n === "number" ? { n: c.n } : {}) })), wallFiles: wallFiles.length, proofRun: proofRun ? { exit: proofRun.exit, proved: proofRun.proved, failed: proofRun.failed } : null, ownProof: ownP ? { ok: ownP.ok, steps: ownP.steps.length } : null, ftp: ftpRes ? { ok: ftpRes.ok, files: ftpRes.files } : null, alreadyOk, there, by: held.find((c) => whyNot(c) === "") ?? null }), // VERIFY-PLAN V7
+      verified_by: verificationStamp({
+        verdict, unchanged: diffOk && diff.stdout === "", alreadyOk, there, checks,
+        // Use the same masked, ledger-checked evidence as the signed receipt.
+        by: again?.stands ? again.candidates.find(c => c.id === again.by && whyNot(c) === "") ?? null : null,
+        review: modelReviewRan(xr) ? `review by ${xr.provider}${xr.reviewer_model ? ` (${xr.reviewer_model})` : ""}` : covered ? `review by ${built!.provider}${built!.reviewer_model ? ` (${built!.reviewer_model})` : ""} while the change was built` : "no review",
+        wallFiles: wallFiles.length,
+        proofRun: proofRun ? { exit: proofRun.exit, proved: proofRun.proved, failed: proofRun.failed } : null,
+        ownProof: ownP ? { ok: ownP.ok, steps: ownP.steps.length } : null,
+        ftp: ftpRes ? { ok: ftpRes.ok, files: ftpRes.files } : null,
+      }),
       ...((fc.introduced.length || fc.pre_existing.length || fc.unknown.length) ? { failure_classes: fc } : {}), // VERIFY-PLAN V2
       ...(diffOk && diff.stdout !== "" && textOnlyChange(rawDiff) ? { text_only: true } : {}), // every changed file is text for people: shown as one plain item (hold_labels.ts TEXT_ONLY_WHAT); the verdict is not changed
       verdict, label_definition_version: LABEL_DEFINITION_VERSION, ...(sessionCaps(o).length ? { session_caps: sessionCaps(o) } : {}), ...(typeof o.implement?.limit_s === "number" ? { implement_limit: { limit_s: o.implement.limit_s, elapsed_s: typeof o.implement.elapsed_s === "number" ? o.implement.elapsed_s : 0, ...(o.implement.stop_cause === "max_turns" ? { stop_cause: "max_turns" as const, owner: "harness" as const } : {}) } } : {}), ...(grp.section ? { group: grp.section } : {}), ...(ctx.failovers && ctx.failovers().length > 0 ? { failover: ctx.failovers() } : {}),
@@ -1550,6 +1563,7 @@ export async function evaluateSeal(ctx: RunContext, signal?: AbortSignal, since?
     if (!sig.jwt) {
       if (observed && verdict === "VERIFIED") {
         verdict = body.verdict = "NOT_PROVEN";
+        if (body.verified_by) body.verified_by.proved_by = "none";
         body.held_by = [{ kind: "open note", cause: "loki", detail: SIGNING_UNAVAILABLE }];
       }
       body.not_proven = [...notProven, SIGNING_UNAVAILABLE];

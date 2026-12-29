@@ -44,6 +44,18 @@ await leg("S2: nothing in the pages decides a list, counts one or keeps what was
   const src = ["App.tsx", "api.ts", ...["lib", "components"].flatMap((d) => readdirSync(join(ui, d)).map((f) => `${d}/${f}`))].map((f) => [f, readFileSync(join(ui, f), "utf8")] as const);
   for (const [f, t] of src) { ok0(!/shelfOf|workCounts|goalShelf|goalNeedsYou|partOfGoal|countsWithGoals|loki-control-seen/.test(t), `${f} decides a list`); if (/getPrState\(/.test(t)) ok0(["lib/data.ts", "components/Goals.tsx"].includes(f), `${f} asks the route only this machine may`); }
 });
+await leg("A run trace explains gaps and the source of tool calls without inferring their exits", async () => {
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const { TraceView } = await import(join(ui, "components/Run.tsx")), { traceOf } = await import(join(ROOT, "packages/control-plane/src/server/routes/safety.ts"));
+  const ts = "2026-01-01T00:00:01Z", run = "r1", session = "s1", what = "private-command";
+  const events = [{ run, ts, seq: 0, type: "run.started", data: {} }, { run, ts, seq: 2, type: "session.commands", data: { session_id: session, total: 7, commands: [{ what, tool: "Bash", seconds: 1 }] } }];
+  const draw = (t: unknown) => renderToStaticMarkup(createElement(TraceView, { t, runId: run }));
+  const partial = draw(traceOf(events));
+  for (const word of ["sequence has gaps", "No run end recorded", "Session summaries only", "Sessions reported 7", "outcome unknown"]) ok0(partial.includes(word), word);
+  const logged = draw(traceOf(events, undefined, undefined, {}, [], [], [{ run, ts, session, kind: "command", tool: "Bash", what, n: 1 }]));
+  ok0(logged.includes("Outside log") && logged.includes("Tool exits were not recorded") && !logged.includes("summaries only") && !(partial + logged).includes(what), "outside log is still not a tool exit");
+  ok0(draw(traceOf([])).includes("No events available"), "no recording is unknown");
+});
 await leg("S3: Mark as seen names the attempt on screen; a newer attempt is said and opened, nothing is hidden; once marked, who and when with a way back; nothing is drawn for work that waits on nobody", async () => {
   const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js")), { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
   const { Seen } = await import(join(ui, "components/WorkDetail.tsx")), api = await import(join(ui, "api.ts")), draw = (o: Record<string, unknown>): string => renderToStaticMarkup(createElement(Seen, { work: { id: "issue:acme/api#1", bucket: "needs", waiting: { on: "review", why: "Its pull request is open." }, ack: null, latest: { run_id: "r2" }, ...o }, onChange: () => {} }));

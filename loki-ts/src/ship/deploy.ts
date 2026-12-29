@@ -10,7 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { holdDeployCredentials, providerEnv } from "./credentials.ts";
-import { askTargetYes, authorizingReceipt, gate, noYes, targetOf, targetYes } from "./gate.ts";
+import { askTargetYes, gate, noYes, targetOf, targetYes } from "./gate.ts";
 import { DEPLOY_HELP } from "./help.ts";
 import { commandOnPath, detectCicd, detectType, provenanceRoot } from "./providers.ts";
 import { CURRENT_RELEASE, envFileVerb, firstInstalledCommand, installHint, isDestructive, NO_STAGED_ROLLOUT, NO_STAGING_COMMAND, optionsForType, rollbackFor, stagedRollout, stagingCommand, type EnvFileVerb, type StagedRollout } from "./adapters/index.ts";
@@ -253,13 +253,25 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
     envVerb = envFileVerb(command, o.envFile, envPairs)!;
   }
   const { before: envPreArgv, beforeText: envPreDisp, argsText: envDisp } = envVerb;
-  const reasons = gate(dir, command, o.destination, env, to);
+  const { reasons, auth: selected } = await gate(dir, command, o.destination, env, to);
   const target = targetOf(command, o.destination);
   if (!to && !targetYes(dir, target, env)) { // a target on the allow list came through moveTo: the list, and for production a named person's yes for the build, is its yes
     const what = `This deploy runs ${execCmd} with your own login at that host, for the commit the receipt proves.`;
     if (reasons.length || !(await askTargetYes(dir, target, what, env))) reasons.push(noYes(target));
   }
-  if (reasons.length) {
+  // A prompt or a policy check can outlive its evidence. Never switch to a different build on the way to the provider.
+  let auth = selected;
+  if (!reasons.length) {
+    const current = await gate(dir, command, o.destination, env, to);
+    auth = current.auth;
+    reasons.push(...current.reasons);
+    if (selected.kind !== "ok" || auth.kind !== "ok" || selected.anchor !== auth.anchor ||
+        selected.receiptSha !== auth.receiptSha || selected.path !== auth.path) {
+      reasons.push("the build authorization changed during the deploy check. Check the receipt and retry.");
+    }
+    if (!to && !targetYes(dir, target, env)) reasons.push(noYes(target));
+  }
+  if (reasons.length || auth.kind !== "ok") {
     out("");
     err(`${RED}REFUSED: not deploying. The evidence gate did not pass.${NC}`);
     err(`  Would have run: ${command}`);
@@ -270,12 +282,7 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
     err("  Nothing was executed. The advisory command above is unchanged.");
     return refusedExecute();
   }
-  const auth = authorizingReceipt(dir, env);
-  const rp = auth.kind === "ok" ? auth.path : "";
-  const runId = rp ? basename(dirname(rp)) : "";
-  const anchor = git(dir, ["rev-parse", "HEAD"]);
-  let receiptSha = "";
-  try { receiptSha = String((JSON.parse(readFileSync(rp, "utf8")) as { receipt_sha256?: unknown }).receipt_sha256 || ""); } catch { /* none */ }
+  const { path: rp, runId, anchor, receiptSha } = auth;
   out("");
   out(`${GREEN}Evidence gate PASSED.${NC} Receipt ${runId || "unknown"} VERIFIED this tree (${anchor.slice(0, 12)}).`);
   if (envPreDisp) out(`Running (env): ${envPreDisp}`);
@@ -297,7 +304,7 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
   let liveBinding = "unchecked", provWritten = false;
   const provRoot = provenanceRoot(dir, type);
   clearProvenance(dir);
-  const treeSha = git(dir, ["rev-parse", "HEAD^{tree}"]);
+  const treeSha = git(dir, ["rev-parse", `${anchor}^{tree}`]);
   if (!provRoot) {
     liveBinding = "unsupported";
     err(`Live binding unsupported: a ${type} project has no static root to serve /.well-known/loki-provenance.json, so the live URL is not bound to ${anchor.slice(0, 12)}.`);
@@ -408,7 +415,7 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
   let failed: LineAfter[] = [];
   if (!to && rc === 0 && healthStatus !== "FAILED_HEALTH" && deployedUrl) {
     const after = await import("./after_deploy.ts");
-    const found = await after.runLines(after.proofAtReceipt(rp), deployedUrl, join(dirname(rp), "app-proof", "after-deploy"));
+    const found = await after.runLines({ runDir: dirname(rp), head: auth.head }, deployedUrl, join(dirname(rp), "app-proof", "after-deploy"));
     if (found.run_id) {
       lines = found;
       failed = after.failedLines(found);

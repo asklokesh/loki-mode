@@ -12,7 +12,16 @@ Every `loki start` run seals `.loki/runs/<run id>/receipt.json`, and
 receipt hash, the event log it binds, any sealed file and the signature. Without
 a signature the hash proves nothing against a forger, who can rewrite the
 receipt and recompute it, so an unsigned receipt is refused by default (exit 3,
-UNSIGNED; `--allow-unsigned` accepts an intact one).
+UNSIGNED). For inspection, `loki verify --allow-unsigned` or
+`LOKI_VERIFY_ALLOW_UNSIGNED=1` can accept an intact unsigned receipt. Neither
+setting authorizes a deployment.
+
+When a repository lists public keys under `receipts.trusted_keys` in
+`loki.yaml`, Loki checks the builder against that list for merge coverage
+and deployment. A second machine can verify the receipt and its sealed log
+with the registered public key. The builder keeps its private key.
+Policy checks use the request recorded in the part of the event log covered
+by the receipt. Later observations cannot replace that request.
 
 **Signing is what closes that gap.** An Ed25519 signature over the receipt
 digest lets anyone who holds your public key confirm the receipt came from a

@@ -403,9 +403,22 @@ export function TraceView({ t, runId, mayStop = false }: { t: RunTrace; runId: s
   const t0 = Math.min(...shown.map((s) => Date.parse(s.start))), t1 = Math.max(...shown.map((s) => Date.parse(s.end)));
   const span = Number.isFinite(t0) && t1 > t0 ? t1 - t0 : 1;
   const link = safeHttpsHref(t.link), sessions = shown.filter((s) => s.kind === "session");
+  const recording = t.recording, tools = shown.filter((s) => s.kind === "tool").length;
   return (
     <div className="lk-trace" data-testid="trace">
       <p className="lk-sm lk-f3">{t.goal_id ? <>Goal <b>{t.goal_id}</b> / </> : null}Work <b>{t.work_id ?? "none"}</b> / run <b>{runId}</b> / session <b>{sessions.length === 0 ? "none recorded" : sessions[0]!.session ?? sessions[0]!.id}</b>{sessions.length > 1 ? ` and ${sessions.length - 1} more` : ""}</p>
+      {recording ? (
+        <p className="lk-sm lk-f2">
+          <b>Recording</b>{" "}
+          {recording.sequence === "gap" ? "The event sequence has gaps. Steps may be missing. " : recording.sequence === "unknown" ? "No events available. " : ""}
+          {!recording.ended ? "No run end recorded. " : ""}
+          {recording.tool_source === "none" ? "No tool record available." : <>
+            {recording.tool_source === "outside_log" ? "Outside log" : "Session summaries only (up to five longest calls per session)"}
+            {`. Tool calls in trace: ${tools}.`}{recording.tools_reported !== null && recording.tools_reported !== tools ? ` Sessions reported ${recording.tools_reported}.` : ""}
+            {tools > 0 ? " Tool exits were not recorded." : ""}
+          </>}
+        </p>
+      ) : null}
       {t.goal_id && mayStop ? <Button kind="harm" small onClick={() => setStopping(true)}>Stop this goal</Button> : null}
       {t.goal_id && stopping ? <Suspense fallback={null}><StopDialog scope={{ kind: "goal", target: t.goal_id, name: t.goal_id }} onClose={() => setStopping(false)} /></Suspense> : null}
       {shown.length === 0 ? <p className="lk-f2">This run recorded no steps yet.</p> : (
@@ -416,7 +429,7 @@ export function TraceView({ t, runId, mayStop = false }: { t: RunTrace; runId: s
             const wide = Number.isFinite(a) && Number.isFinite(b) ? Math.max(1, Math.min(100 - left, ((b - a) / span) * 100)) : 1;
             return (
               <div className="lk-sp" key={s.id} data-testid="trace-row">
-                <span className="lk-cut">{s.name}{s.ok === false ? " (failed)" : s.ok === null ? " (not known yet)" : ""}</span>
+                <span className="lk-cut">{s.name}{s.ok === false ? " (failed)" : s.ok === null ? " (outcome unknown)" : ""}</span>
                 <span className="lk-lane"><i className={laneClass(s.kind)} style={vars({ "--l": left, "--w": wide })} /></span>
                 <span className="lk-mono lk-f2">{durText((b - a) / 1000)}</span>
               </div>
@@ -433,6 +446,11 @@ export function TraceView({ t, runId, mayStop = false }: { t: RunTrace; runId: s
 
 /** tick: changes while the run is live, so the bars follow it; the last answer stays on screen while the next is read. */
 export function TraceTimeline({ source, run, tick }: { source: string; run: string; tick?: unknown }) {
+  // Preserve the last response across refreshes, never across runs or repositories.
+  return <RunTimeline key={JSON.stringify([source, run])} source={source} run={run} tick={tick} />;
+}
+
+function RunTimeline({ source, run, tick }: { source: string; run: string; tick?: unknown }) {
   const [t, setT] = useState<RunTrace | null>(null), [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;

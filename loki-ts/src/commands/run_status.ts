@@ -1,13 +1,13 @@
 // CLI-MODERN-2: `loki status` on the Loki 10 engine. Reads only .loki/runs/<id>/events.jsonl (the
 // engine's own record), never STATUS.txt or any legacy state.
 import { decisionLine } from "../engine10/fix_in_run.ts";
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { discoverControlUrl } from "../../../packages/control-plane/src/shipper/discover.ts";
-import { endedCostUsd, fold, readEvents, runCostUsd } from "../engine10/events.ts";
+import { endedCostUsd, fold, readEvents, runCostUsd, validateEnvelope } from "../engine10/events.ts";
 import { formatDuration, plainLine } from "../engine10/output.ts";
-import type { EventEnvelope } from "../engine10/types.ts";
+import { STAGE_BUDGETS, type EventEnvelope } from "../engine10/types.ts";
 import { fourLines, labelOf, type RunResult } from "../engine10/hold_labels.ts";
 import { STAGE_ORDER, controlRunLink, resultOfRun, statusNextStep, workItemBlockers, workItemId, workItemState, type WorkItemState } from "../util/run_outputs.ts";
 import { liveRun, liveRuns, readRunControl, stopRunNow, writeRunControl, type RunControlAction } from "../util/run_control.ts";
@@ -59,6 +59,102 @@ export function latestRunId(root: string): string | null {
 
 export function eventsPath(root: string, runId: string): string {
   return join(root, runId, "events.jsonl");
+}
+
+// Comparison deliberately reads a bounded snapshot. The live status reader tolerates
+// damaged lines, which would silently shift every subsequent comparison by one.
+interface Observation { seq: number; stage: string; outcome: string; check?: string }
+type Recorded = { steps: Observation[] } | { problem: string };
+function recordedSteps(root: string, id: string): Recorded {
+  const path = eventsPath(root, id);
+  let fd: number | undefined;
+  try {
+    if (!lstatSync(dirname(root)).isDirectory() || !lstatSync(root).isDirectory() ||
+        !lstatSync(dirname(path)).isDirectory()) return { problem: "unsafe_path" };
+    const file = lstatSync(path);
+    if (!file.isFile() || file.nlink !== 1) return { problem: "unsafe_path" };
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const before = fstatSync(fd);
+    if (!before.isFile() || before.dev !== file.dev || before.ino !== file.ino) return { problem: "changed_log" };
+    if (before.size > 8 * 1024 * 1024) return { problem: "size_limit" };
+    const bytes = Buffer.alloc(before.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const read = readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (!read) return { problem: "changed_log" };
+      offset += read;
+    }
+    const after = fstatSync(fd);
+    if (before.size !== after.size || before.ctimeMs !== after.ctimeMs) return { problem: "changed_log" };
+    if (bytes.at(-1) !== 10) return { problem: "unfinished_log" };
+    const lines = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, -1)).split("\n", 50001);
+    if (lines.length > 50000) return { problem: "event_limit" };
+    const steps: Observation[] = [], open = new Set<string>();
+    let done = false, stages = 0;
+    for (const [index, line] of lines.entries()) {
+      const e: EventEnvelope = JSON.parse(line);
+      if (validateEnvelope(e) || e.run !== id || e.seq !== index || (index === 0) !== (e.type === "run.started")) return { problem: "invalid_sequence" };
+      if (e.type === "tamper.detected") return { problem: "tamper_recorded" };
+      if (e.type === "run.resumed") done = false;
+      if (e.type === "run.completed") {
+        if (done || open.size) return { problem: "ambiguous_run" };
+        done = true;
+      }
+      if (!TERMINAL.has(e.type) && e.type !== "stage.started" && e.type !== "test.result") continue;
+      if (done || !e.stage || !Object.hasOwn(STAGE_BUDGETS, e.stage)) return { problem: "ambiguous_stage" };
+      const { stage, seq } = e;
+      if (e.type === "stage.started") {
+        if (open.has(stage)) return { problem: "ambiguous_stage" };
+        open.add(stage);
+      } else if (e.type === "test.result") {
+        const { name, cmd, cwd, result } = e.data;
+        if (typeof name !== "string" || !name || typeof cmd !== "string" || !cmd || (cwd !== undefined && typeof cwd !== "string") ||
+            typeof result !== "string" || !["pass", "fail", "not_run", "flaky"].includes(result)) return { problem: "invalid_check" };
+        if (name === "holdout" && cmd === "holdout") return { problem: "hidden_check" };
+        steps.push({ seq, stage, outcome: result, check: JSON.stringify([name, cmd, cwd]) });
+      } else {
+        open.delete(stage);
+        stages++;
+        steps.push({ seq, stage, outcome: e.type.slice("stage.".length) });
+      }
+    }
+    return done && stages ? { steps } : { problem: "unfinished_run" };
+  } catch {
+    return { problem: fd === undefined ? "unavailable_log" : "unreadable_log" };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+function compareStatus(argv: readonly string[], root: string): number {
+  const json = argv.includes("--json"), args = argv.filter(a => a !== "--json");
+  if (args.length !== 3 || args[0] !== "--compare" || !args.slice(1).every(isRunId) || argv.length > 4) {
+    process.stderr.write("Usage: loki status --compare <first-run-id> <second-run-id> [--json]\n");
+    return 2;
+  }
+  const a = recordedSteps(root, args[1]!), b = recordedSteps(root, args[2]!);
+  if ("problem" in a || "problem" in b) {
+    const left = "problem" in a ? a.problem : null, right = "problem" in b ? b.problem : null;
+    process.stdout.write((json ? JSON.stringify({ comparison: "incomplete", left, right }) :
+      `Comparison incomplete. First run: ${left ?? "read"}. Second run: ${right ?? "read"}.`) + "\n");
+    return 1;
+  }
+  // Match by recording order only. Parallel completion order can vary, so a
+  // changed check identity is reported separately from a changed result.
+  const visible = (s?: Observation) => s ? { seq: s.seq, stage: s.stage, outcome: s.outcome } : null;
+  const describe = (s?: Observation) => s ? `${s.stage} ${s.outcome} (event ${s.seq})` : "no further step";
+  for (let i = 0; i < Math.max(a.steps.length, b.steps.length); i++) {
+    const x = a.steps[i], y = b.steps[i];
+    const kind = !x || !y ? "length" : x.stage !== y.stage || !!x.check !== !!y.check ? "order" :
+      x.check !== y.check ? "check_identity" : x.outcome !== y.outcome ? "outcome" : null;
+    if (kind === null) continue;
+    process.stdout.write((json ? JSON.stringify({ comparison: "different", kind, step: i + 1, left: visible(x), right: visible(y) }) :
+      `First recorded difference at step ${i + 1} (${kind}). ${describe(x)} vs ${describe(y)}. Recording order alone cannot establish cause.`) + "\n");
+    return 0;
+  }
+  process.stdout.write((json ? JSON.stringify({ comparison: "no_difference", steps: a.steps.length }) :
+    `No recorded difference in ${a.steps.length} stage outcomes and test results. Other run details were not compared.`) + "\n");
+  return 0;
 }
 
 const lastTs = (ev: EventEnvelope[]): number => (ev.length ? Date.parse(ev[ev.length - 1]!.ts) : 0);
@@ -217,6 +313,7 @@ export async function followRun(path: string, json: boolean, signal: AbortSignal
 /** The repository record's live runs of this repository in other folders (commands/status.ts otherFoldersLine), one line, or "" when none. */
 const otherFolders = async (repoDir: string): Promise<string> => { try { const l = (await import("./status.ts")).otherFoldersLine(repoDir); return l ? `${l}\n` : ""; } catch { return ""; } };
 export async function runModernStatus(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  if (argv.includes("--compare")) return compareStatus(argv, runsRoot(env, env.LOKI_E10_REPO_DIR ?? process.cwd()));
   if (argv.includes("--badge")) return (await import("./status.ts")).runStatus(["--badge"]);
   if (argv.includes("--probe")) return (await import("./status.ts")).runStatus(["--probe"]);
   let json = false;
@@ -228,7 +325,7 @@ export async function runModernStatus(argv: readonly string[], env: NodeJS.Proce
     else if (a === "--follow") follow = true;
     else if (!a.startsWith("-") && wanted === null) wanted = a;
     else if (!a.startsWith("-")) { process.stderr.write(`loki status: too many arguments: expected one run id\n${usage}`); return 1; }
-    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Shows the current or latest Loki 10 run.\n  --follow  Print one line per event (stage, test, cost, what next) until the run ends; Ctrl-C detaches and never stops the run.\n`); return 0; }
+    else if (a === "--help" || a === "-h") { process.stdout.write(`${usage}  Shows the current or latest Loki 10 run.\n  --follow  Print one line per event (stage, test, cost, what next) until the run ends; Ctrl-C detaches and never stops the run.\n  --compare <first-run-id> <second-run-id> [--json]  Find the first recorded difference in local stage outcomes and test results. Exit 1 if incomplete. This does not verify either run.\n`); return 0; }
     else { process.stderr.write(`loki status: unknown flag ${a}\n${usage}`); return 1; }
   }
   const repoDir = env.LOKI_E10_REPO_DIR ?? process.cwd();

@@ -236,4 +236,53 @@ out="$(cd "$Y" && HOME="$HY" bun "$CLI" receipt list 2>&1)"; has "an imported ru
 [ ! -e "$ry/runs.jsonl" ] && [ -z "$(ls "$ry/runs")" ] && ok "the run index of this machine is untouched" || bad "import wrote into this machine's runs"
 out="$(runs_at "$HX" "$X" --import "$F")"; has "the source machine keeps its own runs" "$out" "0 added, 0 already imported, 2 are this machine's own"
 
+echo "TEST: local status comparison (recording order only)"
+compare_root="$T/compare"
+mkdir -p "$compare_root/.loki/runs"
+python3 - "$compare_root/.loki/runs" <<'PY'
+import json, os, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+private = "private-marker"
+for run in ("first", "same", "changed", "reordered", "longer", "wrong", "gap", "active", "torn", "hidden", "invalid", "open", "tampered"):
+    folder = root / run
+    folder.mkdir()
+    events = []
+    def emit(kind, stage=None, **data):
+        events.append(dict(v=1, seq=len(events), ts="2026-01-01T00:00:00Z", run=run, type=kind, stage=stage, data=data))
+    emit("run.started", task=private)
+    if run != "first": emit("heartbeat")
+    emit("stage.completed", "intake", duration_s=len(events))
+    emit("stage.started", "verify")
+    emit("test.result", "verify", name=private, cmd=private, result="fail", reason=private)
+    emit("test.result", "verify", name={"hidden": "holdout", "reordered": "other"}.get(run, private),
+         cmd="holdout" if run == "hidden" else private, result="fail" if run == "changed" else "pass")
+    if run != "open": emit("stage.failed" if run == "changed" else "stage.completed", "verify")
+    if run == "longer": emit("stage.skipped", "pr")
+    if run == "tampered": emit("tamper.detected")
+    if run != "active": emit("run.completed", verdict="VERIFIED")
+    if run == "wrong": events[1]["run"] = private
+    if run == "gap": del events[1]
+    if run == "invalid": events[2]["stage"] = private
+    (folder / "events.jsonl").write_text("".join(json.dumps(e)+"\n" for e in events) + ("{" if run == "torn" else ""))
+(root / "linked").symlink_to(root / "first")
+for run in ("linkfile", "pipe", "oversize"): (root / run).mkdir()
+(root / "linkfile/events.jsonl").symlink_to(root / "first/events.jsonl")
+os.mkfifo(root / "pipe/events.jsonl")
+with (root / "oversize/events.jsonl").open("wb") as out: out.truncate(8*1024*1024+1)
+PY
+compare_status() { (cd "$compare_root" && bun "$ROOT/loki-ts/src/cli.ts" status --compare first "$@" 2>&1); }
+out="$(compare_status changed --json)"
+jq -e '.comparison=="different" and .kind=="outcome" and .step==3 and .left.seq==4 and .right.seq==5 and .left.outcome=="pass" and .right.outcome=="fail"' <<< "$out" >/dev/null && ok "first changed result survives retries and heartbeat noise" || bad "wrong first difference"
+case "$out$(compare_status changed)" in *private-marker*|*VERIFIED*) bad "comparison exposed raw data or a verdict" ;; *) ok "comparison withholds payloads and verdicts" ;; esac
+has "same observations despite noise" "$(compare_status same --json)" '"comparison":"no_difference"'
+has "distinct checks are not treated as a result change" "$(compare_status reordered --json)" '"kind":"check_identity"'
+has "extra recorded step" "$(compare_status longer --json)" '"kind":"length"'
+for run in active torn hidden wrong gap invalid open tampered linked linkfile pipe oversize missing; do
+    out="$(compare_status "$run" --json)"; rc=$?
+    [ "$rc" = 1 ] && jq -e '.comparison=="incomplete" and .right!=null and .left==null' <<< "$out" >/dev/null && ok "incomplete comparison for $run" || bad "unexpected comparison for $run"
+done
+for arg in ../first --probe --badge --follow; do
+    out="$(compare_status "$arg")"; rc=$?
+    [ "$rc" = 2 ] && ok "reject compare with $arg" || bad "unsafe argument accepted by compare"
+done
 finish

@@ -463,6 +463,7 @@ for (const [who, token] of askers) {
   const { traceOf } = await import(`${root}/packages/control-plane/src/server/routes/safety.ts`), paid = (costUsd: number | null): string => traceOf([], { sourceId: "s", runId: "r", costUsd, traceId: tid, changeId: null, originRepo: null, issueRef: null, taskSource: "text" } as any, "r", {}).missing.join(" ");
   say("M9 a run whose cost is known is not said to have called no model", paid(1.2).includes("its cost is known, but its calls were not recorded one by one") && paid(null).endsWith("No model calls were recorded for this run."), [paid(1.2), paid(null)]);
   say("M9 the run's trace on its page ends with the deploy of its build", tr.trace_id === tid && tr.spans.filter((x: any) => x.name === "Deploy (production)").length === 1 && !JSON.stringify(tr).includes("ship-2"), tr);
+  say("M9 the trace reports event continuity separately from tool coverage", tr.recording?.sequence === "continuous" && tr.recording.ended && tr.recording.tool_source === "none" && tr.recording.tools_reported === null, tr.recording);
   const local = await import(`${root}/loki-ts/src/measures/local.ts`), comp = await import(`${root}/loki-ts/src/measures/compute.ts`), lf = local.localFacts(red.dir, NOW), per = { from: at(30), to: at(-1) };
   say("M9 this checkout with no Hub counts the same ship record", JSON.stringify(["deploys", "rollbacks", "deploys_held"].map((x) => comp.rowsOf(x, lf, {}, per).length)) === JSON.stringify([5, 2, 1]), lf.deploys);
 }

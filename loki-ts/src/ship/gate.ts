@@ -4,6 +4,7 @@
 // _deploy_staging_receipt_ok and _deploy_gate blocks of autonomy/loki.
 
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -13,6 +14,9 @@ import { safeGitSpawn } from "../util/safe_git.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { allRunDirs } from "../util/repo_record.ts";
 import { policyFile } from "../util/run_outputs.ts";
+import { computeReceiptHash, deployChecks, receiptAgreement, withRegisteredKeys } from "../engine10/verify_cmd.ts";
+import { readVerdict } from "../util/label_gate.ts";
+import { repeatedNameProblem, verifyDeployRecord } from "../util/receipt_signer.ts";
 import { isDestructive } from "./adapters/host_cli.ts";
 
 type Json = Record<string, unknown>;
@@ -55,13 +59,17 @@ const runDirs = (dir: string, env: NodeJS.ProcessEnv): string[] => {
 
 /** Every .loki/runs/<id>/receipt.json that binds the commit `at` (HEAD), newest first: its head_sha is that commit, or the commit is that run's own Wall child commit. */
 export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): string[] {
+  return candidates(dir, env, at).map((c) => c.path);
+}
+interface Candidate { path: string; r: Json; anchor: string }
+function candidates(dir: string, env: NodeJS.ProcessEnv, at: string): Candidate[] {
   const folders = runDirs(dir, env);
   if (!folders.length) return [];
   const head = (git(dir, ["rev-parse", at]) ?? "").trim();
   if (!head) return [];
-  const parent = (git(dir, ["rev-parse", `${at}^`]) ?? "").trim();
-  const msg = git(dir, ["log", "-1", "--format=%B", at]) ?? "";
-  const changed = (git(dir, ["diff", "--name-only", "--no-renames", "-z", `${at}^`, at]) ?? "").split("\0").filter(Boolean);
+  const parent = (git(dir, ["rev-parse", `${head}^`]) ?? "").trim();
+  const msg = git(dir, ["log", "-1", "--format=%B", head]) ?? "";
+  const changed = (git(dir, ["diff", "--name-only", "--no-renames", "-z", `${head}^`, head]) ?? "").split("\0").filter(Boolean);
   const top = (git(dir, ["rev-parse", "--show-toplevel"]) ?? "").trim() || dir;
   const wallChild = (r: Json): boolean => {
     if (!parent || r["head_sha"] !== parent || !msg.split("\n").includes(`Loki-Wall-Publish: ${String(r["run_id"])}`) || changed.length === 0) return false;
@@ -72,12 +80,12 @@ export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.en
       if (o && typeof o === "object" && typeof o["path"] === "string") want.set(isAbsolute(o["path"]) ? relative(top, o["path"]) : o["path"], o["sha256"]);
     }
     for (const n of changed) {
-      const blob = gitBuf(dir, ["cat-file", "blob", `${at}:${n}`]);
+      const blob = gitBuf(dir, ["cat-file", "blob", `${head}:${n}`]);
       if (!want.has(n) || blob === null || sha256(blob) !== want.get(n)) return false;
     }
     return true;
   };
-  const found: Array<[number, string]> = [];
+  const found: Array<[number, Candidate]> = [];
   const seen = new Set<string>(); // a run in its worktree and in the record is one run
   for (const folder of folders) {
     const p = join(folder, "receipt.json");
@@ -87,15 +95,19 @@ export function bindingReceipts(dir: string, env: NodeJS.ProcessEnv = process.en
     let t = 0;
     try { t = statSync(p).mtimeMs; } catch { continue; }
     seen.add(basename(folder));
-    if (r["head_sha"] === head || wallChild(r)) found.push([t, p]);
+    if (r["head_sha"] === head || wallChild(r)) found.push([t, { path: resolve(p), r, anchor: head }]);
   }
   return found.sort((a, b) => b[0] - a[0]).map((x) => x[1]);
 }
 
 /** "" when the receipt authorizes this tree, else the refusal reason. */
 export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): string {
+  const selected = candidates(dir, env, at).find((c) => c.path === resolve(rp));
+  return selected ? checkCandidate(dir, selected, env, at) : "receipt does not bind this commit";
+}
+function checkCandidate(dir: string, { path: rp, r, anchor }: Candidate, env: NodeJS.ProcessEnv, at: string): string {
   const id = basename(dirname(rp));
-  const r = readJson(rp) ?? {};
+  if (r["run_id"] !== id) return `receipt ${id} is stored under a different run id`;
   const f = (k: string): string => String(r[k] || "-");
   const [head, tree, base, dsha] = [f("head_sha"), f("tree"), f("base_sha"), f("diff_sha256")];
   const got = (git(dir, ["rev-parse", `${head}^{tree}`]) ?? "").trim();
@@ -106,10 +118,23 @@ export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv =
     return `receipt ${id}: the change from its base ${base.slice(0, 12)} to ${head.slice(0, 12)} does not re-derive to its diff_sha256 here, so it cannot be tied to this tree`;
   }
   const named = git(dir, ["rev-parse", at]) !== git(dir, ["rev-parse", "HEAD"]); // a commit that is not checked out ships from a checkout of its own, so where this one stands says nothing about it
-  const v = runSelf(["engine10", "verify", id], { cwd: dir, env: named ? { ...env, LOKI_VERIFY_ALLOW_HEAD_DRIFT: "1" } : env });
-  const out = `${v.stdout}${v.stderr}`;
+  // Check the selected file, including a linked worktree's copy. An inspection override is never a deploy grant.
+  const v = runSelf(["engine10", "verify", rp, "--json"], { cwd: dir, env: {
+    ...env, LOKI_VERIFY_ALLOW_UNSIGNED: "0", LOKI_VERIFY_ALLOW_HEAD_DRIFT: named ? "1" : "0",
+  } });
+  const out = v.stderr;
   switch (v.status) {
-    case 0: return "";
+    case 0: {
+      try {
+        const verified = JSON.parse(v.stdout);
+        if (verified.run_id === rp && verified.signed_run_id === id && verified.head_sha === head &&
+            verified.signing_kid && verified.receipt_verdict === r["verdict"] &&
+            verified.signed_sha256 === r["receipt_sha256"] && verified.signed_sha256 === computeReceiptHash(r) &&
+            receiptAgreement(verified, readVerdict(r).verdict) === true && isDeepStrictEqual(readJson(rp), r) &&
+            (git(dir, ["rev-parse", at]) ?? "").trim() === anchor) return "";
+      } catch { /* unreadable or incomplete evidence cannot authorize a deployment */ }
+      return `receipt ${id} could not be tied to the verified build`;
+    }
     case 1: return `receipt ${id} is TAMPERED: ${(out.split("\n")[2] ?? "").trim()}`;
     case 2: return `receipt ${id} is UNCHECKED: its signature or log could not be evaluated here, so nothing was proven`;
     case 3: return `receipt ${id} is UNSIGNED: integrity holds but provenance is unproven (docs/SIGNED-RECEIPTS.md)`;
@@ -118,15 +143,16 @@ export function receiptVerdict(dir: string, rp: string, env: NodeJS.ProcessEnv =
   }
 }
 
-export type Authorizing = { kind: "ok"; path: string } | { kind: "refused"; reason: string } | { kind: "none" };
+export type Authorizing = { kind: "ok"; path: string; runId: string; receiptSha: string; head: string; anchor: string } | { kind: "refused"; reason: string } | { kind: "none" };
 /** The newest binding receipt that passes the verdict; else the newest one's refusal reason; else none. */
 export function authorizingReceipt(dir: string, env: NodeJS.ProcessEnv = process.env, at = "HEAD"): Authorizing {
-  const list = bindingReceipts(dir, env, at);
+  const list = candidates(dir, env, at);
   if (list.length === 0) return { kind: "none" };
   let first = "";
-  for (const rp of list) {
-    const why = receiptVerdict(dir, rp, env, at);
-    if (why === "") return { kind: "ok", path: rp };
+  for (const c of list) {
+    const why = checkCandidate(dir, c, env, at);
+    if (why === "") return { kind: "ok", path: c.path, runId: basename(dirname(c.path)),
+      receiptSha: String(c.r["receipt_sha256"]), head: String(c.r["head_sha"]), anchor: c.anchor };
     first ||= why;
   }
   return { kind: "refused", reason: first };
@@ -181,16 +207,24 @@ export function policyRefusal(dir: string, env: NodeJS.ProcessEnv = process.env,
 }
 
 /** True only when a VERIFIED staging deploy record for exactly this sha exists, exited 0 and did not fail health. */
-export function stagingReceiptOk(dir: string, sha: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export async function stagingReceiptOk(dir: string, sha: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   if (!sha) return false;
   const ddir = deploysDir(dir, env);
   let names: string[] = [];
   try { names = readdirSync(ddir).filter((n) => n.endsWith(".json")).sort(); } catch { return false; }
+  const checks = deployChecks(await withRegisteredKeys({}, dir));
   for (const n of names) {
     const f = join(ddir, n);
-    const r = readJson(f);
+    let r: Json;
+    try {
+      if (statSync(f).size > 1_000_000) continue;
+      const text = readFileSync(f, "utf8");
+      r = JSON.parse(text);
+      if (repeatedNameProblem(text, "the record")) continue;
+    } catch { continue; }
     if (!r || r["schema"] !== "loki.deploy/1" || r["destination"] !== "staging" || r["anchor_sha"] !== sha || r["exit_code"] !== 0 || r["health_status"] === "FAILED_HEALTH") continue;
-    if (/^verdict: VERIFIED/m.test(runSelf(["engine10", "verify", f], { cwd: dir, env }).stdout)) return true;
+    // The signature must cover the exact record whose SHA, target and health we just evaluated.
+    if ((await verifyDeployRecord(f, r, checks)).verdict === "VERIFIED") return true;
   }
   return false;
 }
@@ -208,19 +242,20 @@ export function builtCommit(dir: string, sinceMs: number, env: NodeJS.ProcessEnv
 }
 
 /** All refusal reasons for deploying `command`, one per entry; empty means the gate passed. Every check is evaluated so a refusal names everything at once. */
-export function gate(dir: string, command: string, destination: string, env: NodeJS.ProcessEnv = process.env, to?: { target: string; environment: string }): string[] {
+export async function gate(dir: string, command: string, destination: string, env: NodeJS.ProcessEnv = process.env, to?: { target: string; environment: string }): Promise<{ reasons: string[]; auth: Authorizing }> {
   const reasons: string[] = [];
   if (isDestructive(command)) reasons.push("destructive operation refused: no receipt authorizes delete/destroy/teardown/drop");
   if (/<.*>/.test(command)) reasons.push(`deploy command contains an unfilled placeholder -- run it yourself with the real value: ${command}`);
   const a = authorizingReceipt(dir, env);
   if (a.kind === "refused") reasons.push(a.reason);
   else if (a.kind === "none") reasons.push(`no receipt for this commit (${(git(dir, ["rev-parse", "--short=12", "HEAD"]) ?? "").trim() || "no HEAD"}): a loki start run whose receipt in .loki/runs records this commit authorizes a deploy`);
-  if (destination === "production" && !stagingReceiptOk(dir, (git(dir, ["rev-parse", "HEAD"]) ?? "").trim(), env)) reasons.push("no VERIFIED staging deploy receipt for this SHA (deploy with --destination staging first)");
+  if (destination === "production" && !(await stagingReceiptOk(dir, a.kind === "ok" ? a.anchor : (git(dir, ["rev-parse", "HEAD"]) ?? "").trim(), env))) reasons.push("no VERIFIED staging deploy receipt for this SHA (deploy with --destination staging first)");
   const dirty = treeDirty(dir);
   if (dirty) reasons.push(dirty);
   const pol = policyRefusal(dir, env, to);
   if (pol) reasons.push(pol);
-  return reasons;
+  if (a.kind === "ok" && (git(dir, ["rev-parse", "HEAD"]) ?? "").trim() !== a.anchor) reasons.push("the checkout changed during the deploy check");
+  return { reasons, auth: a };
 }
 
 /** The deploy target a command and a destination name, as the person says yes to it: `<host>-<preview|staging|production>`. An unset destination is the production verb. */

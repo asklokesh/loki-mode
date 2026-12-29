@@ -300,10 +300,13 @@ export async function createPreview(dir: string, type: string, o: DeployOpts, en
   const proven = auth.kind === "ok";
   const receipt = proven ? auth.path : (bindingReceipts(dir, env, at)[0] ?? "");
   const runId = receipt ? basename(dirname(receipt)) : "";
-  let receiptSha = "";
-  try { receiptSha = String((JSON.parse(readFileSync(receipt, "utf8")) as { receipt_sha256?: unknown }).receipt_sha256 || ""); } catch { /* no receipt */ }
+  let receiptSha = proven ? auth.receiptSha : "";
+  if (!proven && receipt) {
+    try { receiptSha = String((JSON.parse(readFileSync(receipt, "utf8")) as { receipt_sha256?: unknown }).receipt_sha256 || ""); } catch { /* no receipt */ }
+  }
   const head = git(dir, ["rev-parse", at]);
-  const tree = git(dir, ["rev-parse", `${at}^{tree}`]);
+  if (proven && auth.anchor !== head) { err("The preview commit changed during verification. Try again."); return nothing(1); }
+  const tree = git(dir, ["rev-parse", `${head}^{tree}`]);
   const runDir = receipt ? dirname(receipt) : "";
   const appProof = proofOfRun(runDir, head);
   const id = `pv-${nowZ().replace(/[^0-9]/g, "")}-${randomBytes(3).toString("hex")}`;

@@ -242,7 +242,12 @@ kept there, also when you started the goal from a folder inside it. It shows the
 proven, open or dropped, any question that is waiting for you with the command that answers it, the cost so far, the pull
 request once there is one, and what to do next. In the Hub (`loki control open`), open Goals to follow it there.
 
-Its first sentence says how the goal is doing:
+**Compare two runs.** In the same checkout, run `loki status --compare <first-run-id> <second-run-id>`
+with optional `--json`. The first difference follows the recorded order of stage outcomes and test results.
+Each completed run can contain up to 8 MiB and 50,000 events. An incomplete comparison exits with code 1. Names, commands and logs stay private. A match cannot
+establish correctness or authorize deployment, and the first difference alone cannot establish a cause.
+
+The first sentence of `loki status` says how the goal is doing:
 
 | It says | It means |
 |---------|----------|

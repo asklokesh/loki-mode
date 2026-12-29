@@ -8,7 +8,7 @@ import type { OutsideLine } from "../util/outside_log.ts";
 import { spanIdOf, traceOfAct } from "./ids.ts";
 
 type Attr = string | number | boolean;
-export interface Span { traceId: string; spanId: string; parentSpanId?: string; kind: "goal" | "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; startUnixNano: string; endUnixNano: string; /** null: nobody knows yet how it went (a run that has not ended, an outside act with no answer) */ ok: boolean | null; attributes: Record<string, Attr> }
+export interface Span { traceId: string; spanId: string; parentSpanId?: string; kind: "goal" | "run" | "stage" | "session" | "model_call" | "tool" | "check" | "act"; name: string; startUnixNano: string; endUnixNano: string; /** null: no definite outcome recorded */ ok: boolean | null; attributes: Record<string, Attr> }
 
 /** The only attribute names that leave this machine. */
 export const ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
@@ -65,7 +65,9 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
   const key = (k: string): string => `${runId}|${k}`;
   const runSpan = spanIdOf(traceId, "run", runId);
   const started = events.find((e) => e.type === "run.started") ?? events[0]!;
-  const done = events.findLast((e) => e.type === "run.completed");
+  // A prior completion no longer describes a run that resumed. Later bookkeeping can follow a valid completion.
+  const last = events.findLast((e) => e.type === "run.started" || e.type === "run.resumed" || e.type === "run.completed");
+  const done = last?.type === "run.completed" ? last : undefined;
   const goal = str(goalId) ?? str(started.data["goal_id"]);
   const step = events.find((e) => e.type === "work.step")?.data;
   const attempts = num(step?.["attempts"]);
@@ -78,9 +80,10 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
     const run = spans[0]!;
     spans.push({ traceId, spanId: spanIdOf(traceId, "goal", goalId), kind: "goal", name: "loki.goal", startUnixNano: run.startUnixNano, endUnixNano: run.endUnixNano, ok: null, attributes: clean({ "loki.goal": str(goalId) }) });
   }
+  // Both tool sources describe what the session reported. Neither records a command exit.
   for (const c of calls ?? []) {
     const t = msOf(c.ts), sid = str(c.session, 120) ?? "";
-    spans.push({ traceId, spanId: spanIdOf(traceId, "tool", key(`${sid}|call|${c.n}`)), parentSpanId: spanIdOf(traceId, "session", key(sid)), kind: "tool", name: "loki.tool", startUnixNano: nano(t - (c.seconds ?? 0) * 1000), endUnixNano: nano(t), ok: true, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.tool": str(c.tool, 40) }) });
+    spans.push({ traceId, spanId: spanIdOf(traceId, "tool", key(`${sid}|call|${c.n}`)), parentSpanId: spanIdOf(traceId, "session", key(sid)), kind: "tool", name: "loki.tool", startUnixNano: nano(t - (c.seconds ?? 0) * 1000), endUnixNano: nano(t), ok: null, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.tool": str(c.tool, 40) }) });
   }
   const stageSeen = new Map<string, number>();
   const openStage = new Map<string, { id: string; startMs: number }>();
@@ -99,7 +102,7 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
       openStage.set(e.stage, { id, startMs: t }); lastStageSpan.set(e.stage, id);
     } else if ((e.type === "stage.completed" || e.type === "stage.failed" || e.type === "stage.skipped") && e.stage) {
       const o = openStage.get(e.stage);
-      if (o) { spans.push({ traceId, spanId: o.id, parentSpanId: runSpan, kind: "stage", name: `loki.stage.${e.stage}`, startUnixNano: nano(o.startMs), endUnixNano: nano(t), ok: e.type !== "stage.failed", attributes: clean({ "loki.run": runId, "loki.stage": e.stage, "loki.role": roleOf(e.stage), "loki.label": e.type === "stage.completed" ? str(d["verdict"] ?? d["label"]) : e.type.slice(6) }) }); openStage.delete(e.stage); }
+      if (o) { spans.push({ traceId, spanId: o.id, parentSpanId: runSpan, kind: "stage", name: `loki.stage.${e.stage}`, startUnixNano: nano(o.startMs), endUnixNano: nano(t), ok: e.type === "stage.skipped" ? null : e.type === "stage.completed", attributes: clean({ "loki.run": runId, "loki.stage": e.stage, "loki.role": roleOf(e.stage), "loki.label": e.type === "stage.completed" ? str(d["verdict"] ?? d["label"]) : e.type.slice(6) }) }); openStage.delete(e.stage); }
     } else if (e.type === "session.started") {
       const sid = str(d["session_id"], 120) ?? `s${spans.length}`;
       sessions.set(sid, { id: spanIdOf(traceId, "session", key(sid)), startMs: t, stage: e.stage ?? null, data: d });
@@ -108,7 +111,7 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
       const s = sessions.get(sid);
       if (s) {
         const exit = str(d["exit"]);
-        const sp: Span = { traceId, spanId: s.id, parentSpanId: parentOf(s.stage), kind: "session", name: "loki.session", startUnixNano: nano(s.startMs), endUnixNano: nano(t), ok: exit !== "error" && exit !== "killed", attributes: clean({ "loki.run": runId, "loki.stage": s.stage ?? undefined, "loki.session": sid, "loki.agent": agentId(s.data["agent_id"]), "loki.role": str(s.data["role"]) ?? roleOf(s.stage), "loki.provider": str(s.data["provider"]), "loki.model": modelName(s.data["model"]), "loki.exit": exit }) };
+        const sp: Span = { traceId, spanId: s.id, parentSpanId: parentOf(s.stage), kind: "session", name: "loki.session", startUnixNano: nano(s.startMs), endUnixNano: nano(t), ok: exit === "error" || exit === "killed" ? false : exit === "done" || exit === "completed" || exit === "already_done" ? true : null, attributes: clean({ "loki.run": runId, "loki.stage": s.stage ?? undefined, "loki.session": sid, "loki.agent": agentId(s.data["agent_id"]), "loki.role": str(s.data["role"]) ?? roleOf(s.stage), "loki.provider": str(s.data["provider"]), "loki.model": modelName(s.data["model"]), "loki.exit": exit }) };
         spans.push(sp); sessionSpans.set(sid, sp); sessions.delete(sid);
       }
     } else if (e.type === "session.commands" && !calls) {
@@ -118,14 +121,14 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
       rows.forEach((r, i) => {
         const row = (r ?? {}) as Record<string, unknown>;
         const secs = num(row["seconds"]) ?? 0; // session.ts longestCommands
-        spans.push({ traceId, spanId: spanIdOf(traceId, "tool", key(`${sid}|${i}|${String(row["tool"] ?? "")}`)), parentSpanId: parent, kind: "tool", name: "loki.tool", startUnixNano: nano(t - secs * 1000), endUnixNano: nano(t), ok: true, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.tool": str(row["tool"], 40) }) });
+        spans.push({ traceId, spanId: spanIdOf(traceId, "tool", key(`${sid}|${i}|${String(row["tool"] ?? "")}`)), parentSpanId: parent, kind: "tool", name: "loki.tool", startUnixNano: nano(t - secs * 1000), endUnixNano: nano(t), ok: null, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.tool": str(row["tool"], 40) }) });
       });
     } else if (e.type === "test.result" || e.type === "judge" || e.type === "verify.steps") {
       const n = ++checkN;
       const secs = e.type === "verify.steps" ? (num(d["seconds"]) ?? 0) : (num(d["duration_s"]) ?? 0);
       const name = e.type === "test.result" ? checkKind(d["name"]) : e.type === "judge" ? checkKind(d["key"]) : "verify.steps";
       const result = e.type === "test.result" ? str(d["result"]) : str(d["verdict"] ?? d["answer"]);
-      spans.push({ traceId, spanId: spanIdOf(traceId, "check", key(`${e.type}#${n}`)), parentSpanId: parentOf(e.stage), kind: "check", name: "loki.check", startUnixNano: nano(t - secs * 1000), endUnixNano: nano(t), ok: e.type === "test.result" ? result !== "fail" && result !== "failed" : true, attributes: clean({ "loki.run": runId, "loki.stage": e.stage ?? undefined, "loki.check": name, "loki.label": result }) });
+      spans.push({ traceId, spanId: spanIdOf(traceId, "check", key(`${e.type}#${n}`)), parentSpanId: parentOf(e.stage), kind: "check", name: "loki.check", startUnixNano: nano(t - secs * 1000), endUnixNano: nano(t), ok: result === "pass" || result === "passed" ? true : result === "fail" || result === "failed" ? false : null, attributes: clean({ "loki.run": runId, "loki.stage": e.stage ?? undefined, "loki.check": name, "loki.label": result }) });
     } else if (e.type === "cost") {
       const sid = str(d["session_id"], 120);
       const usd = num(d["usd"]) ?? num(d["total_cost_usd"]);
@@ -140,7 +143,7 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
       const outcome = str(d["outcome"]) ?? "unmeasured";
       const stage = e.stage ?? str(d["stage"]);
       const from = msOf(String(d["started_at"] ?? "")), to = msOf(String(d["ended_at"] ?? "")), timed = from > 0 && to >= from; // a line with no times (the bash writer's) stays at the moment it was written
-      spans.push({ traceId, spanId: spanIdOf(traceId, "model_call", key(str(d["call_id"], 120) ?? `call#${n}`)), parentSpanId: parentOf(stage), kind: "model_call", name: "loki.model_call", startUnixNano: nano(timed ? from : t), endUnixNano: nano(timed ? to : t), ok: outcome !== "failed", attributes: clean({ "loki.run": runId, "loki.stage": stage ?? undefined, "loki.phase": str(d["phase"]), "loki.role": str(d["role"]), "loki.model": modelName(d["model"]), "loki.usd": num(d["usd"]), "loki.input_tokens": num(d["input_tokens"]), "loki.output_tokens": num(d["output_tokens"]), "loki.cache_read_tokens": num(d["cache_read_tokens"]), "loki.cache_write_tokens": num(d["cache_creation_tokens"]), "loki.outcome": outcome }) });
+      spans.push({ traceId, spanId: spanIdOf(traceId, "model_call", key(str(d["call_id"], 120) ?? `call#${n}`)), parentSpanId: parentOf(stage), kind: "model_call", name: "loki.model_call", startUnixNano: nano(timed ? from : t), endUnixNano: nano(timed ? to : t), ok: outcome === "ok" ? true : outcome === "failed" ? false : null, attributes: clean({ "loki.run": runId, "loki.stage": stage ?? undefined, "loki.phase": str(d["phase"]), "loki.role": str(d["role"]), "loki.model": modelName(d["model"]), "loki.usd": num(d["usd"]), "loki.input_tokens": num(d["input_tokens"]), "loki.output_tokens": num(d["output_tokens"]), "loki.cache_read_tokens": num(d["cache_read_tokens"]), "loki.cache_write_tokens": num(d["cache_creation_tokens"]), "loki.outcome": outcome }) });
     } else if (e.type === "act.intent") {
       const k = str(d["key"], 120) ?? `act#${++actN}`;
       acts.set(k, { id: spanIdOf(traceId, "act", key(k)), startMs: t, stage: e.stage ?? null, act: str(d["act"], 40) });
@@ -151,8 +154,8 @@ export function spansOf(events: readonly EventEnvelope[], traceId: string, goalI
       if (a) { spans.push({ traceId, spanId: a.id, parentSpanId: parentOf(a.stage), kind: "act", name: "loki.act", startUnixNano: nano(a.startMs), endUnixNano: nano(t), ok: actOk(outcome), attributes: clean({ "loki.run": runId, "loki.stage": a.stage ?? undefined, "loki.act": a.act, "loki.outcome": outcome }) }); acts.delete(k); }
     }
   }
-  for (const [stage, o] of openStage) spans.push({ traceId, spanId: o.id, parentSpanId: runSpan, kind: "stage", name: `loki.stage.${stage}`, startUnixNano: nano(o.startMs), endUnixNano: nano(lastMs), ok: true, attributes: clean({ "loki.run": runId, "loki.stage": stage }) }); // spans still open when the log ends close at its last line
-  for (const [sid, s] of sessions) spans.push({ traceId, spanId: s.id, parentSpanId: runSpan, kind: "session", name: "loki.session", startUnixNano: nano(s.startMs), endUnixNano: nano(lastMs), ok: true, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.stage": s.stage ?? undefined }) });
+  for (const [stage, o] of openStage) spans.push({ traceId, spanId: o.id, parentSpanId: runSpan, kind: "stage", name: `loki.stage.${stage}`, startUnixNano: nano(o.startMs), endUnixNano: nano(lastMs), ok: null, attributes: clean({ "loki.run": runId, "loki.stage": stage }) }); // spans still open when the log ends close at its last line
+  for (const [sid, s] of sessions) spans.push({ traceId, spanId: s.id, parentSpanId: runSpan, kind: "session", name: "loki.session", startUnixNano: nano(s.startMs), endUnixNano: nano(lastMs), ok: null, attributes: clean({ "loki.run": runId, "loki.session": sid, "loki.stage": s.stage ?? undefined }) });
   for (const [, a] of acts) spans.push({ traceId, spanId: a.id, parentSpanId: parentOf(a.stage), kind: "act", name: "loki.act", startUnixNano: nano(a.startMs), endUnixNano: nano(lastMs), ok: null, attributes: clean({ "loki.run": runId, "loki.stage": a.stage ?? undefined, "loki.act": a.act, "loki.outcome": "unknown" }) }); // an intent with no result: not known to have happened
   for (const s of spans) Object.assign(s.attributes, genAiOf(s.kind, s.attributes));
   return spans;

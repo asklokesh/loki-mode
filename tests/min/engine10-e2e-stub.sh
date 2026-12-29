@@ -3734,13 +3734,13 @@ unset -f rw3_vm
 #   resume:     a road run cut in implement and started again is still on the road.
 # One acceptance check is two or three readings of the lines (xreview.ts issueLineCheck), some beside the review: one_check prints them as one linecheck.
 one_check() { awk '$0 == "linecheck" { if (seen) next; seen = 1; print; next } $0 != "review" { seen = 0 } { print }'; }
-# Model calls per run, read from the stub's log by the legs below (implement = one implement turn; linecheck = one tool-less acceptance check; review = the
-# independent review session):
+# Stage sequences per run, read from the stub's log by the legs below (implement = one implement turn; linecheck = one tool-less acceptance check; review = the
+# independent review session). Two consecutive prover turns mean the same verifier was asked once to save its missing script.
 #   plain road (prose, short, opt-outs):            implement implement                                    2 calls, as on main
 #   listed text task, proof script left, passing:   implement linecheck review implement linecheck         5 calls: +1 review session, +2 checks
-#   listed text task, no proof script:              implement implement implement linecheck                4 calls: +1 implement turn (the request for the script), +1 check
+#   listed text task, no proof script:              implement x3 prover prover linecheck                  the missing script gets one recovery turn
 #   listed text task, one check failing:            implement x5, linecheck                                6 calls: +3 implement turns (the hand-backs), +1 check
-#   prose issue, no proof script, stand-in on/off:  implement x3 linecheck / implement x3                  the stand-in adds 1 check
+#   prose issue, no proof script, stand-in on/off:  implement x2 prover prover, with or without linecheck  the stand-in adds 1 check
 #   prose issue, proof script left, stand-in on:    implement linecheck review implement linecheck         against implement implement with it off: +1 review session, +2 checks
 # Plants (each makes the named leg fail):
 #   R1. proof_rerun.ts noOwnProofNotes: return [] always (no-script reads VERIFIED).
@@ -3823,8 +3823,8 @@ RWPY
 rw_proof -
 rw_engine noscript "$RWD/list.md"; RWF="$(rw_facts)"
 [ "$RWF" = "NOT_PROVEN road=work source=text lines=2 receipt=met,met own=0 reruns=no noscript=yes plan=skipped src=issue cap=2400" ] \
-&& [ "$RWSTAGES" = "implement implement implement prover linecheck " ] \
-    && ok "RW-02 no-script: a text task whose session leaves no proof script is NOT PROVEN with the reason, though the acceptance check marked both lines MET; it is on the road (2 lines from its own list, cap 2400); 5 model calls, one of them the outside session, which left no script either ($RWSTAGES)" || bad "RW-02 no-script gave: $RWF; sessions '$RWSTAGES'"
+&& [ "$RWSTAGES" = "implement implement implement prover prover linecheck " ] \
+    && ok "RW-02 no-script: a text task whose session leaves no proof script is NOT PROVEN with the reason, though the acceptance check marked both lines MET; it is on the road (2 lines from its own list, cap 2400); the verifier still left no script after one recovery turn ($RWSTAGES)" || bad "RW-02 no-script gave: $RWF; sessions '$RWSTAGES'"
 grep -q 'loki-proof.sh' "$RWP.implement0" && grep -q 'acceptance.txt' "$RWP.implement0" && ok "RW-02 no-script: the implement brief carries the proof script instructions an issue run gets" || bad "RW-02 no-script: the implement brief lacks the proof script instructions"
 rw_proof 'grep -q "export function multiply" calc.ts' 'grep -q "export function multiply" calc.ts'
 rw_engine proved "$RWD/list.md"; RWF="$(rw_facts)"
@@ -4054,8 +4054,8 @@ rw_proof -
 rw_engine json-prose-noscript "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json" E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"; RWS_ON="$RWSTAGES"
 rw_engine json-prose-off "$RWD/prose.md" LOKI_E10_ISSUE_JSON="$RWD/issue-prose.json" LOKI_E10_TITLE_ACCEPTANCE=0 E2E_STUB_TEST_EDIT=update; RWF0="$(rw_facts)"; RWS_OFF="$RWSTAGES"
 [ "$RWF" = "NOT_PROVEN road=issue source=issue lines=0 receipt=met own=0 reruns=no noscript=yes plan=skipped src=title cap=2400" ] && [ "$RWF0" = "NOT_PROVEN road=issue source=issue lines=0 receipt=none own=0 reruns=no noscript=yes plan=skipped src=None cap=2400" ] \
-    && [ "$RWS_ON" = "implement implement prover linecheck " ] && [ "$RWS_OFF" = "implement implement prover " ] \
-    && ok "RW-02 issue json, prose, no proof script: the stand-in line is read by the acceptance check; with no script from the outside session neither run reads VERIFIED; the line adds one check call to the run ($RWS_ON against $RWS_OFF)" || bad "RW-02 issue json (prose, no script) gave: on '$RWF' [$RWS_ON] off '$RWF0' [$RWS_OFF]"
+    && [ "$RWS_ON" = "implement implement prover prover linecheck " ] && [ "$RWS_OFF" = "implement implement prover prover " ] \
+    && ok "RW-02 issue json, prose, no proof script: the stand-in line is read by the acceptance check; neither run reads VERIFIED after the verifier retries once without saving a script; the line adds one check call to the run ($RWS_ON against $RWS_OFF)" || bad "RW-02 issue json (prose, no script) gave: on '$RWF' [$RWS_ON] off '$RWF0' [$RWS_OFF]"
 rw_proof "$FN_M1" "$FN_M2"
 rw_engine prove-off "$RWD/list.md" LOKI_E10_PROVE_BY_RUNNING=0 E2E_STUB_TEST_EDIT=update; RWF="$(rw_facts)"
 [ "$RWF" = "VERIFIED road=text source=text lines=0 receipt=none own=0 reruns=yes noscript=no plan=skipped src=None cap=none" ] && ! grep -q 'loki-proof.sh' "$RWP.implement0" \

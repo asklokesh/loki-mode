@@ -126,7 +126,11 @@ export function withdrawnNoteOf(dir: string | null | undefined, run: string, env
 /** GET /v1/runs/:source/:run/trace: one run's spans, made by spansOf over the stored events, so the Hub shows a trace with no collector. */
 export interface RunTrace {
   trace_id: string | null; link: string | null; goal_id: string | null; work_id: string | null;
-  spans: { id: string; parent: string | null; kind: Span["kind"]; name: string; start: string; end: string; /** null: not known yet */ ok: boolean | null; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
+  recording: {
+    sequence: "unknown" | "gap" | "continuous"; ended: boolean;
+    tool_source: "outside_log" | "session_summary" | "none"; tools_reported: number | null;
+  };
+  spans: { id: string; parent: string | null; kind: Span["kind"]; name: string; start: string; end: string; /** null: no definite outcome recorded */ ok: boolean | null; usd: number | null; model: string | null; agent: string | null; session: string | null }[];
   missing: string[];
 }
 const iso = (nano: string): string => new Date(Number(BigInt(nano) / 1000000n)).toISOString();
@@ -159,6 +163,12 @@ export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$i
   if (traceId) spans.push(...spansOfShip(ships).filter((s) => s.traceId === traceId && (s.run === run || String(s.attributes["loki.act"]).startsWith("deploy.program"))));
   // a line firing, a notice, a wrong call and a move, from the Hub's own record, with the ids they carry
   if (traceId) spans.push(...spansOfHub(hub).filter((s) => s.traceId === traceId));
+  // The Hub loads one run in sequence order, starting at zero. Continuity says nothing about unrecorded activity.
+  const sequence = !events.length ? "unknown" : events[0]!.type !== "run.started" || events.some((e, i) => e.seq !== i) ? "gap" : "continuous";
+  const summaries = events.filter((e) => e.type === "session.commands");
+  const totals = summaries.map((e) => e.data["total"]);
+  const reported = totals.length && totals.every((n): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0)
+    ? totals.reduce((a, n) => a + n, 0) : null;
   const ids = new Set(spans.map((s) => s.spanId));
   const work = runRow ? groupOf(runRow, isRun) : null;
   const missing: string[] = [];
@@ -166,6 +176,10 @@ export function traceOf(events: readonly EventEnvelope[], runRow: typeof runs.$i
   if (!spans.some((s) => s.kind === "model_call")) missing.push((runRow?.costUsd ?? 0) > 0 ? "This run used an AI model and its cost is known, but its calls were not recorded one by one, so they are not in this list." : "No model calls were recorded for this run.");
   return {
     trace_id: traceId, link: traceLink(env["LOKI_TRACE_LINK"], traceId), goal_id: goal, work_id: work, missing,
+    recording: {
+      sequence, ended: spans.some((s) => s.kind === "run" && s.ok !== null),
+      tool_source: lines ? "outside_log" : summaries.length ? "session_summary" : "none", tools_reported: reported,
+    },
     spans: spans.map((s) => ({ id: s.spanId, parent: s.parentSpanId && ids.has(s.parentSpanId) ? s.parentSpanId : null, kind: s.kind, name: plainName(s), start: iso(s.startUnixNano), end: iso(s.endUnixNano), ok: s.ok,
       usd: typeof s.attributes["loki.usd"] === "number" ? (s.attributes["loki.usd"] as number) : null, model: att(s, "loki.model"), agent: att(s, "loki.agent"), session: att(s, "loki.session") })),
   };

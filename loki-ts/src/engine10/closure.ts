@@ -1,7 +1,7 @@
 // RW-03: what held a run below VERIFIED, as structured items read from its receipt. A leaf (no engine imports): output.ts, seal.ts and the pull request
 // body read it. Class a: closable by more checking with no model. Class b: closable by the session. Class c: not closable in the run (a person, the
 // environment, or a fault of Loki's own). This file owns the classification only; it never changes a verdict.
-import { defaultBudgetsOn } from "./types.ts";
+import { defaultBudgetsOn, type Verdict } from "./types.ts";
 import type { Candidate } from "../util/label_gate.ts";
 
 /** The lead of every reason whose cause is Loki's own (a check it could not run, its own limit, an internal error), never the change failing a check. */
@@ -130,13 +130,15 @@ export function ruleMode(name: string, dflt: RuleMode, env: NodeJS.ProcessEnv = 
 /** VERIFY-PLAN V7 stamp: what Loki ran before the label and the one thing that proved the change, or "none". */
 export interface VerificationStamp { ran: string[]; proved_by: string }
 export interface StampInput {
+  verdict: Verdict;
+  unchanged: boolean;
   checks: readonly { name: string; result: string; n?: number }[];
   wallFiles: number;
   proofRun: { exit: number | null; proved: number; failed: number } | null;
   ownProof: { ok: boolean; steps: number } | null;
   ftp: { ok: boolean; files: string[] } | null;
   alreadyOk: boolean;
-  there: boolean; // the work was already there and a test no agent of this run wrote passes
+  there: boolean; // a passing check from outside this run, useful only for work already present
   by: Candidate | null; // the check that stands for the last rule (util/label_gate.ts): none, no proved_by
   review?: string; // the review that ran and who ran it, or that none did
 }
@@ -153,12 +155,19 @@ export function verificationStamp(i: StampInput): VerificationStamp {
   if (i.ownProof) ran.push(`proof script without the change (${i.ownProof.steps} step(s) counted)`);
   if (i.ftp) ran.push("the change's own tests on the base commit");
   if (i.review) ran.push(i.review);
-  const proved_by = i.by === null ? (i.alreadyOk ? "Loki's re-run of the kept proof script on the unchanged tree" : i.there ? "an agent-independent passing test" : "none")
+  // Running an independent test and proving a change are different claims.
+  // A hold can follow even a successful comparison (for example, an open defect).
+  const proved_by = i.verdict === "ALREADY_SATISFIED" && i.unchanged
+    ? (i.alreadyOk ? "Loki's re-run of the kept proof script on the unchanged tree" : i.there ? "an agent-independent passing test" : "none")
+    : i.verdict !== "VERIFIED" || !i.by ? "none"
     : i.by.reading === "wall" ? "a Wall test written from the issue before the code"
     : i.by.reading === "own-test" && i.ftp?.ok ? `a test that fails on the base commit and passes on the change: ${i.ftp.files.join(", ")}`
     : i.by.reading === "own-step" || i.by.reading === "separate-step" ? "a proof script step that fails without the change and passes with it"
     : i.by.reading === "own-test" ? `a test that fails on the base commit and passes on the change: ${i.by.id}`
-    : `a test the change did not touch, which fails on the base commit and passes on the change: ${i.by.id}`;
+    : i.by.reading === "old-test" ? `a test the change did not touch, which fails on the base commit and passes on the change: ${i.by.id}`
+    : i.by.reading === "scan" ? `a dependency scan: ${i.by.id}`
+    : i.by.reading === "app-script" ? `an application check: ${i.by.id}`
+    : i.by.reading === "task-check" ? `a task check: ${i.by.id}` : "none";
   return { ran: ran.length ? ran : ["none"], proved_by };
 }
 type V2Outputs = Partial<Record<string, Record<string, unknown>>>;

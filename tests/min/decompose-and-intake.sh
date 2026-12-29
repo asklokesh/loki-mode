@@ -413,7 +413,7 @@ wait:https://github.com/acme/search/pull/7 waits for you: Loki could not read ho
 go
 go
 go
-stop:could not read the open pull requests of acme/search (gh pr list ended with 1), so nothing was started. Next: gh auth status, then start again
+stop:could not read the open pull requests of acme/search (GitHub service error, retry later), so nothing was started
 go
 gh calls after skips: 0" ] \
     && ok "rerun guard: an open Loki PR from the origin's owner covering the issue is found, and called finished only when its result can be read; a fork's PR, a non-Loki branch and another issue's PR are not; an unreadable list stops the start; a local origin makes no gh call" \

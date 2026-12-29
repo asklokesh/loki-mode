@@ -404,15 +404,106 @@ export function uncutFinding(runDir: string): (line: string) => string { // expo
     if (!line.startsWith(FINDING_LEAD)) return line; full ??= load(); const f = full.get(line.slice(FINDING_LEAD.length)); return f ? FINDING_LEAD + f : line;
   };
 }
-const ghOf = (repoDir: string, env: NodeJS.ProcessEnv) => (args: readonly string[]): GhResult => { const r = spawnSync("gh", [...args], { cwd: repoDir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: ghTimeoutMs(), killSignal: "SIGKILL" }); return { rc: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; };
+// A page of PR bodies can exceed spawnSync's default buffer on both Node and Bun. Never parse a partial result.
+const ghOf = (repoDir: string, env: NodeJS.ProcessEnv) => (args: readonly string[]): GhResult => {
+  const timeout = ghTimeoutMs();
+  const r = spawnSync("gh", [...args], { cwd: repoDir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL", maxBuffer: 32_000_000 });
+  const code = (r.error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ETIMEDOUT") return { rc: 124, stdout: "", stderr: `gh ${args[0] ?? ""} timed out after ${timeout}ms` };
+  if (r.error) return { rc: 1, stdout: "", stderr: code ?? "gh could not run" };
+  return { rc: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+};
+// Never echo arbitrary stderr, which can include credentials or remote text.
+function prFailure(r: GhResult): string {
+  if (r.rc === 0) return "invalid GitHub response";
+  if (r.stderr === "ENOBUFS") return "GitHub response exceeded the local output limit";
+  if (r.stderr === "ENOENT") return "GitHub CLI (gh) was not found on PATH";
+  if (r.rc === 124 || /timeout|timed out/i.test(r.stderr)) return "GitHub lookup timed out";
+  if (/rate limit|HTTP 429/i.test(r.stderr)) return "GitHub rate limit reached";
+  if (/HTTP 401|bad credentials|gh auth login|not logged in/i.test(r.stderr)) return "GitHub authentication failed, check gh auth status";
+  if (/HTTP 403|HTTP 404|not accessible/i.test(r.stderr)) return "check the repository name and read access";
+  if (/HTTP 5\d\d/.test(r.stderr)) return "GitHub service error, retry later";
+  return `GitHub CLI lookup failed with exit ${r.rc}`;
+}
+export const OPEN_PR_LIMIT = 500;
+const PR_FIELDS = "number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title";
+type OpenRow = ListedPr & { url?: string; isDraft?: boolean; baseRefName?: string; state?: string };
+// A start can continue only a known URL or a PR from a loki/* branch of the origin owner. On a large
+// repository enumerate those refs directly, never a search index. GitHub does not allow a branch with
+// an open PR to be deleted. Never treat an incomplete connection, API error or mismatched base as empty.
+type Connection<T> = { totalCount: number; pageInfo: { hasNextPage: boolean }; nodes: T[] };
+function completeNodes<T>(c?: Connection<T>): T[] | null {
+  return c?.pageInfo?.hasNextPage === false && Array.isArray(c.nodes) && c.nodes.length === c.totalCount ? c.nodes : null;
+}
+const OPEN_BRANCHES_QUERY = `query($owner:String!,$name:String!){
+  repository(owner:$owner,name:$name){nameWithOwner refs(refPrefix:"refs/heads/loki/",first:100){
+    totalCount pageInfo{hasNextPage} nodes{name prefix associatedPullRequests(first:10,states:[OPEN]){
+      totalCount pageInfo{hasNextPage} nodes{number url headRefName headRepositoryOwner{login} baseRepository{nameWithOwner}}
+    }}
+  }}
+}`;
+function moreOpenPrs(gh: (args: readonly string[]) => GhResult, slug: string, first: OpenRow[], known?: string | null): OpenRow[] | string {
+  type Head = { name: string; prefix: string; associatedPullRequests: Connection<OpenRow & { baseRepository: { nameWithOwner: string } }> };
+  const incomplete = "the open pull request check was incomplete, retry";
+  const [owner, name] = slug.split("/"), repo = slug.toLowerCase();
+  const r = gh(["api", "graphql", "-f", "query=" + OPEN_BRANCHES_QUERY, "-f", "owner=" + owner, "-f", "name=" + name]);
+  const graph = r.rc === 0 ? parseJson<{ errors?: unknown; data?: { repository: { nameWithOwner: string; refs: Connection<Head> } } }>(r.stdout) : null;
+  if (!graph || graph.errors) return prFailure(r);
+  const base = graph.data?.repository, refs = completeNodes(base?.refs);
+  if (typeof base?.nameWithOwner !== "string" || base.nameWithOwner.toLowerCase() !== repo || !refs) return incomplete;
+  const extras = new Map<number, string>(), seen = new Set<string>();
+  for (const ref of refs) {
+    const prs = completeNodes(ref?.associatedPullRequests);
+    if (!prs || ref.prefix !== "refs/heads/loki/" || typeof ref.name !== "string" || !ref.name || seen.has(ref.name)) return incomplete;
+    seen.add(ref.name);
+    for (const p of prs) {
+      if (typeof p?.baseRepository?.nameWithOwner !== "string" || typeof p.headRepositoryOwner?.login !== "string" ||
+          p.headRefName !== "loki/" + ref.name || !Number.isSafeInteger(p.number) || !(p.number! > 0) || typeof p.url !== "string") return incomplete;
+      if (p.baseRepository.nameWithOwner.toLowerCase() !== repo || p.headRepositoryOwner.login.toLowerCase() !== owner!.toLowerCase()) continue;
+      if (p.url.toLowerCase() !== hostUrl(`${slug}/pull/${p.number}`).toLowerCase() || extras.has(p.number!)) return incomplete;
+      extras.set(p.number!, p.headRefName);
+    }
+  }
+  for (const p of first) {
+    if (typeof p.headRefName !== "string" || !Number.isSafeInteger(p.number) || !(p.number! > 0)) return incomplete;
+    if (p.headRefName.startsWith("loki/") && p.headRepositoryOwner?.login?.toLowerCase() === owner!.toLowerCase() &&
+        extras.get(p.number!) !== p.headRefName) return incomplete;
+    extras.delete(p.number!);
+  }
+  // A work record can name a renamed branch outside the loki/ prefix. Verify it separately even on a new machine.
+  if (known && !first.some((p) => p.url === known)) {
+    const match = pageRe("pull", true).exec(known);
+    if (match?.[1]?.toLowerCase() !== repo || !Number.isSafeInteger(Number(match[2]))) return incomplete;
+    const n = Number(match[2]); if (!extras.has(n)) extras.set(n, "");
+  }
+  if (extras.size > 16) return incomplete;
+  for (const [number, head] of [...extras].sort(([a], [b]) => b - a)) {
+    const v = gh(["pr", "view", String(number), "--repo", slug, "--json", PR_FIELDS + ",state"]);
+    const row = v.rc === 0 ? parseJson<OpenRow>(v.stdout) : null;
+    if (!row || row.number !== number || typeof row.url !== "string" || row.url.toLowerCase() !== hostUrl(`${slug}/pull/${number}`).toLowerCase()) return prFailure(v);
+    if (!head && (row.state === "CLOSED" || row.state === "MERGED")) continue;
+    if (row.state !== "OPEN" || typeof row.headRefName !== "string" || !row.headRefName || (head ? row.headRefName !== head : row.url !== known) ||
+        typeof row.title !== "string" || typeof row.body !== "string" || typeof row.headRepositoryOwner?.login !== "string" ||
+        !row.headRepositoryOwner.login || (head && row.headRepositoryOwner.login.toLowerCase() !== owner!.toLowerCase())) return incomplete;
+    first.push(row);
+  }
+  return first;
+}
 /** Reads it: one on the origin owner's own branch that the work record knows by its address (known), or whose loki/* head or body names the issue (coveredIssues). null: none is open, or origin is not on
  *  GitHub. error: the list could not be read, so nothing may start (a second pull request is never opened on a guess). */
 export function readOpenPr(o: { repoDir: string; slug: string; number: number; known?: string | null; env?: NodeJS.ProcessEnv; gh?: (args: readonly string[]) => GhResult; fixed?: string /* the head this start's own fix just pushed, as origin has it */ }): OpenPrRead | { error: string } | null {
   const origin = originSlug(o.repoDir); if (!origin) return null;
   const gh = o.gh ?? ghOf(o.repoDir, o.env ?? process.env), notes: string[] = [];
-  const r = gh(["pr", "list", "--repo", o.slug, "--state", "open", "--json", "number,headRefName,body,url,headRepositoryOwner,isDraft,headRefOid,baseRefName,title", "--limit", "500"]);
-  const list = r.rc === 0 ? parseJson<{ number?: number; title?: string; headRefName?: string; body?: string; url?: string; headRepositoryOwner?: { login?: string }; isDraft?: boolean; headRefOid?: string; baseRefName?: string }[]>(r.stdout) : null;
-  if (!Array.isArray(list)) return { error: `could not read the open pull requests of ${o.slug} (gh pr list ended with ${r.rc}), so nothing was started. Next: gh auth status, then start again` };
+  const r = gh(["pr", "list", "--repo", o.slug, "--state", "open", "--json", PR_FIELDS, "--limit", String(OPEN_PR_LIMIT)]);
+  const first = r.rc === 0 ? parseJson<OpenRow[]>(r.stdout) : null;
+  const stop = (reason: string) => ({ error: `could not read the open pull requests of ${o.slug} (${reason}), so nothing was started` });
+  if (!Array.isArray(first)) return stop(prFailure(r));
+  if (first.some((p) => !p || typeof p.headRefName !== "string" || !p.headRefName || typeof p.url !== "string" || !p.url ||
+      typeof p.headRepositoryOwner?.login !== "string" || !p.headRepositoryOwner.login ||
+      (p.body != null && typeof p.body !== "string") || (p.title != null && typeof p.title !== "string"))) return stop("invalid pull request data");
+  if (first.length >= OPEN_PR_LIMIT && origin.toLowerCase() !== o.slug.toLowerCase()) return stop("cannot check all branches from a different origin");
+  const list = first.length >= OPEN_PR_LIMIT ? moreOpenPrs(gh, o.slug, first, o.known) : first;
+  if (typeof list === "string") return stop(list);
   const owner = origin.split("/")[0]!.toLowerCase(), hit = list.find((p) => (p.headRepositoryOwner?.login ?? "").toLowerCase() === owner && ((!!o.known && p.url === o.known) || coveredIssues(o.slug, [p]).has(o.number)));
   if (!hit) return null;
   // CONTINUE-ANYWHERE: the receipt comments, read once and only when needed (a fresh checkout or another machine has no run folder to read). Anyone can
@@ -971,11 +1062,12 @@ export async function issuesRun(args: readonly string[] | IssuesRunArgs, d: Issu
   const issues: GhIssue[] = (raw as RawIssue[]).map((i) => ({ number: i.number, title: i.title, body: i.body ?? "", labels: i.labels.map((l) => l.name) }));
   let prList: ListedPr[] | null = [];
   if (!a.numbers) {
-    const prs = d.gh(["pr", "list", "--repo", slug, "--state", "open", "--json", "number,headRefName,body,title,url,author,headRefOid,updatedAt,headRepositoryOwner,labels", "--limit", "500"]);
+    const prs = d.gh(["pr", "list", "--repo", slug, "--state", "open", "--json", "number,headRefName,body,title,url,author,headRefOid,updatedAt,headRepositoryOwner,labels", "--limit", String(OPEN_PR_LIMIT + 1)]);
     prList = prs.rc === 0 ? parseJson<ListedPr[]>(prs.stdout) : null;
-    if (!Array.isArray(prList)) {
+    if (!Array.isArray(prList) || prList.length > OPEN_PR_LIMIT) {
       // Fail closed: without the PR list a rerun could open a duplicate PR.
-      d.err(`${who}: gh pr list failed (rc ${prs.rc}); refusing to run without the dedupe check\n`);
+      const why = Array.isArray(prList) ? `more than ${OPEN_PR_LIMIT} open pull requests, retry one issue at a time` : prFailure(prs);
+      d.err(`${who}: gh pr list failed (${why}), refusing to run without the dedupe check\n`);
       return 1;
     }
   }
@@ -1696,13 +1788,7 @@ function issuesDeps(repoDir: string, lokiDir: string, userEnv: NodeJS.ProcessEnv
   return {
     repoDir,
     lokiDir,
-    gh: inject?.gh ?? ((ghArgs) => {
-      const r = spawnSync("gh", [...ghArgs], { cwd: repoDir, env: userEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: ghTimeoutMs(), killSignal: "SIGKILL" });
-      if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT") {
-        return { rc: 124, stdout: r.stdout ?? "", stderr: `gh ${ghArgs[0] ?? ""} timed out after ${ghTimeoutMs()}ms` };
-      }
-      return { rc: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? (r.error ? String(r.error) : "") };
-    }),
+    gh: inject?.gh ?? ghOf(repoDir, userEnv),
     triage: inject?.triage ?? makeSessionTriage(repoDir, lokiDir, provider),
     hold: inject?.hold ?? (async () => (await (await import("../e10ext/budget_cap.ts")).holdToEndpoints(repoDir, process.env, { provider })).refused),
     decompose: inject?.decompose ?? makeSessionDecompose(repoDir, lokiDir, provider),
@@ -2013,6 +2099,17 @@ export async function takeStep(o: StartAsk): Promise<number | StartFrom> {
   const say = (s: string): void => (o.out ?? ((x: string) => { (o.json ? process.stderr : process.stdout).write(x); }))(`loki: ${s}\n`), again = `start over instead: loki start ${o.isIssue ? key : "<the same goal>"} --fresh`;
   const end = (code: number, s: NextStep, next: string, pr: string | null = null): number => { if (o.json) process.stdout.write(`${JSON.stringify({ ok: code === 0, step: s.kind, say: s.say, next, pr_url: pr })}\n`); else say(`${s.say}.\n  Next: ${next}`); return code; };
   const slugHere = m ? m[1]! : o.isIssue ? null : originSlug(o.repoDir), forge = slugHere && !o.noPr ? claimOrigin(o.repoDir, slugHere) : null, askedAt = Date.now(), ghc: GhClient | undefined = o.gh ? async (a) => { const r = o.gh!(a); return { code: r.rc, stdout: r.stdout, stderr: r.stderr }; } : undefined;
+  // GitHub numbers issues and pull requests together. gh issue view succeeds for either kind.
+  if (forge?.slug && m && Number(m[2]) > 0) {
+    const v = (o.gh ?? ghOf(o.repoDir, process.env))(["issue", "view", m[2]!, "--repo", m[1]!, "--json", "url,state"]);
+    const target = v.rc === 0 ? parseJson<{ url?: string; state?: string }>(v.stdout) : null;
+    const pull = typeof target?.url === "string" ? pageRe("pull", true).exec(target.url) : null;
+    if (pull && pull[1]?.toLowerCase() === m[1]!.toLowerCase() && pull[2] === m[2]) {
+      const state = target?.state === "CLOSED" ? "closed " : target?.state === "MERGED" ? "merged " : "";
+      say(`${key} is a ${state}pull request. To check it, run loki verify-pr ${key}. To build a fix, use an issue number or a task description.`);
+      return 2;
+    }
+  }
   // What became of the pull request of earlier runs (its state, review comments, checks, a conflict) is read into the record before anything is decided.
   let w = withLocalRuns(!o.record ? emptyWork(ref) : forge?.slug ? await (await import("../util/pr_lessons.ts")).followPr(o.record, ref, ghc) : loadWorkRecord(o.record, ref), ref, o.repoDir), open: OpenPrRead | null = null; const readNow = (p: WorkPr): boolean => Date.parse(p.read_at ?? "") >= askedAt;
   if (forge?.slug && w.pr && !readNow(w.pr)) w = { ...w, ...(await (await import("../util/pr_lessons.ts")).refreshPr(w, ghc)) }; // a pull request only this folder knows of
