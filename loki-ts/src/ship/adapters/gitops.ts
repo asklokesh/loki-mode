@@ -42,13 +42,14 @@ const carriesLabel = (text: string): boolean => { try { return (JSON.parse(text)
 const imageIn = (text: string): string | null => { try { return (JSON.parse(text) as { spec?: { template?: { spec?: { containers?: { image?: string }[] } } } }).spec?.template?.spec?.containers?.[0]?.image ?? null; } catch { return null; } };
 
 interface Git { ok: boolean; out: string; err: string; code: number }
+const oid = (s: string): boolean => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s) && !/^0+$/.test(s);
 const gitIn = (r: DeployRequest, cwd: string) => async (...args: string[]): Promise<Git> => {
   const got = await runStep(["git", ...args], { cwd, secrets: r.secrets, extra: { GIT_TERMINAL_PROMPT: "0" }, timeoutMs: NO_WAIT, env: r.env });
   return { ok: got.code === 0, out: got.stdout, err: got.stderr, code: got.code };
 };
 
 /** The working copy `name`, made or brought level with the branch of the configuration repository. No two moves share one, so none commits another's files. */
-async function copy(r: DeployRequest, g: GitopsSpec, name: string): Promise<{ wc: string; git: ReturnType<typeof gitIn>; branch: string } | string> {
+async function copy(r: DeployRequest, g: GitopsSpec, name: string): Promise<{ wc: string; git: ReturnType<typeof gitIn>; branch: string; base: string; start: string } | string> {
   const root = ensureSub(r.recordDir, "gitops");
   const wc = join(root, name);
   const branch = g.branch ?? "main";
@@ -64,13 +65,23 @@ async function copy(r: DeployRequest, g: GitopsSpec, name: string): Promise<{ wc
     if (!c.ok) return `Loki could not read the configuration repository ${bare(g.repo)}: ${first(c.err) || `exit ${c.code}`}`;
   }
   git = gitIn(r, wc);
-  const f = await git("fetch", "--quiet", "origin");
+  if (branch.startsWith("-") || !(await git("check-ref-format", `refs/heads/${branch}`)).ok) return "The GitOps branch name is invalid.";
+  const f = await git("fetch", "--quiet", "--prune", "origin");
   if (!f.ok) return `Loki could not fetch the configuration repository ${bare(g.repo)}: ${first(f.err) || `exit ${f.code}`}`;
-  if ((await git("rev-parse", "--verify", "--quiet", `origin/${branch}`)).ok) await git("checkout", "--quiet", "--force", "-B", branch, `origin/${branch}`);
-  else if ((await git("rev-parse", "--verify", "--quiet", "HEAD")).ok) await git("checkout", "--quiet", "--force", "-B", branch);
-  else await git("symbolic-ref", "HEAD", `refs/heads/${branch}`);
-  await git("clean", "--quiet", "-ffdx");
-  return { wc, git, branch };
+  // A refused first push can leave a local HEAD with no remote branch. Never
+  // use that commit as evidence of the remote contents or as a new parent.
+  const resolve = async (ref: string) => {
+    const found = await git("rev-parse", "--verify", "--quiet", ref);
+    const sha = found.out.trim();
+    return found.ok && oid(sha) ? sha : found.code === 1 && !sha ? "" : null;
+  };
+  const base = await resolve(`refs/remotes/origin/${branch}`);
+  const start = base === "" ? await resolve("refs/remotes/origin/HEAD") : base;
+  if (base === null || start === null || (!start && await resolve("HEAD") !== ""))
+    return "Loki could not confirm the configuration branch. Reconcile the working copy before trying again.";
+  const reset = start ? await git("checkout", "--quiet", "--force", "-B", branch, start) : await git("symbolic-ref", "HEAD", `refs/heads/${branch}`);
+  if (!reset.ok || !(await git("clean", "--quiet", "-ffdx")).ok) return "Loki could not prepare the configuration branch.";
+  return { wc, git, branch, base, start };
 }
 
 /** Why Loki may not write its files in this working copy, or null: a file of the team's own is there, the way there is a link, or git ignores it. */
@@ -89,13 +100,16 @@ async function stops(git: ReturnType<typeof gitIn>, wc: string, f: Files, g: Git
   }
   return null;
 }
-/** Does HEAD hold each file with exactly this content, and none of the dropped ones? Asked of git, never taken from the files on disk. */
-async function holds(git: ReturnType<typeof gitIn>, add: readonly string[], drop: readonly string[]): Promise<boolean> {
+/** Read the exact candidate object, never a moving HEAD. */
+async function holds(git: ReturnType<typeof gitIn>, sha: string, add: readonly string[], drop: readonly string[]): Promise<boolean> {
   for (const p of add) {
-    const [there, want] = [await git("rev-parse", "--verify", "--quiet", `HEAD:${p}`), await git("hash-object", "--", p)];
-    if (!there.ok || !want.ok || there.out.trim() !== want.out.trim()) return false;
+    const [there, want] = [await git("rev-parse", "--verify", "--quiet", `${sha}:${p}`), await git("hash-object", "--", p)];
+    if (!there.ok || !want.ok || !oid(there.out.trim()) || there.out.trim() !== want.out.trim()) return false;
   }
-  for (const p of drop) if ((await git("rev-parse", "--verify", "--quiet", `HEAD:${p}`)).ok) return false;
+  for (const p of drop) {
+    const removed = await git("ls-tree", "-z", sha, "--", `:(literal)${p}`);
+    if (!removed.ok || removed.out) return false;
+  }
   return true;
 }
 /** `-c` words with the name and email a commit is made under: this machine's, else those of the app's own repository; null when git has neither. */
@@ -144,44 +158,70 @@ async function plan(r: DeployRequest): Promise<OpenPlan> {
   }
 }
 
-const TRIES = 5; // how often a commit is made again on top of a branch that moved while it was pushed
+interface Rejected { sha: string; start: string; seen: string }
+
+/** Retry only a rejected ref update over unrelated history, including when
+ * several environments raced to create the first branch. A tip diff alone
+ * misses an intervening update followed by a revert. */
+async function unrelated(git: ReturnType<typeof gitIn>, prior: Rejected, tip: string, dir: string): Promise<boolean> {
+  if (!tip || (prior.start && !(await git("merge-base", "--is-ancestor", prior.start, prior.seen)).ok) ||
+      (prior.seen !== tip && !(await git("merge-base", "--is-ancestor", prior.seen, tip)).ok) ||
+      (await git("merge-base", "--is-ancestor", prior.sha, tip)).code !== 1) return false;
+  const changed = await git("rev-list", "--full-history", "-1", prior.start ? `${prior.start}..${tip}` : tip, "--", `:(literal)${dir}`);
+  return changed.ok && !changed.out;
+}
+
+const TRIES = 5;
 async function send(r: DeployRequest, did: string, message: string, change: (wc: string, f: Files) => { add: string[]; drop: string[] }): Promise<Said> {
   const g = specOf(r);
   if (!g) return no(`target ${r.target.name} names no gitops block in .loki/policies.json`);
   const here = { ok: true, unseen: true as const, ref: r.id, url: r.target.url?.[r.environment] ?? null };
+  const unsure = (sha: string) => no(`Loki does not know whether commit ${sha.slice(0, 12)} arrived. Check the configuration branch and running build before retrying. ${NOTE}`, { unsure: true });
+  let prior: Rejected | undefined;
+  const failed = (note: string) => prior ? unsure(prior.sha) : no(note);
   for (let tries = 1; ; tries++) {
     const c = await copy(r, g, `${r.target.name}.${r.environment}`);
-    if (typeof c === "string") return no(c);
-    const { wc, git, branch } = c;
-    const who = await identity(r, git);
-    if (!who) return no(NO_IDENTITY);
+    if (typeof c === "string") return failed(c);
+    const { wc, git, branch, base, start } = c;
     const f = render(r, g);
+    if (prior && !(await unrelated(git, prior, base, f.dir))) return unsure(prior.sha);
+    const who = await identity(r, git);
+    if (!who) return failed(NO_IDENTITY);
     const { add, drop } = change(wc, f);
     const stop = add.length ? await stops(git, wc, f, g) : null;
-    if (stop) return no(stop);
+    if (stop) return failed(stop);
     for (const p of add) {
       mkdirSync(join(wc, p, ".."), { recursive: true });
       writeFileSync(join(wc, p), f.files[p]!);
     }
     for (const x of [...(add.length ? [await git("add", "--", ...add)] : []), ...(drop.length ? [await git("rm", "--quiet", "--ignore-unmatch", "--", ...drop)] : [])]) {
-      if (!x.ok) return no(`git would not take the files, so nothing was committed: ${first(x.err || x.out) || `exit ${x.code}`}`);
+      if (!x.ok) return failed(`git would not take the files, so nothing was committed: ${first(x.err || x.out) || `exit ${x.code}`}`);
     }
-    if ((await git("diff", "--cached", "--quiet")).code === 0) {
-      if (!(await holds(git, add, drop))) return no(`${bare(g.repo)} does not hold these files and git found nothing to commit, so nothing was changed; look at the repository's own git settings`);
+    const diff = await git("diff", "--cached", "--quiet");
+    if (diff.ok) {
+      if (!base || !(await holds(git, base, add, drop))) return failed(`${bare(g.repo)} does not hold these files and git found nothing to commit, so nothing was changed; look at the repository's own git settings`);
       return { ...here, note: `${bare(g.repo)} already holds these files for ${r.commit.slice(0, 12)} in ${r.environment}, so no new commit was made. ${NOTE}` };
     }
-    const base = (await git("rev-parse", "--verify", "--quiet", `origin/${branch}`)).out.trim();
+    if (diff.code !== 1) return failed("Git could not check the staged files. Nothing was pushed.");
     const made = await git(...who, "commit", "--quiet", "-m", message);
-    if (!made.ok) return no(`git could not commit the files: ${first(made.err || made.out) || `exit ${made.code}`}`);
-    const sha = (await git("rev-parse", "HEAD")).out.trim();
-    if (!(await holds(git, add, drop))) return no(`commit ${sha.slice(0, 12)} does not hold the files as Loki wrote them, so it was not pushed; look at the repository's own git hooks`);
-    const pushed = await git("push", "--quiet", "origin", `${sha}:refs/heads/${branch}`);
-    if (pushed.ok) return { ...here, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} pushed to ${bare(g.repo)}. ${NOTE}` };
-    const there = await git("ls-remote", "origin", `refs/heads/${branch}`);
-    if (!there.ok) return no(`the push was cut and the repository cannot be reached to check, so Loki does not know whether commit ${sha.slice(0, 12)} arrived. ${NOTE}`, { unsure: true });
-    const head = there.out.split(/\s/)[0] ?? "";
+    if (!made.ok) return failed(`git could not commit the files: ${first(made.err || made.out) || `exit ${made.code}`}`);
+    const local = await git("rev-parse", "HEAD"), sha = local.out.trim();
+    // An empty source in a refspec is a request to delete the branch.
+    if (!local.ok || !oid(sha)) return failed("Git did not return a full commit ID. Nothing was pushed.");
+    const lineage = await git("rev-list", "--parents", "-1", sha);
+    if (!lineage.ok || lineage.out.trim() !== (start ? `${sha} ${start}` : sha) || !(await holds(git, sha, add, drop)))
+      return failed(`commit ${sha.slice(0, 12)} does not hold the expected parent and files, so it was not pushed; look at the repository's own git hooks`);
+    const ref = `refs/heads/${branch}`, update = `${sha}:${ref}`;
+    const pushed = await git("push", "--porcelain", "origin", update);
+    const rows = pushed.out.split("\n").filter(s => s[1] === "\t");
+    const flag = rows.length === 1 && rows[0]!.split("\t")[1] === update ? rows[0]![0] : undefined;
+    if (pushed.ok && (flag === " " || flag === "*" || flag === "=")) return { ...here, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} pushed to ${bare(g.repo)}. ${NOTE}` };
+    const there = await git("ls-remote", "--refs", "origin", ref);
+    const head = there.out.split("\t")[0]!;
+    if (!there.ok || !oid(head) || there.out !== `${head}\t${ref}\n`) return unsure(sha);
     if (head === sha) return { ...here, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: commit ${sha.slice(0, 12)} is in ${bare(g.repo)}. ${NOTE}` };
-    if (head === base || tries >= TRIES) return no(`the push of commit ${sha.slice(0, 12)} to ${bare(g.repo)} was refused: ${first(pushed.err) || `exit ${pushed.code}`}`);
+    if (pushed.ok || flag !== "!" || head === base || tries >= TRIES) return unsure(sha);
+    prior = { sha, start, seen: head };
   }
 }
 

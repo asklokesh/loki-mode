@@ -1312,6 +1312,15 @@ The default deploy target is Kubernetes and the default database is Postgres, bo
 | `cli` | Runs your host's own command line tool in this folder (below). |
 | `rehearsal` | Writes the simulated deployment locally. Configured checks and secret sources still run. `rehearsal/faults.json` in the repository record (`fail`, `slow_ms`, `forget`) makes it fail, wait and lose what it kept. |
 
+**GitOps recovery after a migration**
+
+If a configuration push fails after a migration, the cluster may still be using the new schema.
+Loki keeps the migration, reports the deployment as unknown and refuses acceptance or a different
+build. Compare the Git branch, controller history, running replicas and database. After that
+review, retry the same revision or request an authorized rollback. Confirm the earlier revision
+is serving traffic and verify the customer outcome before accepting that rollback. Acceptance
+can reverse the migration. Check recent writes and backups first.
+
 **Kubernetes installation identity.** The deploy step needs to read, patch and watch the
 named Deployment. Loki conditionally updates its container image and the Pod template annotations
 `autonomi.dev/deployment-id` and `autonomi.dev/deployment-uid` together. Admission policies must

@@ -186,6 +186,10 @@ export interface Standing extends Now { target: string; environment: Environment
 const shippedVerified = (lines: readonly ReadLine[], commit: string | null): boolean => lines.findLast((l) => l.trusted && l.kind === "deploy" && l.commit === commit)?.data["verified"] === true;
 export const nowOf = (l: ReadLine): Now | null => {
   const n = l.data["now"] as Now | undefined;
+  // Older journals could record a refused GitOps push as held after a migration.
+  // Only successful writes reach deployment checks. Do not let accept promote an unobserved build.
+  if (n?.state === "held" && l.kind === "deploy" && l.data["provider"] === "gitops" && l.data["checks"] == null)
+    return { commit: n.commit, state: "unknown", healthy: false, url: null };
   return n && typeof n === "object" && ["live", "held", "unknown"].includes(n.state) ? n : null;
 };
 /** A line that says what is in an environment. An acceptance is one: the same build is there, and it is not held any more. */

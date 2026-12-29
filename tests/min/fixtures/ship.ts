@@ -2348,18 +2348,29 @@ await leg("Q3 a gitops rollback leaves the data while the cluster may still run 
   eq([(await move(dir, "preview", bad)).end, await facts(dir, "preview")], ["held", withColumn], "the same change can be made again");
   eq([(await takesBack(dir)).end, (await accepts(dir)).end, await facts(dir, "preview")], ["held", "accepted", before], "and taken back again, once");
 });
-await leg("Q4 a build whose files never arrived takes its data back at once; a reversal that fails holds the place, is said, and stops nothing after that", async () => {
+await leg("Q4 an unconfirmed GitOps push keeps the migration until explicit recovery, and a failed reversal stays held", async () => {
   const { dir, config, standIn } = await gitopsWithData("refused");
-  const before = await facts(dir, "preview");
+  const before = await facts(dir, "preview"), original = head(dir), base = git(config, "rev-parse", "refs/heads/main");
   const hook = join(config, "hooks/pre-receive");
   mkdirSync(join(config, "hooks"), { recursive: true });
   writeFileSync(hook, "#!/bin/sh\nexit 1\n");
   chmodSync(hook, 0o755);
   put(dir, M2);
   const cut = await move(dir, "preview");
-  eq([cut.end, await facts(dir, "preview")], ["held", before], `the push was refused, so no build needs the new column: ${cut.say.join(" | ")}`);
+  const migrated = await facts(dir, "preview");
+  yes(JSON.stringify(migrated) !== JSON.stringify(before), "the migration remains while cluster state is unknown");
+  eq([cut.end, now(dir, "preview").state, git(config, "rev-parse", "refs/heads/main")],
+    ["held", "unknown", base], cut.say.join(" | "));
+  has(cut.say, "no migration reversal ran", "report the pending migration");
+  has((await accepts(dir)).refused, "nothing to accept", "accept cannot certify the unobserved build");
+  has((await move(dir, "preview", original)).refused, "applied migration is unconfirmed", "a different build cannot overwrite the unresolved migration");
+  const prior = place(dir).lines.findLast((l: { id: string }) => l.id === now(dir, "preview").deploy)!;
+  const legacy = { ...prior, data: { ...prior.data, now: { ...now(dir, "preview"), state: "held" } } };
+  eq(ledger.nowOf(legacy)?.state, "unknown", "a legacy failed deploy cannot be accepted either");
   writeFileSync(hook, "#!/bin/sh\nexit 0\n");
-  eq((await accepts(dir)).end, "accepted", "the earlier build is still there");
+  eq([(await takesBack(dir)).end, await facts(dir, "preview")], ["held", migrated], "wait for confirmation of the earlier build");
+  eq([(await accepts(dir)).end, now(dir, "preview").commit, await facts(dir, "preview")],
+    ["accepted", original, before], "reverse the migration only after confirmation");
   eq([(await move(dir, "preview")).end, (await accepts(dir)).end], ["held", "accepted"], "the second build arrives now");
   await prov.rehearsalDatabase.run(dbOf(dir, "preview"), "web-preview", "insert into users (id, name) values (3, 'since')");
   eq((await takesBack(dir)).end, "held", "taken back");

@@ -610,6 +610,11 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
   const issue = databaseProblem(p, target, a.environment);
   if (issue) no(issue);
   const prior = baseStanding(lines, target.name, a.environment);
+  if (target.provider === "gitops" && prior?.state === "unknown" && prior.commit !== a.commit) {
+    const pending = lines.findLast(l => l.id === prior.deploy && l.kind === "deploy" && l.trusted);
+    if ((pending?.data["data"] as KeptStep | undefined)?.applied)
+      no("A GitOps deployment with an applied migration is unconfirmed. Reconcile the cluster and database before another build. Retry only the same build or request an authorized rollback.");
+  }
   const base = baseOf(lines, target, a.environment);
   const confirming = db && databaseStatus(p.lines, target, a.environment) === "baseline_required";
   if ((confirming && (!got.receipt || base !== a.commit || db.data["baseline_commit"] !== a.commit)) ||
@@ -926,7 +931,9 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       now = lost ? { commit: a.commit, state: "unknown", healthy: false, url: null } : { commit: a.commit, state: decision.action === "accept" ? "live" : "held", healthy: checks.health.status === "healthy" && !deployed.unseen, url: live };
       end = decision.action === "accept" ? "accepted" : "held";
     }
-    if (!deployed.ok && deployed.unsure && step?.applied) { // going back now could put the old schema under a build that still arrives
+    // A failed GitOps write cannot establish which build the cluster is running.
+    // Preserve applied migrations and require an explicit recovery before acceptance.
+    if (!deployed.ok && (deployed.unsure || target.provider === "gitops") && step?.applied) {
       say.push("no migration reversal ran because the new build may still arrive");
       now = { commit: a.commit, state: "unknown", healthy: false, url: null };
       end = "held";

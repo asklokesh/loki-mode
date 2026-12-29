@@ -225,6 +225,71 @@ await leg("O14 two environments of one target moved at once both arrive, and a p
     yes(readdirSync(join(dir, "gitops")).every((n) => !n.includes("plan")), `a plan leaves no folder: ${readdirSync(join(dir, "gitops")).join(", ")}`);
   }
 });
+await leg("O16 concurrent first writes to an empty branch preserve each environment", async () => {
+  const at = join(T, "first.git"), dir = fresh();
+  git(T, "init", "--quiet", "--bare", "-b", "main", at);
+  const t = gspec({ repo: at }), names = ["preview", "staging", "production"];
+  const got = await Promise.all(names.map(environment => gitopsDeploy.deploy(request(dir, t, { environment }))));
+  yes(got.every(g => g.ok && g.unseen), JSON.stringify(got));
+  for (const name of names) yes(git(at, "show", `main:apps/web/${name}/deployment.yaml`).includes(A), name);
+});
+await leg("O17 a missing commit ID cannot delete a branch and only one exact remote ref can confirm a cut push", async () => {
+  const real = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  const unexpected: string[] = [];
+  for (const mode of ["missing", "zero", "short", "old", "empty", "wrong-ref", "duplicate", "received"]) {
+    const at = teamRepo("ack-" + mode, d => writeFileSync(join(d, "README"), "initial\n"));
+    const before = git(at, "rev-parse", "main"), dir = fresh(), shim = join(dir, "git"), tries = join(dir, "tries");
+    // Never forward an invalid refspec, even to this throwaway repository.
+    writeFileSync(shim, `#!/usr/bin/env bash
+mode=${mode}
+if [ "$*" = "rev-parse HEAD" ]; then
+  case "$mode" in missing) exit 1 ;; zero) printf '%040d\\n' 0; exit 0 ;; short) echo 1234567; exit 0 ;; esac
+fi
+if [ "$1" = push ]; then
+  echo attempt >> "${tries}"
+  if [ "$mode" = received ]; then "${real}" "$@" >/dev/null || exit 2; fi
+  exit 1
+fi
+if [ "$1" = ls-remote ] && [ -f "${tries}" ]; then
+  sha=$("${real}" rev-parse HEAD)
+  case "$mode" in
+    empty) exit 0 ;;
+    wrong-ref) printf '%s\\trefs/heads/other\\n' "$sha"; exit 0 ;;
+    duplicate) printf '%s\\trefs/heads/main\\n' "$sha" "$sha"; exit 0 ;;
+  esac
+fi
+exec "${real}" "$@"
+`, { mode: 0o755 });
+    const result = await gitopsDeploy.deploy(request(dir, gspec({ repo: at }), { env: { ...process.env, PATH: `${dir}:${process.env["PATH"]}` } }));
+    const count = existsSync(tries) ? readFileSync(tries, "utf8").trim().split("\n").length : 0;
+    if (mode === "received") {
+      if (!result.ok || !result.unseen || count !== 1 || !git(at, "show", "main:apps/web/staging/deployment.yaml").includes(A)) unexpected.push(mode);
+    } else {
+      const attempted = !["missing", "zero", "short"].includes(mode);
+      if (result.ok || !!result.unsure !== attempted || count !== Number(attempted) || git(at, "rev-parse", "main") !== before) unexpected.push(mode);
+    }
+  }
+  eq(unexpected, [], "push outcomes");
+});
+await leg("O18 a competing writer to the same GitOps path is never overwritten by retry", async () => {
+  const at = teamRepo("collision", d => writeFileSync(join(d, "README"), "initial\n"));
+  const seed = join(T, "collision-seed"), path = "apps/web/staging", dir = fresh();
+  mkdirSync(join(seed, path), { recursive: true });
+  writeFileSync(join(seed, path, "deployment.yaml"), '{"metadata":{"labels":{"app.kubernetes.io/managed-by":"loki"}}}\n');
+  git(seed, "add", "--", path);
+  git(seed, "commit", "--quiet", "-m", "competing rollout");
+  const real = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(dir, "git"), `#!/usr/bin/env bash
+if [ "$1" = push ] && [ ! -e "${dir}/moved" ]; then
+  "${real}" -C "${seed}" push --quiet origin HEAD:main || exit 2
+  touch "${dir}/moved"
+fi
+exec "${real}" "$@"
+`, { mode: 0o755 });
+  const result = await gitopsDeploy.rollback(request(dir, gspec({ repo: at }), { env: { ...process.env, PATH: `${dir}:${process.env["PATH"]}` } }));
+  yes(!result.ok && result.unsure && existsSync(join(dir, "moved")), JSON.stringify(result));
+  eq(git(at, "rev-parse", "main"), git(seed, "rev-parse", "HEAD"), "the competing writer still owns this path");
+});
 await leg("O15 the name and email git has for the app's own repository are enough, and a plan says when there is none", async () => {
   const empty = join(T, "no-identity"), repo = join(T, "own-identity");
   mkdirSync(repo, { recursive: true });

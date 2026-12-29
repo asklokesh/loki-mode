@@ -5,6 +5,13 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.111.1 - Keep uncertain GitOps changes on hold
+
+### Deployment recovery
+
+- After a failed GitOps push with an applied migration, Loki preserves the data and refuses to accept an unconfirmed build. Check the running revision before retrying the same build or requesting rollback. Confirm recovery before accepting a rollback that can reverse a migration.
+- GitOps checks the commit before pushing and stops on conflicting or unconfirmed updates. A confirmed push still needs a separate check of the running workload.
+
 ## v13.111.0 - Inspect a project and run workers independently of the Hub
 
 ### Get started and plan a change
