@@ -18,31 +18,48 @@ export function inContainer(env: NodeJS.ProcessEnv, exists: (p: string) => boole
   return exists("/.dockerenv") || exists("/run/.containerenv");
 }
 
-/** Start time of a live process as the OS reports it (`ps lstart`, C locale), or null when the pid is not alive. */
-export function processStartTime(pid: number): string | null {
+/** Start time of a live process as the OS reports it (`ps lstart`, C locale), or null if unavailable or the pid is gone. */
+export function processStartTime(pid: number, zone?: "UTC"): string | null {
   if (!Number.isInteger(pid) || pid <= 1) return null;
   try {
-    const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"] });
+    const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", timeout: 5000, env: { ...process.env, LC_ALL: "C", ...(zone ? { TZ: zone } : {}) }, stdio: ["ignore", "pipe", "ignore"] });
     return out.trim().replace(/\s+/g, " ") || null;
   } catch { return null; }
 }
+
+/** Only a certain answer: the kernel says no such process. EPERM or any other error is not "gone". */
+export const pidGone = (pid: number): boolean => { try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; } };
+
+// Missing process information cannot authorize a stop or establish that the folder is free.
+const ownerStart = (pid: number): string | null =>
+  processStartTime(pid) ?? (Number.isInteger(pid) && pid > 1 && !pidGone(pid) ? "unknown" : null);
+const recordAlive = (r: RunPid | null): boolean => {
+  if (!r) return false;
+  const start = ownerStart(r.pid);
+  return start !== null && (start === "unknown" || r.start === "unknown" || start === r.start);
+};
 
 /** Writes run.pid atomically (0600) and returns a remover that only deletes a file this process wrote. Never throws. */
 export function writeRunPid(runDir: string, runId: string, pid: number = process.pid, argv: string[] = process.argv, folder?: string): () => void {
   const path = runPidPath(runDir);
   if (folder) claimFolder(folder, runId, { pid, argv, refuse: false }); // the one-run-per-folder record (an owner already holds it when main() claimed first); never refuses here, resume reaches this line too
   try {
-    const start = processStartTime(pid);
+    const start = ownerStart(pid);
     if (start) {
       const tmp = `${path}.${process.pid}.tmp`;
       writeFileSync(tmp, JSON.stringify({ pid, start, argv, run_id: runId } satisfies RunPid) + "\n", { mode: 0o600 });
       chmodSync(tmp, 0o600);
+      const written = statSync(tmp);
       renameSync(tmp, path);
+      return () => {
+        try {
+          const current = statSync(path);
+          if (current.dev === written.dev && current.ino === written.ino && current.birthtimeMs === written.birthtimeMs) rmSync(path, { force: true });
+        } catch { /* gone */ }
+      };
     }
   } catch { /* best effort: a missing run.pid only means Stop is unavailable */ }
-  return () => {
-    try { if ((JSON.parse(readFileSync(path, "utf8")) as { pid?: number }).pid === pid) rmSync(path, { force: true }); } catch { /* gone */ }
-  };
+  return () => {};
 }
 
 export function readRunPid(runDir: string): RunPid | null {
@@ -54,21 +71,21 @@ export function readRunPid(runDir: string): RunPid | null {
 }
 
 /** All three checks must hold: the file belongs to this run, the pid is alive, and its live start time equals the recorded one. */
-export function verifyRunPid(runDir: string, runId: string, startOf: (pid: number) => string | null = processStartTime): Verified {
+export function verifyRunPid(runDir: string, runId: string, startOf: (pid: number) => string | null = processStartTime, expected?: Pick<RunPid, "pid" | "start">): Verified {
   const rec = readRunPid(runDir);
   if (!rec) return { ok: false, reason: "no run.pid for this run (it is not running, or it was started before run control existed)" };
   if (rec.run_id !== runId) return { ok: false, reason: "run.pid belongs to a different run" };
+  if (expected && (rec.pid !== expected.pid || rec.start !== expected.start)) return { ok: false, reason: "run.pid does not match the issue lease" };
   if (rec.pid === process.pid) return { ok: false, reason: "refusing to signal the calling process" };
   const live = startOf(rec.pid);
-  if (live === null) return { ok: false, reason: "the recorded process is no longer running (stale run.pid)" };
+  if (live === null || rec.start === "unknown") return { ok: false, reason: "cannot verify the recorded process start time (missing process or unavailable process information)" };
   if (live !== rec.start) return { ok: false, reason: "the pid now belongs to a different process (start time differs)" };
   return { ok: true, pid: rec.pid };
 }
 
-/** RECOVERY: a recorded supervisor that is still alive (same pid and start time) owns the run. */
+/** RECOVERY: keep the run occupied until the supervisor is known to be gone or its pid reused. */
 export function runOwnerAlive(runDir: string): boolean {
-  const rec = readRunPid(runDir);
-  return rec !== null && processStartTime(rec.pid) === rec.start;
+  return recordAlive(readRunPid(runDir));
 }
 
 // Cancellation (docs/cost-controls.md): every provider child is spawned by createSessionRunner, so one registry covers all providers.
@@ -110,15 +127,14 @@ const readRecord = (path: string): RunPid | null => {
     return Number.isInteger(j.pid) && (j.pid as number) > 1 && typeof j.start === "string" && typeof j.run_id === "string" ? { pid: j.pid as number, start: j.start, argv: Array.isArray(j.argv) ? j.argv.map(String) : [], run_id: j.run_id } : null;
   } catch { return null; }
 };
-const recordAlive = (r: RunPid | null): boolean => r !== null && processStartTime(r.pid) === r.start;
 const sleepMs = (ms: number): void => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch { /* no wait available: the retry loop just spins */ } };
 /** Takes the folder record, or says who holds it. `refuse: false` records when free but never reports a live holder as a refusal. Never throws. */
 export function claimFolder(repoDir: string, runId: string, o: { env?: NodeJS.ProcessEnv; pid?: number; argv?: string[]; refuse?: boolean } = {}): FolderClaim {
   const env = o.env ?? process.env, pid = o.pid ?? process.pid, path = folderLockPath(repoDir), refuse = o.refuse !== false;
   if (!runLockOn(env)) return { ok: true, mode: "off" };
   try {
-    const start = processStartTime(pid);
-    if (!start) return { ok: true, mode: "off" }; // cannot tell this process from another: record nothing, block nothing
+    const start = ownerStart(pid);
+    if (!start) return { ok: true, mode: "off" };
     mkdirSync(join(repoDir, ".loki"), { recursive: true });
     const body = JSON.stringify({ pid, start, argv: o.argv ?? process.argv, run_id: runId } satisfies RunPid) + "\n";
     const take = (): FolderClaim | null => { try { writeFileSync(path, body, { flag: "wx", mode: 0o600 }); const rm = (): void => { try { if (readRecord(path)?.pid === pid) rmSync(path, { force: true }); } catch { /* gone */ } }; process.once("exit", rm); return { ok: true, mode: "taken" }; } catch (e) { if ((e as NodeJS.ErrnoException).code === "EEXIST") return null; throw e; } };
@@ -148,7 +164,7 @@ export function adoptFolder(repoDir: string, runId: string, pid: number = proces
   const path = folderLockPath(repoDir), rec = readRecord(path);
   if (rec && rec.run_id === runId && rec.pid !== pid) {
     try {
-      const start = processStartTime(pid); if (!start) return;
+      const start = ownerStart(pid); if (!start) return;
       const tmp = `${path}.${pid}.tmp`; writeFileSync(tmp, JSON.stringify({ pid, start, argv: process.argv, run_id: runId } satisfies RunPid) + "\n", { mode: 0o600 }); renameSync(tmp, path);
       process.once("exit", () => { try { if (readRecord(path)?.pid === pid) rmSync(path, { force: true }); } catch { /* gone */ } });
     } catch { /* best effort */ }

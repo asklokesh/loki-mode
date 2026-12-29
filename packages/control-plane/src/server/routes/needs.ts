@@ -14,7 +14,7 @@ import { statSync } from "node:fs";
 import { DISPLAY_READY, NEEDS_YES, NO_MODEL } from "../../../../../loki-ts/src/engine10/hold_labels.ts";
 import type { QuestionCard } from "../../../../../loki-ts/src/engine10/events.ts";
 import { readShip, shipFile, standings, type ReadLine } from "../../../../../loki-ts/src/ship/ledger.ts";
-import { NOT_ALL_BACK, readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
+import { NOT_ALL_BACK, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, personArms, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { canWrite, openPrItems, openReviewComments, seenOnThisMachine } from "../../../../../loki-ts/src/util/pr_lessons.ts";
@@ -41,7 +41,7 @@ import { stationHold } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 import type { GoalView } from "./programs.ts";
 import type { QueueEnd } from "./queue.ts";
-import { batchDigest, batchHold, deliveryFor, deliveryRole, repositories, signsAs, withRepairs } from "./ship.ts";
+import { batchDigest, batchHold, deliveryFor, deliveryRole, mergeProof, repositories, signsAs, withRepairs } from "./ship.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { createHash } from "node:crypto";
 import { modelEndpoint } from "../../../../../loki-ts/src/runner/providers.ts";
@@ -258,7 +258,14 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
     as !== null && approvers.includes(as) ? null : approvers.length ? `The yes to production comes from ${approvers.join(" or ")}.` : "Nobody is named to say yes to production yet. Add a person under production.approvers in .loki/policies.json.";
   const base = { repo, link: `#repo/${encodeURIComponent(repo)}/delivery`, run: null, question: null, items: [], goal: null, lines: null, odd: null, steps: [], app: null, risk: null };
   const act = (a: Pick<NeedAction, "id" | "label" | "primary" | "path" | "body"> & Partial<NeedAction>): NeedAction => ({ method: "POST", ask: [], confirm: null, instead: null, ...a });
-  const batches = v.batches.map((b): Need => ({
+  const hold = v.hold ?? (v.unreadable ? { kind: "unreadable" as const, change: null, say: UNREADABLE_DELIVERIES } : null);
+  const held = hold ? v.changes.find(c => c.change === hold.change) : undefined;
+  const review: Need[] = hold ? [{
+    ...base, id: `delivery:review:${repo}`, kind: "hold", actions: [], at: held?.steps.at(-1)?.at ?? null, pr_url: held?.pr_url ?? null,
+    title: hold.kind === "cancellation" ? "Confirm merge cancellation" : hold.kind === "unreadable" ? "Delivery history needs review" : "Review delivery before release",
+    why: held ? `${named([held.change])}. ${hold.say}` : hold.say,
+  }] : [];
+  const batches = (hold ? [] : v.batches).map((b): Need => ({
     ...base, id: `delivery:${repo}:${b.target}:${b.commit}`, kind: "approval", at: since(b.changes), pr_url: null,
     title: b.rehearsal ? `Staging rehearsal passed for ${b.target}` : b.changes.length === 1 ? "1 change is healthy on staging" : `${b.changes.length} changes are healthy on staging`,
     why: `${b.rehearsal ? "Rehearse production locally?" : b.changes.length === 1 ? "Put it live?" : "Put them live?"} ${named(b.changes)}. Target ${b.target}, build ${b.commit.slice(0, 12)}.`,
@@ -269,17 +276,17 @@ export function needsOfDelivery(repo: string, v: Omit<DeliveryAsks, "taken_back"
   const taken = v.taken_back.filter((t) => !t.answered).map((t): Need => ({
     ...base, id: `delivery:taken:${repo}:${t.change}`, kind: "hold", title: `${t.say.startsWith(NOT_ALL_BACK) ? "Not taken back" : "Taken back"}: ${named([t.change])}`, why: `A journey failed on the live app after this change. ${t.say}${t.repair ? ` ${t.repair.say}` : ""}`, at: t.at, pr_url: t.pr_url,
     actions: [
-      ...(t.can_repair === true ? [act({ id: "repair", label: "Start a repair", primary: !t.revert_url, path: "/v1/ship/delivery/repair", body: { repo, change: t.change }, confirm: "Loki starts one piece of work that looks for the cause and proposes a fix as a new pull request. It costs one run." })] : []),
+      ...(!hold && t.can_repair === true ? [act({ id: "repair", label: "Start a repair", primary: !t.revert_url, path: "/v1/ship/delivery/repair", body: { repo, change: t.change }, confirm: "Loki starts one piece of work that looks for the cause and proposes a fix as a new pull request. It costs one run." })] : []),
       ...(t.revert_url ? [act({ id: "open_pr", label: "Open the revert", primary: true, method: "LINK", path: t.revert_url, body: null })] : []),
       act({ id: "wrong_call", label: "This was a wrong call", primary: false, path: "/v1/ship/delivery/wrong-call", body: { repo, change: t.change } }),
-      ...(v.can.includes("on") ? [act({ id: "on", label: "Turn delivery on", primary: false, path: "/v1/ship/delivery/on", body: { repo }, confirm: "Delivery goes on for every target, with no money limit and no end date. To set them, turn it on from the repository page." })] : []),
+      ...(!hold && v.can.includes("on") ? [act({ id: "on", label: "Turn delivery on", primary: false, path: "/v1/ship/delivery/on", body: { repo }, confirm: "Delivery goes on for every target, with no money limit and no end date. To set them, turn it on from the repository page." })] : []),
     ],
   }));
   const failing = v.failing.map((f): Need => ({
     ...base, id: `delivery:failing:${repo}:${f.change}`, kind: "hold", title: `A journey fails on the live app: ${named([f.change])}`, why: f.say, at: f.at, pr_url: f.pr_url,
     actions: f.step === null ? [] : [act({ id: "take_back", label: "Take this change back", primary: true, path: "/v1/ship/delivery/undo", body: { repo, change: f.change, step: f.step }, confirm: "This takes the change off production." })],
   }));
-  return [...failing, ...taken, ...batches];
+  return [...failing, ...review, ...taken, ...batches];
 }
 /** Letting a kind merge alone is an administrator's (routes/improve.ts), and a person's: never an agent's or a service's. */
 const mayAllowAlone = (): boolean => { const a = currentActor(); return !a || a.kind === "owner" || (!isAgentActor(a) && a.kind === "user" && a.scopes.includes("work:start") && a.scopes.includes("org:admin")); };
@@ -340,7 +347,8 @@ async function readDeliveries(ctx: RouteCtx): Promise<void> {
     try {
       for (const change of personArms(recordDir(key)).keys()) armed.add(`${key.split("/").slice(1).join("/")}#${change}`.toLowerCase());
       // a repository that delivery never touched has no record, and no card
-      if (readRecords(recordDir(key)).length) out.push({ repo: key.split("/").slice(1).join("/"), view: deliveryAsks(dir) });
+      const rows = readRecords(recordDir(key));
+      if (rows.length || rows.unreadable) out.push({ repo: key.split("/").slice(1).join("/"), view: deliveryAsks(dir) });
     } catch (e) {
       process.stderr.write(`loki-control: delivery of ${key} not read: ${e instanceof Error ? e.message : String(e)}\n`);
     }
@@ -433,6 +441,7 @@ export const groupOfPiece = (r: Pick<IndexRow, "harm" | "waitingOn">): NeedGroup
 export function groupOfNeed(n: Need): NeedGroup {
   if (n.kind === "question") return "questions";
   if (n.id.startsWith("job:")) return "stopped";
+  if (n.id.startsWith("delivery:review:")) return "review";
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "harm" : "yes";
   if (n.id.startsWith("hole:")) return n.kind === "hold" ? "harm" : "yes";
   if (n.id.startsWith("goal:")) return n.kind === "hold" && !n.id.endsWith(":plan") ? "stopped" : "yes";
@@ -461,6 +470,8 @@ function shortOfRow(r: IndexRow, sig: SigState, missing?: string | null): string
 /** Why a card that is not a piece of work waits, in a few words. */
 function shortOfNeed(n: Need, now: number, due: string | null): string {
   if (n.id.startsWith("deploy:")) return "build waits for your yes";
+  if (n.id.startsWith("delivery:review:")) return "delivery needs review";
+  if (n.id.startsWith("delivery:failing:")) return "a live check failed";
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "a change was taken back" : "changes wait to go live";
   if (n.id.startsWith("watch:")) return "paused by the watch";
   if (n.id.startsWith("job:")) return "a recurring job needs a look";
@@ -647,12 +658,15 @@ function mergeOne(ctx: RouteCtx, x: ReturnType<typeof listWork>["work"][number],
   const repo = x.origin_repo.split("/").slice(-2).join("/"), number = /\/(\d{1,9})$/.exec(x.pr.url)?.[1];
   if (number && armedByPerson.get(ctx.db)?.has(`${repo}#${number}`.toLowerCase())) return { id: "unmerge_one", label: "Take back the merge", primary: false, method: "POST", path: "/v1/ship/delivery/unmerge", body: { repo, change: row.changeId }, ask: [], confirm: null, instead: null };
   if (held || row.state !== "ready" || row.harm || row.proofTotal < 1 || x.trust === "not_trusted") return null;
-  const sqlite = ctx.sqlite ?? ctx.db.$client, range = rangeOfRun(sqlite, x.latest.source_id, x.latest.run_id);
-  const head = range?.head ?? "";
-  if (range && tipOf(sqlite, orgNow(ctx), row.changeId, range).head !== head) return null; // the branch was updated after the run, so its proof is of another commit
+  const proof = mergeProof(ctx, x.latest.source_id, x.latest.run_id);
+  if (!number || !proof) return null;
+  const { head, target } = proof.sealed;
+  if (tipOf(ctx.sqlite ?? ctx.db.$client, row.orgId ?? orgNow(ctx), row.changeId, { base: target.sha, head }).head !== head) return null;
   const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, x.pr.url)).get()?.head;
   if (!/^[0-9a-f]{40}$/.test(head) || (read && read !== head)) return null;
-  return { id: "merge_one", label: "Merge it when the rules pass", primary: false, method: "POST", path: "/v1/ship/delivery/merge", body: { repo, change: row.changeId, head }, ask: [], confirm: "The code host merges this pull request as soon as the rules of the branch pass. A branch with no rules merges at once. You can take this back until it merges.", instead: null };
+  return { id: "merge_one", label: "Merge it when the rules pass", primary: false, method: "POST", path: "/v1/ship/delivery/merge",
+    body: { repo, change: row.changeId, head, receipt: proof.receipt, target: target.branch, target_sha: target.sha }, ask: [],
+    confirm: `Merge ${repo}#${number} at ${head.slice(0, 12)} into ${target.branch} at ${target.sha.slice(0, 12)} when the branch rules pass? A branch with no rules merges at once. You can take this back until it merges.`, instead: null };
 }
 
 const KIND_WORDS: Readonly<Record<Category, string>> = { docs: "documentation", tests: "test", dependencies: "dependency", schema: "data", "user-interface": "interface", code: "code" };

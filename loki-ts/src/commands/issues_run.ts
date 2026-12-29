@@ -17,7 +17,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { homedir, hostname as osHostname, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { proofFreeBody, proofWords, withheldFile } from "../util/withheld.ts";
-import { createInterface } from "node:readline"; import { createHash } from "node:crypto";
+import { createInterface } from "node:readline"; import { createHash, randomUUID } from "node:crypto";
 import { MAX_PARALLEL, makeDefaultRunner, normalizeRef, queueAdd, queueRun, type ItemResult, type QueueDeps, type RunOpts, type RunResult } from "./queue.ts";
 import { labelWords, partialCostText, publishableNote } from "../engine10/output.ts";
 import { estimateFor, startText, type EstimateResult } from "../runner/router/cost_preview.ts";
@@ -32,8 +32,8 @@ import { escapeRegex } from "../util/regex_escape.ts";
 import { fetchIssue } from "../engine10/fetch_issue.ts"; import { readEvents } from "../engine10/events.ts"; import { asksPerson, causeOfLine, checkCommand, DISPLAY_READY, holdItemId, LABELS, plainHold, readReceiptJson } from "../engine10/hold_labels.ts"; import type { EventEnvelope, WorkStepData } from "../engine10/types.ts"; import { actorOf } from "../util/run_identity.ts";
 import { findInterrupted, readPublished, resumePoint } from "../util/run_outputs.ts"; import { stopRunNow, writeRunControl } from "../util/run_control.ts";
 import { askedSha, CONTINUE_HEAD, editedSince, emptyWork, leaseClaim, isUnrun, LEFT_HEAD, loadWorkRecord, movedOn, nextStep, saveWorkRecord, spentSay, codeItems, workItems, workOf, workRefOf, workRefOfRun, type NextStep, type WorkAttempt, type WorkClaim, type WorkPr, type WorkRecord, type WorkRef } from "../util/work_record.ts"; import type { GhClient } from "../util/pr_lessons.ts";
-import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, otherLiveRuns, parseRemote, recordDir, releaseLease, repoId, repoRecord, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
-import { rawHostId } from "../util/outbox.ts"; import { writeRunPid } from "../util/run_pid.ts";
+import { appendRun, beatLease, copyTree, ensureRecordTree, LEASE_TTL_MS, listRuns, localLeaseHost, otherLiveRuns, parseRemote, readLease, recordDir, releaseLease, repoId, repoRecord, sameWorker, takeLease, updateIssue, withMirrorLock, type IssueRecord, type Lease, type RunEnd } from "../util/repo_record.ts";
+import { rawHostId } from "../util/outbox.ts"; import { readRunPid, writeRunPid } from "../util/run_pid.ts";
 import { sourceId as shipSourceId } from "../../../packages/control-plane/src/shipper/ship.ts";
 import { answered, PASS_STOPPED, credArgs, ensureMirror, gitSh, originDefault } from "./issues_watch.ts";
 import { ghHost, GITHUB, hostUrl, pageRe, slugOnHost } from "../util/code_host.ts";
@@ -722,27 +722,29 @@ export const CLAIM_BEAT_MS = 3 * 60_000;
 /** A run handed to a runner keeps its issue while it waits to be taken: nobody writes its claim again until then, so it is held this long and not
  *  LEASE_TTL_MS. The runner writes the claim as its own when it goes on with the run. */
 export const HANDED_TTL_MS = 24 * 3600_000;
-export interface ClaimRef { tip: string; run: string; who: string; machine: string; at: string; handed?: true }
-const claimText = (n: number, runId: string, who: string | null, handed = false): string => `Loki is working on issue #${n}\n\nRun: ${runId}\nWho: ${(who ?? "unknown").replace(/[\r\n]+/g, " ")}\nMachine: ${machineId()}${handed ? "\nHanded: to a runner" : ""}`;
+export interface ClaimRef { tip: string; run: string; who: string; machine: string; at: string; acquisition?: string; handed?: true }
+const claimText = (n: number, runId: string, who: string | null, acquisition: string, handed = false): string => `Loki is working on issue #${n}\n\nRun: ${runId}\nWho: ${(who ?? "unknown").replace(/[\r\n]+/g, " ")}\nMachine: ${machineId()}\nAcquisition: ${acquisition}${handed ? "\nHanded: to a runner" : ""}`;
 /** The claim on an issue as origin has it now; null when there is none. */
 export function readClaimRef(n: number, sh: ClaimSh): ClaimRef | { error: string } | null {
   const r = sh(["claim-read", String(n)]), v = (k: string): string => new RegExp(`^${k}: (.*)$`, "m").exec(r.stdout)?.[1]?.trim() ?? "unknown", t = /^tip ([0-9a-f]{40,64}) (\d+)$/m.exec(r.stdout);
   if (r.status !== 0) return { error: shWhy(r) };
-  return t ? { tip: t[1]!, run: v("Run"), who: v("Who"), machine: v("Machine"), at: new Date(Number(t[2]) * 1000).toISOString(), ...(v("Handed") === "unknown" ? {} : { handed: true as const }) } : null;
+  if (!t) return r.stdout.trim() === "absent" ? null : { error: "unrecognized claim response" };
+  const acquisition = v("Acquisition");
+  return { tip: t[1]!, ...(acquisition !== "unknown" ? { acquisition } : {}), run: v("Run"), who: v("Who"), machine: v("Machine"), at: new Date(Number(t[2]) * 1000).toISOString(), ...(v("Handed") === "unknown" ? {} : { handed: true as const }) };
 }
 const asClaim = (c: ClaimRef, now: Date): WorkClaim => ({ run_id: c.run, host_id: c.machine, where: c.handed ? `${c.who}, waiting for a runner` : `${c.who}, on ${c.machine === machineId() ? "this" : "another"} machine`, heartbeat_at: c.at, live: now.getTime() - Date.parse(c.at) < (c.handed ? HANDED_TTL_MS : LEASE_TTL_MS) });
-export type ClaimTaken = { kind: "claimed"; tip: string } | { kind: "held"; claim: WorkClaim } | { kind: "open"; why: string } | { kind: "failed"; why: string };
+export type ClaimTaken = { kind: "claimed"; tip: string; acquisition: string } | { kind: "held"; claim: WorkClaim } | { kind: "open"; why: string } | { kind: "failed"; why: string };
 /** Takes the claim for a run. leaseHeld: this process holds the machine's lease on the issue, so another claim from this machine is a dead run's.
  *  open: the user cannot write to origin, so the work goes to their own fork and nobody here can be held off. */
 export function takeClaim(o: { issue: number; runId: string; who: string | null; sh: ClaimSh; leaseHeld: boolean; now?: Date; handed?: boolean }): ClaimTaken {
-  const now = o.now ?? new Date(), text = claimText(o.issue, o.runId, o.who, o.handed); let lease = "create";
+  const now = o.now ?? new Date(), acquisition = randomUUID(), text = claimText(o.issue, o.runId, o.who, acquisition, o.handed); let lease = "create";
   for (let i = 0; i < 2; i++) {
-    const r = o.sh(["claim", String(o.issue), lease, text]), tip = landedOf(r); if (tip) return { kind: "claimed", tip };
+    const r = o.sh(["claim", String(o.issue), lease, text]), tip = landedOf(r); if (tip) return { kind: "claimed", tip, acquisition };
     if (r.status === 5) return { kind: "open", why: shWhy(r) };
     if (r.status !== 6) return { kind: "failed", why: shWhy(r) };
     const c = readClaimRef(o.issue, o.sh); if (c && "error" in c) return { kind: "failed", why: c.error };
     if (!c) { lease = "create"; continue; } // released in between
-    const claim = asClaim(c, now); if (c.run !== o.runId && claim.live && !(o.leaseHeld && c.machine === machineId() && !c.handed)) return { kind: "held", claim };
+    const claim = asClaim(c, now); if (claim.live && !(c.handed && c.run === o.runId && !o.handed) && !(o.leaseHeld && c.machine === machineId() && !c.handed)) return { kind: "held", claim };
     lease = c.tip;
   }
   return { kind: "failed", why: "the claim kept changing while it was taken" };
@@ -770,13 +772,13 @@ export function claimForRunner(o: { repoDir: string; runDir: string; runId: stri
   }
 }
 /** Removes this run's claim, also when a heartbeat landed after the last one seen. Another run's claim is left alone. */
-export function dropClaim(n: number, runId: string, tip: string, sh: ClaimSh): void {
-  if (sh(["claim-drop", String(n), tip]).status !== 6) return;
-  const c = readClaimRef(n, sh); if (c && !("error" in c) && c.run === runId) sh(["claim-drop", String(n), c.tip]);
+export function dropClaim(n: number, runId: string, tip: string, sh: ClaimSh, acquisition?: string): void {
+  if (sh(["claim-drop", String(n), tip]).status !== 6 || !acquisition) return;
+  const c = readClaimRef(n, sh); if (c && !("error" in c) && c.run === runId && c.acquisition === acquisition && c.machine === machineId() && !c.handed) sh(["claim-drop", String(n), c.tip]);
 }
 /** The heartbeat of a held claim: one push each beat(), never overlapping, never blocking the run. A push that fails is tried again at the next beat; only
  *  a claim that is gone or another run's calls lost. */
-export function claimKeeper(o: { issue: number; runId: string; tip: string; text: string; repoDir: string; origin: string; env: NodeJS.ProcessEnv; lost: () => void }): { beat(): void; held(): boolean; drop(): void } {
+export function claimKeeper(o: { issue: number; runId: string; tip: string; acquisition: string; text: string; repoDir: string; origin: string; env: NodeJS.ProcessEnv; lost: () => void }): { beat(): void; held(): boolean; drop(): void } {
   let tip = o.tip, busy = false, gone = false; const sh = claimSh(o.repoDir, o.origin, { env: o.env, timeoutMs: 20_000 }), argv = (): string[] => ["claim", String(o.issue), tip, o.text];
   const read = (r: ReturnType<ClaimSh>): void => { const t = landedOf(r); if (t) tip = t; else if (r.status === 6 && !gone) { gone = true; o.lost(); } };
   return {
@@ -785,8 +787,18 @@ export function claimKeeper(o: { issue: number; runId: string; tip: string; text
       const c = spawn("bash", [claimArgv({}), ...argv()], { cwd: o.repoDir, env: { ...o.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: o.origin }, stdio: ["ignore", "pipe", "ignore"], timeout: 60_000 }); let out = "";
       c.stdout!.on("data", (x) => { out += String(x); }); c.on("error", () => { busy = false; }); c.on("close", (status) => { busy = false; read({ status, stdout: out, stderr: "" }); }); c.unref();
     },
-    held: () => { if (!gone && !busy) read(sh(argv())); return !gone; }, // asked once more right before the pull request
-    drop: () => { if (!gone) dropClaim(o.issue, o.runId, tip, sh); },
+    held: () => {
+      if (gone) return false;
+      // A heartbeat in flight is not confirmation. Read without racing it with a second write.
+      if (busy) {
+        const c = readClaimRef(o.issue, sh);
+        return !!c && !("error" in c) && c.run === o.runId && c.machine === machineId() && c.acquisition === o.acquisition && !c.handed;
+      }
+      const r = sh(argv());
+      read(r);
+      return landedOf(r) !== null;
+    },
+    drop: () => { if (!gone) dropClaim(o.issue, o.runId, tip, sh, o.acquisition); gone = true; },
   };
 }
 
@@ -961,17 +973,42 @@ export async function runClaim(args: readonly string[], o: { waitMs?: number /* 
   if (ti < 0 || !Number.isInteger(n)) { out(CLAIM_USAGE); return 2; }
   const c = readClaimRef(n, sh);
   if (c && "error" in c) { out(`loki claim: could not read the claim of issue #${n} (${c.error}). Next: gh auth status\n`); return 1; }
-  const w = holder(n, c), mine = here(n); if (!w) { out(`Nobody is working on issue #${n}. Next: ${next}\n`); return 0; }
+  const liveLease = (): Lease | null => {
+    const l = record ? readLease(record, n) : null;
+    return l?.live ? l.lease : null;
+  };
+  const mine = liveLease();
+  const w = c ? asClaim(c, new Date()) : mine && { run_id: mine.run_id, where: `this machine, in ${mine.run_dir}`, host_id: mine.host_id, heartbeat_at: mine.heartbeat_at, live: true };
+  if (!w) { out(`Nobody is working on issue #${n}. Next: ${next}\n`); return 0; }
+  const changed = (): number => { out(`Issue #${n} changed or its owner could not be confirmed. Check again with loki claim list.\n`); return 1; };
+  if (mine && (!localLeaseHost(mine.host_id) || (c && (c.handed || c.machine !== machineId() || c.run !== mine.run_id)))) return changed();
   out(`${say(n, w)}\n`);
   const q = `Take issue #${n}? ${mine ? "That run is stopped now and its work is kept." : "That run opens no pull request and stops at its next step."} [y/N] `, yes = args.includes("--yes") || (o.ask ? await o.ask(q) : process.stdin.isTTY ? await askYesNo(q) : false);
   if (!yes) { out("loki claim: not taken (confirm with --yes when there is no terminal)\n"); return 1; }
+  // A resume reuses both the run id and folder. Never follow a new process or claim after a prompt.
+  const sameOwner = (l: Lease | null): boolean => !!mine && !!l && sameWorker(mine, l);
   if (mine) {
-    if (!stopRunNow(mine.where, mine.run_id).ok) try { writeRunControl(mine.where, "cancel"); } catch { /* it loses its claim below all the same */ }
-    for (const until = Date.now() + (o.waitMs ?? 60_000); here(n)?.run_id === mine.run_id && Date.now() < until;) await new Promise((r) => setTimeout(r, 200));
+    const before = readClaimRef(n, sh);
+    if ((before && "error" in before) || before?.tip !== c?.tip || !sameOwner(liveLease())) return changed();
+    const stopped = stopRunNow(mine.run_dir, mine.run_id, undefined, { pid: mine.pid, start: mine.pid_start });
+    if (!stopped.ok) { out(`loki claim: not taken (${stopped.reason}). Check again with loki claim list.\n`); return 1; }
+    const until = Date.now() + (o.waitMs ?? 60_000);
+    while (sameOwner(liveLease()) && Date.now() < until) await new Promise((r) => setTimeout(r, 200));
   }
-  const left = mine && c ? readClaimRef(n, sh) : c, r = left && !("error" in left) && left.run === c!.run ? sh(["claim-drop", String(n), left.tip]) : null; // only the claim that was shown; a run that ended took its own away
-  if (r && r.status !== 0) { out(r.status === 6 ? `Issue #${n} changed while you looked, so it was not taken. Next: loki claim list\n` : `loki claim: not taken (${shWhy(r)})\n`); return 1; }
-  if (here(n)) { out(`Run ${here(n)!.run_id} was asked to stop and is still running in ${here(n)!.where}, so issue #${n} is not free yet. Next: loki claim list, and start once it is gone from there\n`); return 1; }
+  const left = mine ? readClaimRef(n, sh) : c;
+  if (left && ("error" in left || left.tip !== c?.tip)) return changed();
+  const current = liveLease();
+  if (current) {
+    if (!sameOwner(current)) return changed();
+    out(`Run ${current.run_id} was asked to stop and is still running in ${current.run_dir}, so issue #${n} is not free yet. Next: loki claim list, and start once it is gone from there\n`);
+    return 1;
+  }
+  if (left) {
+    const r = sh(["claim-drop", String(n), left.tip]);
+    if (r.status === 6) return changed();
+    if (r.status !== 0) { out(`loki claim: not taken (${shWhy(r)})\n`); return 1; }
+  }
+  if (liveLease()) return changed();
   out(`Issue #${n} is free. Next: ${next}\n`); return 0;
 }
 
@@ -1991,30 +2028,55 @@ export function recordSession(o: { repoDir: string; runId: string; runDir: strin
   let rec: ReturnType<typeof repoRecord>;
   try { rec = repoRecord(o.repoDir, { env: recordEnv(o.isIssue, env) }); } catch (e) { return o.claim && o.isIssue ? { refused: `Loki's record of this repository could not be written (${e instanceof Error ? e.message.split("\n")[0] : String(e)}), so nothing was started` } : null; }
   const record = rec.dir, n = o.isIssue ? issueOfRecord(o.task, rec.record) : null;
-  let held = false, started = false, note: string | null = null, beat: ReturnType<typeof setInterval> | null = null, claim: ReturnType<typeof claimKeeper> | null = null;
+  let started = false, note: string | null = null, beat: ReturnType<typeof setInterval> | null = null, claim: ReturnType<typeof claimKeeper> | null = null;
+  let original: Lease | null = null, released = false;
+  const ownsLease = (): boolean => {
+    if (released) return false;
+    if (!original || n === null) return true;
+    const l = readLease(record, n);
+    return !!l?.live && sameWorker(original, l.lease);
+  };
   const refuse = (c: WorkClaim): { refused: string } => ({ refused: nextStep({ ...emptyWork({ id: "", kind: "issue", key: "" }), claim: c }).say });
-  const release = (): void => { if (beat) clearInterval(beat); beat = null; claim?.drop(); claim = null; if (held && n !== null) { held = false; try { releaseLease(record, n, o.runId); } catch { /* left to expire */ } } };
+  const release = (): void => {
+    released = true;
+    if (beat) clearInterval(beat);
+    beat = null;
+    claim?.drop();
+    claim = null;
+    if (original && n !== null) {
+      const owner = original;
+      original = null;
+      try { releaseLease(record, n, owner); } catch { /* left to expire */ }
+    }
+  };
   if (n !== null) {
     let t: ReturnType<typeof takeLease>;
     try { t = takeLease(record, n, o.runId, o.runDir); } catch { t = { ok: true, lease: null as unknown as Lease }; } // an unwritable lease never stops a run: the claim on origin decides
     if (!t.ok) return refuse({ run_id: t.holder.run_id, host_id: t.holder.host_id, where: t.holder.run_dir, heartbeat_at: t.holder.heartbeat_at, live: true });
-    held = t.lease !== null;
+    original = t.lease;
     const origin = o.claim ? readOriginUrl(o.repoDir) : null;
     if (origin && (githubSlug(origin) || (origin.startsWith("/") && !origin.includes(":")))) {
-      const who = actorOf(o.repoDir, null, env).who, c = takeClaim({ issue: n, runId: o.runId, who, sh: claimSh(o.repoDir, origin, { env }), leaseHeld: held });
+      const who = actorOf(o.repoDir, null, env).who, c = takeClaim({ issue: n, runId: o.runId, who, sh: claimSh(o.repoDir, origin, { env }), leaseHeld: original !== null });
       if (c.kind === "held") { release(); return refuse(c.claim); }
       if (c.kind === "failed") { release(); return { refused: `Issue #${n} could not be reserved on origin (${c.why}), so nothing was started: another machine could start it too. Next: check that you can push there (gh auth status), or add --no-pr to keep the work on this machine` }; }
       if (c.kind === "open") note = `You cannot write to this repository, so issue #${n} is not reserved there; the work goes to your own fork`;
-      else claim = claimKeeper({ issue: n, runId: o.runId, tip: c.tip, text: claimText(n, o.runId, who), repoDir: o.repoDir, origin, env, lost: () => {
-        process.stderr.write(`loki: issue #${n} was taken over, so this run opens no pull request and stops at its next step; its work stays on loki/${o.runId}\n`);
+      else claim = claimKeeper({ issue: n, runId: o.runId, tip: c.tip, acquisition: c.acquisition, text: claimText(n, o.runId, who, c.acquisition), repoDir: o.repoDir, origin, env, lost: () => {
+        process.stderr.write(`loki: issue #${n} was taken over. No pull request will open. Work stays on loki/${o.runId}\n`);
+        const pid = readRunPid(o.runDir);
+        if (!original || !ownsLease() || !pid || pid.run_id !== o.runId || pid.pid !== original.pid || pid.start !== original.pid_start) return;
         try { writeRunControl(o.runDir, "cancel"); } catch { /* the pull request is held back all the same */ }
       } });
     }
-    let ticks = 0; beat = setInterval(() => { if (held) try { beatLease(record, n, o.runId); } catch { /* the next beat retries */ } if (++ticks % (CLAIM_BEAT_MS / 60_000) === 0) claim?.beat(); }, 60_000); beat.unref();
+    let ticks = 0;
+    beat = setInterval(() => {
+      if (original && (!ownsLease() || !beatLease(record, n, original))) return;
+      if (++ticks % (CLAIM_BEAT_MS / 60_000) === 0) claim?.beat();
+    }, 60_000);
+    beat.unref();
   }
   process.once("exit", release);
   return {
-    record, issue: n, note, release, holds: () => claim?.held() ?? true,
+    record, issue: n, note, release, holds: () => ownsLease() && (!claim || (claim.held() && ownsLease())),
     start: (branch) => {
       try {
         const path = realOr(o.repoDir), wt = realOr(join(record, "worktrees")) + sep, host = rawHostId(), at = new Date().toISOString();

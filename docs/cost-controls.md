@@ -37,6 +37,15 @@ every stage as before. With none, the run stops on no progress:
 Each ends the run with commit, seal and a draft PR of what is done. `LOKI_E10_DEFAULT_BUDGETS=1` restores the old
 default budgets.
 
+### Proof commands that stop making progress
+
+A proof command needs a continuous period of inactivity before Loki can report a hang.
+The default observation window is 120 seconds (`LOKI_E10_HANG_WATCH_S`). A missing
+or incomplete process reading resets that window. If the runner cannot inspect the
+process group, the watch alone cannot stop a stuck command. Set `LOKI_STEP_MAX_S`
+to a positive limit in seconds when your environment requires a deadline. A command
+stopped at that limit exits 124. A command stopped for a detected hang exits 125.
+
 ## Budget contract
 
 The per-run spend cap: its default, how it is chosen, what it covers, where it is

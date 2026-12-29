@@ -1,6 +1,12 @@
 // The calls that decide a deploy and undo a change from the pages (server routes/ship.ts and routes/undo.ts). New file: api.ts holds reads and
 // the generic senders; these are one feature. Each returns the answer or throws HttpError, whose message is the command's own sentence.
-import { getShipPlan, sendJson, type DeliveryChangeView, type ShipPlanAnswer } from "../api";
+import { getShipPlan, sendJson, type DeliveryChangeView, type DeliveryView, type ShipPlanAnswer } from "../api";
+
+/** Older servers only report a count. Never infer that delivery is clear from an empty list. */
+export function deliveryHold(v: DeliveryView): DeliveryView["hold"] {
+  return v.hold ?? (v.unreadable ? { kind: "unreadable", change: null,
+    say: "Some delivery records could not be read. Check open pull requests on the code host and restore the missing history." } : undefined);
+}
 
 /** A run's verdict, a host's ability to merge, and a request to merge this exact revision are separate facts. */
 export function deliveryLine(c: DeliveryChangeView): string {
@@ -13,6 +19,7 @@ export function deliveryLine(c: DeliveryChangeView): string {
   }
   if (c.state === "answered") return "Loki answered the checks. Automatic merge is not confirmed.";
   if (c.rehearsal && ["live", "watching", "stayed"].includes(c.state)) return "This was a local rehearsal. It does not confirm a production deployment.";
+  if (c.state === "waiting_for_yes" && c.auto_rehearse) return c.say;
   if (c.state === "waiting_for_yes") return c.rehearsal ? "The production rehearsal needs approval." : "Production needs approval for the staged build.";
   if (["live", "watching", "stayed"].includes(c.state) && !c.live_at) return "No production deployment was recorded for this change.";
   return c.say;

@@ -416,7 +416,7 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const sumry = (a: App): Summary => ({ title: a.name, facts: phoneFacts(a), right: <PlaceWord word={worst(a)} /> });
 
   const changeCols: Column<{ repo: string; c: Change }>[] = [
-    { key: "name", label: "Change across repositories", cell: ({ c }) => <span className="lk-line"><b className="lk-name lk-cut">{changeName(c.latest)}</b><span className="lk-f3">{c.latest.data.order.length} step{s(c.latest.data.order.length)}</span></span> },
+    { key: "name", label: "Change across repositories", cell: ({ c }) => <span className="lk-line"><b className="lk-name lk-cut">{changeName(c.latest)}</b>{c.latest.goal_words ? <span className="lk-f3">{c.latest.data.order.length} step{s(c.latest.data.order.length)}</span> : null}</span> },
     { key: "where", label: "Where", w: 220, cell: ({ c }) => `${cap(c.latest.environment)} of ${c.latest.target}` },
     { key: "state", label: "State", w: 180, cell: ({ c }) => <StandWord p={c.latest} /> },
     { key: "when", label: "When", w: 110, num: true, cell: ({ c }) => <Time at={c.latest.at} /> },

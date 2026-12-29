@@ -80,6 +80,18 @@ function Drop({ n, onDone }: { n: Need; onDone: () => void }) {
   );
 }
 
+/** Older Hub responses lack the receipt and destination. They cannot support a merge confirmation. */
+function mergeOffer(a: NeedAction) {
+  const { repo, change, head, receipt, target, target_sha } = a.body ?? {};
+  if (a.id !== "merge_one" || a.instead || !a.confirm || typeof repo !== "string" || !repo || typeof change !== "string" || !change ||
+      typeof head !== "string" || !/^[a-f0-9]{40}$/.test(head) || typeof receipt !== "string" || !/^[a-f0-9]{64}$/.test(receipt) ||
+      typeof target !== "string" || !target || typeof target_sha !== "string" || !/^[a-f0-9]{40}$/.test(target_sha)) return null;
+  return { repo, change, head, receipt, target, target_sha };
+}
+
+// A refresh that changes the reviewed commits or receipt closes the form until the person opens the new offer.
+const formKey = (a: NeedAction): string => a.id === "merge_one" ? JSON.stringify(mergeOffer(a)) : a.id;
+
 /** A button is drawn only for an action the server listed. One that needs words (ask) or a sentence first (confirm) opens its small form; one the viewer cannot do here
  *  shows the server's sentence in place of the button. main: the server's first action is the one filled button of the screen. */
 export function ActionButtons({ actions, onDone, main = false }: { actions: readonly NeedAction[]; onDone: () => void; main?: boolean }) {
@@ -94,7 +106,13 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
   const [gaveUp, setGaveUp] = useState(false);
   const merges = (a: NeedAction): boolean => a.id === "merge_one";
   const takeBack = (a: NeedAction): void => void merge.act(() => doAction({ ...a, path: "/v1/ship/delivery/unmerge", body: { repo: a.body?.repo, change: a.body?.change } }, {})).then((ok) => { if (ok) setArmed(null); });
-  const go = (a: NeedAction): void => merges(a) ? void merge.act(() => doAction(a, asked)).then((ok) => { if (ok) { setArmed(a); setOpen(null); } }) : void act(async () => {
+  const confirmMerge = (a: NeedAction): void => {
+    const offer = mergeOffer(a);
+    if (!offer || open !== formKey(a)) return;
+    const { repo, change, head, receipt } = offer;
+    void merge.act(() => doAction({ ...a, body: { repo, change, head, receipt } }, {})).then((ok) => { if (ok) { setArmed(a); setOpen(null); } });
+  };
+  const go = (a: NeedAction): void => merges(a) ? confirmMerge(a) : void act(async () => {
     try { const r = await doAction(a, asked); setWait(null); return r; } catch (e) {
       if (a.id === "start_again" && e instanceof HttpError && e.code === "start_busy") { setGaveUp(false); setWait((w) => ({ a, since: w?.since ?? Date.now(), n: (w?.n ?? 0) + 1 })); throw new Error(BUSY_SAY); }
       setWait(null);
@@ -107,13 +125,14 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
     const t = setTimeout(() => go(wait.a), BUSY_EVERY_S * 1000);
     return () => clearTimeout(t);
   }, [wait]); // eslint-disable-line react-hooks/exhaustive-deps
-  const cur = actions.find((a) => a.id === open && !a.instead) ?? null;
+  const cur = actions.find((a) => formKey(a) === open && !a.instead) ?? null;
   const ready = (a: NeedAction): boolean => (a.id !== "put_batch_live" || asked["confirm"] === "production") && a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
   return (
     <div className="lk-field" data-testid="actions">
       <div className="lk-door">
         {actions.map((a, i) => {
           if (a.instead) return actions.findIndex((x) => x.instead === a.instead) === i ? <Note key={a.id}>{a.instead}</Note> : null; // said once for all it stands for
+          if (merges(a) && !mergeOffer(a)) return null;
           if (a.id === "put_batch_live" && cur === a) return null; // only the confirmed submit can approve this batch
           const kind = main && a.primary ? "main" : "quiet";
           if (a.method === "LINK") {
@@ -121,10 +140,10 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
             return h ? <Button key={a.id} kind={kind} href={h} {...(ext ? { target: "_blank", rel: "noopener noreferrer" } : {})}>{a.label}</Button> : null;
           }
           const form = a.ask.length > 0 || a.confirm;
-          return <Button key={a.id} kind={kind} busy={busy && open !== a.id && !form} disabled={busy || merge.busy || (!!armed && merges(a))} aria-expanded={form ? open === a.id : undefined} onClick={() => {
+          return <Button key={a.id} kind={kind} busy={busy && cur !== a && !form} disabled={busy || merge.busy || (!!armed && merges(a))} aria-expanded={form ? cur === a : undefined} onClick={() => {
             if (!form) return go(a);
             setAsked({});
-            setOpen(open === a.id ? null : a.id);
+            setOpen(cur === a ? null : formKey(a));
           }}>{a.label}</Button>;
         })}
       </div>
@@ -306,12 +325,11 @@ function AcceptGroup({ rows, onDone }: { rows: Alike[]; onDone: () => void }) {
   );
 }
 
-type MergeCard = { key: string; title: string; repo: string; change: string; head: string };
+type MergeCard = { key: string; title: string } & NonNullable<ReturnType<typeof mergeOffer>>;
 const mergeCards = (rows: readonly Need[]): MergeCard[] => rows.flatMap((n) => {
   const a = n.actions?.find((x) => x.id === "merge_one" && !x.instead);
-  if (!a) return [];
-  const repo = String(a.body?.["repo"] ?? ""), change = String(a.body?.["change"] ?? ""), head = String(a.body?.["head"] ?? "");
-  return [{ key: `${repo} ${change}`, title: titleOf(n), repo, change, head }];
+  const offer = a && mergeOffer(a);
+  return offer ? [{ key: `${offer.repo} ${offer.change}`, title: titleOf(n), ...offer }] : [];
 });
 type ManyAnswer = { say: string; merged: string[]; left: { change: string; code: string; say: string }[] };
 
@@ -324,7 +342,7 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
   const yes = async (): Promise<void> => {
     setBusy(true);
     for (const repo of new Set(list!.map((c) => c.repo))) {
-      const items = list!.filter((c) => c.repo === repo).map((c) => ({ change: c.change, head: c.head }));
+      const items = list!.filter((c) => c.repo === repo).map(({ change, head, receipt }) => ({ change, head, receipt }));
       try {
         const r = await sendJson<ManyAnswer>("POST", "/v1/ship/delivery/merge-many", { repo, items, yes: true });
         setSaid((had) => [...had, { repo, t: r.say, bad: r.left.length > 0 }]);
@@ -346,11 +364,11 @@ function MergeGroup({ cards, onDone }: { cards: MergeCard[]; onDone: () => void 
       {cards.length > 1 ? <Button small={!touch} onClick={open}>Merge these {cards.length} when the rules pass</Button> : null}
       {list ? (
         <Dialog title={`Merge these ${list.length} when the rules pass`} onClose={() => { if (!busy) setList(null); }} foot={asked && !busy ? <Button onClick={() => setList(null)}>Close</Button> : <><Button disabled={busy} onClick={() => setList(null)}>Cancel</Button><Button kind="main" full busy={busy} disabled={busy} onClick={() => void yes()}>Merge these {list.length} when the rules pass</Button></>}>
-          <p className="lk-text">The code host merges each of these as soon as the rules of its branch pass. You can take each one back until then.</p>
+          <p className="lk-text">Each change merges when its branch rules pass. A branch with no rules merges at once. You can take each one back until it merges.</p>
           <ul className="lk-left">
             {list.map((c) => (
               <li key={c.key}>
-                <div><span className="lk-long">{c.title}</span><div className="lk-f3 lk-sm lk-long">{repoName(c.repo)} {c.head.slice(0, 7)}</div>{left[c.key] ? <div className="lk-sm lk-long">{left[c.key]}</div> : null}</div>
+                <div><span className="lk-long">{c.title}</span><div className="lk-f3 lk-sm lk-long">{repoName(c.repo)} at {c.head.slice(0, 12)} into {c.target} at {c.target_sha.slice(0, 12)}</div>{left[c.key] ? <div className="lk-sm lk-long">{left[c.key]}</div> : null}</div>
                 <span />
               </li>
             ))}

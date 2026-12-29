@@ -8,14 +8,25 @@ import { wallChild } from "./check_result.ts";
 
 const SHA1 = /^[0-9a-f]{40}$/;
 export const MAX_RECEIPT_BYTES = 20_000_000;
-export type SealedHead = { head: string; wallFiles: { path: string; sha256: string }[] };
+export type MergeTarget = { branch: string; sha: string };
+export function mergeTarget(branch: unknown, sha: unknown): MergeTarget | null {
+  if (typeof branch !== "string" || !/^(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/.test(branch) ||
+      typeof sha !== "string" || !SHA1.test(sha) || /^0+$/.test(sha)) return null;
+  return { branch, sha };
+}
+export type SealedHead = { head: string; target?: MergeTarget; wallFiles: { path: string; sha256: string }[] };
 /** The commit the run's receipt sealed, read from this server's own copy of the run (<repo>/.loki/runs/<run>/receipt.json, contained as the verify
  *  route contains it), never from the caller or GitHub. The receipt must hash to its own receipt_sha256, that sha must be the run's current receipt
  *  (the last receipt.sealed this server recorded), and it must name this run. Anything else is an error: ready fails closed. */
 export function sealedHeadOf(repoDir: string, run: string, receiptSha: string | null): SealedHead | { error: string } {
+  return sealedHeadIn(join(repoDir, ".loki", "runs"), run, receiptSha);
+}
+
+/** A removed worktree can have a retained run under the repository record. */
+export function sealedHeadIn(runs: string, run: string, receiptSha: string | null): SealedHead | { error: string } {
   let file: string;
   try {
-    const root = realpathSync(join(repoDir, ".loki", "runs")), runDir = realpathSync(join(root, run));
+    const root = realpathSync(runs), runDir = realpathSync(join(root, run));
     if (runDir !== join(root, run)) return { error: "the run directory is not where this server expects it" };
     file = realpathSync(join(runDir, "receipt.json"));
     if (!file.startsWith(runDir + sep)) return { error: "the receipt is outside the run directory" };
@@ -42,7 +53,14 @@ export function sealedHeadOf(repoDir: string, run: string, receiptSha: string | 
   if (typeof head !== "string" || !SHA1.test(head)) return { error: "the receipt names no commit" };
   const w = (r["wall"] as { files?: unknown } | undefined)?.files;
   const wallFiles = Array.isArray(w) ? (w as unknown[]).filter((f): f is { path: string; sha256: string } => !!f && typeof (f as { path?: unknown }).path === "string" && typeof (f as { sha256?: unknown }).sha256 === "string").map((f) => ({ path: f.path, sha256: f.sha256 })) : [];
-  return { head, wallFiles };
+  // The run's starting base can predate a successful check of the merged
+  // tree. Only the sealed merge observation identifies what passed.
+  const check = r["merge_check"] as Partial<import("../engine10/merge_result.ts").MergeCheck> | undefined;
+  const target = r["verdict"] === "VERIFIED" && check?.head === head && check.result === "pass" &&
+    (check.state === "same" || (check.state === "clean" && typeof check.tree === "string" && SHA1.test(check.tree) &&
+      Array.isArray(check.checks) && check.checks.some(name => typeof name === "string" && name.trim())))
+    ? mergeTarget(check.target, check.target_sha) : null;
+  return { head, wallFiles, ...(target ? { target } : {}) };
 }
 
 /** Read-only git in the run's checkout: argv only, no hooks or pager, GIT_* from the server's environment dropped. */
@@ -59,7 +77,7 @@ function readGit(repoDir: string, args: readonly string[]): { out: string; code:
 /** Whether a pull request head is the commit the receipt sealed: the sealed head itself, or this run's Wall child of it (present in this checkout,
  *  one parent which is the sealed head, the Loki-Wall-Publish trailer of this run, and only the receipt's Wall files with their sealed bytes, which is
  *  the engine's own wallChild rule run against that commit). Anything else, a commit this checkout does not have included, is not covered. */
-export async function headCovered(repoDir: string, run: string, sealed: SealedHead, prHead: string): Promise<boolean> {
+export async function headCovered(repoDir: string, run: string, sealed: SealedHead, prHead: string, originalDir = repoDir): Promise<boolean> {
   if (!SHA1.test(prHead)) return false;
   if (prHead === sealed.head) return true;
   if (sealed.wallFiles.length === 0) return false;
@@ -67,7 +85,7 @@ export async function headCovered(repoDir: string, run: string, sealed: SealedHe
   const parents = readGit(repoDir, ["rev-list", "--parents", "-n", "1", prHead]);
   if (parents.code !== 0 || parents.out.trim() !== `${prHead} ${sealed.head}`) return false;
   const at = (a: string): string => (a === "HEAD" ? prHead : a === "HEAD^" ? `${prHead}^` : a.startsWith("HEAD:") ? `${prHead}:${a.slice(5)}` : a);
-  return wallChild(async (args) => readGit(repoDir, args.map(at)), run, repoDir, sealed.wallFiles);
+  return wallChild(async (args) => readGit(repoDir, args.map(at)), run, originalDir, sealed.wallFiles);
 }
 
 /** The commit to ask a merge for: the tip of the run's branch when it is the run's Wall child of the sealed commit, else the sealed commit. null when the receipt does not hold. */

@@ -13,12 +13,13 @@ import type { GitopsSpec } from "./adapters/gitops.ts";
 import type { LocalSpec } from "./adapters/local.ts";
 import type { Step } from "./secrets.ts";
 
-export interface PipelineSpec { workflow: string; ref?: string; repo?: string; watch_s?: number; poll_s?: number }
+export interface PipelineSpec { workflow: string; ref?: string; repo?: string; watch_s?: number; poll_s?: number; guarded_rollback?: true }
 export interface DatabaseSpec { provider: string /* a name of DATABASE_ADAPTERS (adapters/index.ts); the open default is postgres */; project?: string; database?: string; role?: string }
 export interface KubernetesSpec { namespace: string; deployment: string; container?: string; image: string /* holds {commit}; {environment} in any of these is the environment of the move */; context?: string; rollout_s?: number }
 export interface ErrorsSpec { url: string; field: string; window_s?: number; max_new?: number }
 /** Read the keys of a step from a Kubernetes Secret the team named (read only; values are never printed). steps default to ["deploy"]. */
 export interface SecretsFromSpec { kubernetes_secret: string; namespace?: string; context?: string; steps?: Step[] }
+export interface ReportKeys { sender: string; receiver: string }
 export interface TargetSpec {
   name: string;
   environments: Environment[];
@@ -31,14 +32,42 @@ export interface TargetSpec {
   secrets_from?: SecretsFromSpec;
   url?: Partial<Record<Environment, string>>;
   health_path?: string;
+  /** Signed journey reports for a live staging or production deployment. */
+  journey_monitor?: { version: 1; public_key: string; max_age_s: number; auto_rollback: boolean };
   /** A local application reports reconciled effects at completed phased rehearsal boundaries. */
-  phase_effects?: { version: 1; max_age_s: number; match_operations?: true; expected_operations_sha256?: string };
+  phase_effects?: {
+    version: 1; max_age_s: number; match_operations?: true; expected_operations_sha256?: string;
+    expected_outcomes_sha256?: string; report_keys?: ReportKeys;
+  };
   database?: DatabaseSpec;
   read_only_checks?: string[];
   /** Only the exact handler and HTTP checks approved by the operator, on disposable local data. */
   preview_writes?: { handler: string; sha256: string; checks: string[] };
   errors?: ErrorsSpec;
 }
+export const simpleRehearsal = (t: TargetSpec, phased = false) => t.provider === "rehearsal" &&
+  Object.keys(t).every(k => ["name", "provider", "environments", "url", "health_path"].includes(k) || (phased && k === "phase_effects"));
+export function loopbackRehearsal(t: TargetSpec | undefined, phased = false): t is TargetSpec {
+  if (!t || !simpleRehearsal(t, phased) || t.health_path !== "/health" || !t.url ||
+      new Set(t.environments).size !== 3 || Object.keys(t.url).length !== 3 ||
+      !t.environments.every((e) => /^http:\/\/127\.0\.0\.1:[0-9]+\/[a-zA-Z0-9_/-]+$/.test(t.url?.[e] ?? ""))) return false;
+  return true;
+}
+
+/** Automatic rehearsal must not use one installation as proof for two stages.
+ * Health and journey checks join paths after trimming a trailing slash. */
+export function distinctRehearsals(t: TargetSpec | undefined): t is TargetSpec {
+  if (!loopbackRehearsal(t) || t.environments.length !== 3) return false;
+  try {
+    const bases = t.environments.map(e => {
+      const url = new URL(t.url![e]!);
+      if (url.port === "0") throw new Error("invalid port");
+      return url.href.replace(/\/$/, "");
+    });
+    return new Set(bases).size === 3;
+  } catch { return false; }
+}
+
 export interface Approver { name: string; team?: string; classes?: HoldClass[] }
 export interface ProductionPolicy { targets: TargetSpec[]; approvers: Approver[]; merge_without_review: string[]; team: string | null }
 

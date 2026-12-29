@@ -7,9 +7,9 @@ import { scanJunitCases } from "../util/python.ts";
 import { failureClassOf, type FailureClass } from "../util/check_result.ts";
 import type { Candidate } from "../util/label_gate.ts";
 
-export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; /** `output` is only the start of what the run printed. */ truncated?: boolean; report?: string; hits?: string }
+export interface SandboxResult { status: "COMPLETED" | "TIMEOUT" | "ERROR" | "BLOCKED"; exit_code: number | null; detail?: string; output?: string; /** `output` is only the start of what the run printed. */ truncated?: boolean; report?: string; hits?: string; reportRoot?: string }
 export type F2pOutcome =
-  | { ok: true }
+  | { ok: true; required: RequiredCases }
   | { ok: false; blocked: boolean; reason: string; onlyNew?: true };
 
 const MAX_CHECKS = 5;
@@ -106,9 +106,16 @@ export function reportedFiles(report: string | undefined): string[] {
   if (r.startsWith("{")) {
     try { for (const t of (JSON.parse(r) as { testResults?: { name?: unknown }[] }).testResults ?? []) if (typeof t.name === "string") out.add(t.name); } catch { /* reportShowsPass refuses it */ }
   } else {
-    const tags = [...r.matchAll(/<(testcase|testsuite)\b((?:[^>"]|"[^"]*")*)>/g)], attr = (t: RegExpMatchArray, n: string): string => unxml(new RegExp(`\\s${n}="([^"]*)"`).exec(t[2]!)?.[1] ?? "");
-    const files = tags.map((t) => attr(t, "file"));
-    for (const v of files.some(Boolean) ? files : tags.map((t) => attr(t, t[1] === "testcase" ? "classname" : "name"))) out.add(v);
+    try {
+      for (const { attrs, suite } of scanJunitCases(r, true)) {
+        const path = attrs.file || suite?.file;
+        if (path) out.add(path);
+        else {
+          if (attrs.classname) out.add(attrs.classname);
+          if (suite?.name) out.add(suite.name);
+        }
+      }
+    } catch { return []; }
   }
   return [...out].filter(Boolean);
 }
@@ -139,20 +146,8 @@ export function reportedCheck(check: string): { cmd: string; runner: string; boo
 
 /** True only when the runner-written report (junit xml or json) records at least one passing test and no failure or error. A missing or unparseable report is not a pass. */
 export function reportShowsPass(report: string | undefined): boolean {
-  const r = (report ?? "").trim();
-  if (r === "") return false;
-  if (r.startsWith("{")) {
-    try {
-      const j = JSON.parse(r) as { success?: unknown; numTotalTests?: unknown; numPassedTests?: unknown; numFailedTests?: unknown };
-      return j.success === true && j.numFailedTests === 0 && typeof j.numPassedTests === "number" && j.numPassedTests > 0;
-    } catch { return false; }
-  }
-  if (!/<testsuites?[\s>]/.test(r)) return false;
-  const cases = (r.match(/<testcase\b/g) ?? []).length;
-  const skipped = (r.match(/<skipped\b/g) ?? []).length;
-  const bad = (r.match(/<(?:failure|error)\b/g) ?? []).length;
-  const counted = [...r.matchAll(/\b(?:failures|errors)="(\d+)"/g)].reduce((n, m) => n + Number(m[1]), 0);
-  return cases - skipped > 0 && bad === 0 && counted === 0;
+  const parsed = parseReport(report, undefined, true);
+  return !!parsed && parsed.passed.size > 0 && !parsed.failures.length;
 }
 
 /** The files a check names that exist in `dir` (a test id after `::` is dropped, a folder stands for a file in it), and the folder it runs in when it names none, as paths from the repository root: what decides which dependencies and which version the check needs. */
@@ -171,25 +166,27 @@ export interface BaseFailure { test: string; class: FailureClass; with_stubs?: F
  *  stand-in for each name the pull request adds (util/base_stubs.ts), or null when no stub run was needed. A missing added name counts only when the test then
  *  fails on an assertion; any other failure counts unless the stand-ins make the test pass (it asked only whether a name exists). */
 export function baseFailures(base: SandboxResult, head: SandboxResult, stub: SandboxResult | null, added: Added): BaseFailure[] {
-  const b = parseReport(base.report);
-  const h = parseReport(head.report);
+  const b = parseReport(base.report, base.reportRoot);
+  const h = parseReport(head.report, head.reportRoot);
   if (!b || !h) return [];
-  const passesOnHead = (id: string): boolean => h.passed.has(id);
-  const fileRuns = (f: ReportFailure): boolean => f.load && f.id.split(" > ").filter((x) => x !== "" && x !== "(file)").some((x) => [...h.passed].some((p) => p.startsWith(`${x} > `) || p.startsWith(`${x}.`)));
+  // A stand-in may turn a collection failure into individual test results.
+  // Only assertions in that same file can explain what failed to load.
+  const passesOnHead = (key: string): boolean => !!h.cases.get(key)?.passed;
+  const passing = [...h.cases].filter(([, row]) => row.passed > 0).map(([key]) => key);
   const textOf = (f: ReportFailure, r: SandboxResult): string => (f.message.trim() === "" ? r.output ?? "" : f.message); // bun's report has no text for a failure
-  const s = stub === null ? null : parseReport(stub.report);
-  const ran = stub !== null && stub.status === "COMPLETED" && s !== null;
+  const s = stub === null ? null : parseReport(stub.report, stub.reportRoot);
+  const ran = stub !== null && stub.status === "COMPLETED" && stub.exit_code !== null && s !== null && (stub.exit_code === 0) === (s.failures.length === 0);
   const out: BaseFailure[] = [];
   for (const f of b.failures) {
-    if (!passesOnHead(f.id) && !fileRuns(f)) continue;
+    if (!passesOnHead(f.key) && !(f.load && passing.some(key => sameTestFile(f, key)))) continue;
     const names = addedNamesIn(textOf(f, base), added);
     const cls: FailureClass = names.length > 0 ? "missing name" : f.load ? "crash" : failureClassOf(textOf(f, base));
     const row: BaseFailure = { test: testName(f.id), class: cls, counted: names.length === 0 };
     if (stub !== null) {
-      const again = (s?.failures ?? []).filter((x) => !x.load && passesOnHead(x.id) && (f.load || x.id === f.id));
+      const again = (s?.failures ?? []).filter((x) => !x.load && passesOnHead(x.key) && (f.load ? sameTestFile(f, x.key) : x.key === f.key));
       const classes = again.map((x) => (addedNamesIn(textOf(x, stub), added).length > 0 ? "missing name" : failureClassOf(textOf(x, stub))));
       row.with_stubs = !ran ? "did not run" : classes.length === 0 ? "passes" : classes.includes("assertion") ? "assertion" : classes[0]!;
-      row.counted = cls === "missing name" ? row.with_stubs === "assertion" : f.load || (ran && classes.length > 0);
+      row.counted = ran && (cls === "missing name" ? row.with_stubs === "assertion" : f.load || classes.length > 0);
     }
     out.push(row);
   }
@@ -212,49 +209,163 @@ export function judgeF2p(check: string, base: SandboxResult, head: SandboxResult
   }
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `check does not discriminate (passes on base): ${check}` };
   if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `check still fails on head (exit ${head.exit_code}): ${check}` };
-  if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${check}` };
-  if (!parseReport(base.report) || !parseReport(head.report)) return { ok: false, blocked: false, reason: `the check failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why it failed cannot be told: ${check}` };
+  const h = parseReport(head.report, head.reportRoot, true);
+  if (!h || !h.passed.size || h.failures.length) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${check}` };
+  const b = parseReport(base.report, base.reportRoot);
+  if (!b) return { ok: false, blocked: false, reason: `the check failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why it failed cannot be told: ${check}` };
   const rows = baseFailures(base, head, stub, added);
   if (rows.length === 0) return { ok: false, blocked: false, reason: `no test that fails on the base commit passes on the pull request: ${check}` };
   if (!rows.some((r) => r.counted)) return { ok: false, blocked: false, onlyNew: true, reason: `the check fails on the base commit only because a name the pull request adds is missing there${stub === null ? "" : `, and with a stand-in for it ${rows.every((r) => r.with_stubs === "passes") ? "it passes" : "it fails for another reason than a wrong value"}`}, so it does not show what the change does: ${check}` };
-  return { ok: true };
+  return checkCases(b, h, stub);
 }
 
 /** One test a runner report records as failed. `load` marks a failure that is not one test's own: a whole file that could not be loaded (vitest names the case after the file), a jest suite that never ran, or a pytest `<error>` (collection or fixture setup). */
-export interface ReportFailure { id: string; message: string; load: boolean }
-export interface ParsedReport { run: number; passed: Set<string>; failures: ReportFailure[] }
+export interface ReportFailure { key: string; id: string; message: string; load: boolean }
+interface CaseCount { id: string; seen: number; passed: number; failed: boolean }
+type RequiredCase = { id: string; minimum: number; all: boolean; source?: string };
+export type RequiredCases = ReadonlyMap<string, RequiredCase>;
+export interface ParsedReport { run: number; passed: Set<string>; failures: ReportFailure[]; cases: Map<string, CaseCount> }
+
+// Jest identifies a failed file by [file] and its tests by [file, title].
+// JUnit keys are [file, class, title]. Without file, use the reported class.
+function sameTestFile(f: ReportFailure, key: string): boolean {
+  const from = JSON.parse(f.key) as string[], to = JSON.parse(key) as string[];
+  if (from.length !== 3) return to.length === 2 && !!from[0] && from[0] === to[0];
+  if (to.length !== 3) return false;
+  if (from[0] || to[0]) return from[0] === to[0];
+  const file = from[1] || from[2];
+  return !!file && (to[1] === file || !!to[1]?.startsWith(file + "."));
+}
+
+/** Compare full runner identities within one command. A passing sibling must not
+ * stand in for a skipped duplicate, even when the display names are identical. */
+export function missingCases(need: RequiredCases, report: ParsedReport): string[] {
+  const missing: string[] = [];
+  for (const [key, expected] of need) {
+    const row = report.cases.get(key);
+    if (!row || row.passed < expected.minimum || (expected.all && row.passed !== row.seen)) missing.push(expected.id);
+  }
+  return missing;
+}
+
+/** A package suite may still have known failures. Preserve its actual passes
+ * across the merge without requiring tests that were already skipped. */
+export function passingCases(report: ParsedReport, dir = "."): RequiredCases {
+  const required = new Map<string, RequiredCase>();
+  for (const [key, row] of report.cases) {
+    if (!row.passed) continue;
+    const [file, cls] = JSON.parse(key) as string[];
+    const path = file || cls;
+    const source = path?.startsWith("/work/") ? path.slice(6) :
+      path && dir !== "." && !path.startsWith(dir + "/") ? dir + "/" + path : path;
+    required.set(key, { id: row.id, minimum: row.passed, all: false, source });
+  }
+  return required;
+}
+
+function checkCases(base: ParsedReport, head: ParsedReport, stub: SandboxResult | null): F2pOutcome {
+  const required = new Map<string, RequiredCase>();
+  const retain = (report: ParsedReport) => {
+    for (const [key, row] of report.cases) {
+      // Keep the count of real passes. An existing skipped sibling is not a
+      // required pass. For a failed case every duplicate still has to pass.
+      if (!row.failed && !row.passed) continue;
+      const old = required.get(key);
+      required.set(key, { id: row.id, minimum: Math.max(old?.minimum ?? 0, row.failed ? row.seen : row.passed),
+        all: row.failed || !!old?.all });
+    }
+  };
+  retain(base);
+  if (stub && base.failures.some(f => f.load)) {
+    const collected = parseReport(stub.report, stub.reportRoot);
+    if (!collected || stub.status !== "COMPLETED" || stub.exit_code === null ||
+        (stub.exit_code === 0) !== (collected.failures.length === 0))
+      return { ok: false, blocked: false, reason: "The stand-in run did not supply a consistent test report." };
+    retain(collected);
+  }
+  const missing = missingCases(required, head);
+  if (head.failures.length || missing.length) return { ok: false, blocked: false,
+    reason: `the same tests did not all pass on head: ${[...head.failures.map(f => f.id), ...missing].slice(0, 5).map(testCode).join("; ")}` };
+  for (const [key, value] of required) if (value.all) value.minimum = head.cases.get(key)!.passed;
+  return { ok: true, required };
+}
 
 const unxml = (s: string): string => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n: string) => String.fromCharCode(Number(n))).replace(/&amp;/g, "&");
 
 /** Every test in a junit xml or jest json report: the ids that passed and each failure with its text. Null when the report is missing, empty, cut short or of neither format. */
-export function parseReport(report: string | undefined): ParsedReport | null {
+export function parseReport(report: string | undefined, root?: string, requireSummary = false): ParsedReport | null {
   const r = (report ?? "").trim();
   if (r === "") return null;
-  const out: ParsedReport = { run: 0, passed: new Set(), failures: [] };
+  const out: ParsedReport = { run: 0, passed: new Set(), failures: [], cases: new Map() };
+  // Strip only the known checkout prefix. Keep package directories and the full
+  // case name, including any literal separators or text past the display limit.
+  const local = (path: string): string => root && path.startsWith(root + "/") ? path.slice(root.length + 1) : path;
+  const remember = (key: string, id: string, status: string, load = false) => {
+    const row = out.cases.get(key) ?? { id, seen: 0, passed: 0, failed: false };
+    row.seen++;
+    if (status === "passed") row.passed++;
+    if (!load && status === "failed") row.failed = true;
+    out.cases.set(key, row);
+  };
   if (r.startsWith("{")) {
-    type J = { testResults?: { name?: string; message?: string; status?: string; assertionResults?: { status?: string; fullName?: string; failureMessages?: string[] }[] }[] };
+    type J = Record<string, unknown> & { testResults?: { name?: string; message?: string; status?: string; assertionResults?: { status?: string; fullName?: string; failureMessages?: string[] }[] }[] };
     let j: J;
     try { j = JSON.parse(r) as J; } catch { return null; }
-    if (!Array.isArray(j.testResults)) return null;
+    if (!Array.isArray(j.testResults) || j.wasInterrupted !== undefined && j.wasInterrupted !== false) return null;
+    // Count rows, not distinct titles. A suite that could not load is a failed
+    // suite, but contributes no failed assertions to Jest's test totals.
+    let passed = 0, failed = 0, pending = 0, todo = 0, failedSuites = 0, skippedSuites = 0;
     for (const f of j.testResults) {
-      const as = Array.isArray(f.assertionResults) ? f.assertionResults : [];
-      if (as.length === 0 && f.status === "failed") { out.run++; out.failures.push({ id: `${f.name ?? ""} > (file)`, message: String(f.message ?? ""), load: true }); continue; }
+      if (!f || typeof f.name !== "string" || !f.name || !Array.isArray(f.assertionResults)) return null;
+      const file = local(f.name), as = f.assertionResults;
+      const oldFailed = failed, oldPassed = passed, oldPending = pending;
       for (const a of as) {
-        const id = `${f.name ?? ""} > ${a.fullName ?? ""}`;
-        if (a.status === "passed") { out.run++; out.passed.add(id); }
-        else if (a.status === "failed") { out.run++; out.failures.push({ id, message: (a.failureMessages ?? []).join("\n"), load: false }); }
+        if (!a || typeof a.fullName !== "string" || !a.fullName ||
+            (a.failureMessages !== undefined && (!Array.isArray(a.failureMessages) || a.failureMessages.some((v: unknown) => typeof v !== "string")))) return null;
+        const id = `${file} > ${a.fullName}`;
+        const key = JSON.stringify([file, a.fullName]);
+        if (a.status === "passed") { passed++; out.run++; out.passed.add(id); }
+        else if (a.status === "failed") { failed++; out.run++; out.failures.push({ key, id, message: (a.failureMessages ?? []).join("\n"), load: false }); }
+        else if (a.status === "pending" || a.status === "skipped") pending++;
+        else if (a.status === "todo") todo++;
+        else return null;
+        remember(key, id, a.status);
+      }
+      if (f.status === "failed" && !as.length) {
+        out.run++;
+        out.failures.push({ key: JSON.stringify([file]), id: `${file} > (file)`, message: String(f.message ?? ""), load: true });
+      }
+      const bad = failed > oldFailed || (f.status === "failed" && !as.length);
+      // Jest reports a successful suite with pending tests as focused.
+      const focused = f.status === "focused" && pending > oldPending && passed > oldPassed;
+      if (f.status !== undefined && (bad ? f.status !== "failed" : f.status !== "passed" && f.status !== "skipped" && !focused)) return null;
+      if (bad) failedSuites++;
+      else if (f.status === "skipped") {
+        if (passed > oldPassed) return null;
+        skippedSuites++;
       }
     }
+    const totals = { numPassedTests: passed, numFailedTests: failed, numPendingTests: pending, numTodoTests: todo,
+      numTotalTests: passed + failed + pending + todo, numTotalTestSuites: j.testResults.length,
+      numFailedTestSuites: failedSuites, numPendingTestSuites: skippedSuites, numPassedTestSuites: j.testResults.length - failedSuites - skippedSuites };
+    if (Object.entries(totals).some(([k, n]) => j[k] !== undefined && j[k] !== n) ||
+        (j.success !== undefined && j.success !== (failedSuites === 0))) return null;
+    // Diagnostic reports may omit the summary. For a green verdict keep requiring Jest's explicit success and counters.
+    if (requireSummary && (j.success !== true || j.numPassedTests === undefined || j.numFailedTests !== 0)) return null;
     return out;
   }
-  if (!/<testsuites?[\s>]/.test(r) || !/<\/testsuites?>$/.test(r)) return null;
-  for (const { attrs, body, outcome } of scanJunitCases(r)) {
+  let cases: ReturnType<typeof scanJunitCases>;
+  try { cases = scanJunitCases(r, true); } catch { return null; }
+  for (const { attrs, suite, body, outcome } of cases) {
+    const cls = local(attrs.classname ?? ""), name = attrs.name ?? "", id = `${cls} > ${name}`;
+    const load = outcome === "error" || name === cls || name === "";
+    const key = JSON.stringify([local(attrs.file || suite?.file || ""), cls, name]);
+    remember(key, id, outcome, load);
     if (outcome === "skipped" || outcome === "xfailed") continue;
-    const cls = attrs.classname ?? "", name = attrs.name ?? "", id = `${cls} > ${name}`;
     out.run++;
     if (outcome === "passed") { out.passed.add(id); continue; }
     const m = /<(?:failure|error)\b[^>]*?message="([^"]*)"/.exec(body);
-    out.failures.push({ id, message: unxml(`${m?.[1] ?? ""}\n${body.replace(/<[^>]+>/g, " ")}`), load: outcome === "error" || name === cls || name === "" });
+    out.failures.push({ key, id, message: unxml(`${m?.[1] ?? ""}\n${body.replace(/<[^>]+>/g, " ")}`), load });
   }
   return out;
 }
@@ -359,7 +470,7 @@ export function missingName(line: string, exit: number | null): string | null {
   return exit === 127 ? /(?:^|[:\s])([\w.@+-]+): (?:command )?not found$/.exec(line)?.[1] ?? null : null;
 }
 
-export type OwnOutcome = { ok: true; counted: string[] } | { ok: false; blocked: boolean; reason: string; onlyNew?: true };
+export type OwnOutcome = { ok: true; counted: string[]; required: RequiredCases } | { ok: false; blocked: boolean; reason: string; onlyNew?: true };
 /** Decides the pull request's own tests (TESTED, never VERIFIED): with the head test files laid over base they must fail, on head they must pass with a runner report showing a passing test. A base failure counts only when it is one test's own failure (not a file that could not load), the same test passes on head, and its text does not say a name or module the pull request adds is missing: such a failure shows the new code exists, not that it is right. */
 export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxResult, added: Added, stub: SandboxResult | null = null): OwnOutcome {
   for (const [side, r] of [["base", base], ["head", head]] as const) {
@@ -367,15 +478,19 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
     if (r.status !== "COMPLETED" || r.exit_code === null) return { ok: false, blocked: false, reason: `the pull request's tests did not complete on ${side} (${r.status}${r.detail ? `: ${r.detail}` : ""}): ${cmd}` };
   }
   if (head.exit_code !== 0) return { ok: false, blocked: false, reason: `the pull request's tests fail in Loki's container (exit ${head.exit_code}), which has no network beyond the services Loki started, so Loki cannot tell whether the change or the container is the cause: ${cmd}` };
-  if (!reportShowsPass(head.report)) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${cmd}` };
+  const h = parseReport(head.report, head.reportRoot, true);
+  if (!h || !h.passed.size || h.failures.length) return { ok: false, blocked: false, reason: `exit 0 without a runner report showing a passing test on head, so not proof: ${cmd}` };
   if (base.exit_code === 0) return { ok: false, blocked: false, reason: `the pull request's tests also pass on the base commit, so they do not show what the change does: ${cmd}` };
-  const b = parseReport(base.report), h = parseReport(head.report);
-  if (!b || !h) return { ok: false, blocked: false, reason: `the tests failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why they failed cannot be told: ${cmd}` };
+  const b = parseReport(base.report, base.reportRoot);
+  if (!b) return { ok: false, blocked: false, reason: `the tests failed on the base commit (exit ${base.exit_code}) without a readable runner report, so why they failed cannot be told: ${cmd}` };
   const rows = baseFailures(base, head, stub, added);
-  const own = b.failures.filter((f) => !f.load && h.passed.has(f.id));
+  const own = b.failures.filter((f) => !f.load && !!h.cases.get(f.key)?.passed);
   const counted = own.filter((f) => rows.some((r) => r.counted && r.test === testName(f.id))).map((f) => f.id);
   const loaded = stub === null ? [] : rows.filter((r) => r.counted && r.class === "missing name" && !counted.some((id) => testName(id) === r.test)).map((r) => r.test);
-  if (counted.length + loaded.length > 0) return { ok: true, counted: [...counted, ...loaded] };
+  if (counted.length + loaded.length > 0) {
+    const held = checkCases(b, h, stub);
+    return held.ok ? { ...held, counted: [...counted, ...loaded] } : held;
+  }
   const addedHits = new Set(b.failures.flatMap((f) => addedNamesIn(f.message, added)));
   if (addedHits.size > 0) return { ok: false, blocked: false, onlyNew: true, reason: `the pull request's tests pass here and fail on the base commit only because ${[...addedHits].slice(0, 5).map(testCode).join(", ")} ${addedHits.size > 1 ? "are" : "is"} new there. This shows the tests pass with the new code, not that they would catch it being wrong${rows.some((r) => r.with_stubs === "passes") ? " (they also pass with a stand-in for it)" : ""}: ${cmd}` };
   if (rows.some((r) => r.with_stubs === "passes")) return { ok: false, blocked: false, onlyNew: true, reason: `the pull request's tests also pass on the base commit with a stand-in for each name the pull request adds, so they show that a name is new, not what it does: ${cmd}` };
@@ -385,20 +500,36 @@ export function judgeOwnTests(cmd: string, base: SandboxResult, head: SandboxRes
 
 /** Two runs of one suite that say the same nothing: both ran out of time, or both ended with the same error code and no report with a test in it. A report with tests on either side is judged by its test names instead. */
 export function sameSilence(a: SandboxResult, b: SandboxResult): boolean {
-  if ([a, b].some((r) => (parseReport(r.report)?.run ?? 0) > 0)) return false;
+  if ([a, b].some(r => r.report?.trim() && parseReport(r.report)?.run !== 0)) return false;
   return (a.status === "TIMEOUT" && b.status === "TIMEOUT") || (a.status === "COMPLETED" && b.status === "COMPLETED" && a.exit_code !== null && a.exit_code !== 0 && a.exit_code === b.exit_code);
 }
 
 /** A package suite red on head still passes (for TESTED and for VERIFIED) when both sides wrote a readable runner report with tests in it and every test failing on head already fails on base. `already` lists those failures for the notes. */
-export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true; /** Every regression is a file that could not load, which a dependency missing here also explains. */ load?: boolean; /** The failure to show: the first regression, else the first failure that is not on base. */ cause?: string; /** No test in it passes on both commits. */ silent?: true } {
+export function suiteAlreadyFailing(head: SandboxResult, base: SandboxResult,
+  lostBase: (prior: ParsedReport, current: ParsedReport) => string[] = (b, h) => missingCases(passingCases(b), h)): { ok: true; already: ReportFailure[] } | { ok: false; reason: string; failed?: true; /** Every regression is a file that could not load, which a dependency missing here also explains. */ load?: boolean; /** The failure to show: the first regression, else the first failure that is not on base. */ cause?: string; /** No test in it passes on both commits. */ silent?: true } {
   if (base.status !== "COMPLETED") return { ok: false, reason: `the suite did not complete on the base commit (${base.status}${base.detail ? `: ${base.detail}` : ""}), so its failures on head cannot be compared` };
-  const h = parseReport(head.report), b = parseReport(base.report);
+  const h = parseReport(head.report, head.reportRoot), b = parseReport(base.report, base.reportRoot);
   if (!h || !b || h.run === 0 || b.run === 0) return { ok: false, reason: "the suite left no readable runner report with tests in it on both sides, so its failures on head cannot be compared" };
+  if (base.exit_code === null || (base.exit_code === 0 && b.failures.length))
+    return { ok: false, reason: "the base suite status and its failure report disagree" };
   if (h.failures.length === 0) return { ok: false, reason: `the suite exited ${head.exit_code} on head with no failing test in its report` };
-  const old = new Set(b.failures.map((f) => f.id)), fresh = h.failures.filter((f) => !old.has(f.id));
+  // Reports can repeat a title, even within one file. Each existing failure
+  // explains at most one failure on the new revision, and only of the same kind.
+  const old = new Map<string, number>();
+  const identity = (f: ReportFailure) => (f.load ? "load:" : "case:") + f.key;
+  for (const f of b.failures) old.set(identity(f), (old.get(identity(f)) ?? 0) + 1);
+  const fresh = h.failures.filter(f => {
+    const key = identity(f), left = old.get(key) ?? 0;
+    if (!left) return true;
+    old.set(key, left - 1);
+    return false;
+  });
   // Red only for a regression: a test that passed on base fails on head, or a test file that passed tests on base cannot load on head. A new test that fails on head is not one.
-  const brokeFile = (f: ReportFailure): boolean => (f.load ? [...b.passed].some((p) => p.startsWith(`${f.id.split(" > ")[0]} > `)) : b.passed.has(f.id));
-  if (fresh.length === 0 && ![...h.passed].some((id) => b.passed.has(id))) return { ok: false, silent: true, reason: "no test of the suite passes on both commits, so the suite cannot show whether the change breaks one" };
+  const brokeFile = (f: ReportFailure): boolean => (f.load ? [...b.cases].some(([key, row]) => row.passed && sameTestFile(f, key)) : !!b.cases.get(f.key)?.passed);
+  if (fresh.length === 0 && ![...h.cases].some(([key, row]) => row.passed && b.cases.get(key)?.passed)) return { ok: false, silent: true, reason: "no test of the suite passes on both commits, so the suite cannot show whether the change breaks one" };
   if (fresh.length > 0) return { ok: false, cause: (fresh.find(brokeFile) ?? fresh[0]!).id, ...(fresh.some(brokeFile) ? { failed: true as const, load: fresh.filter(brokeFile).every((f) => f.load) } : {}), reason: `${fresh.length} test(s) fail on the pull request and not on the base commit: ${fresh.slice(0, 5).map((f) => testCode(f.id)).join("; ")}` };
+  const missing = lostBase(b, h);
+  if (missing.length)
+    return { ok: false, reason: `a previously passing test is missing or skipped on the pull request: ${testCode(missing[0]!)}` };
   return { ok: true, already: h.failures };
 }

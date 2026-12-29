@@ -915,6 +915,14 @@ if command -v cargo >/dev/null && command -v rustc >/dev/null; then
             else
                 printf 'use prices::total;\n#[test]\nfn order() {\n    assert_eq!(total(5,120),600);\n    assert_eq!(total(1,3),3);\n}\n' > "$tree/tests/order.rs"
             fi
+            # A new target sorted after eight direct targets must still be compared.
+            if [ "$kind" = mixed ]; then
+                for n in 1 2 3 4 5 6; do
+                    cp "$tree/tests/sample.rs" "$tree/tests/sample$n.rs"
+                    git -C "$tree" add -- "tests/sample$n.rs" || return 1
+                done
+            fi
+            if [ "$kind" = self ]; then cp "$tree/tests/sample.rs" "$tree/tests/order.rs"; fi
             git -C "$tree" add -- .gitignore Cargo.toml Cargo.lock src/lib.rs tests/order.rs tests/sample.rs &&
             git -C "$tree" commit -qm "original orders" &&
             git init -q --bare "$tree/../orders.git" &&
@@ -925,6 +933,13 @@ if command -v cargo >/dev/null && command -v rustc >/dev/null; then
                 printf 'pub fn total(n:i32,p:i32)->i32 { n*p }\n' > "$tree/src/lib.rs"
             fi
             git -C "$tree" diff -- src/lib.rs > "$T/order.patch"
+            if [ "$kind" = mixed ] || [ "$kind" = self ]; then
+                printf '#[test]\nfn other_order() {\n    assert_eq!(prices::total(3,4),12);\n}\n' > "$tree/tests/zextra.rs"
+                git -C "$tree" add -N -- tests/zextra.rs
+                git -C "$tree" diff -- tests/zextra.rs >> "$T/order.patch"
+                git -C "$tree" reset -q -- tests/zextra.rs
+                rm -f -- "$tree/tests/zextra.rs"
+            fi
             git -C "$tree" restore -- src/lib.rs
         }
         cat > "$T/order.sh" <<'SH'
@@ -933,23 +948,26 @@ if command -v cargo >/dev/null && command -v rustc >/dev/null; then
 loki_cmd 1 "Check cart pricing by multiplying two packs of two." cargo test --offline --test sample
 SH
         echo 'MET 1: The local cart calculation was exercised.' > "$T/order.read"
-        for kind in direct indirect; do
+        for kind in mixed self direct indirect; do
             E2E_PREP=prepare_order E2E_VERB=start E2E_STUB_PROOF=on E2E_STUB_PROVER_FILE="$T/order.sh" E2E_STUB_PROOF_FILE="$T/order.sh" \
                 E2E_STUB_APPLY_MARK="$T/order-$kind.applied" E2E_STUB_APPLY_PATCH="$T/order.patch" E2E_STUB_LINECHECK_FILE="$T/order.read" run_engine apply
             python3 -I - "$RUNDIR/receipt.json" "$RC" "$kind" "$(verify_run)" <<'PY' || exit 1
 import json,sys
 r=json.load(open(sys.argv[1]))
-direct=sys.argv[3]=="direct"
+direct=sys.argv[3] in ("direct","mixed")
 assert any(c.get("argv")==["cargo","test"] and c["result"]=="pass" for c in r["checks"])
 assert sys.argv[2]==("0" if direct else "6"), r["verdict"]
 assert sys.argv[4]==("0 VERIFIED" if direct else "4 NOT VERIFIED (run outcome NOT_PROVEN; receipt integrity intact)"), sys.argv[4]
 assert r["proof"]["stands"] is direct
+if sys.argv[3] in ("mixed","self"):
+    assert any(c.get("argv")==["cargo","test","--test","zextra"] and c["result"]=="pass" for c in r["checks"])
+    assert r["proof"].get("by")!="tests/zextra.rs > other_order"
 if direct:
     assert r["proof"]["by"]=="tests/order.rs > order", r["proof"]
     assert any(c.get("argv")==["cargo","test","--test","order"] and c.get("n")==1 and c.get("sk",0)==0 and c["result"]=="pass" for c in r["checks"])
 PY
         done
-    ) && ok "Cargo compares the exact original case and holds a changed quantity behind an unchanged helper" || bad "primary Cargo proof"
+    ) && ok "Cargo credits the original case alongside added tests and holds self-only or indirect evidence" || bad "primary Cargo proof"
 else
     echo "  SKIP primary Cargo proof needs cargo and rustc"
 fi
@@ -4186,7 +4204,7 @@ case "$TWF" in VERIFIED*) bad "THIN-WRAP stub run 9b: a check that could not run
 # stops that step's group after the watched stretch (shortened here) and records it as one that could not run: it hands nothing to the author (no -impl-pf prompt, no author-fix session), resumes
 # the prover once, counts the step in not_run (never in failed) in the first proof.rerun event, and the run is not VERIFIED. Plant: count a NOTRUN line as FAILED (the author then gets a fix turn:
 # the sessions read "author prover author-fix prover-resume"); drop the hung check from the T4 line (the same).
-tw_cfg; echo wrong > "$TWD/cfg/first"; echo fixit > "$TWD/cfg/fix"; tw_script proof.sh "sh -c 'exec \"\$0\" -e \"setInterval(() => {}, 1000)\"' \"$(command -v bun)\"" 'test -f calc.ts'
+tw_cfg; echo wrong > "$TWD/cfg/first"; echo fixit > "$TWD/cfg/fix"; tw_script proof.sh "sh -c 'exec \"\$0\" -e \"setTimeout(() => process.exit(86), 12000)\"' \"$(command -v bun)\"" 'test -f calc.ts'
 tw_engine nothung LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25; TWF="$(tw_facts)"; TWFIX="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-impl-pf$' | head -1)"; TWRN="$(ls "$TWDIR/prompts" 2>/dev/null | grep -- '-prv-rn$' | head -1)"
 TWNR="$(python3 -I - "$TWRUN" <<'TWNRPY'
 import json, os, sys
@@ -4627,7 +4645,7 @@ try {
   res("NO-DEFAULT-BUDGET the prove stage has no 600 s budget and its listing no 3-turn cap unless set (the knob or LOKI_E10_PROVE_BUDGET_S / LOKI_E10_PROVE_LIST_TURNS); a user cap still reserves 600 s for it when sizing implement", pv.proveBudgetS({}) === Infinity && pv.proveBudgetS(B) === 600 && pv.proveBudgetS({ LOKI_E10_PROVE_BUDGET_S: "45" }) === 45 && pv.proveReserveOfS({}) === 600 && pv.proveListTurns({}) === undefined && pv.proveListTurns(B) === 3 && pv.proveListTurns({ LOKI_E10_PROVE_LIST_TURNS: "5" }) === 5);
   const rp = await import(root + "/loki-ts/src/runner/repo_profile.ts"), base = await rp.asyncShellRunner()("sleep 0.3; echo base-ran", d, Infinity);
   res("NO-DEFAULT-BUDGET intake baselines have no 300 s limit of Loki's own: none by default, a third of a user's run cap, the user's LOKI_E10_BASELINE_CMD_S; the knob restores 300 s; the shared suite budget likewise", rp.baselineCmdS(Infinity, {}) === Infinity && rp.baselineCmdS(600, {}) === 200 && rp.baselineCmdS(Infinity, { LOKI_E10_BASELINE_CMD_S: "50" }) === 50 && rp.baselineCmdS(Infinity, B) === 300 && rp.suiteBaselineBudgetS({}) === Infinity && rp.suiteBaselineBudgetS(B) === 300);
-  const prevSil2 = process.env.LOKI_E10_CMD_SILENCE_S, prevW = process.env.LOKI_E10_HANG_WATCH_S, prevS = process.env.LOKI_E10_HANG_SAMPLE_S; process.env.LOKI_E10_CMD_SILENCE_S = "0.3"; process.env.LOKI_E10_HANG_WATCH_S = "1"; process.env.LOKI_E10_HANG_SAMPLE_S = "0.2"; const tSr = Date.now(), srOk = rp.shellRunner("sleep 0.2; echo intake-ran", d, Infinity), srQuiet = rp.shellRunner(`exec "${process.execPath}" -e "setInterval(() => {}, 1000)"`, d, Infinity), srWall = Date.now() - tSr; for (const [k, v] of [["LOKI_E10_CMD_SILENCE_S", prevSil2], ["LOKI_E10_HANG_WATCH_S", prevW], ["LOKI_E10_HANG_SAMPLE_S", prevS]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  const prevSil2 = process.env.LOKI_E10_CMD_SILENCE_S, prevW = process.env.LOKI_E10_HANG_WATCH_S, prevS = process.env.LOKI_E10_HANG_SAMPLE_S; process.env.LOKI_E10_CMD_SILENCE_S = "0.3"; process.env.LOKI_E10_HANG_WATCH_S = "1"; process.env.LOKI_E10_HANG_SAMPLE_S = "0.2"; const tSr = Date.now(), srOk = rp.shellRunner("sleep 0.2; echo intake-ran", d, Infinity), srQuiet = rp.shellRunner(`exec "${process.execPath}" -e "setTimeout(() => process.exit(86), 12000)"`, d, Infinity), srWall = Date.now() - tSr; for (const [k, v] of [["LOKI_E10_CMD_SILENCE_S", prevSil2], ["LOKI_E10_HANG_WATCH_S", prevW], ["LOKI_E10_HANG_SAMPLE_S", prevS]] as const) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   res("NO-DEFAULT-BUDGET an intake baseline command with no limit runs to its end, and one that stopped working (no output, no processor time, no child at work) is stopped as timed out and says it hung (HUNG-NOT-SLOW; a silent command that still works is left alone)", srOk.code === 0 && srOk.out.includes("intake-ran") && srQuiet.timedOut === true && srQuiet.hung !== undefined && srWall < 10_000);
   res("NO-DEFAULT-BUDGET a base suite run with no limit runs to its end (a raw Infinity timer cut it at once: fl24 base run incomplete)", base.code === 0 && base.timedOut === false && base.out.includes("base-ran"));
   const se = await import(root + "/loki-ts/src/engine10/stages/seal.ts"), red = [{ name: "pytest:tests/old_test.py", cmd: "x", result: "fail", duration_s: 1, provenance: "exogenous" }, { name: "pytest:tests/new_test.py", cmd: "x", result: "pass", duration_s: 1, provenance: "agent_authored", n: 1 }] as never[];
@@ -5674,6 +5692,22 @@ cp -R "$DEP/repo" "$DEP/repo-gh"; git -C "$DEP/repo-gh" remote set-url origin ht
 printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "%s/gh-push.log"\ncase " $* " in *" --push-only "*) echo pushed; exit 0 ;; esac\ncase "$1" in push-pr) echo created; echo https://github.com/acme/fixture/pull/7 ;; esac\nexit 0\n' "$DEP" > "$DEP/push-stub.sh"; chmod +x "$DEP/push-stub.sh"
 DEP_GH="$(cd "$ROOT/loki-ts" && LOKI_RECEIPT_SIGNING_KEY_FILE="$DEP/k.pem" LOKI_PR_LABEL=0 GH_CONFIG_DIR="$DEP/ghcfg" bun -e '
 const ro = await import("./src/util/run_outputs.ts"), pr = await import("./src/engine10/stages/pr.ts"), [repo, id, stub] = process.argv.slice(1);
+const fs = require("node:fs"), interrupted = repo + "-interrupted";
+fs.cpSync(repo, interrupted, { recursive: true });
+const rd = interrupted + "/.loki/runs/" + id, log = rd + "/events.jsonl", read = path => fs.readFileSync(path, "utf8");
+const { readEvents } = await import("./src/engine10/events.ts"), lines = read(log).split("\n");
+const seal = readEvents(log).findIndex(e => e.type === "receipt.sealed");
+if (seal < 0 || JSON.parse(lines[seal + 1]).type !== "log.sealed") throw Error("missing signed checkpoint");
+fs.writeFileSync(log, lines.slice(0, seal + 2).join("\n") + "\n");
+(await import("./src/util/seal_drift.ts")).writeRunState(rd, id, { state: "open", tampered: false, receipt_sha256: JSON.parse(lines[seal]).data.receipt_sha256 });
+for (const target of [repo, interrupted]) {
+  const path = target + "/.loki/runs/" + id + "/events.jsonl", before = read(path), messages = [];
+  let attempts = 0, checks = 0;
+  const blocked = { holds: () => { checks++; return false; }, out: l => messages.push(l), runPr: async () => { attempts++; throw Error("unowned publish"); } };
+  const rc = target === repo ? await ro.publishFinished(repo, id, blocked)
+    : await ro.resumePublish(interrupted, { runId: id, events: readEvents(path), phase: "publish" }, blocked);
+  if (rc !== 5 || checks !== 1 || attempts || read(path) !== before) throw Error("lost ownership must stop publication before log write or push: " + messages.join(""));
+}
 const outs = []; const rc = await ro.publishFinished(repo, id, { out: (l) => outs.push(l), runPr: (c, s) => pr.runPr(c, s, { pushScriptPath: stub }) });
 const rec = (() => { try { return JSON.parse(require("node:fs").readFileSync(`${repo}/.loki/runs/${id}/published-pr.json`, "utf8")).url; } catch { return "none"; } })();
 console.log("rc=" + rc + " published " + rec + " " + outs.join("").trim());' "$DEP/repo-gh" "$DEP_ID" "$DEP/push-stub.sh" 2>&1)"
@@ -6902,7 +6936,7 @@ case "$HC" in "VERIFIED pass 1 - "*" True") ok "hold cause HC-2: the proof ran t
 # HC-8: what the machine is not to blame for. A test that never ends (it sleeps and prints nothing: a loop that burns processor time is working and is left alone, HUNG-NOT-SLOW) and a file whose tests are all skipped are the change's to answer, and so is a test that
 # failed with its service up: the judge is asked. Plant K6: seal.ts notRunCause: return "environment" for every other reason.
 hc_asked() { [ -e "$HC_LOG" ] && echo asked || echo silent; rm -f "$HC_LOG"; }
-rm -f "$HC_LOG"; HC_VAR=MODE HC_TEST='test("never ends", () => { Bun.sleepSync(3600000); });' LOKI_E10_CMD_SILENCE_S=4 LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 E2E_STUB_PROVER=0 run_engine done; HC="$(hc_asked) $(hc_facts)"
+rm -f "$HC_LOG"; HC_VAR=MODE HC_TEST='test("never ends", () => { Bun.sleepSync(20000); throw Error("fixture exceeded the hang window"); });' LOKI_E10_CMD_SILENCE_S=4 LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 E2E_STUB_PROVER=0 run_engine done; HC="$(hc_asked) $(hc_facts)"
 case "$HC" in "asked NOT_PROVEN not_run "*"check not run=change"*" True") ok "hold cause HC-8: a test of the change that never ends is the change's to answer, and the judge is asked ($HC)" ;; *) bad "hold cause HC-8 (hang): $HC" ;; esac
 HC_VAR=MODE HC_TEST='test.skip("later", () => { expect(1).toBe(1); });' E2E_STUB_PROVER=0 run_engine done; HC="$(hc_asked) $(hc_facts)"
 case "$HC" in "asked NOT_PROVEN not_run "*"check not run=change"*" True") ok "hold cause HC-8: a test the change wrote as skipped is the change's to answer ($HC)" ;; *) bad "hold cause HC-8 (skipped): $HC" ;; esac
@@ -7891,12 +7925,32 @@ grep -Eq '^Outcome:[[:space:]]+VERIFIED' <<< "$ONEVOUT" && [ ! -e "$INST" ] && !
 # programs that stay up (a queue worker, a runner, the issue watch, the chat door) work from the copy too, so an install over a worker cannot take
 # away the part that reports a paid run. Plants: engine_copy.ts wholeBundle returns true after the entry check (parts); registry.ts staysUp returns false (stays).
 ONEVP="$(cd "$ROOT/loki-ts" && P="$INST.gone" S="$ONEV/store" bun -e '
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { staysUp } from "./src/cli/registry.ts";
 import { keptCopy } from "./src/util/engine_copy.ts";
+import { withFileLockSync } from "./src/util/atomic.ts";
 const P = process.env.P!, S = process.env.S!;
 const part = (root: string): string => join(root, "loki-ts/dist", readdirSync(join(root, "loki-ts/dist")).find((n) => n.endsWith(".js") && n !== "loki.js")!);
+// Queue two cold starts behind the publication lock. Neither may touch the tree while another worker
+// publishes it. Once released, both workers must share the same complete copy with both users recorded.
+mkdirSync(S);
+const worker = `
+  import { writeFileSync } from "node:fs";
+  import { keptCopy } from "./src/util/engine_copy.ts";
+  writeFileSync(process.env.S + ".ready-" + process.pid, "");
+  keptCopy(process.env.P, process.env.S);
+`;
+const { workers, waited } = withFileLockSync(realpathSync(S), () => {
+  const workers = [0, 1].map(() => Bun.spawn([process.execPath, "--no-env-file", "-e", worker], { stderr: "inherit" }));
+  const ready = () => workers.every((w) => existsSync(S + ".ready-" + w.pid));
+  for (let i = 0; i < 500 && !ready(); i++) Bun.sleepSync(10);
+  Bun.sleepSync(150);
+  return { workers, waited: ready() && readdirSync(S).length === 0 };
+});
+const exits = await Promise.all(workers.map((w) => w.exited));
+const copies = readdirSync(S);
+if (!waited || exits.some((x) => x !== 0) || copies.length !== 1 || !workers.every((w) => existsSync(join(S, copies[0], ".users", String(w.pid))))) throw new Error("parallel engine publication failed");
 const dir = keptCopy(P, S).dir, lost = part(dir);
 rmSync(lost);
 rmSync(join(dir, ".users"), { recursive: true });

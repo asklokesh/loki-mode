@@ -3,10 +3,10 @@
 
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { extname, join, relative, resolve, sep } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { duplicateKey } from "../util/knowledge.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { cleanHead, declaredBy, rootPackages } from "../knowledge/edges.ts";
+import { declaredBy, dependencyEvidence, rootPackages, type Declared } from "../knowledge/edges.ts";
 import type { RepoEntry, Workspace, WorkspaceCheck } from "./config.ts";
 
 export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -81,63 +81,20 @@ export function localRoots(entries: RepoEntry[]): Record<string, string | null> 
   return roots;
 }
 
-/** Match only within a package ecosystem, never by the last segment of a checkout name. */
-const imports = (spec: string, id: string): boolean => spec === id || spec.startsWith(id + (id.startsWith("py:") ? "." : "/"));
-
-const SRC_EXT = new Set([".py", ".go"]);
-const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "vendor", "venv", ".venv", "__pycache__", ".loki"]);
-const SCAN_MAX_FILES = 400, SCAN_MAX_BYTES = 262144;
-const PY_IMPORT = /^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import\b|import\s+([A-Za-z_][\w.]*))/;
-const GO_IMPORT = /^\s*(?:import\s+)?(?:[\w.]+\s+)?"([^"]+)"\s*$/;
+const SCAN_MAX_BYTES = 262144;
 const SPEC_KEY = /["']?(?:inputSpec|input|target)["']?\s*[:=]\s*["']?([^"',\s}]+)/g;
 const GEN_CONFIG = /^(openapitools\.json|openapi-generator.*\.(?:ya?ml|json)|orval\.config\.\w+|\.orvalrc(?:\.\w+)?)$/;
 
-function* specHits(path: string, ext: string): Generator<[number, string]> {
-  const text = read(path);
-  if (text === null || text.length > SCAN_MAX_BYTES) return;
-  const lines = text.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (ext === ".py") { const m = PY_IMPORT.exec(line); if (m) yield [i + 1, `py:${(m[1] ?? m[2]!).toLowerCase().replace(/_/g, "-")}`]; }
-    else if (ext === ".go") { const m = GO_IMPORT.exec(line); if (m) yield [i + 1, `go:${m[1]}`]; }
+/** Only committed source evidence can suggest ordering. Keep possible and ambiguous callers visible for review. */
+function importEvidence(roots: Record<string, string | null>) {
+  const repos = Object.entries(roots).flatMap(([name, dir]) => dir ? [{ name, dir }] : []);
+  const sources = new Map<string, Declared>();
+  for (const { name, dir } of repos) {
+    const d = declaredBy(dir);
+    sources.set(name, { provides: d.provides, imports: d.imports, incomplete: d.incomplete, unavailable: d.unavailable,
+      uses: [], services: [], catalogueOwner: null });
   }
-}
-
-function importEvidence(root: string, ids: Record<string, Set<string>>): Record<string, string> {
-  const found: Record<string, string> = {};
-  // Use the same tracked JS and TS imports as the planner, without turning a guess into a dependency.
-  const uses = Object.values(ids).some((names) => [...names].some((n) => n.startsWith("npm:"))) ? declaredBy(root).imports : [];
-  if (uses?.length && cleanHead(root)) for (const use of uses) {
-    if (use.imported !== "static") continue;
-    for (const [name, names] of Object.entries(ids)) if (names.has(use.key) && !(name in found))
-      found[name] = use.path + ":" + use.line + " (imports " + use.key.slice(4) + ")";
-  }
-  let seen = 0, stop = false;
-  const walk = (dir: string): void => {
-    if (stop) return;
-    let names: string[];
-    try { names = readdirSync(dir); } catch { return; }
-    const dirs: string[] = [], files: string[] = [];
-    for (const n of names.sort()) {
-      let st; try { st = lstatSync(join(dir, n)); } catch { continue; }
-      if (st.isSymbolicLink() || (!st.isDirectory() && !st.isFile())) continue;
-      (st.isDirectory() ? dirs : files).push(n);
-    }
-    for (const fn of files) {
-      const ext = extname(fn);
-      if (!SRC_EXT.has(ext)) continue;
-      if (++seen > SCAN_MAX_FILES) { stop = true; return; }
-      const path = join(dir, fn);
-      for (const [n, spec] of specHits(path, ext)) {
-        for (const [o, oids] of Object.entries(ids)) {
-          if (!(o in found) && [...oids].some((i) => imports(spec, i))) found[o] = `${relative(root, path)}:${n} (imports ${spec.slice(spec.indexOf(":") + 1)})`;
-        }
-      }
-    }
-    for (const d of dirs) if (!SKIP_DIRS.has(d)) walk(join(dir, d));
-  };
-  walk(root);
-  return found;
+  return dependencyEvidence(repos, [], sources, repos.length !== Object.keys(roots).length || [...sources.values()].some(d => d.unavailable));
 }
 
 function openapiEvidence(root: string, roots: Record<string, string | null>): Record<string, string> {
@@ -216,28 +173,38 @@ export function earlierClients(roots: Record<string, string | null>, proposed: R
 }
 
 /** Proposed `after` lists and the evidence for each inferred edge, from manifests, imports and generator configs. */
-export function inferEdges(entries: RepoEntry[], roots: Record<string, string | null>): { proposed: Record<string, string[]>; evidence: Record<string, string> } {
+export function inferEdges(entries: RepoEntry[], roots: Record<string, string | null>): { proposed: Record<string, string[]>; evidence: Record<string, string>; review: string[] } {
   const ids: Record<string, Set<string>> = {};
   const packages = new Map(entries.map(({ repo }) => [repo, roots[repo] ? rootPackages(roots[repo]!) : { provides: [], uses: [] }]));
   const counts = new Map<string, number>();
   for (const p of packages.values()) for (const id of new Set(p.provides)) counts.set(id, (counts.get(id) ?? 0) + 1);
   for (const [repo, p] of packages) ids[repo] = new Set(p.provides.filter((id) => counts.get(id) === 1));
   const proposed: Record<string, string[]> = {}, evidence: Record<string, string> = {};
+  const imports = importEvidence(roots);
+  const review: string[] = [];
   for (const e of entries) {
     const repo = e.repo, root = roots[repo];
     if (!root) { proposed[repo] = [...(e.after ?? [])]; continue; }
     const toks = packages.get(repo)!.uses, deps = [...(e.after ?? [])];
     const others: Record<string, Set<string>> = {};
     for (const x of entries) if (x.repo !== repo) others[x.repo] = ids[x.repo]!;
-    const imp = importEvidence(root, others);
+    const imp = new Map(imports.filter(row => row.from === repo && row.kind === "package").map(row => [row.to, row]));
     const api = openapiEvidence(root, Object.fromEntries(Object.keys(others).map((o) => [o, roots[o] ?? null])));
     for (const o of Object.keys(others)) {
       if (deps.includes(o)) continue;
       if (toks.some((t) => ids[o]!.has(t))) { deps.push(o); evidence[`${repo}\u0000${o}`] = "manifest dependency"; }
       else if (o in api) { deps.push(o); evidence[`${repo}\u0000${o}`] = api[o]!; }
-      else if (o in imp) { deps.push(o); evidence[`${repo}\u0000${o}`] = imp[o]!; }
+      else if (imp.has(o)) {
+        const row = imp.get(o)!;
+        deps.push(o);
+        evidence[`${repo}\u0000${o}`] = `${row.path}:${row.line} (imports ${row.name})`;
+      }
     }
     proposed[repo] = deps;
   }
-  return { proposed, evidence };
+  for (const row of imports) if (row.kind === "unresolved" && !proposed[row.from]?.includes(row.to)) {
+    const where = row.line ? ` (${row.path}:${row.line})` : "";
+    review.push(`${row.from}${row.to && row.to !== row.from ? " -> " + row.to : ""}: ${row.name}${where}`);
+  }
+  return { proposed, evidence, review };
 }

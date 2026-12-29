@@ -544,7 +544,7 @@ export function setSentHome(dir: string): void {
   sentHome = dir;
 }
 /** The folder of the files a runner sent for a run, when it is there and is no link. */
-function sentRun(source: string, run: string): string | null {
+export function sentRun(source: string, run: string): string | null {
   if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return null;
   try {
     const at = join(sentHome, "seen", source, run);
@@ -554,7 +554,7 @@ function sentRun(source: string, run: string): string | null {
 }
 /** The base a run's worktree was cut from, for an act on a run whose folder is gone: the record's mirror.git, else a checkout the record registers.
  *  Found from the run's start line under the checks runFolderOf makes (record under ~/.loki/repos). Null when there is none. Never throws. */
-export function runBaseOf(db: Db, source: string, run: string): { git: string; record: string; kind: "mirror" | "checkout"; branch: string | null } | null {
+export function runBaseOf(db: Db, source: string, run: string): { git: string; record: string; originalDir: string; kind: "mirror" | "checkout"; branch: string | null } | null {
   if (!RUN_ID.test(source) || !RUN_ID.test(run) || source.includes("..") || run.includes("..")) return null;
   try {
     const hit = findRun(source, run);
@@ -564,9 +564,9 @@ export function runBaseOf(db: Db, source: string, run: string): { git: string; r
     const b = hit.start.branch;
     const branch = /^[A-Za-z0-9][A-Za-z0-9._\/-]{0,200}$/.test(b) && !b.includes("..") ? b : null;
     const mirror = hit.start.kind === "managed" ? realDir(join(record, "mirror.git")) : null;
-    if (mirror) return { git: mirror, record, kind: "mirror", branch };
+    if (mirror) return { git: mirror, record, originalDir: hit.start.path, kind: "mirror", branch };
     const checkout = checkoutsOf(record)[0]?.path;
-    return checkout ? { git: checkout, record, kind: "checkout", branch } : null;
+    return checkout ? { git: checkout, record, originalDir: hit.start.path, kind: "checkout", branch } : null;
   } catch { return null; }
 }
 /** The folders this computer has of a run, the one it ran in first, then the copy its repository's record keeps, then what a runner sent; each with the repository it belongs to

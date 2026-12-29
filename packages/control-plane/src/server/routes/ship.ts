@@ -23,11 +23,11 @@ import { audit } from "../audit.ts";
 import { commandFailed } from "../error_words.ts";
 import { changes, prOutcomes, workIndex } from "../../db/schema.ts";
 import { stoppedFor } from "../stopper.ts";
-import { itemView, queueSettings } from "./queue.ts";
-import { headCovered, sealedHeadOf } from "../../../../../loki-ts/src/util/sealed_head.ts";
+import { queueSettings } from "./queue.ts";
+import { headCovered, sealedHeadOf, sealedHeadIn, type MergeTarget } from "../../../../../loki-ts/src/util/sealed_head.ts";
 import { runCollect, spawnStart, StartRequests, type StartRequest } from "../spawn.ts";
 import { runView } from "./decisions.ts";
-import { resolveRepo, runFolderOf } from "../repos.ts";
+import { resolveRepo, runBaseOf, runFolderOf } from "../repos.ts";
 import { syncWork } from "../work_index.ts";
 import { sameOrigin } from "./session_control.ts";
 import { canStart, originOk } from "./start.ts";
@@ -39,18 +39,19 @@ import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts"
 import type { NeedAction } from "./needs.ts";
 import { alive, deployEnds, ENVIRONMENTS as PLACES, nowOf, readShip, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
+import { REPO_RE } from "../../../../../loki-ts/src/workspace/select.ts";
 import { goesBackTo, moveJournal } from "../../../../../loki-ts/src/ship/environments.ts";
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { listRuns, readOutcomes, recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { deliveredHeadOf, outcomesOn, refreshOutcomes } from "../../../../../loki-ts/src/util/receipt_record.ts";
-import { deliveredFact, readRecords } from "../../../../../loki-ts/src/ship/deliver.ts";
+import { deliveredFact, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
-import { deliverState } from "../../../../../loki-ts/src/ship/merge_policy.ts";
+import { deliverState, rehearsalControl } from "../../../../../loki-ts/src/ship/merge_policy.ts";
 import { cleanQuoted } from "../../../../../loki-ts/src/util/redact.ts";
-import { auditSteps, cliAnswer, repairHeld, startRepair } from "../follow.ts";
+import { auditSteps, cliAnswer, repairHeld, startRepair, workerReceipts } from "../follow.ts";
 import { personKey } from "../auth.ts";
 import { incidentLine } from "./signals.ts";
 import { tellDelivery } from "../notices.ts";
@@ -99,20 +100,27 @@ type Found = { key: string; dir: string; copy?: true };
  *  keep: which repositories the caller may reach. A folder found past the first step counts only when its key is the repository that was asked for, with its host
  *  when the host was named. A list: the names of the several repositories that were meant. */
 function folderOf(ctx: RouteCtx, repo: string | null, keep: (key: string) => boolean = () => true): Found | string[] | null {
-  const named = repositories(ctx.repoDir, repo).filter((r) => keep(r.key)), exact = named.find((r) => r.key === repo);
+  const want = repo?.toLowerCase() ?? null, parts = want?.split("/") ?? [];
+  // A nested namespace that happens to end with a host and slug is not that host.
+  const matches = (key: string): boolean => want === null || key === want ||
+    (parts.length === 2 ? key.slice(key.indexOf("/") + 1) === want : parts.length === 1 && key.endsWith(`/${want}`));
+  const named = repositories(ctx.repoDir, want).filter((r) => matches(r.key) && keep(r.key)), exact = named.find((r) => r.key === want);
   if (!exact && named.length > 1) return named.map((r) => r.key);
   const first = exact ?? named[0];
-  if (first || !repo) return first ?? null;
-  const slug = repo.replace(/^github\.com\//, ""), want = repo.toLowerCase();
+  // Reading delivery can register a checkout. Registration must not hide a second host discovered by the Hub.
+  if (!want || exact) return first ?? null;
+  const slug = parts.length > 2 ? parts.slice(1).join("/") : want;
   const asked = (dir: string): Found | null => {
     try {
       const key = keyOf(dir);
-      return !key.startsWith("local/") && (key.toLowerCase() === want || key.toLowerCase().endsWith(`/${want}`)) && keep(key) ? { key, dir } : null;
+      return !key.startsWith("local/") && matches(key) && keep(key) ? { key, dir } : null;
     } catch {
       return null; // not a repository
     }
   };
-  const hits = repoDirsOf(ctx.db, slug, ctx.repoDir).map(asked).filter((x) => x !== null), keys = [...new Set(hits.map((x) => x.key))];
+  const hits = repoDirsOf(ctx.db, slug, ctx.repoDir).map(asked).filter((x) => x !== null);
+  if (first) hits.unshift(first);
+  const keys = [...new Set(hits.map((x) => x.key))];
   if (keys.length > 1) return keys;
   if (hits[0]) return hits[0];
   const record = resolveRepo(ctx.db, slug)?.dir;
@@ -134,6 +142,7 @@ export const shipRecords = (): ShipRecord[] => recordsHere().flatMap(({ key, dir
 });
 
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SHIP_ID = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
 const ENVIRONMENTS = ["production", "staging", "preview"] as const;
 /** What goes back where in one repository. Targets that cannot be read, or are not set up any more, go back to nothing. */
 export function backToIn(dir: string, lines: ReturnType<typeof readShip>): (target: string, environment: Environment) => string | null {
@@ -186,7 +195,9 @@ export function stepNames(order: readonly string[], home: string): { titles: Rec
 interface ProgramIntent { dir: string; since: number; program: string; digest?: string; target: string; environment: string; by: string; reverse: boolean }
 /** The command names a move, but only its own signed final line can confirm where the steps ended. */
 function confirmedProgram(m: Partial<ProgramMove>, ask: ProgramIntent): boolean {
-  if (!m.move_id || m.program !== ask.program || m.target !== ask.target || m.environment !== ask.environment || m.composite_sha256 !== ask.digest ||
+  if (!m.move_id || m.program !== ask.program || m.target !== ask.target || m.environment !== ask.environment ||
+      typeof m.composite_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(m.composite_sha256) ||
+      (ask.digest !== undefined && m.composite_sha256 !== ask.digest) ||
       !Array.isArray(m.order) || !m.order.length || !Array.isArray(m.moved) || !Array.isArray(m.rolled_back) || typeof m.rehearsal !== "boolean") return false;
   if (m.ok) {
     const done = ask.reverse ? m.rolled_back : m.moved;
@@ -197,7 +208,7 @@ function confirmedProgram(m: Partial<ProgramMove>, ask: ProgramIntent): boolean 
   const line = readShip(ask.dir).findLast((l) => l.id === m.move_id && l.kind === "program");
   if (!line?.trusted || !(Date.parse(line.at) >= ask.since) || line.by !== ask.by || line.target !== ask.target || line.environment !== ask.environment) return false;
   const d = line.data;
-  return d["end"] !== "started" && d["program"] === ask.program && d["composite_sha256"] === ask.digest && d["reverse"] === ask.reverse &&
+  return d["end"] !== "started" && d["program"] === ask.program && d["composite_sha256"] === m.composite_sha256 && d["reverse"] === ask.reverse &&
     d["ok"] === m.ok && d["rehearsal"] === m.rehearsal && d["waits"] === m.waits && isDeepStrictEqual(d["order"], m.order) &&
     isDeepStrictEqual(d["moved"], rows(m.moved)) && isDeepStrictEqual(d["rolled_back"], rows(m.rolled_back));
 }
@@ -215,7 +226,9 @@ export function moveEnd(r: Pick<StartRequest, "log" | "exit" | "signal" | "comma
       if (typeof j.ok === "boolean" && strings(j.order) && (j.refused === undefined || strings(j.refused)) &&
           Array.isArray(j.moved) && Array.isArray(j.rolled_back) &&
           [...j.moved, ...j.rolled_back].every((x) => x && typeof x.step === "string" && typeof x.end === "string" && strings(x.say))) {
-        move = j; break;
+        // Only the history route publishes recorded probes from signed rows.
+        const { phase_health: _probes, ...answer } = j;
+        move = answer; break;
       }
     } catch { /* another line */ }
   }
@@ -248,11 +261,139 @@ export interface JobShown { file: string; sha256: string; what: string; where: s
 export interface AppDoor { target: string; open: { environment: string; url: string } | null; actions: NeedAction[] }
 type PlanRow = Omit<PlanView, "tried" | "keys_from"> & { keys_from: string | null };
 
+const recordedTime = (at: unknown): at is string => typeof at === "string" && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at;
+const recordedDigest = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+
+/** Historical probes can cover only part of a rollout. Never forward the raw records or drop just a bad row. */
+function recordedHealth(line: ReadLine) {
+  const checks = line.data["phase_health"];
+  if (!line.trusted || line.data["rehearsal"] !== true || !Array.isArray(checks) || !checks.length ||
+      (line.environment !== "preview" && line.environment !== "staging" &&
+        !(line.kind === "program" && line.environment === "production"))) return;
+  const result = [];
+  for (const check of checks) {
+    if (!check || typeof check !== "object") return;
+    const { service, environment, commit, deploy, status, http, attempts, at, customer } = check;
+    if (typeof service !== "string" || !REPO_RE.test(service) || service.split("/").some(x => x === "." || x === "..") ||
+        (environment !== line.environment && !(line.environment === "staging" && environment === "preview") &&
+          !(line.environment === "production" && environment === "staging")) ||
+        typeof commit !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) ||
+        typeof deploy !== "string" || !SHIP_ID.test(deploy) ||
+        (status !== "healthy" && status !== "FAILED_HEALTH") ||
+        (http !== null && (!Number.isInteger(http) || http < 100 || http > 599)) ||
+        (status === "healthy") !== (http >= 200 && http < 300) ||
+        !Number.isSafeInteger(attempts) || attempts < 1 ||
+        !recordedTime(at)) return;
+    // A failed service probe never runs the examples. An interrupted read may have no responses.
+    if (customer !== undefined && (!recordedDigest(line.data["release_sha256"]) || status !== "healthy" ||
+        !customer || typeof customer !== "object" || Array.isArray(customer) ||
+        !recordedDigest(customer.pin) || !recordedDigest(customer.observations_sha256) ||
+        !["passed", "failed", "unknown"].includes(customer.status) ||
+        !Number.isSafeInteger(customer.reads) || customer.reads < (customer.status === "unknown" ? 0 : 1))) return;
+    result.push({ service, environment, status, http, attempts, at,
+      ...(customer ? { customer: { status: customer.status, reads: customer.reads } } : {}) });
+  }
+  return result;
+}
+
+/** Join in journal order. A later sample can describe an earlier rehearsal, never a different rollout of the same program. */
+function latestMonitoring(lines: readonly ReadLine[]) {
+  const moves = new Map<string, ReadLine>(), latest = new Map<ReadLine, ReadLine>();
+  for (const line of lines) {
+    if (!line.trusted || line.data["rehearsal"] !== true) continue;
+    const { move, program, composite_sha256: digest } = line.data;
+    if (line.kind === "program") {
+      if (line.data["ok"] === true && line.data["reverse"] === false && line.data["end"] !== "started" &&
+          SHIP_ID.test(line.id) && typeof program === "string" && PROGRAM.test(program) &&
+          typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest)) moves.set(line.id, line);
+      continue;
+    }
+    if (line.kind !== "program_check" || typeof move !== "string") continue;
+    const prior = moves.get(move);
+    if (prior && prior.target === line.target && prior.environment === line.environment &&
+        prior.data["program"] === program && prior.data["composite_sha256"] === digest) latest.set(prior, line);
+  }
+  return latest;
+}
+
+/** Test freshness at the time of the check. Historical samples never assert current health. */
+function observationAt(o: NonNullable<ProgramMove["reconciliation"]>[number] | undefined, row: ReadLine, checked: number) {
+  if (!o || o.environment !== row.environment || (o.source !== "operator_report" && o.source !== "operation_pair") || o.move_id !== row.id ||
+      !Number.isInteger(o.max_age_s) || o.max_age_s < 1 || o.max_age_s > 3600 ||
+      typeof o.boundary_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(o.boundary_sha256)) return null;
+  // These flags identify the check, including while waiting. Keep paths, digests, operation IDs and raw reports private.
+  const paired = o.source === "operation_pair", intake = o.expected_operations_sha256;
+  if (intake !== undefined && (!paired || typeof intake !== "string" || !/^[a-f0-9]{64}$/.test(intake))) return null;
+  if (o.outcome_pinned !== undefined && (o.outcome_pinned !== true || intake === undefined)) return null;
+  // A pinned expectation is not evidence that either report has arrived or that the result matches.
+  const signed = o.outcome_pinned === true && o.state !== "waiting";
+  if (o.reports_verified !== (signed ? true : undefined)) return null;
+  const base = { ...(paired ? { matched_operations: true as const } : {}), ...(intake !== undefined ? { intake_pinned: true as const } : {}),
+    ...(o.outcome_pinned ? { outcome_pinned: true as const } : {}) };
+  if (o.state === "waiting" && o.totals === undefined) return { ...base, state: "waiting" as const };
+  if (!o.totals || !recordedTime(o.observed_at)) return null;
+  const at = Date.parse(o.observed_at), expiry = at + o.max_age_s * 1000;
+  if (at > checked || at < Date.parse(row.at) || !Number.isFinite(Date.parse(row.at)) ||
+      !Number.isFinite(new Date(expiry).getTime()) || expiry <= checked) return null;
+  const { expected, settled, pending, failed, duplicate, unknown } = o.totals;
+  if (![expected, settled, pending, failed, duplicate, unknown].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      (paired && expected === 0) || expected !== settled + pending + failed + duplicate + unknown ||
+      o.state !== (expected === settled ? "observed_clear" : "outstanding")) return null;
+  return { ...base, ...(signed ? { reports_verified: true as const } : {}),
+    state: o.state, observed_at: o.observed_at, expires_at: new Date(expiry).toISOString(),
+    totals: { expected, settled, pending, failed, duplicate, unknown } };
+}
+
+/** Validate only the last matching sample. A malformed observation cannot restore an older green result. */
+function monitoringOf(move: ReadLine, line?: ReadLine) {
+  // Check the latest sample here so a mismatched release cannot leave an older success visible.
+  const release = move.data["release_sha256"];
+  if (!line || line.commit !== null || !SHIP_ID.test(line.id) || typeof line.by !== "string" || !line.by.trim() ||
+      line.data["release_sha256"] !== release ||
+      (release !== undefined && !recordedDigest(release)) ||
+      !recordedTime(line.at) || !recordedTime(move.at) || line.at < move.at ||
+      (line.environment !== "preview" && line.environment !== "staging")) return;
+  const { state, sample, samples, auto_rollback, phase_health } = line.data;
+  if ((state !== "healthy" && state !== "degraded" && state !== "held") || typeof auto_rollback !== "boolean" ||
+      typeof sample !== "number" || !Number.isSafeInteger(sample) || sample < 1 ||
+      typeof samples !== "number" || !Number.isSafeInteger(samples) || samples < sample || samples > 120 ||
+      (auto_rollback && samples < 2) || !Array.isArray(phase_health)) return;
+  const checks = state === "held" && !phase_health.length ? [] : recordedHealth(line);
+  const installed = move.data["phase_health"];
+  if (!checks || !Array.isArray(installed) || !recordedHealth(move)) return;
+  // The observer walks the original signed member order. Only a held sample may stop early.
+  const baseline = installed.filter(h => h.environment === line.environment);
+  if (!baseline.length || baseline.some(h => h.status !== "healthy" || (h.customer && h.customer.status !== "passed")) ||
+      new Set(baseline.map(h => h.service)).size !== baseline.length ||
+      (state !== "held" && checks.length !== baseline.length) ||
+      checks.some((c, i) => c.environment !== line.environment || c.at < move.at || c.at > line.at ||
+        c.service !== baseline[i]?.service || phase_health[i].commit !== baseline[i].commit ||
+        phase_health[i].deploy !== baseline[i].deploy ||
+        (c.status === "healthy" && phase_health[i].customer?.pin !== baseline[i].customer?.pin) ||
+        (c.customer && (c.customer.status === "unknown" ? c.customer.reads > baseline[i].customer.reads :
+          c.customer.reads !== baseline[i].customer.reads)))) return;
+  // A rollout with application effects cannot fall back to HTTP-only monitoring.
+  const observations = line.data["observations"];
+  let outcome;
+  if (observations !== undefined || move.data["observations"] !== undefined) {
+    if (auto_rollback || !Array.isArray(move.data["observations"]) || !Array.isArray(observations) || observations.length !== 1) return;
+    const report = observationAt(observations[0], move, Date.parse(line.at));
+    if (!report?.outcome_pinned || (report.state === "waiting" && state !== "held")) return;
+    outcome = report.state === "waiting" ? { state: report.state } : {
+      state: report.state, reports_verified: report.reports_verified, observed_at: report.observed_at, totals: report.totals,
+    };
+  }
+  if (state !== "held" && checks.some(c => c.customer?.status === "unknown")) return;
+  const failed = checks.some(c => c.status === "FAILED_HEALTH" || c.customer?.status === "failed") || outcome?.state === "outstanding";
+  if ((state === "healthy" && failed) || (state === "degraded" && !failed)) return;
+  return { at: line.at, state, sample, samples, auto_rollback, checks, ...(outcome ? { outcome } : {}) };
+}
+
 /** The move ID selects the latest signed rehearsal, never a command or file supplied by the browser.
  * A completed infrastructure rollback can still have outstanding customer requests. Inspect the
  * same read-only plan as the CLI and return counts only, never a file name, error log or authority. */
 export async function customerReview(bin: string, found: Found, move: string, target: string, environment: string) {
-  if (found.copy || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(move) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(target) ||
+  if (found.copy || !SHIP_ID.test(move) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(target) ||
       (environment !== "preview" && environment !== "staging")) return null;
   const latest = () => moveJournal(recordDir(found.key), target, true)?.findLast(
     l => l.target === target && l.environment === environment && l.kind === "program");
@@ -270,26 +411,10 @@ export async function customerReview(bin: string, found: Found, move: string, ta
         j.outcome !== "VERIFIED" || typeof j.ok !== "boolean" || ran.exit !== (j.ok ? 0 : 1) || !Array.isArray(j.refused) ||
         j.ok !== (j.refused.length === 0) || !Array.isArray(j.reconciliation)) return null;
     const rows = (j.reconciliation as NonNullable<ProgramMove["reconciliation"]>).filter(o => o.environment === environment);
-    const o = rows[0];
-    if (!o || rows.length !== 1 || (o.source !== "operator_report" && o.source !== "operation_pair") || o.move_id !== move ||
-        typeof o.boundary_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(o.boundary_sha256)) return null;
     const checked = Date.now();
-    // These flags identify the check, including while waiting. Keep paths, digests, operation IDs and raw reports private.
-    const paired = o.source === "operation_pair", intake = o.expected_operations_sha256;
-    if (intake !== undefined && (!paired || typeof intake !== "string" || !/^[a-f0-9]{64}$/.test(intake))) return null;
-    const base = { move, environment, checked_at: new Date(checked).toISOString(), plan_passed: j.ok as boolean,
-      ...(paired ? { matched_operations: true as const } : {}), ...(intake !== undefined ? { intake_pinned: true as const } : {}) };
-    if (!j.ok && o.state === "waiting" && !o.totals) return { ...base, state: "waiting" as const };
-    const at = Date.parse(o.observed_at ?? ""), expiry = at + o.max_age_s * 1000;
-    if (!o.totals || !Number.isInteger(o.max_age_s) || o.max_age_s < 1 || o.max_age_s > 3600 ||
-        !Number.isFinite(at) || new Date(at).toISOString() !== o.observed_at || at > checked || at < Date.parse(row.at) ||
-        !Number.isFinite(Date.parse(row.at)) || expiry <= checked) return null;
-    const { expected, settled, pending, failed, duplicate, unknown } = o.totals;
-    if (![expected, settled, pending, failed, duplicate, unknown].every(n => Number.isSafeInteger(n) && n >= 0) ||
-        (paired && expected === 0) || expected !== settled + pending + failed + duplicate + unknown ||
-        o.state !== (expected === settled ? "observed_clear" : "outstanding") || (j.ok && expected !== settled)) return null;
-    return { ...base, state: o.state, observed_at: o.observed_at, expires_at: new Date(expiry).toISOString(),
-      totals: { expected, settled, pending, failed, duplicate, unknown } };
+    const report = rows.length === 1 && observationAt(rows[0], row, checked);
+    if (!report || (j.ok && report.state !== "observed_clear")) return null;
+    return { move, environment, checked_at: new Date(checked).toISOString(), plan_passed: j.ok as boolean, ...report };
   } catch { return null; }
 }
 
@@ -405,6 +530,7 @@ export const batchDigest = (b: DeliveryAsks["batches"][number]): string =>
   digest([b.target, b.commit, b.target_sha256 ?? null, !!b.rehearsal, [...b.changes].sort(), [...b.approvers].sort()]);
 
 export function batchHold(v: DeliveryAsks, b: DeliveryAsks["batches"][number]): string | null {
+  if (v.hold || v.unreadable) return v.hold?.say ?? UNREADABLE_DELIVERIES;
   if (!v.state?.on || (v.state.targets.length && !v.state.targets.includes(b.target))) return "Delivery is off for this target.";
   if (!/^[0-9a-f]{64}$/.test(b.target_sha256 ?? "")) return "The target configuration could not be confirmed.";
   if (!b.changes.length || v.failing.length) return "The staged changes or the live checks need attention first.";
@@ -455,7 +581,7 @@ function journeysFor(v: JourneysState, may: { act: boolean; admin: boolean }): J
 }
 
 type Body = Record<string, unknown>;
-type Need3 = "admin" | "act" | "write";
+type DeliveryPermission = "admin" | "act" | "write" | "adminAndAct";
 /** more: fields of one route's answer, sent with it whether it went through or not. */
 type Acted = { ok: boolean; code?: string; say: string; more?: Body };
 type Held = { code: string; say: string };
@@ -471,7 +597,9 @@ async function runActs(ctx: RouteCtx, row: ReturnType<typeof actRows>, list: str
   const said: string[] = [];
   let ids: Body = {};
   for (const argv of list) {
-    const ran = await deliveryIo.run([ctx.startBin ?? "loki", ...argv], dir, 0);
+    const proof = argv[0] === "deliver" && argv[1] === "step"
+      ? workerReceipts(ctx.db, { repo, dir, key: repoId(dir).key, org }, readRecords(shipRecordDir(dir))) : undefined;
+    const ran = await deliveryIo.run([ctx.startBin ?? "loki", ...argv], dir, 0, proof);
     const got = argv[0] === "deploy" ? deploySay(ran) : cliAnswer(ran);
     said.push(got.say);
     const steps = auditSteps(ctx.db, repo, org, got as Body);
@@ -502,26 +630,38 @@ const numberOf = (ctx: RouteCtx, change: string, repo: string, org: string | nul
 const NO_PULL = "The Hub knows no pull request of this change in this repository.";
 const NOT_READY: Held = { code: "not_ready", say: "This change is not ready to merge: its label is not VERIFIED with every line shown." };
 
+/** Cards and actions must use the same Hub-recorded receipt. For a removed
+ * worktree, keep the original path for Wall names and read Git from its base. */
+export function mergeProof(ctx: RouteCtx, source: string, run: string) {
+  const receipt = runView(ctx.db, source, run)?.receipt;
+  if (!receipt || !/^[a-f0-9]{64}$/.test(receipt)) return null;
+  const folder = runFolderOf(ctx.db, source, run);
+  const here = folder && existsSync(join(folder, ".loki", "runs", run, "receipt.json"));
+  const base = here ? null : runBaseOf(ctx.db, source, run);
+  const sealed = base ? sealedHeadIn(join(base.record, "runs"), run, receipt) : here ? sealedHeadOf(folder!, run, receipt) : null;
+  if (!sealed || "error" in sealed || !sealed.target) return null;
+  return { receipt, sealed: { ...sealed, target: sealed.target }, git: base?.git ?? folder!, originalDir: base?.originalDir ?? folder! };
+}
+
 /** A yes to merge is for one commit: the change is ready, nothing is stopped, and the commit is the one its run sealed (or that run's Wall child of it) and
  *  the last one the Hub read for the pull request. A push the Hub has not read yet is refused by `loki deliver arm`, which asks the code host first.
  *  With no commit asked for, it is the one the Hub last read, or the one the run sealed when it read none. */
-async function mayMerge(ctx: RouteCtx, change: string, repo: string, org: string | null, asked: string | null): Promise<Held | { head: string }> {
+async function mayMerge(ctx: RouteCtx, change: string, repo: string, org: string | null, asked: string | null): Promise<Held | { head: string; target: MergeTarget; receipt: string }> {
   const sqlite = ctx.sqlite ?? (ctx.db as unknown as { $client: Database }).$client;
   syncWork(ctx.db);
   const piece = pieceOf(ctx, change, repo, org);
   if (piece?.state !== "ready" || piece.harm || piece.proofTotal < 1) return NOT_READY;
   if (queueSettings(sqlite).halted || stoppedFor(sqlite, { org, run: piece.latestRun })) return { code: "stopped", say: "Everything is stopped, so nothing is merged. A person lifts the stop first." };
-  // the run's own folder, and the receipt this Hub recorded for it: a receipt written over later names no commit here
-  const folder = runFolderOf(ctx.db, piece.latestSource, piece.latestRun), receipt = runView(ctx.db, piece.latestSource, piece.latestRun)?.receipt ?? null;
-  const sealed = folder && receipt ? sealedHeadOf(folder, piece.latestRun, receipt) : null;
-  if (!folder || !sealed || "error" in sealed) return { code: "receipt_unverifiable", say: "The commit Loki checked cannot be confirmed on this machine, so nothing is merged. Review the pull request and merge it there." };
+  const proof = mergeProof(ctx, piece.latestSource, piece.latestRun);
+  if (!proof) return { code: "receipt_unverifiable", say: "The receipt does not confirm this change against a target branch. Verify it again before merging." };
+  const { receipt, sealed } = proof;
   const read = ctx.db.select({ head: prOutcomes.headSha }).from(prOutcomes).where(eq(prOutcomes.prUrl, pullOf(ctx, change) ?? "")).get()?.head;
   const head = asked ?? (read || sealed.head);
-  if ((read && read !== head) || !(await headCovered(folder, piece.latestRun, sealed, head))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
-  return { head };
+  if ((read && read !== head) || !(await headCovered(proof.git, piece.latestRun, sealed, head, proof.originalDir))) return { code: "head_moved", say: "This pull request has commits that Loki did not check, so it is not merged by this press. Look at them, or let Loki run on it again." };
+  return { head, target: sealed.target, receipt };
 }
 
-export interface MergeAsk { change: string; head: string; shown: string }
+export interface MergeAsk { change: string; head: string; shown: string; receipt: string }
 export interface MergeDoor {
   offer(change: string, repo: string, org: string | null): Promise<MergeAsk | Held>;
   arm(ask: MergeAsk, repo: string, org: string | null, by: string): Promise<Acted>;
@@ -536,7 +676,7 @@ export function mergeDoor(ctx: RouteCtx): MergeDoor {
       const may = await mayMerge(ctx, change, repo, org, null);
       if ("code" in may) return may;
       if (numberOf(ctx, change, repo, org) === null) return { code: "no_pull_request", say: NO_PULL };
-      return { change, head: may.head, shown: `Merge ${change} at commit ${may.head.slice(0, 7)} when the rules of its branch pass. A branch with no rules merges at once.` };
+      return { change, head: may.head, receipt: may.receipt, shown: `Merge ${change} at commit ${may.head.slice(0, 7)} into ${may.target.branch} at ${may.target.sha.slice(0, 7)} when the rules of its branch pass. A branch with no rules merges at once.` };
     },
     async arm(ask, repo, org, by) {
       const row = actRows(ctx.db, "delivery.merge_one", repo, ask.change);
@@ -549,30 +689,56 @@ export function mergeDoor(ctx: RouteCtx): MergeDoor {
       if (!at || at.copy) return no({ code: "repo_not_local", say: at ? ONLY_COPY : NO_COPY });
       const may = await mayMerge(ctx, ask.change, repo, org, ask.head);
       if ("code" in may) return no(may);
+      if (ask.receipt !== may.receipt)
+        return no({ code: "receipt_changed", say: "The verification changed after the merge was offered. Review the new result first." });
       const number = numberOf(ctx, ask.change, repo, org);
       if (number === null) return no({ code: "no_pull_request", say: NO_PULL });
       row("intent", "", org);
-      return runActs(ctx, row, [signed("deliver", by, "arm", number, "--head", may.head)], at.dir, repo, org, true);
+      return runActs(ctx, row, [signed("deliver", by, "arm", number, "--head", may.head, "--verified-target", `${may.target.sha}:${may.target.branch}`)], at.dir, repo, org, true);
     },
   };
 }
 
-/** Under each change that was taken back, what Loki did about a repair (the newest delivery.repair row of follow.ts that says something), and whether this caller may start one. queue: whether work can start from this Hub (start.ts canStart). */
-export function withRepairs<V extends DeliveryAsks>(db: Db, v: V, repo: string, queue: boolean): V & { taken_back: (V["taken_back"][number] & { repair: { say: string; work: string | null } | null; can_repair: boolean })[] } {
+type RepairStatus = { say: string; work: string | null; active: boolean };
+/** The audit row identifies the request. Its queue state says what happened since. A finished worker cannot attest that a fix reached production. */
+export function withRepairs<V extends DeliveryAsks>(db: Db, v: V, repo: string, queue: boolean): V & { taken_back: (V["taken_back"][number] & { repair: RepairStatus | null; can_repair: boolean })[] } {
   const sqlite = db.$client, org = tenantOf(db, repo) ?? tenantOf(db, null) ?? "";
-  const repairOf = (change: string): { say: string; work: string | null } | null => {
+  const repairOf = (change: string): RepairStatus | null => {
     const rows = sqlite.query("select detail from actions where kind = 'delivery.repair' and lower(target) = lower(?) and org_id = ? order by id desc").all(`${repo}#${change}`, org) as { detail: string }[];
     for (const row of rows) {
-      const d = JSON.parse(row.detail) as { say: string; item: string | null };
-      if (!d.say) continue;
-      const item = d.item ? sqlite.query("select * from queue_items where id = ?").get(d.item) as Parameters<typeof itemView>[1] | null : null;
-      return { say: d.say, work: item ? itemView(sqlite, item).run_id : null };
+      let d: { say: string; item: string | null };
+      try { d = JSON.parse(row.detail); }
+      catch { return { say: "The repair status is unavailable.", work: null, active: false }; }
+      if (!d || typeof d.say !== "string" || !d.say) continue;
+      if (!d.item) return { say: d.say, work: null, active: false };
+      // Only link a run the Hub has seen for this repair. A worker's result alone can name an unrelated run.
+      const item = sqlite.query(`select q.state, q.held_reason, q.lease_expires_at,
+          (select r.run_id from runs r where r.started_by = 'queue:' || q.id
+            and coalesce(r.org_id, '') = coalesce(q.org_id, '') and lower(r.origin_repo) = lower(q.repo)
+            and r.run_id = coalesce(json_extract(case when json_valid(q.result) then q.result end, '$.run_id'), r.run_id)
+            order by r.started_at desc limit 1) work
+        from queue_items q where q.id = ? and q.kind = 'start' and coalesce(q.org_id, '') = ? and lower(q.repo) = lower(?)
+          and lower(json_extract(case when json_valid(q.request) then q.request end, '$.via')) = lower(?)`)
+        .get(d.item, org, repo, `repair:${repo}#${change}`) as { state: string; held_reason: string | null; lease_expires_at: string | null; work: string | null } | null;
+      const status = (say: string, active = false): RepairStatus => ({ say, work: item?.work ?? null, active });
+      switch (item?.state) {
+        case "queued":
+          if (item.held_reason !== null) return status("The repair is on hold. Review it in the queue.");
+          return status("The repair is queued.", true);
+        case "leased":
+          if (item.lease_expires_at && Date.parse(item.lease_expires_at) <= Date.now()) return status("The repair worker stopped reporting. Check the queue.");
+          return status("A worker has picked up the repair.", true);
+        case "failed": return status("The repair attempt failed.");
+        case "cancelled": return status("The repair was cancelled.");
+        case "done": return status("The repair run ended. Check its proof and delivery status.");
+        default: return status("The repair status is unavailable.");
+      }
     }
     return null;
   };
   const may = queue && deliveryRole().act;
   // a change that could not be taken back whole is a person's, and startRepair refuses it
-  const canRepair = (change: string): boolean => may && v.changes.find((c) => c.change === change)?.state !== "stopped" && repairHeld(db, org, repo, change, v.changes.find((c) => c.change === change)?.run_id ?? null) === null;
+  const canRepair = (change: string): boolean => may && !v.hold && !v.unreadable && v.changes.find((c) => c.change === change)?.state !== "stopped" && repairHeld(db, org, repo, change, v.changes.find((c) => c.change === change)?.run_id ?? null) === null;
   return { ...v, taken_back: v.taken_back.map((t) => ({ ...t, repair: repairOf(t.change), can_repair: canRepair(t.change) })) };
 }
 
@@ -582,26 +748,45 @@ function mountDelivery(ctx: RouteCtx): void {
     const a = currentActor();
     return !a || a.kind === "owner" || (!!a.orgId && tenantOf(ctx.db, repo) === a.orgId);
   };
-  const read = <T>(path: string, of: (dir: string, repo: string) => T | Promise<T>): void => {
+  // A stop prevents new authority. It must never prevent withdrawing a rehearsal decision.
+  const rehearsalFor = (dir: string, by: string, org: string | null, view?: DeliveryAsks) => {
+    const control = rehearsalControl(dir, by);
+    if (!control || control.enabled) return control;
+    const db = ctx.sqlite ?? ctx.db.$client;
+    if (queueSettings(db).halted || stoppedFor(db, { org })) return null;
+    const current = view ?? deliveryIo.deliveryAsks(dir);
+    if (!current.state.on || current.hold || current.unreadable || current.failing.length ||
+        current.changes.some((c) => c.run_id && stoppedFor(db, { org, run: c.run_id }))) return null;
+    return control;
+  };
+  const read = <T>(path: string, of: (dir: string, repo: string, found: Found) => T | Promise<T>): void => {
     ctx.app.get(path, async (c) => {
       const repo = c.req.query("repo") ?? "";
       if (!REPO_NAME.test(repo)) return c.json({ error: "name the repository as owner/name", code: "repo_required" }, 400);
       if (!inOrg(repo)) return c.json({ error: "repository not found", code: "repo_not_found" }, 404);
-      const dir = slugDir(ctx, repo)?.dir;
-      if (!dir) return c.json({ error: NO_COPY, code: "repo_not_local" }, 409);
+      const found = slugDir(ctx, repo);
+      if (!found) return c.json({ error: NO_COPY, code: "repo_not_local" }, 409);
       try {
-        return c.json((await of(dir, repo)) as object);
+        return c.json((await of(found.dir, repo, found)) as object);
       } catch (e) {
         return c.json({ error: `That could not be read: ${cleanQuoted(e instanceof Error ? e.message : String(e), 300)}`, code: "unreadable" }, 409);
       }
     });
   };
-  read("/v1/ship/delivery", async (dir, repo) => withRepairs(ctx.db, deliveryFor(await deliveryIo.deliveryOf(dir), deliveryRole()), repo, canStart(ctx.db.$client, !!ctx.queue)));
+  read("/v1/ship/delivery", async (dir, repo, found) => {
+    const view = await deliveryIo.deliveryOf(dir);
+    // A checkout can change remotes while its delivery is being read. Bind the slug only to the repository we resolved.
+    if (view.repo !== found.key) throw new Error("The repository changed while reading delivery. Refresh to try again.");
+    const may = deliveryRole(), by = may.admin && may.act && !found.copy ? signsAs() : null;
+    const control = by && view.state?.on ? rehearsalFor(dir, by, tenantOf(ctx.db, repo), view) : null;
+    return { ...withRepairs(ctx.db, deliveryFor(view, may), repo, canStart(ctx.db.$client, !!ctx.queue)), requested_repo: repo,
+      ...(control ? { rehearsal_control: control } : {}) };
+  });
   read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
    *  gate: a reason this body may not be acted on now; with a gate the act leaves an intent row before it and an ok or failed row after it. */
-  const post = (path: string, kind: string, need: Need3, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null, by: string, dir: string) => Promise<Held | null>, own?: (b: Body, repo: string, org: string | null, by: string, dir: string) => Promise<Acted>): void => {
+  const post = (path: string, kind: string, need: DeliveryPermission, commands: (b: Body, by: string, org: string | null) => string[][] | string, gate?: (b: Body, repo: string, org: string | null, by: string, dir: string) => Promise<Held | null>, own?: (b: Body, repo: string, org: string | null, by: string, dir: string) => Promise<Acted>): void => {
     ctx.app.post(path, async (c) => {
       let b: Body = {};
       try {
@@ -619,7 +804,8 @@ function mountDelivery(ctx: RouteCtx): void {
       if (!sameOrigin(c)) return no(403, "origin_not_allowed", "origin not allowed");
       const may = deliveryRole();
       if (!may.person) return no(403, "person_only", "only a person can do this; a run, an agent or a service cannot");
-      if (!may[need]) return no(403, "role_missing", need === "admin" ? ADMIN_SAY : "A person who may start work on this Hub can do this.");
+      if (need === "adminAndAct" ? !may.admin || !may.act : !may[need])
+        return no(403, "role_missing", need === "admin" || (need === "adminAndAct" && !may.admin) ? ADMIN_SAY : "A person who may start work on this Hub can do this.");
       if (!repo) return no(400, "repo_required", "name the repository as owner/name");
       if (!inOrg(repo)) return no(404, "repo_not_found", "repository not found");
       const org = tenantOf(ctx.db, repo), at = slugDir(ctx, repo);
@@ -660,6 +846,8 @@ function mountDelivery(ctx: RouteCtx): void {
   };
   const text = (b: Body, k: string): string => (typeof b[k] === "string" ? (b[k] as string) : "");
   post("/v1/ship/delivery/on", "delivery.on", "admin", (b, by) => {
+    if (Object.keys(b).some((k) => !["repo", "targets", "target_sha256", "merge_only", "until", "limit_usd"].includes(k)))
+      return "Review delivery separately from automatic local rehearsal.";
     const targets = b["targets"] ?? [], until = b["until"] ?? null, limit = b["limit_usd"] ?? null;
     if (!Array.isArray(targets) || !targets.every((t) => typeof t === "string" && TARGET.test(t)) || new Set(targets).size !== targets.length) return "Name each target once.";
     const hashes = b["target_sha256"] ?? [];
@@ -675,6 +863,7 @@ function mountDelivery(ctx: RouteCtx): void {
     let v: DeliveryAsks;
     try { v = deliveryIo.deliveryAsks(dir); }
     catch { return { code: "unreadable", say: "Delivery settings could not be checked. Refresh and try again." }; }
+    if (v.hold || v.unreadable) return { code: "delivery_held", say: v.hold?.say ?? UNREADABLE_DELIVERIES };
     const targets = (b["targets"] ?? []) as string[], hashes = b["target_sha256"] as string[];
     const available = v.available_targets;
     if (!v.can.includes("on") || !available || (targets.length === 0 && available.length > 0) ||
@@ -683,6 +872,20 @@ function mountDelivery(ctx: RouteCtx): void {
     return null;
   });
   post("/v1/ship/delivery/off", "delivery.off", "act", (_b, by) => [signed("deliver", by, "off")]);
+  post("/v1/ship/delivery/rehearsal", "delivery.rehearsal", "adminAndAct", (b, by) => {
+    const review = text(b, "review");
+    if (typeof b["enabled"] !== "boolean" || !/^[a-f0-9]{64}$/.test(review) || Object.keys(b).some((k) => !["repo", "enabled", "review"].includes(k)))
+      return "Review the current local rehearsal settings first.";
+    return [signed("deliver", by, "rehearsal", b["enabled"] ? "--on" : "--off", "--review", review)];
+  }, async (b, _repo, org, by, dir) => {
+    try {
+      const control = rehearsalFor(dir, by, org);
+      if (control && control.review === b["review"] && control.enabled !== b["enabled"]) return null;
+      return { code: "rehearsal_changed", say: "This rehearsal decision is unavailable or has changed. Refresh and review it again." };
+    } catch {
+      return { code: "unreadable", say: "The local rehearsal settings could not be read. Refresh and try again." };
+    }
+  });
   post("/v1/ship/delivery/undo", "delivery.undo", "act", (b, by) => {
     const change = text(b, "change"), step = b["step"];
     return CHANGE.test(change) && Number.isInteger(step) && (step as number) >= 0 ? [signed("deliver", by, "undo", change, String(step))] : "Name the change and the step.";
@@ -692,21 +895,21 @@ function mountDelivery(ctx: RouteCtx): void {
   post("/v1/ship/delivery/merge", "delivery.merge_one", "act", (b, _by, org) => {
     if (pullNumber(b, org) === null) return NO_PULL;
     return /^[0-9a-f]{40}$/.test(text(b, "head")) ? [] : "Name the commit the yes is for, as 40 hex characters.";
-  }, undefined, (b, repo, org, by) => door.arm({ change: text(b, "change"), head: text(b, "head"), shown: "" }, repo, org, by));
+  }, undefined, (b, repo, org, by) => door.arm({ change: text(b, "change"), head: text(b, "head"), receipt: text(b, "receipt"), shown: "" }, repo, org, by));
   // One press for several changes of one repository: each is armed by the same door as one merge, with its own checks and audit rows.
-  type Item = { change: string; head: string };
+  type Item = { change: string; head: string; receipt?: string };
   const isItem = (x: unknown): x is Item => !!x && typeof x === "object" && typeof (x as Item).change === "string" && typeof (x as Item).head === "string" && /^[0-9a-f]{40}$/.test((x as Item).head);
   post("/v1/ship/delivery/merge-many", "delivery.merge_many", "act", (b) => {
     const items = b["items"];
     if (b["yes"] !== true) return "Say yes to merge these changes.";
     return Array.isArray(items) && items.length > 0 && items.every(isItem) ? [] : "Name each change and the commit the yes is for, as 40 hex characters.";
   }, undefined, async (b, repo, org, by) => {
-    const asked = new Map<string, string>();
-    for (const i of b["items"] as Item[]) if (!asked.has(i.change)) asked.set(i.change, i.head);
+    const asked = new Map<string, Item>();
+    for (const i of b["items"] as Item[]) if (!asked.has(i.change)) asked.set(i.change, i);
     const merged: string[] = [], left: { change: string; code: string; say: string }[] = [];
-    for (const [change, head] of asked) {
+    for (const { change, head, receipt } of asked.values()) {
       // one that breaks off is named and the others go on, so the answer always says which were asked for
-      const done = await door.arm({ change, head, shown: "" }, repo, org, by).catch((e: unknown): Acted => {
+      const done = await door.arm({ change, head, receipt: typeof receipt === "string" ? receipt : "", shown: "" }, repo, org, by).catch((e: unknown): Acted => {
         process.stderr.write(`loki-control: a merge broke off: ${cleanQuoted(e instanceof Error ? e.message : String(e), 300)}\n`);
         return { ok: false, code: "not_known", say: "Whether the code host was asked for this one is not known. Look at its pull request." };
       });
@@ -734,6 +937,7 @@ function mountDelivery(ctx: RouteCtx): void {
     let v: DeliveryAsks;
     try { v = deliveryIo.deliveryAsks(dir); }
     catch { return { code: "unreadable", say: "The staged build could not be checked. No approval was recorded." }; }
+    if (v.hold || v.unreadable) return { code: "batch_held", say: v.hold?.say ?? UNREADABLE_DELIVERIES };
     const batch = v.batches.find((t) => t.target === b["target"] && t.commit === b["commit"]);
     if (!batch || batch.target_sha256 !== b["target_sha256"] || batchDigest(batch) !== b["digest"])
       return { code: "batch_changed", say: "The staged build, configuration or approvers changed. Review the latest staging record." };
@@ -829,7 +1033,7 @@ export function mount(ctx: RouteCtx): void {
         const proof = row?.data["composite_sha256"];
         if ((row && !row.trusted) || (proof !== undefined && (typeof proof !== "string" || !/^[0-9a-f]{64}$/.test(proof))) ||
             b["composite_sha256"] !== proof || (!row && rows.some((r) => r.data["composite_sha256"] !== undefined))) {
-          return refuse(409, { error: "The signed workspace move is missing or changed. Review the latest deployment and its step order.", code: "program_changed" }, "program changed", name);
+          return refuse(409, { error: "The signed program move is missing or changed. Review the latest deployment and its step order.", code: "program_changed" }, "program changed", name);
         }
         composite = typeof proof === "string" ? proof : undefined;
       }
@@ -920,13 +1124,14 @@ export function mount(ctx: RouteCtx): void {
     const repos = theirs.map(({ key, dir }) => {
       const lines = linesIn(recordDir(key));
       // a change across repositories is not a move of one build, so it has a list of its own: read as one, it would show an empty label and a wrong sentence
+      const monitoring = latestMonitoring(lines);
       const all = settled(lines), changes = all.filter((l) => l.kind === "program");
       const newest = new Map(changes.map((l) => [`${String(l.data["program"])} ${l.target} ${l.environment}`, l.id]));
       // running: its process is still there (a start without one was cut off); now: what the places of the newest move of each place hold today
       const programs = changes.map((l) => {
-        const { observations, ...data } = l.data;
+        const { observations, phase_health: _probes, monitoring: _sample, ...data } = l.data;
         const effects_required = l.trusted && data.rehearsal === true && Array.isArray(observations);
-        return { ...l, data, ...(effects_required ? { effects_required: true } : {}), goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key.startsWith("local/") ? dir : key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) };
+        return { ...l, data, phase_health: recordedHealth(l), monitoring: monitoringOf(l, monitoring.get(l)), effects_required: effects_required || undefined, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key.startsWith("local/") ? dir : key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) };
       });
       const here = standings(lines);
       const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir) });

@@ -280,17 +280,46 @@ export const PUBLISH_ARGV = (bin: string, runId: string): string[] => [bin, "sta
 
 /** Run a command to completion (no shell, the stripped child env) and keep its exit code, stdout and stderr apart, each capped at 64 KB. Never
  *  rejects: a command that cannot start or runs past timeoutMs gives exit null and says why in stderr. */
-export function runCollect(argv: string[], cwd: string, timeoutMs = 300_000): Promise<{ exit: number | null; stdout: string; stderr: string }> {
+export function runCollect(argv: string[], cwd: string, timeoutMs = 300_000, receipts?: readonly import("../../../../loki-ts/src/ship/environments.ts").WorkerReceipt[]): Promise<{ exit: number | null; stdout: string; stderr: string }> {
   return new Promise((done) => {
     const [cmd, ...args] = argv;
     const cap = (s: string): string => (s.length > 65_536 ? s.slice(0, 65_536) : s);
+    const refused = { exit: null, stdout: "", stderr: "The Hub could not pass the worker evidence to delivery." };
     try {
-      execFile(cmd!, args, { cwd, shell: false, timeout: timeoutMs, maxBuffer: 1 << 20, env: { ...childEnv(), LOKI_CONTROL: "0" } }, (e, stdout, stderr) => {
+      // Only the two fixed Hub step commands receive worker paths. Never pass them in argv or the environment.
+      let input: Buffer | undefined;
+      if (args.includes("--receipts-stdin")) return done(refused);
+      if (receipts?.length) {
+        if (args[0] !== "deliver" || args[1] !== "step" || args.at(-1) !== "--json" ||
+            !(args.length === 3 || (args.length === 5 && args[2] === "--expected-repo" && receipts.every(w => w.repo === args[3])))) return done(refused);
+        input = Buffer.from(JSON.stringify(receipts));
+        if (input.length > 1 << 20) return done(refused);
+        args.push("--receipts-stdin");
+      }
+      let sent = !input, failed = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const child = execFile(cmd!, args, { cwd, shell: false, timeout: timeoutMs, maxBuffer: 1 << 20, env: { ...childEnv(), LOKI_CONTROL: "0" } }, (e, stdout, stderr) => {
+        clearTimeout(timer);
+        if (!sent || failed) return done(refused);
         if (!e) return done({ exit: 0, stdout: cap(String(stdout)), stderr: cap(String(stderr)) });
         const ex = e as NodeJS.ErrnoException & { killed?: boolean; code?: number | string };
         if (ex.killed) return done({ exit: null, stdout: cap(String(stdout ?? "")), stderr: cap(`${stderr ?? ""}\nstopped after ${timeoutMs / 1000} seconds`.trim()) });
         done({ exit: typeof ex.code === "number" ? ex.code : null, stdout: cap(String(stdout ?? "")), stderr: cap(String(stderr ?? "") || (typeof ex.code === "number" ? "" : `could not run ${cmd}: ${ex.message}`)) });
       });
+      if (input) {
+        const pipe = child.stdin;
+        const abort = () => {
+          failed = true;
+          clearTimeout(timer);
+          child.kill();
+        };
+        if (!pipe) return abort();
+        // A delivery may run without a deadline, but its initial evidence transfer must finish promptly.
+        timer = setTimeout(abort, 15_000);
+        pipe.on("error", abort);
+        pipe.once("finish", () => { clearTimeout(timer); sent = true; });
+        try { pipe.end(input); } catch { abort(); }
+      }
     } catch (e) { done({ exit: null, stdout: "", stderr: `could not run ${cmd}: ${(e as Error).message}` }); }
   });
 }

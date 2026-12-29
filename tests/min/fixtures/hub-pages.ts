@@ -443,7 +443,7 @@ export const FIELDS: readonly Field[] = [
   search("Search people", "Org.tsx", "#org/members", 'input[aria-label="Search people"]'),
   { ...search("Search work", "Table.tsx", "#all", 'input[aria-label="Search in list"]'), again: true },
   { ...search("Search work, after the naming column of the tables was measured", "Table.tsx", "#all", 'input[aria-label="Search in list"]', nameWidths), again: true },
-  search("Search everything", "Palette.tsx", "#all", 'input[placeholder^="Type what you want to do"]', (p) => p.click('button[aria-label="Search or do anything"]')),
+  search("Search everything", "Palette.tsx", "#all", 'dialog[open] input[role="combobox"][aria-label="Search or do anything"]', (p) => p.click('button[aria-label="Search or do anything"]')),
   { ...search("The text of a filter bar", "Table.tsx", "#knowledge", 'input[aria-label="Search facts"]'), keys: true },
   search("Filter the lines of a run", "WorkDetail.tsx", "#run/s/many/open", 'input[aria-label^="Filter "]', async (p) => { await p.click('button:has-text("Other notes")'); await p.click('button:has-text("Files changed outside")'); }),
 ];

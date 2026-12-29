@@ -345,7 +345,7 @@ export function restHost(d: RestDialect, o: { fetchImpl?: typeof fetch } = {}): 
 
 // ---- the stand-in forge (checks only) ----
 export const STAND_IN_APP_ID = 314159;
-interface Change { id: string; branch: string; base: string; title: string; draft: boolean; state: "open" | "merged" | "closed"; head: string | null; armed: string | null; arm?: { base: string; commit: string; rules: string }; merge_commit: string | null; merged_by: string | null }
+interface Change { id: string; branch: string; base: string; title: string; draft: boolean; state: "open" | "merged" | "closed"; head: string | null; armed: string | null; arm?: { branch: string; base: string; commit: string; rules: string }; merge_commit: string | null; merged_by: string | null }
 interface ForgeFile {
   next: number; changes: Change[]; comments: { change: string; marker: string; body: string; /** the mark of the comment this one answers */ to?: string; resolved?: boolean }[];
   statuses: { sha: string; context: string; state: string; description: string; integration_id?: number }[]; reviews: { change: string; by: string; state: "approved" | "changes" | "comment"; body: string }[];
@@ -361,11 +361,29 @@ export interface StandInForge {
   mergeBy(change: string, person: string): boolean;
 }
 
+// Keep the last ref update private. Neither reopening a forge nor calling the
+// ordinary settle method supplies authority for a workspace pull request.
+type LocalEntry = import("../ship/deliver_local.ts").LocalRehearsalEntry;
+type Update = (change: string, head: string, base: string, current: () => boolean) => boolean;
+const workspaceUpdates = new WeakMap<StandInForge, Update>();
+export async function settleRehearsalPull(home: string, ask: { program: string; composite_sha256: string },
+    queue: readonly LocalEntry[], expected: LocalEntry["pin"], env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<{ ok: boolean; why?: string }> {
+  const entries = queue.map(e => ({ ...e, pin: { ...e.pin } }));
+  const pin = { ...expected }, request = { ...ask };
+  const entry = entries.find(e => e.pin.name === pin.name);
+  const update = entry && workspaceUpdates.get(entry.forge);
+  if (!update) return { ok: false, why: "No local forge owns this workspace change." };
+  const { withRehearsalMerge } = await import("../ship/deliver_local.ts");
+  return withRehearsalMerge(home, request, entries, pin, env, (head, base, current) =>
+    update(pin.change, head, base, () => !signal?.aborted && current()));
+}
+
 /** A bare repository plus one JSON file in `dir`: changes, comments, statuses and reviews. Its remote is the bare repository's path. */
-export function standInForge(dir: string): StandInForge {
-  mkdirSync(dir, { recursive: true });
+export function standInForge(dir: string, existingOnly = false): StandInForge {
+  if (!existingOnly) mkdirSync(dir, { recursive: true });
   const bare = join(dir, "remote.git"), file = join(dir, "forge.json");
-  if (!existsSync(bare)) spawnSync("git", ["init", "--bare", "--quiet", bare], { stdio: "ignore" });
+  if (existingOnly && (!existsSync(bare) || !existsSync(file))) throw new Error("The local host is unavailable.");
+  if (!existingOnly && !existsSync(bare)) spawnSync("git", ["init", "--bare", "--quiet", bare], { stdio: "ignore" });
   const blank: ForgeFile = { next: 1, changes: [], comments: [], statuses: [], reviews: [], issues: [], checks: {}, rules: {}, arm: "ok" };
   const read = (): ForgeFile => { try { return { ...blank, ...(JSON.parse(readFileSync(file, "utf8")) as ForgeFile) }; } catch { return { ...blank }; } };
   const write = (f: ForgeFile): void => { const tmp = `${file}.tmp`; writeFileSync(tmp, JSON.stringify(f, null, 2)); renameSync(tmp, file); };
@@ -396,11 +414,12 @@ export function standInForge(dir: string): StandInForge {
         f.reviews = f.reviews.filter((r) => r.change !== c.id || r.state !== "approved");
         changed = true;
       }
-      if (c.armed && (head !== c.armed || c.draft || c.arm?.base !== c.base || c.arm.commit !== tip(c.base) || c.arm.rules !== JSON.stringify(f.rules[c.base]))) {
+      if (c.armed && (head !== c.armed || c.draft || c.arm?.branch !== c.branch || c.arm.base !== c.base || c.arm.commit !== tip(c.base) || c.arm.rules !== JSON.stringify(f.rules[c.base]))) {
         disarm(c);
         changed = true;
       }
     }
+    if (changed && existingOnly) throw new Error("The local pull request changed.");
     if (changed) write(f);
     return f;
   };
@@ -409,7 +428,9 @@ export function standInForge(dir: string): StandInForge {
     return r.status === 0 ? r.stdout.trim() : null;
   };
   /** A merge commit of the change's head into its base, made in the bare repository. No base branch or a conflict: nothing is merged. */
-  const merge = (c: Change, by: string | null): boolean => {
+  const merge = (c: Change, by: string | null, group?: { change: string; head: string; base: string; current: () => boolean }): boolean => {
+    if (c.branch.startsWith("loki/prog-") !== !!group) return false;
+    if (group && (by !== null || c.id !== group.change || c.head !== group.head || c.arm?.commit !== group.base)) return false;
     if (!BRANCH.test(c.branch) || !BRANCH.test(c.base) || c.branch === c.base) return false;
     const head = tip(c.branch), base = tip(c.base);
     if (!head || !base) return false;
@@ -417,12 +438,12 @@ export function standInForge(dir: string): StandInForge {
     const tree = forgeGit(["merge-tree", "--write-tree", base, head]);
     const made = tree ? forgeGit(["commit-tree", tree.split("\n")[0]!, "-p", base, "-p", head, "-m", `Merge change ${c.id}`]) : null;
     // Verify both tips in the same transaction that advances the target, including when another armed change just merged.
-    if (!made || forgeGit(["update-ref", "--stdin"], `verify refs/heads/${c.branch} ${head}\nupdate refs/heads/${c.base} ${made} ${base}\n`) === null) return false;
+    if (!made || (group && !group.current()) || forgeGit(["update-ref", "--stdin"], `verify refs/heads/${c.branch} ${head}\nupdate refs/heads/${c.base} ${made} ${base}\n`) === null) return false;
     disarm(c);
     Object.assign(c, { state: "merged", head, armed: null, merge_commit: made, merged_by: by });
     return true;
   };
-  const settle = (): string[] => {
+  const settle = (group?: Parameters<typeof merge>[2]): string[] => {
     const f = current(), done: string[] = [];
     for (const c of f.changes) {
       if (c.state !== "open" || !c.armed || f.checks[c.id] !== "green") continue;
@@ -432,7 +453,7 @@ export function standInForge(dir: string): StandInForge {
         (rules.status_sources ?? []).every((pin) => pin.context.toLowerCase() !== n.toLowerCase() || (pin.integration_id !== null && pin.integration_id === s.integration_id))));
       const last = new Map<string, string>();
       for (const r of f.reviews) if (r.change === c.id && r.state !== "comment") last.set(r.by, r.state);
-      if (met && ![...last.values()].includes("changes") && last.size >= rules.required_reviews && merge(c, null)) done.push(c.id);
+      if (met && ![...last.values()].includes("changes") && last.size >= rules.required_reviews && merge(c, null, group)) done.push(c.id);
     }
     if (done.length) write(f);
     return done;
@@ -509,7 +530,20 @@ export function standInForge(dir: string): StandInForge {
       f.statuses.push({ sha: a.sha, context, state: a.state, description: a.description, integration_id: STAND_IN_APP_ID }); write(f);
       return { ok: true, value: undefined };
     },
-    async checks(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = current(); return find(f, a.change) ? { ok: true, value: { state: f.checks[a.change] ?? "none" } } : gone(); },
+    async checks(a) {
+      const x = bad(a); if (x) return { ok: false, reason: x, retryable: false };
+      const f = current(), change = find(f, a.change);
+      if (!change) return gone();
+      const state = f.checks[a.change] ?? "none";
+      const visible = f.statuses.filter(s => s.sha === change.head && !a.ignore?.includes(s.context));
+      const red = visible.filter(s => s.state !== "success" && s.state !== "pending").map(s => s.context);
+      const running = visible.filter(s => s.state === "pending").map(s => s.context);
+      // A successful status can never supply the repository's missing CI run.
+      if (!red.length && !running.length) return { ok: true, value: { state } };
+      if (state === "red") red.push("repository checks");
+      if (state === "pending") running.push("repository checks");
+      return { ok: true, value: { state: red.length ? "red" : "pending", red, running } };
+    },
     async reviews(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const f = current(); return find(f, a.change) ? { ok: true, value: f.reviews.filter((r) => r.change === a.change).map(({ by, state, body }) => ({ by, state, body })) } : gone(); },
     async mergeState(a) { const x = bad(a); if (x) return { ok: false, reason: x, retryable: false }; const c = find(current(), a.change); return c ? { ok: true, value: { state: c.state, head: c.head, base: c.base, draft: c.draft, fork: false, merge_commit: c.merge_commit ?? null, merged_by: c.merged_by ?? null, armed: !!c.armed } } : gone(); },
     async branchRules(a) {
@@ -527,7 +561,7 @@ export function standInForge(dir: string): StandInForge {
       const rules = f.rules[c.base], base = tip(c.base);
       if (c.draft || !rules?.auto_merge || !rules.pull_request || !base) return { ok: false, reason: "this change has no eligible pull request rule or target", retryable: false };
       if (a.head !== c.head || forgeGit(["merge-base", "--is-ancestor", base, a.head]) === null) return { ok: false, reason: "the head or base moved since it was read, so nothing was armed", retryable: false };
-      c.arm = { base: c.base, commit: base, rules: JSON.stringify(rules) };
+      c.arm = { branch: c.branch, base: c.base, commit: base, rules: JSON.stringify(rules) };
       c.armed = a.head; write(f);
       // cut: the host armed it and the answer was lost, so a caller has to look.
       return f.arm === "cut" ? { ok: false, reason: "the answer from the host was cut off, so it is not known whether the call took effect", retryable: true, unsure: true } : { ok: true, value: { armed: true } };
@@ -551,7 +585,9 @@ export function standInForge(dir: string): StandInForge {
       } catch { return { ok: true, value: null }; }
     },
   };
-  return { adapter, bare, file, read, write, settle, mergeBy };
+  const forge = { adapter, bare, file, read, write, settle: () => settle(), mergeBy };
+  workspaceUpdates.set(forge, (change, head, base, current) => settle({ change, head, base, current })[0] === change);
+  return forge;
 }
 
 // ---- the stand-in company (a host that lists an owner's repositories) ----

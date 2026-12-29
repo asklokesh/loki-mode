@@ -164,7 +164,7 @@ clients. The full tool list is `docs/dev/mcp-capabilities.md`.
 **Purpose:** Make Loki's memory, tools, and search available over MCP.
 
 **Key files:**
-- `server.ts` - the server (40 tools, 2 resources, 2 prompts), stdio and loopback HTTP.
+- `server.ts` - the server (up to 41 tools, 2 resources, 2 prompts), stdio and loopback HTTP. Pull request verification requires writable stdio outside agent seats.
 - `contract.ts` - the result contract and path containment every tool runs under.
 - `registry.ts` - the one tool list; `server.json` carries the same names.
 - `tools_project.ts`, `tools_run.ts`, `tools_code.ts`, `tools_magic.ts` - project state, runs

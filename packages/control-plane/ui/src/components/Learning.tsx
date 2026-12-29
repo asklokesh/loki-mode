@@ -2,16 +2,17 @@
 // Drawn on the Knowledge tab of one repository, and Delivery on its Delivery tab. The sentences, counts and buttons are the server's: a button shows only when `can` offers it and can_act is true.
 // Text that came from outside (note words, reasons, names) is drawn as text nodes, a link only when it is https.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { allowAlone, deliveryOff, deliveryOn, getDelivery, getLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
+import { allowAlone, deliveryOff, deliveryOn, setRehearsal, getDelivery, getLearning, HttpError, startRepair, takeBackAlone, takeBackLesson, tryLesson, acceptLesson, refuseLesson, approveReviewNote, takeBackReviewNote, type NoteSaid, bringBackReviewNote, dropReviewNote, confirmReviewCase, type DeliveryChangeView, type DeliveryOnAsk, type DeliveryView, type AloneKind, type AloneLine, type CandidateView, type Learning as Answer, type LearningDone, type Tally } from "../api";
 import { useAct, type Said as SaidLine } from "../lib/data";
 import { day, safeHttpsHref } from "../lib/model";
-import { href } from "../lib/router";
-import { deliveryLine } from "../lib/ship";
+import { href, withQuery } from "../lib/router";
+import { deliveryHold, deliveryLine } from "../lib/ship";
+import { shortSha } from "../lib/detail";
 import { Button, Checkbox, ConfirmDialog, Switch, TextField } from "./Controls";
 import { Icon } from "./Icon";
 import { Said } from "./Shell";
 import { DataTable, type Column } from "./Table";
-import { Empty, ErrorNote, Loading, Money, NotAllowed, Note } from "./Status";
+import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note } from "./Status";
 import { Mark, type MarkState } from "./Mark";
 
 /** What a person allows, said before the Allow button. */
@@ -80,8 +81,8 @@ export function reviewedTargets(available: DeliveryView["available_targets"], as
 }
 const over = (c: DeliveryChangeView): boolean => c.state === "stayed" || c.state === "stopped";
 type Repair = NonNullable<DeliveryView["taken_back"][number]["repair"]>;
-/** A change with a repair started waits on no one. */
-const waitsOnPerson = (c: DeliveryChangeView, repair?: Repair): boolean => !!c.waits || c.state === "waiting_for_yes" || c.state === "waiting_for_merge" || (c.state === "taken_back" && !repair?.say.startsWith("Loki started a repair for this change"));
+/** Only older Hubs identify active repairs by their start message. */
+const waitsOnPerson = (c: DeliveryChangeView, repair?: Repair): boolean => !!c.waits || (c.state === "waiting_for_yes" && !c.auto_rehearse) || c.state === "waiting_for_merge" || (c.state === "taken_back" && !(repair?.active ?? repair?.say.startsWith("Loki started a repair for this change")));
 
 /** The seal of a change: it holds no count of its lines, so the ring stays dotted. A change that was stopped or taken back is never drawn as merged. */
 const markOf = (c: DeliveryChangeView, repair?: Repair): MarkState => (waitsOnPerson(c, repair) ? "waiting" : c.state === "stayed" ? "merged" : c.state === "stopped" || c.state === "taken_back" ? "closed" : "running");
@@ -93,30 +94,88 @@ function RepairPress({ busy, onRepair }: { busy: boolean; onRepair: () => void }
     {asked ? <ConfirmDialog title="Start a repair?" say="Loki starts one piece of work that looks for the cause and proposes a fix as a new pull request. It costs one run." verb="Start a repair" busy={busy} onClose={() => setAsked(false)} onConfirm={() => { setAsked(false); onRepair(); }} /> : null}</>;
 }
 
-function ChangeLines({ rows, reverts, repairs, can, busy, onRepair }: { rows: readonly DeliveryChangeView[]; reverts: ReadonlyMap<string, string | null>; repairs: ReadonlyMap<string, Repair>; /** the changes this viewer may start a repair for */ can: ReadonlySet<string>; busy: boolean; onRepair?: ((change: string) => void) | undefined }) {
+function ChangeLines({ rows, reverts, repairs, can, busy, onRepair, held }: { held?: boolean; rows: readonly DeliveryChangeView[]; reverts: ReadonlyMap<string, string | null>; repairs: ReadonlyMap<string, Repair>; /** the changes this viewer may start a repair for */ can: ReadonlySet<string>; busy: boolean; onRepair?: ((change: string) => void) | undefined }) {
   return <ul className="lk-left">{rows.map((c) => {
     const pr = safeHttpsHref(c.pr_url), back = safeHttpsHref(reverts.get(c.change) ?? undefined), repair = repairs.get(c.change);
     return (
       <li key={c.change}><Mark state={markOf(c, repair)} />
-        <span>{c.run_id ? <a className="lk-link" href={href.work(c.run_id)}>{c.title}</a> : c.title}{pr ? <> <a className="lk-link lk-sm" href={pr} target="_blank" rel="noopener noreferrer" aria-label={`Pull request of ${c.title}`}>Pull request</a></> : null}<br /><span className="lk-f2 lk-sm">{deliveryLine(c)}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span>{repair ? <><br /><span className="lk-f2 lk-sm">{repair.say}{repair.work ? <> <a className="lk-link" href={href.work(repair.work)}>Open the repair</a></> : null}</span></> : null}{onRepair && can.has(c.change) ? <RepairPress busy={busy} onRepair={() => onRepair(c.change)} /> : null}</span><span /></li>
+        <span>{c.run_id ? <a className="lk-link" href={href.work(c.run_id)}>{c.title}</a> : c.title}{pr ? <> <a className="lk-link lk-sm" href={pr} target="_blank" rel="noopener noreferrer" aria-label={`Pull request of ${c.title}`}>Pull request</a></> : null}<br /><span className="lk-f2 lk-sm">{held && c.state === "waiting_for_yes" ? "Approval is paused until delivery review is complete." : deliveryLine(c)}{back ? <> <a className="lk-link" href={back} target="_blank" rel="noopener noreferrer">The pull request that reverts it</a></> : null}</span>{repair ? <><br /><span className="lk-f2 lk-sm">{repair.say}{repair.work ? <> <a className="lk-link" href={href.work(repair.work)}>Open the repair</a></> : null}</span></> : null}{onRepair && can.has(c.change) ? <RepairPress busy={busy} onRepair={() => onRepair(c.change)} /> : null}</span><span /></li>
     );
   })}</ul>;
 }
 
+const holdTitles = {
+  cancellation: "Confirm merge cancellation",
+  confirmation: "Waiting for confirmation",
+  approval: "Approval needs review",
+  unreadable: "Delivery history needs review",
+};
+
+function DeliveryReview({ data, hold, onRetry }: { data: DeliveryView; hold: NonNullable<DeliveryView["hold"]>; onRetry: () => void }) {
+  const row = data.changes.find(c => c.change === hold.change);
+  const link = safeHttpsHref(row?.pr_url);
+  const revision = (sha?: string | null) => sha ? <span title={sha} className="lk-mono">{shortSha(sha)}</span> : null;
+  return <section className="lk-note lk-sect" aria-label="Delivery review">
+    <h3>{holdTitles[hold.kind]}</h3>
+    <p role="status">{hold.say}</p>
+    {row ? <>
+      <p className="lk-long">{row.run_id ? <a className="lk-link" href={href.work(row.run_id)}>{row.title}</a> : row.title}</p>
+      <FactList items={[
+        ["Pull request", link ? <a className="lk-link" href={link} target="_blank" rel="noopener noreferrer">#{row.change}</a> : "#" + row.change],
+        ["PR revision", revision(row.head)], ["Merge requested", row.armed_head !== row.head ? revision(row.armed_head) : null],
+        ["Merged commit", revision(row.merge_commit)],
+      ]} />
+    </> : null}
+    <p className="lk-f2 lk-sm">Production approval and new repairs wait until this is resolved.</p>
+    <div className="lk-line"><Button small onClick={onRetry}>Refresh delivery</Button>
+      <a className="lk-link lk-sm" href={withQuery(href.hub("deploys"), { repo: data.repo.replace(/^github\.com\//, "") })}>Review deployments</a>
+    </div>
+  </section>;
+}
+
+type ChangeRehearsal = (enabled: boolean, review: string) => void;
+
+function RehearsalControl({ data, busy, onChange }: { data: DeliveryView; busy: boolean; onChange: ChangeRehearsal }) {
+  const choice = data.rehearsal_control;
+  if (!choice || typeof choice.enabled !== "boolean" || !/^[a-f0-9]{64}$/.test(choice.review)) return null;
+  const { enabled, target, target_sha256, review } = choice;
+  // A hold prevents new permissions. Keep the separate revocation available.
+  if (!enabled && (deliveryHold(data) || !target || !/^[a-f0-9]{64}$/.test(target_sha256) ||
+      data.state.targets.length !== 1 || data.state.targets[0] !== target ||
+      !data.available_targets?.some(t => t.name === target && t.rehearsal && t.target_sha256 === target_sha256))) return null;
+  return <section aria-label="Automatic local rehearsal" className="lk-rehearsal lk-sect">
+    <h3>Automatic local rehearsal <span className="lk-f2">{enabled ? "On" : "Off"}</span></h3>
+    <p className="lk-sm lk-long lk-f2">{data.repo} / {target}</p>
+    {enabled ? <div className="lk-line">
+      <Button small busy={busy} onClick={() => onChange(false, review)}>Disable automatic rehearsal</Button>
+      <span className="lk-sm lk-f2">Delivery stays on.</span>
+    </div> : <details key={review}>
+      <summary className="lk-tap">Review automatic rehearsal</summary>
+      <div className="lk-sect">
+        <p>For each future build with one eligible change, Loki reruns customer checks on staging. If they pass, it rehearses the rollout locally.</p>
+        <p>Delivery and merge rules stay the same. This grants no permission to deploy to production.</p>
+        <p className="lk-sm lk-long">Target SHA-256 <code className="lk-mono">{target_sha256}</code></p>
+        <div className="lk-line"><Button small kind="main" busy={busy} onClick={() => onChange(true, review)}>Enable automatic rehearsal</Button></div>
+      </div>
+    </details>}
+  </section>;
+}
+
 /** Delivery of one repository (the Live line of its About), pure in its props: what it is doing now, what it spent and the switch come first while it is on; what the press will mean comes first while it is
  *  off. The switch is drawn only when `can` offers the press, and the sentences are the server's. */
-export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff, onRepair }: { data: DeliveryView | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onOn: (ask: DeliveryOnAsk) => void; onOff: () => void; onRepair?: (change: string) => void }) {
+export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff, onRepair, onRehearsal }: { data: DeliveryView | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onOn: (ask: DeliveryOnAsk) => void; onOff: () => void; onRehearsal?: ChangeRehearsal | undefined; onRepair?: (change: string) => void }) {
   const [limit, setLimit] = useState(""), [badLimit, setBadLimit] = useState(false), [until, setUntil] = useState(""), [targets, setTargets] = useState("");
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad"><section className="lk-sect" data-testid="delivery" aria-label="Delivery"><h2>Delivery</h2>{body}</section></section>;
   if (err?.status === 403 || err?.status === 404) return wrap(<NotAllowed>You are not allowed to read whether changes are delivered here. Ask an admin of this Hub.</NotAllowed>);
   if (err) return wrap(<ErrorNote title="Delivery could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading whether changes are delivered here" rows={2} />);
-  const on = data.state.on, press = data.can.includes(on ? "off" : "on");
+  const hold = deliveryHold(data);
+  const on = data.state.on, press = (on || !hold) && data.can.includes(on ? "off" : "on");
   // a limit that would be left out is never a yes to spending without one
   const wrongLimit = badLimit || (limit.trim() !== "" && onAsk(limit, "", "").limit_usd === undefined);
   const ask = reviewedTargets(data.available_targets, onAsk(limit, until, targets));
   const flip = press ? <p className="lk-line"><Switch label="Deliver the changes of this repository" checked={on} disabled={busy || (!on && (wrongLimit || typeof ask === "string"))} onChange={(v) => { if (!v) onOff(); else if (typeof ask !== "string" && !wrongLimit) onOn(ask); }} /><span>Deliver the changes of this repository{on ? <span className="lk-f2 lk-sm"> (switch it off to stop)</span> : null}</span></p>
-    : /An administrator can turn it on/.test(data.say) ? null : <NotAllowed>You can read this. An administrator turns delivery on; a person who may start here can turn it off.</NotAllowed>;
+    : (hold && !on) || /An administrator can turn it on/.test(data.say) ? null : <NotAllowed>You can read this. An administrator turns delivery on; a person who may start here can turn it off.</NotAllowed>;
   const means = <>{list("Loki will:", data.will)}{list("Still yours:", data.still_yours)}</>;
   const facts = (
     <>
@@ -129,19 +188,20 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff,
   );
   const reverts = new Map(data.taken_back.map((t) => [t.change, t.revert_url]));
   const repairs = new Map(data.taken_back.flatMap((t) => (t.repair ? [[t.change, t.repair] as const] : [])));
-  const can = new Set(data.taken_back.filter((t) => t.can_repair === true).map((t) => t.change));
+  const can = new Set(data.taken_back.filter((t) => !hold && t.can_repair === true).map((t) => t.change));
   const now = data.changes.filter((c) => !over(c)), past = data.changes.filter(over);
   const work = (
     <>
-      {data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.includes("off") ? <>{" "}<a className="lk-link" href={`#home?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>{b.rehearsal ? "Review this rehearsal" : "Say yes or look first"}</a></> : null}</Note>)}
-      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines rows={now} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></> : on ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
+      {!hold && data.batches.map((b) => <Note key={`${b.target} ${b.commit}`}>{b.say}{data.can.includes("off") ? <>{" "}<a className="lk-link" href={`#home?open=${encodeURIComponent(`delivery:${data.repo.replace(/^github\.com\//, "")}:${b.target}:${b.commit}`)}`}>{b.rehearsal ? "Review this rehearsal" : "Say yes or look first"}</a></> : null}</Note>)}
+      {now.length ? <><h3 className="lk-h2">Changes</h3><ChangeLines held={!!hold} rows={now} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></> : on && !hold ? <Empty small title="No change is being delivered now" action={<Button onClick={onRetry}>Read again</Button>}>The next pull request Loki opens here shows up in this place.</Empty> : null}
       {past.length ? <details><summary className="lk-tap">Finished ({past.length})</summary><ChangeLines rows={past} reverts={reverts} repairs={repairs} can={can} busy={busy} onRepair={onRepair} /></details> : null}
     </>
   );
   return wrap(
     <>
       <Said said={said && !said.bad && said.t.trim() === data.say.trim() ? null : said} />
-      <p role="status">{data.say}</p>
+      {hold ? <DeliveryReview data={data} hold={hold} onRetry={onRetry} /> : null}
+      {(!hold || !data.say.includes(hold.say)) ? <p role="status">{data.say}</p> : null}
       {on ? <>{flip}{facts}</> : <>
         {work}{means}{facts}
         {press ? <>
@@ -155,6 +215,7 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff,
         </> : null}
         {flip}
       </>}
+      {on && onRehearsal ? <RehearsalControl data={data} busy={busy} onChange={onRehearsal} /> : null}
       {on ? work : null}
       {on ? <details><summary className="lk-tap">What Loki does and what stays yours</summary>{means}</details> : null}
     </>,
@@ -163,18 +224,25 @@ export function DeliverSwitchView({ data, err, busy, said, onRetry, onOn, onOff,
 
 /** The Delivery tab of one repository. */
 export function Delivery({ repo }: { repo: string }) {
-  const [data, setData] = useState<DeliveryView | null>(null);
+  const [result, setResult] = useState<{ repo: string; data: DeliveryView; read: number } | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [again, setAgain] = useState(0);
   const retry = useCallback((): void => setAgain((n) => n + 1), []);
   useEffect(() => {
     let live = true;
-    getDelivery(repo).then((a) => { if (live) { setData(a); setErr(null); } }, (e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
+    getDelivery(repo).then((data) => {
+      if (live) { setResult({ repo, data, read: again }); setErr(null); }
+    }, (e: unknown) => {
+      if (live) { setResult(null); setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); }
+    });
     return () => { live = false; };
   }, [repo, again]);
   const { busy, said, act } = useAct(retry);
-  const key = (name: string) => name.toLowerCase().replace(/^github\.com\//, "");
-  return <DeliverSwitchView key={repo} data={data && key(data.repo) === key(repo) ? data : null} err={err} busy={busy} said={said} onRetry={retry} onOn={(a) => { if (!busy) void act(() => deliveryOn(repo, a)); }} onOff={() => { if (!busy) void act(() => deliveryOff(repo)); }} onRepair={(change) => { if (!busy) void act(() => startRepair(repo, change)); }} />;
+  // Success refreshes through useAct. Also discard the reviewed decision on refusal or lost response.
+  const rehearsal: ChangeRehearsal = (enabled, review) => {
+    if (!busy) void act(() => setRehearsal(repo, enabled, review)).then(ok => { if (!ok) retry(); });
+  };
+  return <DeliverSwitchView key={repo} onRehearsal={result?.read === again ? rehearsal : undefined} data={result?.repo === repo ? result.data : null} err={err} busy={busy} said={said} onRetry={retry} onOn={(a) => { if (!busy) void act(() => deliveryOn(repo, a)); }} onOff={() => { if (!busy) void act(() => deliveryOff(repo)); }} onRepair={(change) => { if (!busy) void act(() => startRepair(repo, change)); }} />;
 }
 
 /** What GET /v1/learning adds about the reviews it read by itself. */

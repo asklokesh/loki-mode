@@ -18,14 +18,22 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
   const spec = r.target.pipeline;
   const repo = spec?.repo ?? originRepo(r.repoDir);
   if (!spec || !repo) return failed("the target names no pipeline workflow, or this repository has no GitHub remote");
+  const guarded = action === "rollback" && spec.guarded_rollback === true;
+  const expected = guarded ? r.expectedDeployment : undefined;
+  if (guarded && (!expected || typeof expected.commit !== "string" || !/^(?!0+$)[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(expected.commit) ||
+      typeof expected.deploy !== "string" || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(expected.deploy)))
+    return failed("Guarded rollback requires the installed commit and its Loki deployment ID.");
   const token = r.secrets[PIPELINE_TOKEN];
   if (!token) return failed(`no ${PIPELINE_TOKEN} is stored for ${r.environment}: loki deploy secrets form --target ${r.target.name} --environment ${r.environment} --name ${PIPELINE_TOKEN} --step deploy --expires 1h`);
   const emptyConfig = mkdtempSync(join(tmpdir(), "loki-gh-"));
   const gh = async (args: string[]) => runStep(["gh", ...args], { cwd: r.repoDir, secrets: { GH_TOKEN: token }, extra: { GH_CONFIG_DIR: emptyConfig, GH_PROMPT_DISABLED: "1" }, timeoutMs: 60_000 });
   try {
-    const inputs = { environment: r.environment, commit: r.commit, action, loki_id: r.id };
+    // The workflow checks both values at the provider write, including when the same commit was installed again.
+    const inputs = { environment: r.environment, commit: r.commit, action,
+      ...(expected ? { expected_commit: expected.commit, expected_loki_id: expected.deploy } : {}), loki_id: r.id };
     const start = await gh(["workflow", "run", spec.workflow, "--repo", repo, ...(spec.ref ? ["--ref", spec.ref] : []), ...Object.entries(inputs).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
-    if (start.code !== 0) return failed(`the pipeline did not start: ${(start.stderr || start.stdout).trim().split("\n")[0]!.slice(0, 200)}`);
+    if (start.code !== 0) return { ...failed(`the pipeline did not start: ${(start.stderr || start.stdout).trim().split("\n")[0]!.slice(0, 200)}`),
+      ...(guarded ? { unsure: true } : {}) };
     const every = (spec.poll_s ?? 10) * 1000;
     const watch = (spec.watch_s ?? 1800) * 1000;
     const until = Date.now() + watch;
@@ -33,13 +41,15 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
     let run: Run | undefined;
     for (;;) {
       const list = await gh(["run", "list", "--repo", repo, "--workflow", spec.workflow, "--event", "workflow_dispatch", "--limit", "30", "--json", "databaseId,status,conclusion,displayTitle,url"]);
-      const mine = (() => {
-        try {
-          return (JSON.parse(list.stdout) as Run[]).find((x) => String(x.displayTitle).includes(r.id));
-        } catch {
-          return undefined;
-        }
-      })();
+      let matches: Run[] = [];
+      try {
+        if (list.code === 0) matches = (JSON.parse(list.stdout) as Run[]).filter(x =>
+          typeof x?.displayTitle === "string" && x.displayTitle.split(/\s+/).includes(r.id));
+      } catch { /* an unreadable response proves no result */ }
+      const mine = matches[0];
+      if (mine && (matches.length !== 1 || !Number.isSafeInteger(mine.databaseId) || mine.databaseId <= 0 ||
+          (run && run.databaseId !== mine.databaseId)))
+        return { ...failed(`The workflow did not identify a unique run for ${r.id}. Check the deployment before continuing.`), unsure: true };
       run = mine ?? run;
       if (run?.status === "completed") break;
       if (!run && Date.now() >= findBy) return { ...failed(`the pipeline was started, but none of its runs names ${r.id}: put \${{ inputs.loki_id }} in the workflow's run-name. What it did is not known`), unsure: true };
@@ -47,7 +57,8 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
       await sleep(every);
     }
     const ok = run.conclusion === "success";
-    return { ok, ref: String(run.databaseId), url: r.target.url?.[r.environment] ?? null, note: `the pipeline ${spec.workflow} ended ${run.conclusion ?? "with no result"} (${run.url})` };
+    return { ok, ref: String(run.databaseId), url: r.target.url?.[r.environment] ?? null, ...(guarded && !ok ? { unsure: true } : {}),
+      note: `the pipeline ${spec.workflow} ended ${run.conclusion ?? "with no result"} (${run.url})` };
   } finally {
     rmSync(emptyConfig, { recursive: true, force: true });
   }
@@ -56,6 +67,7 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
 export const pipelineDeploy: DeployProvider = {
   name: "pipeline",
   rehearsal: false,
+  guardedRollback: target => target.pipeline?.guarded_rollback === true,
   deploy: (r) => throughPipeline(r, "deploy"),
   rollback: (r) => throughPipeline(r, "rollback"),
   secretNames: [PIPELINE_TOKEN],

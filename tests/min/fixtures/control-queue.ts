@@ -707,25 +707,51 @@ await leg("C22 review 2 item 2: the checkout lock is taken over when empty or un
   const dir = join(T, "c22"), p = join(dir, "queue-work.lock"); mkdirSync(dir, { recursive: true });
   const { symlinkSync, utimesSync: ut, rmSync: rm } = await import("node:fs");
   const old = (sec: number) => { const t = new Date(Date.now() - sec * 1000); ut(p, t, t); };
-  const myStart = (await import(join(ROOT, "loki-ts/src/util/run_pid.ts"))).processStartTime(process.pid);
+  const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
+  const myStart = processStartTime(process.pid, "UTC");
+  const ended = Bun.spawn([process.execPath, "-e", "process.exit(0)"], { stdout: "ignore", stderr: "ignore" });
+  eq(await ended.exited, 0, "the previous worker has exited");
   queueCmd.takeCheckoutLock(dir, "probe"); const host = JSON.parse(readFileSync(p, "utf8")).host as string; rm(p);
-  const cases: [string, () => void, boolean][] = [
+  const lock = (start: string | null) => writeFileSync(p, JSON.stringify({ pid: process.pid, start, zone: "UTC", host, id: "z" }));
+  const cases: [string, () => void, boolean, ((pid: number) => string | null)?][] = [
     ["empty, 10 s old", () => { writeFileSync(p, ""); old(10); }, true],
     ["empty, fresh", () => { writeFileSync(p, ""); }, false],
     ["not JSON, 10 s old", () => { writeFileSync(p, "garbage"); old(10); }, true],
     ["another host, 1 min old", () => { writeFileSync(p, JSON.stringify({ pid: 1, start: "x", host: "elsewhere/boot", id: "z" })); old(60); }, false],
     ["another host, 11 min old", () => { writeFileSync(p, JSON.stringify({ pid: 1, start: "x", host: "elsewhere/boot", id: "z" })); old(660); }, true],
-    ["this pid after a restart (start differs)", () => { writeFileSync(p, JSON.stringify({ pid: process.pid, start: "Mon Jan  1 00:00:00 2001", host, id: "z" })); }, true],
-    ["a live unrelated pid (reused: start differs)", () => { writeFileSync(p, JSON.stringify({ pid: process.ppid, start: "Mon Jan  1 00:00:00 2001", host, id: "z" })); }, true],
-    ["a dead pid", () => { writeFileSync(p, JSON.stringify({ pid: 999_999, start: "x", host, id: "z" })); }, true],
+    ["this pid after a restart (start differs)", () => { writeFileSync(p, JSON.stringify({ pid: process.pid, start: "Mon Jan  1 00:00:00 2001", zone: "UTC", host, id: "z" })); }, myStart !== null],
+    ["a live unrelated pid (reused: start differs)", () => { writeFileSync(p, JSON.stringify({ pid: process.ppid, start: "Mon Jan  1 00:00:00 2001", zone: "UTC", host, id: "z" })); }, processStartTime(process.ppid, "UTC") !== null],
+    ["known reuse even without system ps", () => lock("earlier"), true, () => "later"],
+    ["old local time is ambiguous", () => writeFileSync(p, JSON.stringify({ pid: process.pid, start: "earlier", host, id: "old" })), false, () => "later"],
+    ["restricted reader", () => { lock("earlier"); old(660); }, false, () => null],
+    ["restricted writer", () => lock(null), false, () => "later"],
+    ["both restricted", () => lock(null), false, () => null],
+    ["expired invalid pid", () => { writeFileSync(p, JSON.stringify({ pid: -1, host })); old(10); }, true],
+    ["a dead pid", () => { writeFileSync(p, JSON.stringify({ pid: ended.pid, start: "x", host, id: "z" })); }, true],
     ["a dangling symlink", () => { symlinkSync(join(dir, "nowhere"), p); }, true],
-    ["a live worker of this process", () => { writeFileSync(p, JSON.stringify({ pid: process.pid, start: myStart, host, id: "other" })); }, false],
+    ["a live worker of this process", () => { writeFileSync(p, JSON.stringify({ pid: process.pid, start: myStart, zone: "UTC", host, id: "other" })); }, false],
   ];
-  for (const [name, plant, taken] of cases) {
+  for (const [name, plant, taken, startOf] of cases) {
     rm(p, { force: true }); plant();
-    const r = queueCmd.takeCheckoutLock(dir, "me");
+    const original = taken ? null : readFileSync(p, "utf8");
+    const r = queueCmd.takeCheckoutLock(dir, "me", new Date(), startOf);
     eq(r === null, taken, `${name}: ${r}`);
     if (taken) eq(JSON.parse(readFileSync(p, "utf8")).id, "me", `${name}: ours now`);
+    else eq(readFileSync(p, "utf8"), original, "a refused takeover leaves the holder intact");
+  }
+  rm(p, { force: true });
+  const priorTZ = process.env.TZ;
+  try {
+    process.env.TZ = "America/Chicago";
+    eq(queueCmd.takeCheckoutLock(dir, "one"), null, "first worker takes the checkout");
+    const original = readFileSync(p, "utf8");
+    eq([JSON.parse(original).zone, JSON.parse(original).start], ["UTC", myStart], "lock clock");
+    process.env.TZ = "Asia/Kolkata";
+    ok(queueCmd.takeCheckoutLock(dir, "two") !== null, "time zone alone cannot prove reuse");
+    eq(readFileSync(p, "utf8"), original, "same owner's lock");
+  } finally {
+    if (priorTZ === undefined) delete process.env.TZ; else process.env.TZ = priorTZ;
+    queueCmd.dropCheckoutLock(dir, "one");
   }
   // a worker facing a fresh lock of another host waits and says who holds it; against an old empty lock it runs the item
   const a = mk({ queue: true }), co = checkout("c22w"), c = cli(a, co);

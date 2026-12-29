@@ -20,7 +20,7 @@ import { RUN_SOURCE_FILE, runSource, sourceId as shipSourceId } from "../../../p
 import { repoName } from "../e10ext/repomemory.ts";
 import { configDecides, configStamp } from "./engine_origin.ts";
 import { rawHostId } from "./outbox.ts";
-import { processStartTime } from "./run_pid.ts";
+import { pidGone, processStartTime } from "./run_pid.ts";
 import { safeGit } from "./safe_git.ts";
 
 export const RECORD_VERSION = 1;
@@ -806,16 +806,15 @@ function asLease(j: unknown): Lease | null {
 export const START_UNKNOWN = "unknown";
 /** This process's start time, read twice before giving up; START_UNKNOWN when both reads fail. Never "". */
 const startOf = (pid: number): string => processStartTime(pid) ?? processStartTime(pid) ?? START_UNKNOWN;
-/** Only a certain answer: the kernel says no such process. EPERM or any other error is not "gone". */
-const pidGone = (pid: number): boolean => { try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === "ESRCH"; } };
 /** A machine without a boot id (macOS) is named with its boot time in minutes, which a restart or a corrected clock changes. The same name is the same
  *  machine, so pid and start time decide; else a holder that died in a restart keeps its lock until it expires. */
 const sameMac = (a: string, b: string): boolean => /\/bt\d+$/.test(a) && /\/bt\d+$/.test(b) && a.replace(/\d+$/, "") === b.replace(/\d+$/, "");
+export const localLeaseHost = (host: string): boolean => host === rawHostId() || sameMac(host, rawHostId());
 /** Liveness of a holder (lead rulings 8 and 9). Another host: only the expiry speaks. This host: a pid the kernel says is gone is dead; a known start
  *  time decides alone (match: live even past expires_at, so a suspended or blocked run keeps its lease; differ: the pid was reused, dead); an unknown
  *  start time, written or read now, means live until expires_at, never dead. */
 export function holderLive(host: string, pid: number, start: string, expired: boolean): boolean {
-  if (host !== rawHostId() && !sameMac(host, rawHostId())) return !expired;
+  if (!localLeaseHost(host)) return !expired;
   if (pidGone(pid)) return false;
   if (start === "" || start === START_UNKNOWN) return !expired;
   const cur = processStartTime(pid);
@@ -825,7 +824,12 @@ function leaseLive(l: Lease, now: Date): boolean {
   return holderLive(l.host_id, l.pid, l.pid_start, !(Date.parse(l.expires_at) > now.getTime()));
 }
 const leasePath = (dir: string, n: number): string => join(dir, "issues", `${n}.lease`);
-const mine = (l: Lease, runId: string): boolean => l.host_id === rawHostId() && l.pid === process.pid && l.run_id === runId;
+// A session keeps its original lease. Match the worker under the mutation gate,
+// ignoring only the dates that change on each heartbeat.
+export const sameWorker = (a: Lease, b: Lease): boolean => a.host_id === b.host_id && a.pid === b.pid && a.pid_start === b.pid_start
+  && a.run_id === b.run_id && a.run_dir === b.run_dir;
+const mine = (l: Lease, owner: string | Lease): boolean => l.host_id === rawHostId() && l.pid === process.pid
+  && (typeof owner === "string" ? l.run_id === owner : sameWorker(l, owner));
 
 export function readLease(dir: string, n: number, now: Date = new Date()): { lease: Lease; live: boolean } | null {
   if (!issueNum(n)) return null;
@@ -843,7 +847,7 @@ export function takeLease(dir: string, n: number, runId: string, runDir: string,
   for (let i = 0; i < 40; i++) {
     if (createExclusive(path, JSON.stringify(lease) + "\n")) return { ok: true, lease };
     holder = asLease(readJson(path));
-    if (holder && mine(holder, runId)) return { ok: true, lease: holder };
+    if (holder && mine(holder, lease)) return { ok: true, lease: holder };
     if (holder && leaseLive(holder, now)) return { ok: false, holder };
     // A dead or corrupt holder is replaced in place (rename over it) under the gate, so the name never goes absent and an exclusive create by
     // another taker cannot land in between; an absent file is left to the exclusive create on the next pass.
@@ -859,14 +863,14 @@ export function takeLease(dir: string, n: number, runId: string, runDir: string,
   return { ok: false, holder: holder ?? { ...lease, run_id: "(unknown)", pid: 0 } };
 }
 
-/** The holder only: rewrites heartbeat_at and expires_at (now + 10 minutes). false when this process does not hold the lease for runId. */
-export function beatLease(dir: string, n: number, runId: string, now: Date = new Date()): boolean {
+/** Only the holder can refresh heartbeat_at and expires_at (now + 10 minutes). */
+export function beatLease(dir: string, n: number, owner: string | Lease, now: Date = new Date()): boolean {
   if (!issueNum(n)) return false;
   const path = leasePath(dir, n);
   try {
     return withGate(`${path}.take`, () => {
       const l = asLease(readJson(path));
-      if (!l || !mine(l, runId)) return false;
+      if (!l || !mine(l, owner)) return false;
       writeAtomic(path, JSON.stringify({ ...l, heartbeat_at: now.toISOString(), expires_at: new Date(now.getTime() + LEASE_TTL_MS).toISOString() }) + "\n");
       return true;
     });
@@ -874,12 +878,12 @@ export function beatLease(dir: string, n: number, runId: string, now: Date = new
 }
 
 /** At run end, by the holder only (same host, same pid, same run). Anything else is left in place; a crashed holder's lease expires. */
-export function releaseLease(dir: string, n: number, runId: string): void {
+export function releaseLease(dir: string, n: number, owner: string | Lease): void {
   if (!issueNum(n)) return;
   const path = leasePath(dir, n);
   if (!existsSync(path)) return;
   try {
-    withGate(`${path}.take`, () => { const l = asLease(readJson(path)); if (l && mine(l, runId)) unlinkSync(path); });
+    withGate(`${path}.take`, () => { const l = asLease(readJson(path)); if (l && mine(l, owner)) unlinkSync(path); });
   } catch { /* left to expire */ }
 }
 

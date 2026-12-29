@@ -53,7 +53,8 @@ git("commit", "-q", "-m", "test: loki acceptance checks (Wall)", "-m", "Loki-Wal
 git("checkout", "-q", "--detach", HEAD); writeFileSync(join(REPO, "app.txt"), "app pushed later\n"); git("commit", "-q", "-am", "a later push"); const LATER = git("rev-parse", "HEAD");
 git("checkout", "-q", "main");
 const receiptFor = (run: string, over: Record<string, unknown> = {}) => {
-  const body: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: run, head_sha: HEAD, wall: { files: [{ path: WALL_ABS, sha256: createHash("sha256").update(WALL_BYTES).digest("hex") }], passed: true }, not_proven: [], ...over };
+  const body: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: run, head_sha: HEAD,
+    verdict: "VERIFIED", merge_check: {head: HEAD, target:"release/v1", target_sha:"b".repeat(40), state:"clean", result:"pass", tree:"c".repeat(40), checks:["suite"]}, wall: { files: [{ path: WALL_ABS, sha256: createHash("sha256").update(WALL_BYTES).digest("hex") }], passed: true }, not_proven: [], ...over };
   const hash = computeReceiptHash(body) as string;
   mkdirSync(join(REPO, ".loki", "runs", run), { recursive: true });
   writeFileSync(join(REPO, ".loki", "runs", run, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: hash, verification: { jwt: null, kid: null } }, null, 2) + "\n");
@@ -232,6 +233,15 @@ await leg("head drift: an edited receipt.json (no longer hashing to its sha) ref
   eq([r.status, r.json.code, ghCalls.length - g0, readyRows("hub-r1")], [409, "receipt_unverifiable", 0, 0], "edited receipt");
   eq((dec.sealedHeadOf(REPO, "hub-r1", SHA2) as { error?: string }).error, "the run's receipt.json is not the receipt this server recorded as current", "a receipt that is not the current one");
 });
+await leg("only a completed merge check for the sealed head can supply the approval target", async () => {
+  const run = "receipt-merge", check = {head:HEAD, state:"same", result:"pass", target:"main", target_sha:LATER};
+  const read = (merge_check: unknown) => dec.sealedHeadOf(REPO,run,receiptFor(run,{merge_check, base_sha:HEAD})).target;
+  eq(read(check), {branch:"main",sha:LATER}, "the target can be newer than the run base");
+  for (const patch of [{head:LATER},{result:"void"},{result:"not_run"},{state:"unknown"},{state:"clean"},
+    {target_sha:"0".repeat(40)},{target_sha:null},{target:"bad..ref"}])
+    eq(read({...check,...patch}),undefined,"hold invalid target "+JSON.stringify(patch));
+  eq(read(undefined),undefined,"no fallback to starting base");
+});
 await leg("head drift: this run's Wall child of the sealed commit is covered; a Wall child with other bytes, or of another run, is not", async () => {
   const s = dec.sealedHeadOf(REPO, "hub-r1", SHA1) as { head: string; wallFiles: unknown[] };
   eq([s.head, s.wallFiles.length], [HEAD, 1], "sealed head read from the receipt");
@@ -269,15 +279,28 @@ await leg("several merges on one press: the ready one is asked for at its commit
   syncWork(t.db);
   const was = sql.query("select w.id id, w.state state, w.harm harm, w.proof_proven proven, w.proof_total total, w.latest_run run, w.change_id change from work_index w join changes c on c.change_id = w.change_id where c.pr_url = ? limit 1").get(PR) as { id: string; state: string; harm: string | null; proven: number; total: number; run: string; change: string };
   const put = (state: string, harm: string | null, proven: number, total: number, latest: string) => sql.query("update work_index set state = ?, harm = ?, proof_proven = ?, proof_total = ?, latest_run = ? where id = ?").run(state, harm, proven, total, latest, was.id);
-  const press = async (...items: [string, string][]) => {
+  const press = async (...items: [string, string, string?][]) => {
     put("ready", null, 3, 3, "hub-r1");
-    const r = await call(t.app, "POST", "/v1/ship/delivery/merge-many", { tok: OWNER, body: { repo: "o/r", yes: true, items: items.map(([change, head]) => ({ change, head })) } });
+    const r = await call(t.app, "POST", "/v1/ship/delivery/merge-many", { tok: OWNER, body: { repo: "o/r", yes: true, items: items.map(([change, head, receipt = SHA1]) => ({ change, head, receipt })) } });
     return [r.status, r.json.ok, r.json.merged, (r.json.left as { change: string; code: string }[] | undefined)?.map((x) => [x.change, x.code])];
   };
   try {
     deliveryIo.run = async (argv: string[]) => { asked.push(argv); return { exit: 0, stdout: `{"ok":true,"say":"asked"}\n`, stderr: "" }; };
     eq(await press(["chg-none", HEAD], [was.change, HEAD], [was.change, LATER]), [200, true, [was.change], [["chg-none", "not_ready"]]], "one of two, the same change asked once");
     eq([asked.length, asked[0]?.slice(1, 4), asked[0]?.includes(HEAD)], [1, ["deliver", "arm", "106"], true], "one command, for the checked commit");
+    eq(asked[0]?.slice(asked[0].indexOf("--verified-target"), asked[0].indexOf("--verified-target")+2),
+      ["--verified-target", "b".repeat(40)+":release/v1"], "the target comes from the recorded receipt");
+    eq(await press([was.change, HEAD, SHA2]), [409,false,[],[[was.change,"receipt_changed"]]], "a new verification of the same head needs review");
+    const one = async (receipt?: string) => call(t.app, "POST", "/v1/ship/delivery/merge", { tok: OWNER,
+      body: { repo:"o/r", change:was.change, head:HEAD, receipt, target:"unreviewed", target_sha:LATER } });
+    eq([(await one()).status, (await one(SHA2)).status, asked.length], [409,409,1], "a missing or stale offer starts no command");
+    eq([(await one(SHA1)).status, asked.length, asked[1]?.includes("b".repeat(40)+":release/v1")],
+      [200,2,true], "a current single offer uses the target in the receipt only");
+    const { mergeDoor } = await import(join(CP,"server/routes/ship.ts"));
+    const door = mergeDoor({ db:t.db, sqlite:sql });
+    const offer = await door.offer(was.change,"o/r",ten.ownerOrg(t.db));
+    eq([offer.receipt,offer.shown?.includes("release/v1 at bbbbbbb")],[SHA1,true],"the chat offer shows the target and pins the receipt");
+    eq((await door.arm({...offer,receipt:SHA2},"o/r",ten.ownerOrg(t.db),"Dana")).code,"receipt_changed","a stale chat offer holds");
     eq(await press([was.change, LATER]), [409, false, [], [[was.change, "head_moved"]]], "a later push");
     deliveryIo.run = async () => { throw new Error("broke off"); };
     eq(await press([was.change, HEAD], ["chg-none", HEAD]), [409, false, [], [[was.change, "not_known"], ["chg-none", "not_ready"]]], "broke off");
@@ -487,7 +510,8 @@ await leg("B3 ready: a run whose folder is only a managed worktree in the record
   const g2 = (cwd: string, ...a: string[]) => { const r = spawnSync("git", ["-C", cwd, ...a], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: T, GIT_CONFIG_NOSYSTEM: "1" } }); if (r.status !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
   g2(T, "clone", "-q", REPO, W); g2(W, "remote", "set-url", "origin", "https://github.com/o/r.git");
   RR.repoRecord(W);
-  const run = "hub-rw", body: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: run, head_sha: HEAD, wall: { files: [{ path: join(W, WALL_REL), sha256: createHash("sha256").update(WALL_BYTES).digest("hex") }], passed: true }, not_proven: [] };
+  const run = "hub-rw", body: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: run, head_sha: HEAD,
+    verdict: "VERIFIED", merge_check: {head: HEAD, target:"release/v1", target_sha:"b".repeat(40), state:"clean", result:"pass", tree:"c".repeat(40), checks:["suite"]}, wall: { files: [{ path: join(W, WALL_REL), sha256: createHash("sha256").update(WALL_BYTES).digest("hex") }], passed: true }, not_proven: [] };
   const hash = computeReceiptHash(body) as string;
   mkdirSync(join(W, ".loki", "runs", run), { recursive: true });
   writeFileSync(join(W, ".loki", "runs", run, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: hash, verification: { jwt: null, kid: null } }, null, 2) + "\n");
@@ -530,13 +554,17 @@ await leg("WHOLE ready: a run whose checkout is gone is not marked ready through
   g2(gone, "add", "-f", ".loki/policies.json");
   g2(gone, "commit", "-q", "-m", "a policy");
   const sealed = g2(gone, "rev-parse", "HEAD"), src = ship.sourceId(gone), run = "hub-gone1", rdir = RR.recordDir("github.com/o/r");
-  const body: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: run, head_sha: sealed, not_proven: [] }, hash = computeReceiptHash(body) as string;
+  const body: Record<string, unknown> = { schema: "loki.v10.receipt/1", run_id: run, head_sha: sealed, not_proven: [],
+    verdict: "VERIFIED", merge_check: { head:sealed, target:"main", target_sha:HEAD, state:"same", result:"pass" } }, hash = computeReceiptHash(body) as string;
   RR.appendRun(rdir, { ev: "start", run_id: run, host_id: "h-test", source_id: src, path: gone, kind: "user", issue: 101, branch: `loki/${run}`, started_at: "2026-12-23T00:00:00.000Z" });
   mkdirSync(join(rdir, "runs", run), { recursive: true });
   writeFileSync(join(rdir, "runs", run, "receipt.json"), JSON.stringify({ ...body, receipt_sha256: hash, verification: { jwt: null, kid: null } }) + "\n");
   eq((await call(t.app, "POST", "/v1/ingest", { tok: OWNER, body: { source: src, run_id: run, events: runEvents(run, (e) => { if (e.type === "receipt.sealed") e.data.receipt_sha256 = hash; }) } })).status, 200, "ingest");
   eq((await call(t.app, "POST", `/v1/runs/${src}/${run}/decisions`, { tok: OWNER, body: { item: itemId, decision: "fair" } })).status, 200, "decide");
   rmSync(gone, { recursive: true });
+  const { mergeProof } = await import(join(CP,"server/routes/ship.ts"));
+  const saved = mergeProof({db:t.db},src,run);
+  eq([saved?.receipt,saved?.sealed.target,saved?.originalDir],[hash,{branch:"main",sha:HEAD},gone],"the retained run supplies the exact target after checkout removal");
   const before = prState, n0 = pushCalls().length;
   prState = { ...prState, isDraft: true, headRefOid: sealed };
   try {

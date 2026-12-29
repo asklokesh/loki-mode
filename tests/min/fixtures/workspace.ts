@@ -1,6 +1,7 @@
 // Workspaces in TypeScript (loki-ts/src/workspace): inferred ordering, the clone of a member with no checkout, the deploy of a finished workspace goal
 // (loki-ts/src/ship/front.ts), the workspace check on the final trees, the status of an older version's run, the infer output, the loki.yaml keys, the CLI.
 // Driven by tests/min/workspace.sh (it makes the repos and the fake gh). Prints PASS: / FAIL: / INFO: lines.
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -118,11 +119,19 @@ const w3 = load(cfg(["api", "web", "docs"]));
   const members = ["shop/checkout", "prices/api", "discount/api"].map((id, i) => {
     const dir = join(root, ["store", "price list", "offers"][i]!);
     mkdirSync(dir, { recursive: true }); g(dir, "init", "-q", "-b", "main");
-    const script = [
+    const total = [
       'set -eu', 'unit=$(sh "$LOKI_WS_DIR_PRICES_API/amount.sh")', 'off=$(sh "$LOKI_WS_DIR_DISCOUNT_API/amount.sh")',
       'total=$((unit*2-off))',
+    ];
+    const script = [...total,
       'if [ "$total" = 1850 ]; then echo "PASS two items cost 1850"; else echo "FAIL two items cost 1850"; exit 1; fi',
     ].join("\n");
+    if (!i) {
+      writeFileSync(join(dir, "floor.sh"), [...total,
+        'if [ "$total" -ge 1700 ]; then echo "PASS total is at least 1700"; else echo "FAIL total is at least 1700"; exit 1; fi',
+      ].join("\n"));
+      g(dir, "add", "floor.sh");
+    }
     writeFileSync(join(dir, "amount.sh"), i === 0 ? script : `echo ${i === 1 ? 900 : 100}\n`);
     g(dir, "add", "amount.sh"); g(dir, "commit", "-qm", "old behavior");
     const base = g(dir, "rev-parse", "HEAD");
@@ -144,6 +153,52 @@ const w3 = load(cfg(["api", "web", "docs"]));
   const good = await integ.verifyWorkspace(def, members, work, execute);
   chk("the same checkout assertion fails on base, passes together and fails independently without either service", good.check?.exitCode === 0 && good.evidence.observations.map((r: any) => r.result).join() === "assertion,pass,assertion,assertion,pass", good);
   const seal = await import(join(ROOT, "loki-ts/src/util/composite_seal.ts"));
+  // No expansion or retirement. Both orders finish at 1850, but discount first would charge 1650.
+  const compatibility = { script: "floor.sh", assertion: "total is at least 1700" };
+  const checked = { ...def, config: { ...def.config, integration: { ...def.config.integration, compatibility } } };
+  const order = [price!.key, discount!.key], reversed = [...order].reverse();
+  const joint = await integ.verifyWorkspace(checked, members, work, execute, undefined, order);
+  const evidence = joint.evidence, original = good.evidence.observations.length;
+  const path = evidence.observations.slice(original);
+  chk("ordinary compatibility keeps the original proof and tests every rollout and rollback state",
+    joint.check?.exitCode === 0 && !seal.workspaceHold(evidence) && !integ.workspacePolicyHold(store!.dir, checked.config, evidence) &&
+    evidence.compatibility?.order.join() === order.join() &&
+    JSON.stringify(evidence.observations.slice(0, original)) === JSON.stringify(good.evidence.observations) &&
+    JSON.stringify(path.map((r: any) => [r.phase, r.step, r.commits[price!.id], r.commits[discount!.id], r.result])) === JSON.stringify([
+      ["forward", null, price!.base, discount!.base, "pass"],
+      ["forward", price!.key, price!.head, discount!.base, "pass"],
+      ["forward", discount!.key, price!.head, discount!.head, "pass"],
+      ["reverse", discount!.key, price!.head, discount!.base, "pass"],
+      ["reverse", price!.key, price!.base, discount!.base, "pass"],
+    ]), joint);
+  const unsafe = await integ.verifyWorkspace(checked, members, work, execute, undefined, reversed);
+  const mixed = unsafe.evidence.observations.at(-1);
+  chk("a passing checkout cannot hide a broken intermediate price when discounts land first",
+    unsafe.check?.exitCode === 1 && unsafe.evidence.held?.includes("compatibility") &&
+    unsafe.evidence.observations[1]?.result === "pass" && mixed?.phase === "forward" && mixed.step === discount!.key &&
+    mixed.commits[price!.id] === price!.base && mixed.commits[discount!.id] === discount!.head && mixed.exit === 1 &&
+    mixed.output_sha256 === createHash("sha256").update(JSON.stringify(["FAIL total is at least 1700\n", ""])).digest("hex"), unsafe);
+  const dependent = { ...checked, config: { ...checked.config, repos: checked.config.repos.map(m =>
+    m.repo === discount!.id ? { ...m, after: [price!.id] } : m) } };
+  for (const [why, sequence] of [["absent", []], ["incomplete", order.slice(1)], ["duplicate", [price!.key, price!.key]],
+    ["including unchanged home", [".", ...order]], ["against dependencies", reversed]] as const) {
+    const held = await integ.verifyWorkspace(dependent, members, work, execute, undefined, sequence);
+    chk("ordinary compatibility rejects an invalid order before running checks (" + why + ")",
+      held.check?.exitCode === 1 && held.evidence.observations.length === 0 && !!held.evidence.held, held);
+  }
+  chk("a configured compatibility check cannot be omitted on an ordinary change",
+    !!integ.workspacePolicyHold(store!.dir, checked.config, good.evidence));
+  const edited = { ...evidence, compatibility: { ...evidence.compatibility, script_sha256: "0".repeat(64) } };
+  chk("the compatibility script digest must match the tracked file on an ordinary change",
+    !!integ.workspacePolicyHold(store!.dir, checked.config, edited));
+  const incomplete = { ...evidence, observations: evidence.observations.slice(0, -1) };
+  chk("a missing rollback check holds an ordinary delivery", !!seal.workspaceHold(incomplete));
+  const reordered = { ...evidence, compatibility: { ...evidence.compatibility, order: reversed } };
+  chk("the same passing observations cannot justify a different rollout order", !!seal.workspaceHold(reordered));
+  const altered = structuredClone(evidence);
+  const reverse = altered.observations.find((r: any) => r.phase === "reverse");
+  if (reverse) reverse.commits[discount!.id] = discount!.head;
+  chk("a rollback check on the wrong service version is held", !!reverse && !!seal.workspaceHold(altered));
   const implicit = structuredClone(def);
   delete (implicit.config.integration.proof as { essential?: string[] }).essential;
   const required = await integ.verifyWorkspace(implicit, members, work, execute);
@@ -168,6 +223,10 @@ const w3 = load(cfg(["api", "web", "docs"]));
   const own = await execute(discount!.dir, 'test "$(sh amount.sh)" -gt 0');
   const bad = await integ.verifyWorkspace(def, wrong, work, execute);
   chk("a locally passing but wrong discount is held after the joint assertion fails", !own.exitCode && bad.check?.exitCode !== 0 && bad.evidence.observations[1]?.exit === 1, bad);
+  const stillWrong = await integ.verifyWorkspace(checked, wrong, work, execute, undefined, order);
+  chk("a compatible total of 1875 cannot replace the original checkout goal of 1850",
+    stillWrong.check?.exitCode === 1 && stillWrong.evidence.observations[1]?.phase === "final" &&
+    stillWrong.evidence.observations[1]?.exit === 1, stillWrong);
   for (const [why, result] of [
     ["a setup error", { exitCode: 1, stderr: "module missing" }],
     ["a false green on the base", { exitCode: 0, stdout: "PASS two items cost 1850" }],
@@ -398,7 +457,6 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
   const proof = { candidates: [{ id: "test.ts", reading: "old-test", author: "old", before: "assertion", standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] };
   const composite = p.path.replace(/\.json$/, ".composite/composite.json");
   mkdirSync(join(composite, "..", "receipts"), { recursive: true });
-  const { createHash } = await import("node:crypto");
   const step = (name: string, head: string): object => {
     const part = name === "." ? "root" : "child", receipt = `receipts/${part}.json`, data = JSON.stringify({ verdict: "VERIFIED", head_sha: head, proof });
     writeFileSync(join(composite, "..", receipt), data);

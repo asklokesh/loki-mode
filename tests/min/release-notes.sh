@@ -500,6 +500,9 @@ mkdir -p "$ci_fixture/scripts" "$ci_fixture/tests/min" "$ci_fixture/loki-ts/dist
 awk '/^TESTS=\(/{print "TESTS=(first last)"; cut=1; next} cut && /\)$/{cut=0; next} !cut' "$ROOT/scripts/local-ci.sh" >"$ci_fixture/scripts/local-ci.sh"
 cat >"$ci_fixture/tests/min/first.sh" <<'FIRST'
 if [ -n "${CI_STOP_FIXTURE:-}" ]; then exec python3 -I "$CI_STOP_FIXTURE/worker.py"; fi
+if [ -n "${CI_CHANGE_PACKAGE:-}" ]; then
+    printf '%s\n' '{"name":"fixture","version":"2.0.0"}' > loki-ts/node_modules/fixture/package.json
+fi
 exit 0
 FIRST
 printf 'exit "$CI_LAST"\n' >"$ci_fixture/tests/min/last.sh"
@@ -535,8 +538,87 @@ if CI_LOST_RESULT=1 fixture_run 0 "" || ! grep -q 'missing result for first' "$T
 else ok "release evidence EV5d: a worker exit without a result fails the full attempt"; fi
 [ ! -s "$T/ci-signals" ] && ok "release evidence EV5a: completed workers are never traversed or signalled" || bad "EV5a stale PID: $(head -1 "$T/ci-signals")"
 
+# Exercise only the scheduler's ownership functions with intercepted signals.
+if (
+    sed -n '/^ci_child_of() {/,/^}/p; /^kill_tree() {/,/^}/p' "$ci_fixture/scripts/local-ci.sh" > "$T/ci-ownership.sh" || exit 1
+    . "$T/ci-ownership.sh" || exit 1
+    kill() { echo "$*" >>"$T/ci-signals"; }
+    ps() { return 1; }
+    pgrep() { return 2; }
+    kill_tree 123 456
+    pgrep() { echo 1234; echo 9123; }
+    ci_child_of 123 456 && exit 1
+    pgrep() { echo 123; return 2; }
+    ci_child_of 123 456 && exit 1
+    pgrep() { echo 123; }
+    ci_child_of 123 456 || exit 1
+    ci_child_of 123 1 || exit 1
+    pgrep() { echo 1; }
+    ci_child_of 1 456 && exit 1
+    pgrep() { echo 123; }
+    ps() { echo 789; }
+    ci_child_of 123 456 && exit 1
+    ci_child_of 123 789 || exit 1
+    ps() { return 1; }
+    pgrep() {
+        if [ "$2" = 123 ]; then touch "$T/ci-moved"; return 1; fi
+        [ ! -e "$T/ci-moved" ] && echo 123
+    }
+    kill_tree 123 456
+    [ -e "$T/ci-moved" ] && [ ! -s "$T/ci-signals" ]
+); then ok "release evidence EV5e: exact child membership is required again before signalling"
+else bad "release evidence EV5e: uncertain or changed ancestry"; fi
+
+# Installed files are ignored by Git. A passing test cannot certify a changed runtime.
+if (
+    mkdir -p "$ci_fixture/loki-ts/node_modules/fixture"
+    printf '%s\n' '{"dependencies":{"fixture":"1.0.0"}}' > "$ci_fixture/loki-ts/package.json"
+    printf '%s\n' 'node_modules/' > "$ci_fixture/.gitignore"
+    git -C "$ci_fixture" add -- loki-ts/package.json .gitignore
+    git -C "$ci_fixture" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm dependencies
+    fixture_run 0 ""
+    [ "$?" -eq 2 ] && grep -q 'fixture/package.json' "$T/ci-result" || exit 1
+    printf '%s\n' '{"name":"fixture","version":"1.0.0"}' > "$ci_fixture/loki-ts/node_modules/fixture/package.json"
+    fixture_run 0 "" || exit 1
+    ci_hash="$(git -C "$ci_fixture" rev-parse --short=12 HEAD)"
+    matches="$(grep -l '^exit=2$' "$T/ci-evidence/suite/"*-"$ci_hash"-*.txt | wc -l)"
+    CI_CHANGE_PACKAGE=1 fixture_run 0 ""
+    [ "$?" -eq 2 ] && grep -q 'changed during verification' "$T/ci-result" &&
+        [ "$(grep -l '^exit=2$' "$T/ci-evidence/suite/"*-"$ci_hash"-*.txt | wc -l)" -eq "$((matches + 1))" ]
+); then ok "release evidence EV5f: missing or replaced dependency manifests invalidate the run"
+else bad "release evidence EV5f: runtime drift went unreported"; fi
+
+# A fixture needs both a live shell job and positive process ownership.
+if (
+    kill() { echo "$*" >>"$T/fixture-signals"; }
+    jobs() { echo 123; }
+    ps() { return 1; }
+    pgrep() { echo 1234; }
+    _min_signal_job 123 && exit 1
+    pgrep() { echo 123; return 2; }
+    _min_signal_job 123 && exit 1
+    pgrep() { case "$2" in "$$") echo 123 ;; 123) echo 456 ;; *) return 1 ;; esac; }
+    ps() { echo 789; }
+    _min_signal_job 123 && exit 1
+    ps() { return 1; }
+    _min_signal_job 456 && exit 1
+    _min_signal_job 456 TERM nested || exit 1
+    _min_signal_job 123 || exit 1
+    jobs() { echo 1234; }
+    _min_signal_job 123 && exit 1
+    [ "$(cat "$T/fixture-signals")" = "$(printf '%s\n' '-TERM 456' '-TERM 123')" ] || exit 1
+    # Simulate a stuck job without sleeping or invoking a real wait.
+    jobs() { echo 123; }
+    wait() { return 42; }
+    sleep() { :; }
+    _min_wait_job 123
+    [ "$?" -eq 124 ]
+); then ok "release evidence EV5g: only owned fixture jobs can be stopped and waits are bounded"
+else bad "release evidence EV5g: unsafe fixture ownership or wait"; fi
+
 # Interrupt only this new scheduler after it has recorded its own test worker.
 mkdir -p "$T/ci-stop"
+printf '%s\n' 'ps() { return 1; }' > "$T/ci-stop/no-ps"
 cat >"$T/ci-stop/worker.py" <<'EV5PY'
 from pathlib import Path
 import os, signal, time
@@ -552,7 +634,7 @@ if python3 -I - "$ci_fixture" "$T/ci-stop" <<'EV5PY'
 from pathlib import Path
 import os, subprocess, sys, time
 root, d = map(Path, sys.argv[1:])
-env = dict(os.environ, CI_STOP_FIXTURE=str(d), CI_LAST="0", LOCAL_CI_ONLY="", LOCAL_CI_JOBS="1", LOKI_RELEASE_EVIDENCE_DIR=str(d))
+env = dict(os.environ, BASH_ENV=str(d/"no-ps"), CI_STOP_FIXTURE=str(d), CI_LAST="0", LOCAL_CI_ONLY="", LOCAL_CI_JOBS="1", LOKI_RELEASE_EVIDENCE_DIR=str(d))
 with subprocess.Popen(["bash", "scripts/local-ci.sh"], cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
     (d/"scheduler").write_text(str(p.pid))
     for _ in range(100):
@@ -994,7 +1076,8 @@ need |= {p for p, v in cur.items() if v[0] == "python" and p.split("/")[0] in pe
 need |= {p.split("/")[0] + "/" for p, v in cur.items() if v[0] == "python" and p.split("/")[0] not in per_file and p.split("/")[0] != "autonomy"}
 need |= {"autonomy/trigger-server.py"}
 missing = sorted(p for p in need if f"`{p}`" not in doc and f"`{p}` (" not in doc)
-rows = [l for l in doc.splitlines() if l.startswith("| `")]
+# Escape the single backtick for macOS Bash 3 when it parses this command substitution.
+rows = [l for l in doc.splitlines() if l.startswith("| \x60")]
 bad_fate = [l[:60] for l in rows if not re.search(r"\| (ported|deleted|kept|index and search ported|decided by)", l)]
 named = bool(re.search(r"`autonomy/trigger-server\.py` \(named\) \| 3,660 \|", doc))
 print(len(missing), ",".join(missing)[:300], len(bad_fate), named)

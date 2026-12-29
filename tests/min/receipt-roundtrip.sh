@@ -1363,18 +1363,19 @@ has "PAGE-40 with no time to spare nothing is started, by verify or by the seal,
 has "PAGE-40 files changed after the look: the app is not started again" "$PG3" "PAGE-40 changed 4 0 no wait | visual evidence skipped: the files changed after Loki looked at the pages, and it looks once in a run |"
 # What an app starts outside its own process group, found by the mark the look gave it; a process of the same program that is not the look's stays.
 gone() { local n=0 p; for p in $(cat "$1"); do kill -0 "$p" 2>/dev/null && n=$((n + 1)); done; echo "$(grep -c . "$1") $n"; }
+_min_check_job_control || exit 2
 node "$PAGE_CHILD" & otherpid=$!
 pgrow away > "$PG/away.out"; r="$(gone "$PG/pids-away")"; kill -0 "$otherpid" 2>/dev/null && r="$r kept"
 [ "$r" = "4 0 kept" ] && ok "PAGE-42 a server the app put in a session of its own ends with the look, and another program like it is left alone" || bad "PAGE-42 gave: $r $(cat "$PG/away.out")"
 (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" killed) > "$PG/killed.out" 2>&1 & killedpid=$!
-for _ in $(seq 1 200); do [ -s "$PG/pids-killed" ] && break; sleep 0.05; done; sleep 0.2; _min_signal_job "$killedpid" KILL; wait "$killedpid" 2>/dev/null; r="$(gone "$PG/pids-killed")"
+for _ in $(seq 1 200); do [ -s "$PG/pids-killed" ] && break; sleep 0.05; done; sleep 0.2; _min_signal_job "$killedpid" KILL; _min_reap_stopped "$killedpid" || exit 1; r="$(gone "$PG/pids-killed")"
 pgrow clean; r="$r then $(gone "$PG/pids-killed") $(find "$PG/runs/killed/before_after" -maxdepth 1 \( -name '*-tree' -o -name started.json \) | wc -l | tr -d ' ')"; kill -0 "$otherpid" 2>/dev/null && r="$r kept"
 [ "$r" = "2 2 then 2 0 0 kept" ] && ok "PAGE-42 what a killed run left running is ended at the next start, and its copy is gone" || bad "PAGE-42 after a kill gave: $r $(cat "$PG/killed.out")"
 has "PAGE-46 what an app leaves in its copy folder ends with the look, also with its environment gone; what has left that folder too is not ended, and the line and the receipt name it" "$(pgrow odd)" "PAGE-46 001,001 | 001,001 true | 001,001"
 has "PAGE-47 a server started through a parent that ends at once, with an empty environment in another folder: nothing is guessed or ended, and the line says something may still run" "$(pgrow lost)" "PAGE-47 2 true false"
 kill -0 "$otherpid" 2>/dev/null && ok "PAGE-46 a program like it in another folder is left alone" || bad "PAGE-46 ended a program that is not the look's"
 (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" killed odd) > "$PG/killed.out" 2>&1 & killedpid=$!
-at="$PG/runs/killed-odd/before_after"; for _ in $(seq 1 200); do grep -q '"seen"' "$at/started.json" 2>/dev/null && break; sleep 0.05; done; sleep 0.7; _min_signal_job "$killedpid" KILL; wait "$killedpid" 2>/dev/null; kill -KILL "$(cat "$PG/pids-killed-odd.app")"; sleep 0.2; pgrow clean # with the app gone too, nothing says whose child they were
+at="$PG/runs/killed-odd/before_after"; for _ in $(seq 1 200); do grep -q '"seen"' "$at/started.json" 2>/dev/null && break; sleep 0.05; done; sleep 0.7; _min_signal_job "$killedpid" KILL; _min_reap_stopped "$killedpid" || exit 1; kill -KILL "$(cat "$PG/pids-killed-odd.app")"; sleep 0.2; pgrow clean # with the app gone too, nothing says whose child they were
 r=""; for p in $(cat "$PG/pids-killed-odd"); do kill -0 "$p" 2>/dev/null && r="$r up" || r="$r ended"; grep -q "pid $p)" "$at/look.json" && r="$r named"; done
 [ "$r" = " ended ended up named" ] && ok "PAGE-46 after a killed run the next start does the same, and the record of the look names the one that may still run" || bad "PAGE-46 after a kill gave: $r $(cat "$PG/killed.out")"
 rm -f -- "$PAGE_CHILD"; wait "$otherpid" 2>/dev/null; unset PAGE_CHILD
@@ -1499,7 +1500,7 @@ REAL /added the page did not load: the app answered 500"
     # Stopped in the middle of a look, by TERM: no copy, no worktree, no browser folder and no app stay.
     mkdir -p "$PG/tmp"; (cd "$ROOT/loki-ts" && ROOT="$ROOT" PG="$PG" PAGE_MARK="$PG/mark" TMPDIR="$PG/tmp" LOKI_IN_CONTAINER=1 exec bun "$PG/rows.ts" cut) > "$PG/cut.out" 2>&1 & cutpid=$!
     for _ in $(seq 1 200); do [ -n "$(find "$PG/runs/cut" "$PG/tmp" -name "loki-browser-*" 2>/dev/null)" ] && break; sleep 0.05; done; sleep 0.3
-    kill -TERM "$cutpid"; wait "$cutpid"; r="$? $(find "$PG/runs/cut/before_after" -maxdepth 2 \( -name '*-tree' -o -name browser \) | wc -l | tr -d ' ') $(ls "$PG/tmp" | grep -c loki-browser) $(git -C "$PG/app" worktree list | wc -l | tr -d ' ')"
+    _min_signal_job "$cutpid"; _min_wait_job "$cutpid"; r="$? $(find "$PG/runs/cut/before_after" -maxdepth 2 \( -name '*-tree' -o -name browser \) | wc -l | tr -d ' ') $(ls "$PG/tmp" | grep -c loki-browser) $(git -C "$PG/app" worktree list | wc -l | tr -d ' ')"
     pgid="$(sed -n 's/^APP //p' "$PG/cut.out" | head -1)"; sleep 0.3; [ -n "$pgid" ] && ! kill -0 -- "-$pgid" 2>/dev/null && r="$r gone"
     [ "$r" = "143 0 0 1 gone" ] && ok "PAGE-23 a look that is stopped by TERM leaves no copy, no worktree, no browser folder and no app" || bad "PAGE-23 gave: $r"
     # Three whole runs on the stub provider. The page breaks in the build and the fix stage is told: once it mends it, once it says the change is not the cause, once it changes nothing.

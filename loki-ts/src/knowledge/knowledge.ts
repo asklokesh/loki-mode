@@ -533,7 +533,7 @@ export class Knowledge {
       const waiting = unread(this.store); // a repository that was pushed to and not read since tells a run nothing
       const rows = this.store.search(allowed.filter((a) => !waiting.has(a.source.id)).map((a) => ({ source: a.source.id, keys: a.keys })), taskKeywords(task), ["current"], 20);
       const out = [
-        ...evidence.filter((e) => e.kind === "unresolved" && (e.to === here.name || e.from === here.name)).map((e) => `- dependency needs review: ${e.http ? `${e.from} may call ${e.to}. ` : ""}${e.name} [${basename(e.path)}${e.line ? `:${e.line}` : ""}]`),
+        ...evidence.filter((e) => e.kind === "unresolved" && (e.to === here.name || e.from === here.name)).map((e) => `- dependency needs review: ${e.http || e.python ? `${e.from} may call ${e.to}. ` : ""}${e.name} [${basename(e.path)}${e.line ? `:${e.line}` : ""}]`),
         ...edges.filter((e) => e.to === here.name).map((e) => `- caller: ${e.from} uses ${e.name} of this repository [${e.from} ${e.path}:${e.line}]`),
         ...edges.filter((e) => e.from === here.name).map((e) => `- this repository uses ${e.name} of ${e.to} [${e.path}:${e.line}]`),
         ...paths.flatMap((p) => ownersOf(dir, p, null).map((o) => `- owner of ${p}: ${o.owner} [${o.source}]`)),

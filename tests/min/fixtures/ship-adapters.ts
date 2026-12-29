@@ -71,22 +71,115 @@ await leg("T5 forget 1 loses what was kept, and the check says a live deploy is 
   const made = await prov.rehearsalDatabase.create(place(d));
   yes(!existsSync(join(d, "rehearsal", `${made.id}.sqlite`)), "the database file is gone after its one call");
 });
-await leg("T6 kubernetes sets the image and waits for the rollout, with a stand-in kubectl", async () => {
-  const bin = join(T, "k8s-bin");
+await leg("T6 kubernetes deploy and rollback test and write one installation at a time, with a stand-in kubectl", async () => {
+  const bin = join(T, "k8s-bin"), log = join(T, "kubectl.log"), state = join(T, "deployment.json");
   mkdirSync(bin, { recursive: true });
-  const log = join(T, "kubectl.log");
-  writeFileSync(join(bin, "kubectl"), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> "${log}"\nexit 0\n`);
+  const marker = "autonomi.dev/deployment-id", uidTag = "autonomi.dev/deployment-uid";
+  const image = (commit: string) => "registry.example.test/web:" + commit;
+  const workload = () => ({
+    apiVersion: "apps/v1", kind: "Deployment", metadata: { namespace: "shop", name: "web", resourceVersion: "104", generation: 1, uid: "uid-one" },
+    spec: { replicas: 2, template: {
+      metadata: { labels: { app: "web" }, annotations: { keep: "existing", other: "private-annotation" } as Record<string, string> },
+      spec: { containers: [{ name: "sidecar", image: "other:1" }, { name: "web", image: image("0".repeat(40)) }] },
+    } },
+    status: { observedGeneration: 1, replicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2 },
+  });
+  const save = (deployment: ReturnType<typeof workload>, fault = "") => writeFileSync(state, JSON.stringify({ deployment, fault }));
+  const current = (): ReturnType<typeof workload> => JSON.parse(readFileSync(state, "utf8")).deployment;
+  const calls = () => readFileSync(log, "utf8").trim().split("\n").map((s) => JSON.parse(s) as string[]);
+  // Apply JSON Patch to a copy and persist only after all tests pass. A competing writer can move the resource before or after the patch.
+  writeFileSync(join(bin, "kubectl"), `#!/usr/bin/env bun
+import { readFileSync, writeFileSync, appendFileSync } from "node:fs";
+const file = ${JSON.stringify(state)}, args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+const { deployment: d, fault } = JSON.parse(readFileSync(file, "utf8"));
+const save = () => writeFileSync(file, JSON.stringify({ deployment: d, fault }));
+const fail = () => { console.error("private-server-message"); process.exit(1); };
+const [flag, namespace, verb, item, ...rest] = args;
+if (flag !== "-n" || namespace !== d.metadata.namespace) fail();
+const tags = d.spec.template.metadata.annotations, marker = ${JSON.stringify(marker)};
+if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json") {
+  if (fault === "unreadable") fail();
+  console.log(JSON.stringify(d));
+} else if (verb === "patch" && item === "deployment/web" && rest[0] === "--type=json" && rest[1] === "-p") {
+  if (fault === "race" || fault === "version") {
+    if (fault === "race") tags[marker] = "competitor";
+    d.metadata.resourceVersion = String(Number(d.metadata.resourceVersion) + 1);
+    save();
+  }
+  for (const { op, path, value } of JSON.parse(rest[2])) {
+    const keys = path.slice(1).split("/").map(k => k.replaceAll("~1", "/").replaceAll("~0", "~"));
+    const key = keys.pop(), base = keys.reduce((o, k) => o[k], d);
+    if (op === "test") { if (base[key] !== value) fail(); }
+    else if (op === "add" || (op === "replace" && key in base)) base[key] = value;
+    else fail();
+  }
+  d.metadata.resourceVersion = String(Number(d.metadata.resourceVersion) + 1);
+  d.metadata.generation++;
+  save();
+} else if (verb === "rollout" && item === "status" && rest[0] === "deployment/web") {
+  if (fault === "timeout") fail();
+  if (fault !== "stale") d.status.observedGeneration = d.metadata.generation;
+  if (fault === "unhealthy") d.status.availableReplicas = 1;
+  if (fault === "recreated") d.metadata.uid = "uid-two";
+  if (fault === "superseded") tags[marker] = "another";
+  if (fault === "image") d.spec.template.spec.containers[1].image = "other:2";
+  save();
+} else fail();
+`);
   chmodSync(join(bin, "kubectl"), 0o755);
   const env = { ...process.env, PATH: `${bin}:${process.env["PATH"]}` };
   const k = { ...target, provider: "kubernetes", kubernetes: { namespace: "shop", deployment: "web", image: "registry.example.test/web:{commit}" } };
-  const r = await adapters.DEPLOY_ADAPTERS.kubernetes.deploy(request(fresh(), { target: k, env }));
-  yes(r.ok, r.note);
-  const text = readFileSync(log, "utf8");
-  yes(text.includes(`-n shop set image deployment/web web=registry.example.test/web:${"a".repeat(40)}`) && text.includes("-n shop rollout status deployment/web"), text);
-  const back = await adapters.DEPLOY_ADAPTERS.kubernetes.rollback(request(fresh(), { target: k, env, commit: "b".repeat(40) }));
-  yes(back.ok && readFileSync(log, "utf8").includes(`web:${"b".repeat(40)}`), "rollback sets the earlier image");
+  const provider = adapters.DEPLOY_ADAPTERS.kubernetes, req = request(fresh(), { target: k, env });
+  save(workload());
+  const plan = await provider.plan(req);
+  yes(plan.ok && plan.changes[0].includes(image(req.commit)) && calls().length === 1 && calls()[0]![2] === "get", "planning is read only");
+  const r = await provider.deploy(req);
+  yes(r.ok && r.ref === req.id, r.note);
+  const live = current(), template = live.spec.template;
+  eq(template.spec.containers.map(c => c.image), ["other:1", image(req.commit)], "only the named container changes");
+  eq(template.metadata.annotations, { keep: "existing", other: "private-annotation", [marker]: req.id, [uidTag]: live.metadata.uid }, "existing annotations stay");
+  eq(calls().slice(1).map(a => a[2]), ["get", "patch", "rollout", "get"], "one mutation and final read");
+  const tests = () => JSON.parse(calls().filter(a => a[2] === "patch").at(-1)!.at(-1)!).filter((p: any) => p.op === "test").map((p: any) => p.path);
+  eq(tests(), ["/metadata/uid", "/metadata/resourceVersion", "/spec/template/spec/containers/1/name", "/spec/template/spec/containers/1/image"], "guard before mutation");
+  yes(provider.guardedRollback(k) && await provider.owns(req) && !(await provider.owns({ ...req, id: "other" })), "only this installation owns the active deployment");
+  yes((await provider.plan(req)).changes.length === 0 && (await provider.plan({ ...req, id: "next" })).changes.length === 1, "a second installation of one image rolls the template");
+  const expectedDeployment = { commit: req.commit, deploy: req.id };
+  const back = { ...req, commit: "b".repeat(40), id: "dep-2", expectedDeployment };
+  const prior = calls().length;
+  for (const guard of [undefined, { ...expectedDeployment, commit: back.commit }, { ...expectedDeployment, deploy: "other" }]) {
+    yes(!(await provider.rollback({ ...back, expectedDeployment: guard })).ok, "rollback needs the exact prior installation");
+  }
+  yes(!(await provider.deploy({ ...back, expectedDeployment: { ...expectedDeployment, deploy: "other" } })).ok, "a guarded deploy cannot overwrite another installation");
+  const clone = current();
+  clone.metadata.uid = "replacement";
+  save(clone);
+  yes(!(await provider.owns(req)) && !(await provider.rollback(back)).ok, "a recreated workload cannot inherit ownership");
+  yes(calls().slice(prior).every(a => a[2] === "get"), "no write to the wrong installation");
+  save(live, "version");
+  yes(!(await provider.deploy(back)).ok && current().spec.template.metadata.annotations[marker] === req.id, "a concurrent resourceVersion change prevents the deploy");
+  save(live, "race");
+  const raced = await provider.rollback(back);
+  yes(!raced.ok && !raced.note.includes("private-server-message") && current().spec.template.metadata.annotations[marker] === "competitor", "no overwrite after concurrent same-image update");
+  yes(tests().includes("/spec/template/metadata/annotations/autonomi.dev~1deployment-id"), "the write itself checks the previous installation ID");
+  save(live);
+  const restored = await provider.rollback(back);
+  yes(restored.ok && await provider.owns(back) && !(await provider.owns(req)), "rollback installs the earlier image with its new identity");
+  for (const fault of ["stale", "unhealthy", "recreated", "superseded", "image", "timeout"]) {
+    save(live, fault);
+    const result = await provider.rollback(back);
+    yes(!result.ok && result.unsure && !result.note.includes("private-server-message") && !(await provider.owns(back)), "no confirmation after " + fault);
+  }
+  save(live, "unreadable");
+  yes(!(await provider.deploy(req)).ok && !(await provider.owns(req)) && !(await provider.plan(req)).note.includes("private-server-message"), "unreadable workloads never confirm an installation or print server output");
+  yes(!readFileSync(log, "utf8").includes("private-annotation"), "unrelated annotation values stay off the command line");
   const each = { ...k, environments: ["preview", "production"], kubernetes: { ...k.kubernetes, namespace: "shop-{environment}" } };
-  yes((await adapters.DEPLOY_ADAPTERS.kubernetes.deploy(request(fresh(), { target: each, env }))).note.includes("shop-staging"), "{environment} is filled in");
+  const empty = workload();
+  empty.metadata.namespace = "shop-staging";
+  Reflect.deleteProperty(empty.spec.template.metadata, "annotations");
+  save(empty);
+  const first = await provider.deploy({ ...req, target: each });
+  yes(first.ok && first.note.includes("shop-staging") && current().spec.template.metadata.annotations[marker] === req.id, "{environment} is filled in and annotations can be created");
   const absent = await adapters.DEPLOY_ADAPTERS.kubernetes.plan(request(fresh(), { target: k, env: { ...process.env, PATH: join(T, "no-programs") } }));
   yes(!absent.ok && /kubectl/.test(absent.note), `a plan with no kubectl on this machine is not a plan: ${JSON.stringify(absent)}`);
   // the policy refuses a target whose environments would all roll the same deployment, and one whose builds share an image

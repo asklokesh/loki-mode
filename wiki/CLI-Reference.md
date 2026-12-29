@@ -169,10 +169,14 @@ loki demo --dry-run   # estimate only, never spends
 
 ### `loki mcp`
 
-Launch the Loki Mode MCP server (40 tools) over stdio from any project
+Launch the Loki Mode MCP server (up to 41 tools) over stdio from any project
 directory. The server is TypeScript and part of the `loki` bundle: there is no
 Python SDK, virtualenv or bootstrap. The server resolves the project's `.loki`
 from your current directory. The tool list is `docs/dev/mcp-capabilities.md`.
+
+On writable stdio outside agent seats, `loki_verify_pr` checks a pull request for the checkout's `origin`.
+Pass `pr` as `owner/repo#123` and pin `head` and `base` to the pull request head and current default branch tip.
+The call can wait or return an experimental MCP task. It needs Docker, Git and authenticated GitHub access.
 
 Engine tools for v10 runs: `loki_v10_run(ref, repo_path)` starts a Loki 10 run in the
 background and returns `run_id`, `pid` and `log_path` without blocking (`ref` may be a task, an issue

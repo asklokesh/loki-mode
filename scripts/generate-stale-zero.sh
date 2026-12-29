@@ -10,6 +10,7 @@
 #   deploy/helm/*/Chart.yaml     appVersion
 #   wiki/*.md                    'still ships in X.Y.Z' version stamp
 #   docs/CLI-REFERENCE.md        whole file
+#   docs/environment-variables.md supported settings and the count read by the shipped code
 #   docs/CLI-INVENTORY.md       whole file (existing registry generator)
 # Block markers: <!-- generated:NAME --> ... <!-- /generated --> (or <!-- /generated:NAME -->)
 #
@@ -24,7 +25,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 CHECK=0
 # Single source for everything this script may write; --check and release.sh both read it.
-OUTPUT_PATHSPEC="loki-ts/data/skill-guide.md docs/coding-agents.md README.md wiki helm deploy/helm docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md docs/exit-codes.md"
+OUTPUT_PATHSPEC="loki-ts/data/skill-guide.md docs/coding-agents.md README.md wiki helm deploy/helm docs/CLI-REFERENCE.md docs/CLI-INVENTORY.md docs/exit-codes.md docs/environment-variables.md"
 if [ "${1:-}" = "--outputs" ]; then
     printf '%s\n' $OUTPUT_PATHSPEC
     exit 0
@@ -96,6 +97,8 @@ done
 cmp -s "$WORK/cli-ref.md" docs/CLI-REFERENCE.md 2>/dev/null || cat "$WORK/cli-ref.md" >docs/CLI-REFERENCE.md
 
 bun loki-ts/scripts/gen-cli-modern-doc.ts
+bun loki-ts/scripts/gen-command-lists.ts settings >"$WORK/settings.md"
+cmp -s "$WORK/settings.md" docs/environment-variables.md 2>/dev/null || cat "$WORK/settings.md" >docs/environment-variables.md
 
 if [ "$CHECK" = 1 ] && [ -n "$(git status --porcelain -- $OUTPUT_PATHSPEC)" ]; then
     echo "generate-stale-zero: generated facts are stale (run scripts/generate-stale-zero.sh)" >&2

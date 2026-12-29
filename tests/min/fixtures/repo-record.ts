@@ -333,6 +333,31 @@ await leg("H2 a live holder on this host (pid alive, start time matches) is refu
   const r = rr.takeLease(recDir, 22, "me", "/r"); c.kill();
   yes(!r.ok && r.holder.pid === c.pid, `taken from a live holder: ${JSON.stringify(r)}`);
 });
+await leg("H2b an unavailable process listing gives no permission to stop, replace or repair a live worker", async () => {
+  const pid = await import(join(ROOT, "loki-ts/src/util/run_pid.ts")), { findInterrupted } = await import(join(ROOT, "loki-ts/src/util/run_outputs.ts"));
+  const d = join(T, "held"), id = "e10-owner", rd = join(d, ".loki", "runs", id), log = join(rd, "events.jsonl");
+  mkdirSync(rd, { recursive: true });
+  const child = liveChild(), path = process.env.PATH;
+  try {
+    const remove = pid.writeRunPid(rd, id, child.pid), lock = pid.folderLockPath(d), body = readFileSync(pid.runPidPath(rd), "utf8");
+    writeFileSync(lock, body);
+    const events = '{"type":"run.started","run":"e10-owner"}\n{"type":"stage.';
+    writeFileSync(log, events);
+    process.env.PATH = rd;
+    eq(processStartTime(child.pid!), null, "ps unavailable");
+    const resume = findInterrupted(d, id), next = pid.claimFolder(d, "e10-next");
+    eq([resume === null, readFileSync(log, "utf8") === events, next.ok, readFileSync(lock, "utf8") === body, pid.verifyRunPid(rd, id).ok], [true, true, false, true, false], "live work preserved");
+    const unknown = join(d, "unknown"); mkdirSync(unknown);
+    const removeUnknown = pid.writeRunPid(unknown, "unknown", child.pid);
+    eq([pid.runOwnerAlive(unknown), pid.verifyRunPid(unknown, "unknown").ok], [true, false], "an unknown start preserves the run but cannot authorize a signal");
+    process.env.PATH = path;
+    eq([pid.runOwnerAlive(unknown), pid.verifyRunPid(unknown, "unknown").ok], [true, false], "later process visibility cannot establish its original start");
+    removeUnknown();
+    pid.writeRunPid(rd, id, child.pid);
+    remove();
+    yes(existsSync(pid.runPidPath(rd)), "an old remover cannot delete a replacement file for the same process");
+  } finally { process.env.PATH = path; child.kill(); }
+});
 await leg("H3 a dead holder on this host (pid gone, or pid reused) is taken over", async () => {
   const c = liveChild(); await sleep(200); const st = processStartTime(c.pid!); c.kill(); await new Promise((r) => c.on("exit", r)); await sleep(100);
   writeLease(23, { pid: c.pid, pid_start: st }); yes(rr.takeLease(recDir, 23, "me23", "/r").ok, "dead pid");
@@ -353,6 +378,20 @@ await leg("H5 release only by the holder; beat only by the holder", () => {
   eq(JSON.parse(readFileSync(leaseFile(27), "utf8")).expires_at, "2026-12-09T10:15:00.000Z", "expiry moved");
   rr.releaseLease(recDir, 27, "not-mine"); yes(existsSync(leaseFile(27)), "released for another run id");
   rr.releaseLease(recDir, 27, "mine"); yes(!existsSync(leaseFile(27)), "holder release");
+  const owner = rr.takeLease(recDir, 29, "mine", "/r").lease;
+  yes(owner && rr.takeLease(recDir, 29, "mine", "/r").ok, "same worker can reacquire");
+  yes(!rr.takeLease(recDir, 29, "mine", "/another").ok, "same process and run cannot adopt another folder's lease");
+  for (const change of [{ pid_start: "replacement" }, { run_dir: "/another" }]) {
+    const replacement = JSON.stringify({ ...owner, ...change });
+    writeFileSync(leaseFile(29), replacement);
+    yes(!rr.beatLease(recDir, 29, owner), "a stale heartbeat is refused");
+    rr.releaseLease(recDir, 29, owner);
+    eq(readFileSync(leaseFile(29), "utf8"), replacement, "a stale worker cannot refresh or release its replacement");
+  }
+  writeFileSync(leaseFile(29), JSON.stringify(owner));
+  yes(rr.beatLease(recDir, 29, owner, new Date(Date.now() + 5000)), "the original worker can refresh");
+  rr.releaseLease(recDir, 29, owner);
+  yes(!existsSync(leaseFile(29)), "the refreshed lease still belongs to its worker");
 });
 await leg("H6 a corrupt lease reads as none and is taken", () => {
   writeFileSync(leaseFile(28), "{{{"); eq(rr.readLease(recDir, 28), null, "corrupt read");
@@ -519,8 +558,19 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     yes(ir.CLAIM_BEAT_MS * 3 <= rr.LEASE_TTL_MS, "three beats fit before a claim is dead");
   });
   await leg("K8 the claim goes away with its run, also when a heartbeat landed last; another run's is left alone", () => {
-    const o = mkOrigin("k8o"), d = cloneOf(o, "k8"), sh = ir.claimSh(d, o), a = take(d, o, 2, "r-a"); const beat = /landed (\S+)/.exec(sh(["claim", "2", a.tip, "Loki\n\nRun: r-a\nWho: x\nMachine: m"]).stdout)![1]!;
-    ir.dropClaim(2, "r-b", a.tip, sh); eq(refOn(o, REF(2)), beat, "another run drops nothing"); ir.dropClaim(2, "r-a", a.tip, sh); eq(refOn(o, REF(2)), "", "its own is gone");
+    const o = mkOrigin("k8o"), d = cloneOf(o, "k8"), sh = ir.claimSh(d, o), a = take(d, o, 2, "r-a");
+    const beat = /landed (\S+)/.exec(sh(["claim", "2", a.tip, g(o, "show", "-s", "--format=%B", a.tip) + "\nBeat: 1"]).stdout)![1]!;
+    ir.dropClaim(2, "r-b", a.tip, sh, a.acquisition); eq(refOn(o, REF(2)), beat, "another run drops nothing");
+    ir.dropClaim(2, "r-a", a.tip, sh, a.acquisition); eq(refOn(o, REF(2)), "", "its own is gone");
+  });
+  await leg("K8b a resumed worker with the same run id keeps its new claim when its predecessor exits", () => {
+    const o = mkOrigin("k8bo"), d = cloneOf(o, "k8b"), sh = ir.claimSh(d, o), a = take(d, o, 2, "r-a");
+    const b = take(d, o, 2, "r-a", { leaseHeld: true, who: "new worker" });
+    yes(b.tip && b.tip !== a.tip, "a fresh acquisition");
+    ir.dropClaim(2, "r-a", a.tip, sh, a.acquisition);
+    eq(refOn(o, REF(2)), b.tip, "same run, different worker");
+    ir.dropClaim(2, "r-a", a.tip, sh);
+    eq(refOn(o, REF(2)), b.tip, "legacy claims cannot retarget a delete");
   });
   await leg("K11 loki claim names who works on an issue, with a pull request or without; --takeover asks a run on this machine to stop and says the issue is free only once it is, and then a start goes on", async () => {
     const o = mkOrigin("k11o"), d = mkRepo("k11", true, "https://github.com/acme/k11.git"), id = "e10-20261210T000011Z-0001", rd = runDirOf(d, id), env = { ...process.env, LOKI_ACTOR: "Ana Ruiz", GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${o}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/acme/k11.git" };
@@ -528,15 +578,59 @@ await leg("I6 otherLiveRuns names a live run of this repository in another folde
     const said: string[] = [], claim = async (...a: string[]) => { said.length = 0; return [await ir.runClaim(a, { repoDir: d, env, waitMs: 300, out: (x: string) => { said.push(x); } }), said.join("")] as [number, string]; };
     const start = async () => { const lines: string[] = [], r = await ir.takeStep({ record: rr.recordDir(rr.repoId(d)), repoDir: d, task: "acme/k11#11", isIssue: true, noPr: false, fresh: false, asked: () => null, sh: ir.claimSh(d, "https://github.com/acme/k11.git", { env }), gh: () => ({ rc: 0, stdout: "[]", stderr: "" }), out: (x: string) => { lines.push(x); } }); return [typeof r === "number" ? r : r.work.step, lines.join("")]; };
     const l = await claim("list"); yes(/^#11  run e10-20261210T000011Z-0001  Ana Ruiz, on this machine  last seen 20\S+\n$/.test(l[1]), `list: ${l[1]}`); yes(String((await start())[1]).includes("loki claim --takeover 11"), "the start names the takeover");
-    const busy = await claim("--takeover", "11", "--yes"); eq([busy[0], busy[1].includes("is free"), busy[1].includes(`Run ${id} was asked to stop and is still running in ${rd}`)], [1, false, true], busy[1]); eq([s.holds(), JSON.parse(readFileSync(join(rd, "control-request.json"), "utf8")).action, (await start())[0]], [false, "cancel", 2], "asked to stop, its pull request held back, and a start still refuses");
+    const busy = await claim("--takeover", "11", "--yes");
+    eq([busy[0], busy[1].includes("is free"), s.holds(), existsSync(join(rd, "control-request.json")), (await start())[0]], [1, false, true, false, 2], "without a verified supervisor the claim stays held and no cancel is written");
+    const leasePath = join(s.record, "issues", "11.lease"), lease = readFileSync(leasePath, "utf8");
+    writeFileSync(leasePath, JSON.stringify({ ...JSON.parse(lease), run_dir: rd + "-replacement" }));
+    eq(s.holds(), false, "a lost local lease blocks publication even with an intact claim");
+    writeFileSync(leasePath, lease);
     const other = ir.takeClaim({ issue: 11, runId: "r-new", who: null, sh: ir.claimSh(d, "https://github.com/acme/k11.git", { env }), leaseHeld: true }); s.release(); eq(refOn(o, REF(11)), other.tip, "its end leaves a new claim"); ir.dropClaim(11, "r-new", other.tip, ir.claimSh(d, "https://github.com/acme/k11.git", { env }));
     eq([(await claim("--takeover", "11", "--yes"))[1], (await start())[0]], ["Nobody is working on issue #11. Next: loki start acme/k11#11\n", "start"], "free once it is gone");
-    const n = hold(false), nl = await claim("list"), nt = await claim("--takeover", "11", "--yes"); setTimeout(() => n.release(), 100); const nf = await claim("--takeover", "11", "--yes"); yes(nl[1].startsWith(`#11  run ${id}  this machine, in ${rd}  last seen `), `--no-pr list: ${nl[1]}`); eq([nt[0], nf[0], nf[1].endsWith("Issue #11 is free. Next: loki start acme/k11#11\n")], [1, 0, true], `--no-pr: ${nt[1]} / ${nf[1]}`);
+    const n = hold(false), nl = await claim("list"), nt = await claim("--takeover", "11", "--yes");
+    yes(nl[1].startsWith(`#11  run ${id}  this machine, in ${rd}  last seen `), `--no-pr list: ${nl[1]}`);
+    eq([nt[0], existsSync(join(rd, "control-request.json"))], [1, false], "no-pr also requires a verified process");
+    n.release();
+    const stale = hold(false), successor = { ...JSON.parse(readFileSync(leasePath, "utf8")), run_dir: rd + "-replacement" };
+    writeFileSync(leasePath, JSON.stringify(successor));
+    stale.release();
+    eq(readFileSync(leasePath, "utf8"), JSON.stringify(successor), "the old session leaves the new worker's lease intact");
+    rr.releaseLease(s.record, 11, successor);
     const far = ir.takeClaim({ issue: 13, runId: "r-far", who: "Bo", sh: (a: string[]) => ir.claimSh(d, "https://github.com/acme/k11.git", { env })(a.map((x) => x.replace(/^Machine: .*$/m, "Machine: 0123456789abcdef"))), leaseHeld: false }), ft = await claim("--takeover", "13", "--yes"); eq([far.kind, ft[0], ft[1].endsWith("Issue #13 is free. Next: loki start acme/k11#13\n"), refOn(o, REF(13))], ["claimed", 0, true, ""], `another machine's: ${ft[1]}`);
+  });
+  await leg("K11b takeover checks the lease, process and origin again after confirmation, including a resumed run", async () => {
+    const o = mkOrigin("k11bo"), d = cloneOf(o, "k11b"), id = "e10-resumed", rd = runDirOf(d, id);
+    const dir = rr.repoRecord(d).dir, file = join(dir, "issues", "11.lease"), sh = ir.claimSh(d, o);
+    const { writeRunPid } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
+    const a = liveChild(), b = liveChild();
+    const own = (pid: number) => {
+      const lease = { ...rr.readLease(dir, 11).lease, pid, pid_start: processStartTime(pid) };
+      writeFileSync(file, JSON.stringify(lease)); writeRunPid(rd, id, pid);
+    };
+    const takeover = (confirmed: () => void) => ir.runClaim(["--takeover", "11"], { repoDir: d, waitMs: 1500, out: () => {}, ask: async () => { confirmed(); return true; } });
+    try {
+      yes(rr.takeLease(dir, 11, id, rd).ok, "lease");
+      own(a.pid!);
+      const first = take(d, o, 11, id);
+      eq(await takeover(() => own(b.pid!)), 1, "local holder changed");
+      eq([processStartTime(b.pid!) !== null, refOn(o, REF(11)), existsSync(join(rd, "control-request.json"))], [true, first.tip, false], "successor untouched");
+      writeRunPid(rd, id, a.pid);
+      eq(await takeover(() => {}), 1, "run.pid and lease disagree");
+      yes(processStartTime(a.pid!) !== null, "wrong process left alone");
+      own(b.pid!);
+      let tip = "";
+      eq(await takeover(() => { tip = take(d, o, 11, id, { leaseHeld: true, who: "replacement" }).tip; }), 1, "origin changed");
+      eq([processStartTime(b.pid!) !== null, refOn(o, REF(11))], [true, tip], "replacement untouched");
+      ir.dropClaim(11, id, tip, sh);
+      eq(await takeover(() => {}), 0, "verified local takeover without a pull request");
+      eq(processStartTime(b.pid!), null, "the verified process stopped");
+    } finally { for (const c of [a, b]) if (c.exitCode === null && c.signalCode === null) c.kill(); }
   });
   await leg("K14 the heartbeat writes the claim again without holding up the run, and a beat that finds another run's claim says so once", async () => {
     const o = mkOrigin("k14o"), d = cloneOf(o, "k14"), a = take(d, o, 14, "r-a"), until = async (f: () => boolean) => { for (let i = 0; i < 200 && !f(); i++) await sleep(50); return f(); }; let lost = 0;
-    const k = ir.claimKeeper({ issue: 14, runId: "r-a", tip: a.tip, text: "Loki\n\nRun: r-a\nWho: x\nMachine: m", repoDir: d, origin: o, env: process.env, lost: () => { lost++; } });
+    const disconnected = ir.claimKeeper({ issue: 14, runId: "r-a", tip: a.tip, acquisition: a.acquisition, text: "unreachable", repoDir: d, origin: join(T, "missing.git"), env: process.env, lost: () => { lost++; } });
+    eq([disconnected.held(), lost], [false, 0], "a failed final check withholds publication without reporting takeover");
+    eq(take(d, o, 14, "r-a").kind, "held", "same run id alone cannot take an active claim");
+    const k = ir.claimKeeper({ issue: 14, runId: "r-a", tip: a.tip, acquisition: a.acquisition, text: g(o, "show", "-s", "--format=%B", a.tip), repoDir: d, origin: o, env: process.env, lost: () => { lost++; } });
     await sleep(1100); const t0 = Date.now(); k.beat(); const took = Date.now() - t0; yes(await until(() => refOn(o, REF(14)) !== a.tip), "the beat landed"); yes(took < 200, `beat() returned after ${took} ms`); await sleep(300); eq([k.held(), lost], [true, 0], "still its own");
     g(d, "push", "-q", "origin", `+HEAD:${REF(14)}`); const theirs = refOn(o, REF(14)); await sleep(1100); k.beat(); yes(await until(() => lost > 0), "lost is said"); k.beat(); eq([k.held(), lost], [false, 1], "once"); k.drop(); eq(refOn(o, REF(14)), theirs, "the other claim stays");
   });

@@ -250,23 +250,62 @@ type TestOutcome = "passed" | "failed" | "error" | "skipped" | "xfailed";
 const unesc = (v: string): string => v.replace(/&(lt|gt|quot|apos|amp|#x?[0-9a-fA-F]+);/g, (_m, e: string) =>
   e === "lt" ? "<" : e === "gt" ? ">" : e === "quot" ? '"' : e === "apos" ? "'" : e === "amp" ? "&"
     : String.fromCodePoint(e[1] === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)));
-/** Every junit testcase in document order: its decoded attributes, its body and its outcome (error, then failure, then skipped or
- *  xfail, else passed). The one testcase reader: util/test_report.ts readJunit and contrib/verify_pr_f2p.ts build on it. */
-export function scanJunitCases(xml: string): { attrs: Record<string, string>; body: string; outcome: TestOutcome }[] {
-  const cases: { attrs: Record<string, string>; body: string; outcome: TestOutcome }[] = [];
-  for (const m of xml.matchAll(/<testcase\b((?:[^>"]|"[^"]*")*?)(\/>|>)/g)) {
-    const attrs: Record<string, string> = {};
-    for (const [, k, v] of (m[1] ?? "").matchAll(/([\w:.-]+)="([^"]*)"/g)) attrs[k!] = unesc(v ?? "");
-    let body = "";
-    if (m[2] === ">") {
-      const end = xml.indexOf("</testcase>", (m.index ?? 0) + m[0].length);
-      body = xml.slice((m.index ?? 0) + m[0].length, end < 0 ? undefined : end);
+/** Read runner JUnit in document order. A proof requires a complete document and
+ * consistent counters. Other callers only need the case rows, including fragments. */
+export function scanJunitCases(xml: string, proof = false): { attrs: Record<string, string>; suite?: Record<string, string>; body: string; outcome: TestOutcome }[] {
+  const cases: { attrs: Record<string, string>; suite?: Record<string, string>; body: string; outcome: TestOutcome }[] = [];
+  // Take a snapshot at each suite opening. Subtracting it at the close counts nested cases exactly once.
+  const totals = { tests: 0, failures: 0, errors: 0, skipped: 0 };
+  const stack: { tag: string; attrs: Record<string, string>; before: typeof totals; start: number }[] = [];
+  const suite = (tag?: string) => tag === "testsuite" || tag === "testsuites";
+  const invalid = (): never => { throw new Error("Incomplete or inconsistent JUnit report"); };
+  let root = false, end = 0, outcome: TestOutcome = "passed";
+  // Keep log text out of the tag stream, including literal markup printed by a test.
+  const tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/g;
+  for (const m of xml.matchAll(tags)) {
+    const text = xml.slice(end, m.index);
+    if (proof && (text.includes("<") || (!stack.length && text.trim()))) invalid();
+    end = m.index + m[0].length;
+    const tag = m[2];
+    if (!tag) continue;
+    if (!m[1]) {
+      const parent = stack.at(-1)?.tag;
+      if (proof && !parent && (root || !suite(tag))) invalid();
+      if (proof && parent && (suite(tag) || tag === "testcase") && !suite(parent)) invalid();
+      root = true;
+      const attrs: Record<string, string> = Object.create(null);
+      for (const [, k, d, s] of m[3]!.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+        if (proof && k! in attrs) invalid();
+        attrs[k!] = unesc(d ?? s ?? "");
+      }
+      if (tag === "testcase") outcome = "passed";
+      if (tag === "failure" || tag === "error" || tag === "skipped") {
+        // Several soft assertion failures can belong to one failing testcase.
+        const next = tag === "error" ? "error" : tag === "failure" ? "failed" : attrs.type === "pytest.xfail" ? "xfailed" : "skipped";
+        if (proof && (parent !== "testcase" || (outcome !== "passed" && outcome !== next))) invalid();
+        if (outcome === "passed" || next === "error" || (outcome !== "error" && next === "failed")) outcome = next;
+      }
+      stack.push({ tag, attrs, before: { ...totals }, start: end });
+      if (!m[4]) continue;
+    } else if (proof && (m[3] || m[4])) invalid();
+    const node = stack.pop();
+    if (!node || node.tag !== tag) return invalid();
+    if (tag === "testcase") {
+      const { attrs } = node;
+      if (proof && !attrs.name && outcome === "passed") invalid();
+      cases.push({ attrs, suite: stack.at(-1)?.attrs, body: xml.slice(node.start, m.index), outcome });
+      totals.tests++;
+      if (outcome === "error") totals.errors++;
+      else if (outcome === "failed") totals.failures++;
+      else if (outcome !== "passed") totals.skipped++;
+    } else if (proof && suite(tag)) {
+      for (const key of Object.keys(totals) as (keyof typeof totals)[]) {
+        const count = node.attrs[key];
+        if (count !== undefined && (!/^\d+$/.test(count) || Number(count) !== totals[key] - node.before[key])) invalid();
+      }
     }
-    const sk = /<skipped\b([^>]*)>/.exec(body);
-    const outcome: TestOutcome = /<error\b/.test(body) ? "error" : /<failure\b/.test(body) ? "failed"
-      : sk ? (/type="pytest\.xfail"/.test(sk[1] ?? "") ? "xfailed" : "skipped") : "passed";
-    cases.push({ attrs, body, outcome });
   }
+  if (proof && (!root || stack.length || xml.slice(end).trim())) invalid();
   return cases;
 }
 

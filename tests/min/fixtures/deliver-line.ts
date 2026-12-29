@@ -44,6 +44,7 @@ function world() {
     reverted: async () => (w.unreadable ? unsure : ok(w.open === null ? null : { pr_url: w.open })),
     takeKindBack: async () => { act("take_kind_back"); return ok(undefined); },
     pause: () => { act("pause"); return ok(undefined); },
+    installed: async () => w.there === true ? { by: w.yes } : null,
     there: () => w.there,
     spent: (usd: number | null) => {
       w.spent += usd ?? 0;
@@ -78,7 +79,110 @@ async function begun(w: ReturnType<typeof world>) {
 }
 function row(name: string, expected: unknown, got: unknown): void {
   const e = JSON.stringify(expected), g = JSON.stringify(got);
+  if (e !== g) process.exitCode = 1;
   console.log(`${e === g ? "PASS" : "FAIL"} ${name}: expected ${e} got ${g}`);
+}
+
+for (const armed_head of ["aaa", null]) {
+  const w = world();
+  w.on = false;
+  w.deps.withdrawStatus = async (head: string) => { w.acts.push(head); return ok(undefined); };
+  const r = await line.step({ ...fresh(), state: "armed", head: null, armed_head, withdraw_status: true }, w.deps);
+  row("a missing head cannot suppress cancellation of the PR, armed head " + armed_head,
+    armed_head ? [["aaa", "disarm"], false] : [["disarm"], true], [w.acts, line.needsCancellation(r)]);
+}
+
+for (const on of [true, false]) for (const lost of [true, false]) {
+  const w = world();
+  w.on = on;
+  if (lost) w.cut = "disarm";
+  w.look.state = "merged";
+  w.look.merge_commit = "already-merged";
+  w.deps.withdrawStatus = async () => ok(undefined);
+  const r = await line.step({ ...fresh(), state: "armed", armed_head: "aaa", withdraw_status: true }, w.deps);
+  const after = await line.step(r, w.deps);
+  row("a merge before withdrawal is recorded and cannot deploy while " + (on ? "on" : "off") + (lost ? " with a lost reply" : " despite a successful cancellation reply"),
+    ["stopped", "already-merged", ["merged", "stopped"], ["disarm"]],
+    [after.state, after.merge_commit, after.steps.map((s: any) => s.act ?? s.state), w.acts]);
+}
+
+{
+  const w = world();
+  const before = await armed(w);
+  w.on = false;
+  w.unreadable = true;
+  const waiting = await line.step(before, w.deps);
+  row("a successful disarm with an unreadable host still needs confirmation", [true, true],
+    [line.needsCancellation(waiting), waiting.waits.includes("not confirmed")]);
+  w.unreadable = false;
+  const stopped = await line.step(waiting, w.deps);
+  row("the next pass finishes a confirmed cancellation", ["stopped", null], [stopped.state, stopped.armed_head]);
+}
+
+for (const outage of [true,false]) {
+  const w = world();
+  let r = await armed(w);
+  w.acts.length = 0;
+  w.on = false;
+  w.unreadable = outage;
+  if (!outage) w.die = "disarm";
+  try { r = await line.step(r, w.deps); } catch { r = w.saved; }
+  w.on = true;
+  w.die = false;
+  w.unreadable = false;
+  let reads = 0;
+  w.deps.look = async () => {
+    if (++reads === 1 && !outage) return ok({...w.look, state:"open", armed:true});
+    merge(w);
+    return ok({...w.look});
+  };
+  r = await walk(w,r,"stopped",3);
+  row("switch-on cannot bypass a pending cancellation after " + (outage ? "an outage" : "a worker restart"),
+    ["stopped", "ccc", outage ? ["disarm"] : ["disarm","disarm"]], [r.state,r.merge_commit,w.acts]);
+}
+for (const stop of ["during cancellation", "after the merge was recorded", "after confirmed cancellation"]) {
+  const w = world();
+  let r = await armed(w);
+  w.acts.length = 0;
+  w.on = false;
+  merge(w);
+  if (stop === "during cancellation") w.die = "disarm";
+  if (stop === "after the merge was recorded") {
+    w.cut = "disarm";
+    const save = w.deps.save;
+    w.deps.save = (record: any) => {
+      save(record);
+      if (record.merge_commit === "ccc") throw new Error("killed");
+    };
+  }
+  try {
+    r = await line.step(r, w.deps);
+  } catch (e) {
+    if ((e as Error).message !== "killed") throw e;
+    r = w.saved;
+  }
+  w.on = true;
+  w.die = false;
+  w.deps.save = (record: any) => { w.saved = structuredClone(record); };
+  r = await walk(w, r, "stopped", 3);
+  row("a host merge during switch-off stays stopped on restart " + stop, ["stopped", "ccc", ["disarm"]],
+    [r.state, r.merge_commit, w.acts]);
+}
+
+for (const outage of [true, false]) {
+  const w = world();
+  w.look.armed = true;
+  w.unreadable = outage;
+  w.deps.withdrawStatus = async () => ok(undefined);
+  w.deps.disarm = async () => ok(undefined);
+  const pending = await line.step({ ...fresh(), state: "armed", head: "aaa", armed_head: "aaa", withdraw_status: true, recheck_host: true }, w.deps);
+  row("unconfirmed cancellation cannot enable another merge when the host " + (outage ? "is unavailable" : "still shows an arm"),
+    [true, "aaa", true], [line.needsCancellation(pending), pending.armed_head, pending.recheck_host]);
+  w.unreadable = false;
+  w.look.armed = false;
+  const clear = await line.step(pending, w.deps);
+  row("confirmed cancellation allows fresh verification after " + (outage ? "outage" : "delayed cancellation"),
+    ["up_to_date", null, false, false], [clear.state, clear.armed_head, line.needsCancellation(clear), !!clear.recheck_host]);
 }
 
 {
@@ -424,6 +528,131 @@ for (const [what, change] of [["a remark", { open_remarks: 1 }], ["a red check",
   r = await walk(w, r, "waiting_for_merge");
   row("and that commit is never armed again by Loki", ["waiting_for_merge", "aaa", false], [r.state, r.head, w.acts.includes("arm")]);
 }
+// Only two consecutive, fresh failures on the observed deployment may start a take-back.
+{
+  const interval = 10 * 60_000;
+  const failure = { target: "web", environment: "production", build: "ccc", scope: "c".repeat(64), ids: ["cart"], why: null };
+  const wrong = (at: number) => ok({ may: false, reasons: ["Cart failed."], fails: [failure], looked_at: new Date(at).toISOString() });
+  for (const mode of ["interrupted", "recorded", "partial", "healthy", "unknown", "unrelated"]) {
+    const w = world();
+    let r = await armed(w);
+    merge(w);
+    r = await walk(w, r, "waiting_for_yes");
+    w.yes = "Ana";
+    w.acts.length = 0;
+    if (mode === "interrupted" || mode === "recorded") {
+      w.die = "deploy_production";
+      try { await line.step(r, w.deps); } catch (e) { if ((e as Error).message !== "killed") throw e; }
+      w.die = false;
+      w.there = true;
+      r = await line.step(w.saved, w.deps);
+      if (mode === "recorded") r.state = "waiting_for_yes"; // A worker using the old recovery order saved this state.
+      w.deps.journeys = async () => wrong(w.now);
+      for (let i = 0; i < 3 && !r.live_fail; i++) r = await line.step(r, w.deps);
+      const deployed = r.steps.filter((s: any) => s.act === "deploy_production");
+      row(mode + " production starts a watch even when the first customer check fails",
+        ["watching", true, 1, "Ana", "take_back_production", ["deploy_production"]],
+        [r.state, !!r.live_fail, deployed.length, deployed[0]?.by, deployed[0]?.undo, w.acts]);
+      w.now += interval;
+      r = await line.step(r, w.deps);
+      row(mode + " production can recover after two timed failures", ["deploy_production", "take_back"], w.acts);
+      continue;
+    }
+    r.targets.push("api");
+    r.done.push("deploy_staging:api:ccc");
+    r = await line.step(r, w.deps);
+    w.there = mode === "unknown" ? null : true;
+    const reversed: string[] = [];
+    w.deps.takeBack = async (e: string, t: string) => { reversed.push(e + ":" + t); return ok({ say: "done" }); };
+    w.deps.journeys = async () => mode === "healthy" ? ok({ may: true, reasons: [] }) :
+      mode === "unrelated" ? ok({ ...wrong(w.now).value, fails: [{ ...failure, target: "api", build: "bbb" }] }) : wrong(w.now);
+    r = await line.step(r, w.deps);
+    if (mode === "healthy") {
+      row("healthy partial delivery proceeds to its approved sibling", ["live", ["deploy_production", "deploy_production"]], [r.state, w.acts]);
+      continue;
+    }
+    if (mode === "partial") row("a partial failure is visible before the remaining approval", [true, true], [!!line.liveFails(r), !!r.live_fail]);
+    w.now += interval;
+    r = await line.step(r, w.deps);
+    r = await line.step(r, w.deps);
+    row(mode + " delivery never reverses an unpromoted sibling or advances through a failure",
+      mode === "partial" ? [["production:web"], ["deploy_production", "revert"]] : [[], ["deploy_production"]], [reversed, w.acts]);
+  }
+  for (const outcome of ["failed", "held", "rolled back", "staging only"]) {
+    const w = world();
+    const r = await watched(w);
+    w.there = true;
+    r.state = "waiting_for_yes";
+    r.targets.push("api");
+    r.done.push("deploy_staging:api:ccc");
+    w.acts.length = 0;
+    const reversed: string[] = [];
+    w.deps.takeBack = async (e: string, t: string) => { reversed.push(e + ":" + t); return ok({ say: "done" }); };
+    let partial = r;
+    if (outcome === "staging only") {
+      w.deps.yes = () => ({ ...refused, unsupported: true });
+      partial = await walk(w, partial, "watching", 3);
+      row("staging-only service stays in the monitored set", true, partial.done.includes("no_production:api"));
+      w.deps.journeys = async () => ok({ ...wrong(w.now).value, fails: [{ ...failure, target: "api", environment: "staging" }] });
+    } else {
+      w.deps.deploy = async () => ok({ end: outcome, say: "api needs attention" });
+      partial = await line.step(r, w.deps);
+      partial = await line.step(partial, w.deps);
+      row(outcome + " sibling stops forward work and keeps the first installation under watch",
+        ["watching", true, false], [partial.state, !!partial.waits?.includes("api"), partial.done.includes("deploy_production:api:ccc")]);
+      w.deps.journeys = async () => wrong(w.now);
+    }
+    partial = await line.step(partial, w.deps);
+    w.now += interval;
+    partial = await line.step(partial, w.deps);
+    partial = await line.step(partial, w.deps);
+    row(outcome + " reverses the correct environments", outcome === "staging only" ?
+      ["production:web", "staging:api"] : ["production:web"], reversed);
+  }
+  async function firstLook() {
+    const w = world();
+    const r = await watched(w);
+    w.there = true;
+    w.acts.length = w.told.length = 0;
+    w.deps.journeys = async () => wrong(w.now);
+    const first = await line.step(r, w.deps);
+    return { w, first };
+  }
+  for (const interruption of ["unsure", "refused", "thrown", "missing placement"]) {
+    const { w, first } = await firstLook();
+    w.now += interval;
+    if (interruption === "missing placement") w.there = null;
+    else w.deps.journeys = async () => {
+      if (interruption === "thrown") throw new Error("private-adapter-detail");
+      return interruption === "unsure" ? unsure : refused;
+    };
+    const held = await line.step(first, w.deps);
+    row(interruption + " clears the saved failure without taking back or disclosing adapter details",
+      ["watching", false, false, [], false], [held.state, !!held.live_fail, !!w.saved.live_fail, w.acts,
+        [held.waits, ...w.told].join(" ").includes("private-adapter-detail")]);
+    w.there = true;
+    w.now += interval;
+    w.deps.journeys = async () => wrong(w.now);
+    const next = await line.step(w.saved, w.deps);
+    row("the first failure after " + interruption + " starts a new pair", [w.deps.now().toISOString(), []], [next.live_fail?.at, w.acts]);
+  }
+  for (const pair of ["fresh", "gap", "cached"]) {
+    const { w, first } = await firstLook();
+    const firstAt = w.deps.now().toISOString();
+    const secondAt = w.now + interval;
+    w.now = pair === "fresh" ? secondAt : secondAt + interval + 1;
+    if (pair === "cached") w.deps.journeys = async () => wrong(secondAt);
+    const next = await line.step(first, w.deps);
+    const taken = next.done.includes("take_back:production:web:ccc");
+    if (pair === "fresh") {
+      row("two matching fresh failures ten minutes apart take back the observed build once",
+        [firstAt, failure.scope, ["take_back"], true], [first.live_fail?.at, first.live_fail?.scope, w.acts, taken]);
+    } else {
+      row(pair === "gap" ? "a gap over twenty minutes starts a new pair" : "a second observation over ten minutes old cannot authorize a take-back",
+        [[], false, pair === "gap" ? w.deps.now().toISOString() : null], [w.acts, taken, next.live_fail?.at ?? null]);
+    }
+  }
+}
 // two changes are live and a journey breaks: nothing says which one made it, or whether a build a person put there did
 {
   const w = world();
@@ -511,6 +740,20 @@ row("an answered change says only what Loki read: a review that only comments is
   w.deps.mergeAnswer = real;
   r = await walk(w, r, "armed");
   row("one merge answer that cannot be read disarms only until the next look reads a yes", ["armed", true], [r.state, w.look.armed]);
+}
+// Older intents cannot identify a deployment even when the exact build is visible.
+{
+  const w = world();
+  let r = await armed(w);
+  merge(w);
+  r = await walk(w, r, "waiting_for_yes");
+  w.yes = "Ana";
+  w.there = true;
+  w.acts.length = 0;
+  r.intent = { key: "deploy_production:web:ccc", act: "deploy_production", at: "2026-01-01T00:00:00Z" };
+  r = await line.step(r, w.deps);
+  row("a legacy deploy stays unresolved without an attempt ID", ["deploy_production", false, []],
+    [r.intent?.act, r.done.includes("deploy_production:web:ccc"), w.acts]);
 }
 // delivery turned off after an act was cut off: the end is read and told, nothing is done
 for (const there of [true, null]) {

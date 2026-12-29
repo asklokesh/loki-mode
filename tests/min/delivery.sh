@@ -220,7 +220,7 @@ artifacts = rows[10]["artifacts"]
 check(len(artifacts) == len(set(artifacts)) == 3 and all(re.fullmatch("[a-f0-9]{64}",x) for x in [*artifacts,rows[4]["workspace"],rows[10]["release"]]), "missing build identities")
 for n, stage in [(12,"preview"),(13,"staging"),(15,"staging"),(16,"preview")]:
     check(rows[n]["environment"] == stage and rows[n]["examples"] == 6 and rows[n]["item"] == {"units":2,"label":"Only 2 left" if n<14 else None}, "incorrect store view")
-check(rows[14]["authorized"] is False and rows[-1]["healthChecks"] == 18, "incorrect boundary or incomplete health checks")
+check(rows[14]["authorized"] is False and rows[16]["automatic"] is True and rows[-1]["healthChecks"] == 45, "incorrect boundary or incomplete health checks")
 print("Local store passed, three merges, preview, staging, retry, production hold, rollback, interruption and cleanup.")
 TOUR
 }

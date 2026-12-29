@@ -120,12 +120,12 @@ export function workspacePolicyHold(home: string, config: WsConfig, w: Workspace
   if (w.command_sha256 !== (command ? sha(command) : undefined)) return "the signed workspace command differs from the configured check";
   const first = w.members.find((m) => m.key === ".");
   if (!first) return "the signed workspace proof has no home repository";
-  if (w.members.some((m) => m.expanded)) {
+  if (compatibility || w.compatibility || w.members.some((m) => m.expanded)) {
     const binding = w.compatibility;
     if (!proof || !compatibility || !binding || workspaceCheckError(compatibility) || compatibility.script === proof.script ||
         sha(compatibility.script) !== binding.path_sha256 || compatibility.assertion !== binding.assertion ||
         pinnedScript(home, first, compatibility.script) !== binding.script_sha256)
-      return "the phased workspace needs fresh checks with its configured compatibility script";
+      return "the workspace needs fresh checks with its configured compatibility script";
   }
   if (!proof) return w.proof ? "the signed workspace proof is no longer configured" : null;
   const required = requiredMembers(proof, w.members);
@@ -160,20 +160,20 @@ export async function verifyWorkspace(
   const malformed = workspaceMembersHold(evidence);
   if (malformed) return held(malformed);
   const phased = members.some((m) => m.expanded);
-  const compatibility = phased ? ws.config.integration?.compatibility : undefined;
-  const path = phased ? compatibilityPath(members, order) : null;
-  if (phased) {
-    if (!compatibility || !proof) return held("a phased change needs integration.proof and integration.compatibility in the workspace");
-    if (!path) return held("the phased workspace needs a complete expansion, migration and retirement order");
+  const compatibility = ws.config.integration?.compatibility;
+  const path = compatibility ? compatibilityPath(members, order) : null;
+  if (phased || compatibility) {
+    if (!compatibility || !proof) return held("a compatibility check needs integration.proof and integration.compatibility in the workspace");
+    if (!path) return held("the workspace needs a complete delivery order for the compatibility checks");
     if (workspaceCheckError(compatibility) || workspaceCheckError(proof) || compatibility.script === proof.script)
-      return held("the phased workspace needs separate valid outcome and compatibility checks");
+      return held("the workspace needs separate valid outcome and compatibility checks");
     const at = (id: string) => order.indexOf(members.find((m) => m.id === id)?.key ?? "");
     if (ws.config.repos.some((m) => at(m.repo) >= 0 && m.after?.some((n) => at(n) > at(m.repo))))
       return held("the compatibility order differs from the configured workspace dependencies");
     for (const m of members) if (m.base !== m.head) {
       const chain = [m.base, ...(m.expanded ? [m.expanded] : []), m.head];
       if (chain.slice(1).some((tip, i) => safeGitSpawn(m.dir, ["merge-base", "--is-ancestor", chain[i]!, tip]).status !== 0))
-        return held(`the phased commits for ${m.id} do not follow their declared history`);
+        return held(`the workspace commits for ${m.id} do not follow their declared history`);
     }
     const hash = pinnedScript(home.dir, home, compatibility.script);
     if (!hash) return held("the compatibility script must be a fixed, tracked file at every home revision");

@@ -1,4 +1,4 @@
-// New file: no part draws a repository's journeys (Checks.tsx draws the checks of pull requests). Drawn on the Checks tab of one repository, from GET /v1/ship/journeys.
+// New file: no part draws a repository's journeys (Checks.tsx draws the checks of pull requests). Drawn under Safety checks on the About tab, from GET /v1/ship/journeys.
 // The sentences and buttons are the server's: a button shows only when `can` offers it. Words of a journey are data, drawn as text nodes.
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { getJourneys, HttpError, journeysCheck, journeysConfirm, journeysPropose, journeysRemove, type JourneyResult, type JourneysState, type JourneyView } from "../api";
@@ -28,13 +28,25 @@ export function factsOfJourney(j: Pick<JourneyView, "shown_to_fail" | "head" | "
 type OnAct = (a: JourneyAct, id: string, review?: string) => void;
 
 function Examples({ c }: { c: NonNullable<JourneyView["coverage"]> }) {
+  const r = c.range;
   return (
     <section className="lk-sect lk-long" aria-label="Customer examples">
       <h3>Customer examples</h3>
-      <p className="lk-sm">Loki sends <code>GET {c.path}</code> with a different <code>{c.input}</code> each time.{c.limit !== undefined ? <> The limit is <strong>{c.limit}</strong>.</> : null}</p>
+      <p className="lk-sm">Loki sends <code>GET {c.path}</code> twice for each value of <code>{c.input}</code>. The order changes on the second pass.{!r && c.limit !== undefined ? <> The limit is <strong>{c.limit}</strong>.</> : null}</p>
+      {r && <>
+        <p className="lk-name">Every integer from {r.min} through {r.max}</p>
+        <p className="lk-sm">{c.cases.length} inputs, {c.cases.length * 2} local reads. {r.kind === "threshold"
+          ? <>The expected response changes above <strong>{c.limit}</strong>.</>
+          : <>The number in each response is <code>{r.multiplier} * {c.input} {r.offset < 0 ? "-" : "+"} {Math.abs(r.offset)}</code>.</>}</p>
+      </>}
       <p className="lk-sm">Files covered</p>
       <ul>{c.files.map((f) => <li className="lk-mono lk-long" key={f}>{f}</li>)}</ul>
-      {c.cases.map((row) => <div key={row.value} className="lk-long">
+      {r ? <table className="lk-table lk-examples" aria-label="Expected responses">
+        <thead><tr><th scope="col">{c.input}</th><th scope="col">HTTP</th><th scope="col">Exact response</th></tr></thead>
+        <tbody>{[...c.cases].sort((a, b) => Number(a.value) - Number(b.value)).map(row => <tr key={row.value}>
+          <th scope="row">{row.value}</th><td>{row.status}</td><td><code>{row.body}</code></td>
+        </tr>)}</tbody>
+      </table> : c.cases.map((row) => <div key={row.value} className="lk-long">
         <p className="lk-sm">For <code>{c.input}={row.value}</code>, expect <strong>HTTP {row.status}</strong> and this exact response</p>
         <pre className="lk-code">{row.body}</pre>
       </div>)}

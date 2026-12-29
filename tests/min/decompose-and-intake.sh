@@ -2581,12 +2581,14 @@ case "$PB10" in "0  0 1 unmet plain -") ok "run speed: a command a child shell c
 # HUNG-NOT-SLOW: a step the hang watch stopped (no output, no processor time, no child at work, nothing it waits on) prints NOTRUN: it is counted in not_run and its name in
 # not_run_names, never in failed; the next step still runs; a line with a not_run check is never met and its reason reads "could not run". The watch is shortened for the row.
 # Planted defects: the NOTRUN line counted as FAILED (failed reads 1, not_run 0); the line met although one of its checks could not run (status reads met); loki_cmd without its watch (the run never ends).
+# Every deliberately idle Bun command exits 86 on its own if the watch cannot inspect it.
+# The tests still require a positive hang finding. The fallback must never count as one.
 pb_hung() { ROOT="$ROOT" PBR="$PBR" PBRUN="$PBRUN" bun --no-env-file --config=/dev/null -e '
 const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"), w = await import(process.env.ROOT + "/loki-ts/src/runner/worker_proc.ts"), asks = ["Use the tool", "The next step ran"];
 const r = await p.rerunProof(process.env.PBR, process.env.PBRUN, undefined, { ...process.env, LOKI_E10_PROOF_BASE: "0" }), s = p.ruleStatus(asks, r, null);
 console.log([r.not_run ?? 0, (r.not_run_names ?? []).join(","), r.failed, r.lines["2"]?.proved ?? 0, s[0].status, (s[0].reason ?? "").startsWith(w.HUNG_LEAD) ? "lead" : "other", s[1].status, r.not_run_hung ?? 0, p.notRunBrief(r).includes("Do not change what any check asks") ? "brief" : "nobrief"].join("|"));' 2>&1 | tail -1; }
 pb_script <<EOF
-loki_cmd 1 "the tool answers" sh -c 'exec "\$0" -e "setInterval(() => {}, 1000)"' "$(command -v bun)"
+loki_cmd 1 "the tool answers" sh -c 'exec "\$0" -e "setTimeout(() => process.exit(86), 12000)"' "$(command -v bun)"
 loki_cmd 1 "the folder is there" test -d "\$R"
 loki_cmd 2 "the next step ran" sh -c 'echo second'
 EOF
@@ -2594,7 +2596,7 @@ PB11="$(LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 pb_hung)"
 case "$PB11" in "1|the tool answers|0|1|unmet|lead|"*"|1|brief") ok "hung step: a step the watch stopped is one not_run (named), never a failed check; the next step still ran; its line reads unmet with the reason could not run: it stopped working" ;; *) bad "a hung step gave: $PB11" ;; esac
 # The same hang inside loki_watch inside loki_cmd is the same step that could not run, not a failed check.
 pb_script <<EOF
-loki_cmd 1 "the tool answers" loki_watch sh -c 'exec "\$0" -e "setInterval(() => {}, 1000)"' "$(command -v bun)"
+loki_cmd 1 "the tool answers" loki_watch sh -c 'exec "\$0" -e "setTimeout(() => process.exit(86), 12000)"' "$(command -v bun)"
 loki_cmd 1 "the folder is there" test -d "\$R"
 loki_cmd 2 "the next step ran" sh -c 'echo second'
 EOF
@@ -2603,7 +2605,7 @@ case "$PB12" in "1|the tool answers|0|1|unmet|lead|"*"|1|brief") ok "hung step: 
 # HUNG-NOT-SLOW: loki_watch gives a session's own command the same watch: a command that works ends with its own exit code and output, one that stopped working is stopped (its group only)
 # and ends with exit 125 and one line naming what it waited on. Plant: loki_watch without the 125 return (the hung leg reads 0).
 ROOT="$ROOT" PBRUN="$PBRUN" bun --no-env-file --config=/dev/null -e 'const p = await import(process.env.ROOT + "/loki-ts/src/engine10/proof_rerun.ts"); await Bun.write(process.env.PBRUN + "/watch-check.sh", p.PROOF_HELPER_SH);'
-PBW="$(cd "$PBRUN" && LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 TMPDIR="$T" bash -c '. ./watch-check.sh; loki_watch sh -c "echo out; exit 7" 2>&1; echo "rc=$?"; loki_watch sh -c "exec \"\$0\" -e \"setInterval(() => {}, 1000)\"" "$(command -v bun)" 2>&1; echo "rc=$?"' 2>&1 | tr '\n' ' ')"
+PBW="$(cd "$PBRUN" && LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 TMPDIR="$T" bash -c '. ./watch-check.sh; loki_watch sh -c "echo out; exit 7" 2>&1; echo "rc=$?"; loki_watch sh -c "exec \"\$0\" -e \"setTimeout(() => process.exit(86), 12000)\"" "$(command -v bun)" 2>&1; echo "rc=$?"' 2>&1 | tr '\n' ' ')"
 case "$PBW" in "out rc=7 loki_watch: could not run: it stopped working (no output, no processor time and no child process at work for "*" s); it was waiting on nothing Loki could see rc=125 ") ok "hung step: loki_watch passes a command's output and exit code through, and stops one that stopped working with exit 125 and one line saying what it waited on" ;; *) bad "loki_watch gave: $PBW" ;; esac
 # The first tick also watches short commands. Never lose the exit of an early failure or count a forced stop as an application failure.
 PBFAST="$(cd "$PBRUN" && TMPDIR="$T" bash -c '
@@ -2616,6 +2618,28 @@ PBFAST="$(cd "$PBRUN" && TMPDIR="$T" bash -c '
   printf "%s" "$?"
 ')"
 [ "$PBFAST" = "7 7 7 7 124" ] && ok "watched step: early and late exits keep their status and an explicit deadline still stops the step" || bad "watched step: short and timed exits '$PBFAST'"
+# A missing or partial process table breaks the quiet stretch. With the second
+# sample unreadable there is too little evidence before the explicit deadline.
+PBGAP="$(cd "$PBRUN" && TMPDIR="$T" bash -c '
+  . ./watch-check.sh
+  _lwaits() { return 0; }
+  ps() {
+    if [ "$1" != -A ]; then command ps "$@"; return; fi
+    printf "%s %s\n" "$mode" "$ticks" >> gap.samples
+    case "$ticks" in
+      2) [ "$mode" = partial ] || return 1 ;;
+    esac
+    printf "%s %s %s S 0:00\\n" "$pid" "$$" "$pg"
+    [ "$ticks" != 2 ]
+  }
+  : > gap.samples
+  for mode in missing partial; do
+    LOKI_STEP_MAX_S=1 LOKI_E10_HANG_WATCH_S=0.6 LOKI_E10_HANG_SAMPLE_S=0.2 loki_watch sleep 3 >/dev/null 2>&1
+    printf "%s " "$?"
+    grep -qx "$mode 2" gap.samples || printf "no observation "
+  done
+')"
+[ "$PBGAP" = "124 124 " ] && ok "watched step: unreadable samples cannot establish a continuous hang" || bad "watched step: an interrupted observation gave '$PBGAP'"
 # A direct Python check writes observations to stdout and an uncaught assertion to stderr.
 # The watched command records both streams together. Keep the traceback last without accepting a later error.
 (
@@ -2653,13 +2677,13 @@ PBI="$(cd "$PBRUN" && LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 LOKI_P
 # A stop inside a step counts only when the step ends with it, and only a function of the script sees where it is noted. Plants: the mark exported (rows 2 and 3 read NOTRUN); the mark taken on any failing exit (row 1 reads NOTRUN).
 cat > "$PBRUN/watch-mark.sh" <<'WATCHMARK'
 . ./watch-check.sh
-tolerated() { loki_watch sh -c 'exec bun -e "setInterval(() => {}, 1000)"' || true; test -f no-such-file; }
+tolerated() { loki_watch sh -c 'exec bun -e "setTimeout(() => process.exit(86), 12000)"' || true; test -f no-such-file; }
 loki_cmd 1 "a real failure after a stop the command allowed" tolerated
 loki_cmd 2 "a program writes the note itself" sh -c '[ -n "${_LR_MARK:-}" ] && printf "9\nx\n" > "$_LR_MARK"; exit 125'
 set -a
 loki_cmd 3 "the same with every variable exported" sh -c '[ -n "${_LR_MARK:-}" ] && printf "9\nx\n" > "$_LR_MARK"; exit 125'
 set +a
-stopped() { loki_watch sh -c 'exec bun -e "setInterval(() => {}, 1000)"'; }
+stopped() { loki_watch sh -c 'exec bun -e "setTimeout(() => process.exit(86), 12000)"'; }
 loki_cmd 4 "the stop is what the step ends with" stopped
 WATCHMARK
 PBM="$(cd "$PBRUN" && LOKI_E10_HANG_WATCH_S=2 LOKI_E10_HANG_SAMPLE_S=0.25 LOKI_PROOF_TOKEN=tok TMPDIR="$T" bash ./watch-mark.sh 2>&1 | grep -E '^LOKI-PROOF tok (PROVED|FAILED|NOTRUN) ' | cut -d' ' -f3,4 | tr '\n' ' ')"
@@ -3498,7 +3522,7 @@ case "$prompt" in
          if [ "$id" = a ] && [ "$P4_MODE" = stop ]; then : > "$WAVES/sleeping"; sleep 120; fi
          if [ "$id" = b ] && [ "$P4_MODE" = break ]; then python3 -I -c 'import re; s=open("calc.ts").read(); open("calc.ts","w").write(re.sub(r"\n?export function part_a\(\)[^{]*\{.*?\n\}\n", "", s, flags=re.S))'; fi
          if [ "$id" = b ] && [ "$P4_MODE" = kill ] && [ ! -f "$WAVES/killed" ]; then : > "$WAVES/killed"
-           dp="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/.loki/run.lock"))["pid"])' "$REPO")"; pg="$(ps -o pgid= -p "$dp" | tr -d ' ')"
+           dp="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1] + "/.loki/run.lock"))["pid"])' "$REPO")"; pg="$(python3 -I -c 'import os, sys; p = int(sys.argv[1]); sys.exit(2) if p <= 1 else print(os.getpgid(p))' "$dp")"
            # Only the fresh session recorded by this test may receive the interruption.
            case "$pg" in ""|0|1|*[!0-9]*) exit 2;; esac
            [ "$pg" = "$(cat "$WAVES/group")" ] || exit 2

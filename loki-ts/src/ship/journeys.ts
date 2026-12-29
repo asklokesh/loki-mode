@@ -2,13 +2,16 @@
 // ship record carries the hash of its complete definition and check, and only after its check was seen to fail with the feature taken away. The words are data: never run,
 // never put on a command line. The check runs on the one engine of features/app_proof.ts.
 // New file: no module knows a repository's standing journeys; features/app_proof.ts owns the lines of one run.
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { appAnswers, routeDrops, runScript, stubbedApp, type Outcome, type ProveOptions } from "../features/app_proof.ts";
-import { ensureSub, repoId, writeAtomic } from "../util/repo_record.ts";
+import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
+import { repeatedName } from "../util/receipt_signer.ts";
+import { ensureSub, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import { safeGit } from "../util/safe_git.ts";
-import { actIds, appendShip, newShipId, personOf, readShip, readShipJournal, sessionProblem, shipRecordDir, type Environment, type ReadLine } from "./ledger.ts";
+import { actIds, appendShip, effectBytes, shipFile, newShipId, personOf, readShip, readShipJournal, sessionProblem, shipRecordDir, type Environment, type ReadLine } from "./ledger.ts";
 
 export const JOURNEYS_FILE = ".loki/journeys.json";
 export const JOURNEYS_DIR = ".loki/journeys";
@@ -16,6 +19,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const NOT_PROPOSING = "Not built yet: proposing journeys. Write the journey and its check by hand, then confirm it.";
 const UNREADABLE = "The journeys of this repository could not be read, so nothing merges without a reviewer.";
+export const OWNER_CHANGED = "The active deployment could not be confirmed. Check the target and its installation ID before proceeding.";
 export const NONE_CONFIRMED = "No journey is confirmed for this repository, so a person merges every change.";
 
 /** The owner's read-only examples. The same route must distinguish both sides of one declared input. */
@@ -24,6 +28,8 @@ export interface CustomerCoverage {
   path: string;
   input: string;
   limit?: number;
+  range?: { min: number; max: number } & ({ kind: "threshold" } |
+    { kind: "linear"; multiplier: number; offset: number; prefix: string; suffix: string });
   cases: { value: number | string; status: number; body: string }[];
 }
 interface Observation { input: string; status: number; body: string }
@@ -31,21 +37,21 @@ const BOOTED = Symbol("detached journey checkout");
 export interface Journey { coverage?: CustomerCoverage; id: string; words: string; expected: string; wrong: string[]; kind: "http" | "browser"; routes: string[]; check: string; sha256: string }
 export interface JourneysFile { v: 1; journeys: Journey[] }
 export type JourneyState = "proposed" | "confirmed" | "changed";
-export interface JourneyResult { ok: boolean | null; say: string; at: string; commit: string | null; /** it failed on a connection that was closed, not on a wrong answer */ dropped?: true }
+export interface JourneyResult { mismatch?: string; ok: boolean | null; say: string; at: string; commit: string | null; /** it failed on a connection that was closed, not on a wrong answer */ dropped?: true }
 export interface JourneyView extends Journey { review?: string; confirmation: string | null; state: JourneyState; by: string | null; at: string | null; shown_to_fail: JourneyResult | null; head: JourneyResult | null; live: (JourneyResult & { target: string }) | null; flaky: boolean; counts: boolean; can: ("confirm" | "remove" | "check")[]; say: string }
 export interface JourneysState { repo: string; journeys: JourneyView[]; confirmed: number; shown_to_fail: number; can: ("propose")[]; say: string }
 interface LiveSite { target: string; environment: Environment; setup: string; rehearsal?: boolean; previous?: { commit: string; deploy: string } }
-export interface JourneysAnswer { observed?: number; confirmed: number; shown_to_fail: number; passing: number; may: boolean; reasons: string[] }
+export interface JourneysAnswer { report?: ReportPin; observed?: number; confirmed: number; shown_to_fail: number; passing: number; may: boolean; reasons: string[] }
 
 /** Each observation belongs to a single signed confirmation, including its complete journey definition. */
-interface Stored { confirmation: string; flaky: boolean; shown_to_fail: JourneyResult | null; at: Record<string, JourneyResult & { target?: string; proven?: true }>; /** A pass at one destination cannot justify undoing another. */ livePasses?: Record<string, string[]> }
+interface Stored { confirmation: string; flaky: boolean; shown_to_fail: JourneyResult | null; at: Record<string, JourneyResult & { target?: string; proven?: true }>; }
 
 const sha256 = (s: string | Buffer): string => createHash("sha256").update(s).digest("hex");
 const clean = (s: string): string => s.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 200);
 const checkPath = (id: string): string => `${JOURNEYS_DIR}/${id}.mjs`;
 
 export function journeyHash(j: Journey): string {
-  return sha256(JSON.stringify({ coverage: j.coverage, check: j.check, expected: j.expected, id: j.id, kind: j.kind, routes: j.routes, sha256: j.sha256, words: j.words, wrong: j.wrong }));
+  return sha256(JSON.stringify({ coverage: j.coverage && expanded(j.coverage), check: j.check, expected: j.expected, id: j.id, kind: j.kind, routes: j.routes, sha256: j.sha256, words: j.words, wrong: j.wrong }));
 }
 
 /** A review of the actual check and the last decision in this checkout. This is a freshness check, never authority. */
@@ -54,9 +60,40 @@ function reviewOf(dir: string, repo: string, j: Journey, sha: string, line?: Rea
 }
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
+/** Only an explicit review can extend the owner's examples. Never infer a rule from two passing answers. */
+function expanded(c: CustomerCoverage): CustomerCoverage | null {
+  const r = c.range;
+  if (r === undefined) return c;
+  if (!r || c.limit === undefined || !Number.isSafeInteger(r.min) || !Number.isSafeInteger(r.max) ||
+      r.min > c.limit || r.max <= c.limit || r.max - r.min >= 32) return null;
+  const keys = Object.keys(r).sort().join(",");
+  const [low, high] = [c.cases[0]!, c.cases[1]!];
+  if (r.kind === "threshold") {
+    if (keys !== "kind,max,min") return null;
+  } else if (r.kind !== "linear" || keys !== "kind,max,min,multiplier,offset,prefix,suffix" ||
+      !Number.isSafeInteger(r.multiplier) || !Number.isSafeInteger(r.offset) || low.status !== high.status ||
+      typeof r.prefix !== "string" || typeof r.suffix !== "string" || Buffer.byteLength(r.prefix + r.suffix) >= 4096) return null;
+  const cases = [...c.cases];
+  if (cases.some(row => typeof row.value !== "number" || row.value < r.min || row.value > r.max)) return null;
+  for (let value = r.min; value <= r.max; value++) {
+    const anchor = value <= c.limit ? low : high;
+    let body = anchor.body;
+    if (r.kind === "linear") {
+      const product = r.multiplier * value, output = product + r.offset;
+      if (!Number.isSafeInteger(product) || !Number.isSafeInteger(output)) return null;
+      body = r.prefix + String(output) + r.suffix;
+      if (Buffer.byteLength(body) > 4096) return null;
+    }
+    const existing = cases.find(row => row.value === value);
+    if (!existing) cases.push({ value, status: anchor.status, body });
+    else if (existing.status !== anchor.status || existing.body !== body) return null;
+  }
+  return { ...c, cases };
+}
+
 /** A coverage claim is exact, never a pattern or an address selected by the change. */
 function validCoverage(c: CustomerCoverage, routes: string[]): boolean {
-  if (!c || typeof c !== "object" || Object.keys(c).some(k => !["files", "path", "input", "limit", "cases"].includes(k))) return false;
+  if (!c || typeof c !== "object" || Object.keys(c).some(k => !["files", "path", "input", "limit", "cases", "range"].includes(k))) return false;
   if (!strings(c.files) || !c.files.length || c.files.length > 100 || new Set(c.files).size !== c.files.length ||
       c.files.some(f => !f || /[\\\u0000-\u001f*?]/.test(f) || f.split("/").some(part => !part || part === ".." || part === "."))) return false;
   if (typeof c.path !== "string" || !/^\/(?!\/)[a-zA-Z0-9._/-]*(?:\?[a-zA-Z0-9._=&-]+)?$/.test(c.path) ||
@@ -66,7 +103,7 @@ function validCoverage(c: CustomerCoverage, routes: string[]): boolean {
   if (url.pathname + url.search !== c.path || routes.length !== 1 || routes[0] !== "GET " + url.pathname ||
       args.includes(c.input) || args.includes("") || new Set(args).size !== args.length) return false;
   const rows = c.cases;
-  if (!Array.isArray(rows) || rows.length < 2 || rows.length > 12) return false;
+  if (!Array.isArray(rows) || rows.length < 2 || rows.length > (c.range ? 32 : 12)) return false;
   for (const r of rows) {
     if (!r || Object.keys(r).sort().join(",") !== "body,status,value" || !Number.isInteger(r.status) ||
         !(r.status >= 200 && r.status < 300 || [400,403,409,422].includes(r.status)) ||
@@ -75,26 +112,124 @@ function validCoverage(c: CustomerCoverage, routes: string[]): boolean {
   }
   const [a, b] = [rows[0]!, rows[1]!];
   if (c.limit !== undefined && (!Number.isSafeInteger(c.limit) || a.value !== c.limit || b.value !== c.limit + 1)) return false;
-  return new Set(rows.map(r => r.value)).size === rows.length && (a.status < 300 || b.status < 300) && (a.status !== b.status || a.body !== b.body);
+  return new Set(rows.map(r => r.value)).size === rows.length && (a.status < 300 || b.status < 300) && (a.status !== b.status || a.body !== b.body) && expanded(c) !== null;
 }
 
 function examples(c: CustomerCoverage): Observation[] {
-  return c.cases.map(row => ({ input: String(row.value), status: row.status, body: sha256(row.body) }));
+  const rows = expanded(c)!.cases.map(row => ({ input: String(row.value), status: row.status, body: sha256(row.body) }));
+  // Rotate the second pass so every input moves, including the middle of an odd-length set.
+  // Readers require this same sequence in signed observations. A single pass no longer qualifies.
+  return [...rows, rows[rows.length - 1]!, ...rows.slice(0, -1)];
 }
 
+function compareCases(c: CustomerCoverage, seen: Observation[]) {
+  const expected = examples(c);
+  for (const repeat of seen.slice(expected.length / 2)) {
+    const first = seen.find(row => row.input === repeat.input)!;
+    if (first.status !== repeat.status || first.body !== repeat.body)
+      return { seen, complete: false, why: "The responses for " + c.input + "=" + repeat.input + " were inconsistent across repeated reads." };
+  }
+  const bad = expected.find((want, i) => want.status !== seen[i]?.status || want.body !== seen[i]?.body);
+  return { seen, complete: true, why: bad ? "The response for " + c.input + "=" + bad.input + " differs from the confirmed customer outcome." : null };
+}
+
+const REPORT = "loki.journey-report/1";
+export interface ReportPin { boundary_sha256: string; generation: number; observed_at: string; sha256: string }
+type ReportSite = LiveSite & { provider_id?: string; deploy: string; commit: string; not_before: string };
+export function journeyRequest(repoDir: string, site: ReportSite, max_age_s: number, env: NodeJS.ProcessEnv) {
+  const record = shipRecordDir(repoDir, env), journal = readShipJournal(record);
+  const definitions = readFile(repoDir);
+  if (!journal.complete || definitions.bad || !ID.test(site.target) || !COMMIT.test(site.commit) ||
+      !Number.isFinite(Date.parse(site.not_before))) return null;
+  const lines = signedLines(repoDir, env, journal.lines);
+  const checks = [];
+  for (const j of definitions.journeys) {
+    if (!j.coverage) continue;
+    const { confirmation } = stateOf(repoDir, j, lines.get(j.id));
+    if (!confirmation) return null;
+    checks.push({ id: j.id, confirmation, path: j.coverage.path, input: j.coverage.input,
+      values: examples(j.coverage).map(row => row.input) });
+  }
+  if (!checks.length || checks.reduce((n, c) => n + c.values.length, 0) > 1024) return null;
+  const home = resolve(env.HOME || homedir());
+  const file = relative(home, join(record, "journeys", "reports", site.target + "." + site.environment + ".json"));
+  if (file.startsWith("..")) return null;
+  const repo = sha256(repoId(repoDir).key);
+  const boundary_sha256 = sha256(JSON.stringify([REPORT, repo, site.target, site.environment, site.setup, site.deploy,
+    site.commit, site.not_before, ...(site.provider_id ? [site.provider_id] : []), checks.map(c => [c.id, c.confirmation])]));
+  return { schema: REPORT, repo, ...site, boundary_sha256, max_age_s, file, checks };
+}
+
+export interface JourneyMonitor { request: NonNullable<ReturnType<typeof journeyRequest>>; public_key: string; current: () => boolean }
+
+/** Independent observations live outside the checkout. Polling the same sample never refreshes its date.
+ * A later generation cannot change an earlier observation or move the observation clock backwards. */
+export function readJourneyReport(repoDir: string, monitor: JourneyMonitor, env: NodeJS.ProcessEnv, record = false) {
+  const request = monitor.request, root = shipRecordDir(repoDir, env);
+  try {
+    const bytes = effectBytes(resolve(env.HOME || homedir()), request.file, 256 * 1024);
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const v = JSON.parse(text);
+    if (repeatedName(text) !== null || !v || Object.keys(v).sort().join(",") !== "boundary_sha256,complete,generation,observed_at,readings,schema,signature" ||
+        v.schema !== REPORT || v.boundary_sha256 !== request.boundary_sha256 || v.complete !== true ||
+        !Number.isSafeInteger(v.generation) || v.generation < 1 || !Array.isArray(v.readings) ||
+        typeof v.signature !== "string" || !/^[a-f0-9]{128}$/.test(v.signature) ||
+        typeof v.observed_at !== "string" || new Date(v.observed_at).toISOString() !== v.observed_at ||
+        Date.parse(v.observed_at) < Date.parse(request.not_before)) return null;
+    let n = 0;
+    const rows = new Map<string, Observation[]>();
+    for (const c of request.checks) {
+      const seen: Observation[] = [];
+      for (const input of c.values) {
+        const row = v.readings[n++];
+        if (!Array.isArray(row) || row.length !== 4 || row[0] !== c.id || row[1] !== input ||
+            !Number.isInteger(row[2]) || row[2] < 200 || row[2] > 599 || (row[2] >= 300 && row[2] < 400) ||
+            typeof row[3] !== "string" || !/^[a-f0-9]{64}$/.test(row[3])) return null;
+        seen.push({ input, status: row[2], body: row[3] });
+      }
+      rows.set(c.confirmation, seen);
+    }
+    if (n !== v.readings.length) return null;
+    const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(monitor.public_key, "hex").toString("base64url") }, format: "jwk" });
+    const message = JSON.stringify([REPORT, v.boundary_sha256, v.generation, v.observed_at, true, v.readings]);
+    if (!verify(null, Buffer.from(message), key, Buffer.from(v.signature, "hex"))) return null;
+    const pin: ReportPin = { boundary_sha256: v.boundary_sha256, generation: v.generation, observed_at: v.observed_at, sha256: sha256(message) };
+    const check = () => {
+      const journal = readShipJournal(root);
+      if (!journal.complete || !monitor.current()) return null;
+      const previous = journal.lines.findLast(l => l.kind === "journey" && l.by === null &&
+        l.data["act"] === "reported" && l.data["boundary_sha256"] === pin.boundary_sha256);
+      const age = Date.now() - Date.parse(pin.observed_at);
+      if (age < 0 || age >= request.max_age_s * 1000) return null;
+      if (previous && previous.data["sha256"] !== pin.sha256 &&
+          !(Number(previous.data["generation"]) < pin.generation && Date.parse(String(previous.data["observed_at"])) < Date.parse(pin.observed_at))) return null;
+      if (record && previous?.data["sha256"] !== pin.sha256) {
+        const now = new Date();
+        appendShip(root, { id: newShipId(now), kind: "journey", at: now.toISOString(), target: request.target,
+          environment: request.environment, commit: request.commit, by: null, data: { act: "reported", ...pin } });
+      }
+      return { pin, rows };
+    };
+    return record ? withGate(shipFile(root) + ".gate", check) : check();
+  } catch { return null; }
+}
+
+const NO_REPORT = "Supply a fresh signed report for the deployed customer examples. Run loki journeys list --at live --target NAME --json.";
+
 /** Compare bytes directly. Do not follow redirects, replay a script, forward cookies or write to a customer endpoint. */
-async function observeCases(address: string, c: CustomerCoverage, current?: () => boolean): Promise<{ seen: Observation[]; why: string | null; complete: boolean }> {
+async function observeCases(address: string, c: CustomerCoverage, current?: () => boolean, rehearsal = false): Promise<{ seen: Observation[]; why: string | null; complete: boolean }> {
   const seen: Observation[] = [];
   try {
     const origin = new URL(address);
-    if ((current && (origin.search || origin.hash)) || origin.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname) || origin.username || origin.password)
+    if ((rehearsal && (origin.search || origin.hash)) || origin.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname) || origin.username || origin.password)
       throw new Error("not a local checkout");
     if (origin.hostname === "localhost") origin.hostname = "127.0.0.1";
     const signal = AbortSignal.timeout(10_000);
-    for (const want of examples(c)) {
+    const expected = examples(c);
+    for (const want of expected) {
       if (current && !current()) throw new Error("the rehearsed build changed");
       const url = new URL(c.path, origin.origin);
-      if (current) url.pathname = origin.pathname.replace(/\/$/, "") + url.pathname;
+      if (rehearsal) url.pathname = origin.pathname.replace(/\/$/, "") + url.pathname;
       url.searchParams.set(c.input, want.input);
       const res = await fetch(url, { method: "GET", redirect: "error", credentials: "omit", signal });
       const reader = res.body?.getReader();
@@ -113,8 +248,7 @@ async function observeCases(address: string, c: CustomerCoverage, current?: () =
       seen.push({ input: want.input, status: res.status, body: digest.digest("hex") });
     }
     if (current && !current()) throw new Error("the rehearsed build changed");
-    const bad = examples(c).find((want, i) => want.status !== seen[i]?.status || want.body !== seen[i]?.body);
-    return { seen, complete: true, why: bad ? "The response for " + c.input + "=" + bad.input + " differs from the confirmed customer outcome." : null };
+    return compareCases(c, seen);
   } catch { return { seen, complete: false, why: "The complete customer examples could not be read on this local build." }; }
 }
 
@@ -220,7 +354,7 @@ function currentResults(repoDir: string, id: string, env: NodeJS.ProcessEnv, sit
   const journal = readShipJournal(shipRecordDir(repoDir, env));
   const { confirmation } = stateOf(repoDir, j, signedLines(repoDir, env, journal.lines).get(id));
   const s = storedOf(readResults(repoDir, env), id, confirmation);
-  if (!site?.rehearsal) return { s, live: liveBuilds(s, liveKey(site)) };
+  if (!site) return { s, live: [] };
   // Neither an edited cache nor a manual check can supply the prior passing deployment for rollback.
   const want = JSON.stringify(j.coverage ? examples(j.coverage) : []);
   const live = new Set<string>();
@@ -265,7 +399,7 @@ export function journeysState(repoDir: string, env: NodeJS.ProcessEnv = process.
       : "Confirmed, but its check was never seen to fail when the feature is taken away, so it does not count.";
     const can: JourneyView["can"] = sha === null ? [] : state === "confirmed" ? ["remove", "check"] : ["confirm", "remove"];
     return {
-      ...j, ...(sha && repo ? { review: reviewOf(repoDir, repo, j, sha, line) } : {}), confirmation, state, by: isConfirm(line) ? line.by : null, at: isConfirm(line) ? line.at : null,
+      ...j, ...(j.coverage?.range ? { coverage: expanded(j.coverage)! } : {}), ...(sha && repo ? { review: reviewOf(repoDir, repo, j, sha, line) } : {}), confirmation, state, by: isConfirm(line) ? line.by : null, at: isConfirm(line) ? line.at : null,
       shown_to_fail: s?.shown_to_fail ?? null, head: resultAt(s, head), live: live ? { ...live, target: live.target ?? "" } : null,
       flaky, counts, can, say,
     };
@@ -318,16 +452,6 @@ export function journeysAnswer(repoDir: string, at: string, env: NodeJS.ProcessE
   return out;
 }
 
-// Older unscoped live passes cannot establish which destination worked.
-function liveKey(site?: Partial<LiveSite>): string | null {
-  return site?.target && (site.environment === "production" || site.environment === "staging") && site.setup && /^[0-9a-f]{64}$/.test(site.setup)
-    ? sha256(JSON.stringify([site.target, site.environment, site.setup])) : null;
-}
-function liveBuilds(s: Stored | null, key: string | null): string[] {
-  const rows = key && s?.livePasses?.[key];
-  return Array.isArray(rows) && rows.every((r) => typeof r === "string" && COMMIT.test(r)) ? rows : [];
-}
-
 /** The journey passed on a commit that is in the build asked about. One that never did may be of a feature that is not there yet, so its failure says nothing of the build. */
 export function passedIn(repoDir: string, id: string, inBuild: (commit: string) => boolean, env: NodeJS.ProcessEnv = process.env, site?: LiveSite): boolean {
   const { s, live } = currentResults(repoDir, id, env, site);
@@ -348,14 +472,20 @@ function recordCases(repoDir: string, env: NodeJS.ProcessEnv, id: string, confir
     environment: null, commit, by: null, data: { act: completed ? "measured" : "measuring", id, confirmation, ...completed } }).id;
 }
 
+export interface CustomerSample {
+  status: "passed" | "failed" | "unknown"; pin: string; reads: number; observations_sha256: string;
+}
+export type CustomerCheck = (url: string, current: () => boolean) => Promise<CustomerSample>;
+
 /** Require an exact owner mapping for each changed runtime file and fresh, signed customer observations. */
-export function customerProof(repoDir: string, head: string, files: readonly string[], env: NodeJS.ProcessEnv): { pin?: string; why?: string } {
+export function customerProof(repoDir: string, head: string, files: readonly string[], env: NodeJS.ProcessEnv): { pin?: string; why?: string; observe?: CustomerCheck } {
   if (!files.length) return {};
   const journal = readShipJournal(shipRecordDir(repoDir, env));
   const file = readFile(repoDir);
   if (!journal.complete || file.bad || !COMMIT.test(head)) return { why: "The signed customer checks could not be verified." };
   const signed = signedLines(repoDir, env, journal.lines), results = readResults(repoDir, env);
-  const missing = new Set(files), ids: string[] = [];
+  const missing = new Set(files);
+  const approved: { id: string; confirmation: string; coverage: CustomerCoverage }[] = [];
   for (const j of file.journeys) {
     if (!j.coverage) continue;
     const { confirmation } = stateOf(repoDir, j, signed.get(j.id));
@@ -369,33 +499,82 @@ export function customerProof(repoDir: string, head: string, files: readonly str
         finish.data["attempt"] !== start.id || finish.data["measured"] !== sha256(JSON.stringify(r)) ||
         JSON.stringify(finish.data["seen"]) !== JSON.stringify(examples(j.coverage)))
       return { why: clean(j.words) + ": run the confirmed customer examples on this exact checkout before automatic merge." };
-    ids.push(confirmation);
+    approved.push({ id: j.id, confirmation, coverage: j.coverage });
     for (const path of j.coverage.files) missing.delete(path);
   }
   const first = [...missing][0];
   if (first !== undefined) return { why: "No confirmed customer examples cover " + clean(first) + ". Confirm both sides of a limit or distinct outcomes, or merge with a reviewer." };
-  return { pin: sha256(JSON.stringify([head, [...files].sort(), ids.sort()])) };
+  const pin = sha256(JSON.stringify([head, [...files].sort(), approved.map(a => a.confirmation).sort()]));
+  // Keep the exact definitions that earned the pin. Never replace the worker's
+  // checkout proof or execute a journey script against a running service.
+  const observe: CustomerCheck = async (url, current) => {
+    const digest = createHash("sha256");
+    let reads = 0, status: CustomerSample["status"] = "passed";
+    for (const { id, confirmation, coverage } of approved) {
+      const active = () => current() && confirmationCurrent(repoDir, id, confirmation, env);
+      const answer = await observeCases(url, coverage, active, true);
+      reads += answer.seen.length;
+      digest.update(JSON.stringify([confirmation, answer.seen]));
+      if (!answer.complete) { status = "unknown"; break; }
+      if (answer.why) status = "failed";
+    }
+    return { status, pin, reads, observations_sha256: digest.digest("hex") };
+  };
+  return { pin, observe };
+}
+
+/** Recheck permission between reads, including when the owner removes a range during a run. */
+function confirmationCurrent(repoDir: string, id: string, confirmation: string, env: NodeJS.ProcessEnv): boolean {
+  const row = readFile(repoDir).journeys.find(j => j.id === id);
+  if (!row) return false;
+  const journal = readShipJournal(shipRecordDir(repoDir, env));
+  return journal.complete && stateOf(repoDir, row, signedLines(repoDir, env, journal.lines).get(id)).confirmation === confirmation;
+}
+
+/** Match the entire fresh set, including the exact inputs and response digests in both passes. */
+export function stagingProofCurrent(repoDir: string, env: NodeJS.ProcessEnv, lines: readonly ReadLine[], target: string,
+  commit: string, deploy: string, observed: readonly string[]): boolean {
+  const file = readFile(repoDir), covered = file.journeys.filter(j => j.coverage);
+  if (file.bad || !covered.length || covered.length !== observed.length || new Set(observed).size !== observed.length) return false;
+  const at = lines.findLastIndex(l => l.id === deploy && l.trusted && l.target === target && l.kind === "deploy" &&
+    l.environment === "staging" && l.commit === commit && l.data["end"] === "accepted");
+  if (at < 0) return false;
+  const confirmations = signedLines(repoDir, env, lines);
+  const latest = lines.slice(at + 1).filter(l => l.kind === "journey" && l.target === target &&
+    l.environment === "staging" && l.data["deploy"] === deploy && l.data["act"] === "rehearsed").slice(-covered.length);
+  return covered.every((j, i) => {
+    const row = latest[i], confirmation = stateOf(repoDir, j, confirmations.get(j.id)).confirmation;
+    return !!confirmation && row?.trusted && row.by === null && row.commit === commit && row.id === observed[i] &&
+      row.data["ok"] === true && row.data["id"] === j.id && row.data["confirmation"] === confirmation &&
+      isDeepStrictEqual(row.data["seen"], examples(j.coverage!));
+  });
 }
 
 /** A promotion checks the running predecessor, without executing journey scripts or replacing checkout proof. */
 export async function checkPromotionExamples(repoDir: string, stage: { target: string; environment: Environment; deploy: string;
-    commit: string; url: string; current: () => boolean }, env: NodeJS.ProcessEnv): Promise<string | null> {
+    commit: string; current: () => boolean; observed?: string[] } & ({ url: string; monitor?: never } | { monitor: JourneyMonitor; url?: never }), env: NodeJS.ProcessEnv): Promise<string | null> {
   const problem = sessionProblem(env);
   if (problem) return problem;
   const file = readFile(repoDir), lines = signedLines(repoDir, env);
   const covered = file.journeys.filter(j => j.coverage);
+  const report = stage.monitor && readJourneyReport(repoDir, stage.monitor, env, true);
+  if (stage.monitor && (!report || !stage.current())) return NO_REPORT;
   if (file.bad || !covered.length) return "The approved customer examples could not be read.";
   for (const j of covered) {
     const { confirmation } = stateOf(repoDir, j, lines.get(j.id));
     if (!confirmation || !j.coverage) return "The customer examples changed before promotion.";
-    const answer = await observeCases(stage.url, j.coverage, stage.current);
-    if (!stage.current()) return "The approved rehearsal changed during the customer checks.";
-    const now = new Date();
-    appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: "journey", at: now.toISOString(),
+    const current = () => stage.current() && confirmationCurrent(repoDir, j.id, confirmation, env);
+    const rows = report?.rows.get(confirmation);
+    if (stage.monitor && !rows) return NO_REPORT;
+    const answer = rows ? compareCases(j.coverage, rows) : await observeCases(stage.url!, j.coverage, current, true);
+    if (!current()) return "The approved deployment or journey changed during the customer checks.";
+    const now = new Date(), id = newShipId(now);
+    appendShip(shipRecordDir(repoDir, env), { id, kind: "journey", at: now.toISOString(),
       target: stage.target, environment: stage.environment, commit: stage.commit, by: null,
-      data: { act: "rehearsed", id: j.id, confirmation, deploy: stage.deploy, seen: answer.seen,
+      data: { act: report ? "monitored" : "rehearsed", ...(report ? { report: report.pin } : {}), id: j.id, confirmation, deploy: stage.deploy, seen: answer.seen,
         ok: answer.complete ? !answer.why : null } });
-    if (answer.why) return stage.environment + " rehearsal: " + answer.why;
+    if (answer.why) return stage.environment + (report ? " observation: " : " rehearsal: ") + answer.why;
+    if (answer.complete) stage.observed?.push(id);
   }
   return null;
 }
@@ -408,9 +587,16 @@ export async function checkBuildJourneys(repoDir: string, at: string, env: NodeJ
 
 const NOBODY = "the app did not answer";
 /** Runs the check of each confirmed journey against `url` and keeps what was seen. An agent session stores nothing: it could name any address. */
-export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { observations?: Map<string, JourneyResult>; deploy?: string; currentRehearsal?: () => boolean; [BOOTED]?: true; at: string; url: string; /** with at live: the build that is there */ build?: string | null; prove?: boolean; /** caller-supplied address, never a source of merge evidence */ observeOnly?: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<JourneysAnswer> {
+export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { monitor?: JourneyMonitor | null; observations?: Map<string, JourneyResult>; deploy?: string; currentDeployment?: () => boolean; confirmOwner?: () => Promise<boolean>; [BOOTED]?: true; at: string; url: string; /** with at live: the build that is there */ build?: string | null; prove?: boolean; /** caller-supplied address, never a source of merge evidence */ observeOnly?: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<JourneysAnswer> {
   if (sessionProblem(env) || (a.at !== "live" && !COMMIT.test(a.at)))
     return { confirmed: 0, shown_to_fail: 0, passing: 0, may: false, reasons: ["A journey check needs a valid commit or live target outside an agent session."] };
+  const unavailable = (why = NO_REPORT): JourneysAnswer => {
+    a.observations?.clear();
+    return { confirmed: 0, passing: 0, shown_to_fail: 0, may: false, reasons: [why] };
+  };
+  const report = a.monitor && a.at === "live" && !a.observeOnly && !a.rehearsal ? readJourneyReport(repoDir, a.monitor, env) : null;
+  if (a.monitor !== undefined && !report) return unavailable();
+  if (a.confirmOwner && !await a.confirmOwner()) return unavailable(OWNER_CHANGED);
   let observed = 0, attempted = 0;
   const notes: string[] = [];
   const lines = signedLines(repoDir, env);
@@ -476,38 +662,47 @@ export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { ob
     }
     let seen: Observation[] = [];
     const rehearsal = a.at === "live" && a.rehearsal;
-    const stillConfirmed = (): boolean => {
-      if (!a.currentRehearsal?.()) return false;
-      const latest = readFile(repoDir);
-      const row = latest.journeys.find(x => x.id === j.id);
-      return !latest.bad && !!row && stateOf(repoDir, row, signedLines(repoDir, env).get(j.id)).confirmation === confirmation;
-    };
-    if (rehearsal && j.coverage && !stillConfirmed()) {
+    const stillConfirmed = (): boolean => (!rehearsal || !!a.currentDeployment?.()) && confirmationCurrent(repoDir, j.id, confirmation, env);
+    if (a.at === "live" && !rehearsal && j.coverage) {
+      // A confirmed local example grants no permission to send its inputs to a customer system.
+      const rows = report?.rows.get(confirmation);
+      if (!rows) result = made(null, "The script alone cannot verify customer examples. Configure a signed journey monitor for this target.");
+      else if (!result.ok) result = made(null, "The ordinary journey check did not pass alongside the independent report.");
+      else {
+        seen = rows;
+        const answer = compareCases(j.coverage, seen);
+        if (answer.why) {
+          result = made(answer.complete ? false : null, answer.why);
+          if (answer.complete) result.mismatch = sha256(JSON.stringify(seen));
+        }
+      }
+    } else if (rehearsal && j.coverage && !stillConfirmed()) {
       result = made(null, "The current rehearsal could not be matched to the deployed build.");
     } else if (j.coverage && result.ok && (rehearsal || (attempt && shown?.ok))) {
-      const answer = await observeCases(a.url, j.coverage, rehearsal ? stillConfirmed : undefined);
+      const answer = await observeCases(a.url, j.coverage, stillConfirmed, rehearsal);
       seen = answer.seen;
-      // A partial observation says nothing about which change to roll back.
-      if (answer.why) result = made(rehearsal && !answer.complete ? null : false, answer.why);
+      // Partial or inconsistent reads block approval without assigning blame for a rollback.
+      if (answer.why) {
+        result = made(answer.complete ? false : null, answer.why);
+        if (answer.complete) result.mismatch = sha256(JSON.stringify(seen));
+      }
     }
+    if (a.confirmOwner && !await a.confirmOwner()) return unavailable(OWNER_CHANGED);
+    if (report && a.monitor && readJourneyReport(repoDir, a.monitor, env, !!a.build)?.pin.sha256 !== report.pin.sha256)
+      return unavailable();
     const all = readResults(repoDir, env);
     const s: Stored = storedOf(all, j.id, confirmation) ?? { confirmation, flaky: false, shown_to_fail: null, at: {} };
     s.flaky = s.flaky || flaky;
     s.shown_to_fail = shown ?? s.shown_to_fail;
     s.at[a.at] = a.at === "live" ? { ...result, target: a.target ?? "" } : shown?.ok === true ? { ...result, proven: true } : result;
     if (a.at === "live") a.observations?.set(confirmation, result);
-    const key = a.at === "live" ? liveKey(a) : null;
-    if (key && a.build && COMMIT.test(a.build)) {
-      if (rehearsal) {
-        if (a.deploy && a.target && a.environment && stillConfirmed()) {
-          const now = new Date();
-          appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: "journey", at: now.toISOString(),
-            target: a.target, environment: a.environment, commit: a.build, by: null, data: { act: "watched", id: j.id,
-              confirmation, setup: a.setup, deploy: a.deploy, seen, ok: result.ok } });
-        }
-      } else if (result.ok === true) {
-        s.livePasses = { ...s.livePasses, [key]: [...new Set([...liveBuilds(s, key), a.build])] };
-      }
+    if (a.at === "live" && a.build && COMMIT.test(a.build) && a.target && a.deploy &&
+        (a.environment === "production" || a.environment === "staging") && a.setup && /^[0-9a-f]{64}$/.test(a.setup) &&
+        a.observations && a.currentDeployment?.() && confirmationCurrent(repoDir, j.id, confirmation, env)) {
+      const now = new Date();
+      appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: "journey", at: now.toISOString(),
+        target: a.target, environment: a.environment, commit: a.build, by: null, data: { act: "watched", id: j.id,
+          confirmation, setup: a.setup, deploy: a.deploy, seen, ok: result.ok, ...(report ? { report: report.pin } : {}) } });
     }
     writeResults(repoDir, env, { ...all, [j.id]: s });
     if (attempt && commit) recordCases(repoDir, env, j.id, confirmation, commit,
@@ -519,7 +714,10 @@ export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { ob
       ...(attempted ? notes : [NONE_CONFIRMED]),
     ] };
   }
-  return journeysAnswer(repoDir, a.at, env, a.observations);
+  const answer = journeysAnswer(repoDir, a.at, env, a.observations);
+  if (!report || !a.monitor) return answer;
+  if (readJourneyReport(repoDir, a.monitor, env)?.pin.sha256 !== report.pin.sha256) return unavailable();
+  return { ...answer, report: report.pin };
 }
 
 /** The journey a named person may sign for, or why not. */
@@ -547,6 +745,7 @@ function sign(repoDir: string, env: NodeJS.ProcessEnv, who: string, act: "confir
 export async function confirmJourney(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv = process.env, review?: string): Promise<{ ok: boolean; say: string }> {
   const a = asked(repoDir, id, by, env, review);
   if ("why" in a) return { ok: false, say: a.why };
+  if (a.j.coverage?.range && !review) return { ok: false, say: "Review every input with loki journeys list, then confirm with --review HASH." };
   try {
     const j = { ...a.j, sha256: a.sha };
     writeJourneys(repoDir, a.all.map((x) => (x.id === id ? j : x)));

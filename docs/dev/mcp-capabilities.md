@@ -1,11 +1,11 @@
-# MCP capability list (the 40 tools of `server.json`)
+# MCP capability list (the 41 tools of `server.json`)
 
 The Loki MCP server is TypeScript: `loki-ts/src/mcp/`, started by `loki mcp` over stdio (or loopback HTTP with `--transport http`). The language-server
 proxy is a second server, `loki mcp lsp` (section at the end). `tests/min/mcp-server.sh` starts the server, lists its tools and checks that the list equals
 `server.json` (`_meta` publisher-provided `tools`), this table and the code registry (`loki-ts/src/mcp/registry.ts`). Add a tool in all four places or the
 test fails.
 
-Read-only column: offered by `loki mcp --read-only` (the 18 tools of the former allowlist; every other tool is absent there).
+The table covers the writable stdio server. A read-only server or a server using an agent seat offers only the 18 tools marked yes in the read-only column. Loopback HTTP omits `loki_verify_pr`.
 
 | Tool | Group | Read-only | Backing | Port status |
 |---|---|---|---|---|
@@ -33,6 +33,7 @@ Read-only column: offered by `loki mcp --read-only` (the 18 tools of the former 
 | loki_v10_verify | run | no | bin/loki verify | kept |
 | loki_seal_diff | run | no | bin/loki --seal-existing on a scratch clone | kept |
 | loki_verify_fast | run | no | loki-ts/src/verify/fast.ts, the code of `loki verify --fast` | kept |
+| loki_verify_pr | run | no | `loki verify-pr` for the checkout's origin, pinned to the pull request head and default branch tip | stdio only, optional task |
 | loki_graph_query | code | no | the graphify command and graphify-out/graph.json | kept |
 | loki_magic_generate | magic | no | loki magic generate (bash command, Python magic/ package) | kept |
 | loki_magic_list | magic | no | .loki/magic/registry.json | kept |
@@ -50,6 +51,36 @@ Read-only column: offered by `loki mcp --read-only` (the 18 tools of the former 
 | cp_cost | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
 | cp_repos_list | control plane | yes | the Hub read API (LOKI_CONTROL_URL) | kept |
 
+## Verify a pull request from an MCP client
+
+Start `loki mcp` over stdio in the repository with a writable, non-agent seat. The pull request must belong to the checkout's
+`origin` on github.com or the server's configured `GH_HOST`. The tool accepts only `pr`, `head` and `base`. It accepts no
+paths, command flags or posting options and writes nothing to GitHub.
+
+Use the current pull request head for `head` and the current tip of the repository's default branch for `base`.
+Pass the following parameters to the MCP tool call. Replace both sample values with full, 40-character lowercase hexadecimal commit IDs.
+
+```json
+{
+  "name": "loki_verify_pr",
+  "arguments": {
+    "pr": "owner/repo#123",
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "task": {}
+}
+```
+
+The example uses experimental MCP tasks from SDK 1.29. Omit `task` to wait for the verdict in the original call.
+With `task`, keep the connection open. Use `tasks/list` to find its tasks and pass the returned `taskId` in `params`
+to `tasks/get` for progress, `tasks/result` for the result or `tasks/cancel` to stop. Tasks and results belong to
+that connection. Only one verification can run on it at a time. Cancellation lets the current step finish before cleanup.
+
+This runs the [Docker and GitHub checks](../verify-pr.md#verify-an-exact-pair-of-commits), including dependency setup.
+Loki checks both commits at the start and end. Task completion alone says nothing about the verdict. Even a
+`VERIFIED` result describes the commits at the time of the check and grants no merge permission.
+
 ## Checking a signed run
 
 `loki_v10_verify` checks the named `receipt.json` or the newest Loki 10 run of `repo_path`. With no receipt for that run, it returns
@@ -64,7 +95,7 @@ The result covers the signed commit, including any matching published Wall tests
 
 ## Where the backing is gone or outside Loki (for the lead to decide)
 
-These tools are ported, so the count is 40, but what stands behind them is thin. Each line names the command that shows it.
+The count includes tools with limited backing. Each line names the command that shows it.
 
 1. `loki_task_queue_list`, `loki_task_queue_add`, `loki_task_queue_update` and the `loki://queue/pending` resource read and write `.loki/state/task-queue.json`.
    `grep -rIl "task-queue.json" loki-ts/src autonomy packages/control-plane/src tools scripts providers` finds only these tools (`loki-ts/src/mcp/tools_project.ts`):

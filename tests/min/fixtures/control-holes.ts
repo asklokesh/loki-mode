@@ -519,7 +519,12 @@ await leg("with the queue off a yes in chat or in Talk starts the work on this m
     // Stop everything, between the plan and the yes
     await chat.mention(l.url, { user: "U1", text: "start main/site one more", thread: "4.4" }); await said(/^Plan: start work on main\/site: one more/);
     const { stopNow } = await import(join(CP, "server/stopper.ts")); await stopNow(sqlite, { kind: "all", target: "all", org: null, reason: null, by: "suite", driver: null });
-    await chat.mention(l.url, { user: "U1", text: "yes", thread: "4.4" }); await said(/^Nothing was started: .*stopped/); eq(begun.length, 2, "a stopped Hub starts nothing");
+    await chat.mention(l.url, { user: "U1", text: "yes", thread: "4.4" }); const refusal = await said(/^Nothing was started: .*stopped/);
+    eq(begun.length, 2, "a stopped Hub starts nothing");
+    // The stand-in receives the post before the Hub records its reply. Close only after that write.
+    const recorded = () => sqlite.query("select 1 from chat_lines where org_id = ? and thread = '4.4' and chat_user = 'loki' and kind = 'refused' and text = ?").get(org, refusal);
+    for (let i = 0; i < 500 && !recorded(); i++) await Bun.sleep(20);
+    ok(recorded(), "the Hub recorded the stop reply in the right thread");
   } finally { chat.stop(); l.stop(); env.HOME = home; }
 });
 await leg("a question from chat asks the model for a short answer with no table, and no answer names a page that is not there", async () => {

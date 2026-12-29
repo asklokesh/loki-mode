@@ -27,6 +27,10 @@ export interface Edge {
   kind: EdgeKind;
   /** A possible consumer from a direct literal request. Never a confirmed call. */
   http?: "literal";
+  /** A Python module name can differ from the published distribution. */
+  python?: "module";
+  /** Potentially affected providers, not evidence of a particular call. */
+  incompleteFor?: string[];
   /** The package, contract or service that joins them. */
   name: string;
   path: string;
@@ -40,6 +44,8 @@ interface Named {
   imported?: "static" | "possible";
 }
 export interface Declared {
+  /** Invalidate cached JS-only scans even if the checkout has not changed. */
+  importVersion?: 2;
   /** Older catalogue entries lost the namespace and must be read again. */
   qualified?: true;
   unavailable?: boolean;
@@ -48,7 +54,7 @@ export interface Declared {
   /** Absent in an older index. Rebuild its declarations on the next read. */
   imports?: Named[];
   http?: HttpScan;
-  incomplete?: boolean;
+  incomplete?: ("go" | "py" | "npm")[];
   /** The owner a catalogue file names, if any. */
   catalogueOwner: string | null;
   /** The service names a catalogue file gives this repository. */
@@ -85,7 +91,46 @@ function runtimePath(path: string): boolean {
     !/(^|\/)(?:fixtures?|__fixtures__|mocks?|__mocks__|specs?|testing|examples?|demos?|docs?|samples?|generated|coverage|e2e|cypress|\.storybook|venv|\.venv)\/|\.(?:generated|gen|min|d|stories|fixture|mock)\.[cm]?[jt]sx?$|[\x00-\x1f\x7f\ufffd]/i.test(path);
 }
 
-export const sourceModule = (path: string): boolean => /\.[cm]?[jt]sx?$/.test(path) && runtimePath(path);
+export const sourceModule = (path: string): boolean => /\.(?:[cm]?[jt]sx?|go|py)$/.test(path) && runtimePath(path);
+
+/** Parse only import declarations. Masking preserves positions in the committed blob. */
+function goImports(path: string, source: string): Named[] {
+  if (!source.includes("import")) return [];
+  const code = maskCode(source, "go"), rows: Named[] = [];
+  let start = 0, line = 1;
+  // A declaration contains a single spec or a parenthesized list, including aliased, dot and side-effect imports.
+  for (const decl of code.matchAll(/\bimport\b\s*(?:\([^)]*\)|(?:[\w.]+\s*)?(?:" *"|` *`))/g)) {
+    for (const literal of decl[0].matchAll(/(["`]) *\1/g)) {
+      const at = decl.index + literal.index;
+      const spec = source.slice(at + 1, at + literal[0].length - 1);
+      if (!/^[\w.~+-]+(?:\/[\w.~+-]+)*$/.test(spec) || spec.length > 512 || redactSecrets(spec) !== spec) continue;
+      for (; start < at; start++) if (code[start] === "\n") line++;
+      rows.push({ key: "go:" + spec, path, line, imported: "static" });
+    }
+  }
+  return rows;
+}
+
+function pythonImports(path: string, source: string): Named[] {
+  const rows: Named[] = [];
+  if (!source.includes("import")) return rows;
+  const lines = maskCode(source, "py").split("\n");
+  for (const [i, line] of lines.entries()) {
+    for (const statement of line.split(";")) {
+      const from = /^\s*from\s+([A-Za-z_][\w.]*)\s+import\b/.exec(statement);
+      const names = from ? [from[1]!] : /^\s*import\s+(.+)/.exec(statement)?.[1]?.split(",") ?? [];
+      for (const name of names) {
+        const module = /^\s*([A-Za-z_][\w.]*)/.exec(name)?.[1];
+        if (!module || module.length > 214 || redactSecrets(module) !== module) continue;
+        // Namespace packages can be distributed under the parent or a dotted prefix.
+        const parts = module.split(".");
+        for (let n = 1; n <= parts.length; n++)
+          rows.push({ key: "py:" + pyName(parts.slice(0, n).join(".")), path, line: i + 1, imported: "possible" });
+      }
+    }
+  }
+  return rows;
+}
 
 /** Bun parses imports without running them. Match only parsed literals in code, retaining the line for the planner. */
 function npmImports(path: string, text: string): Named[] {
@@ -123,7 +168,7 @@ function npmImports(path: string, text: string): Named[] {
 }
 
 type HttpSite = Pick<Named, "path" | "line" | "key"> & { method: string };
-type HttpScan = { operations: HttpSite[]; requests: HttpSite[]; incomplete?: true };
+type HttpScan = { operations: HttpSite[]; requests: HttpSite[]; operationsCut?: true; requestsCut?: true };
 const HTTP_FILE = /^[a-zA-Z0-9_./-]{1,180}$/;
 const HTTP_METHOD = /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
 
@@ -162,7 +207,7 @@ function operations(scan: HttpScan, path: string, content: string): void {
     for (const [method, value] of Object.entries(row)) {
       const op = obj(value);
       if (!HTTP_METHOD.test(method.toUpperCase()) || method !== method.toLowerCase() || op.servers || op.$ref || !Object.keys(obj(op.responses)).length) continue;
-      if (++count > 256 || scan.operations.length >= 256) { scan.incomplete = true; return; }
+      if (++count > 256 || scan.operations.length >= 256) { scan.operationsCut = true; return; }
       const hit = httpSite(method.toUpperCase(), base + route, path, line);
       if (hit) scan.operations.push(hit);
     }
@@ -178,7 +223,7 @@ function httpRequests(scan: HttpScan, path: string, content: string): void {
   const sites: HttpSite[] = [];
   let start = 0, count = 0, tagged = "";
   for (const m of content.matchAll(/(?<![\w$.?])fetch\s*\(\s*(["'])(https?:\/\/[\w./:-]{1,1024})\1(?:\s*,\s*\{\s*(?:method|"method"|'method')\s*:\s*(["'])([A-Z]+)\3\s*,?\s*\})?\s*,?\s*\)/g)) {
-    if (++count > 64) { scan.incomplete = true; return; }
+    if (++count > 64) { scan.requestsCut = true; return; }
     if (!code.startsWith("fetch", m.index) || /\bnew\s*$/.test(code.slice(0, m.index))) continue;
     const hit = httpSite(m[4] ?? "GET", m[2]!, path, content.slice(0, m.index).split("\n").length);
     if (!hit) continue;
@@ -190,7 +235,7 @@ function httpRequests(scan: HttpScan, path: string, content: string): void {
   const loader = /\.tsx$/.test(path) ? "tsx" : /\.[cm]?ts$/.test(path) ? "ts" : "jsx";
   const emitted = new Bun.Transpiler({ loader, define: { fetch: "__loki_http_global" } }).transformSync(tagged + content.slice(start));
   for (const m of emitted.matchAll(/\b__loki_http_global\("__loki_http_(\d+)"\)/g)) {
-    if (scan.requests.length >= 256) { scan.incomplete = true; return; }
+    if (scan.requests.length >= 256) { scan.requestsCut = true; return; }
     scan.requests.push(sites[Number(m[1])]!);
   }
 }
@@ -199,19 +244,32 @@ function httpRequests(scan: HttpScan, path: string, content: string): void {
 function collectImports(dir: string, files: Blob[], out: Declared, specs: Set<string>): void {
   const http = out.http!;
   const safe = (path: string): boolean => HTTP_FILE.test(path) && redactSecrets(path) === path;
-  const take = files.filter(f => basename(f.path) === "package.json" && f.bytes <= MAX_BYTES);
+  const manifestFile = (path: string) => /^(?:package\.json|go\.mod|pyproject\.toml)$/.test(basename(path));
+  const take: Blob[] = [];
+  for (const f of files) if (manifestFile(f.path)) {
+    if (f.bytes > MAX_BYTES) out.unavailable = true;
+    else take.push(f);
+  }
   let docs = 0, contracts = 0;
   for (const f of files) if (specs.has(f.path) && runtimePath(f.path) && safe(f.path)) {
-    if (++contracts > 64 || f.bytes > 262144 || docs + f.bytes > MAX_BYTES) { http.incomplete = true; continue; }
+    if (++contracts > 64 || f.bytes > 262144 || docs + f.bytes > MAX_BYTES) { http.operationsCut = true; continue; }
     docs += f.bytes;
     take.push(f);
   }
-  let sources = 0, count = 0;
+  // A large frontend must not crowd all other languages out of the scan.
+  const language = (path: string) => path.endsWith(".go") ? "go" : path.endsWith(".py") ? "py" : "npm";
+  const missed = (path: string) => {
+    const lang = language(path);
+    if (!(out.incomplete ??= []).includes(lang)) out.incomplete.push(lang);
+    if (lang === "npm") http.requestsCut = true;
+  };
+  const budgets = { npm: { bytes: 0, count: 0 }, go: { bytes: 0, count: 0 }, py: { bytes: 0, count: 0 } };
   for (const f of files) if (sourceModule(f.path)) {
-    if (f.bytes > 262144 || count >= 400 || sources + f.bytes > 8 * 1024 * 1024) { out.incomplete = true; continue; }
+    const budget = budgets[language(f.path)];
+    if (f.bytes > 262144 || budget.count >= 400 || budget.bytes + f.bytes > 8 * 1024 * 1024) { missed(f.path); continue; }
     take.push(f);
-    sources += f.bytes;
-    count++;
+    budget.bytes += f.bytes;
+    budget.count++;
   }
   const byPackage = new Map<string, Named>();
   for (let i = 0; i < take.length;) {
@@ -230,13 +288,14 @@ function collectImports(dir: string, files: Blob[], out: Declared, specs: Set<st
       if (end < 0 || data.toString("ascii", at, end) !== f.id + " blob " + f.bytes || data[next] !== 10) { out.unavailable = true; return; }
       const text = data.toString("utf8", end + 1, next);
       at = next + 1;
-      if (basename(f.path) === "package.json") { manifest(f.path, text, out); continue; }
+      if (manifestFile(f.path)) { manifest(f.path, text, out); continue; }
       if (text.includes("\0")) continue;
       if (specs.has(f.path)) { operations(http, f.path, text); continue; }
-      try { if (text.includes("fetch") && safe(f.path)) httpRequests(http, f.path, text); } catch { http.incomplete = true; }
+      const scan = { go: goImports, py: pythonImports, npm: npmImports }[language(f.path)];
+      try { if (scan === npmImports && text.includes("fetch") && safe(f.path)) httpRequests(http, f.path, text); } catch { http.requestsCut = true; }
       try {
-        for (const row of npmImports(f.path, text)) if (!byPackage.has(row.key) || byPackage.get(row.key)!.imported === "possible") byPackage.set(row.key, row);
-      } catch { out.incomplete = true; }
+        for (const row of scan(f.path, text)) if (!byPackage.has(row.key) || byPackage.get(row.key)!.imported === "possible") byPackage.set(row.key, row);
+      } catch { missed(f.path); }
     }
   }
   out.imports = [...byPackage.values()];
@@ -335,7 +394,7 @@ const GENERATOR = /^(openapitools\.json|openapi-?generator[\w.-]*\.(ya?ml|json)|
 
 /** What one checkout declares: what it publishes, what it uses, and what a catalogue file says of it. Tracked files only. */
 export function declaredBy(dir: string): Declared {
-  const out: Declared = { provides: [], uses: [], catalogueOwner: null, services: [], qualified: true, imports: [], http: { operations: [], requests: [] } };
+  const out: Declared = { provides: [], uses: [], catalogueOwner: null, services: [], qualified: true, importVersion: 2, imports: [], http: { operations: [], requests: [] } };
   const files = trackedFiles(dir);
   if (!files) return { ...out, unavailable: true };
   const specs = new Map<string, string>();
@@ -344,7 +403,7 @@ export function declaredBy(dir: string): Declared {
   for (const { path } of files) {
     const file = basename(path);
     const ext = file.slice(file.lastIndexOf(".") + 1);
-    if (/^(go\.mod|pyproject\.toml|requirements[\w.-]*\.txt|Cargo\.toml|pom\.xml)$/.test(file)) {
+    if (/^(requirements[\w.-]*\.txt|Cargo\.toml|pom\.xml)$/.test(file)) {
       manifest(path, read(dir, path) ?? "", out);
     } else if (/^catalog-info\.ya?ml$/.test(file)) {
       catalogue(path, read(dir, path) ?? "", out);
@@ -545,9 +604,16 @@ export function dependencyEvidence(repos: readonly RepoRef[], traces: readonly T
   };
   for (const from of repos) {
     const d = declared.get(from.name)!;
-    if (d.unavailable) add({ from: from.name, to: from.name, kind: "unresolved", name: "Cannot read the checkout's tracked files", path: "git", line: 0 });
-    if (d.http?.incomplete) add({ from: from.name, to: "", kind: "unresolved", name: "HTTP scan incomplete. Check remaining operations and clients", path: "git", line: 0 });
-    if (d.incomplete) add({ from: from.name, to: "", kind: "unresolved", name: "Source import scan incomplete. Review remaining files", path: "git", line: 0 });
+    if (d.unavailable) add({ from: from.name, to: from.name, kind: "unresolved", incompleteFor: repos.map(r => r.name), name: "Cannot read the checkout's tracked files", path: "git", line: 0 });
+    // An incomplete provider description threatens its own retirement. A client scan
+    // only leaves a question about the kinds of interfaces it could have consumed.
+    if (d.http?.operationsCut) add({ from: from.name, to: from.name, kind: "unresolved", name: "HTTP scan incomplete. Review this provider's operations", path: "git", line: 0 });
+    if (d.http?.requestsCut) add({ from: from.name, to: "", kind: "unresolved",
+      incompleteFor: repos.filter(r => declared.get(r.name)!.http?.operations.length).map(r => r.name),
+      name: "HTTP scan incomplete. Review remaining clients", path: "git", line: 0 });
+    if (d.incomplete) add({ from: from.name, to: "", kind: "unresolved",
+      incompleteFor: repos.filter(r => declared.get(r.name)!.provides.some(p => d.incomplete!.some(lang => p.key.startsWith(lang + ":")))).map(r => r.name),
+      name: "Source import scan incomplete. Review remaining files", path: "git", line: 0 });
     // A source import supplements declared dependencies. It cannot increase an existing pair's count.
     const confirmed = new Set<string>(), declaredKeys = new Set(d.uses.map((u) => u.key));
     for (const use of [...d.uses, ...(d.imports ?? [])]) {
@@ -556,10 +622,15 @@ export function dependencyEvidence(repos: readonly RepoRef[], traces: readonly T
         if (to === from) continue;
         const name = hit.key.slice(hit.key.indexOf(":") + 1);
         if (use.imported && (confirmed.has(to.name) || declaredKeys.has(use.key) || !runtimePath(hit.path))) continue;
-        const review = use.imported && (partial ? "A partial view cannot establish unique import ownership" :
-          use.imported === "possible" ? "Conditional import needs review" :
-          !current(from) || !current(to) ? "An import needs current, clean checkouts" : null);
         const ambiguous = matches.length > 1;
+        const review = use.imported && (partial ? "A partial view cannot establish unique import ownership" :
+          !current(from) || !current(to) ? "An import needs current, clean checkouts" :
+          use.imported === "possible" && !use.key.startsWith("py:") ? "Conditional import needs review" : null);
+        if (use.imported && use.key.startsWith("py:") && !review && !ambiguous) {
+          add({ from: from.name, to: to.name, kind: "unresolved", python: "module",
+            name: `Possible Python caller of ${name}. Check which distribution supplies this module`, path: use.path, line: use.line });
+          continue;
+        }
         if (!ambiguous && !review) confirmed.add(to.name);
         add({ from: from.name, to: to.name, kind: ambiguous || review ? "unresolved" : kindOf(hit.key), name: review || (ambiguous ? `Several repositories provide ${name}` : name), path: use.path, line: use.line });
       }
@@ -571,7 +642,7 @@ export function dependencyEvidence(repos: readonly RepoRef[], traces: readonly T
       const { to, operation } = match;
       const reason = partial ? "A partial view cannot establish HTTP operation ownership" :
         matches.length !== 1 ? "Multiple OpenAPI declarations match this HTTP request. Review routing" :
-        d.http?.incomplete || declared.get(to.name)!.http?.incomplete || !current(from) || !current(to) ? "HTTP evidence needs complete scans and current, clean checkouts" : null;
+        d.http?.requestsCut || declared.get(to.name)!.http?.operationsCut || !current(from) || !current(to) ? "HTTP evidence needs complete scans and current, clean checkouts" : null;
       if (reason) {
         for (const target of matches) if (target.to !== from) add({ from: from.name, to: target.to.name, kind: "unresolved", name: reason, path: request.path, line: request.line });
         continue;
@@ -633,10 +704,10 @@ export function dependencyEvidence(repos: readonly RepoRef[], traces: readonly T
     }
   }
   const rows = [...out.values()];
-  if (!routes.size) return rows;
+  if (!rows.some(e => e.http || e.python)) return rows;
   const pair = (e: Edge) => e.from + "\0" + e.to;
   const linked = new Set(rows.filter((e) => e.kind !== "unresolved").map(pair));
-  return rows.filter((e) => !e.http || !linked.has(pair(e)));
+  return rows.filter((e) => !(e.http || e.python) || !linked.has(pair(e)));
 }
 
 /** Confirmed edges only, for callers that do not consume uncertainty. */

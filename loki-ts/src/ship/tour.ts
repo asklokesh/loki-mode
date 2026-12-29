@@ -19,10 +19,10 @@ import { appendRun, appendOutcome, repoRecord, repoId } from "../util/repo_recor
 import { confirmJourney } from "./journeys.ts";
 import { STATUS_NAME, allowAlone, trustedApp, deliverOn } from "./merge_policy.ts";
 import { rehearsedCommit } from "./providers.ts";
-import { ENVIRONMENTS } from "./ledger.ts";
+import { ENVIRONMENTS, readShip } from "./ledger.ts";
 import { moveTo, placeOf, verifiedReceipt } from "./environments.ts";
-import { localRehearsalHost, rehearseMergePass, type LocalRehearsalEntry } from "./deliver_local.ts";
-import { readProgramBuilds, verifyMergedRehearsal, planProgram } from "./program_deploy.ts";
+import { localRehearsalHost, rehearseMergePass, settleRehearsalPull, type LocalRehearsalEntry } from "./deliver_local.ts";
+import { monitorProgram, readProgramBuilds, verifyMergedRehearsal, planProgram } from "./program_deploy.ts";
 
 const roles = ["inventory", "shelf", "catalog"] as const;
 const actions = ["availability", "badge", "detail"] as const;
@@ -143,8 +143,18 @@ const declaration = `workspaces:
       - {repo: demo/shelf, path: ../shelf, after: [demo/inventory]}
     integration:
       proof: {script: check.sh, assertion: both views report available stock, essential: [demo/inventory, demo/shelf, demo/catalog]}
+      compatibility: {script: compatible.sh, assertion: existing stock counts stay correct}
 `;
 const vectors = [[7, 5, 2, "Only 2 left"], [3, 2, 1, "Only 1 left"], [4, 1, 3, "Only 3 left"], [8, 4, 4, "In stock"], [4, 7, 0, "Sold out"], [0, 0, 0, "Sold out"]] as const;
+const compatible = `#!/bin/sh
+bun --no-install --no-env-file -e '
+const load = n => import(process.env["LOKI_WS_DIR_DEMO_" + n] + "/calc.ts");
+const [stock,shelf,catalog] = await Promise.all(["INVENTORY","SHELF","CATALOG"].map(load));
+const ok = ${JSON.stringify(vectors)}.every(([n,h,units]) =>
+  stock.available(n,h)===units && shelf.badge(stock,n,h).units===units && catalog.detail(stock,n,h).units===units);
+console.log((ok?"PASS ":"FAIL ")+"existing stock counts stay correct");
+process.exit(ok?0:1);'
+`;
 const joint = `#!/bin/sh
 bun --no-install --no-env-file -e '
 const load = n => import(process.env["LOKI_WS_DIR_DEMO_" + n] + "/calc.ts");
@@ -160,13 +170,15 @@ process.exit(ok?0:1);'
 const offer = `{available:(s,h)=>Math.max(s-h,0),availability:(s,h)=>({units:Math.max(s-h,0),label:s<=h?"Sold out":s-h>3?"In stock":"Only "+(s-h)+" left"})}`;
 const serve = `import * as calc from "./calc";\nimport {stocked} from "./stock";
 export {calc};
+export function stock(api,held){
+  const view=calc.badge||calc.detail;
+  if(view)return view(api,stocked,held);
+  return calc.availability?calc.availability(stocked,held):{units:calc.available(stocked,held),label:null};
+}
 if (import.meta.main) Bun.serve({hostname:"127.0.0.1",port:Number(process.env.LOKI_APP_PORT),fetch(req){
   if(new URL(req.url).pathname!=="/stock")return new Response("ready");
-  const api=${offer};
-  const view=calc.badge||calc.detail;
   const held=Number(new URL(req.url).searchParams.get("held") ?? 5);
-  const item=view?view(api,stocked,held):calc.availability(stocked,held);
-  return Response.json(item);
+  return Response.json(stock(${offer},held));
 }});
 `;
 function configure(dir: string) {
@@ -199,7 +211,7 @@ function prepare(root: string, id: typeof roles[number], i: number) {
     "serve.sh": '#!/bin/sh\nset -eu\nexec "$LOKI_RUN_TMP/bin/bun" --no-install --no-env-file --config=/dev/null serve.ts\n',
     "package.json": JSON.stringify({ name: "@demo/" + id, version: "1.0.0", private: true }) + "\n",
     "calc.test.ts": `import {test,expect} from "bun:test";\nimport * as api from "./calc";\ntest("available units",()=>{ ${test} });\n`,
-    ...(name === "." ? { "loki.yml": declaration, "check.sh": joint } : {}) };
+    ...(name === "." ? { "loki.yml": declaration, "check.sh": joint, "compatible.sh": compatible } : {}) };
   for (const [path, body] of Object.entries(files)) write(join(dir, path), body);
   git(dir, "add", "--", ...Object.keys(files));
   git(dir, "commit", "-qm", "Existing shop");
@@ -252,7 +264,7 @@ async function buildShop(root: string, services: Service[], tell: Tell, signal: 
       !published.draft && published.head === checked.statement.steps[i]!.head, "Missing local change");
   }
   tell("verified", "All three builds passed together. Leaving any service out failed the store check.", { workspace: ask.composite_sha256 });
-  return { home, ask, steps: checked.statement.steps };
+  return { home, ask, steps: checked.statement.steps, members: checked.statement.workspace.members };
 }
 
 type Shop = Awaited<ReturnType<typeof buildShop>>;
@@ -370,7 +382,8 @@ async function mergeShop(root: string, services: Service[], built: Shop, tell: T
     const status = await forge.adapter.setStatus({ repoDir: workerDir, pinnedOrigin: "https://" + pin.repo + ".git",
       env: process.env, sha: head, context: "ci", state: "success", description: "Detached test passed" });
     assert(status.ok);
-    assert.deepEqual(forge.settle(), [pin.change]);
+    const settled = await settleRehearsalPull(built.home, built.ask, entries, pin, process.env, signal);
+    assert(settled.ok, settled.why);
     const merged = git(forge.bare, "rev-parse", base);
     assert.deepEqual(git(forge.bare, "rev-list", "--parents", "-n1", merged).split(" "), [merged, before, head]);
     assert.equal(git(forge.bare, "rev-parse", merged + "^{tree}"), git(forge.bare, "rev-parse", head + "^{tree}"));
@@ -393,6 +406,7 @@ type Item = { units: number; label: string | null };
 type Stock = { available(n: number, held: number): number; availability?(n: number, held: number): Item };
 type View = (stock: Stock, n: number, held: number) => Item;
 type Store = [Stock, { badge: View }, { detail: View }];
+type App = { calc: Store[number]; stock(api: Stock, held: number): Item };
 
 // Measure the actual combination selected by the three local pointers, including every intermediate version.
 // Service-level checks used a sample dependency. Here both consumers receive the selected inventory module.
@@ -411,11 +425,12 @@ function inspect([stock, shelf, catalog]: Store, level: number): Item {
 }
 async function deliver(root: string, services: Service[], shop: Shop, merged: Awaited<ReturnType<typeof mergeShop>>, tell: Tell) {
   const { ask, home } = shop, { local, commits } = merged;
-  const original: unknown[] = [], updated: unknown[] = [];
+  const original: App[] = [], updated: App[] = [];
   for (const s of services) {
-    const path = join(root, s.id + ".ts");
-    write(path, git(s.dir, "show", s.base + ":calc.ts") + "\n");
-    original.push(await import(path));
+    const dir = join(root, "initial-" + s.id);
+    mkdirSync(dir);
+    for (const file of ["calc.ts", "stock.ts", "serve.ts"]) write(join(dir, file), git(s.dir, "show", s.base + ":" + file) + "\n");
+    original.push(await import(join(dir, "serve.ts")));
   }
   const records = services.map(s => placeOf(s.dir).recordDir);
   const pointer = (i: number, stage: Stage | "production") => rehearsedCommit(records[i]!, ask.target, stage);
@@ -429,16 +444,30 @@ async function deliver(root: string, services: Service[], shop: Shop, merged: Aw
     });
     const level = flags.filter(Boolean).length;
     assert.deepEqual(flags, flags.map((_, i) => i < level));
-    const apps = flags.map((on, i) => on ? updated[i] : original[i]) as Store;
-    return { level, item: inspect(apps, level) };
+    const apps = flags.map((on, i) => (on ? updated : original)[i]!);
+    const store = apps.map(app => app.calc) as Store;
+    return { level, item: inspect(store, level), apps, inventory: store[0] };
   };
-  const probes: string[] = [];
+  // Count the deployment and recovery probes separately from the customer fault exercise.
+  const probes: string[] = [], customerProbes: string[] = [];
+  let failShelf = false, wrongAnswers = 0, customerCheck: "wrong" | "corrected" | undefined;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
-    const route = /^\/(inventory|shelf|catalog)\/(preview|staging)\/health$/.exec(new URL(req.url).pathname);
+    const url = new URL(req.url);
+    const route = /^\/(inventory|shelf|catalog)\/(preview|staging)\/(health|stock)$/.exec(url.pathname);
     if (req.method !== "GET" || !route) return new Response("Unknown page", { status: 404 });
     try {
       const stage = route[2] as Stage, info = state(stage);
-      probes.push(`${stage}/${route[1]}/${info.level}`);
+      const shelf = stage === "preview" && route[1] === "shelf" && info.level === 3;
+      if (route[3] === "stock") {
+        const held = Number(url.searchParams.get("held") ?? 5);
+        const app = info.apps[services.findIndex(s => s.id === route[1])]!;
+        // Simulate a shelf dropping reservations for one boundary case. Health stays green.
+        const dropped = customerCheck === "wrong" && shelf && held === 4;
+        if (dropped) wrongAnswers++;
+        return Response.json(app.stock(info.inventory, dropped ? 0 : held));
+      }
+      (customerCheck ? customerProbes : probes).push(`${stage}/${route[1]}/${info.level}`);
+      if (failShelf && shelf) return new Response("Shelf unavailable", { status: 503 });
       return Response.json(info.item);
     } catch { return new Response("Inconsistent shop state", { status: 503 }); }
   } });
@@ -474,43 +503,94 @@ async function deliver(root: string, services: Service[], shop: Shop, merged: Aw
     assert.deepEqual(release.artifacts.map(a => a.commit), commits);
     for (const a of release.artifacts) {
       assert.equal(new Bun.CryptoHasher("sha256").update(readFileSync(a.path)).digest("hex"), a.sha256);
-      updated.push((await import(a.path)).calc);
+      updated.push(await import(a.path));
     }
-    inspect(updated as Store, 3);
+    inspect(updated.map(app => app.calc) as Store, 3);
     tell("rebuilt", "Rebuilt all three merge commits and checked the store together again.", { release: release.release, artifacts: release.artifacts.map(a => a.sha256) });
+    const sweep = (environment: Stage, level: number) =>
+      shop.members.map(m => `${environment}/${m.id.split("/")[1]}/${level}`);
     const move = async (environment: Stage, back = false) => {
       const before = probes.length, order = back ? [...services].reverse() : services;
       const result = await release.move({ ...ask, environment, ...(back ? { reason: "Return to the starting shop" } : {}) });
       assert(result.ok && result.rehearsal && result.composite_sha256 === ask.composite_sha256, result.refused.join(", "));
-      assert.deepEqual(probes.slice(before), order.map((s, i) => `${environment}/${s.id}/${back ? 2 - i : i + 1}`));
+      assert.deepEqual(probes.slice(before), [
+        ...(!back && environment === "staging" ? sweep("preview", 3) : []),
+        ...order.map((s, i) => `${environment}/${s.id}/${back ? 2 - i : i + 1}`),
+        ...sweep(environment, back ? 0 : 3),
+      ]);
       const { level, item } = state(environment);
       assert.equal(level, back ? 0 : 3);
+      const waited = environment === "staging" ? "Staging waited until the shelf counted reservations correctly. " : "";
       tell(back ? "restored" : "tested", back ? `Restored ${environment} in reverse order. Both original views are back.` :
-        `The ${environment} store shows "${item.label}" on both views. Seven in stock, five reserved.`, { environment, item, examples: vectors.length });
+        `${waited}The ${environment} store shows "${item.label}" on both views. Seven in stock, five reserved.`, { environment, item, examples: vectors.length });
       return result;
     };
     const premature = await release.move({ ...ask, environment: "staging" });
     assert(!premature.ok && !premature.move_id && probes.length === 6);
     tell("held", "Staging waited for a healthy preview.");
-    await move("preview");
+    const preview = await move("preview");
+    // A wrong 200 response must block promotion without authorizing a reversal.
+    const watch = { ...ask, environment: "preview" as const, move: preview.move_id!, interval_s: 1 };
+    const stagingHistory = () => records.map(dir => readShip(dir).filter(l => l.environment === "staging"));
+    const baseline = stagingHistory();
+    customerCheck = "wrong";
+    const wrong = await monitorProgram(home, { ...watch, samples: 2, auto_rollback: true });
+    assert.equal(wrong.state, "degraded", "A shelf showing seven units instead of three must not pass monitoring");
+    assert(!wrong.ok && !wrong.rollback && wrong.samples === 2);
+    assert.deepEqual(customerProbes, [...sweep("preview", 3), ...sweep("preview", 3)]);
+    assert.deepEqual(wrong.phase_health?.map(h => [h.service, h.http, h.customer?.status]),
+      shop.members.map(m => [m.id, 200, m.id === "demo/shelf" ? "failed" : "passed"]));
+    assert.equal(wrongAnswers, 4); // Two reads of held=4 per sample.
+    const blocked = await release.move({ ...ask, environment: "staging" });
+    assert(!blocked.ok && !blocked.move_id && blocked.refused.length && !blocked.rolled_back.length);
+    assert(blocked.moved.every(m => m.end === "refused" && !m.ship_id));
+    assert.equal(wrongAnswers, 6, "Promotion must read the preview again");
+    assert.deepEqual(stagingHistory(), baseline);
+    assert.equal(state("preview").level, 3);
+    assert.equal(state("staging").level, 0);
+    customerCheck = "corrected";
+    const corrected = await monitorProgram(home, { ...watch, samples: 1, auto_rollback: false });
+    assert(corrected.ok && corrected.state === "healthy" && !corrected.rollback, corrected.why);
+    assert.deepEqual(corrected.phase_health?.map(h => h.customer?.status), shop.members.map(() => "passed"));
+    customerCheck = undefined;
     const staging = await move("staging");
+    assert.deepEqual(staging.phase_health?.filter(h => h.environment === "staging").map(h => h.customer?.status),
+      shop.members.map(() => "passed"));
     const retry = await release.move({ ...ask, environment: "staging" });
     assert(retry.ok && staging.move_id && retry.move_id === staging.move_id);
     assert.deepEqual(retry.moved.map(m => m.ship_id), staging.moved.map(m => m.ship_id));
-    assert.equal(probes.length, 12);
+    assert.deepEqual(probes.slice(21), [...sweep("preview", 3), ...sweep("staging", 3)]);
     const plan = await planProgram(home, { ...ask, environment: "production" }, process.env);
     assert.equal(plan.composite_sha256, ask.composite_sha256);
     assert.equal(plan.signed_verdict, "VERIFIED");
     assert.equal(plan.outcome, "VERIFIED");
     assert.deepEqual(plan.order, shop.steps.map(s => s.name));
-    assert.deepEqual(plan.steps.map(s => [s.commit, s.checked]), shop.steps.map(s => [s.head, true]));
+    assert.deepEqual(plan.steps.map(s => [s.commit, s.checked]), shop.steps.map(s => [s.head, false]));
     assert(!plan.ok && !plan.authorized && plan.refused.includes("Production needs a fresh review at execution."));
     tell("production-held", "A staging retry reused its result. The original pull requests passed signature checks. Production still needs a live review. No production deployment was requested.", { authorized: false });
     await move("staging", true);
-    await move("preview", true);
+    failShelf = true;
+    const before = probes.length;
+    const observed = await monitorProgram(home, { ...watch, samples: 2, auto_rollback: true });
+    assert(!observed.ok && observed.state === "rolled_back" && observed.rollback?.ok, observed.why);
+    assert.deepEqual(probes.slice(before), [
+      ...sweep("preview", 3), ...sweep("preview", 3),
+      ...[...services].reverse().map((s, i) => `preview/${s.id}/${2 - i}`), ...sweep("preview", 0),
+    ]);
+    const history = readShip(placeOf(home).recordDir);
+    const samples = history.filter(l => l.kind === "program_check" && l.data["move"] === preview.move_id);
+    assert.equal(samples.length, 5);
+    assert.deepEqual(samples.map(l => l.data["state"]), ["degraded", "degraded", "healthy", "degraded", "degraded"]);
+    assert(samples.every(l => l.trusted && l.data["release_sha256"] === release.release));
+    const reversal = history.findLast(l => l.id === observed.rollback!.move_id);
+    assert(reversal?.trusted && reversal.data["monitor"] === samples.at(-1)!.id && reversal.data["release_sha256"] === release.release);
+    const { level, item } = state("preview");
+    assert.equal(level, 0);
+    tell("restored", "The shelf failed twice in preview. Automatic rollback restored both original views.",
+      { environment: "preview", item, examples: vectors.length, automatic: true });
     assert(records.every((_, i) => pointer(i, "production") === null));
-    assert.equal(probes.length, 18);
-    tell("complete", "The store is back at its starting point. Every transition passed its local health check.", { healthChecks: probes.length });
+    assert.equal(probes.length, 45);
+    tell("complete", "The store is back at its starting point. All three services passed their final health checks.", { healthChecks: probes.length });
   } finally { server.stop(true); }
 }
 

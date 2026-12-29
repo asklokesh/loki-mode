@@ -47,12 +47,12 @@ export async function onRunner(runDirs: readonly (string | null | undefined)[], 
 
 /** Stops this folder's live run and waits until its process is gone, so its record is closed before it moves. */
 async function settle(runDir: string, runId: string, order: StopOrder, waitMs: number): Promise<string | null> {
-  const { stopRunNow } = await import("../util/run_control.ts"), { processStartTime, runOwnerAlive } = await import("../util/run_pid.ts");
+  const { stopRunNow } = await import("../util/run_control.ts"), { pidGone, runOwnerAlive } = await import("../util/run_pid.ts");
   if (!runOwnerAlive(runDir)) return null;
   const r = stopRunNow(runDir, runId, order);
   if (!r.ok) return r.reason;
   const until = Date.now() + waitMs;
-  const alive = (): boolean => processStartTime(r.pid) !== null; // the process, not its run.pid: it puts the checkout back on its branch after it removes that
+  const alive = (): boolean => !pidGone(r.pid); // the process, not its run.pid: it puts the checkout back on its branch after it removes that
   while (alive() && Date.now() < until) await new Promise((x) => setTimeout(x, 200));
   return alive() ? `run ${runId} did not stop within ${Math.round(waitMs / 1000)} seconds` : null;
 }

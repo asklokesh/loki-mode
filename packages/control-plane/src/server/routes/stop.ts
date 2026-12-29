@@ -4,9 +4,10 @@
 import { userInfo } from "node:os";
 import type { Context } from "hono";
 import { personOf } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { cliAnswer, reposToStop } from "../follow.ts";
+import { reposToStop, stopDelivery } from "../follow.ts";
 import { runCollect } from "../spawn.ts";
 import type { RouteCtx } from "./index.ts";
 import { endUpdates } from "./changes.ts";
@@ -15,7 +16,7 @@ import { endChecks } from "./proof_page.ts";
 import { stopScans } from "./org_ready.ts";
 import { endPractices } from "./practice.ts";
 import { sameOrigin } from "./session_control.ts";
-import { liftStop, listStops, openStopOf, stopNow, type StopDriver, type StopKind } from "../stopper.ts";
+import { liftStop, listStops, openStopOf, StopConflict, stopNow, type StopDriver, type StopKind } from "../stopper.ts";
 
 const MAX_BODY = 4_000;
 const ID_RE = /^stp_[0-9a-f]{16}$/;
@@ -36,22 +37,29 @@ async function driverNow(): Promise<StopDriver | null> {
 export const stopIo = { run: runCollect };
 
 /** Stop everything also turns delivery off, which disarms every armed merge, a person's own too. It stays off after the stop is lifted. A run or a goal stop reaches no repository. */
-async function deliveryOff(ctx: RouteCtx, stop: { kind: StopKind; target: string }): Promise<{ off: string[]; not_reached: string[] }> {
+async function deliveryOff(ctx: RouteCtx, stop: { kind: StopKind; target: string }, check: () => void): Promise<{ off: string[]; not_reached: string[] }> {
   const out: { off: string[]; not_reached: string[] } = { off: [], not_reached: [] };
   if (stop.kind !== "all" && stop.kind !== "org") return out;
   const a = currentActor(), name = a?.kind === "user" && a.userId ? a.userId : actorLabel(), by = personOf(name).startsWith("error:") ? userInfo().username : name;
   try {
-    for (const r of reposToStop(ctx.db)) {
-      if (stop.kind === "org" && r.org !== stop.target) continue;
-      const got = cliAnswer(await stopIo.run([ctx.startBin ?? "loki", "deliver", "off", "--by", by, "--why", "Stop everything", "--json"], r.dir, 0));
-      if (got.ok) out.off.push(r.repo);
-      else out.not_reached.push(`delivery of ${r.repo}: ${got.say}`);
-    }
-  } catch (e) { out.not_reached.push(`delivery: ${e instanceof Error ? e.message : String(e)}`); }
+    const repos = reposToStop(ctx.db, process.env, out.not_reached).filter(r => stop.kind === "all" || r.org === stop.target);
+    // Limit concurrent CLI processes, but do not let an unavailable host prevent independent cancellations.
+    let next = 0;
+    const workers = await Promise.allSettled(Array.from({ length: Math.min(repos.length, 4) }, async () => {
+      for (let r = repos[next++]; r; r = repos[next++]) {
+        check();
+        if (stop.kind === "org" && tenantOf(ctx.db, r.repo) !== stop.target) continue;
+        const label = r.ambiguous ? r.key : r.repo;
+        if (await stopDelivery(stopIo.run, ctx.startBin ?? "loki", r.dir, by, r.key)) out.off.push(label);
+        else out.not_reached.push(`Delivery cancellation unconfirmed for ${label}. Check pending merges on the code host.`);
+      }
+    }));
+    for (const worker of workers) if (worker.status === "rejected") throw worker.reason;
+  } catch { out.not_reached.push("The Hub could not check every delivery. Check pending merges on the code host."); }
   return out;
 }
 
-const refuse = (c: Context, status: 400 | 403 | 404, error: string, code: string) => c.json({ error, code }, status);
+const refuse = (c: Context, status: 400 | 403 | 404 | 409, error: string, code: string) => c.json({ error, code }, status);
 
 export function mount(ctx: RouteCtx): void {
   const sqlite = ctx.sqlite;
@@ -88,22 +96,51 @@ export function mount(ctx: RouteCtx): void {
       if (scope === "org") {
         if (own !== null && target !== own) return refuse(c, 403, "this token stops only inside its own organisation", "other_org");
         org = target;
+      } else if (b.retry_id !== undefined) {
+        // A retry inherits its recorded organisation, even when the Hub owner presses it.
+        const prior = typeof b.retry_id === "string" && ID_RE.test(b.retry_id)
+          ? sqlite.query("select org_id o from stops where id = ? and kind = ? and target = ? and lifted_at is null").get(b.retry_id, scope, target) as { o: string | null } | null
+          : null;
+        if (!prior || (own !== null && own !== prior.o)) return refuse(c, 409, "This stop is no longer active. Refresh before making another request.", "stale_stop");
+        org = prior.o;
       } else {
         const held = own !== null ? " and org_id = ?" : "", mine = own !== null ? [own] : []; // two organisations may have a run of one id: only the caller's own counts
-        const where = scope === "run"
-          ? sqlite.query(`select org_id o from runs where run_id = ?${held} limit 1`).get(target, ...mine) as { o: string | null } | null
-          : sqlite.query(`select org_id o from queue_items where ref like ? escape '\\'${held} limit 1`).get(`part:${target.replace(/[\\%_]/g, (m) => `\\${m}`)}:%`, ...mine) as { o: string | null } | null;
-        if (own !== null && !where) return refuse(c, 404, `no such ${scope} in this organisation`, "not_found");
-        if (where?.o) org = where.o;
+        const matches = scope === "run"
+          ? sqlite.query(`select distinct org_id o from runs where run_id = ?${held} limit 2`).all(target, ...mine) as { o: string | null }[]
+          : sqlite.query(`select distinct org_id o from queue_items where ref like ? escape '\\'${held} limit 2`).all(`part:${target.replace(/[\\%_]/g, (m) => `\\${m}`)}:%`, ...mine) as { o: string | null }[];
+        if (own !== null && !matches.length) return refuse(c, 404, `no such ${scope} in this organisation`, "not_found");
+        if (matches.length > 1) return refuse(c, 409, "This ID belongs to multiple organisations. Stop it from the intended organisation.", "ambiguous_stop");
+        org = matches[0]?.o ?? own;
       }
     }
-    const driver = await driverNow(); // read first: nothing may run between the look for an open stop and the row stopNow writes
+    const driver = await driverNow();
     const open = openStopOf(sqlite, scope as StopKind, target, org);
-    const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, within: own, reason, by: actorLabel(), driver, ...(open ? { again: open.id } : {}) });
-    const delivery = await deliveryOff(ctx, { kind: scope as StopKind, target });
-    view.reached.not_reached.push(...delivery.not_reached);
-    if (scope === "all" || scope === "org") view.reached.not_reached.push(...stopScans(sqlite, scope === "org" ? target : null), ...endUpdates(sqlite, ctx.requests?.dir ?? null, scope === "org" ? target : null), ...endLooks(sqlite, scope === "org" ? target : null), ...endChecks(sqlite, scope === "org" ? target : null), ...endPractices(ctx.db, scope === "org" ? target : null));
-    return c.json({ stop: view, delivery, ...(open ? { already: true } : {}) }, 200);
+    if (b.retry_id !== undefined && (!open || b.retry_id !== open.id))
+      return refuse(c, 409, "This stop is no longer active. Refresh before making another request.", "stale_stop");
+    let delivery: { off: string[]; not_reached: string[] } = { off: [], not_reached: [] };
+    const finish = scope !== "all" && scope !== "org" ? undefined : async (check: () => void): Promise<string[]> => {
+      const tenant = scope === "org" ? target : null;
+      const missed: string[] = [];
+      const actions = {
+        scans: () => stopScans(sqlite, tenant), updates: () => endUpdates(sqlite, ctx.requests?.dir ?? null, tenant),
+        previews: () => endLooks(sqlite, tenant), checks: () => endChecks(sqlite, tenant), practices: () => endPractices(ctx.db, tenant),
+      };
+      for (const [name, end] of Object.entries(actions)) {
+        check();
+        try { if (!end().length) continue; }
+        catch { /* keep cancelling the other tasks without persisting raw errors */ }
+        missed.push(`The Hub could not confirm that all ${name} stopped. Check active tasks and retry.`);
+      }
+      delivery = await deliveryOff(ctx, { kind: scope, target }, check);
+      return [...missed, ...delivery.not_reached];
+    };
+    try {
+      const view = await stopNow(sqlite, { kind: scope as StopKind, target, org, reason, by: actorLabel(), driver, finish, ...(open ? { again: open.id } : {}) });
+      return c.json({ stop: view, delivery, ...(open ? { already: true } : {}) }, 200);
+    } catch (e) {
+      if (e instanceof StopConflict) return refuse(c, 409, e.message, e.code);
+      throw e;
+    }
   });
 
   app.get("/v1/stop", (c) => {
@@ -125,7 +162,12 @@ export function mount(ctx: RouteCtx): void {
     if (!row) return refuse(c, 404, "no such stop", "not_found");
     const own = a && a.kind !== "owner" ? a.orgId : null;
     if (own !== null && (row.k === "all" || row.o !== own)) return refuse(c, 404, "no such stop", "not_found");
-    const view = liftStop(sqlite, id, actorLabel());
-    return view ? c.json({ stop: view }, 200) : refuse(c, 404, "this stop is already lifted", "already_lifted");
+    try {
+      const view = liftStop(sqlite, id, actorLabel());
+      return view ? c.json({ stop: view }, 200) : refuse(c, 404, "this stop is already lifted", "already_lifted");
+    } catch (e) {
+      if (e instanceof StopConflict) return refuse(c, 409, e.message, e.code);
+      throw e;
+    }
   });
 }

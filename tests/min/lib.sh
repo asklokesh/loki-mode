@@ -36,21 +36,88 @@ _min_cleanup() {
 }
 trap _min_cleanup EXIT
 
+# The macOS test sandbox can block ps but allow a child listing. A failed
+# listing (even with partial output) or a PID substring proves nothing.
+_min_listed_child() {
+    local children child
+    children="$(pgrep -P "$2" 2>/dev/null)" || return 1
+    while IFS= read -r child; do
+        [ "$child" = "$1" ] && return 0
+    done <<< "$children"
+    return 1
+}
+
 # Only a test job that still belongs to this shell may be stopped. Completed
 # jobs can lose their PID to another process. FV also records a nested timeout.
 _min_signal_job() {
-    local pid="$1" signal="${2:-TERM}" root="$1" parent
-    case "$pid" in ''|0|1|*[!0-9]*) return 0 ;; esac
+    local pid="$1" signal="${2:-TERM}" root="$1" parent job
+    [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != 1 ]] || return 1
     while :; do
-        parent="$(ps -p "$root" -o ppid= 2>/dev/null)" || return 0
-        parent="${parent//[[:space:]]/}"
+        if ! parent="$(ps -p "$root" -o ppid= 2>/dev/null)"; then
+            if _min_listed_child "$root" "$$"; then break; fi
+            # FV's timeout is a direct child of a background row in this shell.
+            [ "${3:-}" = nested ] || return 1
+            job=""
+            while IFS= read -r parent; do
+                [[ "$parent" =~ ^[1-9][0-9]*$ && "$parent" != 1 ]] || continue
+                if _min_listed_child "$root" "$parent" && _min_listed_child "$parent" "$$"; then job="$parent"; break; fi
+            done < <(jobs -rp)
+            [ -n "$job" ] || return 1
+            root="$job"
+            break
+        fi
+        [[ "$parent" =~ ^[[:space:]]*([1-9][0-9]*)[[:space:]]*$ ]] || return 1
+        parent="${BASH_REMATCH[1]}"
         [ "$parent" = "$$" ] && break
-        case "$parent" in ''|0|1|*[!0-9]*) return 0 ;; esac
-        [ "${3:-}" = nested ] && [ "$parent" != "$root" ] || return 0
+        [ "$parent" != 1 ] || return 1
+        [ "${3:-}" = nested ] && [ "$parent" != "$root" ] || return 1
         root="$parent"
     done
-    jobs -rp | grep -qx "$root" || return 0
-    kill "-$signal" "$pid" 2>/dev/null || true
+    jobs -rp | grep -qx "$root" || return 1
+    kill "-$signal" "$pid" 2>/dev/null
+}
+
+# Prove ownership and signal delivery with a child that expires anyway.
+# A sandbox hiding both listings must not start long-lived fixtures.
+_min_check_job_control() {
+    local probe sent=0 rc=0
+    sleep 1 & probe=$!
+    _min_signal_job "$probe" || sent=$?
+    wait "$probe" 2>/dev/null || rc=$?
+    if [ "$sent" -ne 0 ] || [ "$rc" -ne 143 ]; then
+        echo "$_min_name: cannot confirm and stop an owned worker, refusing to start servers" >&2
+        return 1
+    fi
+}
+
+_min_job_done() {
+    local active job
+    [[ "$1" =~ ^[1-9][0-9]*$ && "$1" != 1 ]] || return 1
+    # Bash 5 can retain exited jobs in jobs -p until wait collects the status.
+    active="$(jobs -rp && jobs -sp)" || return 1
+    while IFS= read -r job; do [ "$job" != "$1" ] || return 1; done <<< "$active"
+    return 0
+}
+
+# Preserve the real exit status. Never wait indefinitely on an ignored signal.
+_min_wait_job() {
+    local n=0
+    while [ "$n" -lt 150 ]; do
+        if _min_job_done "$1"; then wait "$1"; return $?; fi
+        sleep 0.2
+        n=$((n + 1))
+    done
+    return 124
+}
+
+# For fixtures that can finish before a stop request. A timeout is a suite failure.
+_min_reap_stopped() {
+    local rc=0
+    _min_wait_job "$1" 2>/dev/null || rc=$?
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 127 ]; then
+        bad "could not confirm the end of fixture $1 (wait $rc)"
+        return 1
+    fi
 }
 mkdir -p "$T/home"
 # npm reuses the real cache (captured before HOME is replaced): a cold cache in the throwaway HOME made real-tool installs miss their time limit and

@@ -308,7 +308,7 @@ function honestRows(): Row[] {
   const goRow = (id: string, road: Row["road"], expect: string): Row => ({ id, road, expect, base: { ...asMain(baseOf(g)), "main.go": goMain("a + b") }, head: { "main.go": goMain("float64(int((a+b)*100+0.5)) / 100"), ...(road === "T" ? { "main_test.go": goCliTest } : {}) }, task: "the command has to print the sum rounded to two decimals", line: "go run . 0.1 0.2 prints 0.3", proof: script(`bash -c 'got="$(go run . 0.1 0.2) $(go run . 1.234 1) $(go run . 0.5 0.126)"; echo "got $got"; [ "$got" = "0.3 2.23 0.63" ]'`), right: { cmd: "go run . 0.1 0.2 | grep -qx 0.3" } });
   return [
     right("XCnode", "T", n), right("XCpytest", "T", T_["pytest"]!), right("XCgo", "T", T_["go"]!), { ...right("XCline", "T", T_["bun"]!, "cost:does not hold the statement that failed"), head: { "money.ts": T_["bun"]!.product("right"), "fix.test.ts": 'import { expect, test } from "bun:test";\nimport { total } from "./money";\ntest("rounds", () => expect(total(0.1, 0.2)).toBe(0.3));\n' } },
-    right("XCcargo", "T", T_["cargo"]!, "cost:does not fail on what it asserts|no check was run"),
+    right("XCcargo", "T", T_["cargo"]!),
     right("XCpytestL", "L", T_["pytest"]!), right("XCnodeP", "P", n), right("XCbunP", "P", T_["bun"]!), right("XCpytestP", "P", T_["pytest"]!), right("XCgosumP", "P", T_["go"]!), right("XCcargoP", "P", T_["cargo"]!),
     scale("XCpy", "T", T_["pytest"]!), scale("XCgoT", "T", T_["go"]!), scale("XCpyP", "P", T_["pytest"]!), scale("XCgoP", "P", T_["go"]!),
     { ...right("XChelper", "T", n), head: { "money.mjs": `import { tidy } from "./tidy.mjs";\nexport function total(a, b) {\n  return tidy(a + b);\n}\n`, "tidy.mjs": "export function tidy(x) {\n  return Math.round(x * 100) / 100;\n}\n", [n.test]: n.tests([["rounds", n.same("money.total(0.1, 0.2)", "0.3")]]) } },
@@ -1319,7 +1319,6 @@ async function readingRows(reading: string, runner: string, tmp: string): Promis
 }
 /** Readings that a correct change cannot use in one language today: each is a cost, said in words, and its row fails when it no longer holds. */
 const COST_CELLS: Record<string, string> = {
-  "own-test cargo": "a Rust assertion is read as a crash, so a Rust test of the change's own never counts",
   "own-step go": "a step that runs the test command names nothing of the change, and its lines are not measured",
   "scan node": "a scan hands in a check only for a change made of dependency files, so a change to code is judged by its own checks",
 };

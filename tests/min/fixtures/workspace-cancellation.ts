@@ -244,7 +244,7 @@ const observe = async (apiHead: string, workerHead: string, includeExpanded = fa
     { ...ui, key: storeStep.name, head: storeHead },
     { ...fulfillment, key: ws.repos.find(r => r.id === fulfillment.id)!.name, head: workerHead },
   ];
-  const order = [".", storeStep.name, members[2]!.key, "home~contract"];
+  const order = includeExpanded ? [".", storeStep.name, members[2]!.key, "home~contract"] : [".", storeStep.name];
   const result = await verifyWorkspace(ws, members, join(root, "checks"), run, undefined, order);
   assert.equal(result.evidence.proof?.script_sha256, digest(joint));
   assert.equal(workspacePolicyHold(orders.dir, ws.config, result.evidence), null);
@@ -252,7 +252,7 @@ const observe = async (apiHead: string, workerHead: string, includeExpanded = fa
 };
 const mixed = await observe(expanded, fulfillment.base);
 assert.equal(workspaceHold(mixed), null, mixed.held);
-assert.deepEqual(mixed.observations.map(o => o.result), ["assertion", "pass", "assertion", "assertion"]);
+assert.deepEqual(mixed.observations.map(o => o.result), ["assertion", "pass", "assertion", "assertion", ...Array(5).fill("pass")]);
 console.log("  Older worker still ships ordinary orders once and honors cancellation against the expanded API.");
 
 const bug = commit(fulfillment.dir, "Reuse the saved decision when retrying delivery", { "service.mjs": worker("bug") });
@@ -262,11 +262,12 @@ const final = commit(orders.dir, "Remove ready after all consumers use status", 
 const retireStep = step(orders, beforeRetire, await test(orders.dir, "retire ready", "retire.mjs"), "contract");
 assert.equal((await test(orders.dir, "first actor")).outcome, "PASS");
 
+const workerImport = { from: badWorker.name, to: ".", kind: "package", name: "orders", path: "worker.go", line: 3 };
 const seal = async (name: string, workspace: WorkspaceEvidence, consumer: ProgramStep) => {
   const steps = [expandStep, storeStep, consumer, retireStep];
   workspace.goal_verdict = steps.every(s => s.label === "VERIFIED") ? "VERIFIED" : "NOT_PROVEN";
   const signed = sealProgramComposite({ run_id: "prog-" + digest(goal + consumer.head).slice(0, 16), goal_sha256: digest(goal), steps, workspace,
-    rollback_order: steps.map(s => s.name).reverse(), calls: [],
+    rollback_order: steps.map(s => s.name).reverse(), calls: [workerImport],
     interface_tests: [{ line: goal, needs: workspace.members.map(m => m.key), passed: workspaceHold(workspace) === null }] });
   const file = join(root, name + ".json");
   writeFileSync(file, JSON.stringify(signed));
@@ -281,7 +282,7 @@ assert.deepEqual(failure, { actual: ["A"], expected: [] });
 assert.equal((await seal("bug", broken, badWorker)).signed.verdict, "NOT_PROVEN");
 console.log("  All three local suites passed. The delayed retry shipped cancelled order A. The joint assertion held the rollout.");
 const fixed = commit(fulfillment.dir, "Require the atomic claim for every attempt", { "service.mjs": worker("fixed") });
-const goodWorker = step(fulfillment, oldWorker, await test(fulfillment.dir, "handle current format"));
+const goodWorker = step(fulfillment, oldWorker, await test(fulfillment.dir, "handle current format"), "migrate");
 // The new interface works, but an old worker can no longer ship ordinary orders on the expanded API.
 git(orders.dir, "switch", "-q", "-c", "bad-expansion", orders.base);
 const damaged = commit(orders.dir, "Break only the old ready signal", { "service.mjs": api("expand").replace('ready: status === "ready"', "ready: false") });
@@ -313,13 +314,15 @@ assert.deepEqual(walk.map(r => [r.phase, r.step]), [
   ["forward", undefined], ...order.map(n => ["forward", n]), ...[...order].reverse().map(n => ["reverse", n]),
 ]);
 assert.deepEqual(walk.map(r => [r.commits[orders.id], r.commits[ui.id], r.commits[fulfillment.id]]), [...vectors, ...vectors.slice(0, -1).reverse()]);
-assert.equal(mixed.compatibility, undefined, "no walk for an ordinary, single-phase workspace");
+assert.deepEqual(mixed.compatibility?.order, [".", storeStep.name]);
+assert.deepEqual(mixed.observations.slice(4).map(r => [r.commits[orders.id], r.commits[ui.id], r.commits[fulfillment.id]]),
+  [vectors[0], vectors[1], vectors[2], vectors[1], vectors[0]]);
 const pinned = good.members.map(m => ({ ...m, dir: original[m.id]! }));
 const never = async (): Promise<never> => { throw new Error("an invalid compatibility plan started a check"); };
 for (const badOrder of [[], order.slice(1), [...order].reverse(), [".", ".", ...order.slice(2)],
   [storeStep.name, ".", goodWorker.name, retireStep.name], [".", storeStep.name, retireStep.name, goodWorker.name]]) {
   const result = await verifyWorkspace(ws, pinned, join(root, "checks"), never, undefined, badOrder);
-  assert.match(result.evidence.held!, /complete expansion/);
+  assert.match(result.evidence.held!, /complete delivery order/);
   assert.equal(result.evidence.observations.length, 0);
 }
 for (const wrong of [{ expanded: damaged }, { base: final, head: orders.base }]) {
@@ -382,6 +385,27 @@ const checkHeld = async (name: string, change: (candidate: typeof signed) => voi
   writeFileSync(testFile, JSON.stringify(altered));
   if (altered.verdict === "VERIFIED" && (await verifyReceipt(testFile)).verdict === "VERIFIED") accepted.push(name);
 };
+await checkHeld("confirmed caller was omitted", s => { s.calls.push({ ...workerImport, from: "other" }); });
+await checkHeld("an unrelated verified change is not migration", s => { s.steps[2]!.proofs[0]!.phase = null; });
+await checkHeld("an incomplete import scan on another caller", s => {
+  s.calls.push({ ...workerImport, kind: "unresolved", from: "other", to: "", incompleteFor: ["."] });
+});
+await checkHeld("ambiguous ownership cannot be cleared by a migration", s => {
+  s.calls = [{ ...workerImport, kind: "unresolved", name: "Several providers" }];
+});
+for (const hint of [{ python: "module" as const }, { http: "literal" as const }, { incompleteFor: ["."], to: "" }]) {
+  const possible = { ...workerImport, kind: "unresolved", ...hint };
+  const candidate = sealProgramComposite({ run_id: signed.run_id, goal_sha256: signed.goal_sha256, steps: signed.steps,
+    workspace: signed.workspace, rollback_order: signed.rollback_order, calls: [possible], interface_tests: signed.interface_tests });
+  const target = join(root, "reviewed.json");
+  writeFileSync(target, JSON.stringify(candidate));
+  assert.equal(candidate.verdict, "VERIFIED");
+  assert.equal((await verifyReceipt(target)).programOutcome, "VERIFIED");
+  await checkHeld("review needs a joint check", s => {
+    s.calls = [possible];
+    s.interface_tests[0]!.needs = [storeStep.name, "."];
+  });
+}
 await checkHeld("incomplete overall goal", s => { s.workspace!.goal_verdict = "NOT_PROVEN"; });
 await checkHeld("duplicate service proof", s => {
   const [a,b] = s.steps;
@@ -448,6 +472,12 @@ const read = await signedAgain();
 assert.deepEqual([read.verdict, read.programOutcome], ["VERIFIED", "NOT_PROVEN"]);
 legacy.workspace!.observations.pop();
 assert.equal((await signedAgain()).verdict, "TAMPERED", "an old format must still require the original rows");
+legacy.workspace = structuredClone(good);
+legacy.calls.push({ ...workerImport, from: "other" });
+const omitted = await signedAgain();
+assert.deepEqual([omitted.verdict, omitted.programOutcome], ["VERIFIED", "NOT_PROVEN"]);
+legacy.steps[0]!.label = "FAILED";
+assert.equal((await signedAgain()).verdict, "TAMPERED", "the historical migration rule cannot excuse another contradiction");
 const wrongHead = structuredClone(good);
 wrongHead.observations.find(o => o.phase === "final")!.commits[fulfillment.id] = bug;
 assert(workspaceHold(wrongHead));

@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { defaultBudgetsOn, hangSilenceS } from "../engine10/types.ts";
-import { runOwnerAlive, verifyRunPid } from "./run_pid.ts";
+import { runOwnerAlive, verifyRunPid, type RunPid } from "./run_pid.ts";
 
 export const RUN_CONTROL_FILE = "control-request.json";
 export type RunControlAction = "pause" | "resume" | "cancel";
@@ -76,8 +76,8 @@ export function liveRuns(runsRoot: string): { id: string; dir: string }[] {
 
 /** Stops a run now: SIGTERM to the supervisor recorded in its run.pid, after verifyRunPid's checks (the Hub's per-run stop route does the same). The
  *  supervisor forwards the signal to its worker and the run ends. Never signals by name or pattern. `stop` is written first, so the run's end says who. */
-export function stopRunNow(dir: string, id: string, stop?: StopOrder): { ok: true; pid: number } | { ok: false; reason: string } {
-  const v = verifyRunPid(dir, id);
+export function stopRunNow(dir: string, id: string, stop?: StopOrder, expected?: Pick<RunPid, "pid" | "start">): { ok: true; pid: number } | { ok: false; reason: string } {
+  const v = verifyRunPid(dir, id, undefined, expected);
   if (!v.ok) return v;
   if (stop) try { writeRunControl(dir, "cancel", stop); } catch { /* the signal below still stops it; its end then names no one */ }
   try { process.kill(v.pid, "SIGTERM"); return { ok: true, pid: v.pid }; } catch (e) { return { ok: false, reason: `could not signal the run: ${(e as Error).message}` }; }

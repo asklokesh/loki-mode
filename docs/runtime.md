@@ -76,6 +76,8 @@ The runtime classes and the isolation each gives, whether the Sandbox type is in
 
 ## How a stop reaches boxes
 
+If a run or goal ID belongs to more than one organisation, stop it from the intended organisation. Retrying an existing stop keeps its original scope, even for the Hub owner. A job transferred to another organisation before cancellation is left for the new organisation. A Hub-wide stop still covers all organisations.
+
 A stop writes its row first, so nothing new starts. Then the gates of the scope are stopped, every open item in scope is cancelled so the run's Hub login ends, and the boxes are stopped and deleted without waiting. The Hub needs a box driver for that: in the Autonomi chart the Control Plane uses the stopper account (sandboxes get, list, patch, delete; pods get, list); in the Hub chart set `stopper.enabled`. Without a driver the stop says each box ends at its own end time. A goal and an organisation reach their boxes through the runs their open items started. It always says what it cannot reach: a GitHub App installation token lives up to one hour, and a static model key lives until a person changes it.
 
 ## What is owed

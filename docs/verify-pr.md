@@ -10,6 +10,28 @@ loki verify-pr init --link owner/repo    # a link that opens GitHub's new-file p
 loki verify-pr init                      # or write that file into this repository
 ```
 
+## Verify an exact pair of commits
+
+For a pull request targeting the default branch, set `PR_HEAD` to the pull request's current head and `DEFAULT_TIP`
+to the current tip of the repository's default branch. Use full 40-character lowercase hexadecimal commit IDs for both.
+The merge base may be older than the tip.
+
+```bash
+loki verify-pr owner/repo#123 --json --expect-head "$PR_HEAD" --expect-base "$DEFAULT_TIP"
+```
+
+Loki checks the two commits at the start and end. If either changes, review the new pair and run the check again.
+A saved verdict is historical evidence. It never authorizes a merge.
+
+An editor can run the same check with [`loki_verify_pr` over MCP](dev/mcp-capabilities.md#verify-a-pull-request-from-an-mcp-client).
+The tool is available over writable stdio outside agent seats, only for the checkout's `origin` on github.com or
+the configured `GH_HOST`. A normal call waits. Clients supporting experimental MCP tasks can request a task and
+retrieve its result on the same connection. The tool cannot post a check, accept a local path or pass extra CLI flags.
+
+Both routes use your signed-in `gh`, Git and a running Docker engine. Allow network access for GitHub, missing
+container images and [dependency installation](#what-runs-where). The install container receives no registry token.
+Private dependencies can block verification even when you can read the repository.
+
 ## What the result means
 
 | Result | Exit | What happened |
@@ -135,8 +157,14 @@ What lands is the pull request merged with its target, so a label never holds fo
   squash commit), because today's target already holds the change. The result names that commit. When it cannot be shown, as
   after a rebase merge of several commits, today's target is used and the result says so.
 - Loki merges the head commit with the tip of the target branch as it is now. When the target gained something, the same
-  checks and package suites run on that merge too. A test that fails only there makes the result NOT PROVEN, with the test
-  named.
+  checks and package suites run on that merge too. For the issue check or the PR's own proof, Loki follows the
+  individual tests that ran on the base through the PR and the merged code. A fix must turn the failing tests
+  green and keep the passing ones. Loki compares full names and file or class identifiers within each command,
+  including the branch coverage rerun for an issue check. A passing sibling cannot replace a missing test.
+  Existing skips alone do not become required passes. Give each test a distinct name to avoid ambiguous duplicates.
+  For supported Jest and Vitest package scripts, Loki also runs the target's suite with its own dependencies.
+  One baseline run can serve both comparisons when the command, image and dependencies match. A brand new
+  package suite has no earlier run to compare.
 - A pull request that does not merge into its target is NOT PROVEN, with the conflicting files named, and nothing runs.
 - The result names both commits. When the head or the target moved while the checks ran, the label is withdrawn and the result
   says which one moved. A later commit or a moved target voids a result too: run it again.
@@ -239,10 +267,19 @@ When no independent check holds, Loki uses the test files the pull request adds 
    same rule applies to VERIFIED. When the suite says nothing on either commit (it runs out of time on both, or ends on both
    with the same error code and no test report), the result stays TESTED and its title says the full suite could not be judged:
    other tests were not checked. The same holds when no test of the suite passes on either commit. VERIFIED is refused then.
-   Loki does not notice a test that passed on the base commit and no longer runs at all on the pull request.
+   Loki compares previously passing cases even when both commands exit successfully. It counts duplicate
+   passes separately and checks that duplicate failures did not increase. The same title in a different file
+   counts separately when the runner identifies the file. A successful Jest or Vitest command must also
+   report passing tests. An unreadable baseline, inconsistent counts or a newly skipped pass leave the
+   result NOT PROVEN. A missing result alone does not establish a regression.
+   When the target alone added or renamed a test, the older PR branch can lack it. The merge must pass
+   the target's tests and retain every unaffected pass from the PR. An existing failure on both branches
+   does not waive this check. Scripts without a report adapter still use exit status.
 4. Changed test runner configuration, deleted test files, and changed files that the runner loads before any test starts do
    not stop TESTED, because the same author wrote the tests anyway. The result names them, so a reader can look there
-   first. Changed runner configuration is laid over the base commit together with the tests.
+   first. When an old case disappears from a test file the PR edits or deletes, Loki names the missing
+   case and limits the result to TESTED if the PR's own proof holds. This exception does not cover a new
+   skip or a missing duplicate. Changed runner configuration is laid over the base commit with the tests.
 
 The pull request's own files are the ones GitHub lists for it (against the merge base), so a commit on the base branch that
 the pull request does not have is never taken for its change. A tree with a symlink pointing outside it is blocked.
@@ -262,7 +299,7 @@ on:
 jobs:
   loki:
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.108.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.109.0
 ```
 
 1. Add it as `.github/workflows/loki-verify.yml` on the default branch.

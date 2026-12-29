@@ -848,11 +848,97 @@ await leg("1016 changes: a change across repositories is one card with its order
   eq(lead(rehearsed), { lead: null, other: null }, "rehearsing is not permission to put a change live");
   const simulated = text(draw(pm.ChangeView, { repo: "acme/app", c: pm.changesOf([rehearsed])[0], canDecide: true, onDone: () => {} }));
   ok(simulated.includes("Rehearsal") && simulated.includes("1 api Simulated") && !/\bLive\b|Put live|Take back/.test(simulated), "every simulated step is labelled");
+  const probe = { service: "local/pricing", environment: "preview", at: "2026-12-21T10:01:01.000Z", attempts: 1, status: "healthy", http: 204 };
+  const health = { ...rehearsed, phase_health: [probe, { ...probe, environment: "staging", service: "local/labels", attempts: 3, status: "FAILED_HEALTH", http: null }] };
+  const healthView = (...rows: unknown[]) => draw(pm.ChangeView, { repo: "acme/app", c: pm.changesOf(rows)[0], canDecide: false, onDone: () => {} });
+  const seen = healthView(health), earlierChecks = text(healthView(health, back));
+  for (const words of ["2 recorded, 1 failed", "pricing in preview", "labels in staging", "No response", "3 attempts", "HTTP 204", "2026-12-21 10:01 UTC"]) {
+    ok(text(seen).includes(words) && earlierChecks.includes(words), "latest and earlier checks show " + words);
+  }
+  ok(/<details[^>]*open/.test(seen) && !/Customer outcomes|Put live|Take back|local\//.test(seen), "a failed service stays visible without granting a customer result or a deployment action");
+  const previewOnly = text(healthView({ ...health, phase_health: [probe] }));
+  ok(previewOnly.includes("1 recorded") && !previewOnly.includes("in staging Passed"), "preview alone never proves staging");
+  for (const item of [simulated, healthView({ ...health, trusted: false }), healthView({ ...health, data: live.data })])
+    ok(!item.includes("Service checks ("), "service responses are for signed rehearsals only");
+  const sample = { state: "degraded", sample: 2, samples: 3, auto_rollback: true, at: "2026-12-21T11:12:07.000Z",
+    checks: [{ ...probe, service: "local/cart", environment: "staging", status: "FAILED_HEALTH", http: 503, at: "2026-12-21T11:12:06.000Z" }] };
+  const monitored = { ...rehearsed, phase_health: [probe, { ...probe, service: "local/cart", environment: "staging" }], monitoring: sample };
+  for (const view of [healthView(monitored), healthView(monitored, back)]) {
+    const words = text(view);
+    for (const piece of ["pricing in preview", "Latest monitoring sample", "Service failure", "Sample 2 of 3 requested",
+      "2026-12-21 11:12 UTC", "cart in staging", "HTTP 503", "Automatic rollback was allowed"]) ok(words.includes(piece), words);
+  }
+  ok(!/recovered|rolled back|Put live|Take back/.test(text(healthView(monitored))), "permission alone never confirms recovery");
+  const examples = (state: string, status: string, reads: number) => ({
+    ...monitored, data: { ...rehearsed.data, release_sha256: "af".repeat(32) },
+    phase_health: [{ ...probe, environment: "staging", service: "local/cart", customer: { status: "passed", reads: 4 } }],
+    monitoring: { ...sample, state, checks: [{ ...sample.checks[0], status: "healthy", http: 200, customer: { status, reads } }] },
+  });
+  const different = examples("degraded", "failed", 4), incomplete = examples("held", "unknown", 0);
+  for (const words of [text(healthView(different)), text(healthView(different, back))]) {
+    ok(words.includes("Customer examples passed") && words.includes("Customer examples failed") && words.includes("4 reads") &&
+      words.includes("Service health passed") && !/Service failure|Put live|Take back/.test(words), words);
+  }
+  const heldExamples = text(healthView(incomplete));
+  ok(heldExamples.includes("Check held") && heldExamples.includes("Customer examples unconfirmed") && heldExamples.includes("0 reads"), heldExamples);
+  eq([pm.moveResult(different)[0], pm.moveResult(incomplete)[0]], ["Rehearsal issue", "Rehearsal check held"], "customer results reach the work list");
+  for (const status of ["failed", "unknown"]) ok(!healthView(examples("healthy", status, 4)).includes("Latest monitoring sample"), "customer issues cannot appear healthy");
+  const noProbes = text(healthView({ ...monitored, monitoring: { ...sample, state: "held", checks: [], auto_rollback: false } }));
+  ok(noProbes.includes("Check held") && noProbes.includes("No service responses were recorded."), noProbes);
+  for (const p of [{ ...monitored, trusted: false }, ...[{ ok: false }, { reverse: true }, { rehearsal: false }, { end: "started" }]
+    .map(change => ({ ...monitored, data: { ...monitored.data, ...change } }))])
+    ok(!healthView(p).includes("Latest monitoring sample"), "only a signed successful rehearsal has monitoring");
   const outcomes = (p: typeof rehearsed, canDecide = true) => text(draw(pm.ChangeView, {
     repo: "acme/app", c: pm.changesOf([{ ...p, effects_required: true }])[0], canDecide, onDone: () => {} }));
   const checking = outcomes(rehearsed);
   ok(checking.includes("Checking the application report") && !/Put live|Take back|Approve/.test(checking), "a read-only check for a trusted rehearsal");
   ok(outcomes(rehearsed, false).includes("local owner"), "reader cannot refresh");
+  const review = (result: object) => text(draw(pm.CustomerOutcomeResult, { result, onRefresh: () => {} }));
+  const pendingPair = { environment: "staging", move: rehearsed.id, state: "waiting", plan_passed: false,
+    matched_operations: true, intake_pinned: true, outcome_pinned: true, checked_at: "2026-12-21T11:15:00.000Z" };
+  const waiting = review(pendingPair);
+  ok(waiting.includes("Waiting for current sender and receiver reports") && waiting.includes("expected results and signer identities before rollout") &&
+    !/signatures verified|Expected results matched/.test(waiting), waiting);
+  const counts = { expected: 2, settled: 2, pending: 0, failed: 0, duplicate: 0, unknown: 0 };
+  const reportAtCheck = { state: "observed_clear", reports_verified: true, observed_at: "2026-12-21T11:11:55.000Z", totals: counts };
+  const unresolved = { ...reportAtCheck, state: "outstanding", totals: { ...counts, settled: 1, failed: 1 } };
+  const serviceOk = [{ ...sample.checks[0], status: "healthy", http: 200 }];
+  const atCheck = (outcome: object, change = {}) => ({ ...monitored, effects_required: true,
+    monitoring: { ...sample, checks: serviceOk, auto_rollback: false, outcome, ...change } });
+  const historical = atCheck(unresolved);
+  eq([pm.moveResult(historical)[0], pm.moveResult(historical, true)[0], pm.moveResult(atCheck(reportAtCheck, { state: "healthy" }))[0],
+    pm.moveResult(atCheck({ state: "waiting" }, { state: "held" }))[0], pm.moveResult({ ...historical, trusted: false })[0]],
+    ["Rehearsal issue", "Rehearsal", "Rehearsal", "Rehearsal check held", "Unverified record"],
+    "the work list surfaces later failures without rewriting history or trusting unsigned results");
+  for (const history of [text(healthView(historical)), text(healthView(historical, back))]) {
+    for (const piece of ["Unresolved outcomes", "1 of 2 customer operations settled, 1 failed", "Both report signatures were verified",
+      "2026-12-21 11:11 UTC", "2026-12-21 11:12 UTC", "Automatic rollback was off"]) ok(history.includes(piece), history);
+    ok(!/Service failure|Checks passed|Put live|Take back/.test(history), "unsettled customer results do not imply a service failure or grant authority");
+  }
+  const healthySample = text(healthView(atCheck(reportAtCheck, { state: "healthy" })));
+  ok(healthySample.includes("Checks passed") && healthySample.includes("2 of 2 customer operations settled, 0 failed"), healthySample);
+  const both = text(healthView(atCheck(unresolved, { checks: sample.checks })));
+  ok(both.includes("Service failure and unresolved outcomes"), both);
+  const waitingSample = text(healthView(atCheck({ state: "waiting" }, { state: "held" })));
+  ok(waitingSample.includes("Signed customer reports were unconfirmed") && !waitingSample.includes("signatures were verified"), waitingSample);
+  for (const item of [atCheck(unresolved, { state: "healthy" }), atCheck(reportAtCheck), atCheck(unresolved, { auto_rollback: true }),
+    atCheck({ ...unresolved, reports_verified: undefined }), atCheck({ ...unresolved, observed_at: "2026-12-21T11:14:00.000Z" })])
+    ok(!healthView(item).includes("Latest monitoring sample"), "inconsistent monitoring results stay hidden");
+  const matched = { ...pendingPair, state: "observed_clear", plan_passed: true, reports_verified: true, totals: counts,
+    observed_at: "2026-12-21T11:14:58.000Z", expires_at: "2026-12-21T11:15:58.000Z" };
+  const resolved = review(matched), planHeld = review({ ...matched, plan_passed: false });
+  for (const words of ["Expected results matched", "Sender and receiver signatures verified", "No deployment authorized",
+    "Different signing keys can belong to the same organization", "No requests are retried"]) ok(resolved.includes(words), resolved);
+  ok(planHeld.includes("Local plan still on hold") && planHeld.includes("Both reports match the expected results."), planHeld);
+  const wrong = review({ ...matched, state: "outstanding", plan_passed: false, totals: { ...counts, settled: 1, failed: 1 } });
+  ok(wrong.includes("1 unresolved") && wrong.includes("1 failed") && wrong.includes("signatures verified") &&
+    wrong.includes("wrong result counts as a failure") && !wrong.includes("Expected results matched"), wrong);
+  const idsOnly = review({ ...matched, outcome_pinned: undefined, reports_verified: undefined });
+  ok(idsOnly.includes("Operation IDs matched") && !idsOnly.includes("signatures verified"), idsOnly);
+  for (const malformed of [{ ...pendingPair, reports_verified: true }, { ...pendingPair, plan_passed: true },
+    ...[{ outcome_pinned: undefined }, { intake_pinned: undefined }, { matched_operations: undefined }, { reports_verified: undefined },
+      { state: "unknown" }, { totals: { ...counts, failed: 1 } }].map(change => ({ ...matched, ...change }))])
+    ok(review(malformed).includes("Outcome unconfirmed"), "invalid reports cannot confirm outcomes");
   for (const item of [simulated, outcomes({ ...rehearsed, trusted: false }), outcomes({ ...rehearsed, data: { ...rehearsed.data, rehearsal: false } })])
     ok(!item.includes("Customer outcomes"), "old, unsigned and real moves have no rehearsal report");
   const stoppedSimulation = pm.stoppedAt({ ...partial, data: { ...partial.data, rehearsal: true } });
@@ -869,7 +955,15 @@ await leg("1016 changes: a change across repositories is one card with its order
   eq([pm.placesFor(two, "back"), pm.firstPlace(two, "back"), pm.placesFor(two, "live").length], [[{ target: "web", environment: "preview" }], { target: "web", environment: "preview" }, 6], "a take-back names the target that holds it");
   // it goes on without the page, and a cut leaves how far it got
   const go = (running: boolean) => P("p8", "2026-12-21T16:00:00Z", "staging", { ok: false, going: true, running, moved: [row("api", "accepted")] });
-  eq([pm.stoppedAt(go(true)), lead(go(true)), pm.stoppedAt(go(false)), lead(go(false))], ["It is moving now: 1 of 3 steps is there.", { lead: null, other: null }, "It was cut off before it ended: 1 of 3 steps is there, and what web holds is not known. Nothing was taken back by itself.", { lead: "live", other: "back" }], "moving, and cut off");
+  eq([pm.stoppedAt(go(true)), lead(go(true)), pm.stoppedAt(go(false)), lead(go(false))], ["Deployment in progress. 1 of 3 steps accepted.", { lead: null, other: null }, "Deployment interrupted. 1 of 3 steps accepted. Check web and the current state of each service before retrying.", { lead: "live", other: "back" }], "moving, and cut off");
+  const cut = P("cut", live.at, "staging", { reverse: true, ok: false, going: true, back: [row("worker", "rolled back")] });
+  const recovering = P("recovering", live.at, "staging", { ok: false, going: true, moved: [row("api", "accepted"), row("web", "failed")], back: [row("api", "rolled back")] });
+  eq(pm.stepsOf(cut).map((x: any) => x.end), ["rolled back", "unconfirmed", "unconfirmed"], "absence of a result cannot prove the step never ran");
+  eq(pm.stepsOf(partial).at(-1).end, "not reached", "an explicit skipped step stays distinct");
+  eq(pm.stoppedAt(cut), "Rollback interrupted. 1 of 3 steps rolled back. Check web and the current state of each service before retrying.", "an interrupted reversal keeps its confirmed progress");
+  eq(pm.stoppedAt(recovering), "Automatic rollback interrupted. 1 step rolled back. Check the current state of each service before retrying.", "a reversed service is not reported as still deployed");
+  const simulatedCut = pm.stoppedAt({ ...cut, data: { ...cut.data, rehearsal: true } });
+  ok(simulatedCut.includes("1 of 3 steps reversed in simulation") && simulatedCut.includes("does not confirm a deployment"), "rehearsal reversal counts stay separate from deployments");
   eq([lead(live), lead(live, back), lead(held), lead(live, P("p5", "2026-12-21T13:00:00Z", "staging", { reverse: true, ok: false, back: [row("worker", "rolled back"), row("web", "failed"), row("api", "not reached")] }))], [{ lead: "back", other: "live" }, { lead: "live", other: null }, { lead: "live", other: null }, { lead: "back", other: "live" }], "which button leads");
   const repo = (history: unknown[], programs: unknown[]) => ({ repo: "github.com/acme/web", environments: [], history, programs });
   const on = { tab: "deploys", err: null, onRetry: () => undefined };
@@ -888,6 +982,9 @@ await leg("1016 changes: a change across repositories is one card with its order
   ok(scoped.includes("#live/history?repo=acme%2Fweb"), "switching tabs keeps the repository filter");
   const selected = "move:github.com/acme/web|p4";
   const sameId = { ...repo([], [alternate]), repo: "github.com/demo/web" };
+  const rehearsal = { ...undo, environment: "production", phase_health: [
+    { service: "local/cart", environment: "production", status: "healthy", http: 200, attempts: 1, at: undo.at }] };
+  ok(recorded([repo([], [rehearsal])], selected).includes("cart in production rehearsal"), "a successful simulation cannot read as live production");
   const read = recorded([sameId, repo([], [forward, undo])], selected);
   for (const w of ["1 worker Simulated rollback", "2 web Simulated rollback", "Merged release", "d".repeat(64), "c".repeat(64), "It does not confirm a deployment."]) ok(read.includes(w), `history lacks ${w}: ${read.slice(-300)}`);
   ok(!/Put live|Take back|Who decides this/.test(read) && !read.includes("e".repeat(64)), "read only, no other repository's evidence");
@@ -926,8 +1023,10 @@ await leg("1016 changes: a change across repositories is one card with its order
   const said2 = text(draw(pm.Answer, { a: { ok: false, error: "It stopped.", move: failed, command: null }, titles: names.titles }));
   ok(said2.includes("caller : did not pass, and its new build is not there") && said2.includes("shop : live") && !said2.includes("waiting for a yes"), `the answer: ${said2}`);
   const log = join(T, "move.log");
-  writeFileSync(log, `${JSON.stringify({ ...failed, order: [".", "caller", "home~contract"] })}\n`);
-  eq((moveEnd({ log, exit: 1, signal: null, command: "c", cwd: "/work/shop" }) as any).error, "The change did not go through: shop accepted, caller did not pass, and its new build is not there.", "the sentence of a move that failed");
+  writeFileSync(log, `${JSON.stringify({ ...failed, order: [".", "caller", "home~contract"], phase_health: [probe] })}\n`);
+  const reply = moveEnd({ log, exit: 1, signal: null, command: "c", cwd: "/work/shop" }) as any;
+  eq(reply.error, "The change did not go through: shop accepted, caller did not pass, and its new build is not there.", "the sentence of a move that failed");
+  ok(!("phase_health" in reply.move), "the CLI log cannot supply trusted service responses");
 });
 
 await leg("974 plan: the plan of a waiting goal is lines to change or drop, a time left and one Go; each state has its own sentence; nothing is drawn when nothing waits", async () => {
@@ -1058,7 +1157,8 @@ await leg("a red or running host check is said first, and the change is not offe
   const card = async (red: string[], at = Date.now()) => { checkReads.set(url, { red, running: [], at }); forgetFacts(h.db); return (await waitsOn(h)).cards[0]; };
   const held = await card(["build"]), open = held.actions.find((x: any) => x.id === "open_pr");
   eq([open?.label, held.short, held.actions.some((x: any) => x.id === "merge_one")], ["Review the change", "A check is red: build. Do not merge yet.", false], "the card");
-  eq((await card([])).actions.find((x: any) => x.id === "open_pr")?.label, "Review and merge", "green");
+  const green = await card([]);
+  eq([green.actions.find((x: any) => x.id === "open_pr")?.label, green.actions.some((x: any) => x.id === "merge_one")], ["Review and merge", false], "a green host check without a local receipt only links to the change");
   checkReads.set(url, { red: ["build"], running: [], at: now - 11 * 60_000 });
   eq(checksHeld(url), null, "an old read says nothing");
   checkReads.set(url, { red: ["build"], running: [], at: Date.now() });

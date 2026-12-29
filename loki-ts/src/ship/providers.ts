@@ -64,6 +64,8 @@ export function provenanceRoot(dir: string, type: string): string {
 // ---------- the interfaces of the deploy step ----------
 
 export interface DeployRequest {
+  /** Installation to replace. A guarded provider must compare both values at the write. */
+  expectedDeployment?: { commit: string; deploy: string };
   rehearsalGuard?: () => boolean; // recheck the local owner after any simulated provider delay
   id: string; // the deploy's own id, so a watched pipeline run can be told from any other
   repoDir: string;
@@ -91,6 +93,10 @@ export interface DeployPlan { ok: boolean; changes: string[]; note: string; unsu
 export interface DeployProvider {
   name: string;
   rehearsal: boolean; // true: nothing left this machine, and every record says so
+  /** A rollback can refuse a different owner at mutation time. */
+  guardedRollback?(target: TargetSpec): boolean;
+  /** Read-only check of the active installation against commit and id. */
+  owns?(r: DeployRequest): Promise<boolean>;
   deploy(r: DeployRequest): Promise<DeployResult>;
   /** Puts an earlier commit back. */
   rollback(r: DeployRequest): Promise<DeployResult>;

@@ -57,7 +57,7 @@ interface Door { adapter: string; mode: "socket" | "signed"; signing_ref: string
 const RULE = "Loki answers only in public channels and only a matched person, and starts work only when that person may start work here and then replies yes in the thread. It merges only a change that is VERIFIED with every line shown, for the commit it checked, when that person replies yes. It takes an answer to its own question in a thread only from a matched person who may answer on this Hub.";
 const CLIP = 4000;
 export const MERGE = /^merge\s+([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(\d+)\s*$/i;
-const KEPT_MERGE = /^merge (\S+)#(\d+) @([0-9a-f]{40})$/;
+const KEPT_MERGE = /^merge (\S+)#(\d+) @([0-9a-f]{40}) ([0-9a-f]{64})$/;
 const NO_PULL = "The Hub knows no pull request of this change in this repository.";
 /** A person's answer to the question Loki asked in a thread. */
 export const ANSWER = /^answer\b[:,]?\s+([\s\S]+)$/i;
@@ -293,7 +293,7 @@ export function mount(ctx: RouteCtx): void {
     const shown = offer.shown.replace(change, `${repo}#${number}`);
     const posted = await say(a, m, id, `${shown}\nReply yes in this thread to merge. Only you can say yes.`);
     // only a merge whose offer the person could read waits for a yes
-    if (posted) sql().query("update chat_lines set kind = 'merge', text = ?, work = ? where id = ? and org_id = ?").run(`merge ${repo}#${number} @${offer.head}`, change, id, org());
+    if (posted) sql().query("update chat_lines set kind = 'merge', text = ?, work = ? where id = ? and org_id = ?").run(`merge ${repo}#${number} @${offer.head} ${offer.receipt}`, change, id, org());
   };
   const mergePlanned = async (a: ChatAdapter, m: ChatMention, id: string, waiting: Line, kept: RegExpExecArray): Promise<void> => {
     const no = mayNotMerge();
@@ -302,7 +302,7 @@ export function mount(ctx: RouteCtx): void {
     const repo = kept[1]!, change = ownRepo(repo) ? changeOf(repo, kept[2]!) : null, by = signsAs();
     if (!change) { await refuseMerge(a, m, id, "no_pull", NO_PULL); return; }
     if (by === null) { await refuseMerge(a, m, id, "name_unusable", "Your sign-in name cannot be written in the signed record, so nothing was done. Ask an administrator for a name of letters, digits, spaces and . _ @ + -"); return; }
-    const r = await mergeDoor(ctx).arm({ change, head: kept[3]!, shown: "" }, repo, org(), by);
+    const r = await mergeDoor(ctx).arm({ change, head: kept[3]!, receipt: kept[4]!, shown: "" }, repo, org(), by);
     if (!r.ok) { await refuseMerge(a, m, id, r.code ?? "refused", r.say); return; }
     act("merge", waiting.id, "armed", waiting.trace_id, change);
     await say(a, m, id, `${r.say}${askedOn(waiting, m)}`);

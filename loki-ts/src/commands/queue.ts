@@ -15,7 +15,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSy
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
-import { processStartTime } from "../util/run_pid.ts";
+import { pidGone, processStartTime } from "../util/run_pid.ts";
 import { rawHostId, takeLockFile } from "../util/outbox.ts";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
@@ -1650,7 +1650,7 @@ const ANSI_RE = /\x1b\[[0-9;]*m/g;
  *  back. Null when taken, else who holds it. */
 export const LOCK_TTL_MS = 10 * 60_000;
 const LOCK_GRACE_MS = 5_000;
-type LockRead = { text: string; rec: { pid?: unknown; start?: unknown; host?: unknown; id?: unknown; at?: unknown } | null; mtimeMs: number; link: boolean };
+type LockRead = { text: string; rec: { pid?: unknown; start?: unknown; zone?: unknown; host?: unknown; id?: unknown; at?: unknown } | null; mtimeMs: number; link: boolean };
 function readLock(p: string): LockRead | null {
   try {
     const st = lstatSync(p);
@@ -1666,17 +1666,24 @@ function lockHolder(l: LockRead, now: number, startOf: (pid: number) => string |
   const age = Math.round((now - l.mtimeMs) / 1000);
   if (l.link) return { stale: true, who: "a symlink" };
   const r = l.rec;
-  if (!r || typeof r.pid !== "number" || typeof r.host !== "string") return { stale: now - l.mtimeMs > LOCK_GRACE_MS, who: `an unreadable lock file (${age} s old; taken over after ${LOCK_GRACE_MS / 1000} s)` };
+  if (!r || typeof r.pid !== "number" || !Number.isSafeInteger(r.pid) || r.pid < 1 || r.pid > 0x7fffffff || typeof r.host !== "string") return { stale: now - l.mtimeMs > LOCK_GRACE_MS, who: `an unreadable lock file (${age} s old; taken over after ${LOCK_GRACE_MS / 1000} s)` };
   const who = `pid ${r.pid} on ${r.host.split("/")[0]} (last refreshed ${age} s ago)`;
   if (r.host !== rawHostId()) return { stale: now - l.mtimeMs > LOCK_TTL_MS, who };
   const start = startOf(r.pid);
-  return { stale: start === null || start !== r.start, who };
+  // A restricted worker may be unable to read either start time. Only a
+  // confirmed exit or two different known start times free a local checkout.
+  // Old locks used the writer's local clock, so their timestamps cannot
+  // establish reuse when another worker runs in a different time zone.
+  if (r.zone !== "UTC" || !start || typeof r.start !== "string" || !r.start || r.start === "unknown") {
+    return { stale: pidGone(r.pid), who: `${who} (start time cannot be compared)` };
+  }
+  return { stale: start !== r.start, who };
 }
-export function takeCheckoutLock(lokiDir: string, id: string, now: Date = new Date(), startOf: (pid: number) => string | null = processStartTime): string | null {
+export function takeCheckoutLock(lokiDir: string, id: string, now: Date = new Date(), startOf: (pid: number) => string | null = pid => processStartTime(pid, "UTC")): string | null {
   const p = join(lokiDir, "queue-work.lock");
   try { mkdirSync(lokiDir, { recursive: true }); } catch (e) { return `cannot write ${p}: ${e instanceof Error ? e.message : String(e)}`; }
   const r = takeLockFile(p, {
-    tries: 3, token: () => JSON.stringify({ pid: process.pid, start: startOf(process.pid), host: rawHostId(), id, at: now.toISOString() }) + "\n",
+    tries: 3, token: () => JSON.stringify({ pid: process.pid, start: startOf(process.pid), zone: "UTC", host: rawHostId(), id, at: now.toISOString() }) + "\n",
     tmpPath: () => `${p}.${id}.tmp`, asidePath: () => `${p}.stale.${id}`, read: readLock, judge: (l) => lockHolder(l, now.getTime(), startOf), readText: lockText,
   });
   if (r.taken) return null;

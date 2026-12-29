@@ -1,59 +1,121 @@
-// Kubernetes as the open default deploy target: it runs anywhere kubectl reaches a cluster. A deploy sets the image of one deployment to the commit's image and
-// waits for the rollout; a rollback sets the image of the earlier commit. The kubectl calls run through the secrets step (runStep) with the deploy step's
-// values only, so a kubeconfig or token is read from the broker and never from the person's environment.
+// The installation ID travels with the Pod template so even a second rollout of the same image has its own identity.
+// kubectl runs through runStep with just the deploy step's secrets. Never include a cluster document or error in an audit note.
 import { runStep } from "../secrets.ts";
 import type { DeployPlan, DeployProvider, DeployRequest, DeployResult } from "../providers.ts";
 
 const ROLLOUT_S = 300;
-const line = (s: string): string => s.trim().split("\n")[0]!.slice(0, 200);
+const ID = "autonomi.dev/deployment-id", UID = "autonomi.dev/deployment-uid";
+const hasText = (v: unknown): v is string => typeof v === "string" && !!v.trim();
 
-async function setImage(r: DeployRequest, going: string): Promise<DeployResult> {
-  const no = (note: string, more: Partial<DeployResult> = {}): DeployResult => ({ ok: false, ref: null, url: null, note, ...more });
+function destination(r: DeployRequest) {
   const k = r.target.kubernetes;
-  if (!k) return no(`target ${r.target.name} names no kubernetes block (namespace, deployment, image) in .loki/policies.json`);
-  if (!k.image.includes("{commit}")) return no(`the image of target ${r.target.name} does not hold {commit}, so this build has no image of its own`);
+  if (!k) return { problem: `target ${r.target.name} names no kubernetes block (namespace, deployment, image) in .loki/policies.json` };
+  if (!k.image.includes("{commit}")) return { problem: `the image of target ${r.target.name} does not hold {commit}, so this build has no image of its own` };
   const here = (s: string): string => s.replaceAll("{environment}", r.environment);
-  const image = here(k.image).replaceAll("{commit}", r.commit);
-  const deployment = here(k.deployment);
-  const namespace = here(k.namespace);
-  const base = ["kubectl", ...(k.context ? ["--context", here(k.context)] : []), "-n", namespace];
-  const seconds = k.rollout_s ?? ROLLOUT_S;
-  const run = (argv: string[], timeoutMs: number) => runStep(argv, { cwd: r.repoDir, secrets: r.secrets, timeoutMs, env: r.env });
-  const set = await run([...base, "set", "image", `deployment/${deployment}`, `${k.container ? here(k.container) : deployment}=${image}`], 60_000);
-  if (set.code !== 0) return no(`kubectl could not set the image: ${line(set.stderr || set.stdout) || `exit ${set.code}`}`, { exit: set.code });
-  const seen = await run([...base, "rollout", "status", `deployment/${deployment}`, `--timeout=${seconds}s`], (seconds + 30) * 1000);
-  if (seen.code !== 0) return no(`the image was set and the rollout did not finish: ${line(seen.stderr || seen.stdout) || `exit ${seen.code}`}. What the cluster did is not known`, { exit: seen.code, unsure: true });
-  return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${going} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${deployment} rolled out in ${namespace}`, exit: 0 };
-}
-
-/** What a deploy would change: the image it would set on which deployment in which namespace, and the image there now when kubectl can read it. Reads only. */
-async function planImage(r: DeployRequest): Promise<DeployPlan> {
-  const k = r.target.kubernetes;
-  if (!k) return { ok: false, changes: [], note: `target ${r.target.name} names no kubernetes block (namespace, deployment, image) in .loki/policies.json` };
-  if (!k.image.includes("{commit}")) return { ok: false, changes: [], note: `the image of target ${r.target.name} does not hold {commit}, so this build has no image of its own` };
-  const here = (s: string): string => s.replaceAll("{environment}", r.environment);
-  const image = here(k.image).replaceAll("{commit}", r.commit);
+  const image = (commit: string): string => here(k.image).replaceAll("{commit}", commit);
   const deployment = here(k.deployment), namespace = here(k.namespace), container = k.container ? here(k.container) : deployment;
   const base = ["kubectl", ...(k.context ? ["--context", here(k.context)] : []), "-n", namespace];
-  const got = await runStep([...base, "get", "deployment", deployment, "-o", "json"], { cwd: r.repoDir, secrets: r.secrets, timeoutMs: 30_000, env: r.env });
-  if (got.code === 127) return { ok: false, changes: [], note: `kubectl did not start (${line(got.stderr) || "it is not on this machine"}), so nothing is known about the cluster and a deploy would not work either` };
-  let now: string | null = null;
-  if (got.code === 0) {
-    try {
-      const cs = (JSON.parse(got.stdout) as { spec?: { template?: { spec?: { containers?: { name: string; image: string }[] } } } }).spec?.template?.spec?.containers ?? [];
-      now = (cs.find((c) => c.name === container) ?? (cs.length === 1 ? cs[0] : undefined))?.image ?? null;
-    } catch { now = null; }
-  }
-  const where = `deployment ${deployment} in ${namespace}`;
-  if (now === image) return { ok: true, changes: [], note: `${where} already runs ${image}` };
-  const change = `set the image of ${where} to ${image}${now ? ` (it runs ${now} now)` : ""}`;
-  return { ok: true, changes: [change], note: now ? "read from the cluster; nothing was changed" : `the image there now could not be read (${line(got.stderr || got.stdout) || `kubectl exit ${got.code}`}); nothing was changed` };
+  const run = (argv: string[], timeoutMs: number) => runStep([...base, ...argv], { cwd: r.repoDir, secrets: r.secrets, timeoutMs, env: r.env });
+  return { deployment, namespace, container, image, run, seconds: k.rollout_s ?? ROLLOUT_S };
+}
+type Destination = Extract<ReturnType<typeof destination>, { deployment: string }>;
+
+interface Deployment {
+  kind: string;
+  metadata: { name: string; namespace: string; uid: string; resourceVersion: string; deletionTimestamp?: string; generation: number };
+  spec: {
+    paused?: boolean; replicas: number;
+    template: { metadata: { annotations?: Record<string, string> }; spec: { containers: { name: string; image: string }[] } };
+  };
+  status?: { observedGeneration: number; replicas: number; updatedReplicas: number; readyReplicas: number; availableReplicas: number; unavailableReplicas?: number };
+}
+
+async function readDeployment(d: Destination) {
+  const got = await d.run(["get", "deployment", d.deployment, "-o", "json"], 30_000);
+  const failed = { code: got.code, current: null };
+  if (got.code !== 0) return failed;
+  try {
+    const { kind, metadata: m, spec, status } = JSON.parse(got.stdout) as Deployment;
+    if (kind !== "Deployment" || m.name !== d.deployment || m.namespace !== d.namespace || m.deletionTimestamp ||
+        !hasText(m.uid) || !hasText(m.resourceVersion) || spec.paused) return failed;
+    const cs = spec.template.spec.containers, tags = spec.template.metadata.annotations;
+    if (!Array.isArray(cs) || cs.filter((c) => c.name === d.container).length !== 1) return failed;
+    const index = cs.findIndex((c) => c.name === d.container), image = cs[index]!.image;
+    if (!hasText(image) || (tags != null && (typeof tags !== "object" || Array.isArray(tags)))) return failed;
+    // rollout status can follow a replacement rollout. Read the fully observed generation and all replicas together.
+    const n = spec.replicas;
+    const healthy = Number.isSafeInteger(m.generation) && m.generation > 0 && status?.observedGeneration === m.generation &&
+      Number.isSafeInteger(n) && n > 0 && status.replicas === n && status.updatedReplicas === n &&
+      status.readyReplicas === n && status.availableReplicas === n && (status.unavailableReplicas ?? 0) === 0;
+    return { code: got.code, current: { uid: m.uid, version: m.resourceVersion, index, image, tags, healthy } };
+  } catch { return failed; }
+}
+type Current = NonNullable<Awaited<ReturnType<typeof readDeployment>>["current"]>;
+
+function installed(c: Current, d: Destination, commit: string, id: string): boolean {
+  return hasText(commit) && hasText(id) && c.image === d.image(commit) && c.tags?.[ID] === id && c.tags[UID] === c.uid;
+}
+
+async function owns(r: DeployRequest): Promise<boolean> {
+  const d = destination(r);
+  if (d.problem !== undefined) return false;
+  const { current } = await readDeployment(d);
+  return !!current?.healthy && installed(current, d, r.commit, r.id);
+}
+
+async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResult> {
+  const no = (note: string, more: Partial<DeployResult> = {}): DeployResult => ({ ok: false, ref: null, url: null, note, ...more });
+  const d = destination(r);
+  if (d.problem !== undefined) return no(d.problem);
+  if (!hasText(r.id) || !hasText(r.commit)) return no("A Kubernetes rollout needs a commit and deployment ID.");
+  const expected = r.expectedDeployment;
+  if (rollback && !expected) return no("A Kubernetes rollback needs the current commit and deployment ID.");
+  const { current: was, code } = await readDeployment(d);
+  if (!was) return no("kubectl could not identify the active Deployment and named container. Nothing was changed.", code ? { exit: code } : {});
+  if (expected && !installed(was, d, expected.commit, expected.deploy)) return no("The Kubernetes installation changed. Reconcile it before trying again.");
+
+  // Test and write on the API server in a single request. Never retry against a new resourceVersion without a fresh decision.
+  const container = `/spec/template/spec/containers/${was.index}`, tags = "/spec/template/metadata/annotations";
+  const idPath = tags + "/" + ID.replace("/", "~1"), uidPath = tags + "/" + UID.replace("/", "~1");
+  const test = (path: string, value: string) => ({ op: "test", path, value });
+  const patch = [
+    test("/metadata/uid", was.uid), test("/metadata/resourceVersion", was.version),
+    test(container + "/name", d.container), test(container + "/image", was.image),
+    ...(expected ? [test(idPath, expected.deploy), test(uidPath, was.uid)] : []),
+    { op: "replace", path: container + "/image", value: d.image(r.commit) },
+    ...(was.tags ? [] : [{ op: "add", path: tags, value: {} }]),
+    { op: "add", path: idPath, value: r.id }, { op: "add", path: uidPath, value: was.uid },
+  ];
+  const resource = `deployment/${d.deployment}`;
+  const set = await d.run(["patch", resource, "--type=json", "-p", JSON.stringify(patch)], 60_000);
+  if (set.code !== 0) return no("kubectl could not confirm the conditional update. Check the active installation before trying again.", { exit: set.code, unsure: true });
+  const seen = await d.run(["rollout", "status", resource, `--timeout=${d.seconds}s`], (d.seconds + 30) * 1000);
+  if (seen.code !== 0) return no("The update was sent but kubectl did not confirm the rollout.", { exit: seen.code, unsure: true });
+  const { current } = await readDeployment(d);
+  if (!current?.healthy || current.uid !== was.uid || !installed(current, d, r.commit, r.id))
+    return no("The active Deployment does not confirm this rollout. Check the installation and replica health.", { unsure: true });
+  return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${rollback ? "went back to" : "rolled out"} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${d.deployment} rolled out in ${d.namespace}`, exit: 0 };
+}
+
+/** Read only. A new installation ID rolls the Pod template even if the image is unchanged. */
+async function planImage(r: DeployRequest): Promise<DeployPlan> {
+  const d = destination(r);
+  if (d.problem !== undefined) return { ok: false, changes: [], note: d.problem };
+  const { current, code } = await readDeployment(d);
+  if (code === 127) return { ok: false, changes: [], note: "kubectl did not start, so nothing is known about the cluster and a deploy would not work either" };
+  const where = `deployment ${d.deployment} in ${d.namespace}`, image = d.image(r.commit);
+  if (current && installed(current, d, r.commit, r.id)) return { ok: true, changes: [], note: `${where} already has this installation of ${image}` };
+  const change = current?.image === image ? `roll out ${where} with a new deployment ID for ${image}` :
+    `set the image of ${where} to ${image}${current ? ` (it runs ${current.image} now)` : ""} and record the deployment ID`;
+  return { ok: true, changes: [change], note: current ? "read from the cluster; nothing was changed" : "the image there now could not be read; nothing was changed" };
 }
 
 export const kubernetesDeploy: DeployProvider = {
   name: "kubernetes",
   rehearsal: false,
-  deploy: (r) => setImage(r, "rolled out"),
-  rollback: (r) => setImage(r, "went back to"),
+  guardedRollback: () => true,
+  owns,
+  deploy: (r) => setImage(r, false),
+  rollback: (r) => setImage(r, true),
   plan: planImage,
 };

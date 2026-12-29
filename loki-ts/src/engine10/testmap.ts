@@ -87,14 +87,21 @@ export function pytestImportable(root: string): boolean {
   const py = pytestPython(root); if (py === "python") return true;
   try { return spawnSync(py, ["-c", "import pytest"], { cwd: root, timeout: 15_000, stdio: "ignore" }).status === 0; } catch { return true; }
 }
-/** The old-test proof is limited to source changes after a full run in this
- * root crate. A display name alone cannot distinguish a filtered invocation. */
+const cargoIntegration = /^tests\/[A-Za-z0-9_][A-Za-z0-9_-]*\.rs$/;
 export const cargoSourceOnly = (paths: readonly string[]): boolean => paths.length > 0 && paths.every((f) => /^src\/.*\.rs$/.test(f));
+/** Source changes may also add ordinary integration targets. Verify checks
+ * the worktree against base, then seal checks the exact committed objects. */
+export const CARGO_TARGET_LIMIT = 8;
+export function cargoTargets(paths: readonly string[]): string[] | null {
+  const tests = paths.filter((f) => cargoIntegration.test(f));
+  return tests.length <= CARGO_TARGET_LIMIT && cargoSourceOnly(paths.filter((f) => !cargoIntegration.test(f))) ? tests : null;
+}
+/** A display name alone cannot distinguish a filtered invocation. */
 export function rootCargoPassed(c: { name?: unknown; result?: unknown; cwd?: unknown; argv?: unknown; sk?: unknown }, target?: string): boolean {
   const argv = c.argv;
   if (c.result !== "pass" || c.cwd !== "." || !Array.isArray(argv) || argv[0] !== "cargo" || argv[1] !== "test") return false;
   if (!target) return c.name === "full suite: cargo" && argv.length === 2;
-  return /^tests\/[A-Za-z0-9_][A-Za-z0-9_-]*\.rs$/.test(target) && c.name === "cargo:" + target &&
+  return cargoIntegration.test(target) && c.name === "cargo:" + target &&
     c.sk === 0 && argv.length === 4 && argv[2] === "--test" && argv[3] === basename(target, ".rs");
 }
 /** An ordinary single crate can compare an integration test by exact target
@@ -150,7 +157,7 @@ export function buildTestMap(root: string, options: { cargoProof?: boolean } = {
     if (jsRunner) { tests.push({ runner: jsRunner, path: rel }); testPackages[rel] = pkgRoot; }
     else if (pyUnittest && PY_TEST_RE.test(name)) { tests.push({ runner: "unittest", path: rel }); testPackages[rel] = pkgRoot; } // PYTEST-FALLBACK: the stdlib runner the repo's own tests use
     else if (PY_TEST_RE.test(name) && (scope.includes("pytest") || PYTEST_IMPORT_RE.test(readText(join(root, rel))))) { tests.push({ runner: "pytest", path: rel }); testPackages[rel] = pkgRoot; }
-    else if (cargoProof && pkgRoot === "." && scope.includes("cargo") && /^tests\/[A-Za-z0-9_][A-Za-z0-9_-]*\.rs$/.test(rel)) { tests.push({ runner: "cargo", path: rel }); testPackages[rel] = pkgRoot; }
+    else if (cargoProof && pkgRoot === "." && scope.includes("cargo") && cargoIntegration.test(rel)) { tests.push({ runner: "cargo", path: rel }); testPackages[rel] = pkgRoot; }
     else if (GO_TEST_RE.test(name) && scope.includes("go")) { tests.push({ runner: "go", path: rel }); testPackages[rel] = pkgRoot; }
     else if ((JAVA_TEST_RE.test(rel) || CS_TEST_RE.test(rel)) && (jr = (rel.endsWith(".cs") ? (["dotnet"] as const) : (["maven", "gradle", "javac"] as const)).find((r) => scope.includes(r)))) { tests.push({ runner: jr, path: rel }); testPackages[rel] = pkgRoot; } // R02: JUnit under the repo's build tool, C# under `dotnet test`
   }

@@ -5,6 +5,35 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.109.0 - Check customer results from pull request through rollout
+
+### Try delivery locally
+
+- Run `loki tour --delivery` to follow three changes through a simulated code host, local merges, preview, staging and recovery. See why an incorrect stock count holds staging even when the service returns HTTP 200. The production step shows a plan only.
+- On an existing delivery setup, review automatic local rehearsal in the Hub or with `loki deliver rehearsal --by NAME`. This separate permission covers future eligible single changes on a reviewed local target. Live production still requires a named approval.
+
+### Verify the change
+
+- Pin a pull request to its head and the current default branch tip with `loki verify-pr owner/repo#123 --json --expect-head SHA --expect-base SHA`. Loki checks both revisions again before returning the verdict.
+- Editors can call `loki_verify_pr` on writable MCP stdio connections outside agent seats. Check one pull request at a time for the checkout's origin, wait for the result or use an experimental MCP task. This requires GitHub access and Docker. The tool cannot post or authorize a merge.
+- Pull request checks follow individual test cases across the base, change and merged code. Missing passes, new skips and inconsistent reports can block verification even when a command exits successfully. Supported Jest and Vitest package scripts get a baseline comparison.
+- For Rust projects, Loki can compare individual cases in eligible Cargo integration tests, including newly added test targets.
+- Workspace planning finds additional callers through source imports. Before retiring an interface, check the caller migrations. Local compatibility rehearsals check intermediate versions in both directions, including unchanged services.
+
+### Check customer outcomes
+
+- Review customer examples in the Hub or with `loki journeys list`. Check up to 32 consecutive integer inputs against a threshold or linear rule. Local checks repeat each input in a different order. Rerun older single-pass checks before automatic merge.
+- Use `loki deploy program` with `--monitor` to follow a local preview or staging rehearsal. The Hub shows later service health and customer results separately from installation. Optional rollback requires repeated server errors on the same changed service.
+- For delayed effects such as orders, compare signed sender and receiver reports against the expected result of each operation. Monitoring these effects leaves automatic rollback off.
+- Hosted targets can use fresh signed observations from a configured journey monitor. Kubernetes checks the active installation before a conditional update. Pipeline workflows must enforce the same ownership check to support automatic rollback. Review [deployment and upgrade requirements](docs/DEPLOYMENT.md) before changing targets.
+
+### Review and recover in the Hub
+
+- Single, group and chat merge approvals follow the reviewed receipt, commit and destination. Queued changes need a trusted worker signature and matching run history. Delivery rechecks the merged commit before each promotion.
+- The Hub and `loki deliver status` explain delivery holds. Track a repair from the original change through its queue and worker states. The fix needs its own verification and delivery.
+- Retry a partial stop from Runners without expanding its scope. Issue takeovers and resumed runs recheck ownership before stopping a worker or opening a pull request.
+- Upgrade the CLI and all Hubs sharing a store together before using the new monitoring records and stop controls.
+
 ## v13.108.0 - A new overview and workstream in Loki Hub
 
 ### See what needs you

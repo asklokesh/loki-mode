@@ -2,7 +2,7 @@
 
 Loki Mode, by [Autonomi](https://www.autonomi.dev/), turns a spec or an issue into a verified pull request with a receipt you can check. This page covers installing it, a first run, and the options around it.
 
-**Version:** v13.108.0
+**Version:** v13.109.0
 
 For a first look without an account, [review an archive offline](#review-an-archive-offline). Before upgrading a delivery target, [check its rollback baseline](DEPLOYMENT.md#recover-after-an-upgrade-or-target-change).
 
@@ -53,7 +53,7 @@ Follow the [archive commands](DEPLOYMENT.md#check-an-extracted-archive) to compa
 
 The sample must return `VERIFIED` and exit 0. Keep `events.jsonl` beside the receipt. This checks a practice run with its bundled public key. For your own run, name the receipt and use a key you trust independently. Bare `loki verify` can check the current project instead. An intact signature can accompany a failed outcome. See [exit codes](exit-codes.md#loki-verify).
 
-The [store example](DEPLOYMENT.md#try-the-whole-flow-locally) uses disposable projects. Look for `"ok":true` and a final `complete` event with 18 health checks. Keep the output if you need it. Review [LICENSE](../LICENSE) and [COMMERCIAL-TERMS.md](../COMMERCIAL-TERMS.md) in the extracted package.
+The [store example](DEPLOYMENT.md#try-the-whole-flow-locally) uses disposable projects. Look for `"ok":true` and a final `complete` event with 45 health checks. Keep the output if you need it. Review [LICENSE](../LICENSE) and [COMMERCIAL-TERMS.md](../COMMERCIAL-TERMS.md) in the extracted package.
 
 ## Install
 

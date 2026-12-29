@@ -20,7 +20,7 @@ import { defectPinEdits, weakenExcuse } from "../../util/test_guard.ts";
 import { askedThroughCaller, changeNames, strayFunctions, WORD } from "../../util/proof_facts.ts";
  import { assertDeltaNotes } from "../../e10ext/assert_delta.ts"; import { failCount, failIds } from "../failures.ts";
 import { hangGuard, hangReason } from "../../runner/worker_proc.ts"; import { readEnvCardFile } from "../../util/stack_tools.ts"; import { affected, carriedChecks, reusedFrom, failedFirst, QUICK_ONLY_NOTE, QUICK_PRE_RED_LINE, quickPreRedReuse, roundScope, roundTests } from "../../e10ext/select.ts"; import { checkKey as verifyCheckKey, findCheck, saveCheck, type CheckRecord } from "../../util/check_result.ts"; import { dependentNotes, dependentTests } from "../../features/dependents.ts"; import { harnessLoad } from "../../runner/load_owner.ts";
-import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, buildTestMap, cargoSourceOnly, guessRunner, isTestFile, mochaTargets, rootCargoPassed } from "../testmap.ts"; import { coveredStem, isTestSidePath, withOldInsideTests } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, failureText, saysNoValue, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
+import { loadRepoMap, namedFiles } from "../sizing.ts"; import { avaTargets, buildTestMap, CARGO_TARGET_LIMIT, cargoTargets, guessRunner, isTestFile, mochaTargets, rootCargoPassed } from "../testmap.ts"; import { coveredStem, isTestSidePath, withOldInsideTests } from "../../util/test_file_text.ts"; import { unstartedSignature, comparableIds, errorsById, lineNamesChange, noiseOnlyErrors, changeLines, failedCount, sameErrors, sameFailures, failureText, saysNoValue, SILENT_IDS_NOTE, CHANGE_LINES_MAX, PER_FILE_CUT_BYTES } from "../failures.ts"; export { errorsById, sameErrors } from "../failures.ts";
 import { directCargoCases, invocation, namesRepoFile, codeText, OTHER_CODE_EXT, LINE_FALLBACK_COUNT, lineVerdict, UNMEASURED_REASON, failureLines, venvSkipNotes, goJsonStream, GO_JSON_KEEP, withoutStaleWall, failureExcerpt, EXCERPT_TOTAL_CAP, changedFiles, hiddenEdits, ignoreRuleChanges, classifyCheck, suiteTails, unmeasuredTail, corroboratePass, classifyRisk, mapPool, verifyJobs, diffFiles, markExecuted, recordRisk, plainTestEnv, stripAnsi, goRunner, hasExecutedProof, ran, skipped, summaryPassFailCount, SECURITY_SCAN, fileHashes, briefGroups, failureSignature } from "../../util/check_result.ts";
 import { WALL_COMPILE_REASON, wallOwnedFailure } from "../../util/wall_owned.ts"; import { isHoldoutCheck, recordHoldoutTriage, stageHoldout } from "../../util/holdout.ts";
 import { defaultBudgetsOn, cmdSilenceS, type ImplementExit, type RunContext, type RunnerName, type Stage, type StageResult, type TestRef, STAGE_BUDGETS } from "../types.ts";
@@ -727,6 +727,24 @@ export async function subtractBase(
     try { git(["worktree", "prune"]); } catch { /* best effort */ }
   }
   return out;
+}
+
+function cargoProofTargets(ctx: RunContext, changed: string[], wall: ReadonlySet<string>): TestRef[] {
+  const added = cargoTargets(changed);
+  if (!added) return [];
+  try {
+    if (added.length && safeGit(ctx.repoDir, ["ls-tree", "-z", ctx.baseSha, "--", ...added], { timeout: 5000 })) return [];
+    const targets = buildTestMap(ctx.repoDir, { cargoProof: true }).tests.filter((t) => t.runner === "cargo" && !wall.has(t.path));
+    const direct: TestRef[] = [];
+    for (const t of targets.sort((a, b) => Number(added.includes(b.path)) - Number(added.includes(a.path)))) {
+      const path = join(ctx.repoDir, t.path);
+      const st = lstatSync(path);
+      if (!st.isFile() || st.size > 200_000 || (added.includes(t.path) && (st.mode & 0o111))) continue;
+      if (directCargoCases(readFileSync(path, "utf8")).length) direct.push(t);
+      if (direct.length === CARGO_TARGET_LIMIT + added.length) break;
+    }
+    return added.every((f) => direct.some((t) => t.path === f)) ? direct : [];
+  } catch { return []; }
 }
 
 // ponytail: existence of our own selector script is a strong enough marker that repoDir IS the loki-mode repo; a build target repo will not carry it.
@@ -1516,18 +1534,11 @@ async function runVerify(ctx: RunContext, signal: AbortSignal, bt: BaseTree): Pr
         for (let i = attr.introducedChecks.length - 1; i >= 0; i--) if (attr.introducedChecks[i] === c.name) attr.introducedChecks.splice(i, 1);
         for (let i = notExcused.length - 1; i >= 0; i--) if (notExcused[i]!.startsWith(`not excused: ${c.name} (`)) notExcused.splice(i, 1);
       }
-      // A package success cannot identify one integration test. Only after
-      // the normal root command passed, run the existing targets by name
-      // through the same counted, time-limited and corroborated check path.
-      if (!signal.aborted && !tests.length && full.some((c) => rootCargoPassed(c)) && cargoSourceOnly(changed)) {
-        const direct: TestRef[] = [];
-        for (const t of buildTestMap(ctx.repoDir, { cargoProof: true }).tests) {
-          if (signal.aborted || direct.length === 8) break;
-          if (t.runner !== "cargo" || wallPaths.has(t.path)) continue;
-          try { if (directCargoCases(readFileSync(join(ctx.repoDir, t.path), "utf8")).length) direct.push(t); }
-          catch { /* An unreadable target cannot identify an existing case. */ }
-        }
-        if (direct.length) await runTests(direct);
+      // A package success cannot identify one integration test. After a
+      // complete root run compare eligible targets by name, additions first.
+      if (!signal.aborted && !tests.length && full.some((c) => rootCargoPassed(c))) {
+        const direct = cargoProofTargets(ctx, changed, wallPaths);
+        if (direct.length && !signal.aborted) await runTests(direct);
       }
       if (full.some((c) => c.result === "pass" || c.result === "fail")) { ranDeeper.push("full test command", "full suite"); risk = markExecuted(risk, ranDeeper); recordRisk(ctx.repoDir, risk); }
       // A full-suite failure whose every failing id is one a same-error base-red check or a Wall check already reports adds nothing a fix round could act on.

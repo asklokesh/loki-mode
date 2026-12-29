@@ -1,10 +1,11 @@
-// The Loki MCP server: 40 tools, 2 resources and 2 prompts, over stdio (the default) or loopback HTTP.
+// The Loki MCP server: 41 tools over stdio (40 over loopback HTTP), 2 resources and 2 prompts.
 // Built on the official MCP SDK's low-level Server so each tool keeps its own JSON schema and the one result contract (contract.ts) wraps every call.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { getVersion } from "../version.ts";
 import { agentSeated } from "../util/agent_identity.ts";
 import { type Args, ToolArgError, capResult, classifyException, errorPayload, inputSchemaOf, legacyErrorPayload, markUntrusted, maxResultBytes, parseArgs, type ResourceDef, type ToolDef } from "./contract.ts";
+import { pinnedPull, VERIFY_PR, verifyPullRequest } from "./tools_run.ts";
 import { allTools } from "./registry.ts";
 import { PROJECT_RESOURCES } from "./tools_project.ts";
 import { setCodeReadOnly } from "./tools_code.ts";
@@ -14,6 +15,8 @@ const INSTRUCTIONS = "Loki Mode autonomous agent orchestration";
 
 export interface ServerOptions {
   readOnly?: boolean;
+  /** HTTP builds a fresh server per request, so it cannot own a verification worker. */
+  stateless?: boolean;
   tools?: readonly ToolDef[];
   resources?: readonly ResourceDef[];
   /** serverInfo name and instructions; the language-server proxy is a second server with its own. */
@@ -126,27 +129,110 @@ export async function buildServer(opts: ServerOptions = {}): Promise<import("@mo
     setTelemetryOff(true);
     setCodeReadOnly(true);
   }
-  const tools = (opts.tools ?? allTools()).filter((t) => !ro || t.readOnly === true);
+  const tools = (opts.tools ?? allTools()).filter((t) => t.name === VERIFY_PR ? !ro && !opts.stateless : !ro || t.readOnly === true);
   const byName = new Map(tools.map((t) => [t.name, t]));
   const resources = opts.resources ?? PROJECT_RESOURCES;
   const prompts = opts.prompts !== false;
   const contract = opts.contract !== false;
-  const server = new Server({ name: opts.name ?? "loki-mode", version: getVersion() }, { capabilities: { tools: {}, ...(resources.length ? { resources: {} } : {}), ...(prompts ? { prompts: {} } : {}) }, instructions: opts.instructions ?? INSTRUCTIONS });
+  const { InMemoryTaskStore } = await import("@modelcontextprotocol/sdk/experimental/tasks/stores/in-memory.js");
+  // One store and one worker slot per writable stdio connection. Cancellation is terminal even
+  // while the verifier finishes the current step, stops its services and cleans its directory.
+  let active: { controller: AbortController; id?: string } | undefined;
+  const store = byName.has(VERIFY_PR) ? new class extends InMemoryTaskStore {
+    override async getTask(id: string, session?: string) {
+      const task = await super.getTask(id, session);
+      if (task && (task.status === "completed" || task.status === "failed")) task.statusMessage = task.status;
+      return task;
+    }
+    override async getTaskResult(id: string, session?: string) {
+      if ((await this.getTask(id, session))?.status === "cancelled")
+        return reply({ isError: true, text: errorPayload("cancelled", "Verification cancelled.") });
+      return super.getTaskResult(id, session);
+    }
+    override async updateTaskStatus(...args: Parameters<InstanceType<typeof InMemoryTaskStore>["updateTaskStatus"]>): Promise<void> {
+      await super.updateTaskStatus(...args);
+      if (args[1] === "cancelled" && active?.id === args[0]) active.controller.abort();
+    }
+  }() : undefined;
+  const server = new Server({ name: opts.name ?? "loki-mode", version: getVersion() }, {
+    capabilities: { tools: {}, ...(resources.length ? { resources: {} } : {}), ...(prompts ? { prompts: {} } : {}),
+      ...(store ? { tasks: { list: {}, cancel: {}, requests: { tools: { call: {} } } } } : {}) },
+    ...(store ? { taskStore: store } : {}), instructions: opts.instructions ?? INSTRUCTIONS,
+  });
+  server.onclose = () => {
+    active?.controller.abort();
+    store?.cleanup();
+  };
   server.setRequestHandler(types.ListToolsRequestSchema, async () => ({
     tools: tools.map((t) => ({ name: t.name, description: t.description, inputSchema: inputSchemaOf(t.params) as {
         type: "object";
       }, outputSchema: OUTPUT_SCHEMA as {
         type: "object";
-      } })),
+      }, ...(t.name === VERIFY_PR ? { execution: { taskSupport: "optional" as const } } : {}) })),
   }));
-  server.setRequestHandler(types.CallToolRequestSchema, async (req) => {
+  const reply = ({ isError, text }: { isError: boolean; text: string }) =>
+    ({ isError, content: [{ type: "text" as const, text }], structuredContent: { result: text } });
+  server.setRequestHandler(types.CallToolRequestSchema, async (req, extra) => {
     const def = byName.get(req.params.name);
-    if (!def) {
-      const text = errorPayload("invalid_argument", `Unknown tool: ${req.params.name}`);
-      return { isError: true, content: [{ type: "text" as const, text }], structuredContent: { result: text } };
+    const requested = req.params.task;
+    if (requested && (def?.name !== VERIFY_PR || !store || !extra.taskStore))
+      throw new types.McpError(types.ErrorCode.MethodNotFound, "This tool does not support tasks.");
+    if (!def)
+      return reply({ isError: true, text: errorPayload("invalid_argument", `Unknown tool: ${req.params.name}`) });
+    if (def.name !== VERIFY_PR || !store)
+      return reply(await tracked(callTool(def, req.params.arguments, contract)));
+
+    const reject = (text: string) => {
+      if (requested) throw new types.McpError(types.ErrorCode.InvalidParams, text);
+      return reply({ isError: true, text });
+    };
+    if (active || (requested && store.getAllTasks().length >= 64))
+      return reject(errorPayload("busy", "Verification is busy or this connection has reached its task limit.", "Try again later."));
+    let pins: ReturnType<typeof pinnedPull>;
+    try { pins = pinnedPull(req.params.arguments); }
+    catch (e) { return reject(classifyException(e)); }
+
+    const controller = new AbortController();
+    const cancel = () => controller.abort();
+    active = { controller };
+    extra.signal.addEventListener("abort", cancel, { once: true });
+    if (extra.signal.aborted) cancel();
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    const release = () => {
+      clearTimeout(expiry);
+      extra.signal.removeEventListener("abort", cancel);
+      active = undefined;
+    };
+    const token = req.params._meta?.progressToken;
+    const execute = (id?: string) => {
+      const progress = (phase: string, step: number) => {
+        if (id) void extra.taskStore!.updateTaskStatus(id, "working", phase).catch(() => {});
+        else if (token !== undefined)
+          void extra.sendNotification({ method: "notifications/progress", params: { progressToken: token, progress: step, total: 4, message: phase } }).catch(() => {});
+      };
+      return callTool({ ...def, run: () => verifyPullRequest(pins, { signal: controller.signal, progress, host: pins.host }) },
+        req.params.arguments, contract).then(reply);
+    };
+    if (!requested) return tracked(execute().finally(release));
+    try {
+      const ttl = Math.max(1000, Math.min(3600000, Math.floor(requested.ttl ?? 3600000)));
+      const task = await extra.taskStore!.createTask({ ttl, pollInterval: 500 });
+      active.id = task.taskId;
+      expiry = setTimeout(cancel, ttl);
+      const finish = async () => {
+        const result = await execute(task.taskId);
+        if (!controller.signal.aborted)
+          await extra.taskStore!.storeTaskResult(task.taskId, result.isError ? "failed" : "completed", result);
+      };
+      tracked(finish().catch((e) => {
+        // The SDK rejects writes if cancellation or expiry won the race with the final result.
+        if (!controller.signal.aborted) server.onerror?.(e);
+      }).finally(release));
+      return { task };
+    } catch (e) {
+      release();
+      throw e;
     }
-    const { isError, text } = await tracked(callTool(def, req.params.arguments, contract));
-    return { isError, content: [{ type: "text" as const, text }], structuredContent: { result: text } };
   });
   if (resources.length) {
     server.setRequestHandler(types.ListResourcesRequestSchema, async () => ({ resources: resources.map((r) => ({ uri: r.uri, name: r.name, description: r.description, mimeType: "text/plain" })) }));
@@ -174,9 +260,11 @@ export async function serveStdio(opts: ServerOptions = {}): Promise<number> {
   const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
   const server = await buildServer(opts);
   const done = new Promise<void>((resolve) => {
-    server.onclose = resolve;
-    process.stdin.once("end", resolve);
-    process.stdin.once("close", resolve);
+    const cleanup = server.onclose;
+    const stop = () => { cleanup?.(); resolve(); };
+    server.onclose = stop;
+    process.stdin.once("end", stop);
+    process.stdin.once("close", stop);
   });
   await server.connect(new StdioServerTransport());
   await done;
@@ -239,7 +327,7 @@ export async function serveHttp(port: number, opts: ServerOptions = {}, env: Nod
       const raw = Buffer.concat(chunks).toString("utf8");
       const body = raw ? JSON.parse(raw) : undefined;
       // Stateless: a server and transport per request, so one client's session never leaks into another's.
-      const server = await buildServer(opts);
+      const server = await buildServer({ ...opts, stateless: true });
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       res.on("close", () => {
         void transport.close();

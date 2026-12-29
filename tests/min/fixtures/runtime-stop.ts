@@ -157,6 +157,38 @@ try {
   calls.length = 0;
   const shared = await (await req("/v1/stop", { method: "POST", bearer: svcBeta, body: { scope: "run", target: "r1" } })).json() as { stop: { id: string; reached: { not_reached: string[] } } };
   say(stateOf(theirs) === "queued" && stateOf(ours) === "cancelled" && !calls.some((c) => c.call === "stop"), "a run id two organisations share cancels only the caller's item and stops no box", JSON.stringify({ theirs: stateOf(theirs), ours: stateOf(ours), shared }));
+  const { stoppedFor } = await import(join(CP, "server/stopper.ts"));
+  say(!stoppedFor(sqlite, { run: "r1", org: "acme" }) && stoppedFor(sqlite, { run: "r1", org: "beta" })?.id === shared.stop.id, "a run stop follows only the matching organisation");
+  const ambiguous = await req("/v1/stop", { method: "POST", body: { scope: "run", target: "r1" } });
+  say(ambiguous.status === 409 && stateOf(theirs) === "queued", "an ambiguous run ID needs a specific organisation");
+  const retry = { scope: "run", target: "r1", retry_id: shared.stop.id };
+  const retryOther = await req("/v1/stop", { method: "POST", bearer: svcAcme, body: retry });
+  const retryOwner = await req("/v1/stop", { method: "POST", body: retry });
+  say(retryOther.status === 409 && retryOwner.status === 200 && stateOf(theirs) === "queued" && !calls.some(c => c.call === "stop"),
+    "even the owner's retry keeps the original organisation", JSON.stringify([retryOther.status, retryOwner.status, stateOf(theirs)]));
+  await req(`/v1/stop/${shared.stop.id}/lift`, { method: "POST" });
+
+  const { openDb } = await import(join(CP, "db/migrate.ts"));
+  const second = openDb(join(T, "hub.db")).sqlite;
+  const moved = item("beta"), stays = item("beta");
+  try {
+    let changed = false;
+    calls.length = 0;
+    driver = { ...fake, list: async (kind, labels) => {
+      if (!changed) {
+        changed = true;
+        second.query("update runs set org_id = 'acme' where run_id = 'r2'").run();
+        second.query("update queue_items set org_id = 'acme' where id = ?").run(moved);
+      }
+      return fake.list(kind, labels);
+    } };
+    const press = await req("/v1/stop", { method: "POST", body: { scope: "org", target: "beta" } });
+    const result = await press.json() as { stop: { id: string; reached: { not_reached: string[] } } };
+    say(!calls.some(c => c.box === "b2") && result.stop.reached.not_reached.length > 0, "a box with a stale organisation label is left alone and reported");
+    say(changed && press.status === 200 && stateOf(moved) === "queued" && stateOf(stays) === "cancelled",
+      "a queue transfer during gate shutdown removes the job from the old organisation's stop", JSON.stringify([press.status, stateOf(moved), stateOf(stays)]));
+    await req(`/v1/stop/${result.stop.id}/lift`, { method: "POST" });
+  } finally { driver = fake; second.close(); }
   sqlite.query("update queue_items set state = 'cancelled' where state in ('queued', 'leased')").run();
 
   // with no driver, not_reached names the boxes, and the row and the cancelled items still stand
@@ -183,7 +215,6 @@ try {
   const left = item("acme");
   await req("/v1/stop", { method: "POST", bearer: only, body: { scope: "org" } });
   say(stateOf(left) === "cancelled" && stopsNow() === rows, "a second press ends what the first did not reach, in the same row", stateOf(left));
-  const { stoppedFor } = await import(join(CP, "server/stopper.ts"));
   const gid = "b".repeat(16);
   const gs = await (await req("/v1/stop", { method: "POST", body: { scope: "goal", target: gid } })).json() as { stop: { id: string } };
   const src0 = "src-goal", when = "2026-12-21T10:00:00.000Z";

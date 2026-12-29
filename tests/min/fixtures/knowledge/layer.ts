@@ -374,6 +374,103 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
   read.index.close();
 }
 
+// ---- A shared Go workspace and an installed Python package can both omit manifest dependencies. ----
+{
+  const { inferEdges } = await at("workspace/select.ts");
+  const { programCalls, orderParts } = await at("knowledge/change_order.ts");
+  const goPackage = { "go.mod": "module github.com/acme/pricing\n\ngo 1.22\n", "quote/price.go": "package quote\nfunc Total() int { return 108 }\n" };
+  const pricing = repo("imports/pricing", {
+    ...goPackage,
+    "pyproject.toml": '[project]\nname = "acme-rates"\nversion = "1.0"\n', "acme_rates/__init__.py": "total = 108\n",
+  });
+  const go = 'package checkout\n\nimport (\n  prices "github.com/acme/pricing/quote"\n)\n\nvar Total = prices.Total()\n';
+  const py = "# recurring charge\nfrom acme_rates import total\n";
+  const checkout = repo("imports/checkout", {
+    "go.mod": "module github.com/acme/checkout\n\ngo 1.22\n",
+    "go.work": "go 1.22\n\nuse (\n  .\n  ../pricing\n)\n", "checkout.go": go,
+  });
+  const billing = repo("imports/billing", { "src/invoice.py": py });
+  const decoys = repo("imports/decoys", {
+    "checkout_test.go": go, "test_invoice.py": py,
+    "sample.go": 'package sample\n// import "github.com/acme/pricing/quote"\n/*\nimport (\n "github.com/acme/pricing/quote"\n)\n*/\nconst Example = `\nimport "github.com/acme/pricing/quote"\n`\n',
+    "sample.py": '# import acme_rates\nexample = """\nfrom acme_rates import total\n"""\n',
+  });
+  put(decoys, { "untracked.go": go, "untracked.py": py });
+  const env = { HOME: join(tmp, "kl", "imports-home"), PATH: "/usr/bin:/bin" };
+  const roots = { pricing, checkout, billing, decoys };
+  const infer = (dirs: Record<string, string | null> = roots) => inferEdges(Object.entries(dirs).map(([repo, path]) => ({ repo, path })), dirs);
+  const members = [{ name: "checkout", path: checkout }, { name: "billing", path: billing }, { name: "decoys", path: decoys }];
+  const calls = () => programCalls(pricing, members, env);
+  const read = layer();
+  for (const d of Object.values(roots)) await read.sync(read.connect(d));
+  const map = read.map(), seen = await calls(), suggestion = infer();
+  const cited = (rows: any[], from: string, to: string, kind: string, path: string, line: number) =>
+    rows.filter(e => e.from === from && e.to === to && e.kind === kind && e.path === path && e.line === line).length === 1;
+  cell("a_go_workspace_import_without_require_reaches_all_three_readers",
+    suggestion.proposed.checkout.join() === "pricing" && suggestion.evidence["checkout\0pricing"]?.startsWith("checkout.go:4 ") &&
+    cited(map.edges, "checkout", "pricing", "package", "checkout.go", 4) && cited(seen, "checkout", ".", "package", "checkout.go", 4), { suggestion, seen, edges: map.edges });
+  cell("a_python_module_is_a_possible_caller_without_imposing_a_workspace_order",
+    !suggestion.proposed.billing.length && suggestion.review?.some((s: string) => s.includes("billing -> pricing") && s.includes("src/invoice.py:2")) && !map.edges.some((e: any) => e.from === "billing") &&
+    cited(map.unresolved, "billing", "pricing", "unresolved", "src/invoice.py", 2) &&
+    cited(seen, "billing", ".", "unresolved", "src/invoice.py", 2) && !seen.some((e: any) => e.from === "billing" && e.kind !== "unresolved"), seen);
+  cell("comments_strings_tests_and_untracked_files_are_not_go_or_python_callers",
+    !suggestion.proposed.decoys.length && ![...seen, ...map.edges, ...map.unresolved].some(e => e.from === "decoys"), { suggestion, seen });
+  const retire = (clients: string[]) => orderParts([
+    { id: "expand", repo: ".", phase: "expand", depends_on: [] },
+    ...clients.map(repo => ({ id: repo, repo, phase: "migrate", depends_on: [] })),
+    { id: "retire", repo: ".", phase: "contract", depends_on: [] },
+  ], seen);
+  const missingGo = retire(["billing"]), missingPy = retire(["checkout"]), complete = retire(["billing", "checkout"]);
+  cell("retirement_waits_for_both_the_go_client_and_the_possible_python_client",
+    missingGo.waits.some((w: any) => w.id === "retire" && w.why.includes("checkout") && w.why.includes("checkout.go:4")) &&
+    missingPy.waits.some((w: any) => w.id === "retire" && w.why.includes("billing") && w.why.includes("src/invoice.py:2")) &&
+    !complete.waits.length && ["billing", "checkout"].every(id => complete.parts.at(-1).depends_on.includes(id)), { missingGo, missingPy, complete });
+  const mirror = repo("imports/mirror", goPackage);
+  const ambiguous = await programCalls(pricing, [...members, { name: "mirror", path: mirror }], env);
+  cell("two_go_modules_with_the_same_path_do_not_pick_a_winner",
+    !infer({ ...roots, mirror: null }).proposed.checkout.length && !infer({ ...roots, mirror }).proposed.checkout.length && [".", "mirror"].every(to => cited(ambiguous, "checkout", to, "unresolved", "checkout.go", 4)) &&
+    !ambiguous.some((e: any) => e.from === "checkout" && e.kind === "package"), ambiguous);
+  put(checkout, { "checkout.go": "package checkout\n" });
+  const dirty = await calls(), edited = read.map();
+  cell("a_dirty_go_file_cannot_erase_a_committed_caller_or_confirm_it",
+    cited(dirty, "checkout", ".", "unresolved", "checkout.go", 4) &&
+    cited(edited.unresolved, "checkout", "pricing", "unresolved", "checkout.go", 4) &&
+    ![...dirty, ...edited.edges].some(e => e.from === "checkout" && e.kind === "package") && !infer().proposed.checkout.length, dirty);
+  commit(checkout, { "checkout.go": "package checkout\n" });
+  const client = read.store.sources().find((s: any) => s.name === "checkout");
+  await read.sync(client);
+  const synced = read.map();
+  cell("a_go_source_only_commit_refreshes_the_import_map", ![...synced.edges, ...synced.unresolved, ...await calls()].some(e => e.from === "checkout"), synced);
+  commit(checkout, { "prices.pb.go": "// Code generated by protoc-gen-go. DO NOT EDIT.\n" + go });
+  await read.sync(client);
+  const generated = await calls();
+  cell("a_compiled_protobuf_client_keeps_its_runtime_go_import", infer().proposed.checkout.join() === "pricing" &&
+    cited(generated, "checkout", ".", "package", "prices.pb.go", 5) && cited(read.map().edges, "checkout", "pricing", "package", "prices.pb.go", 5), generated);
+  // Emulate a pre-upgrade index on disk, then reopen without a commit change or a manual sync.
+  read.index.db.query("update indexed set declared = json_set(json_remove(declared, '$.importVersion'), '$.imports', json('[]')) where source_id = ?").run(client.id);
+  read.index.close();
+  const reopened = new Knowledge(read.store, new CodeIndex(read.store.dir, env), { env: {} });
+  const upgraded = reopened.map();
+  cell("a_legacy_index_cannot_hide_go_imports_on_an_unchanged_checkout", cited(upgraded.edges, "checkout", "pricing", "package", "prices.pb.go", 5), upgraded.edges);
+  reopened.index.close();
+
+  const { dependencyEvidence } = await at("knowledge/edges.ts");
+  commit(billing, { "src/invoice.py": "from acme.rates import total\n" });
+  const pair = [{ name: "pricing", dir: pricing }, { name: "billing", dir: billing }];
+  const hint = dependencyEvidence(pair, []);
+  const traced = dependencyEvidence(pair, [{ repo: "billing", file: "calls.json", calls: [{ parent: "billing", child: "pricing", line: 1 }] }]);
+  cell("a_python_namespace_hint_yields_to_a_confirmed_trace_without_openapi", hint.length === 1 &&
+    cited(hint, "billing", "pricing", "unresolved", "src/invoice.py", 1) && !infer().proposed.billing.length &&
+    traced.length === 1 && cited(traced, "billing", "pricing", "trace", "calls.json", 1), { hint, traced });
+
+  const large = repo("imports/large", { "large.go": "// " + "x".repeat(270000) + "\n" + go });
+  const purePy = repo("imports/purepy", { "pyproject.toml": '[project]\nname = "notifications"\nversion = "1.0"\n' });
+  const partial = await programCalls(mirror, [{ name: "large", path: large }, { name: "purepy", path: purePy }], env);
+  const waits = (repo: string) => orderParts([{ id: "retire", repo, phase: "contract", depends_on: [] }], partial).waits;
+  cell("an_incomplete_go_scan_holds_go_retirement_but_not_a_python_package",
+    waits(".").some((w: any) => w.why.includes("large")) && !waits("purepy").length && !partial.some((e: any) => e.kind === "package"), partial);
+}
+
 // ---- A literal HTTP request is evidence to check, never authority to edit a repository. ----
 {
   const { inferEdges } = await at("workspace/select.ts");
@@ -430,6 +527,12 @@ chmodSync(join(bin, "scip-typescript"), 0o755);
   const limited = repo("http/limited", { "src/pay.js": (get + ";\n").repeat(65) });
   const short = await programCalls(api, [{ name: "limited", path: limited }], env);
   cell("a_truncated_http_read_is_disclosed_without_claiming_an_endpoint", !matched(short) && short.some((e: any) => !e.to && e.name.includes("HTTP scan incomplete")), short);
+  const routes = Array.from({ length: 256 }, (_, i) => "  /v1/item" + i + ":\n    get:\n      responses:\n        '200': { description: OK }\n").join("");
+  const many = repo("http/many", { "openapi.yaml": spec.replace("paths:\n", "paths:\n" + routes) });
+  const truncated = await programCalls(many, [{ name: "cart", path: cart }, { name: "other", path: decoy }], env);
+  const blocked = (repo: string) => orderParts([{ id: "retire", repo, phase: "contract", depends_on: [] }], truncated).waits;
+  cell("a_truncated_api_holds_its_own_removal_without_claiming_the_missing_route",
+    !matched(truncated) && blocked(".").length > 0 && !blocked("other").length, truncated);
   const stronger = { kind: "unresolved", from: "cart", to: ".", name: "Uncertain catalogue ownership", path: "catalog-info.yaml", line: 1 };
   const guarded = retire([...seen, stronger], ["cart", "desk"]);
   cell("a_migration_does_not_release_other_dependency_uncertainty", guarded.waits.length === 1 && guarded.waits[0].why.includes(stronger.name), guarded);

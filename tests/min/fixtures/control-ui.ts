@@ -1862,7 +1862,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const nav = await import(join(ui, "lib/nav.ts")), cur = (h: string): string[] => tags(shell({ menu: nav.menuOf(router.parse(h)) }), /<a href="(#[^"]+)"[^>]*aria-current="page"/g);
     eq(["#checks", "#montrics", "#spend", "#causes", "#settings"].map(cur), [["#repos"], [], [], [], []], "current"); // Montrics and Settings are under More
     eq(["#montrics", "#spend", "#causes", "#settings", "#deploys"].map((h) => nav.menuOf(router.parse(h))), Array(5).fill("more"), "under More");
-    ok(shell({ title: "Pull request checks", canStart: false }).includes("Pull request checks</h1>"), "page title");
+    const prior = location.hash;
+    try {
+      location.hash = "#checks";
+      const page = shell({ menu: nav.menuOf(router.parse(location.hash)), title: "Pull request checks", canStart: false });
+      eq(tags(page, /<h1[^>]*>([^<]*)<\/h1>/g), ["Pull request checks"], "one page heading on the checks route");
+    } finally { location.hash = prior; }
   });
   await leg("frame D7: the palette opens Pull request checks, Get started and What is real today once each, Changes and Goals are not in it, and every row that goes somewhere opens a page of its own", () => {
     const a = pal.paletteActions({ repos: [], org: false, onNew: () => {}, onToggleTheme: () => {} }) as { label: string; group?: string; go: () => void }[];
@@ -1946,6 +1951,19 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       ok(b.includes("Loki read this as a routine change.") && b.includes("Nothing was left out.") && b.includes("A person says whether Loki read this change wrongly.") && !b.includes("Loki read the risk wrong"), `a routine change, or an agent who sees a button: ${b.slice(0, 400)}`);
       ok(plain(panel(needs(answer([{ ...need("d", risk()), actions: [act("start_again", { label: "Start it again" })] }]), "d"))).includes("Start it again"), "a button of the need stays with it");
       ok(!plain(panel(needs(answer([need("n", null)]), "n"))).includes("How closely to read it"), "a need with no stored reading draws a reading");
+    });
+    await leg("frame D15: single and grouped merge offers require the reviewed head, receipt and destination", () => {
+      const label = "Merge it when the rules pass";
+      const offer = (id: string, override: object = {}) => ({ ...need(id, risk()), actions: [act("merge_one", {
+        label, path: "/v1/ship/delivery/merge", confirm: "Merge after checks?",
+        body: { repo: "acme/api", change: id, head: "a".repeat(40), receipt: "b".repeat(64), target: "release/v1", target_sha: "c".repeat(40), ...override },
+      })] });
+      const single = (o: object) => plain(panel(needs(answer([offer("a", o)]), "a"))).includes(label);
+      const group = (o: object) => plain(needs(answer([offer("a"), offer("b", o)]))).includes("Merge these 2 when the rules pass");
+      ok(single({}) && group({}), "complete offers are actionable");
+      for (const o of [{ receipt: undefined }, { receipt: "a".repeat(63) }, { head: "bad" }, { target_sha: "" }, { target: null }]) {
+        ok(!single(o) && !group(o), "an incomplete offer is omitted in both places: " + Object.keys(o)[0]);
+      }
     });
     await leg("frame D15a: what waits on a person comes first, a question at the top; a routine change whose run failed or that asks something is not folded away", () => {
       const q = { ...need("q", null), kind: "question", title: "Which currency", link: "#run/s/q" }, hold = { ...need("h", null), kind: "hold", title: "The payments hold" };
@@ -2367,7 +2385,10 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const next = journeysFixed() as any;
         const body = "x".repeat(4096);
         next.journeys[0].review = "c".repeat(64);
-        next.journeys[0].coverage.cases[0].body = body;
+        const coverage = next.journeys[0].coverage;
+        coverage.cases[0].body = body;
+        coverage.range = { kind: "threshold", min: 10, max: 12 };
+        coverage.cases.push({ ...coverage.cases[1], value: 12 });
         let unavailable = true;
         try {
           await page.route(/\/v1\/ship\/journeys[?/]/, (r: any) => {
@@ -2381,13 +2402,181 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(await section.locator("[data-testid=journey]").count(), 0, "a failed refresh hides the old review");
           unavailable = false;
           await press("Try again");
-          await section.locator("pre").first().waitFor();
-          eq(await section.locator("pre").first().textContent(), body, "the complete response");
+          const table = section.getByRole("table", { name: "Expected responses" });
+          await table.waitFor();
+          eq(await table.locator("tbody tr").count(), 3, "review includes the generated input");
+          eq(await table.locator("tbody code").first().textContent(), body, "the complete response");
+          ok0(await table.evaluate((t: HTMLTableElement) => t.rows[0]!.cells[2]!.clientWidth >= t.clientWidth / 2), "responses get at least half the phone table");
+          eq(await table.locator("tbody tr").last().allTextContents(), ["12422Too many invoices"], "review shows the last value and its exact expected refusal");
           eq(await section.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), true, "the review fits a phone");
           await press("Remove");
           await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
           await section.getByText("Done.", { exact: false }).first().waitFor();
           eq(sent, ["confirm", "remove"].map((verb, i) => ["/v1/ship/journeys/" + verb, { repo: "acme/api", id: "export", review: (i ? "c" : "b").repeat(64) }]), "the exact review for each action");
+        } finally { await page.close(); }
+      });
+      await leg("delivery review: show the affected pull request, keep stop available, suppress stale approval and recover on refresh", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+        const view = deliveryFixed(["off"]) as any, errors: string[] = [];
+        const pr = view.changes[0].pr_url;
+        Object.assign(view.state, { on: true, targets: ["web"] });
+        Object.assign(view.changes[0], { head: "1".repeat(40), armed_head: "2".repeat(40) });
+        view.say = "Delivery is on.";
+        view.hold = { kind: "cancellation", change: "7", say: "The code host has not confirmed cancellation. Check the pull request for a merge or an active auto-merge request." };
+        view.batches = [{ target: "web", commit: "3".repeat(40), changes: ["8"], say: "Stale approval" }];
+        p.setDefaultTimeout(5000);
+        p.on("pageerror", (e: Error) => errors.push(e.message));
+        try {
+          await p.route("**/*", (r: any) => {
+            const u = new URL(r.request().url());
+            if (u.origin !== new URL(F).origin || !["GET", "HEAD"].includes(r.request().method())) { errors.push(u.pathname); return r.abort(); }
+            if (u.pathname === "/v1/ship/delivery" && u.searchParams.get("repo") === "acme/api") return r.fulfill({ json: view });
+            return r.continue();
+          });
+          await p.goto(F + "#repo/acme%2Fapi/delivery");
+          const review = p.getByRole("region", { name: "Delivery review" });
+          await review.getByText("Confirm merge cancellation").waitFor();
+          eq(await review.getByRole("link", { name: "#7" }).getAttribute("href"), pr, "correct pull request");
+          const info = await review.innerText();
+          ok0(info.includes("1111111") && info.includes("2222222") && info.includes(view.hold.say), info);
+          ok0(await p.getByRole("switch", { name: "Deliver the changes of this repository" }).isEnabled(), "delivery can be stopped");
+          eq(await p.getByText("Stale approval").count(), 0, "a hold hides stale batches");
+          await p.evaluate(axe);
+          for (const [width, colorScheme] of [[320, "light"], [768, "dark"], [1024, "light"], [1440, "dark"]] as const) {
+            await p.emulateMedia({ colorScheme });
+            await p.setViewportSize({ width, height: 900 });
+            await review.evaluate((el: HTMLElement) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+            eq(await review.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1), true, "review width " + width);
+            eq(await p.evaluate(async () => (await (globalThis as any).axe.run('[aria-label="Delivery review"]')).violations.map((x: any) => x.id)), [], "review accessibility " + width);
+            await snap(p, "delivery-review-" + width);
+          }
+          const refresh = review.getByRole("button", { name: "Refresh delivery" });
+          delete view.hold;
+          view.changes = []; view.unreadable = 1;
+          await refresh.focus(); await p.keyboard.press("Enter");
+          await review.getByText("Delivery history needs review").waitFor();
+          eq(await review.getByRole("link", { name: "#7" }).count(), 0, "no stale PR");
+          view.unreadable = 0; view.batches = [];
+          await refresh.click();
+          await p.getByText("No change is being delivered now").waitFor();
+          eq([await review.count(), errors], [0, []], "review cleared, no external requests or writes");
+          view.repo = "code.test/acme/api";
+          await p.reload();
+          const delivery = p.getByTestId("delivery");
+          await delivery.getByText("Delivery could not be read").waitFor();
+          eq(await delivery.getByRole("switch").count(), 0, "a suffix alone never grants controls");
+          view.requested_repo = "acme/api";
+          await delivery.getByRole("button", { name: "Try again" }).click();
+          await delivery.getByText("No change is being delivered now").waitFor();
+          eq(errors, [], "resolved host, no writes");
+        } finally { await p.close(); }
+      });
+      await leg("delivery review: automatic local rehearsal requires a fresh review and can be disabled during a hold without changing delivery", async () => {
+        const p = await b.newPage({ viewport: { width: 320, height: 900 }, reducedMotion: "reduce" });
+        const view = deliveryFixed(["off"]) as any, sent: unknown[] = [], errors: string[] = [];
+        const repo = "acme/api", route = "/v1/ship/delivery", stale = "The target changed. Review the new settings.";
+        const control = { target: "web", target_sha256: "a".repeat(64), enabled: false, review: "b".repeat(64) };
+        Object.assign(view, { repo: "code.test/acme/api", requested_repo: repo, say: "Delivery is on.", rehearsal_control: control });
+        Object.assign(view.state, { on: true, targets: ["web"] });
+        p.setDefaultTimeout(5000);
+        p.on("pageerror", (e: Error) => errors.push(e.message));
+        try {
+          await p.route("**/*", (r: any) => {
+            const req = r.request(), u = new URL(req.url());
+            if (u.origin !== new URL(F).origin) { errors.push(u.pathname); return r.abort(); }
+            if (req.method() === "GET" && u.pathname === route && u.searchParams.get("repo") === repo) return r.fulfill({ json: view });
+            if (["GET", "HEAD"].includes(req.method())) return r.continue();
+            if (req.method() !== "POST" || u.pathname !== route + "/rehearsal") { errors.push(u.pathname); return r.abort(); }
+            sent.push(req.postDataJSON());
+            if (sent.length === 1) {
+              control.review = "c".repeat(64);
+              control.target_sha256 = view.available_targets[0].target_sha256 = "d".repeat(64);
+              return r.fulfill({ status: 409, json: { error: stale, code: "rehearsal_changed" } });
+            }
+            control.enabled = sent.length === 2;
+            control.review = "e".repeat(64);
+            view.hold = { kind: "cancellation", change: "7", say: control.enabled ? "Waiting for the code host." : "Delivery is still on hold." };
+            return r.fulfill({ json: { ok: true, say: control.enabled ? "Rehearsal enabled." : "Rehearsal disabled." } });
+          });
+          await p.goto(F + "#repo/acme%2Fapi/delivery");
+          const delivery = p.getByTestId("delivery"), panel = delivery.getByRole("region", { name: "Automatic local rehearsal" });
+          const summary = panel.locator("summary"), enable = panel.getByRole("button", { name: "Enable automatic rehearsal" });
+          await summary.focus(); await p.keyboard.press("Enter");
+          await enable.waitFor();
+          const text = await panel.innerText();
+          for (const s of [view.repo, control.target_sha256, "one eligible change", "merge rules stay the same", "no permission to deploy to production"])
+            ok0(text.includes(s), "review missing " + s);
+          await p.evaluate(axe);
+          for (const [width, colorScheme] of [[320, "light"], [1280, "dark"]] as const) {
+            await p.emulateMedia({ colorScheme });
+            await p.setViewportSize({ width, height: 900 });
+            await panel.evaluate((el: HTMLElement) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+            eq(await panel.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1), true, "rehearsal width " + width);
+            eq(await p.evaluate(async () => (await (globalThis as any).axe.run('[aria-label="Automatic local rehearsal"]')).violations.map((x: any) => x.id)), [], "rehearsal accessibility " + width);
+            await snap(p, "local-rehearsal-" + width);
+          }
+          eq(sent, [], "opening a review does nothing");
+          await enable.click();
+          await delivery.getByText(stale, { exact: false }).waitFor();
+          await panel.locator("code").filter({ hasText: "d".repeat(64) }).waitFor({ state: "attached" });
+          eq(await enable.isVisible(), false, "a new decision must be opened again");
+          await summary.click(); await enable.click();
+          await delivery.getByText("Confirm merge cancellation").waitFor();
+          await panel.getByRole("button", { name: "Disable automatic rehearsal" }).click();
+          await delivery.getByText("Rehearsal disabled.").waitFor();
+          await delivery.getByText("Delivery is still on hold.").waitFor();
+          eq(await panel.count(), 0, "a hold prevents re-enabling");
+          eq(await delivery.getByRole("switch").getAttribute("aria-checked"), "true", "delivery is still on");
+          eq(sent, ["b", "c", "e"].map((letter, i) => ({ repo, enabled: i !== 2, review: letter.repeat(64) })), "only the latest review travels with the decision");
+          eq(errors, [], "no ordinary delivery writes, external requests or page errors");
+        } finally { await p.close(); }
+      });
+      await leg("delivery: refreshing a receipt closes a single approval and cannot replace a reviewed group", async () => {
+        const page = await b.newPage({ viewport:{width:1280,height:900}, reducedMotion:"reduce" });
+        const sent: any[] = [], label = "Merge it when the rules pass", group = "Merge these 2 when the rules pass";
+        let version = 1;
+        const card = (id:string) => need(id, "approval", "Review invoice "+id, "The checks passed.", { repo:"acme/api", actions:[{
+          id:"merge_one", label, primary:false, method:"POST", path:"/v1/ship/delivery/merge", ask:[], instead:null,
+          confirm:"Merge into release/v"+version+"?", body:{repo:"acme/api", change:id, head:id.repeat(40),
+            receipt:String(version).repeat(64), target:"release/v"+version, target_sha:"c".repeat(40)}
+        }] });
+        page.setDefaultTimeout(7000);
+        try {
+          await page.route("**/*",(route:any) => {
+            const req = route.request(), u = new URL(req.url());
+            if (u.origin !== new URL(standIn.url).origin) return route.abort();
+            if (u.pathname === "/v1/needs") return route.fulfill({json:{total:2, count:2, items:[], queue:[card("a"),card("b")],next_cursor:null,can:{answer:true}}});
+            if (req.method() !== "POST") return route.continue();
+            if (!u.pathname.startsWith("/v1/ship/delivery/merge")) return route.abort();
+            sent.push(req.postDataJSON());
+            return route.fulfill({json:{ok:true,say:"Requested",merged:["a","b"],left:[]}});
+          });
+          const refresh = async () => {
+            ++version;
+            const read = page.waitForResponse((r:any) => new URL(r.url()).pathname === "/v1/needs");
+            await page.evaluate(() => window.dispatchEvent(new Event("loki-hub-changed")));
+            await read;
+          };
+          await page.goto(standIn.url+"#needs?open=a");
+          const single = page.locator(".lk-panel").getByRole("button",{name:label,exact:true}).first();
+          await single.click();
+          await page.getByText("Merge into release/v1?",{exact:true}).waitFor();
+          await refresh();
+          await page.getByText("Merge into release/v1?",{exact:true}).waitFor({state:"hidden"});
+          await single.click();
+          await page.getByText("Merge into release/v2?",{exact:true}).waitFor();
+          eq(sent.length,0,"neither opening nor updating the confirmation requests a merge");
+          const post = (path:string) => page.waitForRequest((r:any) => new URL(r.url()).pathname === path);
+          await Promise.all([post("/v1/ship/delivery/merge"), page.locator("form").getByRole("button",{name:label}).click()]);
+          eq(sent[0]?.receipt,"2".repeat(64),"single approval uses the newly reviewed receipt");
+          await page.goto(standIn.url+"#needs");
+          await page.reload();
+          await page.getByRole("button",{name:group,exact:true}).click();
+          const dialog = page.getByRole("dialog");
+          await dialog.getByText(/release\/v2/).first().waitFor();
+          await refresh();
+          await Promise.all([post("/v1/ship/delivery/merge-many"), dialog.getByRole("button",{name:group,exact:true}).click()]);
+          eq(sent[1]?.items.map((x:any)=>[x.change,x.receipt]),["a","b"].map(id=>[id,"2".repeat(64)]),"group submits only the original offers");
         } finally { await page.close(); }
       });
       await leg("delivery: a later PR follows its revision through merge, staging, a failed refresh and recovery without an external request", async () => {
@@ -2893,14 +3082,38 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(sent, 1, "one change was sent");
         } finally { await p.close(); }
       });
-      // Plant: StopPanel.tsx clears the refusal when it reads the stops again, or the typed reason when the stop was refused: this leg goes red.
-      await leg("a refused Stop everything keeps its reason on the page and the words that were typed; one that went through closes the box", async () => {
-        const p = await open(`${W}#settings/runners`, 1280, "light", 'button[aria-label="More runner actions"]'); let status = 409; const said = "The stop could not be written, so nothing was stopped.";
-        await p.route("**/v1/stop", (r: any) => (r.request().method() === "POST" ? r.fulfill({ status, contentType: "application/json", body: JSON.stringify(status === 409 ? { error: said } : { ok: true }) }) : r.continue()));
-        await p.click('button[aria-label="More runner actions"]'); await p.click('[role="menuitem"]:has-text("Stop everything")');
-        await p.getByLabel("Why are you stopping everything?").fill("A bad deploy"); await p.getByLabel("Type stop everything to confirm").fill("stop everything"); await p.click('button:text-is("Stop everything now")'); await p.waitForSelector(`text=${said}`);
-        eq(await p.locator("dialog[open]").count() ? await p.getByLabel("Why are you stopping everything?").inputValue() : "the question is closed and what was typed is gone", "A bad deploy", "refused");
-        status = 200; await p.click('button:text-is("Stop everything now")'); await p.waitForFunction(() => !document.querySelector("dialog[open]")); await p.close();
+      await leg("a refused Stop everything keeps the confirmation, a partial stop survives reload and a retry targets only that stop", async () => {
+        const p = await open(`${W}#settings/runners`, 1280, "light", 'button[aria-label="More runner actions"]');
+        const said = "The stop could not be written, so nothing was stopped.", missed = "A merge cancellation needs confirmation.";
+        const stop = { id: "stp_1111111111111111", kind: "all", target: "*", by: "Alex", at: new Date().toISOString(), reason: "A bad deploy", lifted_at: null,
+          reached: { gates: 1, items: 1, boxes: 0, not_reached: [missed], still_alive: [] } };
+        const posts: unknown[] = [];
+        try {
+          await p.route("**/v1/stop", (r: any) => {
+            if (r.request().method() !== "POST") return r.fulfill({ json: { stops: posts.length >= 2 ? [stop] : [] } });
+            posts.push(r.request().postDataJSON());
+            if (posts.length === 1) return r.fulfill({ status: 409, json: { error: said } });
+            if (posts.length === 3) stop.reached.not_reached = [];
+            return r.fulfill({ json: { stop } });
+          });
+          const menu = async () => { await p.click('button[aria-label="More runner actions"]'); await p.click('[role="menuitem"]:has-text("Stop everything")'); };
+          await menu();
+          await p.getByLabel("Why are you stopping everything?").fill(stop.reason);
+          await p.getByLabel("Type stop everything to confirm").fill("stop everything");
+          await p.click('button:text-is("Stop everything now")');
+          await p.waitForSelector(`text=${said}`);
+          eq(await p.getByLabel("Why are you stopping everything?").inputValue(), stop.reason, "refused");
+          await p.click('button:text-is("Stop everything now")');
+          await p.locator("dialog[open]").getByText(missed, { exact: true }).waitFor();
+          await p.reload();
+          await p.getByText(missed, { exact: true }).waitFor();
+          await menu();
+          await p.locator("dialog[open]").getByRole("button", { name: "Retry stop" }).click();
+          await p.waitForFunction(() => !document.querySelector("dialog[open]"));
+          await p.getByText(missed, { exact: true }).waitFor({ state: "hidden" });
+          const body = { scope: "all", reason: stop.reason };
+          eq(posts, [body, body, { ...body, retry_id: stop.id }], "one POST per press including the explicit retry");
+        } finally { await p.close(); }
       });
       await leg("frame D13: j walks every piece of work, also past rows that share an address, and k walks back", async () => {
         const p = await open(`${W}#all?table=1`, 1280, "light", "tr[data-row]"), seen: string[] = [];
@@ -3507,6 +3720,16 @@ await leg("delivers V1: the journeys in their four states, their words and facts
   ok0(!/>(Propose them|Confirm|Confirm again|Remove|Check again)</.test(view(journeysFixed([]))), "a button while can is empty");
   for (const t of ["Customer examples", "src/invoices.ts", "src/exports.ts", "/export?kind=pdf", "The limit is <strong>10</strong>", "count=10", "HTTP 200", "&lt;script&gt;invoice&lt;/script&gt;", "count=11", "HTTP 422", "Too many invoices"]) ok0(h.includes(t), `review lacks ${t}`);
   ok0(!h.includes("<script>invoice") && h.indexOf("Too many invoices") < h.indexOf(">Confirm<"), "examples are shown as text before confirmation");
+  const ranged = journeysFixed() as any;
+  const coverage = ranged.journeys[0].coverage;
+  coverage.range = { kind: "linear", min: 10, max: 12, multiplier: -1, offset: 12, prefix: "<stock>", suffix: " units" };
+  coverage.cases = [11,12,10].map(value => ({ value, status: 200, body: "<stock>" + (12 - value) + " units" }));
+  const reviewTable = view(ranged);
+  eq([...reviewTable.matchAll(/<th scope="row">(\d+)<\/th>/g)].map(m => m[1]), ["10","11","12"], "review inputs in numeric order");
+  eq(coverage.cases[0].value, 11, "display order preserves the reviewed request order");
+  for (const t of ["Every integer from 10 through 12", "3 inputs, 6 local reads", "-1 * count + 12", "Expected responses", "&lt;stock&gt;0 units"])
+    ok0(reviewTable.includes(t), "range review lacks " + t);
+  ok0(!reviewTable.includes("<stock>") && reviewTable.indexOf("</table>") < reviewTable.indexOf(">Confirm<"), "the complete range precedes confirmation");
   for (const review of [undefined, "", "no", "f".repeat(63)]) {
     const data = journeysFixed() as { journeys: { review?: string }[] };
     for (const j of data.journeys) j.review = review;
@@ -3528,7 +3751,7 @@ await leg("delivers V1: the journeys in their four states, their words and facts
 });
 await leg("delivers V2: the switch is drawn only when the server offers it, and what Loki will do, what stays yours and a limit that is not set are said before the press", async () => {
   const L = await import(join(ui, "components/Learning.tsx"));
-  const view = (data: unknown): string => renderToStaticMarkup(createElement(L.DeliverSwitchView, { data, err: null, busy: false, said: null, onRetry: noop, onOn: noop, onOff: noop }));
+  const view = (data: unknown): string => renderToStaticMarkup(createElement(L.DeliverSwitchView, { data, err: null, busy: false, said: null, onRetry: noop, onOn: noop, onOff: noop, onRehearsal: noop }));
   const h = view(deliveryFixed());
   ok0(h.includes("Money limit: not set"), "the limit is not said as not set");
   for (const t of ["Delivery was never turned on for this repository.", "Arm your host", "The yes for production", "not measured", 'role="switch"', "Money limit in dollars (optional)"]) ok0(h.includes(t), `the part lacks: ${t}`);
@@ -3541,6 +3764,13 @@ await leg("delivers V2: the switch is drawn only when the server offers it, and 
   for (const ask of [L.onAsk("", "", ",,"), L.onAsk("", "", "web,"), { targets: [] }, { targets: ["new"] }, { targets: ["api", "api"] }]) eq(typeof L.reviewedTargets(names, ask), "string", "invalid target");
   const unreadable = view({ ...deliveryFixed(), available_targets: undefined });
   ok0(h.includes("rehearsal only") && unreadable.includes("Refresh targets") && /<button[^>]*role="switch"[^>]*disabled/.test(unreadable), "unknown targets kept delivery off");
+  const active = deliveryFixed(["off"]) as any;
+  Object.assign(active.state, { on: true, targets: ["web"] });
+  const choice = { target: "web", target_sha256: "a".repeat(64), enabled: false, review: "b".repeat(64) };
+  ok0(view({ ...active, rehearsal_control: choice }).includes("Review automatic rehearsal"), "review the active local target");
+  for (const control of [undefined, { ...choice, review: "" }, { ...choice, target_sha256: "f".repeat(64) }, { ...choice, target: "api" }])
+    ok0(!view({ ...active, rehearsal_control: control }).includes("Automatic local rehearsal"), "no rehearsal permission on missing or inconsistent settings");
+  ok0(!view({ ...active, available_targets: [{ ...names[0], rehearsal: false }], rehearsal_control: choice }).includes("Review automatic rehearsal"), "no automatic offer on a deployment");
 });
 await leg("delivers V3: one line a step with who did it, and Undo only where can_undo is true", async () => {
   const W = await import(join(ui, "components/WorkDetail.tsx"));
@@ -3555,6 +3785,8 @@ await leg("delivery: no permission inferred from a verdict, an obsolete merge re
   const say = (o: any) => deliveryLine({ ...change, ...o });
   eq(say({ state: "answered", waits: "Required status is missing." }), "Required status is missing.", "hold reason");
   ok0(say({ head: "a", armed_head: "b" }).includes("cannot be matched"), "another head was armed");
+  eq(say({ state: "waiting_for_yes", auto_rehearse: true, say: "Automatic local rehearsal pending." }),
+    "Automatic local rehearsal pending.", "a scheduled rehearsal does not ask the user to approve it");
   ok0(say({ state: "stayed", live_at: null }).includes("No production deployment"), "merge without a production target");
   ok0(say({ state: "live", live_at: "2026-12-22", rehearsal: true }).includes("local rehearsal"), "rehearsal alone");
   const W = await import(join(ui, "components/WorkDetail.tsx"));
@@ -3812,6 +4044,10 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     ok0(dialog.indexOf("hubChanged(); // after a failure too") > 0 && dialog.indexOf("hubChanged(); // after a failure too") < dialog.indexOf("if (!ok) { setRefused(why); return; }"), "a stop whose answer was lost is not looked for");
     const d = { rows: [], thresholds: null, err: null, missing: false, fleet: null };
     ok0(!draw(rv.RunnersView, { d, origin: null, owner: false }).includes("More runner actions"), "a person who may not stop is offered it");
+    const retry = (kind: string, target: string) => draw(rv.RunnersView, { d, origin: null, owner: false, org: { id: "acme", name: "Acme" }, onRetry: () => {},
+      stops: [{ id: "stp_1111111111111111", kind, target, at: new Date().toISOString(), by: "Alex", lifted_at: null,
+        reached: { gates: 1, items: 2, boxes: 0, not_reached: ["Cancellation pending"], still_alive: [] } }] });
+    eq([retry("all", "*"), retry("org", "other"), retry("org", "acme")].map((s) => s.includes("Retry stop")), [false, false, true], "only the operator's own organisation");
     ok0(dialog.includes("Stop this organisation") && dialog.includes("Commits, pull requests and records are kept") && !dialog.includes('postStop("all", reason.trim())') && draw(rv.StopEverything, { onClose: () => undefined }).includes("Stop everything?"), "the one dialog stops one scope or everything");
     ok0(src("components/Deploys.tsx").includes('title: "Live"'), "the title of Live");
   });

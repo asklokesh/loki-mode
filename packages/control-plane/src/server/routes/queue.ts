@@ -18,6 +18,7 @@ import { SPREAD_LONGEST_MS } from "../../../../../loki-ts/src/runner/endings.ts"
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { recordAction } from "../audit.ts";
+import { repairLeaseReview } from "../follow.ts";
 import { reachedRepos } from "../../db/caps.ts";
 import { dbOf, hasColumn, hasTable } from "../../db/migrate.ts";
 import { ownerOrg, repoOrgOf, tenantOf } from "../../db/tenancy.ts";
@@ -543,7 +544,30 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       ...(Array.isArray(b.can) && b.can.includes("split") ? [] : [`(request is null or request not like '%"split":%')`]), // an older runner would build it as one run
       DEFERRED_UNTIL]; // F5 (#828): an item handed back for a provider wait is not leased before its not_before
     const args: string[] = [...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...(full.length && (!hasRepo || files.free.length) ? [...full, ...files.free] : []), ...files.skip, ...capped, ...wide, ...(o.org !== undefined ? [o.org] : []), now];
-    const pick = sqlite.query(`select * from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid limit 1`).get(...args) as Row | null;
+    // An unavailable repair must not block unrelated work behind it. Only look up a delivery for a repair.
+    const order = `from queue_items where ${where.join(" and ")} order by priority desc, created_at, rowid`;
+    let pick = sqlite.query(`select * ${order} limit 1`).get(...args) as Row | null;
+    if (pick?.kind === "start" && pick.request?.includes("repair:")) {
+      const review = repairLeaseReview(dbOf(sqlite));
+      let remaining: { id: string }[] | undefined;
+      while (pick?.kind === "start") {
+        const request = parseJson(pick.request) as { via?: unknown; by?: unknown } | null;
+        if (typeof request?.via !== "string" || !request.via.startsWith("repair:")) break;
+        let why: string | null;
+        try { why = review(pick, request.via.slice("repair:".length), request.by); }
+        catch { why = "The repair approval could not be checked."; }
+        if (!why) break;
+        // Materialize only identifiers and only after a refusal. Preserve the original queue order.
+        remaining ??= (sqlite.query(`select id ${order}`).all(...args) as { id: string }[]).slice(1).reverse();
+        if (why !== "wait" && hasEndings(sqlite)) {
+          sqlite.query("update queue_items set held_reason = ?, held_at = ?, held_cause = 'access_refused', updated_at = ? where id = ? and state = 'queued'")
+            .run(why, now, now, pick.id);
+          record(sqlite, now, "hold", pick.id, "held", { cause: "access_refused", reason: why });
+        }
+        const next = remaining.pop();
+        pick = next ? sqlite.query("select * from queue_items where id = ? and state = 'queued'").get(next.id) as Row | null : null;
+      }
+    }
     if (!pick) {
       const waiting = full.length > 0 && !!sqlite.query(`select 1 from queue_items where state = 'queued' and kind in (${kindIn})${hasRepo ? (repo === null ? " and repo is null" : " and repo = ?") : ""}${notCapped}${hasEndings(sqlite) ? " and held_reason is null" : ""} limit 1`).get(...kinds, ...(hasRepo && repo !== null ? [repo] : []), ...capped);
       const behind = notWide !== "" && !!sqlite.query(`select 1 from queue_items where state = 'queued'${hasEndings(sqlite) ? " and held_reason is null" : ""} and ${notWide.replace("not exists", "exists")} limit 1`).get(...wide);

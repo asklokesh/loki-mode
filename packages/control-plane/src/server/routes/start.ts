@@ -89,7 +89,7 @@ export const hereRefusal = (sqlite: Database, repo: string): string | null => { 
 export const canStart = (sqlite: Database, queue: boolean): boolean => queue || startsHere(sqlite) !== null;
 
 /** The holder of a queue item that stands for work started on this machine: the queue is off, so no runner holds it, and its lease has no end. */
-const HERE_OWNER = "this-computer";
+export const HERE_OWNER = "this-computer";
 const BUSY_HERE = "Another run of this repository is starting or running on this computer. Start this again when it has ended.";
 /** True while work of this repository runs here: self-started work then waits, because two runs in one checkout would collide. */
 export function heldHere(sqlite: Database, queue: boolean, repo: string): boolean {

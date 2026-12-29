@@ -872,7 +872,7 @@ await leg("WHOLE delivery: concurrent readers get their own actions and a stale 
   const t = mk({ token: OWNER, tenancy: true, loopback: false });
   const { deliveryIo } = await import(join(CP, "server/routes/ship.ts"));
   const real = deliveryIo.deliveryOf, run = deliveryIo.run, repo = "acme/api", path = `/v1/ship/delivery?repo=${repo}`;
-  const fixed = { repo, state: { on: true }, can: ["off"], say: "Enabled", taken_back: [], batches: [], failing: [],
+  const fixed = { repo: "github.com/" + repo, state: { on: true }, can: ["off"], say: "Enabled", taken_back: [], batches: [], failing: [],
     changes: [{ change: "7", state: "armed", head: "a".repeat(40), steps: [{ n: 1, can_undo: true }] }] };
   let sent = 0;
   deliveryIo.deliveryOf = (async () => fixed) as never;

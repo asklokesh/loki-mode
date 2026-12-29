@@ -39,8 +39,9 @@ echo "TEST: loki verify github app"
 [ -d "$APP/node_modules" ] || bun install --cwd "$APP" --frozen-lockfile --ignore-scripts >/dev/null 2>&1 || { echo "github-app: bun install failed in packages/github-app" >&2; exit 2; }
 
 PIDS=()
-stop_all() { local p; for p in "${PIDS[@]:-}"; do _min_signal_job "$p"; done; }
+stop_all() { local p; for p in "${PIDS[@]:-}"; do _min_signal_job "$p" || :; done; }
 trap 'stop_all; _min_cleanup' EXIT
+_min_check_job_control || exit 2
 unset APP_ID PRIVATE_KEY PRIVATE_KEY_FILE WEBHOOK_SECRET GH_HOST RUNS_ON PORT APP_SLUG PACE_MS REGISTER_PORT
 mkdir -p "$T/w"
 SECRET="whsec-test-$(openssl rand -hex 8)"
@@ -250,7 +251,7 @@ process.stdout.write(ok ? "OK" : `BAD ${calls} ${waits.join(",")} ${logged.join(
 grep -q 'doNotRetry: \[.*\b429\b' "$APP/src/service.ts" && ok "Q2b the retry plugin leaves a 429 to the service's own wait" || bad "Q2b 429 is retried by the plugin"
 
 # W4 stop
-_min_signal_job "$SVC_PID"; wait_for grep -q '"evt":"stopped"' "$T/svc1.log" && ok "W4 SIGTERM stops cleanly" || bad "W4 no stopped line"
+_min_signal_job "$SVC_PID" && wait_for grep -q '"evt":"stopped"' "$T/svc1.log" && ok "W4 SIGTERM stops cleanly" || bad "W4 could not stop the service cleanly"
 
 # W5 startup pass
 curl -s "http://127.0.0.1:$FAKE_PORT/__list?ids=11,22,33" >/dev/null
@@ -306,6 +307,7 @@ case "$res" in OK\|*) ok "R1 the page posts the manifest: exact permissions, no 
 [ ! -s "$T/creds.env" ] && ok "R2 nothing was written" || bad "R2 a file was written for a wrong state"
 [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' "http://127.0.0.1:$RP/")" = 400 ] && ok "R5 a foreign Host header is refused" || bad "R5 foreign host accepted"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$RP/callback?code=c1&state=$STATE")" = 200 ] && ok "R3 the right state is accepted" || bad "R3 right state refused"
+wait_for _min_job_done "$REG" || { bad "R3 registration did not exit"; finish; exit 1; }
 wait "$REG"; rc=$?
 [ "$rc" -eq 0 ] && ok "R3 register exits 0" || bad "R3 register exit $rc"
 mode="$(python3 -I -c 'import os,sys;print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$T/creds.env" 2>/dev/null)"
@@ -327,7 +329,8 @@ case "$out" in *"Open http://"*) bad "R6 the page opened anyway" ;; *) ok "R6 no
 for sig in INT TERM; do
     env GH_HOST="$HOST_URL" python3 -I -c 'import os,signal,sys; signal.signal(signal.SIGINT, signal.SIG_DFL); os.execvp(sys.argv[1], sys.argv[1:])' bun "$APP/src/register.ts" --url https://svc.example --out "$T/stop.env" >"$T/stop.out" 2>&1 & # a background job starts with SIGINT ignored
     SP=$!; PIDS+=("$SP"); wait_for grep -q 'Open http://127.0.0.1:' "$T/stop.out"; was=no; [ -e "$T/stop.env" ] && was=yes
-    _min_signal_job "$SP" "$sig"; wait "$SP"; rc=$?
+    _min_signal_job "$SP" "$sig" && wait_for _min_job_done "$SP" || { bad "R7 could not stop registration with SIG$sig"; finish; exit 1; }
+    wait "$SP"; rc=$?
     [ "$rc" -eq 130 ] && [ "$was" = yes ] && [ ! -e "$T/stop.env" ] && ok "R7 SIG$sig: exit 130 and the empty credentials file is removed" || bad "R7 SIG$sig: exit $rc, file made $was, left $([ -e "$T/stop.env" ] && echo yes || echo no)"
     rm -f "$T/stop.env"
 done

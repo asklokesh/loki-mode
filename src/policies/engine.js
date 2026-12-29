@@ -705,7 +705,7 @@ function structuralErrors(parsed) {
 // listed is refused), the people who answer a held change, and the kinds of change that may merge without a reviewer. The deploy step
 // (loki-ts/src/ship) reads the block through production(). A block the engine cannot read is a structural error, so it denies every action.
 const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review'];
-const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'preview_writes', 'errors', 'phase_effects'];
+const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'preview_writes', 'errors', 'phase_effects', 'journey_monitor'];
 // A provider is any lowercase name; the deploy step refuses one Loki has no adapter for and says which it has (ship/adapters/index.ts), so there is one list.
 const PROVIDER_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const SECRET_STEPS = ['deploy', 'migrations', 'tests', 'checks'];
@@ -788,7 +788,16 @@ function targetErrors(t, at) {
   if (typeof t.name !== 'string' || !TARGET_NAME.test(t.name)) errors.push(at + '.name must be 1 to 40 of a-z 0-9 -');
   if (!Array.isArray(t.environments) || t.environments.length === 0 || !t.environments.every(function (e) { return ENVIRONMENTS.indexOf(e) !== -1; })) errors.push(at + '.environments must list one or more of ' + ENVIRONMENTS.join(', '));
   if (typeof t.provider !== 'string' || !PROVIDER_NAME.test(t.provider)) errors.push(at + '.provider must be the name of a deploy provider: lowercase letters, digits and -');
-  if (t.pipeline !== undefined) textMapErrors(t.pipeline, ['workflow', 'ref', 'repo', 'watch_s', 'poll_s'], ['workflow'], at + '.pipeline').forEach(function (e) { errors.push(e); });
+  if (t.pipeline !== undefined) {
+    let pipeline = t.pipeline;
+    if (isMap(pipeline) && pipeline.guarded_rollback !== undefined) {
+      if (t.provider !== 'pipeline' || pipeline.guarded_rollback !== true)
+        errors.push(at + '.pipeline.guarded_rollback requires provider pipeline and the value true');
+      pipeline = { ...pipeline };
+      delete pipeline.guarded_rollback;
+    }
+    errors.push(...textMapErrors(pipeline, ['workflow', 'ref', 'repo', 'watch_s', 'poll_s'], ['workflow'], at + '.pipeline'));
+  }
   else if (t.provider === 'pipeline') errors.push(at + '.pipeline is required: it names the workflow file of your own pipeline');
   if (t.kubernetes !== undefined) textMapErrors(t.kubernetes, ['namespace', 'deployment', 'container', 'image', 'context', 'rollout_s'], ['namespace', 'deployment', 'image'], at + '.kubernetes').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'kubernetes') errors.push(at + '.kubernetes is required: it names the namespace, the deployment and the image (with {commit} in it)');
@@ -808,6 +817,23 @@ function targetErrors(t, at) {
   if (isMap(t.database) && t.database.provider !== undefined && !(typeof t.database.provider === 'string' && PROVIDER_NAME.test(t.database.provider))) errors.push(at + '.database.provider must be the name of a database provider: lowercase letters, digits and -');
   if (isMap(t.database) && t.database.provider !== undefined && (t.database.provider === 'rehearsal') !== (t.provider === 'rehearsal')) errors.push(at + '.database.provider: a rehearsal goes with a rehearsal, and a real provider with a real one');
   if (t.read_only_checks !== undefined && !isTextList(t.read_only_checks)) errors.push(at + '.read_only_checks must be a list of script paths');
+  if (t.journey_monitor !== undefined) {
+    const m = t.journey_monitor, key = at + '.journey_monitor';
+    if (t.provider === 'local' || t.provider === 'rehearsal' || !Array.isArray(t.environments) ||
+        !(t.environments.includes('staging') || t.environments.includes('production')))
+      errors.push(key + ' requires staging or production on a provider other than local or rehearsal');
+    if (!isMap(m) || Object.keys(m).length !== 4)
+      errors.push(key + ' requires exactly version, public_key, max_age_s and auto_rollback');
+    else {
+      errors.push(...unknownKeys(m, ['version', 'public_key', 'max_age_s', 'auto_rollback'], key));
+      if (m.version !== 1) errors.push(key + '.version must be 1');
+      if (typeof m.public_key !== 'string' || !/^[a-f0-9]{64}$/.test(m.public_key))
+        errors.push(key + '.public_key must be a raw Ed25519 public key in lowercase hex');
+      if (!Number.isSafeInteger(m.max_age_s) || m.max_age_s < 30 || m.max_age_s > 300)
+        errors.push(key + '.max_age_s must be a whole number from 30 to 300 seconds');
+      if (typeof m.auto_rollback !== 'boolean') errors.push(key + '.auto_rollback must be true or false');
+    }
+  }
   if (t.phase_effects !== undefined) {
     const e = t.phase_effects, key = at + '.phase_effects';
     if (t.provider !== 'rehearsal' || t.health_path !== '/health' || !isMap(t.url) ||
@@ -818,12 +844,20 @@ function targetErrors(t, at) {
     if (!isMap(e) || e.version !== 1 || !Number.isInteger(e.max_age_s) || e.max_age_s < 1 || e.max_age_s > 3600)
       errors.push(key + ' requires version 1 and max_age_s from 1 to 3600 seconds');
     else {
-      errors.push(...unknownKeys(e, ['version', 'max_age_s', 'match_operations', 'expected_operations_sha256'], key));
+      errors.push(...unknownKeys(e, ['version', 'max_age_s', 'match_operations', 'expected_operations_sha256', 'expected_outcomes_sha256', 'report_keys'], key));
       if (e.match_operations !== undefined && e.match_operations !== true)
         errors.push(key + '.match_operations must be true when present');
       if (e.expected_operations_sha256 !== undefined && (e.match_operations !== true ||
           typeof e.expected_operations_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(e.expected_operations_sha256)))
         errors.push(key + '.expected_operations_sha256 requires match_operations and a lowercase SHA-256 digest');
+      if (e.expected_outcomes_sha256 !== undefined || e.report_keys !== undefined) {
+        const hex = function (s) { return typeof s === 'string' && /^[a-f0-9]{64}$/.test(s); };
+        const keys = e.report_keys;
+        if (!hex(e.expected_operations_sha256) || !hex(e.expected_outcomes_sha256) || e.match_operations !== true)
+          errors.push(key + ' requires both expected digests and match_operations for signed outcomes');
+        if (!isMap(keys) || Object.keys(keys).length !== 2 || !hex(keys.sender) || !hex(keys.receiver) || keys.sender === keys.receiver)
+          errors.push(key + '.report_keys requires distinct sender and receiver Ed25519 public keys in lowercase hex');
+      }
     }
   }
   if (t.preview_writes !== undefined) {

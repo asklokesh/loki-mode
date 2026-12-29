@@ -79,6 +79,8 @@ await leg("R1: under a taken back change the repair's sentence is text, its work
   ok(plain(refused).includes("It waits for you.") && !refused.includes("Open the repair"), plain(refused));
   const waits = (h: string): boolean => h.includes('aria-label="Waiting for a person');
   ok(started !== none && waits(refused) && waits(none) && !waits(started), "a started repair waits on no one");
+  ok(!waits(view({ say: "The repair is queued.", active: true, work: null })) &&
+    waits(view({ say: "Loki started a repair for this change.", active: false, work: "r2" })), "current repair state takes precedence over the wording");
   ok(view(null, true).includes("Start a repair") && !none.includes("Start a repair"), "the press stands here only when it would be taken");
 });
 await leg("S1: stand-ins show the order and who takes over; the yes button only when can_say_yes, its undo when said; the work page can say who took over", async () => {
@@ -102,10 +104,10 @@ await leg("S1: stand-ins show the order and who takes over; the yes button only 
 });
 await leg("P1: a person's press starts one repair with the switch off, also for a change a person took back; a second press and an open stop start none", async () => {
   const T = process.argv[3]!, cp = (p: string): string => join(ROOT, "packages/control-plane/src", p), src = (p: string): string => join(ROOT, "loki-ts/src", p);
-  const { spawnSync } = await import("node:child_process"), { mkdirSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process"), { mkdirSync, writeFileSync } = await import("node:fs");
   const { createApp } = await import(cp("server/app.ts")), schema = await import(cp("db/schema.ts")), { deliveryPass, startRepair, NOT_IN_RECORD } = await import(cp("server/follow.ts"));
   const { withRepairs } = await import(cp("server/routes/ship.ts")), { recordAction } = await import(cp("server/audit.ts")), { tenantOf } = await import(cp("db/tenancy.ts"));
-  const { newRecord, writeRecord } = await import(src("ship/deliver.ts")), { shipRecordDir } = await import(src("ship/ledger.ts"));
+  const { deliveryReview, newRecord, writeRecord } = await import(src("ship/deliver.ts")), { shipRecordDir } = await import(src("ship/ledger.ts"));
   const dir = join(T, "pressed"), repo = "acme/pressed";
   mkdirSync(dir, { recursive: true });
   for (const a of [["init", "-q", "-b", "main"], ["remote", "add", "origin", `https://github.com/${repo}.git`]]) spawnSync("git", a, { cwd: dir });
@@ -124,8 +126,15 @@ await leg("P1: a person's press starts one repair with the switch off, also for 
   const step = { n: 2, at, state: "taken_back", act: "pause", by: null, say: "It was taken back.", ok: true, change: "7" };
   await deliveryPass(h.db, { run: async () => ({ exit: 0, stdout: `${JSON.stringify({ ok: true, say: "done", steps: [step] })}\n`, stderr: "" }) });
   ok(items() === 0, "the pass starts none for a change a person took back");
+  const record = shipRecordDir(dir);
+  writeFileSync(join(record, "deliver", "13.json"), "{");
+  const damage = deliveryReview(record).hold, denied = press("7");
+  ok(damage?.kind === "unreadable" && !denied.ok && denied.say === damage.say && !denied.begun && items() === 0 &&
+    !sql.query("select 1 from actions where kind = 'delivery.repair' and target = ?").get(`${repo}#7`),
+    "a damaged sibling blocks a repair before any work claim");
+  back("13", "Dana");
   const first = press("7");
-  ok(first.ok && first.say === "Loki started a repair for this change, asked by Asha." && items() === 1, first.say);
+  ok(first.ok && first.say === "The repair requested by Asha is queued." && items() === 1, first.say);
   ok(press("7").say === "A repair for this change was already started." && items() === 1, "a second press starts none");
   back("8", null);
   sql.query("insert into stops (id, kind, target, stopped_by, stopped_at) values ('s1', 'all', '', 'owner', ?)").run(at);
@@ -187,9 +196,39 @@ await leg("P2: a waiting repair starts nothing while its repository is busy, the
   const pass = () => deliveryPass(h.db, { queue: false, env: { ...process.env, LOKI_CONTROL_ALLOW_TMP: "1" }, run: async () => ({ exit: 0, stdout: `{"ok":true,"say":"done","steps":[]}\n`, stderr: "" }) });
   waits("7");
   await startBrief(sql, false, { brief: "other work", repo }).begun;
+  // A local start waits for delivery to finish, unlike a remote queue item.
+  // Only a finished run of that exact synthetic lease can supply a proof path.
+  {
+    const { workerReceipts } = await import(cp("server/follow.ts"));
+    const { sourceId } = await import(cp("shipper/ship.ts"));
+    const source = sourceId(dir), id = "e10-20261229T081000Z-9001", key = "github.com/" + repo;
+    const item = sql.query("select * from queue_items where state='leased'").get();
+    const change = newRecord({ repo: key, change: "21", pr_url: "https://github.com/" + repo + "/pull/21", branch: "loki/" + id,
+      base: "main", title: "Local", head: "a".repeat(40), run_id: id, ids, trace_id: null, targets: [], now: new Date() });
+    h.db.insert(schema.runs).values({ sourceId: source, runId: id, originRepo: repo, startedBy: "queue:" + item.id, changeId: item.change_id,
+      orgId: item.org_id, traceId: item.trace_id, verdict: "VERIFIED", partialUsd: 0, measuredSessions: 0, totalSessions: 0, inputTokens: 0,
+      outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, fixRounds: 0, escalations: 0, lastSeq: 0, tampered: 0, conflict: 0 }).run();
+    const lookup = () => workerReceipts(h.db, { repo, key, dir, org: item.org_id }, [change])[0]?.dir;
+    ok(lookup() === null, "an active local run is held");
+    sql.query("update runs set ended_at=? where run_id=?").run(at, id);
+    ok(lookup() === join(dir, ".loki", "runs", id), "a completed local run can deliver while its Hub item is still leased");
+    sql.query("update queue_items set lease_token_sha256='worker' where id=?").run(item.id);
+    ok(lookup() === null, "a token-bearing lease needs its worker result");
+    sql.query("update queue_items set lease_token_sha256=null where id=?").run(item.id);
+    sql.query("delete from runs where run_id=?").run(id);
+  }
   await pass();
   ok(rows("7") === "waiting" && repairs() === 0, `busy: nothing is written (${rows("7")})`);
   free();
+  const other = newRecord({ repo, change: "10", pr_url: `https://github.com/${repo}/pull/10`, branch: "loki/y",
+    base: "main", title: "Totals", head: "bbb", run_id: null, ids, trace_id: null, targets: [], now: new Date() });
+  writeRecord(shipRecordDir(dir), { ...other, state: "armed", armed_head: "bbb", intent: { key: "disarm:bbb", act: "disarm", at } });
+  const incident = startRepair(h.db, { dir, org, repo, change: "10", live: true, by: { key: "owner", label: "Asha" }, env: process.env, queue: false });
+  ok(!incident.ok && incident.deliveryHeld && !incident.begun && !rows("10"), "a live incident cannot bypass pending cancellation");
+  await pass();
+  await pass();
+  ok(rows("7") === "waiting" && repairs() === 0 && ends.length === 0, "pending cancellation preserves the wait without claiming or starting work");
+  writeRecord(shipRecordDir(dir), { ...other, state: "stopped" });
   await pass();
   await pass();
   ok(rows("7") === "waiting,intent,ok" && repairs() === 1, `free: one repair, claim first (${rows("7")})`);

@@ -5,7 +5,7 @@
 // its own, so the page asks again until it ended. What a card says of today is what the places hold today, not what the move left there.
 import { ROLLBACK_LIMITS } from "../../../../../loki-ts/src/cli/registry";
 import { useEffect, useRef, useState } from "react";
-import { askMove, getCustomerReview, type CustomerReview, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type ShipEnvironment, type ShipProgram } from "../api";
+import { askMove, getCustomerReview, type CustomerReview, HttpError, moveProgram, type ProgramAnswer, type ProgramMove, type ProgramRow, type RecordedProbe, type ShipEnvironment, type ShipProgram } from "../api";
 import { ago, dot, goalTitle } from "../lib/model";
 import { useLive } from "../lib/touch";
 import { Field, Button, Select, TextField, vars } from "./Controls";
@@ -26,7 +26,7 @@ export const stamp = (iso: string): string => {
 /** What a step's end means, in words, and how heavy the word is. */
 export const END: Record<string, [word: string, weight?: Weight]> = {
   accepted: ["Live"], held: ["On hold, waiting for a yes", "look"], failed: ["Failed", "look"],
-  "rolled back": ["Taken back", "quiet"], refused: ["Refused", "look"], "not reached": ["Not reached", "quiet"],
+  "rolled back": ["Taken back", "quiet"], refused: ["Refused", "look"], "not reached": ["Not reached", "quiet"], unconfirmed: ["Unconfirmed", "look"],
   "not there": ["Nothing to take back", "quiet"],
   "not passed": ["Did not pass, and its new build is not there", "look"], // held, with the build before it back in place: nothing waits for a yes
 };
@@ -43,12 +43,13 @@ const endOf = (e: string, rehearsal = false): [string, Weight?] => {
 export interface StepEnd { step: string; /** the step in words */ name: string; end: string; /** a step that was live and then taken back */ then: string | null; /** its place holds something else today (SINCE) */ since: string | null }
 /** A step in words. "." is the home repository, and names nothing on a page. */
 const nameOf = (p: ShipProgram, step: string): string => p.titles?.[step] ?? step;
-/** How each step of one recorded move ended, in the order the move gave. A step the line does not mention was not reached. */
+/** How each step of one recorded move ended, in the order the move gave. An interrupted record may be missing a result even after a provider write. */
 export function stepsOf(p: ShipProgram): StepEnd[] {
   const d = p.data, row = (rows: readonly ProgramRow[], step: string): ProgramRow | undefined => rows.find((r) => r.step === step);
+  const missing = d.end === "started" ? "unconfirmed" : "not reached";
   return d.order.map((step) => {
-    if (d.reverse) return { step, name: nameOf(p, step), end: row(d.rolled_back, step)?.end ?? "not reached", then: null, since: null };
-    const ended = row(d.moved, step)?.end ?? "not reached", fwd = ended === "held" && d.waits !== step ? "not passed" : ended, back = row(d.rolled_back, step)?.end ?? null;
+    if (d.reverse) return { step, name: nameOf(p, step), end: row(d.rolled_back, step)?.end ?? missing, then: null, since: null };
+    const ended = row(d.moved, step)?.end ?? missing, fwd = ended === "held" && d.waits !== step ? "not passed" : ended, back = row(d.rolled_back, step)?.end ?? null;
     const then = fwd === "accepted" && back ? back : null, now = d.rehearsal ? undefined : p.now?.[step], left = fwd === "accepted" ? "live" : fwd === "held" ? "held" : null;
     return { step, name: nameOf(p, step), end: fwd, then, since: then === null && left !== null && now !== undefined && now !== left ? now : null };
   });
@@ -58,13 +59,22 @@ export function stoppedAt(p: ShipProgram): string | null {
   if (!p.trusted) return "The result could not be verified.";
   if (p.data.ok) return null;
   const steps = stepsOf(p), at = steps.findIndex((x) => (p.data.reverse ? x.end !== "rolled back" && x.end !== "not there" : x.end !== "accepted"));
+  const automatic = !p.data.reverse && p.data.rolled_back.length > 0;
+  const reversed = steps.filter(s => (p.data.reverse ? s.end : s.then) === "rolled back").length;
+  const total = steps.length, units = total === 1 ? "step" : "steps";
+  const count = automatic ? `${reversed} ${reversed === 1 ? "step" : "steps"}` : `${reversed} of ${total} ${units}`;
   if (p.data.rehearsal) {
     const state = p.data.end === "started" && p.running ? "is running" : "stopped";
-    return `The rehearsal ${state}${at < 0 ? "" : ` at step ${at + 1} of ${steps.length}, ${steps[at]!.name}`}. It does not confirm a deployment.`;
+    const recovery = p.data.reverse || automatic ? ` ${count} reversed in simulation.` : "";
+    return `The rehearsal ${state}${at < 0 ? "" : ` at step ${at + 1} of ${total}, ${steps[at]!.name}`}.${recovery} It does not confirm a deployment.`;
   }
   if (p.data.end === "started") {
-    const far = steps.filter((x) => x.end === (p.data.reverse ? "rolled back" : "accepted")).length, got = `${far} of ${steps.length} steps ${far === 1 ? "is" : "are"} ${p.data.reverse ? "taken back" : "there"}`;
-    return p.running ? `It is moving now: ${got}.` : `It was cut off before it ended: ${got}${at < 0 ? "" : `, and what ${steps[at]!.name} holds is not known`}. Nothing was taken back by itself.`;
+    const action = automatic ? "Automatic rollback" : p.data.reverse ? "Rollback" : "Deployment";
+    const progress = automatic || p.data.reverse ? `${count} rolled back`
+      : `${steps.filter(s => s.end === "accepted").length} of ${total} ${units} accepted`;
+    if (p.running) return `${action} in progress. ${progress}.`;
+    const service = !automatic && at >= 0 ? `${steps[at]!.name} and ` : "";
+    return `${action} interrupted. ${progress}. Check ${service}the current state of each service before retrying.`;
   }
   if (at < 0) return "It did not go through.";
   const x = steps[at]!, where = `step ${at + 1} of ${steps.length}, ${x.name}`;
@@ -104,7 +114,7 @@ export function wentThrough(p: ShipProgram, today: boolean): string {
   if (!today || !p.now || p.data.order.some((x) => !(x in p.now!))) return "Every step was live when it ended.";
   return off.length ? `Every step was live when it ended. Today ${off.map((x) => `${x.name} is ${SINCE[x.since!]?.[0] ?? x.since}`).join(", ")}.` : "Every step is live.";
 }
-const STAND: Record<Standing, [string, Weight?]> = { unknown: ["Unknown", "look"], rehearsal: ["Rehearsal", "quiet"], changed: ["Not all live", "look"], waiting: ["Waiting", "look"], moving: ["Moving"], "cut off": ["Cut off", "look"], live: ["Live"], "taken back": ["Taken back", "quiet"], stopped: ["Stopped", "look"], "take-back stopped": ["Take-back stopped", "look"] };
+const STAND: Record<Standing, [string, Weight?]> = { unknown: ["Unknown", "look"], rehearsal: ["Rehearsal", "quiet"], changed: ["Not all live", "look"], waiting: ["Waiting", "look"], moving: ["Moving"], "cut off": ["Interrupted", "look"], live: ["Live"], "taken back": ["Taken back", "quiet"], stopped: ["Stopped", "look"], "take-back stopped": ["Take-back stopped", "look"] };
 
 export interface Change { program: string; lines: ShipProgram[]; latest: ShipProgram; /** the newest move of each place, by placeKey */ at: Map<string, ShipProgram> }
 interface Spot { target: string; environment: ShipEnvironment }
@@ -158,6 +168,9 @@ export function moveResult(p: ShipProgram, history = false): [string, Weight?] {
   if (d.rehearsal) {
     if (d.end === "started") return p.running ? ["Rehearsing"] : ["Rehearsal cut off", "look"];
     if (!d.ok) return [d.waits ? "Rehearsal held" : "Rehearsal stopped", "look"];
+    // Flag later problems in the work list without rewriting the installation result.
+    const check = !history && recordedSample(p);
+    if (check && check.state !== "healthy") return [check.state === "held" ? "Rehearsal check held" : "Rehearsal issue", "look"];
     return [d.reverse ? "Rollback rehearsal" : "Rehearsal", "quiet"];
   }
   if (history && d.ok) return d.reverse ? ["Rolled back", "quiet"] : ["Completed"];
@@ -189,12 +202,13 @@ export function RecordedMove({ p }: { p: ShipProgram }) {
     <p className="lk-f2 lk-sm">{stamp(p.at)}{p.by ? ` by ${p.by}` : ""}</p>
     <p className="lk-sect">{summary}</p>
     <Steps steps={steps} rehearsal={d.rehearsal} history />
+    {d.rehearsal && p.phase_health?.length ? <ServiceChecks checks={p.phase_health} /> : null}
     {p.effects_required ? <Note>The service record does not confirm customer outcomes. Check the latest application report in Now.</Note> : null}
     <p className="lk-sm lk-f2">These results describe the recorded steps. Check Now for the current state.</p>
     <details className="lk-sect lk-long"><summary className="lk-tap">Signed record</summary>
       <p>Move <code>{p.id}</code></p>
       <p>Goal <code>{d.program}</code></p>
-      {d.composite_sha256 ? <p>Workspace statement <code>{d.composite_sha256}</code></p> : null}
+      {d.composite_sha256 ? <p>Program statement <code>{d.composite_sha256}</code></p> : null}
       {d.release_sha256 ? <p>Merged release <code>{d.release_sha256}</code></p> : null}
     </details>
   </div>;
@@ -268,11 +282,35 @@ export function changeLabels(c: Change): { lead: "live" | "back" | null; other: 
   return { ...leadOf(c), label: (k) => (k === "back" ? "Take back" : standingOf(c.latest) === "live" ? `Put live in ${firstPlace(c, "live").environment} too` : "Put live") };
 }
 
+type OutcomeView = CustomerReview | "reading" | "unknown" | "expired";
+type CountedOutcome = Exclude<CustomerReview, { state: "waiting" }>;
+
+function validTotals(state: CountedOutcome["state"], totals: CountedOutcome["totals"], paired: boolean) {
+  if (!totals || (state !== "outstanding" && state !== "observed_clear")) return false;
+  const { expected, settled, pending, failed, duplicate, unknown } = totals;
+  return [expected, settled, pending, failed, duplicate, unknown].every(n => Number.isSafeInteger(n) && n >= 0) &&
+    (!paired || expected > 0) && expected === settled + pending + failed + duplicate + unknown &&
+    (state === "observed_clear") === (expected === settled);
+}
+
+/** The reports can both be genuine and still disagree with the expected results. */
+function validReview(r: CustomerReview) {
+  if (!r || typeof r.plan_passed !== "boolean" || !Number.isFinite(Date.parse(r.checked_at)) ||
+      (r.matched_operations !== undefined && r.matched_operations !== true) ||
+      (r.intake_pinned !== undefined && (r.intake_pinned !== true || !r.matched_operations)) ||
+      (r.outcome_pinned !== undefined && (r.outcome_pinned !== true || !r.intake_pinned)) ||
+      r.reports_verified !== (r.outcome_pinned && r.state !== "waiting" ? true : undefined)) return false;
+  if (r.state === "waiting") return !r.plan_passed && !("totals" in r);
+  const observed = Date.parse(r.observed_at), checked = Date.parse(r.checked_at), expires = Date.parse(r.expires_at);
+  return observed <= checked && checked < expires && expires - observed <= 3600_000 &&
+    validTotals(r.state, r.totals, !!r.matched_operations) && (!r.plan_passed || r.state === "observed_clear");
+}
+
 /** An owner can read the most recent application report. A refresh replaces the
  * previous result immediately. The signed history never gains a live status. */
 function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; owner: boolean }) {
   const [request, refresh] = useState(0);
-  const [view, set] = useState<CustomerReview | "reading" | "unknown" | "expired">("reading");
+  const [view, set] = useState<OutcomeView>("reading");
   useEffect(() => {
     if (!owner) return;
     let closed = false, timer: ReturnType<typeof setTimeout> | undefined;
@@ -283,16 +321,10 @@ function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; ow
     window.addEventListener("pageshow", stale);
     getCustomerReview(repo, p).then(r => {
       if (closed) return;
-      if (r.move !== p.id || r.environment !== p.environment || typeof r.plan_passed !== "boolean" ||
-          (r.matched_operations !== undefined && r.matched_operations !== true) ||
-          (r.intake_pinned !== undefined && (r.intake_pinned !== true || !r.matched_operations)) ||
-          !Number.isFinite(Date.parse(r.checked_at))) throw new Error();
+      if (r.move !== p.id || r.environment !== p.environment) throw new Error();
       if (r.state !== "waiting") {
         const left = Date.parse(r.expires_at) - Math.max(Date.now(), Date.parse(r.checked_at) + performance.now() - start);
-        if (!Number.isFinite(left) || left > 3600_000 || !r.totals || !["outstanding", "observed_clear"].includes(r.state))
-          throw new Error();
-        if (r.matched_operations && (!Number.isSafeInteger(r.totals.expected) || r.totals.expected < 1 ||
-            (r.state === "observed_clear") !== (r.totals.expected === r.totals.settled))) throw new Error();
+        if (!Number.isFinite(left) || left > 3600_000) throw new Error();
         if (left <= 0) { set("expired"); return; }
         expires = Date.parse(r.expires_at);
         timer = setTimeout(() => set("expired"), left);
@@ -306,9 +338,17 @@ function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; ow
       window.removeEventListener("pageshow", stale);
     };
   }, [repo, p.id, p.target, p.environment, owner, request]);
-  if (!owner) return <Note>The service result leaves customer outcomes unconfirmed. The local owner can check the application report.</Note>;
+  if (!owner) return <Note>The local owner can refresh the application report to check current customer outcomes.</Note>;
+  return <CustomerOutcomeResult result={view} onRefresh={() => { set("reading"); refresh(n => n + 1); }} />;
+}
+
+export function CustomerOutcomeResult({ result, onRefresh }: { result: OutcomeView; onRefresh: () => void }) {
+  const view = typeof result === "object" && !validReview(result) ? "unknown" : result;
   const paired = typeof view === "object" && view.matched_operations === true;
-  const comparison = paired && view.intake_pinned
+  const pinned = paired && view.outcome_pinned;
+  const comparison = pinned
+    ? "The operator fixed the expected results and signer identities before rollout. Different signing keys can belong to the same organization."
+    : paired && view.intake_pinned
     ? "Loki compares the sender and receiver reports with the list of expected operation IDs fixed before rollout."
     : "Loki compares operation IDs in the sender and receiver reports.";
   const report = typeof view === "object" && view.state !== "waiting" ? view : null;
@@ -316,12 +356,14 @@ function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; ow
   const title = view === "reading" ? "Checking the application report" : view === "expired" ? "The report expired" :
     view === "unknown" ? "Outcome unconfirmed" : !n ? (paired ? "Waiting for current sender and receiver reports" : "Waiting for a current report") :
     report?.state === "outstanding" ? `${n.expected - n.settled} unresolved` :
-    !report?.plan_passed ? "Local plan still on hold" : paired ? "Operation IDs matched" : !n.expected ? "No activity reported" : "Reported settled";
+    !report?.plan_passed ? "Local plan still on hold" : pinned ? "Expected results matched" : paired ? "Operation IDs matched" : !n.expected ? "No activity reported" : "Reported settled";
   return <section className="lk-sect" aria-label="Customer outcomes">
     <h3>Customer outcomes</h3>
     <div role="status" aria-atomic="true" className="lk-field">
       <div className="lk-line"><StateWord word={title} weight={view === "reading" || report?.plan_passed ? "quiet" : "look"} /></div>
       {n && report ? <>
+        {report.reports_verified ? <p>Sender and receiver signatures verified. {report.state === "observed_clear"
+          ? "Both reports match the expected results." : "A wrong result counts as a failure."}</p> : null}
         <div className="lk-hbars">
           <span>{n.settled} of {n.expected} settled in {report.environment}</span>
           {n.expected > 0 ? <span className="lk-track" aria-hidden="true"><span className="lk-fill" style={vars({ "--w": 100 * n.settled / n.expected })} /></span> : null}
@@ -332,9 +374,76 @@ function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; ow
       {view !== "reading" && !report?.plan_passed ?
         <p>Compare the application and receiver records. Check for missing or repeated requests before retrying.</p> : null}
     </div>
-    <Button busy={view === "reading"} onClick={() => { set("reading"); refresh(n => n + 1); }}>Check again</Button>
-    <p className="lk-f2 lk-sm">{paired ? `${comparison} The local operator controls both reports.` : "Reads the local report only."} No requests are retried.</p>
+    <Button busy={view === "reading"} onClick={onRefresh}>Check again</Button>
+    <p className="lk-f2 lk-sm">{pinned ? comparison : paired ? `${comparison} The local operator controls both reports.` : "Reads the local report only."} No requests are retried.</p>
   </section>;
+}
+
+function ServiceChecks({ checks, later = false }: { checks: RecordedProbe[]; later?: boolean }) {
+  const failed = checks.filter(x => x.status === "FAILED_HEALTH").length;
+  const examples = checks.filter(x => x.customer), issues = examples.some(x => x.customer?.status !== "passed");
+  return <details className="lk-sect" open={failed > 0 || issues}>
+    <summary>{later ? "Monitoring responses" : "Service checks"} ({checks.length} recorded{failed ? `, ${failed} failed` : ""}){examples.length ? issues ? " · Review customer examples" : " · Includes customer examples" : ""}</summary>
+    <div role="list" className="lk-sect" aria-label={later ? "Monitoring responses" : "Recorded service checks"}>
+      {checks.map((x, i) => <div key={i} role="listitem" className="lk-each">
+        <div className="lk-line">
+          <span className="lk-grow lk-long"><b className="lk-name">{x.service.replace(/^local\//, "")}</b> in {x.environment === "production" ? "production rehearsal" : x.environment}</span>
+          {x.status === "FAILED_HEALTH" ? <StateWord word="Failed" weight="look" /> : <StateWord word={x.customer ? "Service health passed" : "Passed"} weight="quiet" />}
+        </div>
+        <p className="lk-f2 lk-sm">{x.http === null ? "No response" : `HTTP ${x.http}`} · {x.attempts} attempt{s(x.attempts)} · <time dateTime={x.at}>{stamp(x.at)}</time></p>
+        {x.customer ? <div className="lk-line">
+          <StateWord word={x.customer.status === "passed" ? "Customer examples passed" : x.customer.status === "failed" ? "Customer examples failed" : "Customer examples unconfirmed"} weight={x.customer.status === "passed" ? "quiet" : "look"} />
+          <span className="lk-f2 lk-sm">{x.customer.reads} read{s(x.customer.reads)}</span>
+        </div> : null}
+      </div>)}
+    </div>
+    <p className="lk-f2 lk-sm">{examples.length ? "Customer examples compare the service responses with the expected results during this rehearsal." : "These responses reflect service health at the time of the check."}</p>
+  </details>;
+}
+
+function recordedSample(p: ShipProgram) {
+  const check = p.monitoring;
+  if (!check || !p.data.ok || p.data.reverse || p.data.end || !Array.isArray(check.checks)) return;
+  const o = check.outcome;
+  if (p.effects_required || o !== undefined) {
+    if (!p.effects_required || !o || check.auto_rollback !== false) return;
+    if (o.state === "waiting") {
+      if (check.state !== "held" || "totals" in o || "reports_verified" in o) return;
+    } else if (o.reports_verified !== true || !validTotals(o.state, o.totals, true) ||
+      !(Date.parse(p.at) <= Date.parse(o.observed_at) && Date.parse(o.observed_at) <= Date.parse(check.at))) return;
+  }
+  const httpFailed = check.checks.some(c => c.status === "FAILED_HEALTH");
+  const examplesFailed = check.checks.some(c => c.customer?.status === "failed");
+  if (check.state !== "held" && check.checks.some(c => c.customer?.status === "unknown")) return;
+  const unsettled = o?.state === "outstanding";
+  if (check.state !== "held" && (!check.checks.length || check.state !== (httpFailed || examplesFailed || unsettled ? "degraded" : "healthy"))) return;
+  const label = check.state === "held" ? "Check held" : examplesFailed ? "Customer examples failed" : httpFailed ? (unsettled ? "Service failure and unresolved outcomes" : "Service failure")
+    : unsettled ? "Unresolved outcomes" : "Checks passed";
+  return { ...check, label };
+}
+
+function RecordedHealth({ p }: { p: ShipProgram }) {
+  if (!p.trusted || !p.data.rehearsal) return null;
+  const check = recordedSample(p), outcome = check?.outcome;
+  return <>
+    {p.phase_health?.length ? <ServiceChecks checks={p.phase_health} /> : null}
+    {check ? <section className="lk-sect" aria-label="Latest monitoring sample">
+      <h3>Latest monitoring sample</h3>
+      <div className="lk-line">
+        <StateWord word={check.label} weight={check.state === "healthy" ? "quiet" : "look"} />
+        <span>{cap(p.environment)} · Sample {check.sample} of {check.samples} requested</span>
+      </div>
+      <p className="lk-f2 lk-sm">Observed <time dateTime={check.at}>{stamp(check.at)}</time>.</p>
+      {outcome?.state === "waiting" ? <p>Signed customer reports were unconfirmed at this check.</p> : outcome ? <>
+        <p>At this check, {outcome.totals.settled} of {outcome.totals.expected} customer operations settled, {outcome.totals.failed} failed.</p>
+        <p className="lk-sm lk-f2">Both report signatures were verified. Earlier report from <time dateTime={outcome.observed_at}>{stamp(outcome.observed_at)}</time>.</p>
+      </> : null}
+      {check.checks.length ? <ServiceChecks checks={check.checks} later /> : <p>No service responses were recorded.</p>}
+      <p className="lk-f2 lk-sm">{check.auto_rollback
+        ? "Automatic rollback was allowed. Check the rollback record to confirm recovery."
+        : "Automatic rollback was off for this sample."}</p>
+    </section> : null}
+  </>;
 }
 
 /** One change, read in a panel: what it is, where it stands in each environment, how its newest move ended step by step, and the buttons. */
@@ -356,6 +465,7 @@ export function ChangeView({ repo, c, canDecide, onDone }: { repo: string; c: Ch
       </div>
       {c.at.size > 1 ? <p className="lk-f2 lk-sm">{spotsOf(c).filter((x) => c.at.has(placeKey(x))).map((x) => `${cap(placeKey(x))}: ${STAND[standingOf(c.at.get(placeKey(x))!)][0].toLowerCase()}`).join(". ")}.</p> : null}
       {p.trusted ? <Steps steps={steps} rehearsal={d.rehearsal} /> : null}
+      <RecordedHealth p={p} />
       {p.trusted && p.effects_required && d.rehearsal && d.end !== "started" ?
         <CustomerOutcomes key={JSON.stringify([repo, p.target, p.environment, p.id, p.at, canDecide])} p={p} repo={repo} owner={canDecide} /> : null}
       {p.trusted ? null : <Note>This line is not signed by this computer, so nothing relies on it.</Note>}
@@ -368,7 +478,7 @@ export function ChangeView({ repo, c, canDecide, onDone }: { repo: string; c: Ch
       {p.trusted && !d.rehearsal && canDecide && open ? <MoveForm key={`${open}:${p.data.composite_sha256 ?? p.id}`} repo={repo} c={c} kind={open} onDone={onDone} onClose={close} /> : null}
       {earlier.length ? (
         <details><summary>Earlier moves ({earlier.length})</summary>
-          <div role="list" className="lk-sect">{earlier.map((e) => <div role="listitem" key={e.id}>{e.data.rehearsal ? moveResult(e)[0] : e.data.reverse ? "Rollback" : "Move"} in {placeKey(e)}{e.by ? `, by ${e.by}` : ""}, {stamp(e.at)}: {stoppedAt({ ...e, now: undefined }) ?? wentThrough(e, false)}</div>)}</div>
+          <div role="list" className="lk-sect">{earlier.map((e) => <div role="listitem" key={e.id}>{e.data.rehearsal ? moveResult(e)[0] : e.data.reverse ? "Rollback" : "Move"} in {placeKey(e)}{e.by ? `, by ${e.by}` : ""}, {stamp(e.at)}: {stoppedAt({ ...e, now: undefined }) ?? wentThrough(e, false)}<RecordedHealth p={e} /></div>)}</div>
         </details>
       ) : null}
     </div>

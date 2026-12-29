@@ -4,8 +4,8 @@
 //   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy, rollback or acceptance of a held deploy (loki.deploy/1, checked by `loki verify <file>`)
 // A line opens a gate only when its signature holds against a key this machine has: a line somebody typed into the file reads as untrusted.
 import { randomBytes } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { signatureHolds } from "../integrations/delivery.ts";
 import { readEvents } from "../engine10/events.ts";
 import type { Obj } from "../engine10/types.ts";
@@ -24,8 +24,8 @@ export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as 
  *  alone: a kind of change was allowed to merge without a reviewer, or that was taken back (ship/merge_policy.ts); it moved nothing.
  *  journey: a named person confirmed, changed or removed a journey of the product (ship/journeys.ts); it moved nothing.
  *  deliver: delivery was turned on, off or paused, or one of its acts on the code host was recorded (ship/merge_policy.ts). */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "alone" | "journey" | "deliver";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "alone", "journey", "deliver"];
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver"];
 
 /** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
 export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
@@ -94,6 +94,42 @@ export function appendShip(recordDir: string, line: Omit<ShipLine, "v">): ShipLi
   return body;
 }
 
+const EFFECT_BYTES = 4096;
+
+/** No mkdir, lock, symlink traversal or blocking on a pipe during local review.
+ * The path comes only from recordDir(repoId(home)) and a checked destination. */
+export function effectBytes(root: string, relativeFile: string, limit = EFFECT_BYTES): Buffer {
+  const path = join(root, relativeFile);
+  const invalid = () => new Error("unsafe observation file");
+  if (typeof process.getuid !== "function" || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) throw invalid();
+  const uid = process.getuid();
+  let d = root;
+  for (const part of dirname(relativeFile).split("/")) {
+    if (!part || part === ".." || part === ".") throw invalid();
+    d = join(d, part);
+    const s = lstatSync(d);
+    if (!s.isDirectory() || s.uid !== uid || s.mode & 0o022) throw invalid();
+  }
+  return privateReport(path, limit);
+}
+
+export function privateReport(path: string, limit: number): Buffer {
+  const invalid = () => new Error("unsafe observation file");
+  if (typeof process.getuid !== "function" || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) throw invalid();
+  const uid = process.getuid();
+  const entry = lstatSync(path);
+  if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== uid || entry.mode & 0o077 || entry.size > limit) throw invalid();
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const same = (s: typeof entry) => s.dev === entry.dev && s.ino === entry.ino && s.size === entry.size &&
+      s.ctimeMs === entry.ctimeMs && s.mtimeMs === entry.mtimeMs && s.nlink === 1 && s.isFile();
+    if (!same(fstatSync(fd))) throw invalid();
+    const b = Buffer.alloc(entry.size + 1), n = readSync(fd, b, 0, b.length, 0);
+    if (n !== entry.size || !same(fstatSync(fd)) || !same(lstatSync(path))) throw invalid();
+    return b.subarray(0, n);
+  } finally { closeSync(fd); }
+}
+
 function parsed(text: string): ReadLine | null {
   let j: unknown;
   try {
@@ -142,7 +178,8 @@ export function readShipJournal(recordDir: string): Journal {
 
 /** live: it answers and was accepted; held: it is there and waits for a person; unknown: a move started or ended without anyone knowing what is there;
  *  empty: there is a database and no build yet. */
-export interface Now { commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null }
+// An immediate reversal has its own provider operation under the failed deploy's journal entry.
+export interface Now { provider_id?: string; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null }
 export interface Standing extends Now { target: string; environment: Environment; deploy: string; at: string; verified: boolean; rehearsal: boolean; database: string | null }
 
 /** Whether a commit was shipped with a VERIFIED receipt, from the newest deploy line that names it. */
@@ -153,8 +190,10 @@ export const nowOf = (l: ReadLine): Now | null => {
 };
 /** A line that says what is in an environment. An acceptance is one: the same build is there, and it is not held any more. */
 const withdrawn = (l: ReadLine): boolean => l.trusted && l.kind === "deploy" && l.data["end"] === "withdrawn" &&
-  l.data["rehearsal"] === true && l.data["phase_effects"] === true && l.data["phased"] === true &&
-  typeof l.data["retained"] === "string" && typeof l.data["program_move"] === "string" && !nowOf(l);
+  l.data["rehearsal"] === true && l.data["provider"] === "rehearsal" && !nowOf(l) && (
+    (l.data["phase_effects"] === true && l.data["phased"] === true && typeof l.data["retained"] === "string" && typeof l.data["program_move"] === "string") ||
+    (l.data["program_move"] === undefined && l.data["reason"] === "delivery stopped before activation" &&
+      (l.data["retained"] === null || typeof l.data["retained"] === "string")));
 export const isMove = (l: ReadLine): boolean => l.trusted && !withdrawn(l) && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept") && l.target !== null && l.environment !== null;
 
 /** The owner of the destination immediately before this deployment, even if a commit was deployed several times. */
@@ -177,10 +216,11 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
   // the exact matching reservation, leaving any uncertain start visible.
   const held = lines.filter(withdrawn);
   for (const l of lines.filter(isMove)) {
-    if (l.kind === "deploy" && l.data["end"] === "started" && l.data["phased"] === true && l.data["phase_effects"] === true && !l.data["data"] &&
+    if (l.kind === "deploy" && l.data["end"] === "started" && l.data["rehearsal"] === true && l.data["provider"] === "rehearsal" && !l.data["data"] &&
         held.some(h => h.id === l.id && h.target === l.target && h.environment === l.environment && h.commit === l.commit &&
           h.data["program_move"] === l.data["program_move"] && h.data["target_sha256"] === l.data["target_sha256"] &&
-          h.data["retained"] === out.get(`${l.target} ${l.environment}`)?.deploy &&
+          h.data["phased"] === l.data["phased"] && h.data["phase_effects"] === l.data["phase_effects"] &&
+          h.data["retained"] === (out.get(`${l.target} ${l.environment}`)?.deploy ?? null) &&
           lines.indexOf(h) > lines.indexOf(l) && lines.filter(x => x.id === l.id).length === 2)) continue;
     const n = nowOf(l);
     const taken = l.kind === "accept" ? out.get(`${l.target} ${l.environment}`) : undefined; // the deploy that put it there stays the one it is known by
@@ -194,11 +234,12 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
 export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: readonly L[]): L[] => {
   const newest = new Map<string, L>();
   for (const l of lines) {
+    if (l.kind === "program_check") continue;
     const over = newest.get(l.id);
     if (l.trusted !== false && (l.data["end"] !== "started" || !over || over.data["end"] === "started")) newest.set(l.id, l);
   }
-  // alone, journey and deliver moved nothing in an environment: merge_policy.ts and journeys.ts read them themselves
-  return lines.filter((l) => l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
+  // Observations and delivery decisions never move an environment.
+  return lines.filter((l) => l.kind !== "program_check" && l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
 };
 /** The process that wrote the start of a move is still there. */
 export const alive = (pid: unknown): boolean => {

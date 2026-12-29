@@ -281,6 +281,7 @@ case "$res" in *PASS*) ;; *) bad "audit driver printed no legs: $(head -3 <<< "$
 
 # The way a person meets a cap and what their run records (#862, #850): a real Hub on a free port and the real command with the stub provider.
 echo "TEST: a start held to an admin's cap, and what the run then records about its start"
+_min_check_job_control || exit 2
 CR="$T/capped"; FIX="$ROOT/tests/min/fixtures/e2e"; CTOK="cap-suite-$$-$RANDOM"
 cp -R "$FIX/repo" "$CR"; git -C "$CR" init -q -b main; git -C "$CR" config user.name cap; git -C "$CR" config user.email cap@example.invalid
 git -C "$CR" add calc.ts calc.test.ts bunfig.toml; git -C "$CR" commit -q -m base; git -C "$CR" remote add origin https://github.com/acme/capped.git
@@ -299,7 +300,7 @@ i=0; while [ $i -lt 50 ] && ! curl -s -H "authorization: Bearer $CTOK" "$CURL/v1
 ce="$(env LOKI_CONTROL=0 LOKI_CONTROL_URL="$CURL" LOKI_CONTROL_TOKEN="$CTOK" bash "$ROOT/autonomy/loki" audit export 2>&1 | grep '"action":"run.start"')"
 [ "$c1" = 200 ] && grep -q '"actor":"mia"' <<< "$ce" && grep -q '"session":"ci"' <<< "$ce" && grep -q '"trigger":"ci"' <<< "$ce" && grep -q '"login_kind":"subscription"' <<< "$ce" \
     && ok "raised, the run goes, and loki audit export names who started it, how, and the kind of login" || bad "raised: put $c1: $ce / $(tail -c 300 <<< "$co")"
-_min_signal_job "$cap_pid"; wait "$cap_pid" 2>/dev/null; trap _min_cleanup EXIT
+_min_signal_job "$cap_pid"; _min_reap_stopped "$cap_pid" || exit 1; trap _min_cleanup EXIT
 
 # ---- Loki Hub server routes (/v1/work, /v1/runners, checks, merge): driver tests/min/fixtures/control-hub.ts, in-process, scratch git repos ----
 echo "TEST: control plane Hub routes (work grouping, hidden rule, checks and diff, merge, runners, tenancy)"
@@ -396,7 +397,7 @@ PY
         *) bad "two-process proof: $verdict" ;;
     esac
 fi
-for p in "${qpids[@]:0:2}"; do _min_signal_job "$p"; wait "$p" 2>/dev/null; done # the two servers; the workers were waited for above
+for p in "${qpids[@]:0:2}"; do _min_signal_job "$p"; _min_reap_stopped "$p" || exit 1; done # the two servers; the workers were waited for above
 trap _min_cleanup EXIT
 
 # The same rule at the store, where the race window is widest: four processes lease and finish 400 items as fast as they can on one file with a
@@ -452,6 +453,14 @@ else
         done < "$T/pg/$fx.log"
         grep -q '^PASS' "$T/pg/$fx.log" || bad "postgres, $fx: the driver printed no legs: $(head -c 400 "$T/pg/$fx.log" | tr '\n' ' ')"
     done
+    # The stop fixture has its own ok/bad protocol and opens two handles to the same store.
+    mkdir -p "$T/pg/stop/home"
+    if HOME="$T/pg/stop/home" LOKI_CONTROL=0 LOKI_TEST_PG="$PGU" bun --preload "$ROOT/tests/min/fixtures/on-postgres.ts" "$ROOT/tests/min/fixtures/runtime-stop.ts" "$ROOT" >"$T/pg/stop.log" 2>&1 &&
+       grep -q '^ok a queue transfer during gate shutdown' "$T/pg/stop.log" && ! grep -q '^bad ' "$T/pg/stop.log"; then
+        ok "postgres, runtime-stop"
+    else
+        bad "postgres, runtime-stop: $(tail -5 "$T/pg/stop.log" | tr '\n' ' ')"
+    fi
     "$PGBIN/pg_ctl" -D "$T/pgdata" -m immediate stop >/dev/null 2>&1
     trap _min_cleanup EXIT
 fi
@@ -491,7 +500,7 @@ PY
     for r in b1 b2 b3; do for n in $(seq 1 1000); do echo "acme/$r#$n"; done; done > "$KD/big.txt"
     kcli "$PX" create big --file "$KD/big.txt" --concurrency 4 >"$KD/cut.log" 2>&1 & cutpid=$!; kpids+=("$cutpid")
     i=0; while [ $i -lt 200 ] && [ "$(kq "select count(*) from campaign_items" 2>/dev/null || echo 0)" -lt 400 ]; do sleep 0.05; i=$((i + 1)); done
-    _min_signal_job "$cutpid" KILL; wait "$cutpid" 2>/dev/null; kpids=("${kpids[@]:0:2}")
+    _min_signal_job "$cutpid" KILL; _min_reap_stopped "$cutpid" || exit 1; kpids=("${kpids[@]:0:2}")
     cut_items="$(kq "select count(*) from campaign_items")"; cut_sealed="$(kq "select coalesce(max(sealed), -1) from campaigns")"
     kcli "$KU" start big >"$KD/start-cut.log" 2>&1; start_cut_rc=$?
     kcli "$KU" create big --file "$KD/big.txt" --concurrency 4 >"$KD/c1.log" 2>&1 & p1=$!
@@ -514,10 +523,10 @@ PY
         LOKI_CONTROL_TOKEN="$QTOK" B2_WORKER_LEASE_SEC=10 bun "$ROOT/tests/min/fixtures/control-queue.ts" worker "$ROOT" "$1" "$KD/$r" "$KD/ran-$r.txt" "$KD/stop" >>"$KD/w-$r.log" 2>&1 & kpids+=("$!"); done; }
     kwork "$KU"
     i=0; while [ $i -lt 300 ] && [ "$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")" -lt 12 ]; do sleep 0.05; i=$((i + 1)); done
-    for p in "${kpids[@]: -3}"; do _min_signal_job "$p" KILL; wait "$p" 2>/dev/null; done # the workers first, then one more takes an item and dies with the server, so something is always held at the kill
+    for p in "${kpids[@]: -3}"; do _min_signal_job "$p" KILL; _min_reap_stopped "$p" || exit 1; done # the workers first, then one more takes an item and dies with the server, so something is always held at the kill
     curl -s -o /dev/null -X POST -H "authorization: Bearer $QTOK" -H 'content-type: application/json' --data '{"owner":"killed","lease_seconds":10}' "$KU/v1/queue/lease"
     kpids=("${kpids[@]:0:2}") # only the server and proxy are still active
-    for p in "${kpids[@]}"; do _min_signal_job "$p" KILL; done; for p in "${kpids[@]}"; do wait "$p" 2>/dev/null; done; kpids=()
+    for p in "${kpids[@]}"; do _min_signal_job "$p" KILL; done; for p in "${kpids[@]}"; do _min_reap_stopped "$p" || exit 1; done; kpids=()
     at_kill="$(kq "select count(*) from campaign_items ci join campaigns c on c.id = ci.campaign_id where c.name = 'run' and ci.state = 'done'")"
     held="$(kq "select count(*) from queue_items where state = 'leased'")"
     kserve s2; KU2="$(kurl s2)"
@@ -544,7 +553,7 @@ PY
     echo "  killed with $at_kill of 60 done; after restart: $rv"
     case "$rv" in OK\ *) ok "kill every process mid-campaign ($at_kill of 60 done), start server and workers again: the campaign finishes, all 60 done, only items held at the kill ran twice" ;; *) bad "restart: $rv" ;; esac
 fi
-for p in "${kpids[@]}"; do _min_signal_job "$p" KILL; wait "$p" 2>/dev/null; done
+for p in "${kpids[@]}"; do _min_signal_job "$p" KILL; _min_reap_stopped "$p" || exit 1; done
 trap _min_cleanup EXIT
 
 # ---- Contract before spending (Hub): driver tests/min/fixtures/control-contract.ts. Route legs in-process with a stub dry run and a stub spawn;

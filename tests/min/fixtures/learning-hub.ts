@@ -11,6 +11,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = process.argv[3]!, CP = join(ROOT, "packages/control-plane/src");
 process.env["LOKI_WORKSPACE_FILE"] = join(T, "workspace.json");
+// The rehearsal fixture signs a local decision using only this disposable home's own key.
+delete process.env["LOKI_RECEIPT_SIGNING_KEY"];
+delete process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"];
+delete process.env["LOKI_RECEIPT_RETIRED_PUBKEYS"];
+delete process.env["LOKI_E10_STAGE"];
 const { createApp } = await import(join(CP, "server/app.ts"));
 const { ROUTE_SCOPES } = await import(join(CP, "server/auth.ts"));
 const { learningIo, NO_CHECKOUT } = await import(join(CP, "server/routes/improve.ts"));
@@ -238,16 +243,45 @@ await row("H9 the routes each have a scope row", async () => {
   ], "rows");
 });
 // delivery and journeys (routes/ship.ts, 13.23.0): the command and the two views are stood in for, so nothing runs
-const { deliveryIo } = await import(join(CP, "server/routes/ship.ts"));
+const { deliveryIo, batchHold } = await import(join(CP, "server/routes/ship.ts"));
 const ran: string[][] = [];
+await row("H11b reading one host cannot hide another discovered later under the same name", async () => {
+  const path = "/v1/ship/delivery?repo=acme/web", viewer = person("acme", "host-viewer", "viewer"), admin = person("acme", "host-admin", "admin");
+  const add = (host: string, prefix = "") => {
+    const dir = join(T, host);
+    for (const args of [["init", "-q", "-b", "main", dir], ["-C", dir, "remote", "add", "origin", `https://${host}/${prefix}acme/web.git`]])
+      eq(Bun.spawnSync(["git", ...args]).exitCode, 0, "local checkout");
+    sqlite.query("insert into local_repos (source_id, realpath, name, discovered_at) values (?, ?, ?, ?)").run(host, dir, "web", new Date().toISOString());
+    return dir;
+  };
+  add("one.test");
+  const a = await api("GET", path, viewer);
+  eq([a.status, a.json.repo, a.json.requested_repo, a.json.can], [200, "one.test/acme/web", "acme/web", []], "one host");
+  add("two.test");
+  const { repoRecord } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  repoRecord(add("nested.test", "github.com/"));
+  const saved = { deliveryOf: deliveryIo.deliveryOf, run: deliveryIo.run };
+  let attempts = 0;
+  try {
+    deliveryIo.run = deliveryIo.deliveryOf = async () => { attempts++; throw new Error("unexpected dispatch"); };
+    const b = await api("GET", path, viewer);
+    const c = await api("POST", "/v1/ship/delivery/off", admin, { repo: "acme/web" });
+    eq([b.status, b.json.code, c.status, c.json.code, attempts], [409, "repo_not_local", 409, "repo_not_local", 0], "ambiguous host");
+  } finally { Object.assign(deliveryIo, saved); }
+  add("github.com");
+  const gh = await api("GET", path, viewer);
+  eq([gh.status, gh.json.repo], [200, "github.com/acme/web"], "exact default host beats nested names");
+  const { slugDir } = await import(join(CP, "server/routes/ship.ts"));
+  eq(slugDir({ db: hub.db, repoDir: T }, "Acme/Web")?.key, "github.com/acme/web", "same preference for mixed case");
+});
 Object.assign(deliveryIo, {
   run: async (argv: string[]) => (ran.push(argv), { exit: 0, stdout: `{"ok":true,"say":"done"}\n`, stderr: "" }),
-  deliveryOf: async () => ({ repo: "acme/api", say: "Never turned on.", can: ["on", "off"], changes: [{ change: "1", steps: [{ n: 0, can_undo: true }] }], batches: [], taken_back: [] }),
-  journeysState: () => ({ repo: "acme/api", journeys: [{ id: "buy", review: "a".repeat(64), coverage: { cases: [{ body: "example for admins" }] }, say: "Proposed.", can: ["confirm", "remove", "check"] }], can: ["propose"], say: "none" }),
+  deliveryOf: async () => ({ repo: "github.com/acme/api", say: "Never turned on.", can: ["on", "off"], changes: [{ change: "1", steps: [{ n: 0, can_undo: true }] }], batches: [], taken_back: [] }),
+  journeysState: () => ({ repo: "acme/api", journeys: [{ id: "buy", review: "a".repeat(64), coverage: { range: { kind: "threshold", min: 2, max: 7 }, cases: [{ body: "example for admins" }] }, say: "Proposed.", can: ["confirm", "remove", "check"] }], can: ["propose"], say: "none" }),
 });
 await row("H12 a person who may start work is refused delivery on, journey confirm and journey remove, and may turn delivery off", async () => { // plant: give the three scope rows work:start and drop the handler's role check
   const em = person("acme", "em", "operator");
-  for (const path of ["/v1/ship/delivery/on", "/v1/ship/journeys/confirm", "/v1/ship/journeys/remove"]) eq((await api("POST", path, em, { repo: "acme/api", id: "buy" })).status, 403, path);
+  for (const path of ["/v1/ship/delivery/on", "/v1/ship/delivery/rehearsal", "/v1/ship/journeys/confirm", "/v1/ship/journeys/remove"]) eq((await api("POST", path, em, { repo: "acme/api", id: "buy" })).status, 403, path);
   eq(ran.length, 0, "no command ran");
   const off = await api("POST", "/v1/ship/delivery/off", em, { repo: "acme/api" });
   eq([off.status, ran.at(-1)!.slice(1)], [200, ["deliver", "off", "--by", "em", "--json"]], "off");
@@ -255,7 +289,7 @@ await row("H12 a person who may start work is refused delivery on, journey confi
 await row("H13 an agent credential gets 403 on every delivery and journey act", async () => {
   const agent = mintAgentToken(SHA, { v: 1, run: "r1", session: "it1", for: "ada", exp: Math.floor(Date.now() / 1000) + 600, role: "builder" });
   const before = ran.length;
-  for (const path of ["delivery/on", "delivery/off", "delivery/undo", "delivery/merge", "delivery/merge-many", "delivery/unmerge", "delivery/yes", "delivery/wrong-call", "journeys/propose", "journeys/confirm", "journeys/remove", "journeys/check"])
+  for (const path of ["delivery/on", "delivery/off", "delivery/rehearsal", "delivery/undo", "delivery/merge", "delivery/merge-many", "delivery/unmerge", "delivery/yes", "delivery/wrong-call", "journeys/propose", "journeys/confirm", "journeys/remove", "journeys/check"])
     eq((await api("POST", `/v1/ship/${path}`, agent, { repo: "acme/api" })).status, 403, path);
   eq(ran.length, before, "no command ran");
 });
@@ -280,6 +314,13 @@ await row("H14 a viewer's GET of delivery and of journeys carries no act", async
   const wi = person("acme", "wi", "viewer");
   const d = await api("GET", "/v1/ship/delivery?repo=acme/api", wi);
   eq([d.status, d.json.can, d.json.changes[0].steps[0].can_undo], [200, [], false], "delivery");
+  eq([d.json.repo, d.json.requested_repo], ["github.com/acme/api", "acme/api"], "the authorized lookup and canonical identity");
+  const saved = deliveryIo.deliveryOf;
+  try {
+    deliveryIo.deliveryOf = async (...args) => ({ ...await saved(...args), repo: "another.test/acme/api" });
+    const other = await api("GET", "/v1/ship/delivery?repo=acme/api", wi);
+    eq([other.status, other.json.code, "changes" in other.json], [409, "unreadable", false], "same name on a different host");
+  } finally { deliveryIo.deliveryOf = saved; }
   const j = await api("GET", "/v1/ship/journeys?repo=acme/api", wi);
   eq([j.status, j.json.can, j.json.journeys[0].can], [200, [], []], "journeys");
 });
@@ -290,7 +331,7 @@ await row("H14b only an administrator sees customer examples and the reviewed ve
     eq(["coverage" in j, "review" in j], [false, false], role);
   }
   const j = (await read("admin")).json.journeys[0];
-  eq([j.coverage.cases[0].body, j.review], ["example for admins", "a".repeat(64)], "reviewable");
+  eq([j.coverage.cases[0].body, j.coverage.range.max, j.review], ["example for admins", 7, "a".repeat(64)], "reviewable");
   const admin = person("acme", "lea", "admin");
   for (const verb of ["confirm", "remove"]) {
     const submit = (review?: unknown) => api("POST", "/v1/ship/journeys/" + verb, admin, { repo: "acme/api", id: "buy", review });
@@ -301,7 +342,7 @@ await row("H14b only an administrator sees customer examples and the reviewed ve
     eq(ran.at(-1)!.slice(1), ["journeys", verb, "buy", "--review", j.review, "--by", "lea", "--json"], "pin through to writer");
   }
 });
-const { needsOfDelivery } = await import(join(CP, "server/routes/needs.ts"));
+const { needsOfDelivery, groupOfNeed } = await import(join(CP, "server/routes/needs.ts"));
 const staged = () => ({
   repo: "github.com/acme/api", state: { on: true, targets: ["web"] }, can: ["off"], failing: [], taken_back: [],
   changes: [{ change: "1", pr_url: "https://github.com/acme/api/pull/1", title: "Add an export.", state: "waiting_for_yes", waits: null, run_id: "r1", steps: [{ n: 1, state: "waiting_for_yes", at: "2026-12-22T09:00:00Z" }] }],
@@ -334,12 +375,32 @@ await row("H15b a stale batch, changed permission, stop or hold rejects producti
     v.changes[0]!.state = "stopped"; await submit("batch_held");
     Object.assign(v.changes[0]!, { waits: "A journey failed." }); await submit("batch_held");
     Object.assign(v, { failing: [{ change: "31" }] }); await submit("batch_held");
+    // A previously displayed approval can outlive a different change's cancellation or lost confirmation.
+    // Keep the staged batch intact so the API must enforce the hold independently of card filtering.
+    for (const kind of ["cancellation", "confirmation", "approval", "unreadable", "legacy"] as const) {
+      const hold = kind === "legacy" ? undefined : {
+        kind, change: kind === "unreadable" ? null : "31", say: `Review the unresolved delivery (${kind}).`,
+      };
+      Object.assign(v, hold ? { hold } : { unreadable: 1 });
+      const why = batchHold(v, v.batches[0]!);
+      eq(!!why, true, `${kind} blocks the staged batch`);
+      const cards = needsOfDelivery("acme/api", v, "ana");
+      eq(cards.map((c: { kind: string; actions: unknown[] }) => [c.kind, c.actions]), [["hold", []]], `${kind} has one read-only notice`);
+      eq([groupOfNeed(cards[0]), cards[0].link], ["review", "#repo/acme%2Fapi/delivery"], "review without claiming a rollback");
+      if (hold) eq([why.includes(hold.say), cards[0].why.includes(hold.say)], [true, true], `${kind} explains the hold`);
+      await submit("batch_held");
+    }
     for (const [kind, target] of [["all", "*"], ["org", "acme"], ["run", "r1"]]) {
       const stop = await stopNow(sqlite, { kind, target, org: kind === "all" ? null : "acme", reason: "fixture", by: "ana", driver: null });
       try { await submit("stopped"); } finally { liftStop(sqlite, stop.id, "ana"); }
     }
     deliveryIo.deliveryAsks = () => { throw new Error("unreadable ledger"); };
     await submit("unreadable");
+    deliveryIo.deliveryAsks = () => v;
+    eq([batchHold(v, v.batches[0]!), approval(v, "ana")], [null, body], "the same reviewed batch is available again");
+    const restored = await api("POST", "/v1/ship/delivery/yes", who, body);
+    eq([restored.status, restored.json.ok, ran.slice(before).map((args) => args.slice(1, 3))],
+      [200, true, [["deploy", "yes"], ["deliver", "step"]]], "restoring delivery permits one approval and one pass");
   } finally { deliveryIo.deliveryAsks = saved; }
 });
 await row("delivery on binds exactly the displayed target settings and refuses unreadable, stale or new targets before any command", async () => {
@@ -348,8 +409,10 @@ await row("delivery on binds exactly the displayed target settings and refuses u
   const submit = (body: object) => api("POST", "/v1/ship/delivery/on", who, { repo: "acme/api", ...body });
   const picked = { targets: ["web"], target_sha256: [hash] };
   try {
+    deliveryIo.deliveryAsks = () => ({ ...staged(), can: ["on"], available_targets: targets, unreadable: 1 });
+    eq([(await submit(picked)).json.code, ran.length], ["delivery_held", first], "a stale switch cannot enable delivery during a hold");
     deliveryIo.deliveryAsks = () => ({ ...staged(), can: ["on"], available_targets: targets });
-    for (const bad of [{}, { targets: ["web"] }, { ...picked, merge_only: true }, { targets: ["web", "web"], target_sha256: [hash, hash] }])
+    for (const bad of [{}, { targets: ["web"] }, { ...picked, merge_only: true }, { ...picked, auto_rehearse: true }, { ...picked, enabled: true, review: hash }, { targets: ["web", "web"], target_sha256: [hash, hash] }])
       eq((await submit(bad)).status, 400, "incomplete request");
     for (const old of [{ merge_only: true }, { ...picked, target_sha256: ["a".repeat(64)] }, { ...picked, targets: ["missing"] }])
       eq((await submit(old)).status, 409, "changed destination");
@@ -390,6 +453,80 @@ await row("H16 a delivery card names its changes and when they came to wait, ope
   const other = needsOfDelivery("acme/api", view(true), "bo");
   eq([other.length, other[0].actions[0].instead], [1, "The yes to production comes from ana."], "for anybody else");
 });
+await row("H16b a repair tracks its own queue item and run, never a worker's unconfirmed claim of a fix", async () => {
+  const q = await import(join(CP, "server/routes/queue.ts")), { startRepair } = await import(join(CP, "server/follow.ts"));
+  const { newRecord, writeRecord } = await import(join(ROOT, "loki-ts/src/ship/deliver.ts"));
+  const { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const repo = "acme/api", viewer = person("acme", "repair-reader", "viewer"), saved = deliveryIo.deliveryOf;
+  const oldTmp = process.env.LOKI_CONTROL_ALLOW_TMP;
+  process.env.LOKI_CONTROL_ALLOW_TMP = "1";
+  const create = (change: string, who = "owner") => {
+    const ids = { goal: null, work: null, run: null, session: null };
+    const rec = newRecord({ repo, change, pr_url: "https://github.com/acme/api/pull/" + change, branch: "loki/bug", base: "main",
+      title: "Repair", head: "aaa", run_id: null, ids, trace_id: null, targets: [], now: new Date() });
+    writeRecord(shipRecordDir(repoDir, process.env), { ...rec, state: "taken_back" });
+    const r = startRepair(hub.db, { dir: repoDir, org: "acme", repo, change, by: { key: who, label: "Dana" }, env: process.env });
+    eq(r.ok, true, r.say);
+    return sqlite.query("select id from queue_items where json_extract(request, '$.via') = ?").get("repair:" + repo + "#" + change).id;
+  };
+  const check = async (change: string, say: string, active = false, work: string | null = null) => {
+    deliveryIo.deliveryOf = async () => ({ ...staged(), state: { on: false }, changes: [{ ...staged().changes[0], change, state: "taken_back" }], batches: [], taken_back: [{ change }] });
+    const r = await api("GET", "/v1/ship/delivery?repo=" + repo, viewer);
+    eq(r.status, 200, "read repair");
+    const t = r.json.taken_back[0];
+    eq([t.repair.say, t.repair.active, t.repair.work, t.can_repair], [say, active, work, false], "repair of " + change);
+  };
+  const take = (id: string) => {
+    const r = q.lease(sqlite, { owner: "worker", repo, kinds: ["start"] }, { org: "acme" });
+    eq(r.body.item?.id, id, "worker took repair");
+    return { lease_token: r.body.lease_token, lease_epoch: r.body.lease_epoch };
+  };
+  try {
+    const id = create("71");
+    await check("71", "The repair is queued.", true);
+    const first = take(id);
+    await check("71", "A worker has picked up the repair.", true);
+    eq(q.hold(sqlite, id, { ...first, reason: "Waiting", cause: "access_refused" }).status, 200, "hold");
+    await check("71", "The repair is on hold. Review it in the queue.");
+    eq(q.unhold(sqlite, id).status, 200, "release");
+    const second = take(id);
+    eq(q.finish(sqlite, id, "complete", { ...second, result: { rc: 0, verdict: "VERIFIED", run_id: "fix-71" } }).status, 200, "finish");
+    const done = "The repair run ended. Check its proof and delivery status.";
+    await check("71", done);
+    const addRun = sqlite.query("insert into runs (source_id, run_id, org_id, origin_repo, started_by, partial_usd, measured_sessions, total_sessions, input_tokens, output_tokens, last_seq, tampered) values (?, 'fix-71', ?, ?, ?, 0, 0, 0, 0, 0, 0, 0)");
+    addRun.run("foreign", "beta", repo, "queue:" + id);
+    addRun.run("sibling", "acme", "acme/web", "queue:" + id);
+    addRun.run("other-item", "acme", repo, "queue:unrelated");
+    await check("71", done);
+    addRun.run("s-api", "acme", repo, "queue:" + id);
+    await check("71", done, false, "fix-71");
+    const failed = create("72");
+    eq(q.finish(sqlite, failed, "fail", { ...take(failed), error: "Worker failed" }).status, 200, "failed");
+    await check("72", "The repair attempt failed.");
+    const cancelled = create("73");
+    eq(q.cancel(sqlite, cancelled).status, 200, "cancel");
+    await check("73", "The repair was cancelled.");
+    person("acme", "repair-author", "admin");
+    create("74", "repair-author");
+    ten.removeMembership(hub.db, { orgId: "acme", userId: "repair-author" });
+    eq(q.lease(sqlite, { owner: "worker", repo }, { org: "acme" }).body.item, null, "manual requester left before dispatch");
+    await check("74", "The repair is on hold. Review it in the queue.");
+    // The same brief in ordinary work carries no repair authority.
+    const prior = sqlite.query("select json_extract(request, '$.brief') as text from queue_items where id = ?").get(cancelled);
+    const original = q.enqueueHubBrief(sqlite, { repo, brief: prior.text, via: "ordinary", by: "owner" });
+    eq(original.status, 201, "ordinary request queued");
+    sqlite.query("delete from actions where kind = 'delivery.repair' and target = ?").run(repo + "#73");
+    sqlite.query("delete from queue_items where id = ?").run(cancelled);
+    const duplicate = startRepair(hub.db, { dir: repoDir, org: "acme", repo, change: "73", by: { key: "owner", label: "Dana" }, env: process.env });
+    eq([duplicate.ok, duplicate.say.includes("already in the queue")], [false,true], "ordinary work cannot stand in for a repair");
+    eq(q.cancel(sqlite, original.body.item.id).status, 200, "take back ordinary request");
+    sqlite.query("update queue_items set request = json_set(request, '$.via', 'repair:acme/api#72') where id = ?").run(id);
+    await check("71", "The repair status is unavailable.");
+  } finally {
+    deliveryIo.deliveryOf = saved;
+    if (oldTmp === undefined) delete process.env.LOKI_CONTROL_ALLOW_TMP; else process.env.LOKI_CONTROL_ALLOW_TMP = oldTmp;
+  }
+});
 // Plant: readReviews without the look.at half of its retry rule (a merged pull request's state is never read again, so a failed look stayed failed for ever).
 await row("a merged change's review is read once; a look that failed is tried again after a restart, not on a clock", async () => {
   const { changes, prState } = await import(join(CP, "db/schema.ts")), { readReviews } = await import(join(CP, "server/routes/improve.ts"));
@@ -407,6 +544,85 @@ await row("a merged change's review is read once; a look that failed is tried ag
   await readReviews(hub.db, sqlite, again);
   await readReviews(hub.db, sqlite, again);
   eq([asked, look()], [2, { state: "read", added: 2 }], "after a restart, once");
+});
+await row("Only a named admin can enable a reviewed local rehearsal, and a stop still permits revocation", async () => {
+  const path = "/v1/ship/delivery/rehearsal", repo = "acme/api", admin = person("acme", "dana", "admin");
+  const { deliverOn, deliverState } = await import(join(ROOT, "loki-ts/src/ship/merge_policy.ts"));
+  const { runDeliverCli } = await import(join(ROOT, "loki-ts/src/ship/cli.ts"));
+  const { stopNow, liftStop } = await import(join(CP, "server/stopper.ts"));
+  const saved = { ...deliveryIo }, old = process.env["LOKI_JUDGE"], calls: string[][] = [];
+  const read = async (token = admin) => {
+    const r = await api("GET", "/v1/ship/delivery?repo=" + repo, token);
+    eq(r.status, 200, "read delivery");
+    return r.json.rehearsal_control;
+  };
+  const post = (review: string, enabled: boolean, extra = {}, token = admin) => api("POST", path, token, { repo, review, enabled, ...extra });
+  const stop = () => stopNow(sqlite, { kind: "org", target: "acme", org: "acme", reason: "fixture", by: "dana", driver: null });
+  try {
+    if (!process.env["HOME"]?.startsWith(T + "/")) throw new Error("requires a disposable home");
+    eq(ROUTE_SCOPES.filter(([, route]: string[]) => route === path), [["POST", path, "org:admin"]], "admin scope");
+    process.env["LOKI_JUDGE"] = "off";
+    const url = { preview: "http://127.0.0.1:8899/p", staging: "http://127.0.0.1:8899/s", production: "http://127.0.0.1:8899/r" };
+    const target = { name: "web", provider: "rehearsal", health_path: "/health", environments: Object.keys(url), url };
+    mkdirSync(join(repoDir, ".loki"), { recursive: true });
+    writeFileSync(join(repoDir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [target], approvers: [{ name: "dana" }] } }));
+    // Use the signed local switch and the real command handler. No host capability lookup or delivery pass.
+    deliveryIo.deliveryOf = async (dir: string) => deliveryIo.deliveryAsks(dir);
+    deliveryIo.run = async (argv: string[], dir: string) => {
+      calls.push(argv.slice(1));
+      eq(argv.slice(1, 3), ["deliver", "rehearsal"], "only the rehearsal command");
+      const write = process.stdout.write;
+      let stdout = "";
+      try {
+        process.stdout.write = ((s: string) => { stdout += s; return true; }) as typeof write;
+        return { exit: await runDeliverCli([...argv.slice(2), "--dir", dir]), stdout, stderr: "" };
+      } finally { process.stdout.write = write; }
+    };
+    eq(await read(), undefined, "delivery off");
+    const hash = deliveryIo.deliveryAsks(repoDir).available_targets[0].target_sha256;
+    eq((await deliverOn(repoDir, { by: "dana", targets: ["web"], target_sha256: [hash], limit_usd: 8 })).ok, true, "ordinary delivery already active");
+    const { review, target_sha256, enabled } = await read();
+    eq([target_sha256, enabled, /^[a-f0-9]{64}$/.test(review)], [hash, false, true], "reviewed local policy");
+    for (const token of [person("acme", "another", "admin"), person("acme", "ops", "operator"), ten.createToken(hub.db, { orgId: "acme", name: "rehearsal", role: "admin" }).token]) {
+      eq(await read(token), undefined, "no rehearsal control");
+      eq([403, 409].includes((await post(review, true, {}, token)).status), true, "no rehearsal grant");
+    }
+    eq((await post(review, true, { by: "dana" })).status, 400, "no caller-supplied signer");
+    eq((await post(review, true, { enabled: "false" })).status, 400, "boolean only");
+    eq((await post(review, true, { repo: "beta/app" })).status, 404, "tenant");
+    eq((await post(review, false)).status, 409, "already off");
+    eq((await post("0".repeat(64), true)).status, 409, "stale");
+    const stopped = await stop();
+    try {
+      eq(await read(), undefined, "grant hidden during stop");
+      eq((await post(review, true)).status, 409, "stopped");
+    } finally { liftStop(sqlite, stopped.id, "dana"); }
+    const hold = { kind: "cancellation", change: "2", say: "Host confirmation outstanding" };
+    deliveryIo.deliveryAsks = (dir: string) => ({ ...saved.deliveryAsks(dir), hold });
+    eq(await read(), undefined, "grant hidden during hold");
+    eq((await post(review, true)).status, 409, "held");
+    deliveryIo.deliveryAsks = saved.deliveryAsks;
+    eq(calls.length, 0, "no command for a refusal");
+    eq((await post(review, true)).status, 200, "grant");
+    const next = await read();
+    eq([next.enabled, next.review !== review], [true, true], "fresh review");
+    eq((await post(review, false)).status, 409, "old review cannot revoke a new decision");
+    const halt = await stop();
+    try {
+      deliveryIo.deliveryAsks = (dir: string) => ({ ...saved.deliveryAsks(dir), hold });
+      eq(await read(), next, "revocation remains available during stop and hold");
+      eq((await post(next.review, false)).status, 200, "revoke");
+    } finally { liftStop(sqlite, halt.id, "dana"); }
+    eq(calls, [["--on", review], ["--off", next.review]].map(([flag, digest]) =>
+      ["deliver", "rehearsal", flag, "--review", digest, "--by", "dana", "--json"]), "exactly two signed rehearsal commands");
+    const audit = sqlite.query("select result from actions where kind = 'delivery.rehearsal' and target = 'acme/api' and result <> 'refused' order by id").all();
+    eq(audit.map((r: { result: string }) => r.result), ["intent", "ok", "intent", "ok"], "both decisions audited");
+    const state = deliverState(repoDir);
+    eq([state.on, state.limit_usd, !!state.auto_rehearse], [true, 8, false], "original delivery settings remain");
+  } finally {
+    Object.assign(deliveryIo, saved);
+    if (old === undefined) delete process.env["LOKI_JUDGE"]; else process.env["LOKI_JUDGE"] = old;
+  }
 });
 server.stop(true);
 hub.close();

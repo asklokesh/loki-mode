@@ -567,7 +567,7 @@ export function mount(ctx: RouteCtx): void {
       if (!dir || !rec) return wrong(NOT_IN_RECORD, "not_started");
       const extra = quotedSignals(db, org, id);
       const live = rec.state !== "taken_back";
-      repair = { dir, extra, live, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra) };
+      repair = { dir, extra, live, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra, { dir, env: process.env, rec }) };
     }
     const { brief, seen } = repair ? markOf(repair.brief) : briefOf(id, org);
     if (b.yes !== true) return answer(c, org, "Nothing was started. Read the text and the expected cost, then confirm.", { brief, seen, expected: expectedFor(db, org, repo, brief).text });

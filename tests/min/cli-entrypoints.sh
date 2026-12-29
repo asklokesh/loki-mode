@@ -654,6 +654,24 @@ if command -v cargo >/dev/null && command -v rustc >/dev/null; then
         git add -- src/lib.rs; git commit -qm fix
         vcv --base main --no-llm >/dev/null
         vcf 'd["verdict"], g["tests"]["runner"], d["proof"]["by"]'
+        # The same new case can accompany old evidence but cannot replace it.
+        git checkout -qb mixed
+        printf '#[test]\nfn other() { assert_eq!(prices::total(3,4),12); }\n' > tests/extra.rs
+        git add -- tests/extra.rs; git commit -qm "add a separate case"
+        vcv --base main --no-llm >/dev/null
+        vcf 'd["verdict"],d["proof"]["by"]'
+        printf '#[test]\nfn order() { assert_eq!(prices::total(2,2),4); }\n' > tests/order.rs
+        git add -- tests/order.rs; git commit -qm "replace the old assertions"
+        rc=0; vcv --base main --no-llm >/dev/null || rc=$?
+        [ "$rc" = 1 ] && vcf 'd["verdict"],d["proof"]["stands"]'
+        git checkout -qb sample main
+        git restore --source=mixed -- tests/order.rs
+        git add -- tests/order.rs; git commit -qm "green sample"
+        git restore --source=mixed -- src/lib.rs tests/extra.rs
+        git add -- src/lib.rs tests/extra.rs; git commit -qm "fix and new case only"
+        rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
+        [ "$rc" = 1 ] && vcf 'd["verdict"],d["proof"]["stands"]'
+        git checkout -q fix
         printf 'pub fn total(n:i32,p:i32) -> i32 { n * p + 0 }\n' > src/lib.rs
         git add -- src/lib.rs; git commit -qm equivalent
         rc=0; vcv --base HEAD^ --no-llm >/dev/null || rc=$?
@@ -683,6 +701,9 @@ if command -v cargo >/dev/null && command -v rustc >/dev/null; then
         [ "$rc" = 1 ] && vcf 'd["verdict"],"ignores the limit" in d["proof"]["why"]'
     )"
     [ "$vc_cargo" = "('VERIFIED', 'cargo-test', 'tests/order.rs > order')
+('VERIFIED', 'tests/order.rs > order')
+('CONCERNS', False)
+('CONCERNS', False)
 CONCERNS
 ('CONCERNS', 'pass')
 ('VERIFIED', 'tests/order.rs > order')

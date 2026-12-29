@@ -152,6 +152,11 @@ bash scripts/release.sh --check-evidence --json --notes "$notes" --candidate-pac
 
 Set `notes` to the reviewed file. Run each check to completion and inspect its own exit. The JSON command is read-only, reports all gates together and exits 4 on a hold. A newer incomplete attempt takes precedence over a previous pass. Keep the records private.
 
+Use a separate checkout with its own dependencies for each candidate. A full run checks
+installed direct runtime dependency manifests before and after the tests. Missing or changed
+manifests invalidate the attempt even if Git reports a clean tree. Inspect the installation
+and repeat the full run on one stable build. These checks do not cover every dependency file.
+
 | Check | Condition |
 | --- | --- |
 | Source and package | The clean revision, version and notes agree. Archive paths, bytes and required runtime files match the candidate. |

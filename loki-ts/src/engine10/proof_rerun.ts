@@ -218,7 +218,8 @@ _lrun() {
   if [ -t 0 ]; then "$@" </dev/null >"$of" 2>&1 & else "$@" <&0 >"$of" 2>&1 & fi
   pid=$!
   [ "$was" = 1 ] || set +m
-  pg="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')"  # only the group this function started: when the pid is not its own group leader, it is not watched and only the pid is ever stopped
+  # Without a confirmed group leader only an explicit deadline may stop the direct child.
+  pg="$(set -o pipefail; ps -o pgid= -p "$pid" 2>/dev/null | tr -d ' ')" || pg=""
   while kill -0 "$pid" 2>/dev/null; do
     if [ "$max" -gt 0 ] && [ "$ticks" -ge "$max" ]; then _LR_LATE=1; break; fi
     # A short command usually exits in the first tick. Keep the same 200 ms accounting for slow steps and the same deadlines.
@@ -233,7 +234,12 @@ _lrun() {
     fi
     ticks=$((ticks + 1))
     if [ "$pg" = "$pid" ] && [ $((ticks % per)) -eq 0 ]; then
-      cur="$(_ltree "$pid")" || continue
+      # A partial table can look idle. Discard it and require a fresh baseline
+      # before counting another quiet stretch. Pipefail stays local to this read.
+      cur="$(set -o pipefail; _ltree "$pid")" || {
+        ref_pids=""; idle0=$ticks
+        continue
+      }
       read -r c_cpu c_run c_pids <<EOF2
 $cur
 EOF2

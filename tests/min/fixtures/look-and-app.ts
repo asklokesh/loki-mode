@@ -294,7 +294,20 @@ await leg("recovery separates local service health from the current application'
   const row = (id: string, add: object = {}) => appendShip(dir, { id, at: new Date().toISOString(), kind: "program", commit: null,
     target, environment, by: "owner", data: { program, composite_sha256: proof, order: ["."], moved: [], rolled_back: [],
       ok: false, reverse: false, rehearsal: true, observations: [{ file: "private-path" }], ...add } });
-  row(move);
+  const probe = { service: "local/billing", environment: "preview", status: "healthy", http: 204, attempts: 1, at: new Date().toISOString() };
+  const failed = { ...probe, service: "local/orders", environment, status: "FAILED_HEALTH", http: null, attempts: 3 };
+  const evidence = { commit: "a".repeat(40), deploy: newShipId(new Date()), url: "http://127.0.0.1/private-health", log: "private-path" };
+  const checks = [{ ...probe, ...evidence }, { ...failed, ...evidence }];
+  const withheld = [];
+  for (const bad of [{ service: "/private-path/file" }, { service: "../orders" }, { attempts: 0 }, { commit: "old" },
+    { deploy: "" }, { at: "now" }, { status: "healthy" }, { http: 200 }, { environment: "production" }]) {
+    const id = newShipId(new Date());
+    row(id, { phase_health: [checks[0], { ...checks[1], ...bad }] });
+    withheld.push(id);
+  }
+  const previewOnly = newShipId(new Date());
+  row(previewOnly, { phase_health: [checks[0]] });
+  row(move, { phase_health: checks });
   const url = "/v1/ship/plan?" + new URLSearchParams({ repo: key, target, environment, move });
   const totals = { expected: 3, settled: 1, pending: 2, failed: 0, duplicate: 0, unknown: 0 };
   const report = { environment, move_id: move, source: "operator_report", state: "outstanding", max_age_s: 60,
@@ -313,8 +326,12 @@ await leg("recovery separates local service health from the current application'
   try {
     const history = await (await at("/v1/ship/history")).text();
     eq([history.includes('"effects_required":true'), history.includes("private-path")], [true, false], "only a flag in history");
-    const programRow = (JSON.parse(history).repos as { repo: string; programs: { id: string; titles: Record<string, string> }[] }[])
-      .find(r => r.repo === key)?.programs.find(p => p.id === move);
+    const programs = (JSON.parse(history).repos as { repo: string; programs: { id: string; titles: Record<string, string>; phase_health?: unknown; data: object }[] }[])
+      .find(r => r.repo === key)!.programs;
+    const programRow = programs.find(p => p.id === move);
+    eq([programRow?.phase_health, programs.find(p => p.id === previewOnly)?.phase_health], [[probe, failed], [probe]], "only the recorded responses and their own environment");
+    eq([history.includes("private-health"), programs.some(p => "phase_health" in p.data),
+      programs.some(p => withheld.includes(p.id) && p.phase_health !== undefined)], [false, false, false], "no raw probes or selective successes from a malformed group");
     eq(programRow?.titles["."], "repo", "the home step uses the local name");
     for (const bad of [url + "&move=old", url.replace(move, "unknown"), url.replace("staging", "production")])
       eq((await at(bad)).ok, false, "no fallback to a different plan");
@@ -335,7 +352,31 @@ await leg("recovery separates local service health from the current application'
         eq([response.status, body.includes("private-"), body.includes(pair.boundary_sha256), body.includes(intake)], [200, false, false, false], "keep both paths, IDs and digests private");
         eq([review.matched_operations, review.state, review.plan_passed, review.totals], [true, state, ready, counts], "report matching is separate from permission to move");
         eq(["intake_pinned" in review, review.intake_pinned], [pinned, pinned ? true : undefined], "only an intake check has a pin flag");
+        eq(["outcome_pinned" in review, "reports_verified" in review], [false, false], "matching IDs alone makes no signed result claim");
       }
+    }
+    const pinnedPair = { ...pair, expected_operations_sha256: intake, outcome_pinned: true,
+      sender_key: "private-sender", receiver_key: "private-receiver", signature: "private-signature",
+      operations: [{ id: "private-operation", result: "private-result" }] };
+    const wrongResult = { ...totals, settled: 2, pending: 0, failed: 1 };
+    for (const [state, ready] of [["waiting", false], ["outstanding", false], ["observed_clear", false], ["observed_clear", true]] as const) {
+      const counts = state === "waiting" ? undefined : state === "outstanding" ? wrongResult : clear.totals;
+      const observation = { ...pinnedPair, state, totals: counts, ...(counts ? { reports_verified: true } : {}) };
+      reply = { ...plan, ok: ready, refused: ready ? [] : plan.refused, reconciliation: [observation] };
+      const response = await at(url), body = await response.text(), review = JSON.parse(body);
+      eq([response.status, body.includes("private-"), body.includes(intake), body.includes(pair.boundary_sha256)],
+        [200, false, false, false], "only public flags and totals cross the signed report boundary");
+      eq([review.matched_operations, review.intake_pinned, review.outcome_pinned, "reports_verified" in review, review.reports_verified],
+        [true, true, true, !!counts, counts ? true : undefined], "waiting for signatures is distinct from verifying them");
+      eq([review.state, review.plan_passed, review.totals], [state, ready, counts], "a wrong result is a failure even with both signatures");
+    }
+    const signed = { ...pinnedPair, reports_verified: true, totals: wrongResult };
+    for (const change of [{ source: "operator_report" }, { expected_operations_sha256: undefined }, { outcome_pinned: false },
+      { outcome_pinned: undefined }, { outcome_pinned: "true" }, { reports_verified: undefined }, { reports_verified: false },
+      { reports_verified: "true" }, { state: "waiting", totals: undefined }, { state: "unrecognized" },
+      { state: "observed_clear" }, { state: "waiting", reports_verified: undefined, totals: null }]) {
+      reply = { ...plan, reconciliation: [{ ...signed, ...change }] };
+      eq((await at(url)).status, 409, "inconsistent signed outcome claim rejected");
     }
     for (const expected_operations_sha256 of [null, 1, [intake], intake.toUpperCase(), intake.slice(1), intake + "0", "g".repeat(64)]) {
       reply = { ...plan, reconciliation: [{ ...pair, state: "waiting", totals: undefined, expected_operations_sha256 }] };
@@ -363,12 +404,165 @@ await leg("recovery separates local service health from the current application'
     interleave = false;
     const log = shipFile(dir);
     appendFileSync(log, JSON.stringify({ v: 1, id: newShipId(new Date()), at: new Date().toISOString(), kind: "program",
-      commit: null, target, environment, by: "unsigned", data: { program } }) + "\n");
+      commit: null, target, environment, by: "unsigned", phase_health: checks, data: { program, rehearsal: true, phase_health: checks } }) + "\n");
+    const after = await (await at("/v1/ship/history")).text();
+    eq([after.includes("private-health"), (after.match(/"phase_health"/g) ?? []).length], [false, 2], "unsigned service reports cannot appear in history");
     const later = newShipId(new Date());
     row(later);
     const newer = url.replace(move, later);
     eq([(await at(newer)).status, calls], [409, n], "an unsigned event invalidates a later read for that same target");
   } finally { deliveryIo.run = run; }
+});
+await leg("monitoring history links a signed sample to its earlier successful rehearsal only", async () => {
+  const { appendShip, newShipId, shipFile } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { recordDir } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const key = repositories(repo, null)[0]!.key, dir = recordDir(key);
+  // The report was fresh at the sample, but is no longer a current report when history is read.
+  const next = () => newShipId(new Date()), move = next(), when = new Date(Date.now() - 120_000).toISOString();
+  const owner = { commit: null, by: "Alex", environment: "staging" as const, target: "checkout", at: when };
+  const release = { program: "receipts", composite_sha256: "c".repeat(64), rehearsal: true };
+  const service = { service: "local/invoices", environment: "staging", status: "healthy", http: 200, attempts: 1, at: when };
+  const observed = { ...service, commit: "a".repeat(40), deploy: next(), url: "http://127.0.0.1/private-probe" };
+  const install = (id: string, add = {}) => appendShip(dir, { ...owner, id, kind: "program", data: {
+    ...release, ok: true, reverse: false, order: ["."], moved: [{ step: ".", ship: observed.deploy, end: "accepted" }],
+    rolled_back: [], phase_health: [observed], ...add } });
+  const healthy = { ...release, move, state: "healthy", sample: 1, samples: 3, auto_rollback: false, phase_health: [observed] };
+  const boundary = "d4".repeat(32), intake = "b4".repeat(32);
+  const pin = "da".repeat(32), observations_sha256 = "db".repeat(32);
+  const check = (data: object, fields = {}) => appendShip(dir, { ...owner, kind: "program_check", id: next(), data, ...fields });
+  const result = async (id: string) => {
+    const text = await (await at("/v1/ship/history")).text();
+    eq(/program_check|private-probe/.test(text) || [boundary, intake, pin, observations_sha256].some(d => text.includes(d)), false,
+      "raw monitor records, report digests, operations and URLs are private");
+    return JSON.parse(text).repos.find((r: any) => r.repo === key).programs.find((p: any) => p.id === id);
+  };
+  const rehearsal = async (checks: unknown[], local = true) => {
+    const id = next();
+    appendShip(dir, { ...owner, environment: "production", id, kind: "program",
+      data: { ...release, rehearsal: local, ok: true, reverse: false, order: ["."], moved: [], rolled_back: [], phase_health: checks } });
+    return (await result(id)).phase_health;
+  };
+  const final = { ...observed, environment: "production" };
+  eq(await rehearsal([observed, final]), [service, { ...service, environment: "production" }], "a rehearsal retains both stages without raw evidence");
+  eq(await rehearsal([final], false), undefined, "real deployments cannot claim rehearsal evidence");
+  eq(await rehearsal([{ ...observed, environment: "preview" }, final]), undefined, "preview cannot stand in for staging");
+  check(healthy);
+  install(move);
+  eq((await result(move)).monitoring, undefined, "a future rollout cannot inherit a check");
+  check(healthy);
+  eq((await result(move)).monitoring.state, "healthy", "a signed matching check");
+  const merged = next(), release_sha256 = "af".repeat(32);
+  install(merged, { release_sha256 });
+  const matching = { ...healthy, move: merged, release_sha256 };
+  check(matching);
+  eq((await result(merged)).monitoring.state, "healthy", "the sample names the exact merged release");
+  for (const sample of [{ ...healthy, move: merged }, { ...matching, release_sha256: "ce".repeat(32) }]) {
+    check(matching);
+    check(sample);
+    eq((await result(merged)).monitoring, undefined, "a missing or different release invalidates the latest sample");
+  }
+  for (const invalid of [null, 42, "a".repeat(63), "g".repeat(64), release_sha256.toUpperCase()]) {
+    const id = next();
+    install(id, { release_sha256: invalid });
+    check({ ...healthy, move: id, release_sha256: invalid });
+    eq((await result(id)).monitoring, undefined, "matching malformed release digests are not evidence");
+  }
+  check({ ...healthy, release_sha256 });
+  eq((await result(move)).monitoring, undefined, "an unmerged rehearsal cannot use a merged sample");
+  check(healthy);
+  eq((await result(move)).monitoring.state, "healthy", "an unmerged sample remains valid without a release digest");
+  const failed = { ...service, status: "FAILED_HEALTH", http: 503 };
+  const examples = next(), passed = { status: "passed", reads: 4, pin, observations_sha256 };
+  install(examples, { release_sha256, phase_health: [{ ...observed, customer: passed }] });
+  const observe = async (state: string, customer: unknown, change = {}) => {
+    check({ ...matching, move: examples, state, phase_health: [{ ...observed, customer, ...change }] });
+    return (await result(examples)).monitoring;
+  };
+  for (const [state, status, reads] of [["healthy", "passed", 4], ["degraded", "failed", 4], ["held", "unknown", 0]] as const) {
+    const sample = await observe(state, { ...passed, status, reads });
+    eq([sample.state, sample.checks], [state, [{ ...service, customer: { status, reads } }]], "only customer status and reads accompany the service response");
+  }
+  eq((await result(examples)).phase_health, [{ ...service, customer: { status: "passed", reads: 4 } }], "installation examples remain separate");
+  eq((await observe("degraded", undefined, failed)).checks, [failed], "HTTP failure skips customer reads");
+  eq(await observe("degraded", passed, failed), undefined, "a failed service cannot supply examples");
+  eq(await observe("degraded", { ...passed, status: "unknown" }), undefined, "incomplete customer checks must be held");
+  for (const bad of [undefined, null, ...[{ pin: "cc".repeat(32) }, { observations_sha256: "bad" }, { status: "unknown" },
+    { status: "failed" }, { status: "invalid" }, { reads: -1 }, { reads: 0 }, { reads: 1.5 }, { reads: 2 }].map(change => ({ ...passed, ...change }))]) {
+    eq(await observe("healthy", bad), undefined, "healthy samples require complete, matching customer evidence");
+  }
+  check({ ...matching, phase_health: [{ ...observed, customer: passed }] });
+  eq((await result(merged)).monitoring, undefined, "a sample cannot introduce examples missing from its baseline");
+  const unconfirmed = next();
+  install(unconfirmed, { release_sha256, phase_health: [{ ...observed, customer: { ...passed, status: "unknown", reads: 0 } }] });
+  check({ ...matching, move: unconfirmed, phase_health: [{ ...observed, customer: passed }] });
+  eq((await result(unconfirmed)).monitoring, undefined, "later samples require confirmed baseline examples");
+  eq(await rehearsal([{ ...final, customer: passed }]), undefined, "customer examples need a signed merged release");
+  check({ ...healthy, state: "degraded", sample: 2, auto_rollback: true, phase_health: [{ ...observed, ...failed }] });
+  check({ ...healthy, composite_sha256: "9".repeat(64) });
+  check({ ...healthy, program: "another" });
+  check(healthy, { target: "other" });
+  check(healthy, { environment: "preview" });
+  appendFileSync(shipFile(dir), JSON.stringify({ ...owner, v: 1, id: next(), kind: "program_check", data: healthy }) + "\n");
+  const latest = await result(move);
+  eq([latest.phase_health, latest.monitoring], [[service], { at: when, state: "degraded", sample: 2, samples: 3, auto_rollback: true, checks: [failed] }],
+    "the later failure stays separate from installation despite unrelated and unsigned reports");
+  check({ ...healthy, sample: 3, state: "held", phase_health: [] });
+  eq((await result(move)).monitoring.state, "held", "a check can be held before the first response");
+  for (const change of [{ sample: 0 }, { sample: 4 }, { state: "degraded" }, { phase_health: [{ ...observed, ...failed }] },
+    { samples: 121 }, { samples: 1, auto_rollback: true }, { phase_health: [observed, observed] },
+    { phase_health: [{ ...observed, deploy: next() }] }, { phase_health: [{ ...observed, commit: "b".repeat(40) }] },
+    { phase_health: [{ ...observed, service: "local/other" }] },
+    { phase_health: [{ ...observed, environment: "preview" }] }, { phase_health: [{ ...observed, service: "/private-probe" }] }]) {
+    check(healthy);
+    check({ ...healthy, ...change });
+    eq((await result(move)).monitoring, undefined, "a malformed sample cannot leave an old success on screen");
+  }
+  const group = next();
+  install(group, { phase_health: [observed, { ...observed, service: "local/cart" }] });
+  check({ ...healthy, move: group });
+  eq((await result(group)).monitoring, undefined, "an incomplete sample cannot confirm the whole group");
+  check({ ...healthy, move: group, state: "held" });
+  eq((await result(group)).monitoring.state, "held", "a held check can show partial responses");
+  const customer = next();
+  install(customer, { observations: [] });
+  const request = { ...healthy, move: customer };
+  const awaiting = { source: "operation_pair", state: "waiting", environment: owner.environment, move_id: customer, max_age_s: 60,
+    outcome_pinned: true, expected_operations_sha256: intake, boundary_sha256: boundary, file: "private-probe",
+    operations: [{ id: "private-probe", result: "private-probe" }], signature: "private-probe" };
+  const counts = { expected: 3, settled: 3, pending: 0, failed: 0, duplicate: 0, unknown: 0 };
+  const clear = { ...awaiting, state: "observed_clear", reports_verified: true, observed_at: when, totals: counts };
+  const outstanding = { ...clear, state: "outstanding", totals: { ...counts, settled: 2, failed: 1 } };
+  const laterAt = (seconds: number) => new Date(Date.parse(when) + seconds * 1000).toISOString();
+  for (const [report, httpFails] of [[clear, false], [clear, true], [outstanding, false], [outstanding, true]] as const) {
+    const state = httpFails || report === outstanding ? "degraded" : "healthy";
+    check({ ...request, state, observations: [report], phase_health: [httpFails ? { ...observed, ...failed } : observed] }, { at: laterAt(2) });
+    const sample = (await result(customer)).monitoring;
+    eq([sample.state, sample.outcome], [state, { state: report.state, reports_verified: true, observed_at: when, totals: report.totals }],
+      "a signed customer failure and a service failure are each sufficient for a degraded sample");
+  }
+  check({ ...request, state: "held", observations: [awaiting] });
+  eq((await result(customer)).monitoring.outcome, { state: "waiting" }, "no signature or settled count while held for reports");
+  check({ ...request, state: "held", phase_health: [], observations: [clear] });
+  eq((await result(customer)).monitoring.state, "held", "matching results cannot complete a missing service check");
+  for (const change of [{ observations: undefined }, { observations: [] }, { observations: [clear, clear] },
+    { auto_rollback: true }, { state: "degraded" }, { observations: [outstanding] }, { observations: [awaiting] },
+    { state: "degraded", observations: [awaiting], phase_health: [{ ...observed, ...failed }] },
+    ...[{ move_id: move }, { environment: "preview" }, { reports_verified: undefined }, { outcome_pinned: undefined },
+      { expected_operations_sha256: undefined }, { source: "operator_report" }, { observed_at: laterAt(-1) }, { observed_at: laterAt(1) },
+      { state: "foreign" }, { totals: outstanding.totals }].map(override => ({ observations: [{ ...clear, ...override }] }))]) {
+    check({ ...request, observations: [clear], ...change });
+    eq((await result(customer)).monitoring, undefined, "ignore contradictory, incomplete, unsigned and unrelated sample reports");
+  }
+  check({ ...request, observations: [clear] }, { at: laterAt(60) });
+  eq((await result(customer)).monitoring, undefined, "a report expired at sampling cannot prove success");
+  check({ ...healthy, observations: [{ ...clear, move_id: move }] });
+  eq((await result(move)).monitoring, undefined, "a service-only rehearsal cannot acquire signed customer results");
+  for (const change of [{ ok: false }, { reverse: true }, { end: "started" }, { rehearsal: false }]) {
+    const id = next();
+    install(id, change);
+    check({ ...healthy, move: id });
+    eq((await result(id)).monitoring, undefined, "only a completed forward rehearsal accepts monitoring");
+  }
 });
 void hub.stop(true);
 console.log(lines.join("\n"));

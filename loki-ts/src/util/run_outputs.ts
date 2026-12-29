@@ -563,7 +563,7 @@ export async function resumeFlag(runId: string | undefined, noPr = false, deps: 
 }
 
 export type RunPrFn = (ctx: Record<string, unknown>, signal: AbortSignal) => Promise<{ status: string; reason?: string; data: Record<string, unknown> }>;
-export interface ResumeDeps { prepareAgent?: (provider: string, env: NodeJS.ProcessEnv) => Promise<number | null>; fresh?: boolean; tty?: boolean; ask?: (q: string) => Promise<string | null>; runPr?: RunPrFn; out?: (s: string) => void; supervise?: (o: import("../engine10/supervisor.ts").SupervisorOptions) => Promise<{ outcome: Outcome }> }
+export interface ResumeDeps { holds?: () => boolean; prepareAgent?: (provider: string, env: NodeJS.ProcessEnv) => Promise<number | null>; fresh?: boolean; tty?: boolean; ask?: (q: string) => Promise<string | null>; runPr?: RunPrFn; out?: (s: string) => void; supervise?: (o: import("../engine10/supervisor.ts").SupervisorOptions) => Promise<{ outcome: Outcome }> }
 
 /** The facts a publish resume trusts, taken from the receipt file after its hash, its binding to the log and its signature check out. The log only locates the receipt:
  *  a forged receipt.sealed line (a second one, or one appended after a cancel seal) is refused, never believed. Fails closed: a missing, unsigned-while-a-key-exists or unverifiable receipt is a problem. */
@@ -623,6 +623,7 @@ export async function resumePublish(repoDir: string, it: Interrupted, deps: Resu
   if ("deny" in gate) { out(`resume: ${gate.deny}\n`); return 5; }
   const headProblem = branchHeadProblem(repoDir, it.runId, facts.receipt); // a commit added to the run branch after the seal is not what the receipt vouches for
   if (headProblem) { out(`resume: refused: ${headProblem}\n`); return 5; }
+  if (deps.holds && !deps.holds()) { out("resume: could not confirm ownership of this issue. No pull request opened.\n"); return 5; }
   const log = new SupervisorLog(join(repoDir, eventsRelPath(it.runId)), it.runId);
   log.append("run.resumed", null, { phase: "publish", receipt_reused: true, receipt_sha256: sealedData["receipt_sha256"] ?? null });
   if (gate.policy) recordChangeEvent(log, "policy.decided", gate.policy as never, "pr"); // never throws; a deny returned above, before the log is reopened, so it is not recorded here
@@ -680,6 +681,7 @@ export async function publishFinished(repoDir: string, runId: string, deps: Resu
   if (!origin) { out("publish: no origin remote; nothing to publish\n"); return 2; }
   const gate = await prGate(repoDir, runId);
   if ("deny" in gate) { out(`publish: ${gate.deny}\n`); return 5; }
+  if (deps.holds && !deps.holds()) { out("publish: could not confirm ownership of this issue. No pull request opened.\n"); return 5; }
   const sealedData: Record<string, unknown> = { ...((events.findLast((e) => e.type === "receipt.sealed")?.data ?? {}) as Record<string, unknown>), ...facts.seal };
   const notProven = [...(Array.isArray(sealedData["not_proven"]) ? (sealedData["not_proven"] as string[]) : []), ...("note" in gate && gate.note ? [gate.note] : [])];
   let scan: Record<string, unknown> | null = null;

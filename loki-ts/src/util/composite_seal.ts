@@ -198,7 +198,7 @@ const MISSING_COMPATIBILITY = "the phased workspace needs fresh compatibility ch
 export function compatibilityPath(members: WorkspaceMember[], order: readonly string[]) {
   const changed = members.filter((m) => m.base !== m.head), expanded = changed.filter((m) => m.expanded);
   const count = changed.length + expanded.length;
-  if (!expanded.length || !Array.isArray(order) || order.length !== count || new Set(order).size !== count) return null;
+  if (!changed.length || !Array.isArray(order) || order.length !== count || new Set(order).size !== count) return null;
   const at = new Map(order.map((name, i) => [name, i]));
   if (changed.some((m) => (at.get(m.key) ?? count) >= changed.length) ||
       expanded.some((m) => at.get(m.key)! >= expanded.length || (at.get(retirementOf(m)) ?? -1) < changed.length)) return null;
@@ -266,13 +266,20 @@ export interface ProgramComposite {
   /** In merge and deploy order. */
   steps: ProgramStep[];
   rollback_order: string[];
-  calls: { from: string; to: string; kind: string; name: string; path: string; line: number }[];
+  calls: { from: string; to: string; kind: string; name: string; path: string; line: number;
+    http?: "literal"; python?: "module"; incompleteFor?: string[] }[];
   interface_tests: { line: string; needs: string[]; passed: boolean }[];
   verdict: Verified | "NOT_PROVEN" | "FAILED";
   label_definition_version: number;
 }
+type ProgramRows = Pick<ProgramComposite, "steps" | "calls" | "interface_tests" | "workspace">;
 /** Why the statement is not VERIFIED, from its own rows; [] when it is. */
-export function programHolds(c: Pick<ProgramComposite, "steps" | "calls" | "interface_tests" | "workspace">): string[] {
+export function programHolds(c: ProgramRows): string[] {
+  const missing: string[] = [];
+  return [...checkProgramRows(c, missing), ...new Set(missing)];
+}
+
+function checkProgramRows(c: ProgramRows, missing: string[]): string[] {
   const out = c.steps.filter((s) => s.label !== "VERIFIED").map((s) => `${s.title} is ${labelWords(s.label)}`);
   if (c.steps.length === 0) out.push("no repository was changed");
   for (const s of c.steps) if (s.proofs.length === 0) out.push(`${s.title} has no proof of its own`);
@@ -318,10 +325,28 @@ export function programHolds(c: Pick<ProgramComposite, "steps" | "calls" | "inte
     }
   }
   const covered = (e: { from: string; to: string }): boolean => c.interface_tests.some((t) => t.needs.includes(e.from) && t.needs.includes(e.to));
-  const removals = new Set(c.steps.filter((s) => s.name.endsWith("~contract") || s.proofs.some((p) => p.phase === "contract"))
-    .map((s) => s.name === "home~contract" ? "." : s.name.replace(/~contract$/, "")));
-  for (const e of c.calls) if (e.kind === "unresolved" && removals.has(e.to))
-    out.push(`review the dependencies of ${e.to} before removing the old interface. ${e.name} (${e.path}${e.line ? `:${e.line}` : ""})`);
+  // A planner wait is not evidence of a successful migration. Recheck the signed
+  // steps in delivery order, including callers that never received a work order.
+  const migrations = new Set<string>();
+  for (const step of c.steps) {
+    if (step.name.endsWith("~contract") || step.proofs.some(p => p.phase === "contract")) {
+      const provider = step.name === "home~contract" ? "." : step.name.replace(/~contract$/, "");
+      for (const e of c.calls) {
+        const partial = e.from !== provider && e.incompleteFor?.includes(provider);
+        if (!partial && e.to !== provider) continue;
+        const hint = e.http === "literal" || e.python === "module";
+        if (e.kind === "unresolved" && !hint && !partial) {
+          out.push(`review the dependencies of ${provider} before removing the old interface. ${e.name} (${e.path}${e.line ? `:${e.line}` : ""})`);
+          continue;
+        }
+        const together = c.interface_tests.some(t => t.passed === true && t.needs.includes(e.from) && t.needs.includes(provider));
+        if (!migrations.has(e.from) || !together || ((hint || partial) && !c.workspace?.compatibility))
+          missing.push(`${e.from} must migrate and pass a joint check with ${provider} (${e.path}:${e.line})`);
+      }
+    }
+    if (step.label === "VERIFIED" && step.proofs.some(p => p.phase === "migrate" && p.verdict === "VERIFIED" && p.proof))
+      migrations.add(step.name);
+  }
   const open = c.calls.filter((e) => e.kind !== "unresolved" && changed.has(e.from) && changed.has(e.to) && !covered(e)).map((e) => `no check ran with ${e.from} and ${e.to} side by side, and ${e.from} uses ${e.name}`);
   return [...out, ...new Set(open)];
 }
@@ -340,7 +365,7 @@ export function sealProgramComposite(body: Omit<ProgramComposite, "schema" | "ve
 const programShapeOk = (c: ProgramComposite): boolean =>
   Array.isArray(c.steps) && Array.isArray(c.calls) && Array.isArray(c.interface_tests) && Array.isArray(c.rollback_order) &&
   c.steps.every((s) => isObj(s) && Array.isArray(s.owners) && Array.isArray(s.proofs) && s.proofs.every((p) => isObj(p) && typeof p.receipt === "string" && relOk(p.receipt))) &&
-  c.calls.every((e) => isObj(e)) && c.interface_tests.every((t) => isObj(t) && Array.isArray(t.needs));
+  c.calls.every((e) => isObj(e) && (e.incompleteFor === undefined || (Array.isArray(e.incompleteFor) && e.incompleteFor.every(n => typeof n === "string")))) && c.interface_tests.every((t) => isObj(t) && Array.isArray(t.needs));
 function verifyProgramComposite(path: string, receipt: Record<string, unknown>, rh: RecHash): { problem: { verdict: "TAMPERED" | "UNCHECKED"; reason: string } | null; verdict: string } {
   const c = receipt as unknown as ProgramComposite;
   const bad = (reason: string) => ({ problem: { verdict: "TAMPERED" as const, reason: `composite: ${reason}` }, verdict: "FAILED" });
@@ -360,9 +385,15 @@ function verifyProgramComposite(path: string, receipt: Record<string, unknown>, 
   // An older signed expansion can be intact while lacking intermediate checks. Keep its historical
   // signature readable, report NOT_PROVEN today and never excuse another missing or inconsistent row.
   if (c.verdict !== expect) {
-    const holds = programHolds(c);
-    if (!c.workspace || c.workspace.held !== undefined || c.workspace.compatibility !== undefined ||
-        c.verdict !== "VERIFIED" || expect !== "NOT_PROVEN" || holds.length !== 1 || holds[0] !== MISSING_COMPATIBILITY ||
+    // Previous writers did not record review hints or require explicit migration proofs.
+    // Such a signature can still be intact, but its outcome stays NOT_PROVEN.
+    const older = c.calls.every(e => e.http === undefined && e.python === undefined && e.incompleteFor === undefined);
+    const migration: string[] = [];
+    const other = checkProgramRows(c, migration);
+    const compatible = (older && migration.length > 0 && other.length === 0) ||
+      (!migration.length && other.length === 1 && other[0] === MISSING_COMPATIBILITY &&
+        c.workspace && c.workspace.held === undefined && c.workspace.compatibility === undefined);
+    if (!compatible || c.verdict !== "VERIFIED" || expect !== "NOT_PROVEN" ||
         label("VERIFIED", partsOf(c.steps.flatMap((s) => s.proofs))) !== c.verdict)
       return bad(`recorded verdict ${text(c.verdict, 20)} differs from its own rows (${expect})`);
   }

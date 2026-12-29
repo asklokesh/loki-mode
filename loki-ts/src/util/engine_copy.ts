@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { constants, copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
+import { withFileLockSync } from "./atomic.ts";
 import { homeLokiDir, KEPT_COPY_MARK, REPO_ROOT } from "./paths.ts";
 
 /** Why this run is on the installed files; the supervisor records it on run.started. */
@@ -76,15 +77,23 @@ function sweep(store: string, keep: string): void {
   }
 }
 
+// A sweep considers every version, so all starts share one lock beside the store, outside the sweep.
+const withStore = <T>(store: string, fn: () => T): T => withFileLockSync(realpathSync(store), fn, { timeoutMs: 30_000, staleMs: 5_000 });
+
 /** The kept copy of the package at `root`, made when there is none. Throws when the home folder cannot hold it. */
 export function keptCopy(root: string, store: string, bun: string = process.execPath): { dir: string; bun: string } {
+  mkdirSync(store, { recursive: true, mode: 0o700 });
+  return withStore(store, () => keepLocked(root, store, bun));
+}
+
+function keepLocked(root: string, store: string, bun: string): { dir: string; bun: string } {
   const hash = sha(join(root, BUNDLE)), name = `${readFileSync(join(root, "VERSION"), "utf8").trim()}-${hash}`, dir = join(store, name);
   // The Bun an npm install brings lives inside that install, so it goes away with it: it is kept too.
   const real = realpathSync(bun), top = realpathSync(root), ownBun = within(real, top) || (basename(dirname(top)) === "node_modules" && within(real, dirname(top)));
   const keptBun = join(dir, ".bun", "bun");
-  mkdirSync(store, { recursive: true, mode: 0o700 });
   const whole = (): boolean => { try { return wholeBundle(dir, hash) && (!ownBun || existsSync(keptBun)); } catch { return false; } };
-  if (!whole()) {
+  if (whole()) use(dir);
+  else {
     const tmp = `${dir}.tmp-${process.pid}`;
     try {
       rmSync(tmp, { recursive: true, force: true });
@@ -92,11 +101,11 @@ export function keptCopy(root: string, store: string, bun: string = process.exec
       if (ownBun) { mkdirSync(join(tmp, ".bun")); keepFile(real, join(tmp, ".bun", "bun")); }
       writeFileSync(join(tmp, KEPT_COPY_MARK), "");
       if (sha(join(root, BUNDLE)) !== hash || !wholeBundle(tmp, hash)) throw new Error("the installed package changed while it was copied");
+      use(tmp); // Publish a live user with the tree, even for an older worker sweeping without the lock.
       if (existsSync(dir) && !inUse(dir)) rmSync(dir, { recursive: true, force: true }); // a copy that is not whole
-      try { renameSync(tmp, dir); } catch (e) { if (!whole()) throw e; } // another start made it first
+      try { renameSync(tmp, dir); } catch (e) { if (!whole()) throw e; use(dir); } // another start made it first
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
-  use(dir);
   sweep(store, name);
   return { dir, bun: ownBun ? keptBun : bun };
 }
@@ -104,7 +113,7 @@ export function keptCopy(root: string, store: string, bun: string = process.exec
 /** Called by cli.ts before anything else. Returns the bundle to go on with when this command is to work from a kept copy, else null. In a
  *  process that already runs from a copy it only notes that the copy is in use. */
 export async function handOverToKeptCopy(argv: readonly string[]): Promise<string | null> {
-  if (existsSync(join(REPO_ROOT, KEPT_COPY_MARK))) { try { use(REPO_ROOT); } catch { /* a read-only home: the run goes on */ } return null; }
+  if (existsSync(join(REPO_ROOT, KEPT_COPY_MARK))) { try { withStore(dirname(REPO_ROOT), () => use(REPO_ROOT)); } catch { /* a read-only home: the run goes on */ } return null; }
   const run = await startsRun(argv);
   if (!run && !(argv.length > 1 && (await import("../cli/registry.ts")).staysUp(argv))) return null;
   try {

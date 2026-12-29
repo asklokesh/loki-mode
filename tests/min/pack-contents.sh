@@ -26,6 +26,19 @@ cd "$ROOT" || exit 2
 
 echo "TEST: npm pack contents"
 
+# Exercise the file list with real local debris, without creating it in the checkout.
+cache_case="$T/cache-case"
+mkdir -p "$cache_case/autonomy/lib/__pycache__" "$cache_case/tools"
+cp package.json "$cache_case/"
+for f in autonomy/lib/source.py autonomy/lib/old.pyc tools/old.pyo autonomy/lib/__pycache__/interrupted; do
+    printf 'fixture\n' > "$cache_case/$f"
+done
+if (cd "$cache_case" && npm pack --offline --dry-run --json --ignore-scripts > "$T/cache.json") &&
+   python3 -I -c 'import json, sys; sys.exit({f["path"] for f in json.load(open(sys.argv[1]))[0]["files"]} != {"package.json", "autonomy/lib/source.py"})' "$T/cache.json" &&
+   [ -s "$cache_case/autonomy/lib/old.pyc" ]; then
+    ok "npm excludes bytecode and interrupted caches without deleting local files"
+else bad "npm must keep Python sources and exclude generated caches without lifecycle scripts"; fi
+
 npm pack --dry-run --json --ignore-scripts > "$T/pack.json" 2> "$T/pack.err" \
     || { bad "npm pack --dry-run failed: $(head -3 "$T/pack.err")"; finish; exit $?; }
 
@@ -119,15 +132,10 @@ chunks = {n for e in have if re.match(r"loki-ts/dist/[^/]+\.js$", e) for n in re
 lost = sorted(n for n in chunks if "loki-ts/dist/" + n not in have)
 res("every chunk the packed dist names is packed (%d)" % len(chunks), chunks and not lost, " ".join(lost[:8]))
 
-import subprocess
-tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True).stdout.split("\n"))
-
 forbidden = []
 for e in entries:
     if e.endswith((".pyc", ".pyo")) or "__pycache__" in e:
-        # An untracked cache file is local debris that prepack deletes at publish; a tracked one is a defect.
-        if e in tracked:
-            forbidden.append(e)
+        forbidden.append(e)
         continue
     if re.search(r"(^|/)tests?/", e) and not re.match(r"tests/detect-[a-z-]+\.sh$", e):
         forbidden.append(e); continue

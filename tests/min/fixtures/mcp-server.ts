@@ -2,7 +2,7 @@
 // Most legs talk to a real `bin/loki mcp` over stdio through the MCP SDK's own client (the shim, the bundle and the server, as an editor starts them);
 // a few call the tool modules in this process with a stand-in for the outside thing (bin/loki, the Hub).
 // No model, no network beyond loopback. Usage: bun mcp-server.ts <repo root> <work folder>
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
@@ -54,6 +54,14 @@ async function call(c: any, name: string, args: Rec = {}): Promise<{
 const git = (cwd: string, ...a: string[]) => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], { cwd, encoding: "utf8" });
 const serverJson = JSON.parse(readFileSync(join(ROOT, "server.json"), "utf8"));
 const jsonTools: string[] = serverJson._meta["io.modelcontextprotocol.registry/publisher-provided"].tools;
+const verifyPr = "loki_verify_pr";
+const pins = { pr: "owner/repo#123", head: "a".repeat(40), base: "b".repeat(40) };
+
+async function withoutPrWorker(c: any, transport: string) {
+  ok(!(await c.listTools()).tools.some((t: Rec) => t.name === verifyPr), transport + " lists a verification worker");
+  ok(!c.getServerCapabilities()?.tasks?.requests?.tools?.call, transport + " advertises verification tasks");
+  ok((await call(c, verifyPr, pins)).isError, transport + " accepted direct verification");
+}
 
 // ---- The tool count ----
 await leg("the running server lists exactly the tools server.json names, and the count in its description", async () => {
@@ -61,6 +69,9 @@ await leg("the running server lists exactly the tools server.json names, and the
   try {
     const list = (await c.listTools()).tools;
     const names = list.map((t: Rec) => t.name).sort();
+    const verify = list.find((t: Rec) => t.name === verifyPr);
+    ok(verify?.execution?.taskSupport === "optional" && c.getServerCapabilities()?.tasks?.requests?.tools?.call, "stdio cannot start a verification task");
+    ok(JSON.stringify([...(verify.inputSchema.required ?? [])].sort()) === '["base","head","pr"]', "the tool must require both exact commits and a pull request");
     ok(names.length === jsonTools.length && names.every((x: string, i: number) => x === [...jsonTools].sort()[i]), `server lists ${names.length} tools, server.json names ${jsonTools.length}: ${names.filter((x: string) => !jsonTools.includes(x)).join(",")} / ${jsonTools.filter((x) => !names.includes(x)).join(",")}`);
     const said = /exposing (\d+) tools/.exec(serverJson.description)?.[1];
     ok(Number(said) === names.length, `server.json description says ${said} tools, the server runs ${names.length}`);
@@ -208,6 +219,7 @@ await leg("--read-only offers exactly the 18 read tools and writes no event and 
     const names = (await c.listTools()).tools.map((t: Rec) => t.name).sort();
     const want = ["loki_memory_retrieve", "loki_state_get", "loki_metrics_efficiency", "loki_v10_status", "loki_project_status", "loki_agent_metrics", "loki_quality_report", "mem_search", "mem_timeline", "mem_get", "cp_runs_search", "cp_run_get", "cp_run_events", "cp_run_artifact", "cp_runs_compare", "cp_stats", "cp_cost", "cp_repos_list"].sort();
     ok(JSON.stringify(names) === JSON.stringify(want), `read-only tools: ${names.join(",")}`);
+    await withoutPrWorker(c, "read-only");
     ok((await call(c, "loki_task_queue_add", { title: "t", description: "d" })).isError, "a write tool ran in read-only mode");
     ok((await call(c, "loki_code_search", { query: "q" })).isError, "a removed code search tool still answers");
     await call(c, "loki_state_get");
@@ -217,6 +229,8 @@ await leg("--read-only offers exactly the 18 read tools and writes no event and 
   finally {
     await c.close();
   }
+  const agent = await open(proj(), [], { LOKI_AGENT_ROLE: "builder" });
+  try { await withoutPrWorker(agent, "agent seat"); } finally { await agent.close(); }
   const w = proj();
   const c2 = await open(w);
   try {
@@ -228,6 +242,161 @@ await leg("--read-only offers exactly the 18 read tools and writes no event and 
   }
   finally {
     await c2.close();
+  }
+});
+
+await leg("verify-pr tasks pin both revisions, isolate progress and results, cancel the worker and never promote suspect evidence", async () => {
+  const { InMemoryTransport } = await import(join(SDK, "inMemory.js"));
+  const types = await import(join(SDK, "types.js"));
+  const { buildServer } = await src("mcp/server.ts");
+  const { setLokiBin } = await src("mcp/tools_run.ts");
+  const { readResultFile, exitCodeFor } = await src("commands/verify_pr.ts");
+  const here = process.cwd(), repo = proj(), dir = proj(), stub = join(dir, "loki");
+  const clients: any[] = [];
+  const connect = async () => {
+    const [client, server] = InMemoryTransport.createLinkedPair();
+    const c = new Client({ name: "verify-test", version: "1" });
+    clients.push(c);
+    await (await buildServer()).connect(server);
+    await c.connect(client);
+    return c;
+  };
+  const rpc = (c: any, method: string, params: Rec, schema: any) => c.request({ method, params }, schema, { timeout: 5000 });
+  const start = (c: any, args: Rec = pins) => rpc(c, "tools/call", { name: verifyPr, arguments: args, task: { ttl: 60000 } }, types.CreateTaskResultSchema);
+  const get = (c: any, taskId: string) => rpc(c, "tasks/get", { taskId }, types.GetTaskResultSchema);
+  const cancel = (c: any, taskId: string) => rpc(c, "tasks/cancel", { taskId }, types.CancelTaskResultSchema);
+  const result = (c: any, taskId: string) => rpc(c, "tasks/result", { taskId }, types.CallToolResultSchema);
+  const denied = async (request: Promise<unknown>, why: string) => {
+    try { await request; } catch (e) {
+      const code = (e as Rec).code;
+      ok(typeof code === "number" && code !== types.ErrorCode.RequestTimeout, why + " did not return a protocol error");
+      return;
+    }
+    throw new Error(why);
+  };
+  const until = async (check: () => boolean | Promise<boolean>, why: string) => {
+    for (const end = Date.now() + 5000; !(await check());) {
+      if (Date.now() >= end) throw new Error(why);
+      await Bun.sleep(30);
+    }
+  };
+  const sentinel = "raw-worker-output-for-this-test";
+  const same = { head: pins.head, target: pins.base, state: "same" };
+  const evidence = { pr: { repo: "owner/repo", number: 123 }, head: pins.head, base: pins.base, merge: same,
+    verdict: "TESTED", blocked: false, criteria: 1, source: "pr-tests", checks: [sentinel], notes: [sentinel], reasons: [sentinel], issues: [] };
+  const answer = (data: Rec, code: number) => {
+    writeFileSync(join(dir, "answer"), JSON.stringify(data));
+    writeFileSync(join(dir, "code"), String(code));
+  };
+  const hold = join(dir, "hold"), stopped = join(dir, "stopped"), log = join(dir, "workers");
+  const workers = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  ok(git(repo, "init", "-q").status === 0 && git(repo, "remote", "add", "origin", "https://github.com/owner/repo.git").status === 0, "fixture checkout");
+  writeFileSync(stub, `#!/bin/sh
+set -eu
+d=$(dirname "$0")
+pwd -P >> "$d/workers"
+test "$#" = 8
+test "$1 $2 $3 $4 $5 $6 $7" = 'verify-pr owner/repo#123 --json --expect-head ${pins.head} --expect-base ${pins.base}'
+nonce=\${8#--mcp-worker=}
+test "$nonce" != "$8" && test "\${#nonce}" = 32 || exit 79
+test -f ".worker-$nonce"
+test "$(cd "$TMPDIR" && pwd -P)" = "$(pwd -P)"
+echo '${sentinel}' >&2
+: > phase-checking
+i=0
+while test -f "$d/hold"; do
+  if test -f cancel; then pwd -P >> "$d/stopped"; exit 77; fi
+  i=$((i+1))
+  test "$i" -lt 240 || exit 78
+  sleep 0.05
+done
+cat "$d/answer"
+exit "$(cat "$d/code")"
+`);
+  chmodSync(stub, 0o700);
+  process.chdir(repo);
+  setLokiBin(stub);
+  try {
+    const c = await connect(), other = await connect();
+    const judged = readResultFile(JSON.stringify(evidence));
+    ok(judged?.verdict === "TESTED" && exitCodeFor(judged) === 5, "invalid control result");
+    answer(evidence, 5);
+    for (const args of [{ head: pins.head, base: pins.base }, { pr: pins.pr, head: pins.head }, { pr: pins.pr, base: pins.base },
+      { ...pins, base: "0".repeat(40) }, { ...pins, post: true }, { ...pins, head: pins.head.slice(0, 7) }, { ...pins, base: "not-a-commit" },
+      { ...pins, pr: "other/repo#123" }, { ...pins, pr: "owner/repo#0" }])
+      ok((await call(c, verifyPr, args)).isError, "an invalid verification request ran");
+    await denied(start(c, { ...pins, pr: "other/repo#123" }), "a task was accepted for another repository");
+    await denied(rpc(c, "tools/call", { name: "loki_state_get", task: { ttl: 60000 } }, types.CreateTaskResultSchema),
+      "a tool without task support accepted a task");
+    ok(!workers().length, "invalid input reached the worker");
+    writeFileSync(hold, "");
+    const { task } = await start(c);
+    const id = task.taskId;
+    ok(!!id && task.status === "working" && task.ttl === 60000, "the call did not return a pollable task");
+    await until(async () => workers().length > 0 && /check/i.test((await get(c, id)).statusMessage ?? ""), "no checking phase from worker");
+    const cwd = workers()[0]!;
+    ok(workers().length === 1 && cwd !== realpathSync(repo) && (statSync(cwd).mode & 0o077) === 0, "the worker did not use a private directory");
+    await denied(get(other, id), "another client read progress");
+    await denied(result(other, id), "another client read a result");
+    await denied(cancel(other, id), "another client cancelled the worker");
+    await denied(start(c), "a duplicate task was launched");
+    ok((await call(c, verifyPr, pins)).isError, "ordinary verification bypassed the session limit");
+    ok((await get(c, id)).status === "working" && workers().length === 1, "the active task was replaced");
+    rmSync(hold);
+    const done = await result(c, id);
+    const text = done.content?.[0]?.text;
+    const body = JSON.parse(text);
+    ok(!done.isError && done.structuredContent?.result === text && body.verdict === "TESTED" &&
+      body.merge_authorized === false && Number.isFinite(Date.parse(body.checked_at)), "verification must be dated and grant no merge permission");
+    ok((await get(c, id)).status === "completed" && !JSON.stringify(done).includes(sentinel), "worker output leaked or task incomplete");
+    await denied(result(other, id), "completed evidence crossed sessions");
+    await until(() => !existsSync(cwd), "completed task kept its worker directory");
+    for (const [name, patch, code] of [
+      ["different number", { pr: { repo: "owner/repo", number: 124 } }, 5],
+      ["wrong head", { head: pins.base }, 5], ["wrong base", { base: pins.head }, 5],
+      ["wrong merge target", { merge: { ...same, target: pins.head } }, 5],
+      ["voided", { voided: "target moved" }, 5], ["wrong exit", {}, 0], ["unproven label", { verdict: "VERIFIED" }, 0],
+    ] as const) {
+      answer({ ...evidence, ...patch }, code);
+      const before = workers().length;
+      const reply = await call(c, verifyPr, pins);
+      ok(workers().length === before + 1 && (reply.isError || reply.obj.verdict === "NOT PROVEN") &&
+        !JSON.stringify(reply).includes(sentinel), name + " evidence passed or exposed raw output");
+    }
+    answer({ ...evidence, voided: "target moved" }, 5);
+    const invalid = (await start(c)).task.taskId;
+    const refused = await result(c, invalid);
+    ok(refused.isError && (await get(c, invalid)).status === "failed" && !JSON.stringify(refused).includes(sentinel),
+      "a voided result became a successful task or exposed raw output");
+    answer(evidence, 5);
+    answer({ ...evidence, protected: [{ path: sentinel }] }, 5);
+    const protectedResult = await call(c, verifyPr, pins);
+    ok(protectedResult.obj.verdict === "TESTED" && protectedResult.obj.protected_changes === true &&
+      !protectedResult.text.includes(sentinel), "protected changes must preserve TESTED and report the limitation");
+    answer(evidence, 5);
+    const good = await call(c, verifyPr, pins);
+    ok(!good.isError && good.obj.verdict === "TESTED" && !good.text.includes(sentinel), "ordinary verification did not recover");
+    writeFileSync(hold, "");
+    const count = workers().length, second = (await start(c)).task.taskId;
+    await until(async () => workers().length > count && /check/i.test((await get(c, second)).statusMessage ?? ""), "second worker never started");
+    const next = workers().at(-1)!;
+    const waiting = result(c, second);
+    ok(second !== id && next !== cwd && (await cancel(c, second)).status === "cancelled", "cancellation was not acknowledged");
+    const cancelled = await waiting;
+    ok(cancelled.isError && JSON.parse(cancelled.structuredContent.result).code === "cancelled", "pending result did not report cancellation");
+    await until(() => existsSync(stopped) && !existsSync(next), "cancel did not stop and clean the worker");
+    ok(readFileSync(stopped, "utf8").trim() === next && (await get(c, second)).status === "cancelled" &&
+      (await get(c, id)).status === "completed", "cancel affected a different request or was reversed by worker exit");
+    await start(other);
+    await until(() => workers().length === count + 2, "disconnect fixture did not start");
+    const disconnected = workers().at(-1)!;
+    await other.close();
+    await until(() => !existsSync(disconnected) && readFileSync(stopped, "utf8").includes(disconnected), "disconnected session left the worker running");
+  } finally {
+    rmSync(hold, { force: true });
+    await Promise.allSettled(clients.map(c => c.close()));
+    setLokiBin(null);
+    process.chdir(here);
   }
 });
 
@@ -658,7 +827,9 @@ await leg("--transport http binds loopback, serves /mcp, and refuses a request w
     const c = new Client({ name: "http-test", version: "1" });
     try {
       await c.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${s.port}/mcp`), { requestInit: { headers: { authorization: "Bearer s3cret-token" } } }));
-      ok((await c.listTools()).tools.length === jsonTools.length, "the http server does not list the same tools");
+      await withoutPrWorker(c, "HTTP");
+      const httpTools = (await c.listTools()).tools.map((t: Rec) => t.name).sort();
+      ok(JSON.stringify(httpTools) === JSON.stringify(jsonTools.filter(name => name !== verifyPr).sort()), "HTTP must exclude only the local verification worker");
       ok((await call(c, "loki_task_queue_add", { title: "h", description: "d" })).obj.task_id === "task-0001", "a call over http");
     }
     finally {

@@ -1,15 +1,17 @@
 // The tools that start, follow, verify and seal a Loki 10 run, and the deterministic fast check. They call the same bin/loki a person runs, with argument
 // lists only (never a shell); every path is checked to sit inside the project the server was started in.
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import { verifyFast as runFast } from "../verify/fast.ts";
-import { isStrayRun, repoId, runHome } from "../util/repo_record.ts";
+import { ghHost, GITHUB, linkLocal } from "../util/code_host.ts";
+import { parseRemote, isStrayRun, repoId, runHome } from "../util/repo_record.ts";
 import { isVerifyRunId, latestVerifyRun } from "../verify/command.ts";
 import { onlyWallPublish } from "../util/seal_drift.ts";
-import { safeGitRun } from "../util/safe_git.ts";
+import { safeGit, safeGitRun } from "../util/safe_git.ts";
 import { maskForModel } from "../util/redact.ts";
 import { LokiToolError, validatePath, type ToolDef } from "./contract.ts";
 
@@ -51,33 +53,81 @@ export interface LokiExit {
   timedOut?: boolean;
 }
 
+const PR_PHASES = ["checkout", "setup", "checking", "finalizing"];
+interface Verification {
+  signal: AbortSignal;
+  progress: (phase: string, step: number) => void;
+  host: string;
+}
+
 /** Run bin/loki to its end without blocking the server: a seal takes minutes, and the client's other calls (and its pings) must still be answered. Only
- *  the last bytes of each stream are kept, so a run that prints a lot is never stopped for it. */
-export function runLokiBin(args: readonly string[], o: { cwd?: string; timeoutMs: number }): Promise<LokiExit> {
+ *  the tail is kept for logs. A PR verdict requires one complete JSON document, never a suffix. */
+export function runLokiBin(args: readonly string[], o: { cwd?: string; timeoutMs: number; verification?: Verification }): Promise<LokiExit> {
   return new Promise((done) => {
     const env = runEnv();
     if (args[0] === "verify") {
       delete env["LOKI_VERIFY_ALLOW_UNSIGNED"];
       delete env["LOKI_VERIFY_ALLOW_HEAD_DRIFT"];
     }
+    const job = o.verification;
+    if (job) {
+      for (const key of Object.keys(env))
+        if (/^GIT_(DIR|WORK_TREE|COMMON_DIR|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG.*)$/.test(key))
+          delete env[key];
+      Object.assign(env, { TMPDIR: o.cwd, TMP: o.cwd, TEMP: o.cwd, GH_HOST: job.host,
+        LOKI_CONTROL: "0", DO_NOT_TRACK: "1", LOKI_TELEMETRY_DISABLED: "1", LOKI_NO_UPDATE_CHECK: "1" });
+    }
     const proc = spawn(LOKI_BIN(), [...args], { cwd: o.cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const report: Buffer[] = [];
+    let bytes = 0;
+    const limit = 8 * 1024 * 1024;
     const kept: Record<"stdout" | "stderr", Buffer> = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
     for (const name of ["stdout", "stderr"] as const) {
       proc[name].on("data", (chunk: Buffer) => {
+        if (job) {
+          if (name === "stdout" && (bytes += chunk.length) <= limit)
+            report.push(chunk);
+          return;
+        }
         const all = Buffer.concat([kept[name], chunk]);
         kept[name] = all.subarray(Math.max(0, all.length - TAIL_BYTES));
       });
     }
+    // Allow the CLI to unwind its Docker services before removing the private workspace.
+    const cancel = (): void => {
+      try { writeFileSync(join(o.cwd!, "cancel"), "", { flag: "wx", mode: 0o600 }); }
+      catch { /* duplicate cancellation, or the worker already exited */ }
+    };
+    let step = 0;
+    const poll = job && setInterval(() => {
+      if (job.signal.aborted) return;
+      try {
+        const next = PR_PHASES.findLastIndex(phase => existsSync(join(o.cwd!, "phase-" + phase))) + 1;
+        if (next > step) {
+          step = next;
+          job.progress(PR_PHASES[step - 1]!, step);
+        }
+      } catch { /* the worker has not yet reported a phase */ }
+    }, 150);
+    job?.signal.addEventListener("abort", cancel, { once: true });
+    if (job?.signal.aborted) cancel();
     let timedOut = false;
     let killer: ReturnType<typeof setTimeout> | undefined;
     const timer = setTimeout(() => {
       timedOut = true;
+      if (job) return cancel();
       proc.kill("SIGTERM");
       killer = setTimeout(() => proc.kill("SIGKILL"), KILL_AFTER_MS);
     }, o.timeoutMs);
     const finish = (status: number | null, error?: string): void => {
       clearTimeout(timer);
       clearTimeout(killer);
+      clearInterval(poll);
+      job?.signal.removeEventListener("abort", cancel);
+      if (job) {
+        if (bytes > limit) error = "report too large";
+        else kept.stdout = Buffer.concat(report);
+      }
       done({ status, stdout: kept.stdout.toString("utf8"), stderr: kept.stderr.toString("utf8"), timedOut, ...(error ? { error } : {}) });
     };
     proc.once("error", (e) => finish(null, e.message));
@@ -509,4 +559,66 @@ const verifyFast_: ToolDef = {
   run: (a) => verifyFast(String(a["path"]), String(a["diff_base"])),
 };
 
-export const RUN_TOOLS: readonly ToolDef[] = [v10Run_, v10Status_, v10Verify_, sealDiff_, verifyFast_];
+export const VERIFY_PR = "loki_verify_pr";
+const commit = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{40}$/.test(v) && !/^0+$/.test(v);
+interface Pins { pr: string; head: string; base: string; host: string }
+
+/** Validate the original input before the generic MCP argument parser can coerce or discard fields. */
+export function pinnedPull(input: unknown): Pins {
+  const { pr, head, base } = (input ?? {}) as Record<string, unknown>;
+  const host = ghHost();
+  if (!host || linkLocal(host) || typeof pr !== "string" || pr.length > 215 || pr.includes("..") ||
+    !/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*#[1-9]\d*$/.test(pr) ||
+    !Number.isSafeInteger(Number(pr.split("#")[1])) || !commit(head) || !commit(base) || Object.keys(input as object).length !== 3)
+    throw new LokiToolError("invalid_argument", "Provide only owner/repo#N as pr and two full lowercase commit IDs as head and base.");
+  try {
+    const url = safeGit(process.cwd(), ["remote", "get-url", "--all", "origin"], { timeout: 3000 }).replace(/\r?\n$/, "");
+    const origin = parseRemote(url);
+    // parseRemote normally drops ports for indexing. Here even a port change must not redirect a verification.
+    const port = /^[a-z+]+:\/\/(?:[^/]*@)?[^/:]+(:\d+)\//i.exec(url)?.[1] ?? "";
+    if (!/\s/.test(url) && origin && origin.host + port === host && origin.segments.join("/") === pr.split("#")[0]!.toLowerCase())
+      return { pr, head, base, host };
+  } catch { /* never echo a remote URL or git's stderr */ }
+  throw new LokiToolError("invalid_argument", "The pull request must belong to this checkout's single origin on the configured GitHub host.");
+}
+
+export async function verifyPullRequest(pins: Pins, job: Verification): Promise<Rec> {
+  const { pr, head, base, host } = pins;
+  const invalid = new LokiToolError("verification_failed", "No valid check for this pair of commits.",
+    "Refresh both revisions and check GitHub and Docker with loki verify-pr.");
+  let cwd: string | undefined;
+  try {
+    const { pinnedSummary } = await import("../commands/verify_pr.ts");
+    if (job.signal.aborted) throw invalid;
+    cwd = mkdtempSync(join(tmpdir(), "loki-verify-pr-"));
+    const nonce = randomBytes(16).toString("hex");
+    writeFileSync(join(cwd, ".worker-" + nonce), "", { flag: "wx", mode: 0o600 });
+    const run = await runLokiBin(["verify-pr", pr, "--json", "--expect-head", head, "--expect-base", base, "--mcp-worker=" + nonce],
+      { cwd, timeoutMs: 30 * 60_000, verification: job });
+    if (job.signal.aborted || run.error || run.timedOut) throw invalid;
+    const summary = pinnedSummary(run.stdout, run.status, pins);
+    if (!summary) throw invalid;
+    return summary;
+  } catch {
+    throw invalid;
+  } finally {
+    if (cwd) {
+      try { rmSync(cwd, { recursive: true, force: true }); }
+      catch { throw new LokiToolError("internal_error", "The verification workspace could not be removed."); }
+    }
+  }
+}
+
+const verifyPr_: ToolDef = {
+  name: VERIFY_PR,
+  description: "Check a GitHub pull request at a specific head and default branch tip using GitHub and Docker, including dependency setup. Available over writable stdio. Supports MCP tasks. TESTED is not independent proof. No result permits a merge.",
+  params: [
+    { name: "pr", type: "string", required: true, description: "owner/repo#N on this checkout's origin" },
+    { name: "head", type: "string", required: true, description: "PR head, 40 lowercase hex characters" },
+    { name: "base", type: "string", required: true, description: "Default branch tip, 40 lowercase hex characters" },
+  ],
+  trusted: true,
+  run: () => { throw new LokiToolError("invalid_argument", "A writable stdio session is required."); },
+};
+
+export const RUN_TOOLS: readonly ToolDef[] = [v10Run_, v10Status_, v10Verify_, sealDiff_, verifyFast_, verifyPr_];

@@ -3,7 +3,7 @@
 // Usage: HOME=<tmp>/home bun ship.ts <repo root> <tmp dir> [built CLI path]
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, sign } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
@@ -47,11 +47,31 @@ mkdirSync(STUB, { recursive: true });
 writeFileSync(join(STUB, "gh"), `#!/usr/bin/env bash
 printf '%s | token=%s config=%s other=%s\\n' "$*" "\${GH_TOKEN:-none}" "$(ls -A "$GH_CONFIG_DIR" 2>/dev/null | wc -l | tr -d ' ')" "\${AMBIENT:-none}" >> "$HOME/gh.log"
 case "$1 $2" in
-  "workflow run") printf '%s\\n' "$*" | sed 's/.*loki_id=//' > "$HOME/gh.id"; exit "$(cat "$HOME/gh.start" 2>/dev/null || echo 0)" ;;
-  "run list") printf '[{"databaseId":7,"status":"completed","conclusion":"%s","displayTitle":"deploy %s","url":"https://example.com/run/7"}]' "$(cat "$HOME/gh.end" 2>/dev/null || echo success)" "$(cat "$HOME/gh.title" 2>/dev/null || cat "$HOME/gh.id")" ;;
+  "workflow run")
+    printf '%s\\n' "$*" | sed 's/.*loki_id=//' > "$HOME/gh.id"
+    if [ "$3" = guarded.yml ]; then
+      for input in "$@"; do
+        case "$input" in
+          environment=*|commit=*|action=*|expected_commit=*|expected_loki_id=*|loki_id=*) printf -v "\${input%%=*}" '%s' "\${input#*=}" ;;
+        esac
+      done
+      # This workflow owns the remote state. A rollback compares both fields at the write.
+      active=".loki/provider.$environment"
+      if [ "$action" = rollback ] && [ "$(cat "$active")" != "$expected_commit $expected_loki_id" ]; then
+        printf '%s %s' "$expected_commit" "$expected_loki_id" > "$active.rejected"
+        echo failure > "$GH_CONFIG_DIR/result"
+      else
+        printf '%s %s' "$commit" "$loki_id" > "$active"
+      fi
+    fi
+    exit "$(cat "$HOME/gh.start" 2>/dev/null || echo 0)" ;;
+  "run list")
+    if [ -f "$HOME/gh.runs" ]; then cat "$HOME/gh.runs"; exit 0; fi
+    printf '[{"databaseId":7,"status":"completed","conclusion":"%s","displayTitle":"deploy %s","url":"https://example.com/run/7"}]' "$(cat "$GH_CONFIG_DIR/result" 2>/dev/null || cat "$HOME/gh.end" 2>/dev/null || echo success)" "$(cat "$HOME/gh.title" 2>/dev/null || cat "$HOME/gh.id")" ;;
+  "pr list") cat "$HOME/gh.list" 2>/dev/null ;;
   "pr view") cat "$HOME/gh.pr" 2>/dev/null || true ;;
   "pr checks") cat "$HOME/gh.checks" 2>/dev/null || echo "[]" ;;
-  "pr merge") exit "$(cat "$HOME/gh.merge" 2>/dev/null || echo 0)" ;;
+  "pr merge") if [ -f "$HOME/gh.after-arm" ]; then mv "$HOME/gh.after-arm" "$HOME/gh.pr"; fi; exit "$(cat "$HOME/gh.merge" 2>/dev/null || echo 0)" ;;
 esac
 `);
 chmodSync(join(STUB, "gh"), 0o755);
@@ -275,7 +295,6 @@ await leg("E4d deployment and merge coverage use the repository's signing policy
   await agrees(false, "different signer");
   trust(createPublicKey(loadSigningKey(false)!).export({ format: "jwk" }));
   await agrees(true, "registered signer");
-  const { renameSync } = await import("node:fs");
   renameSync(folder, folder + "-other");
   await agrees(false, "another run's folder");
 });
@@ -1386,6 +1405,45 @@ await leg("P1 production starts and watches the company's workflow with a short-
   yes(log.every((l) => l.includes(`token=${CANARY} config=0 other=none`)), "the stored token, an empty gh config and nothing else of the caller's");
   eq(process.env["GH_TOKEN"], undefined, "this process never holds it");
 });
+await leg("P1g an existing pipeline needs an operator for rollback until it can guard the active installation", async () => {
+  const dir = mkRepo({ targets: [piped] }), original = head(dir);
+  for (const e of ledger.ENVIRONMENTS) secrets.putSecret(box(dir, e), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: 3600 }, process.env, at());
+  seal(dir);
+  await toProduction(dir);
+  put(dir, { "next.txt": "next build" });
+  seal(dir);
+  await toProduction(dir);
+  const log = () => readFileSync(join(HOME, "gh.log"), "utf8");
+  const length = log().length, rows = place(dir).lines.length;
+  const ask = { target: "web", environment: "production", by: "Dana", reason: "restore the previous build" };
+  const refused = await envs.rollBack(place(dir), { ...ask, by: "Loki", deliveryOn: () => true });
+  has(refused.refused, "cannot guard automatic rollback", "explicit capability required");
+  eq([log().length, place(dir).lines.length], [length, rows], "no dispatch or rollback entry");
+  const manual = await envs.rollBack(place(dir), ask);
+  eq([manual.ok, now(dir, "production").commit], [true, original], "operator can still restore the earlier deployment");
+  yes(log().slice(length).includes(`-f commit=${original} -f action=rollback -f loki_id=`), "manual legacy workflow inputs");
+});
+await leg("P1r an immediate reversal dispatches a fresh workflow and retains its installation ID", async () => {
+  const t = { ...piped, pipeline: { ...(piped.pipeline as Target), workflow: "guarded.yml", guarded_rollback: true } };
+  const dir = mkRepo({ targets: [t] }), original = head(dir);
+  secrets.putSecret(box(dir), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
+  seal(dir);
+  eq((await move(dir, "preview")).end, "accepted", "initial preview");
+  const bad = put(dir, { "next.txt": "wrong build" });
+  seal(dir);
+  const current = () => readFileSync(join(dir, ".loki", "provider.preview"), "utf8").split(" ");
+  rehearsalRoutes.set("/health", () => new Response("health", { status: current()[0] === bad ? 500 : 200 }));
+  try {
+    const changed = await move(dir, "preview");
+    eq(changed.end, "rolled back", JSON.stringify(changed.say));
+    const restored = now(dir, "preview");
+    yes(current()[1] !== changed.id, "rollback cannot watch the original successful deploy as its own workflow");
+    eq([restored.commit, restored.provider_id], current(), "the serving workflow owns the restored build");
+    const statement = JSON.parse(readFileSync(changed.statement, "utf8"));
+    eq([statement.rollback.provider_id, statement.rollback_exit], [current()[1], 0], "audit identifies the rollback separately");
+    eq(current()[0], original, "restored the original preview");
+  } finally { rehearsalRoutes.delete("/health"); }
+});
 await leg("P2 a pipeline that fails, or whose run cannot be found, is never read as deployed", async () => {
   const dir = mkRepo({ targets: [piped] });
   secrets.putSecret(box(dir), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
@@ -1397,9 +1455,17 @@ await leg("P2 a pipeline that fails, or whose run cannot be found, is never read
   const lost = await move(dir, "preview");
   has(lost.say, "What it did is not known", "lost");
   eq(lost.end, "failed", "not deployed");
-  const raw = await pipelineDeploy.deploy({ id: "ship-lost", repoDir: dir, recordDir: place(dir).recordDir, target: piped, environment: "preview", commit: head(dir), secrets: { PIPELINE_TOKEN: CANARY }, env: process.env });
+  const request = { id: "ship-lost", repoDir: dir, recordDir: place(dir).recordDir, target: piped, environment: "preview", commit: head(dir), secrets: { PIPELINE_TOKEN: CANARY }, env: process.env };
+  writeFileSync(join(HOME, "gh.title"), request.id + "-other");
+  const raw = await pipelineDeploy.deploy(request);
   eq([raw.ok, raw.unsure], [false, true], "it says that nobody knows");
   spawnSync("rm", ["-f", join(HOME, "gh.title"), join(HOME, "gh.end")]);
+  const runs = join(HOME, "gh.runs");
+  try {
+    writeFileSync(runs, JSON.stringify([1, 2].map(databaseId => ({ databaseId, status: "completed", conclusion: "success", displayTitle: "deploy " + request.id }))));
+    const duplicate = await pipelineDeploy.deploy(request);
+    eq([duplicate.ok, duplicate.unsure], [false, true], "a duplicate run ID cannot establish which workflow completed");
+  } finally { rmSync(runs, { force: true }); }
 });
 
 await leg("P3 once a target has a real provider, its rehearsals open no gate, are no base for a change and are nothing to go back to", async () => {
@@ -1681,10 +1747,10 @@ const HELLO = { id: "hello", words: "A visitor is greeted", expected: "the page"
 const example = (files: string[], input: string, limit: number, before: string, after: string) =>
   ({ files, input, path: "/hello", limit, cases: [{ value: limit, status: 200, body: before }, { value: limit + 1, status: 200, body: after }] });
 const productExamples = example(["calc.ts"], "factor", 3, "product 12", "product 16");
-const addJourney = (dir: string, script = READS_PAGE, coverage?: ReturnType<typeof example>): string => {
+const addJourney = (dir: string, script = READS_PAGE, coverage?: ReturnType<typeof example>, journey = HELLO): string => {
   mkdirSync(join(dir, ".loki", "journeys"), { recursive: true });
-  writeFileSync(join(dir, ".loki", "journeys", "hello.mjs"), script);
-  writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [{ ...HELLO, coverage }] }));
+  writeFileSync(join(dir, journey.check), script);
+  writeFileSync(join(dir, ".loki", "journeys.json"), JSON.stringify({ v: 1, journeys: [{ ...journey, coverage }] }));
   return dir;
 };
 const withJourney = (script = READS_PAGE): string => addJourney(mkRepo(), script);
@@ -1761,8 +1827,16 @@ await leg("G5 a commit of somebody else under a sealed one needs a person: the r
   };
   const ask = async () => { await greets(dir); return merge.mergeAnswer(place(dir), base, head(dir)); };
   const from = (): void => void git(dir, "reset", "-q", "--hard", base);
-  loki(); loki();
+  const lower = loki(), upper = loki();
   eq((await ask()).reasons, [], "two commits of Loki's, each measured from the one below");
+  const proof = await envs.mergeEvidence(dir, place(dir).recordDir, base, upper);
+  const predecessor = await envs.verifiedReceipt(dir, place(dir).recordDir, lower);
+  const previous = join(predecessor.folder, "receipt.json"), saved = readFileSync(previous);
+  try {
+    eq(proof.current(), true, "the entire chain is available");
+    rmSync(previous);
+    eq([proof.current(), (await ask()).may], [false, false], "the head receipt alone cannot preserve a prior approval");
+  } finally { writeFileSync(previous, saved); }
   from(); loki();
   const s = stranger(); loki();
   const over = await ask();
@@ -1830,6 +1904,12 @@ await leg("G6 executable changes need the right signed customer outcomes on the 
   await greets(dir);
   const ask = () => merge.mergeAnswer(place(dir), base, head(dir));
   has((await ask()).reasons, "units=2", "ordinary page and first example pass, the next value fails");
+  put(dir, { [file]: "let calls = 0; export const total = n => ++calls * 2;\n" });
+  seal(dir);
+  await greets(dir);
+  const counted = await ask();
+  eq([counted.may, !!counted.customer_pin], [false, false], "request count cannot substitute for the customer quantity");
+  has(counted.reasons, "inconsistent", "the user can distinguish an unstable result from a wrong price");
   const tip = put(dir, { [file]: "export const total = n => n * 2;\n" });
   seal(dir);
   await journeys.checkJourneys(dir, { at: tip, url: URL_, prove: true });
@@ -1842,11 +1922,16 @@ await leg("G6 executable changes need the right signed customer outcomes on the 
   yes(!!journeys.customerProof(dir, tip, ["unrelated.ts"], process.env).why, "unrelated sources cannot borrow the decision");
   const journal = ledger.shipFile(place(dir).recordDir), saved = readFileSync(journal,"utf8");
   const rows = saved.trimEnd().split("\n"), last = JSON.parse(rows.at(-1)!);
-  eq([last.data.act,last.commit,last.data.seen.map((x:{input:string})=>x.input)], ["measured",tip,["1","2"]], "observed both inputs");
+  eq([last.data.act,last.commit,last.data.seen.map((x:{input:string})=>x.input)], ["measured",tip,["1","2","2","1"]], "observed each input in both positions");
   try {
     writeFileSync(journal, rows.slice(0,-1).join("\n") + "\n");
     yes(!!stale(), "a signed start without a completion holds");
-    last.data.seen.reverse();
+    writeFileSync(journal, saved);
+    const time = new Date();
+    ledger.appendShip(place(dir).recordDir, { id: ledger.newShipId(time), at: time.toISOString(), kind: "journey", by: null,
+      commit: tip, target: null, environment: null, data: { ...last.data, seen: last.data.seen.slice(0, 2) } });
+    yes(place(dir).lines.at(-1).trusted && !!stale(), "a signed single pass cannot authorize merge after upgrade");
+    [last.data.seen[0], last.data.seen[1]] = [last.data.seen[1], last.data.seen[0]];
     writeFileSync(journal, [...rows.slice(0,-1),JSON.stringify(last)].join("\n") + "\n");
     yes(!!stale(), "swapped inputs invalidate the record even with a green results file");
   } finally { writeFileSync(journal,saved); }
@@ -1883,6 +1968,108 @@ await leg("G6 executable changes need the right signed customer outcomes on the 
   await journeys.confirmJourney(dir, "hello", "Lee");
   await greets(dir);
   has((await ask()).reasons, "No confirmed customer examples cover", "legacy script-only success needs a reviewer");
+});
+await leg("G6r a reviewed integer range rejects code that only works on the two examples and accepts a complete fix", async () => {
+  const file = "src/tally.js", dir = mkRepo({ merge_without_review: ["code"] });
+  earned(dir, i => "src/reviewed-" + i + ".js");
+  await allow(dir, "code");
+  await greeted(dir, file);
+  const base = head(dir), path = join(dir, ".loki/journeys.json");
+  const limited = put(dir, { [file]: "export const total = n => Math.min(n, 2) * 2;\n" });
+  seal(dir);
+  const ask = () => merge.mergeAnswer(place(dir), base, head(dir));
+  await greets(dir);
+  const pair = await ask();
+  yes(pair.may && pair.customer_pin, "a check of one and two alone misses a cap at two");
+  const source = JSON.parse(readFileSync(path, "utf8"));
+  const rule = { kind: "linear", min: 1, max: 5, multiplier: 2, offset: 0, prefix: "", suffix: "" };
+  const saveRange = (range: unknown) => {
+    source.journeys[0].coverage.range = range;
+    writeFileSync(path, JSON.stringify(source));
+  };
+  saveRange(rule);
+  const view = () => journeys.journeysState(dir).journeys[0];
+  const first = view();
+  eq(first?.state, "changed", "the range needs its own review");
+  eq(first.coverage.cases.map((r:any) => r.body), ["2","4","6","8","10"], "the operator sees all the expected answers");
+  const cli = await import(src("ship/cli.ts"));
+  const run = (...args: string[]) => said(() => cli.runJourneysCli([...args, "--dir", dir]));
+  const summary = await run("list");
+  for (const detail of ["units=5", "10 reads", first.review]) yes(summary.out.includes(detail), "list shows " + detail);
+  const confirm = (...more: string[]) => run("confirm", "hello", "--by", "Dana", ...more);
+  yes((await confirm()).code !== 0, "no blind approval of a range");
+  saveRange({ ...rule, max: 6 });
+  yes((await confirm("--review", first.review)).code !== 0, "review cannot move to a larger range");
+  saveRange(rule);
+  eq((await confirm("--review", view().review)).code, 0, "reviewed range");
+  yes(!!merge.customerHold(dir, base, limited, pair.customer_pin, process.env), "old examples cannot authorize the new range");
+  await greets(dir);
+  const capped = await ask();
+  eq([capped.may, !!capped.customer_pin], [false, false], "a cap at the last hand-written input cannot merge");
+  has(capped.reasons, "units=3", "first failing generated input");
+  const fixed = put(dir, { [file]: "export const total = n => n * 2;\n" });
+  seal(dir);
+  await greets(dir);
+  const approved = await ask();
+  yes(approved.may && !!approved.customer_pin, "a complete repair passes: " + approved.reasons.join());
+  const measured = place(dir).lines.findLast((l:any) => l.data.act === "measured" && l.commit === fixed);
+  eq(measured.data.seen.map((r:any) => r.input), "1234551234".split(""), "every declared value is measured twice");
+  saveRange({ ...rule, max: 6 });
+  yes(!!merge.customerHold(dir, base, fixed, approved.customer_pin, process.env), "stale approval after domain change");
+});
+await leg("G6v a threshold checks every approved input twice and stops if the review changes", async () => {
+  const dir = withJourney(), path = join(dir, ".loki/journeys.json");
+  const data = JSON.parse(readFileSync(path, "utf8"));
+  const rule = { kind: "threshold", min: -1, max: 2 };
+  const c = { ...example(["stock.ts"], "items", 0, "empty", "ready"), range: rule };
+  c.cases[0]!.status = 422;
+  const save = (coverage: unknown) => {
+    data.journeys[0].coverage = coverage;
+    writeFileSync(path, JSON.stringify(data));
+  };
+  const view = () => journeys.journeysState(dir).journeys[0];
+  const linear = { kind: "linear", min: 1, max: 3, multiplier: -1, offset: 12, prefix: "stock ", suffix: " left" };
+  const stock = { ...example(["stock.ts"], "held", 1, "stock 11 left", "stock 10 left"), range: linear };
+  for (const range of [null, {}, { ...rule, min: -31 }, { ...rule, max: 0 }, { ...rule, min: 1 }, { ...rule, max: 2.5 },
+    { ...rule, max: Number.MAX_SAFE_INTEGER + 1 }, { ...rule, url: "/elsewhere" }, { ...rule, kind: "other" }, linear]) {
+    save({ ...c, range });
+    eq(view(), undefined, "unusable rule cannot be reviewed");
+  }
+  for (const row of [{value: 2, status: 200, body: "wrong"}, {value: 2, status: 409, body: "ready"}, {value: 3, status: 200, body: "ready"}]) {
+    save({ ...c, cases: [...c.cases, row] });
+    eq(view(), undefined, "an extra example cannot contradict or extend the range");
+  }
+  save({ ...example(["stock.ts"], "held", 1, "4000000000000000", "8000000000000000"),
+    range: { ...linear, multiplier: 4000000000000000, offset: 0, prefix: "", suffix: "" } });
+  eq(view(), undefined, "derived integer overflow");
+  const prefix = "x".repeat(4095);
+  save({ ...example(["stock.ts"], "held", 8, prefix + "8", prefix + "9"),
+    range: { ...linear, min: 8, max: 10, multiplier: 1, offset: 0, prefix, suffix: "" } });
+  eq(view(), undefined, "a generated body cannot exceed 4096 bytes");
+  save(stock);
+  eq(view().coverage.cases[2].body, "stock 9 left", "literal response template with a decreasing result");
+  save({ ...c, range: { ...rule, max: 30 } });
+  eq(view().coverage.cases.length, 32, "the maximum includes both endpoints");
+  save(c);
+  yes((await journeys.confirmJourney(dir, "hello", "Lee", process.env, view().review)).ok, "reviewed threshold");
+  const seen: number[] = [];
+  let stop = false;
+  const app = Bun.serve({ hostname:"127.0.0.1", port:0, fetch(req) {
+    const n = Number(new URL(req.url).searchParams.get("items"));
+    seen.push(n);
+    if (stop) save({ ...c, range: { ...rule, max: 3 } });
+    return n <= 0 ? new Response("empty", { status: 422 }) : new Response("ready");
+  } });
+  try {
+    const check = () => journeys.checkPromotionExamples(dir, { target: "web", environment: "preview", deploy: "d", commit: head(dir),
+      url: "http://127.0.0.1:" + app.port, current: () => true }, process.env);
+    eq(await check(), null, "negative, zero and positive inputs");
+    eq(seen, [0,1,-1,2,2,0,1,-1], "all and only authorized inputs");
+    seen.length = 0;
+    stop = true;
+    yes(!!await check(), "an edit stops promotion");
+    eq(seen, [0], "no more requests once the review changed");
+  } finally { app.stop(true); }
 });
 await leg("G2 loki merge policy sets and shows the kinds, prints the branch rule, and reports an answer on the commit through gh", async () => {
   const dir = mkRepo({ targets: [target()] });
@@ -2261,6 +2448,12 @@ for (const [name, change] of Object.entries({ routes: { routes: ["POST /purchase
     eq((await journeys.checkJourneys(dir, { at, url: URL_, prove: true })).may, true, "original");
     const site = { target: "web", environment: "production", setup: envs.yesTo(target()).setup };
     await journeys.checkJourneys(dir, { at: "live", url: URL_, build: at, ...site });
+    eq(journeys.livedOn(dir, "hello", site), [], "a script-only diagnostic is not a signed live pass");
+    yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, "delivery active");
+    seal(dir);
+    await toProduction(dir);
+    const { localDeps } = await import(src("ship/deliver_local.ts"));
+    yes((await localDeps(dir).journeys("live")).ok, "automatic watch completed");
     eq(journeys.livedOn(dir, "hello", site), [at], "original live observation");
     const manifest = join(dir, ".loki", "journeys.json");
     const data = JSON.parse(readFileSync(manifest, "utf8"));
@@ -2435,12 +2628,15 @@ function engineFixture(mode: "done" | "wrong", name: string = mode) {
   };
   return { env, cli, log };
 }
-function engineCandidate(dir: string, mode: "done" | "wrong") {
+function engineCandidate(dir: string, mode: "done" | "wrong", brief = "add a multiply(a, b) function to calc.ts") {
   const { env, cli, log } = engineFixture(mode);
   engineIdentity(dir);
-  const run = spawnSync("bash", [cli, "start", "add a multiply(a, b) function to calc.ts", "--no-pr"], { cwd: dir, env, encoding: "utf8", timeout: 180_000 });
+  const run = spawnSync("bash", [cli, "start", brief, "--no-pr"], { cwd: dir, env, encoding: "utf8", timeout: 180_000 });
   const ok = mode === "done";
   eq(run.status, ok ? 0 : 5, `the engine ran the ${mode} stand-in: ${run.error?.message ?? (run.stdout + run.stderr).slice(-360)}`);
+  return checkedCandidate(dir, ok, { cli, env, log });
+}
+function checkedCandidate(dir: string, ok: boolean, { cli, env, log }: ReturnType<typeof engineFixture>) {
   yes(readFileSync(log, "utf8").includes("implement"), "the stand-in handled implementation");
   const id = JSON.parse(readFileSync(join(dir, ".loki/engine.json"), "utf8")).run_id;
   const branch = `loki/${id}`, path = join(dir, ".loki/runs", id, "receipt.json");
@@ -2455,7 +2651,7 @@ function engineCandidate(dir: string, mode: "done" | "wrong") {
   yes(verification.stdout.includes(ok ? "attestation: VERIFIED" : "run outcome FAILED; receipt integrity intact"), "the verifier distinguishes a genuine signature from a successful outcome");
   const ci = spawnSync("bun", ["test", "calc.test.ts"], { cwd: dir, env, encoding: "utf8", timeout: 15_000 });
   eq(ci.status, ok ? 0 : 1, "a separate test run agrees on the exact PR head");
-  return { branch, tip: head(dir), id, digest: receipt.receipt_sha256, ci: ci.status };
+  return { branch, tip: head(dir), id, digest: receipt.receipt_sha256, ci: ci.status, verdict: receipt.verdict };
 }
 
 const calculation = () => ({
@@ -2463,10 +2659,10 @@ const calculation = () => ({
   "serve.ts": 'import * as calc from "./calc";\nexport function product(factor = 3) { return "multiply" in calc ? new Response("product " + calc.multiply(factor, 4)) : new Response("no multiply", {status:404}); }\nif (import.meta.main) Bun.serve({hostname:"127.0.0.1",port:Number(process.env.LOKI_APP_PORT),fetch(req){return new URL(req.url).pathname === "/hello" ? product(Number(new URL(req.url).searchParams.get("factor") ?? 3)) : new Response("ready");}});\n',
 });
 
-/** Serve only the two known test trees, selected by what the rehearsal provider actually recorded in each environment. */
-async function serveCalculation(dir: string, base: string, tip: string, urls: Record<string, string>) {
+/** Serve only known test trees, selected by what the rehearsal provider recorded in each environment. */
+async function serveCalculation(dir: string, base: string, tip: string, urls: Record<string, string>, restored?: string) {
   const trees = new Map<string, (factor?: number) => Response>();
-  for (const ref of [base, tip]) {
+  for (const ref of [base, tip, ...(restored ? [restored] : [])]) {
     const tree = git(dir, "rev-parse", `${ref}^{tree}`), appDir = join(T, `calculation-${tree}`);
     mkdirSync(appDir, { recursive: true });
     for (const name of ["serve.ts", "calc.ts"]) {
@@ -2494,19 +2690,291 @@ async function serveCalculation(dir: string, base: string, tip: string, urls: Re
   }
 }
 
-for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fixture"
+// A real queue, engine, Git history and rehearsal provider. The model and code host are local stand-ins.
+await leg("J22c an automatic repair must earn fresh proof and permission after a customer failure", async () => {
+  const cp = (p: string) => join(ROOT, "packages/control-plane/src", p);
+  const { createApp } = await import(cp("server/app.ts"));
+  const { deliveryPass } = await import(cp("server/follow.ts"));
+  const { recordAction } = await import(cp("server/audit.ts"));
+  const { tenantOf } = await import(cp("db/tenancy.ts"));
+  const { localRepos } = await import(cp("db/schema.ts"));
+  const { runQueue, makeDefaultRunner } = await import(src("commands/queue.ts"));
+  const { step, newRecord, writeRecord, readRecords } = await import(src("ship/deliver.ts"));
+  const { stepRepo, localDeps } = await import(src("ship/deliver_local.ts"));
+  const { standInForge, STAND_IN_APP_ID } = await import(src("integrations/git_plain.ts"));
+  const forge = standInForge(join(T, "repair-forge"));
+  const urls = Object.fromEntries(ledger.ENVIRONMENTS.map((e: string) => [e, URL_ + "/repair/" + e]));
+  const dir = mkRepo({ targets: [target({ url: urls })], approvers: [{ name: "Dana" }], merge_without_review: ["code"] });
+  const repo = "demo/repair", alias = "https://standin.test/" + repo + ".git";
+  git(dir, "branch", "-M", "main");
+  const files: Record<string, string> = calculation();
+  // This regression test predates both the broken release and any proposed repair.
+  files["calc.test.ts"] += '\nimport { product } from "./serve";\ntest("a negative order", async () => { expect(await product(-3).text()).toBe("product -12"); });\n';
+  const working = put(dir, { ...files, "calc.ts": files["calc.ts"] + "\nexport function multiply(a: number, b: number): number {\n  return a * b;\n}\n" });
+  git(dir, "config", "protocol.allow", "never");
+  git(dir, "config", "protocol.file.allow", "always");
+  git(dir, "config", "url." + forge.bare + ".insteadOf", alias);
+  git(dir, "remote", "add", "origin", alias);
+  eq(git(dir, "remote", "get-url", "origin"), forge.bare, "only file transport");
+  const folder = place(dir).recordDir;
+  const auto = () => merge.deliverOn(dir, { by: "Lee", targets: ["web"] });
+  const saved = { ...process.env }, date = Date;
+  const port = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("unused") });
+  process.env.LOKI_APP_PORT = String(port.port);
+  Object.assign(process.env, { LOKI_CONTROL_ALLOW_TMP: "1", GH_HOST: "standin.test", LOKI_APP_COMMAND: "bun serve.ts" });
+  const hub = createApp({ dbPath: ":memory:", repoDir: join(T, "missing"), queue: true, loopbackOnly: true });
+  const sql = hub.db.$client, org = tenantOf(hub.db, repo) ?? "";
+  try {
+    globalThis.Date = new Proxy(date, {
+      construct: (C, a) => Reflect.construct(C, a.length ? a : [date.now() - 660000]),
+      get: (C, k) => k === "now" ? () => date.now() - 660000 : Reflect.get(C, k),
+    });
+    hub.db.delete(localRepos).run();
+    hub.db.insert(localRepos).values({ sourceId: "0000000000000001", realpath: dir, name: "repair", discoveredAt: new Date().toISOString() }).run();
+    sql.query("insert into org_switches (org_id,name,state,by,at) values (?, 'repair','on','owner',?)").run(org, new Date().toISOString());
+    recordAction(sql, { actor: "owner", kind: "switch.repair_by", target: "repair", result: "ok", org, detail: "owner" });
+    addJourney(dir, READS_PAGE.replace("page /hello", "product 12"), productExamples,
+      { ...HELLO, id: "multiply", check: ".loki/journeys/multiply.mjs", words: "A visitor can multiply two numbers", expected: "the product" });
+    const confirmed = await journeys.confirmJourney(dir, "multiply", "Lee");
+    yes(confirmed.ok, "confirm the customer check before the failure " + confirmed.say);
+    yes((await auto()).ok, "enable the original delivery");
+    port.stop(true);
+    const check = await journeys.checkBuildJourneys(dir, working);
+    yes(check.ok && check.value.may, "working baseline " + JSON.stringify(check));
+    const ci = () => spawnSync("bun", ["test", "calc.test.ts"], { cwd: dir, encoding: "utf8" });
+    eq(ci().status, 0, "the original order regression passes");
+    const broken = put(dir, { "calc.ts": files["calc.ts"] });
+    const before = ci();
+    eq([before.status, before.stderr.includes("no multiply")], [1, true], "the same assertion reproduces the customer failure");
+    git(dir, "push", "-q", "origin", "main");
+    await serveCalculation(dir, broken, working, urls);
+    git(dir, "checkout", "-q", working);
+    seal(dir);
+    await toProduction(dir);
+    const deps = localDeps(dir, process.env, forge.adapter);
+    const observed = await deps.journeys("live");
+    yes(observed.value?.may, "the original customer check succeeds " + JSON.stringify(observed));
+    git(dir, "checkout", "-q", "main");
+    seal(dir);
+    await toProduction(dir);
+    eq((await fetch(urls.production + "/hello")).status, 404, "the calculation disappeared");
+    const rec = newRecord({ repo: ledgerKey(dir), change: "7", pr_url: "https://standin.test/demo/repair/pull/7", branch: "loki/lost", base: "main",
+      title: "Update the calculation", head: broken, run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date() });
+    Object.assign(rec, { state: "watching", merge_commit: broken, done: ["deploy_production:web:" + broken] });
+    writeRecord(folder, rec);
+    const recovery = { ...deps, tell: async () => {}, revert: async () => ({ ok: true, value: { pr_url: "local" } }) };
+    let row = await step(rec, recovery);
+    yes(row.live_fail?.signature, "signed first failure " + row.waits);
+    globalThis.Date = date;
+    for (let i = 0; i < 5 && !row.done.includes("take_kind_back:7"); i++) row = await step(row, recovery);
+    eq(now(dir, "production").commit, working, "the failed build rolled back " + row.waits);
+    await deliveryPass(hub.db, { queue: true, run: async () => {
+      row = await step(row, recovery);
+      return { exit: 0, stdout: JSON.stringify({ ok: true, say: "done", steps: [{ ...row.steps.at(-1), change: "7" }] }), stderr: "" };
+    } });
+    const queued = () => sql.query("select id, state, held_reason, last_error, change_id, trace_id, json_extract(result, '$.run_id') run from queue_items").all();
+    eq([row.state, row.recovery?.ok, merge.deliverState(dir).on, queued().length], ["taken_back", true, false, 1], "one automatic repair");
+    const worker = join(T, "repair-worker");
+    git(dir, "clone", "-q", "--no-local", "--branch", "main", dir, worker);
+    git(worker, "remote", "remove", "origin");
+    engineIdentity(worker);
+    git(worker, "config", "url." + forge.bare + ".insteadOf", alias);
+    git(worker, "remote", "add", "origin", alias);
+    eq(git(worker, "remote", "get-url", "origin"), forge.bare, "worker uses file transport");
+    const workerHome = join(T, "worker-home"), fixture = engineFixture("done", "repair");
+    mkdirSync(workerHome);
+    // The independent provider fixture checks the customer result in the running code, including on the unchanged base.
+    const prover = join(T, "check-repair.sh");
+    writeFileSync(prover, `#!/bin/bash
+. "$LOKI_SCRATCH/loki-check.sh"
+loki_cmd 1 "multiply handles negative and zero inputs" bun -e 'import * as calc from "./calc"; const multiply = calc.multiply ?? (() => "missing"); console.log(multiply(-3,7)); if (multiply(-3,7) !== -21 || multiply(0,5) !== 0) process.exit(1)'
+loki_cmd 1 "the calculation returns product 16" bun -e 'import { product } from "./serve"; const answer = await product(4).text(); console.log(answer); process.exit(answer === "product 16" ? 0 : 1)'
+`);
+    Object.assign(fixture.env, { HOME: workerHome, CLAUDE_CONFIG_DIR: join(workerHome, ".claude"), GH_HOST: "standin.test", E2E_STUB_PROVER_FILE: prover });
+    const errors: string[] = [], lokiDir = join(worker, ".loki");
+    const start = makeDefaultRunner(lokiDir, fixture.cli);
+    const rc = await runQueue(["work", "--once", "--no-pr"], {
+      lokiDir, governor: async () => ({ ok: true, hold: false, reason: "ok" }), out: () => {}, err: (s: string) => errors.push(s),
+      control: { env: { ...fixture.env, LOKI_QUEUE: "control", LOKI_CONTROL_URL: "http://127.0.0.1:9" }, cwd: worker, owner: "local",
+        fetchImpl: (u: string, init: RequestInit) => hub.app.fetch(new Request(u, { ...init, headers: { ...init.headers, host: "127.0.0.1" } }), { requestIP: () => ({ address: "127.0.0.1" }) }) },
+      runner: async (brief: string, opts: Parameters<typeof start>[1]) => {
+        eq([opts.pr, opts.env.LOKI_STARTED_BY, brief.includes(broken), brief.includes(working), brief.includes("`multiply`"), brief.includes("return a * b")], [false, "queue:" + queued()[0].id, true, true, true, false], "the lease carries the failed check");
+        return start(brief, { ...opts, cwd: worker });
+      },
+    });
+    eq([rc, queued()[0]?.state], [0, "done"], "worker " + JSON.stringify(queued()) + errors.join("").slice(-270));
+    const fix = checkedCandidate(worker, true, fixture);
+    const event = JSON.parse(readFileSync(join(worker, ".loki/runs", fix.id, "events.jsonl"), "utf8").split("\n")[0]!);
+    eq([event.data.started_by, event.data.change_id, event.data.trace_id, queued()[0].run],
+      ["queue:" + queued()[0].id, queued()[0].change_id, queued()[0].trace_id, fix.id], "same work on queue, receipt and delivery");
+    eq(git(worker, "diff", "--name-only", broken, fix.tip), "calc.ts", "customer checks and application stay untouched");
+    const kept = join(folder, "runs", fix.id);
+    eq(existsSync(kept), false, "delivery and worker have separate run stores");
+    const synced = sql.query("select source_id, origin_repo, started_by from runs where run_id=?").get(fix.id);
+    eq([event.data.queue_repo, event.data.queue_source], [ledgerKey(dir), synced?.source_id], "sealed host and source");
+    eq([synced?.origin_repo, synced?.started_by], [repo, event.data.started_by], "run reached the Hub");
+    const { sentRun } = await import(cp("server/repos.ts"));
+    const sent = sentRun(synced.source_id, fix.id);
+    yes(sent && existsSync(join(sent, "receipt.json")), "the worker uploaded the receipt");
+    git(worker, "remote", "set-url", "origin", forge.bare);
+    const opened = await forge.adapter.openOrUpdatePr({ repoDir: worker, pinnedOrigin: forge.bare, branch: fix.branch, base: "main", title: "Restore calculation", draft: false, bodyFile: join(worker, "calc.ts") });
+    yes(opened.ok, "the local repair PR opens");
+    git(worker, "remote", "set-url", "origin", alias);
+    const f = forge.read();
+    f.rules.main = { branch: "main", pull_request: true, auto_merge: true, required_reviews: 0, strict_statuses: [merge.STATUS_NAME], required_statuses: [merge.STATUS_NAME, "ci"], status_sources: [{ context: merge.STATUS_NAME, integration_id: STAND_IN_APP_ID }] };
+    f.checks["1"] = "green";
+    forge.write(f);
+    await stepRepo(dir, process.env, forge.adapter);
+    eq([merge.deliverState(dir).on, forge.settle(), now(dir, "production").commit], [false, [], working], "a completed worker cannot authorize delivery");
+    // Model an operator granting new permissions in this rehearsal only. No previous grant is inherited.
+    earned(dir, i => "src/earned-" + i + ".ts");
+    const permit = await said(() => runMergePolicyCli(["allow", "code", "--by", "Lee", "--github-app-id", String(STAND_IN_APP_ID), "--dir", dir]));
+    eq(permit.code, 0, permit.out);
+    yes((await auto()).ok, "new delivery activation");
+    const approval = merge.rehearsalControl(dir, "Dana");
+    yes(merge.decideRehearsal(dir, "Dana", true, approval.review).ok, "authorize local rehearsal only");
+    const tick = async (expected: string) => {
+      let calls = 0;
+      await deliveryPass(hub.db, { queue: true, run: async (_argv: string[], _cwd: string, _ms: number, proof: unknown) => {
+        calls++;
+        const s = await stepRepo(dir, process.env, forge.adapter, proof);
+        return { exit: 0, stdout: JSON.stringify(s), stderr: "" };
+      } });
+      eq(calls, 1, "the Hub stepped this repository");
+      const latest = readRecords(folder).find((r: any) => r.change === "1");
+      eq(latest?.state, expected, latest?.waits ?? "delivery step");
+      return latest;
+    };
+    eq(git(worker, "rev-parse", working + "^{tree}"), git(worker, "rev-parse", fix.tip + "^{tree}"), "an earlier verified build has these exact files");
+    const pending = await tick("up_to_date");
+    eq([pending.trace_id, pending.ids.work], [null, null], "the branch name cannot supply a trace");
+    const inspect = async (why: string) => {
+      const held = await tick("up_to_date");
+      yes(held.waits && held.worker_proof, why + " keeps delivery waiting " + held.waits);
+      eq([existsSync(kept), forge.settle()], [false, []], why);
+    };
+    sql.query("update runs set started_by='delayed' where run_id=?").run(fix.id);
+    const delayed = await tick("up_to_date");
+    yes(delayed.waits?.includes("exact pull request commit"), "an older tree cannot substitute for a run before ingestion");
+    sql.query("update runs set started_by=?, org_id='elsewhere' where run_id=?").run(event.data.started_by, fix.id);
+    await inspect("a run from a different tenant on the first check");
+    sql.query("update runs set org_id=? where run_id=?").run(org || null, fix.id);
+    // An incomplete Hub dispatch must stop before the ordinary local receipt lookup or any host action.
+    const { runCollect } = await import(cp("server/spawn.ts"));
+    const hold = { run: fix.id, head: fix.tip, repo: ledgerKey(dir), dir: null, digest: null, source: "", item: "", work: "", trace: "" };
+    const stepArgs = ["deliver", "step", "--json"];
+    eq((await runCollect([fixture.cli, "deliver", "status", "--json"], dir, 5_000, [hold])).exit, null, "no worker evidence to another command");
+    eq((await runCollect([fixture.cli, ...stepArgs], dir, 5_000, [{ ...hold, source: "x".repeat(1 << 20) }])).exit, null, "over-limit evidence is refused before launch");
+    const untouched = readRecords(folder);
+    for (const input of ["", "[]", JSON.stringify([hold]).slice(0, -1), JSON.stringify([hold, {}]), JSON.stringify([{ ...hold, repo: "another/repo" }])]) {
+      const bad = spawnSync(fixture.cli, [...stepArgs, "--receipts-stdin"], { cwd: dir, input, encoding: "utf8", timeout: 15_000 });
+      eq([bad.status, bad.stdout?.includes("worker evidence list is unreadable"), bad.stdout?.includes(fix.id)], [1, true, false], "missing or invalid references fail closed");
+    }
+    eq(readRecords(folder), untouched, "a bad evidence transfer cannot advance a delivery");
+    // Prove the real Hub spawn and packaged CLI receive the scoped input.
+    // An absent input would say permission is missing instead of asking for a signing key.
+    const prFile = join(HOME, "gh.pr"), prior = existsSync(prFile) ? readFileSync(prFile) : null;
+    const listFile = join(HOME, "gh.list"), priorList = existsSync(listFile) ? readFileSync(listFile) : null;
+    try {
+      writeFileSync(listFile, "[]");
+      writeFileSync(prFile, JSON.stringify({ state: "OPEN", headRefOid: fix.tip, baseRefName: "main", isDraft: false,
+        isCrossRepository: false, autoMergeRequest: null, reviews: [], mergeStateStatus: "CLEAN" }));
+      const dispatched = await deliveryPass(hub.db, { queue: true, bin: fixture.cli });
+      const wait = readRecords(folder).find((r: any) => r.change === "1");
+      eq([dispatched.repos, wait?.state, wait?.waits?.includes("receipts.trusted_keys")], [1, "up_to_date", true],
+        "the packaged delivery command needs explicit trust: " + wait?.waits);
+    } finally {
+      if (prior) writeFileSync(prFile, prior); else rmSync(prFile, { force: true });
+      if (priorList) writeFileSync(listFile, priorList); else rmSync(listFile, { force: true });
+    }
+    const { createPublicKey } = await import("node:crypto");
+    const hubKey = createPublicKey(loadSigningKey(false)!).export({ format: "jwk" });
+    const workerKey = createPublicKey(readFileSync(join(workerHome, ".loki/keys/receipt-ed25519.pem"))).export({ format: "jwk" });
+    yes(hubKey.x !== workerKey.x, "different machines have different signers");
+    const trust = (keys: object[]) => writeFileSync(join(dir, "loki.yaml"), "receipts:\n  trusted_keys:\n" + keys.map(k => "    - " + JSON.stringify(k) + "\n").join(""));
+    trust([hubKey, workerKey]);
+    const receipt = join(sent, "receipt.json"), log = join(sent, "events.jsonl");
+    const body = readFileSync(receipt, "utf8"), history = readFileSync(log, "utf8");
+    rmSync(receipt);
+    await inspect("the upload has not finished");
+    writeFileSync(receipt, JSON.stringify({ ...JSON.parse(body), head_sha: broken }));
+    await inspect("a different commit");
+    writeFileSync(receipt, body);
+    writeFileSync(log, history.replace(event.data.trace_id, "a".repeat(32)));
+    await inspect("a changed signed log");
+    writeFileSync(log, history);
+    const q = queued()[0];
+    sql.query("update queue_items set state='leased' where id=?").run(q.id);
+    await inspect("an unfinished worker cannot approve its own result");
+    sql.query("update queue_items set state='done',repo='elsewhere/repair' where id=?").run(q.id);
+    await inspect("a different repository");
+    sql.query("update queue_items set repo=? where id=?").run(repo, q.id);
+    sql.query("update queue_items set org_id='another' where id=?").run(q.id);
+    await inspect("a different tenant");
+    sql.query("update queue_items set org_id=? where id=?").run(org || null, q.id);
+    sql.query("update runs set tampered=1 where run_id=?").run(fix.id);
+    await inspect("a tamper report");
+    sql.query("update runs set tampered=0 where run_id=?").run(fix.id);
+    const mark = () => sql.query("insert into run_trust(source_id,run_id,org_id,state,marked_by,marked_at) values (?,?,?,'not_trusted','owner',?)").run(synced.source_id, fix.id, org || null, new Date().toISOString());
+    const unmark = () => sql.query("delete from run_trust where run_id=?").run(fix.id);
+    mark();
+    await inspect("trust withdrawn");
+    unmark();
+    const checked = await tick("answered");
+    eq([checked.trace_id, checked.ids.work, checked.ids.run], [q.trace_id, q.change_id, fix.id], "late delivery evidence restores the signed identity");
+    eq(existsSync(kept), false, "a copy cannot outlive a revoked permission");
+    eq(readFileSync(receipt, "utf8"), body, "unchanged signed receipt");
+    eq([checked.run_id, !!checked.customer_pin], [fix.id, true], "fresh customer proof for this run");
+    mark();
+    const withdrawn = await tick("up_to_date");
+    eq([withdrawn.armed_head, forge.settle()], [null, []], "withdrawn trust after approval cannot arm a merge");
+    unmark();
+    await tick("answered");
+    await tick("armed");
+    eq(forge.settle(), [], "CI still required");
+    await forge.adapter.setStatus({ repoDir: dir, pinnedOrigin: alias, sha: fix.tip, context: "ci", state: fix.ci ? "failure" : "success", description: "independent test" });
+    eq(forge.settle(), ["1"], "one verified local merge");
+    const commit = (await tick("merged")).merge_commit;
+    eq(git(dir, "rev-parse", commit + "^{tree}"), git(dir, "rev-parse", fix.tip + "^{tree}"), "only the reviewed repair");
+    await serveCalculation(dir, broken, fix.tip, urls, working);
+    for (const stage of ["preview", "staging", "waiting_for_yes", "live", "watching", "watching"]) await tick(stage);
+    const installed = now(dir, "production");
+    const finalRow = readRecords(folder).find((r: any) => r.change === "1");
+    eq([finalRow.run_id, finalRow.trace_id, finalRow.live_at], [fix.id, queued()[0].trace_id, null], "the repair trace still identifies a rehearsal");
+    eq([installed.commit, await (await fetch(urls.production + "/hello?factor=4")).text()], [commit, "product 16"], "restored behavior on the repair itself");
+    yes(place(dir).lines.some((l: any) => l.trusted && l.kind === "journey" && l.data.act === "watched" && l.data.deploy === installed.deploy &&
+      l.commit === commit && l.data.ok === true && l.data.seen.length === 4), "fresh signed observations of the running repair");
+    eq(queued().length, 1, "only one repair");
+    eq([existsSync(kept), existsSync(join(dir, ".loki", "runs", fix.id))], [false, false], "deployment cannot promote scoped proof to a general receipt");
+    yes(place(dir).lines.every((l: any) => l.trusted), "the delivery history verifies");
+    yes(!place(dir).lines.some((l: any) => l.commit === commit && l.kind === "yes"), "a rehearsal never creates a production approval");
+  } finally {
+    port.stop(true);
+    hub.close();
+    globalThis.Date = date;
+    for (const k of ["LOKI_CONTROL_ALLOW_TMP", "GH_HOST", "LOKI_APP_PORT", "LOKI_APP_COMMAND"]) {
+      if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    }
+  }
+});
+
+for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) await leg(mode === "fixture"
   ? "J20 a verified pull request merges without a person and goes through rehearsal, a named production yes and rollback"
+  : mode === "revoked" ? "J22b withdrawing a local rehearsal after reservation retains the installed build and original delivery settings"
+  : mode === "auto" ? "J22a a signed local policy rehearses an eligible automatic merge without a build approval"
   : mode === "done" ? "J22 the built engine verifies running code, the host merges the exact tree, promotion and rollback retain the signed evidence"
     : "J23 an engine-signed failing change cannot merge even with a green host check", async () => {
   const { stepRepo, deliveryAsks, localDeps } = await import(src("ship/deliver_local.ts"));
   const { standInForge, STAND_IN_APP_ID } = await import(src("integrations/git_plain.ts"));
+  const automatic = mode === "auto" || mode === "revoked";
   const forge = standInForge(join(T, `delivery-forge-${mode}`));
   const kind = mode === "fixture" ? "docs" : "code";
   const urls = Object.fromEntries(ledger.ENVIRONMENTS.map((e: string) => [e, `${URL_}/${mode}/${e}`]));
-  const dir = mkRepo({ targets: [target(mode === "fixture" ? {} : { url: urls }), ...(mode === "done" ? [target({ name: "inner", environments: ["preview"] })] : [])], merge_without_review: [kind] });
+  const dir = mkRepo({ targets: [target(mode === "fixture" ? {} : { url: urls }), ...(mode === "done" || automatic ? [target({ name: "inner", environments: ["preview"] })] : [])],
+    ...(automatic ? { approvers: [{ name: "Dana" }] } : {}), merge_without_review: [kind] });
   git(dir, "branch", "-M", "main");
   const base = put(dir, mode === "fixture" ? { "index.html": "<p>Test</p>", hello: "page /hello" } : calculation());
-  const engine = mode === "fixture" ? null : engineCandidate(dir, mode);
+  const engine = mode === "fixture" ? null : engineCandidate(dir, automatic ? "done" : mode);
   git(dir, "remote", "add", "origin", forge.bare);
   git(dir, "push", "-q", "origin", "main");
   const branch = engine?.branch ?? "loki/issue-23";
@@ -2537,14 +3005,21 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
     addJourney(dir, READS_PAGE.replace("page /hello", "product 12"), productExamples);
     yes((await journeys.confirmJourney(dir, "hello", "Lee")).ok, "the calculation journey is confirmed");
   } else await greeted(dir);
-  eq((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, true, "the rehearsal is enabled for this checkout");
+  eq((await merge.deliverOn(dir, { by: "Lee", targets: ["web"] })).ok, true, "ordinary delivery is enabled independently");
+  if (automatic) {
+    const review = await said(() => runDeliverCli(["rehearsal", "--by", "Dana", "--dir", dir, "--json"]));
+    const decision = JSON.parse(review.out).rehearsal_control;
+    eq([review.code, decision.target, decision.enabled], [0, "web", false], "ordinary delivery has no automatic rehearsal");
+    const allow = await said(() => runDeliverCli(["rehearsal", "--by", "Dana", "--on", "--review", decision.review, "--dir", dir, "--json"]));
+    eq([allow.code, merge.deliverState(dir).by, merge.deliverState(dir).auto_rehearse?.by], [0, "Lee", "Dana"], "separate signed decisions " + allow.out);
+  }
   const f = forge.read();
   const source = { context: merge.STATUS_NAME, integration_id: STAND_IN_APP_ID };
   f.rules.main = { branch: "main", pull_request: true, auto_merge: true, required_reviews: 0, strict_statuses: [merge.STATUS_NAME], required_statuses: [merge.STATUS_NAME, "ci"], status_sources: [source] };
   f.checks["1"] = "green";
   forge.write(f);
-  const pass = async (state: string) => {
-    const s = await stepRepo(dir, process.env, forge.adapter);
+  const pass = async (state: string, host = forge.adapter) => {
+    const s = await stepRepo(dir, process.env, host);
     yes(s.ok, s.say);
     const r = deliveryAsks(dir).changes[0];
     eq(r?.state, state, r?.waits ?? r?.say ?? "the pull request is discovered");
@@ -2597,7 +3072,9 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
     }
     eq(forge.read().statuses, [], "neither condition posts an answer");
     git(dir, "checkout", "-q", branch);
-    seal(dir);
+    // Like a removed worktree, the approved run lives in the record. A new checkout run will be found first.
+    const run = seal(dir);
+    renameSync(join(dir, ".loki", "runs", run), join(place(dir).recordDir, "runs", run));
     git(dir, "checkout", "-q", "main");
   } else {
     const actual = await envs.verifiedReceipt(dir, place(dir).recordDir, tip);
@@ -2616,6 +3093,166 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
       eq(record.status_app_id, STAND_IN_APP_ID, "the answer records the reviewed sender");
       for (const old of [undefined, STAND_IN_APP_ID + 1]) {
         eq((await localDeps(dir, process.env, forge.adapter).rules({ ...record, status_app_id: old })).value?.requires_status, false, "no cached status from another or unknown sender");
+      }
+      const selected = await envs.verifiedReceipt(dir, place(dir).recordDir, tip);
+      const path = join(selected.folder, "receipt.json"), original = readFileSync(path);
+      for (const when of ["arm", "post", "before post"] as const) {
+        const reports: string[] = [];
+        let requests = 0;
+        const cut = { ...forge.adapter,
+          branchRules: async (a: { branch: string }) => {
+            const result = await forge.adapter.branchRules(a);
+            if (when !== "post") rmSync(path, { force: true });
+            return result;
+          },
+          setStatus: async (a: { state: string }) => {
+            reports.push(a.state);
+            if (when === "post" && a.state === "success") rmSync(path, { force: true });
+            return { ok: true, value: undefined };
+          },
+          armMerge: async () => { requests++; return { ok: true, value: { armed: true } }; },
+        };
+        try {
+          const deps = localDeps(dir, process.env, cut);
+          const allowed = when === "arm" ? (await deps.arm(record, tip)).ok : (await deps.mergeAnswer({ ...record, done: [] }, tip)).value?.may;
+          eq([allowed, requests, reports], [false, 0, when === "post" ? ["success", "failure"] : when === "arm" ? ["failure"] : []],
+            `withdrawing the approved receipt at ${when} cannot leave a successful merge status`);
+        } finally { writeFileSync(path, original); }
+      }
+      const { step } = await import(src("ship/deliver.ts"));
+      // Repair discovery ignores Loki's own failures. Merge authorization must still see
+      // a new verify-pr receipt on the same commit, even when the local proof is unchanged.
+      for (const [when, state] of [["before arm", "unreadable"], ["before arm", "threw"],
+        ["during post", "failure"], ["before arm", "failure"], ["during arm", "failure"],
+        ["before arm", "pending"], ["during arm", "pending"], ["already armed", "unreadable"], ["stable", "success"]] as const) {
+        const prior = forge.read(), calls: string[] = [];
+        const scenario = state + " " + when;
+        const lost = { ok: false, retryable: true, unsure: true, reason: "reply lost" };
+        let filtered = false, inspected = false, offline = false, saved: any;
+        const policyStatus = () => forge.read().statuses.find((s: any) => s.sha === tip && s.context === merge.STATUS_NAME)?.state;
+        const receipt = async (state: string) => {
+          const posted = await forge.adapter.setStatus({ repoDir: dir, pinnedOrigin: alias, sha: tip, context: "loki/receipt", state, description: "verify-pr" });
+          yes(posted.ok, "the current pull request receipt was posted");
+        };
+        const host = { ...forge.adapter,
+          checks: async (a: { change: string; ignore?: string[] }) => {
+            if (offline && state === "threw") throw new Error("the check request failed");
+            if (offline) return lost;
+            const seen = await forge.adapter.checks(a);
+            if (!seen.ok) return seen;
+            const ignore = a.ignore ?? [];
+            if (ignore.includes(merge.STATUS_NAME) && ignore.includes("loki/receipt")) filtered = true;
+            const names = state === "pending" ? seen.value.running : seen.value.red;
+            if (ignore.includes(merge.STATUS_NAME) && names?.includes("loki/receipt")) inspected = true;
+            return seen;
+          },
+          setStatus: async (a: { state: string }) => {
+            calls.push(a.state);
+            const posted = await forge.adapter.setStatus(a);
+            if (when === "during post" && a.state === "success") await receipt("failure");
+            return posted;
+          },
+          armMerge: async (a: { head: string }) => {
+            calls.push("arm");
+            const armed = await forge.adapter.armMerge(a);
+            if (when === "during arm" && calls.length === 1) await receipt(state);
+            return armed;
+          },
+          disarmMerge: async (a: { change: string }) => {
+            calls.push("disarm");
+            const response = await forge.adapter.disarmMerge(a);
+            return offline ? lost : response;
+          },
+        };
+        try {
+          await receipt("success");
+          const local = localDeps(dir, process.env, host);
+          const deps = { ...local, save: (r: unknown) => { saved = structuredClone(r); }, emit: () => {}, tell: async () => {} };
+          if (when === "during post") {
+            const answer = await local.mergeAnswer({ ...record, done: [] }, tip);
+            eq([answer.value?.may, calls], [false, ["success", "failure"]], "a newer red receipt withdraws the in-flight approval");
+          } else if (when === "already armed") {
+            await step(record, deps);
+            eq([saved.armed_head, calls], [tip, ["arm"]], "the host accepted the merge request");
+            offline = true;
+            await step(saved, deps);
+            eq([saved.withdraw_status, saved.armed_head, calls, policyStatus()], [true, tip, ["arm", "failure", "disarm"], "failure"],
+              "unreadable checks and a lost cancellation reply keep the original request suspended");
+            offline = false;
+            await step(saved, deps);
+            eq([!!saved.withdraw_status, saved.armed_head, !!forge.read().changes[0].armed, policyStatus()], [false, null, false, "failure"],
+              "confirm the cancellation before another approval");
+          } else {
+            const result = await step(record, { ...deps,
+              arm: async (r: any, head: string) => {
+                if (when === "before arm") {
+                  if (state === "unreadable" || state === "threw") offline = true;
+                  else await receipt(state);
+                }
+                try { return await local.arm(r, head); } finally { offline = false; }
+              },
+            });
+            const expected = when === "stable" ? ["arm"] : when === "before arm" ? ["failure"] : ["arm", "failure", "disarm"];
+            eq([calls, result.armed_head], [expected, when === "stable" ? tip : null], scenario + " receipt at the host");
+          }
+          eq([policyStatus(), !!forge.read().changes[0].armed], when === "stable" ? ["success", true] : ["failure", false], scenario + " policy and arm");
+          if (state === "failure" || state === "pending") {
+            yes(inspected, scenario + " authorization included the receipt and ignored the policy's own status");
+            eq((await local.look(record)).value?.checks, "green", "the receipt is not a repair request");
+            yes(filtered, "repair discovery ignored both internal statuses");
+          }
+          if (state === "pending" || state === "unreadable" || state === "threw") {
+            eq(saved.state, "up_to_date", scenario + " is temporary");
+            if (state === "pending") await receipt("success");
+            const n = calls.length;
+            await step(saved, deps);
+            eq([saved.state, saved.armed_head, calls.slice(n), policyStatus()], ["answered", null, ["success"], "success"],
+              scenario + " needs a fresh approval on recovery");
+            await step(saved, deps);
+            eq([saved.state, saved.armed_head, calls.slice(n), forge.read().changes[0].armed], ["armed", tip, ["success", "arm"], tip],
+              scenario + " arms only after the fresh approval");
+          }
+        } finally { forge.write(prior); }
+      }
+      for (const when of ["lost post", "accepted arm", "lost arm", "retargeted arm"]) {
+        const calls: string[] = [];
+        let saved: any, offline = false;
+        const lost = { ok: false, retryable: true, unsure: true, reason: "reply lost" };
+        const local = localDeps(dir, process.env, { ...forge.adapter,
+          setStatus: async (a: { sha: string; state: string }) => {
+            eq(a.sha, tip, "the original commit is withdrawn");
+            calls.push(a.state);
+            if (a.state === "success") rmSync(path);
+            return offline ? { ok: true, value: undefined } : lost;
+          },
+          armMerge: async () => {
+            calls.push("arm");
+            if (when !== "retargeted arm") rmSync(path);
+            return when === "lost arm" ? lost : { ok: true, value: { armed: true } };
+          },
+          mergeState: async (a: { change: string }) => {
+            const result = await forge.adapter.mergeState(a);
+            if (when === "retargeted arm" && calls.includes("arm")) result.value.base = "other";
+            return result;
+          },
+          disarmMerge: async () => {
+            calls.push("disarm");
+            return offline ? { ok: true, value: { armed: false } } : lost;
+          },
+        });
+        const deps = { ...local, save: (r: unknown) => { saved = structuredClone(r); }, emit: () => {}, tell: async () => {},
+          look: async () => ({ ok: true, value: { state: "open", head: tip, base: "main", checks: "green", open_remarks: 0, armed: !offline || !calls.includes("disarm") } }),
+          state: () => ({ ...local.state(), on: !offline }),
+        };
+        try {
+          const posting = when === "lost post";
+          await step(posting ? { ...record, state: "up_to_date", done: [] } : record, deps);
+          eq([saved.withdraw_status, calls], [true, posting ? ["success", "failure"] : ["arm", "failure", "disarm"]], when + " saves unfinished cancellation");
+          offline = true;
+          calls.length = 0;
+          await step(saved, deps);
+          eq([saved.state, saved.intent, !!saved.withdraw_status, calls], ["stopped", null, false, posting ? ["failure"] : ["failure", "disarm"]], when + " recovered while off");
+        } finally { writeFileSync(path, original); }
       }
       const outcomes = join(place(dir).recordDir, "outcomes.jsonl"), saved = readFileSync(outcomes, "utf8");
       const damage = () => writeFileSync(outcomes, saved + '{"v":1');
@@ -2673,8 +3310,40 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
     if (command === undefined) delete process.env["LOKI_APP_COMMAND"];
     else process.env["LOKI_APP_COMMAND"] = command;
   }
-  const armed = await pass("armed");
-  eq([armed.head, armed.armed_head, forge.settle()], [tip, tip, []], "the host still waits for its second required status");
+  const { readRecords: recorded, step: advance } = await import(src("ship/deliver.ts"));
+  const latest = () => recorded(place(dir).recordDir)[0];
+  if (engine) {
+    const { approvedArm, automaticRequests, deliveryJournal } = await import(src("ship/deliver.ts"));
+    const request = () => automaticRequests(deliveryJournal(place(dir).recordDir).lines).get(latest().change);
+    let dispatches = 0;
+    const worker = localDeps(dir, process.env, { ...forge.adapter, armMerge: async (a: any) => {
+      dispatches++;
+      const pending = request();
+      eq([pending?.data.act, approvedArm(pending,latest(),"arm_request"), approvedArm(pending,latest())],
+        ["arm_request",true,false],"the signed request precedes dispatch and grants no deployment permission");
+      const accepted = await forge.adapter.armMerge(a);
+      // A worker resuming in this gap has only a request, even if the host already accepted it.
+      const provisional = localDeps(dir,process.env,forge.adapter).approvalHold(latest(),"web");
+      has([provisional],"before automatic merge confirmation","a request alone cannot authorize release");
+      return accepted;
+    } });
+    let interrupted = false;
+    try {
+      await advance(latest(), { ...worker, save: (row: any) => {
+        if (row.state === "armed") throw new Error("worker stopped after the host answered");
+        worker.save(row);
+      } });
+    } catch (e) {
+      if ((e as Error).message !== "worker stopped after the host answered") throw e;
+      interrupted = true;
+    }
+    eq([interrupted, latest().intent?.act, forge.read().changes[0].armed, dispatches, approvedArm(request(),latest())],
+      [true,"arm",tip,1,true], "the host accepted and the confirmation survived the interruption");
+  } else {
+    const armed = await pass("armed");
+    eq([armed.head, armed.armed_head], [tip,tip], "the arm is for the reviewed head");
+  }
+  eq(forge.settle(), [], "the host still waits for its second required status");
   const status = (state: string) => forge.adapter.setStatus({ repoDir: dir, pinnedOrigin: alias, sha: tip, context: "ci", state, description: "checks" });
   await status("failure");
   eq(forge.settle(), [], "a failed check holds the merge");
@@ -2684,6 +3353,38 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
   const merged = await pass("merged");
   const commit = git(dir, "rev-parse", "origin/main");
   eq([merged.merge_commit, !!merged.merged_at, git(dir, "rev-parse", commit + "^1", commit + "^2"), git(dir, "rev-parse", commit + "^{tree}")], [commit, true, base + "\n" + tip, git(dir, "rev-parse", tip + "^{tree}")], "the merge preserves the checked tree and both parents");
+  if (!engine) {
+    const { readRecords, approvedArm, deliveryJournal, automaticRequests } = await import(src("ship/deliver.ts"));
+    const folder = place(dir).recordDir, record = readRecords(folder)[0];
+    const arm = automaticRequests(deliveryJournal(folder).lines).get(record.change);
+    eq(approvedArm(arm, record), true, "the documentation approval is signed");
+    for (const change of [{ targets: ["other"] }, { status_app_id: 2 }, { receipt_pin: undefined }, { customer_base: tip },
+        { base: "release" }, { branch: "different" }, { repo: "another/project" }, { change: "2" },
+        { ids: {...record.ids,goal:"another-goal"} }, { trace_id: "replacement" }, { run_id:"replacement" }])
+      eq(approvedArm(arm, { ...record, ...change }), false, "a documentation approval cannot be transferred");
+    let grants = 0;
+    const rejected = await advance({...record,ids:{...record.ids,goal:"another-goal"}},{
+      ...localDeps(dir,process.env,forge.adapter), save:()=>{}, emit:()=>{}, tell:async()=>{},
+      grant:async()=>{ grants++; return {allowed:false,ask:"wrong grant"}; },
+    });
+    eq([grants,rejected.state,now(dir,"preview").commit],[0,"merged",base],"a different goal cannot request a preview grant");
+    has([rejected.waits],"signed automatic merge","reject a changed goal before asking for permission");
+    const selected = await envs.verifiedReceipt(dir, folder, tip);
+    const path = join(selected.folder, "receipt.json"), original = readFileSync(path);
+    git(dir, "checkout", "-q", branch);
+    const other = seal(dir, { asked: "Different review of the same files" });
+    git(dir, "checkout", "-q", "main");
+    try {
+      rmSync(path);
+      eq((await envs.verifiedReceipt(dir, folder, tip)).run_id, other, "another genuine receipt exists for the same commit");
+      const held = await localDeps(dir, process.env, forge.adapter).deploy("preview", "web", commit, record);
+      eq([held.ok, now(dir, "preview").commit], [false, base], "another receipt cannot inherit approval for preview");
+      has([held.reason], "verified receipts", "the reason identifies the changed evidence");
+    } finally {
+      writeFileSync(path, original);
+      rmSync(join(dir, ".loki", "runs", other), { recursive: true });
+    }
+  }
   if (engine) {
     const { readRecords, mayKey } = await import(src("ship/deliver.ts"));
     const approved = readRecords(place(dir).recordDir)[0];
@@ -2692,13 +3393,25 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
     delete stripped.customer_pin;
     delete stripped.customer_base;
     delete stripped.status_app_id;
-    for (const changed of [stripped, { ...approved, head: base }, { ...approved, customer_base: tip },
+    for (const changed of [stripped, { ...approved, receipt_pin: undefined }, { ...approved, head: base }, { ...approved, customer_base: tip },
         { ...approved, status_app_id: STAND_IN_APP_ID + 1 }, { ...approved, targets: ["other"] }]) {
       const held = await auto.deploy("preview", "web", commit, changed);
       eq([held.ok, now(dir, "preview").commit], [false, base], "a damaged record cannot turn a signed automatic merge into manual delivery");
       has([held.reason], "signed automatic merge", "a precise reason to inspect the recorded approval");
     }
   }
+  const rejectDrift = async (stage: "preview" | "staging" | "production") => {
+    const before = now(dir,stage).deploy;
+    for (const drift of [{base:"release"}, {head:base}, {merge_commit:tip}, {state:"open"}, {head:null}, {base:null}, {fork:true}, {draft:true}]) {
+      const alternate = { ...forge.adapter, mergeState: async (ask: any) => {
+        const seen = await forge.adapter.mergeState(ask);
+        return seen.ok ? { ...seen, value: { ...seen.value, ...drift } } : seen;
+      } };
+      const held = await localDeps(dir, process.env, alternate).deploy(stage,"web",commit,latest());
+      eq([held.ok,now(dir,stage).deploy],[false,before],stage + " must stay put if the host no longer confirms " + JSON.stringify(drift));
+      has([held.reason], "merged pull request", "the host mismatch explains the hold");
+    }
+  };
   const holdWrongPrice = async (stage: "staging" | "production") => {
     const prior = envs.NEEDS[stage];
     const route = new URL(urls[prior]).pathname + "/hello", serve = rehearsalRoutes.get(route)!;
@@ -2706,8 +3419,13 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
     const original = now(dir, stage).deploy;
     const record = readRecords(place(dir).recordDir)[0];
     yes(record.customer_pin, "the automatic change has an approved customer check");
-    rehearsalRoutes.set(route, (u) => u?.searchParams.get("factor") === "4" ? new Response("product 12") : serve(u));
+    let calls = 0;
+    rehearsalRoutes.set(route, u => u?.search ? new Response("product " + (8 + 4 * ++calls)) : serve(u));
     try {
+      const unstable = await localDeps(dir, process.env, forge.adapter).deploy(stage, "web", commit, record);
+      eq([unstable.ok, calls, now(dir, stage).deploy], [false, 4, original], "request order cannot authorize promotion to " + stage);
+      has([unstable.reason], "inconsistent", "unstable rehearsal held");
+      rehearsalRoutes.set(route, (u) => u?.searchParams.get("factor") === "4" ? new Response("product 12") : serve(u));
       eq(await response(prior), [200, "product 12"], "the default customer check is still green");
       const held = await localDeps(dir, process.env, forge.adapter).deploy(stage, "web", commit, record);
       eq([held.ok, now(dir, stage).deploy], [false, original], "a wrong boundary response stops promotion to " + stage);
@@ -2716,28 +3434,136 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
   };
   for (const stage of ["preview", "staging"]) {
     if (engine && stage === "staging") await holdWrongPrice(stage);
-    const here = await pass(stage);
+    if (!engine) await rejectDrift(stage as "preview" | "staging");
+    const reviewed = !engine && stage === "preview" ? await envs.verifiedReceipt(dir, place(dir).recordDir, tip) : null;
+    let competing = "";
+    const host = reviewed ? { ...forge.adapter, mergeState: async (ask: any) => {
+      const seen = await forge.adapter.mergeState(ask);
+      if (!competing && seen.value?.state === "merged") {
+        git(dir, "checkout", "-q", "--detach", commit);
+        try { competing = seal(dir, { asked: "Another review after the merge" }); }
+        finally { git(dir, "checkout", "-q", "main"); }
+      }
+      return seen;
+    } } : forge.adapter;
+    const here = await pass(stage, host);
+    if (reviewed) {
+      const p = place(dir), deployed = p.lines.findLast((l: any) => l.id === now(dir, stage).deploy);
+      yes(!!competing && competing !== reviewed.run_id, "a different run completed during deployment");
+      eq((await envs.verifiedReceipt(dir, p.recordDir, commit)).run_id, competing, "a second run finished during host confirmation");
+      const statement = JSON.parse(readFileSync(join(p.recordDir, deployed.data.statement), "utf8"));
+      eq([statement.authorizing_run_id, statement.receipt_sha256, deployed.data.ids.run], [reviewed.run_id, reviewed.sha256, reviewed.run_id],
+        "a competing receipt cannot replace the approved run during deployment");
+      if (competing) rmSync(join(dir, ".loki", "runs", competing), { recursive: true });
+    }
     eq([here.rehearsal, here.say.includes("rehearsal"), here.steps.at(-1)?.say.includes("rehearsal")], [true, true, true], "the rehearsal is identified in the change and the step");
     eq([now(dir, stage).commit, now(dir, stage).healthy], [commit, true], stage);
     if (engine) eq(await response(stage), [200, "product 12"], `${stage} serves the requested feature on the deployed tree`);
   }
   await pass("waiting_for_yes");
-  const approve = (sha: string) => said(() => runDeployCli(["yes", "--target", "web", "--environment", "production", "--commit", sha, "--by", "Dana", "--dir", dir]));
-  eq((await approve(tip)).code, 0, "a yes can name the old PR tip");
-  await pass("waiting_for_yes");
-  eq(now(dir, "production").commit, base, "even the same files on another commit cannot go live");
-  eq([deliveryAsks(dir).batches[0]?.commit, deliveryAsks(dir).batches[0]?.rehearsal], [commit, true], "the Hub offers only the staged rehearsal build");
-  eq((await approve(commit)).code, 0, "a person approved this build");
+  if (automatic) {
+    const { rehearsalGrant } = await import(src("ship/deliver_local.ts"));
+    const view = deliveryAsks(dir);
+    eq([view.changes[0].auto_rehearse, view.changes[0].say.includes("pending"), view.batches.length], [true,true,0],
+      "the automatic rehearsal has no stale approval card");
+    const p = place(dir), grant = rehearsalGrant(p, latest(), "web", commit);
+    yes(grant && grant.staging === now(dir, "staging").deploy, "the exact staged deployment must have a local grant");
+    const { writeRecord } = await import(src("ship/deliver.ts"));
+    const staged = latest();
+    writeRecord(p.recordDir, { ...staged, change: "2", merge_commit: tip, customer_pin: null, receipt_pin: null, armed_head: null }, "create");
+    try {
+      eq(rehearsalGrant(p, staged, "web", commit), null, "automatic authority does not extend to an earlier change in this build");
+      const batch = deliveryAsks(dir);
+      eq([batch.batches.map((b: any) => b.changes), batch.changes.some((c: any) => c.auto_rehearse)], [[["1","2"]], false], "review the whole batch together");
+    } finally { rmSync(join(p.recordDir, "deliver", "2.json")); }
+    const without = (id: string) => ({ ...p, lines: p.lines.filter((l: any) => l.id !== id) });
+    for (const id of [grant.arm, grant.request, grant.switch_id, grant.decision_id, grant.staging])
+      eq(rehearsalGrant(without(id), latest(), "web", commit), null, "every binding is required");
+    const again = p.lines.filter((l: any) => l.id === grant.staging).map((l: any) => ({ ...l, id: "another-stage" }));
+    eq(rehearsalGrant({ ...p, lines: p.lines.concat(again) }, latest(), "web", commit), null, "no grant after reinstalling the same commit");
+    eq(rehearsalGrant({ ...p, env: { ...p.env, LOKI_JUDGE: "on" } }, latest(), "web", commit), null, "no automatic judge call");
+    const bad = await envs.moveTo(p, { target: "web", environment: "production", commit, by: null });
+    has(bad.refused, "named person", "a direct deploy cannot use a delivery rehearsal grant");
+  } else {
+    const approve = (sha: string) => said(() => runDeployCli(["yes", "--target", "web", "--environment", "production", "--commit", sha, "--by", "Dana", "--dir", dir]));
+    eq((await approve(tip)).code, 0, "a yes can name the old PR tip");
+    await pass("waiting_for_yes");
+    eq(now(dir, "production").commit, base, "even the same files on another commit cannot go live");
+    eq([deliveryAsks(dir).batches[0]?.commit, deliveryAsks(dir).batches[0]?.rehearsal], [commit, true], "the Hub offers only the staged rehearsal build");
+    const { writeRecord } = await import(src("ship/deliver.ts"));
+    const store = place(dir).recordDir, staged = latest();
+    const review = () => {
+      const v = deliveryAsks(dir);
+      return [v.hold?.kind ?? null, v.hold?.change ?? null, v.batches.map((b: any) => b.commit)];
+    };
+    if (engine) {
+      writeRecord(store, { ...staged, ids: { ...staged.ids, goal: "another-goal" } });
+      try {
+        eq(review(), ["approval", staged.change, []], "a different goal cannot inherit a signed approval");
+      } finally { writeRecord(store, staged); }
+    }
+    const other = { ...staged, change: "2", state: "armed", armed_head: staged.head, merged_at: null, merge_commit: null,
+      customer_pin: null, receipt_pin: null, intent: { key: "off", act: "disarm" } };
+    writeRecord(store, other, "create");
+    try {
+      eq(review(), ["cancellation", "2", []], "a pending cancellation holds even an unrelated staged change in this repository");
+      const beforeYes = place(dir).lines.length;
+      eq([(await approve(commit)).code, place(dir).lines.length], [1, beforeYes], "the writer rejects approval without appending a yes");
+      const status = await said(() => runDeliverCli(["status", "--dir", dir]));
+      has([status.out], "has not confirmed cancellation", "the CLI names the hold");
+      writeRecord(store, { ...other, intent: null });
+      eq(review(), [null, null, [commit]], "a normal merge request can coexist with staged work");
+    } finally { rmSync(join(store, "deliver", "2.json")); }
+    eq(review(), [null, null, [commit]], "only the original staged build returns");
+    eq((await approve(commit)).code, 0, "a person approved this build");
+  }
   if (engine) await holdWrongPrice("production");
+  else await rejectDrift("production");
+  if (mode === "revoked") {
+    const control = merge.rehearsalControl(dir, "Dana");
+    const faults = join(place(dir).recordDir, "rehearsal", "faults.json");
+    const rows = () => place(dir).lines.filter((l: any) => l.kind === "deploy" && l.environment === "production" && l.commit === commit);
+    const installed = now(dir, "production").deploy;
+    writeFileSync(faults, JSON.stringify({ slow_ms: 1200 }));
+    const pending = stepRepo(dir, process.env, forge.adapter);
+    let revoked = false;
+    try {
+      for (const end = Date.now() + 15000; Date.now() < end;) {
+        if (rows().some((l: any) => l.trusted && l.data.end === "started")) {
+          revoked = merge.decideRehearsal(dir, "Dana", false, control.review).ok;
+          break;
+        }
+        await Bun.sleep(20);
+      }
+    } finally { await pending; rmSync(faults, { force: true }); }
+    const state = merge.deliverState(dir);
+    eq([revoked, state.on, state.by, !!state.auto_rehearse], [true, true, "Lee", false], "only the rehearsal was revoked");
+    eq(rows().map((l: any) => l.data.end), ["started", "withdrawn"], "the pending reservation cannot go live");
+    eq([now(dir, "production").deploy, await response("production")], [installed, [404, "no multiply"]], "original handler still installed");
+    yes(!place(dir).lines.some((l: any) => l.commit === commit && l.kind === "yes"), "no approval was invented");
+    return;
+  }
   const live = await pass("live");
-  eq([live.live_at, live.rehearsal, live.steps.at(-1)?.by, prov.rehearsedCommit(place(dir).recordDir, "web", "production")], [null, true, "Dana", commit], "the rehearsal is never recorded as live production");
+  eq([live.live_at, live.rehearsal, live.steps.at(-1)?.by, prov.rehearsedCommit(place(dir).recordDir, "web", "production")], [null, true, mode === "auto" ? null : "Dana", commit], "the rehearsal is never recorded as live production");
   if (engine) {
+    if (mode === "auto") {
+      const p = place(dir), records = p.lines.filter((l: any) => l.commit === commit && l.environment === "production");
+      eq(records.map((l: any) => [l.kind,l.by,l.data.end]), [["deploy",null,"started"],["deploy",null,"accepted"]], "no production yes or impersonation");
+      const doc = JSON.parse(readFileSync(join(p.recordDir, records[1].data.statement), "utf8"));
+      const grant = doc.rehearsal_policy;
+      yes(p.lines.some((l: any) => l.id === grant.decision_id && l.trusted && l.data.act === "rehearsal" &&
+        l.data.switch_id === grant.switch_id && l.data.enabled && l.by === grant.authorized_by), "signed separate decision in the deployment evidence");
+      eq([grant.authorized_by, grant.staging, grant.observations.length, doc.said_yes, records[0].data.rehearsal_policy],
+        ["Dana",now(dir,"staging").deploy,1,null,grant], "the statement and reservation identify policy and fresh proof");
+      yes(p.lines.some((l: any) => l.trusted && l.id === grant.observations[0] && l.data.ok === true &&
+        l.data.deploy === grant.staging && l.commit === commit), "the observed customer example passed on this staging installation");
+    }
     eq(await response("production"), [200, "product 12"], "the approved production rehearsal runs the merged code");
     for (const prior of ["preview", "staging"]) {
       const observed = place(dir).lines.filter((l: any) => l.trusted && l.commit === commit && l.target === "web" &&
         l.environment === prior && l.data.act === "rehearsed" && l.data.deploy === now(dir, prior).deploy);
-      eq(observed.map((l: any) => l.data.ok), [false, true], "signed observations of the wrong and repaired " + prior);
-      eq(observed[1].data.seen.map((s: any) => s.body), ["product 12", "product 16"].map(s => createHash("sha256").update(s).digest("hex")), "both response digests");
+      eq(observed.map((l: any) => l.data.ok), [null, false, true], "signed observations of the unstable, wrong and repaired " + prior);
+      eq(observed[2].data.seen.map((s: any) => s.body), ["product 12", "product 16", "product 16", "product 12"].map(s => createHash("sha256").update(s).digest("hex")), "both response digests");
     }
     for (const stage of ledger.ENVIRONMENTS) {
       const p = place(dir), deployed = p.lines.findLast((l: { id: string }) => l.id === now(dir, stage).deploy);
@@ -2807,6 +3633,116 @@ await leg("J25 a person turning delivery off during preparation prevents the pen
     eq([attempt.ok, reads, now(dir, "preview")?.commit], [false, 1, undefined], "the signed off line wins before any move");
   } finally { counter.stop(true); }
 });
+for (const restart of [false, true]) await leg(restart
+  ? "J25c enabling delivery again cannot revive an earlier reservation on an empty site"
+  : "J25b switching delivery off after the signed start keeps the previous rehearsal installed", async () => {
+  const { localDeps } = await import(src("ship/deliver_local.ts"));
+  const dir = mkRepo(), record = place(dir).recordDir, folder = join(record, "rehearsal");
+  if (restart) mkdirSync(folder, { recursive: true });
+  else eq((await move(dir, "preview")).end, "accepted", "a healthy deployment owns preview");
+  const site = join(folder, "web.preview.json"), original = restart ? null : readFileSync(site, "utf8");
+  const commit = put(dir, { "app.js": "candidate" });
+  yes((await merge.deliverOn(dir, { by: "Dana" })).ok, "initial consent");
+  writeFileSync(join(folder, "faults.json"), JSON.stringify({ slow_ms: 1000 }));
+  const rows = () => place(dir).lines.filter((l: any) => l.kind === "deploy" && l.commit === commit && l.target === "web" && l.environment === "preview");
+  const pending = localDeps(dir).deploy("preview", "web", commit);
+  let stopped = false;
+  for (const end = Date.now() + 5000; Date.now() < end;) {
+    const current = rows();
+    if (current.length === 1 && current[0].trusted && current[0].data.end === "started") {
+      stopped = merge.deliverOff(dir, { by: "Dana", why: "stop after reservation" }).ok;
+      if (restart) yes((await merge.deliverOn(dir, { by: "Dana" })).ok, "fresh permission");
+      break;
+    }
+    await Bun.sleep(10);
+  }
+  const result = await pending;
+  eq([stopped, merge.deliverState(dir).on], [true, restart], "the signed stop followed the reservation");
+  eq(existsSync(site) ? readFileSync(site, "utf8") : null, original, "neither the installed build nor its deployment ID changed");
+  eq([now(dir, "preview")?.deploy ?? null, rows().map((l: any) => l.data.end)],
+    [original ? JSON.parse(original).id : null, ["started", "withdrawn"]], "retire the reservation without changing the signed owner");
+  if (original) yes(now(dir, "preview").healthy, "the previous installation remains healthy");
+  eq([result.ok && result.value.end === "accepted", rows().some((l: any) => l.data.end === "accepted"),
+    place(dir).lines.some((l: any) => l.kind === "yes")], [false, false, false], "no reported success or fabricated approval");
+  if (restart) {
+    rmSync(join(folder, "faults.json"));
+    const retry = await localDeps(dir).deploy("preview", "web", commit);
+    eq([retry.ok && retry.value.end, now(dir,"preview")?.commit], ["accepted", commit], "the new permission works on a fresh request");
+  }
+});
+await leg("J26b automatic rehearsal requires an explicit reviewed local destination and all customer observations", async () => {
+  const { deliveryAsks } = await import(src("ship/deliver_local.ts"));
+  const dir = mkRepo(), file = join(dir, ".loki/policies.json");
+  const route = { preview: URL_ + "/p", staging: URL_ + "/s", production: URL_ + "/r" };
+  const configure = (spec: Target) => writeFileSync(file, JSON.stringify({ production: { targets: [target(spec)], approvers: [{ name: "Dana" }] } }));
+  const act = (...args: string[]) => said(() => runDeliverCli([...args, "--dir", dir, "--json"]));
+  const decide = (by: string, flag: string, review: string) => act("rehearsal", "--by", by, flag, "--review", review);
+  const activate = async () => {
+    const hash = deliveryAsks(dir).available_targets?.[0]?.target_sha256;
+    yes(hash && (await merge.deliverOn(dir, { by: "Lee", targets: ["web"], target_sha256: [hash], limit_usd: 9 })).ok, "ordinary delivery");
+  };
+  const control = () => merge.rehearsalControl(dir, "Dana");
+  const reset = () => yes(merge.deliverOff(dir, { by: "Lee", why: "end of test case" }).ok, "off");
+  configure({ url: route });
+  const zero = "0".repeat(64);
+  yes((await decide("Dana", "--on", zero)).code !== 0 && !merge.deliverState(dir).on, "never enable delivery by granting rehearsal");
+  yes((await act("on", "--by", "Dana", "--auto-rehearse", "--target", "web", "--sha256", deliveryAsks(dir).available_targets[0].target_sha256)).code !== 0 &&
+    !merge.deliverState(dir).on, "combined activation is refused");
+  for (const spec of [{ url: { ...route, production: route.staging + "/" } },
+    { url: { ...route, production: route.staging.replace("1:", "1:0") } },
+    { url: { ...route, production: "https://example.invalid/r" } }, { url: route, errors: { url: URL_ + "/count", field: "total" } },
+    { provider: "command", command: { deploy: ["never-run"], rollback: ["never-run"] }, url: route }]) {
+    configure(spec);
+    await activate();
+    eq(control(), null, "no automatic rehearsal for aliased or external targets");
+    reset();
+  }
+  configure({ url: route });
+  await activate();
+  const stale = control()!.review;
+  reset();
+  yes((await decide("Dana", "--on", stale)).code !== 0 && !merge.deliverState(dir).on, "a queued grant cannot undo a stop");
+  await activate();
+  const review = control()!.review;
+  const before = place(dir).lines.length;
+  for (const denied of [await act("rehearsal", "--by", "Dana", "--on"), await decide("Dana", "--on", stale), await decide("Other", "--on", review),
+    await act("rehearsal", "--by", "Dana", "--on", "--off", "--review", review), await decide("Dana", "--on=false", review),
+    await act("step", "--expected-repo", "other.test/company/service"), await act("off", "--by", "Lee", "--expected-repo", "other.test/company/service")])
+    yes(denied.code !== 0, "no implied permission or wrong repository");
+  for (const env of [{ LOKI_E10_STAGE: "build" }, { LOKI_JUDGE: "on" }])
+    eq(merge.decideRehearsal(dir, "Dana", true, review, { ...process.env, ...env }).ok, false, "no agent or paid worker grant");
+  eq(place(dir).lines.length, before, "no refused command changed delivery");
+  merge.deliverLine(dir, null, { act: "spent", usd: 3 });
+  eq((await decide("Dana", "--on", review)).code, 0, "explicit local controls pass");
+  const active = merge.deliverState(dir);
+  eq([active.by, active.spent_usd, active.limit_usd, active.auto_rehearse?.by], ["Lee", 3, 9, "Dana"], "no reset of operator or spending");
+  const remove = control()!.review;
+  yes((await decide("Dana", "--on", review)).code !== 0 && (await decide("Dana", "--off", remove)).code === 0, "revoke once");
+  yes(!merge.deliverState(dir).auto_rehearse && merge.deliverState(dir).on && (await decide("Dana", "--on", review)).code !== 0,
+    "off keeps the switch and prevents a replay");
+  eq((await decide("Dana", "--on", control()!.review)).code, 0, "new authorization");
+  reset();
+  await activate();
+  yes(!merge.deliverState(dir).auto_rehearse, "a new switch needs fresh consent");
+  const script = addJourney(dir, READS_PAGE, productExamples);
+  const checks = [HELLO, { ...HELLO, id: "second", check: ".loki/journeys/second.mjs" }];
+  writeFileSync(join(script, ".loki/journeys/second.mjs"), READS_PAGE);
+  writeFileSync(join(script, ".loki/journeys.json"), JSON.stringify({ v: 1, journeys: checks.map(x => ({ ...x, coverage: productExamples })) }));
+  for (const j of checks) yes((await journeys.confirmJourney(dir, j.id, "Lee")).ok, "both examples confirmed");
+  const commit = head(dir), seen: string[] = [], deploy = "stage";
+  rehearsalRoutes.set("/s/hello", url => new Response(url?.searchParams.get("factor") === "4" ? "product 16" : "product 12"));
+  try {
+    const p = place(dir);
+    ledger.appendShip(p.recordDir, { id: deploy, kind: "deploy", at: p.now().toISOString(), environment: "staging", target: "web", commit, by: null, data: { end: "accepted" } });
+    eq(await journeys.checkPromotionExamples(dir, { target: "web", environment: "staging", deploy, url: route.staging,
+      commit, current: () => true, observed: seen }, process.env), null, "examples pass on the local application");
+    const proof = (ids: string[]) => journeys.stagingProofCurrent(dir, process.env, place(dir).lines, "web", commit, deploy, ids);
+    eq([seen.length,proof(seen),proof(seen.slice(1)),proof([...seen].reverse()),proof([seen[0]!,seen[0]!])],
+      [2,true,false,false,false], "each current journey in order exactly once");
+    writeFileSync(join(dir, ".loki/journeys/second.mjs"), "changed");
+    eq(proof(seen), false, "changed confirmation does not inherit an observation");
+  } finally { rehearsalRoutes.delete("/s/hello"); }
+});
 await leg("J26 the CLI signs only the destinations shown to the operator, including a repository with no deployment targets", async () => {
   const { deliveryAsks } = await import(src("ship/deliver_local.ts"));
   const dir = mkRepo({ targets: [] }), file = join(dir, ".loki/policies.json");
@@ -2865,7 +3801,8 @@ for (const prs of [false, true]) await leg(prs ? JOURNEY
     return resumeRehearsal();
   }
   const { cli, env: child } = engineFixture("done", prs ? "pair-pr" : "pair");
-  const home = mkRepo(), services = ["price", "stock"].map((id) => {
+  const checkout = Object.fromEntries(ledger.ENVIRONMENTS.map((e: string) => [e, `${URL_}/checkout/${e}`]));
+  const home = mkRepo({ targets: [target({ url: checkout })] }), services = ["price", "stock"].map((id) => {
     const urls = Object.fromEntries(ledger.ENVIRONMENTS.map((e: string) => [e, `${URL_}/${id}/${e}`]));
     const dir = mkRepo({ targets: [target({ url: urls })], ...(prs ? { approvers: [{ name: "Dana" }] } : {}) });
     return { id, urls, dir, before: put(dir, calculation()), commit: "", digest: "", run: "" };
@@ -2895,13 +3832,21 @@ for (const prs of [false, true]) await leg(prs ? JOURNEY
 ${members}
     integration:
       proof: {script: check.sh, assertion: cart total is 30, essential: [price/api, stock/api]}
+${prs ? "      compatibility: {script: compatible.sh, assertion: existing cart additions stay correct}" : ""}
 `,
+    "compatible.sh": `if bun --no-install --no-env-file -e '
+  const price = await import(process.env.LOKI_WS_DIR_PRICE_API + "/calc.ts");
+  const stock = await import(process.env.LOKI_WS_DIR_STOCK_API + "/calc.ts");
+  process.exit(price.add(2, 3) === 5 && stock.add(5, 1) === 6 ? 0 : 1)';
+then echo 'PASS existing cart additions stay correct'; else echo 'FAIL existing cart additions stay correct'; exit 1; fi\n`,
     "check.sh": `if bun --no-install --no-env-file -e '
   const price = await import(process.env.LOKI_WS_DIR_PRICE_API + "/calc.ts");
   const stock = await import(process.env.LOKI_WS_DIR_STOCK_API + "/calc.ts");
   process.exit(price.multiply?.(2, 3) * stock.multiply?.(5, 1) === 30 ? 0 : 1)';
 then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi\n`,
   });
+  // The unchanged checkout receives both services and must also be running the tested revision.
+  if (prs) { seal(home); await toProduction(home); }
   // Fix the plan and scope, skip dependency installation, use the existing CLI provider stand-in. No injected verdict or receipt.
   const assertions = services.map(({ id }) => `multiply(2, 3) returns 6 in ${id}`);
   const orders = services.map(({ id }, i) => ({ id, repo: id + "/api", lines: ["L" + (i + 1)], title: "Add multiply(a,b) to calc.ts", files: ["calc.ts"], acceptance: [assertions[i]], depends_on: [] }));
@@ -2922,7 +3867,10 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
   yes(done?.composite_sha256 && done.builds.length === 2, "the signed workspace names two builds");
   const ask = { program: done.program, composite_sha256: done.composite_sha256, require_workspace_digest: true, target: "web", by: "Dana" };
   const order = JSON.parse(readFileSync(join(home, ".loki/milestones", done.program + ".composite", "composite.json"), "utf8"));
-  eq(order.workspace.observations.map((o: { phase: string; without?: string; exit: number }) => [o.phase, o.without, o.exit]), [["base", null, 1], ["final", null, 0], ["without", "price/api", 1], ["without", "stock/api", 1]], "both changes are essential");
+  eq(order.workspace.observations.slice(0,4).map((o: { phase: string; without?: string; exit: number }) => [o.phase, o.without, o.exit]), [["base", null, 1], ["final", null, 0], ["without", "price/api", 1], ["without", "stock/api", 1]], "both changes are essential");
+  const path = order.workspace.observations.slice(4).map((o:any) => [o.phase,o.step,o.exit]);
+  eq(path, prs ? [["forward",null,0],["forward","price/api",0],["forward","stock/api",0],["reverse","stock/api",0],["reverse","price/api",0]] : [],
+    "compatibility covers both mixed versions and each undo when configured");
   for (const s of services) {
     s.commit = done.builds.find((b: { dir: string }) => b.dir === s.dir).commit;
     const receipt = await envs.verifiedReceipt(s.dir, place(s.dir).recordDir, s.commit);
@@ -2944,6 +3892,20 @@ then echo 'PASS cart total is 30'; else echo 'FAIL cart total is 30'; exit 1; fi
 });
 
 type LocalService = {id:string; dir:string; commit:string; before:string; digest:string; run:string; urls:Record<string,string>};
+/** A fresh CLI process gets the public move identifiers, never the original host callbacks. */
+async function observeMerged(home: string, ask: { program: string; composite_sha256: string; target: string }, move: string,
+  environment: string, recover = false) {
+  const cli = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", join(ROOT, "loki-ts/dist/loki.js"),
+    "deploy", "program", ask.program, "--monitor", move, "--target", ask.target, "--environment", environment, "--by", "Dana",
+    "--sha256", ask.composite_sha256, "--samples", recover ? "2" : "1", "--interval", "1", "--json", ...(recover ? ["--auto-rollback"] : [])],
+    { cwd: home, stdout: "pipe", stderr: "pipe" });
+  const [code, out, err] = await Promise.all([cli.exited, new Response(cli.stdout).text(), new Response(cli.stderr).text()]);
+  yes(!err && !out.includes(T) && !out.includes('"repo_dir"'), "private rehearsal paths or errors in monitor output");
+  const result = JSON.parse(out);
+  eq([code, result.move], [result.ok ? 0 : 1, move], "monitor command status");
+  return result;
+}
+
 async function rehearseEnvironments(home:string,services:LocalService[],order:{rollback_order:string[]},
   ask:{program:string;composite_sha256:string;target:string;by:string},rollout:Awaited<ReturnType<typeof rehearseProgramPulls>> | null,restored=false,build?:string) {
   const { deployProgram, rollBackProgram } = await import(src("ship/program_deploy.ts"));
@@ -2951,6 +3913,10 @@ async function rehearseEnvironments(home:string,services:LocalService[],order:{r
     for (const s of services) {
       const r = await fetch(s.urls[environment] + "/hello");
       eq([r.status, await r.text()], changed ? [200, "product 12"] : [404, "no multiply"], s.id + " " + environment);
+      if (changed) {
+        const next = await fetch(s.urls[environment] + "/hello?factor=4");
+        eq([next.status, await next.text()], [200, "product 16"], s.id + " uses the requested factor in " + environment);
+      }
       const p = place(s.dir), deployment = p.lines.findLast((l: { id: string }) => l.id === now(s.dir, environment).deploy);
       const d = JSON.parse(readFileSync(join(p.recordDir, deployment.data.statement), "utf8"));
       eq([d.health_status,d.health_url],["healthy",s.urls[environment]+"/health"],"the signed probe observed this service and environment");
@@ -3006,6 +3972,10 @@ async function rehearseEnvironments(home:string,services:LocalService[],order:{r
     await check(environment, true);
     if (rollout) {
       eq(run.moved.map((x:any) => x.commit),rollout.commits,"only the merged commits move");
+      const probed = run.phase_health.filter((x:any) => x.environment === environment);
+      eq(probed.map((x:any) => x.commit).sort(), [head(home), ...rollout.commits].sort(), "the checkout and both merge commits answered");
+      const customerStatus = (rows:any[]) => services.map(s => rows.find(h => h.service === s.id + "/api")?.customer?.status);
+      eq(customerStatus(probed), ["passed","passed"], "approved examples passed on both merged services in " + environment);
       const reported = ledger.readShip(place(home).recordDir).findLast((x:any) => x.id === run.move_id);
       eq([reported.trusted,reported.data.release_sha256,reported.data.ok],[true,rollout.release,true],"the signed move identifies the exact release");
       if (environment !== "production") {
@@ -3028,16 +3998,73 @@ async function rehearseEnvironments(home:string,services:LocalService[],order:{r
         await retry();
         await retry("a retry cannot substitute a different signed program","0".repeat(64));
         await rejectSiteDrift(services[1]!.dir,environment,()=>retry("a retry must still verify the serving owner"));
+        await rejectSiteDrift(home,environment,()=>retry("a retry must verify the unchanged checkout"));
         await retry();
       }
       if (environment === "preview") {
+        const watched = await observeMerged(home, ask, run.move_id, environment);
+        eq([watched.state, watched.samples, watched.phase_health?.length], ["healthy", 1, 3], "monitor the exact merge after restart: " + watched.why);
+        eq(customerStatus(watched.phase_health), ["passed","passed"], "the restarted observer verified both sets of customer examples");
         const preview = services[0]?.urls.preview;
         if (!preview) throw new Error("The first service has no preview address");
+        const mapping = join(place(home).recordDir,"merged-rehearsal",rollout.release + ".workers");
+        const saved = readFileSync(mapping);
+        eq(statSync(mapping).mode & 0o777,0o600,"local worker locations stay private");
+        const denied = async (why: string) => {
+          const held = await observeMerged(home, ask, run.move_id, environment, true);
+          eq([held.state, held.samples, !!held.rollback], ["held",0,false], why);
+        };
+        try {
+          writeFileSync(mapping,Buffer.concat([saved,Buffer.from(" ")]));
+          await denied("worker map must match the signed release");
+        } finally { writeFileSync(mapping,saved); }
+        const policy = join(JSON.parse(saved.toString())[0].dir,".loki","policies.json");
+        const prior = readFileSync(policy);
+        try {
+          writeFileSync(policy,"{}");
+          await denied("worker permissions must still match");
+        } finally { writeFileSync(policy,prior); }
+        const health = new URL(preview).pathname + "/health", serve = rehearsalRoutes.get(health)!;
+        const active = services.map(s => now(s.dir,environment).deploy);
+        let probes = 0;
+        try {
+          rehearsalRoutes.set(health,() => {
+            if (++probes === 2) writeFileSync(mapping,"[]");
+            return new Response("service unavailable",{status:503});
+          });
+          const held = await observeMerged(home, ask, run.move_id, environment, true);
+          eq([probes, held.state, !!held.rollback], [2,"held",false], "lost evidence on the second failure stops rollback");
+          eq(services.map(s => now(s.dir,environment).deploy),active,"no deployment moved");
+        } finally { rehearsalRoutes.set(health,serve); writeFileSync(mapping,saved); }
         const route = new URL(preview).pathname+"/hello", handler = rehearsalRoutes.get(route)!;
         try {
           rehearsalRoutes.set(route,() => new Response("wrong answer"));
           eq((await fetch(preview+"/health")).status,503,"a wrong answer cannot satisfy the health probe with HTTP 200");
         } finally { rehearsalRoutes.set(route,handler); }
+        // The default factor still works. A complete wrong answer and an incomplete read have different meanings.
+        for (const incomplete of [false, true]) {
+          const staging = () => [home, ...services.map(s => s.dir)].map(dir => place(dir).lines.filter((l:any) => l.environment === "staging"));
+          const before = staging();
+          let reads = 0;
+          try {
+            rehearsalRoutes.set(route, u => {
+              if (u?.searchParams.get("factor") !== "4") return handler(u);
+              reads++;
+              return incomplete && reads % 2 === 0 ? new Response("x".repeat(4097)) : handler(incomplete ? u : undefined);
+            });
+            eq((await fetch(preview+"/health")).status,200,"a healthy default calculation cannot prove factor four");
+            const sample = await observeMerged(home, ask, run.move_id, environment, true);
+            eq([sample.state, !!sample.rollback, customerStatus(sample.phase_health)],
+              [incomplete ? "held" : "degraded", false, [incomplete ? "unknown" : "failed", "passed"]],
+              "customer evidence stays separate from service availability: " + sample.why);
+            const monitored = reads;
+            const held = await rollout.move({...ask,environment:"staging"});
+            yes(monitored >= 2 && reads > monitored, "promotion reads the deployed boundary again");
+            yes(!held.ok && !held.move_id && held.refused.length && !held.moved.some((m:any) => m.ship_id), "customer evidence blocks staging before reservation");
+            eq(staging(),before,"no staging changes");
+            eq(services.map(s => now(s.dir,environment).deploy),active,"a customer discrepancy cannot reverse the preview");
+          } finally { rehearsalRoutes.set(route,handler); }
+        }
         const bytes = readFileSync(rollout.artifacts[0].path);
         try {
           writeFileSync(rollout.artifacts[0].path,"changed after preview");
@@ -3045,10 +4072,12 @@ async function rehearseEnvironments(home:string,services:LocalService[],order:{r
           eq((await fetch(preview+"/health")).status,503,"changed bytes fail the same probe recorded on deployment");
           const held = await rollout.move({...ask,environment:"staging"});
           yes(!held.ok && !held.moved.length && held.refused.length,"artifact drift blocks promotion");
+          await denied("artifact drift blocks monitoring");
         } finally { writeFileSync(rollout.artifacts[0].path,bytes); }
         await rejectSiteDrift(services[0]!.dir,"preview",async () => {
           const held = await rollout.move({...ask,environment:"staging"});
           yes(!held.ok && !held.move_id && held.refused.length,"a different preview owner blocks staging");
+          await denied("another deployment cannot be reversed");
         });
       }
       console.log("MILESTONE "+environment+(environment === "production" ? "-rehearsed" : "-healthy"));
@@ -3063,6 +4092,34 @@ async function rehearseEnvironments(home:string,services:LocalService[],order:{r
         yes(code === 0 && !err && lines.pop() === "PASS "+JOURNEY, "staging handoff failed");
         eq(lines,["production-held","production-approved","production-rehearsed","rollback-healthy"].map((x) => "MILESTONE "+x),"worker completed the handoff");
         eq(readFileSync(join(T,"rehearsal.ok"),"utf8"),rollout.release + "\n","worker restored the same release");
+        // After the worker has restored production, recover staging through the installed CLI.
+        const health = new URL(services[0]!.urls.staging!).pathname + "/health", serve = rehearsalRoutes.get(health)!;
+        let failures = 0;
+        try {
+          rehearsalRoutes.set(health,u => failures++ < 2 ? new Response("service unavailable",{status:503}) : serve(u));
+          const recovered = await observeMerged(home,ask,run.move_id,environment,true);
+          eq([recovered.state,recovered.samples,recovered.rollback?.ok],["rolled_back",2,true],"merged staging recovery: " + recovered.why);
+          eq(recovered.rollback.rolled_back.map((r:any) => r.step),order.rollback_order,"reverse the signed service order");
+          const reversal = ledger.readShip(place(home).recordDir).findLast((x:any) => x.id === recovered.rollback.move_id);
+          eq([reversal.trusted,reversal.data.release_sha256,reversal.data.monitor],[true,rollout.release,recovered.check],"the signed reversal names the second failure");
+          await check(environment,false);
+        } finally { rehearsalRoutes.set(health,serve); }
+        // A newly installed version can fail its own customer check even when
+        // the preview passed. Only a deliberate reversal may use that parent.
+        const route = new URL(services[0]!.urls.staging!).pathname + "/hello", answer = rehearsalRoutes.get(route)!;
+        try {
+          rehearsalRoutes.set(route, u => u?.searchParams.get("factor") === "4" ? new Response("wrong total") : answer(u));
+          const blocked = await rollout.move({...ask,environment});
+          yes(!blocked.ok && blocked.move_id && blocked.waits && !blocked.rolled_back.length &&
+            blocked.phase_health.some((h:any) => h.environment === environment && h.customer?.status === "failed"),
+            "wrong result after installation holds the new staging versions: " + blocked.refused.join(", "));
+          const next = await rollout.move(production);
+          yes(!next.ok && !next.move_id, "a held staging deployment cannot be promoted");
+          const manual = await rollout.move({...ask,environment,reason:"Restore the reviewed calculator"});
+          yes(manual.ok, "reverse the installation with the wrong total: " + manual.refused.join(", "));
+          eq(manual.rolled_back.map((r:any) => r.step),order.rollback_order,"account for both installed versions");
+          await check(environment,false);
+        } finally { rehearsalRoutes.set(route,answer); }
         for (const m of lines) console.log(m);
         return;
       }
@@ -3142,8 +4199,12 @@ async function rehearseProgramPulls(home: string, services: LocalService[],
     const pin = { name:signed.name, origin:target.origin, repo:record.repoId(dir).key, change:pr.id, url:target.url, app:merge.trustedApp(dir,"code") };
     queue.push({ s, f, pr, signed, dir, args, pin, recordDir:place(dir).recordDir });
   }
-  const { observe, snapshot, workers: owners } = localRehearsalHost(queue.map(({s,dir,f,pin,signed}) =>
-    ({sourceDir:s.dir,workerDir:dir,forge:f,pin,base:signed.base,branch:signed.branch,head:signed.head,run:s.run})),process.env);
+  const { settleRehearsalPull, withRehearsalMerge } = await import(src("ship/deliver_local.ts"));
+  const { standInForge } = await import(src("integrations/git_plain.ts"));
+  const entries = queue.map(({s,dir,f,pin,signed}) =>
+    ({sourceDir:s.dir,workerDir:dir,forge:f,pin,base:signed.base,branch:signed.branch,head:signed.head,run:s.run}));
+  const { observe, snapshot, workers: owners, workerDirs } = localRehearsalHost(entries,process.env);
+  const reopen = () => entries.map((e, n) => ({ ...e, pin: { ...e.pin }, forge: standInForge(join(T, "forge-" + queue[n]!.s.id)) }));
   const decide = (rows:any[], proof = checked, digest = ask.composite_sha256) => programMergeTurn(proof,digest,proof.workspace ? proof.workspace.hold() : "unverified",rows);
   const turn = async () => decide(await observe());
   const merged: string[] = [];
@@ -3174,6 +4235,11 @@ async function rehearseProgramPulls(home: string, services: LocalService[],
       if (!earlier) throw new Error("No previous change in the queue");
       expect(decide(rows),"open");
       // Decision-level controls alter one observed value. The checks below also change real files, refs and host state.
+      for (const [why, fields] of [
+        ["no transition proof",{compatibility:undefined}],
+        ["different transition order",{compatibility:{...checked.statement.workspace.compatibility,order:["stock/api","price/api"]}}],
+        ["incomplete joint coverage",{proof:{...checked.statement.workspace.proof,essential:["price/api"]}}],
+      ] as const) held(decide(rows,{...checked,statement:{...checked.statement,workspace:{...checked.statement.workspace,...fields}}}),why);
       held(decide(rows,{...checked,statement:{...checked.statement,steps:[checked.statement.steps[0],checked.statement.steps[0]]}}),"duplicate step");
       expect(decide(structuredClone(rows)),"open");
       for (const [fault, edit] of Object.entries<(p:any[]) => void>({
@@ -3183,6 +4249,7 @@ async function rehearseProgramPulls(home: string, services: LocalService[],
         "manual merge": (p:any[]) => p[0].merged_by = "person",
         "wrong status App": (p:any[]) => p[0].status_app = STAND_IN_APP_ID + 1,
         "untrusted arm": (p:any[]) => p[0].arms[0].trusted = false,
+        "lost receipt approval": (p:any[]) => delete p[0].records[0].receipt_pin,
         "lost customer approval": (p:any[]) => delete p[0].records[0].customer_pin,
         "wrong customer base": (p:any[]) => p[0].records[0].customer_base = p[0].head,
         "arm for another digest": (p:any[]) => p[0].arms[0].data.ids.composite_sha256 = "0".repeat(64),
@@ -3328,23 +4395,79 @@ async function rehearseProgramPulls(home: string, services: LocalService[],
     }
     expect(await admit(),"wait");
     eq([f.settle(),calls],[[],["post_answer","arm"]],"one status and one arm across restarts, still waiting for independent CI");
+    const settle = (expected = pin) => settleRehearsalPull(home, ask, reopen(), { ...expected }, process.env);
+    const tips = () => queue.map(({f}) => git(f.bare,"rev-parse","main"));
+    const beforeCI = tips();
+    const refused = async (fault: string, expected = pin) => {
+      const result = await settle(expected);
+      eq([result.ok,tips(),f.read().changes[0]?.state],[false,beforeCI,"open"],fault);
+    };
+    let reachedHost = false;
+    const pending = await withRehearsalMerge(home,ask,reopen(),pin,process.env,() => { reachedHost = true; return true; });
+    eq([pending.ok,reachedHost],[false,false],"the coordinator stops before asking the host to merge without independent CI");
+    await refused("the coordinator also waits for independent CI");
+    expect(await admit(),"wait");
     const status = await f.adapter.setStatus({...args, sha:s.commit, context:"ci", state:"success", description:"independent test passed"});
     yes(status.ok,"status recorded");
+    const { stopMarkerPath } = await import(src("commands/control.ts"));
+    const marker = stopMarkerPath(process.env);
+    mkdirSync(join(marker,".."),{recursive:true});
+    writeFileSync(marker, "stop", { flag:"wx" });
+    try { await refused("machine stop takes effect even after CI"); }
+    finally { rmSync(marker); }
+    const restarted = reopen()[i]!.forge;
+    eq([f.settle(),restarted.settle(),restarted.mergeBy(args.change,"Dana"),tips()], [[],[],false,beforeCI],
+      "an armed workspace change cannot merge outside the coordinator, including after reopening the host");
+    expect(await admit(),"wait");
+    const pinnedState = f.read(), renamed = structuredClone(pinnedState);
+    renamed.changes[0]!.branch = "renamed-request";
+    git(f.bare,"update-ref","refs/heads/renamed-request",s.commit);
+    try {
+      f.write(renamed);
+      eq([restarted.settle(),tips(),f.read().changes[0]?.armed],[[],beforeCI,null],"a same-head branch rename invalidates the original arm");
+    } finally {
+      f.write(pinnedState);
+      git(f.bare,"update-ref","-d","refs/heads/renamed-request",s.commit);
+    }
+    // Both hosts use PR 1. Its number alone must never select a different repository.
+    await refused("the other service's pin cannot settle this turn",queue[1-i]!.pin);
+    expect(await admit(),"wait");
+    const composite = join(home, ".loki/milestones", ask.program + ".composite", "composite.json");
+    const original = readFileSync(composite);
+    try {
+      writeFileSync(composite,JSON.stringify({...order,workspace:{...order.workspace,goal_verdict:"NOT_PROVEN"}}));
+      await refused("joint evidence changed after both statuses passed");
+    } finally { writeFileSync(composite,original); }
+    expect(await admit(),"wait");
     if (i === 1) {
       const armed = readRecords(recordDir)[0], state = f.read();
       try {
         writeRecord(recordDir,{...armed,intent:{act:"arm",key:"unknown",at:new Date().toISOString()}});
         eq((await admit()).kind,"held","an unfinished intent cannot be admitted or assumed complete");
+        await refused("an interrupted arm cannot settle");
       } finally { writeRecord(recordDir,armed); }
+      expect(await admit(),"wait");
       const spoiled = f.read();
       spoiled.statuses.find((v) => v.context === merge.STATUS_NAME)!.integration_id = STAND_IN_APP_ID + 1;
       try {
         f.write(spoiled);
         eq([(await admit()).kind,f.settle()],["held",[]],"a changed App cannot settle an armed merge");
+        await refused("the coordinator refuses a status from a different App");
       } finally { f.write(state); }
+      expect(await admit(),"wait");
+      const earlier = queue[0]!, prior = beforeCI[0]!;
+      try {
+        git(earlier.f.bare,"update-ref","refs/heads/main",earlier.s.commit,prior);
+        eq([(await settle()).ok,tips(),f.read().changes[0]?.state], [false,[earlier.s.commit,beforeCI[i]],"open"],
+          "a moved earlier service with the same tree prevents the next merge");
+      } finally { git(earlier.f.bare,"update-ref","refs/heads/main",prior,earlier.s.commit); }
     }
     expect(await admit(),"wait");
-    eq(f.settle(), [args.change], "host merged exactly one PR");
+    const result = await settle();
+    yes(result.ok,"fresh coordinator merged the reviewed PR: " + result.why);
+    const settled = tips();
+    eq(settled.map((tip,n) => tip !== beforeCI[n]),queue.map((_,n) => n === i),"only the expected target advanced");
+    eq([reopen()[i]!.forge.settle(),tips()],[[],settled],"a restarted host cannot repeat settlement");
     const row = await tick(true);
     eq([row.state,row.merged_by,row.merge_commit], ["merged", null, git(f.bare,"rev-parse","main")], "automatic merge observed");
     merged.push(row.merge_commit);
@@ -3369,7 +4492,7 @@ async function rehearseProgramPulls(home: string, services: LocalService[],
   let reorder = false;
   const driver = {
     observe: async () => { const seen = await observe(); return reorder ? seen.reverse() : seen; },
-    snapshot,
+    snapshot, workerDirs,
     run: async (cwd:string, cmd:string) => {
       const r = spawnSync("sh",["-c",cmd],{cwd,encoding:"utf8",timeout:30000});
       return {exitCode:r.status ?? -1,stdout:r.stdout,stderr:r.stderr};
@@ -3400,10 +4523,11 @@ async function rehearseProgramPulls(home: string, services: LocalService[],
     const app = await import(item.path);
     for (const [stage,url] of Object.entries(s.urls)) {
       const route = new URL(url).pathname + "/hello", prior = rehearsalRoutes.get(route)!;
-      rehearsalRoutes.set(route,() => {
+      rehearsalRoutes.set(route,u => {
         const now = prov.rehearsedCommit(record,"web",stage);
-        if (now === s.before) return prior();
-        return now === item.commit && hash(readFileSync(item.path)) === item.sha256 ? app.product() : new Response("wrong artifact",{status:503});
+        if (now === s.before) return prior(u);
+        return now === item.commit && hash(readFileSync(item.path)) === item.sha256
+          ? app.product(Number(u?.searchParams.get("factor") ?? 3)) : new Response("wrong artifact",{status:503});
       });
     }
   }
@@ -3655,6 +4779,26 @@ await leg("J8 one look at the live app holds for its minutes, not past a new bui
   eq(asked, 5, "a new build is asked at once");
   await liveNowAndThen(dir, { ...process.env, LOKI_JOURNEYS_EVERY: "0" }, record, real)("live");
   eq(asked, 6, "0 asks each time");
+  const file = join(record, "deliver", "live.seen");
+  const prior = JSON.parse(readFileSync(file, "utf8"));
+  prior.watch.answer.value.may = false;
+  writeFileSync(file, JSON.stringify(prior));
+  const renewed = await look("live");
+  eq([asked, renewed.ok && renewed.value.may], [7, true], "edited failure cannot replace a live observation");
+  const latest = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ before: latest.watch, watch: latest.watch }));
+  await look("live", true);
+  eq(asked, 8, "a watch pass is never an admission check");
+  const both = JSON.parse(readFileSync(file, "utf8"));
+  delete both.before.signature;
+  writeFileSync(file, JSON.stringify(both));
+  await look("live", true);
+  eq(asked, 9, "unsigned cached approval must be rechecked");
+  await look("live", true);
+  eq(asked, 9, "the fresh signed admission result is reused");
+  writeFileSync(file, "null");
+  await look("live");
+  eq(asked, 10, "an unreadable cache leads to another look");
   const all = Array.from({ length: 23 }, (_, i) => ({ ...newRecord({ repo: "acme/web", change: String(i), pr_url: `https://github.com/acme/web/pull/${i}`, branch: "loki/x", base: "main", title: "t", head: "aaa", run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: [], now: new Date() }), state: i ? "waiting_for_merge" : "watching" }));
   const seen = new Set<string>();
   for (let m = 0; m < 3; m++) { const got = inTurn(all, m * 60_000); eq([got.length, got.some((r: { change: string }) => r.change === "0")], [11, true], `pass ${m}`); for (const r of got) seen.add(r.change); }
@@ -3762,13 +4906,18 @@ await leg("J9 taking a kind back reaches a merge that is armed already: the comm
 });
 
 await leg("J91 a yes covers the commit of the run's own sealed tests on top of the commit it checked, and no other commit", async () => { // plant: armByPerson compares the head with the sealed commit alone
-  const { armByPerson } = await import(src("ship/deliver_local.ts"));
+  const { armByPerson, personArms } = await import(src("ship/deliver_local.ts"));
   const { mergeHeadOf } = await import(src("util/sealed_head.ts"));
   const R = await import(src("util/repo_record.ts"));
   const dir = mkRepo({}), id = "e10-20261220T000000Z-wall", at = new Date().toISOString(), pr = join(HOME, "gh.pr"), merge = join(HOME, "gh.merge"), test = "loki_wall.test.js", bytes = "// sealed\n";
   git(dir, "remote", "add", "origin", "https://github.com/acme/wall.git");
-  const sealed = head(dir), run = join(dir, ".loki", "runs", id);
-  const receipt: Record<string, unknown> = { run_id: id, head_sha: sealed, wall: { files: [{ path: join(dir, test), sha256: createHash("sha256").update(bytes).digest("hex") }] } };
+  const target = head(dir), remote = dir + ".git", log = join(HOME, "gh.log");
+  git(dir, "branch", "-M", "main");
+  const sealed = put(dir, { "fix.txt":"change\n" }), run = join(dir, ".loki", "runs", id);
+  git(dir, "clone", "-q", "--bare", ".", remote);
+  git(dir, "config", "url." + remote + ".insteadOf", "https://github.com/acme/wall.git");
+  const receipt: Record<string, unknown> = { run_id: id, head_sha: sealed, verdict: "VERIFIED",
+    merge_check: { head: sealed, state: "same", result:"pass", target: "main", target_sha: target }, wall: { files: [{ path: join(dir, test), sha256: createHash("sha256").update(bytes).digest("hex") }] } };
   receipt["receipt_sha256"] = computeReceiptHash(receipt);
   mkdirSync(run, { recursive: true });
   writeFileSync(join(run, "receipt.json"), JSON.stringify(receipt));
@@ -3781,19 +4930,82 @@ await leg("J91 a yes covers the commit of the run's own sealed tests on top of t
     git(dir, "commit", "-q", ...message.flatMap((m) => ["-m", m]), "--", file);
     return head(dir);
   };
-  const press = async (sha: string): Promise<boolean> => {
-    writeFileSync(pr, JSON.stringify({ state: "OPEN", headRefOid: sha, baseRefName: "main", mergeCommit: null, mergedBy: null, autoMergeRequest: null }));
+  const press = async (sha: string, base = "main"): Promise<boolean> => {
+    writeFileSync(pr, JSON.stringify({ state: "OPEN", headRefOid: sha, baseRefName: base, mergeCommit: null, mergedBy: null, autoMergeRequest: null }));
     return (await armByPerson(dir, "9", sha, "Dana")).ok;
   };
   try {
     writeFileSync(merge, "0");
     const child = commit(test, bytes, "test: loki acceptance checks (Wall)", `Loki-Wall-Publish: ${id}`);
+    writeFileSync(log, "");
+    git(remote, "update-ref", "refs/heads/main", sealed);
+    const moved = await press(child);
+    git(remote, "update-ref", "refs/heads/main", target);
+    git(remote, "update-ref", "refs/heads/next", target);
+    const retargeted = await press(child, "next");
+    git(dir, "fetch", "--quiet", "origin", "refs/heads/main");
+    git(remote, "update-ref", "-d", "refs/heads/main");
+    const stale = await press(child);
+    git(remote, "update-ref", "refs/heads/main", target);
+    eq([moved, retargeted, stale, personArms(record).size, readFileSync(log, "utf8").includes("pr merge")],
+      [false, false, false, 0, false], "a moved, retargeted or missing target cannot use green head checks or cached refs");
     eq([await mergeHeadOf(dir, id, "HEAD"), await press(child)], [child, true], "the run's own tests");
+    const { localDeps } = await import(src("ship/deliver_local.ts"));
+    const armed = (await import(src("ship/deliver.ts"))).deliveryJournal(record).lines.findLast((l: any) => l.data.act === "arm");
+    eq([armed.data.head,armed.data.base,armed.data.target_sha],[child,"main",target],"journal records both sides");
+    writeFileSync(pr, JSON.stringify({state:"OPEN", headRefOid:child, baseRefName:"next", autoMergeRequest:{}}));
+    await localDeps(dir).look({change:"9",armed_head:null,base:"main",branch:"feature",done:[]});
+    eq([personArms(record).size, readFileSync(log,"utf8").includes("--disable-auto")],[0,true],"retargeting withdraws the pending request before checking reviews");
+    const archived = join(record, "runs", id);
+    mkdirSync(archived,{recursive:true});
+    writeFileSync(join(archived,"receipt.json"),JSON.stringify(receipt));
+    R.appendRun(record, { ev:"end", run_id:id, host_id:"h", ended_at:at, verdict:"VERIFIED", pr_url:"https://github.com/acme/wall/pull/9", pushed:true, worktree:"removed", kept_reason:null, copy:"runs/"+id });
+    rmSync(join(run,"receipt.json"));
+    eq(await press(child),true,"a retained receipt covers the run's Wall commit");
+    writeFileSync(join(run,"receipt.json"), JSON.stringify(receipt));
     const later = commit("later.txt", "x\n", "later");
     eq([await mergeHeadOf(dir, id, "HEAD"), await press(later)], [sealed, false], "a later commit");
   } finally {
     for (const f of [pr, merge]) rmSync(f, { force: true });
   }
+});
+
+await leg("J91b the Hub command verifies the target even without a checkout run index, and takes back an in-flight retarget", async () => {
+  const { personArms } = await import(src("ship/deliver_local.ts"));
+  const dir = mkRepo({}), remote = dir+".git", origin = "https://github.com/acme/offers.git";
+  git(dir,"branch","-M","main");
+  git(dir,"clone","-q","--bare",".",remote);
+  git(dir,"remote","add","origin",origin);
+  git(dir,"config","url."+remote+".insteadOf",origin);
+  const target = head(dir), sha = put(dir,{"offer.txt":"reviewed\n"});
+  const record = place(dir).recordDir, pr = join(HOME,"gh.pr"), after = join(HOME,"gh.after-arm"), log = join(HOME,"gh.log");
+  const view = (branch:string, state="OPEN") => JSON.stringify({state,headRefOid:sha,baseRefName:branch,isDraft:false,isCrossRepository:false,autoMergeRequest:null});
+  const ask = (expected:string, ...more:string[]) => {
+    writeFileSync(pr, view("main"));
+    const bin = process.argv[4] ?? join(ROOT, "bin/loki");
+    const result = spawnSync(bin, ["deliver","arm","12","--head",sha,
+      "--verified-target",expected,...more,"--by","Dana","--json"],{cwd:dir, env:process.env,encoding:"utf8"});
+    return [result.status,personArms(record).size];
+  };
+  try {
+    const pin = target+":main";
+    writeFileSync(log,"");
+    eq(ask("bad"),[2,0],"malformed");
+    eq(ask(pin,"--verified-target",pin),[2,0],"two targets");
+    eq(ask(sha+":main"),[1,0],"wrong commit");
+    eq(ask(target+":next"),[1,0],"wrong branch");
+    eq(readFileSync(log,"utf8").includes("pr merge"),false,"no request");
+    writeFileSync(after,view("next"));
+    eq(ask(pin),[1,0],"changed during request");
+    eq(readFileSync(log,"utf8").includes("--disable-auto"),true,"withdrawal sent");
+    writeFileSync(after,view("next","MERGED"));
+    eq(ask(pin),[1,0],"unexpected immediate merge not reported as success");
+    eq(ask(pin),[0,1],"current target");
+    git(dir,"push","-q","origin","HEAD:refs/heads/main");
+    writeFileSync(log,"");
+    eq(ask(sha+":main"),[1,1],"an existing approval cannot be overwritten by a second one");
+    eq(readFileSync(log,"utf8").includes("pr merge"),false,"no second host call");
+  } finally { for (const f of [pr,after]) rmSync(f,{force:true}); }
 });
 
 await leg("J90 a person's yes to one merge is written before the host is asked, is for one commit, and turning delivery off takes it back", async () => { // plant: write the line after the host answered; leave disarmAllByPerson out of off
@@ -3806,6 +5018,11 @@ await leg("J90 a person's yes to one merge is written before the host is asked, 
   const armed = (): [string, string][] => [...personArms(record)] as [string, string][];
   try {
     writeFileSync(log, "");
+    for (const autoMergeRequest of [undefined, false, []]) {
+      writeFileSync(pr, JSON.stringify({ state: "OPEN", headRefOid: sha, baseRefName: "main", autoMergeRequest }));
+      const reply = await armByPerson(dir, "7", sha, "Dana");
+      eq([reply.ok, armed(), readFileSync(log, "utf8").includes("pr merge")], [false, [], false], "an incomplete host reply cannot establish an unarmed PR");
+    }
     shows("OPEN", "b".repeat(40));
     eq([(await armByPerson(dir, "7", sha, "Dana")).ok, armed(), readFileSync(log, "utf8").includes("pr merge")], [false, [], false], "another commit");
     shows("OPEN");
@@ -3858,6 +5075,378 @@ await leg("J13s an automatic reversal needs two dated failures of the same journ
   yes(result(next).sure, "ten minutes and the same evidence qualify");
 });
 
+await leg("J13k an external installation replaces the monitored build during an otherwise healthy customer check", async () => {
+  const { DEPLOY_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+  const { localDeps, liveNowAndThen, targetJourneys } = await import(src("ship/deliver_local.ts"));
+  const k = target({ provider: "kubernetes", kubernetes: { namespace: "shop-{environment}", deployment: "web", image: "shop/web:{commit}" } });
+  const dir = withJourney();
+  writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [k] } }));
+  git(dir, "remote", "add", "origin", "https://github.com/acme/active-owner.git");
+  yes((await journeys.confirmJourney(dir, "hello", "Lee")).ok, "confirm the script");
+  yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, "enable local watch");
+  const real = DEPLOY_ADAPTERS.kubernetes;
+  const active = new Map<string, string>();
+  let failBeforeWrite = false, loseFirstReply = true;
+  const writes: string[] = [];
+  DEPLOY_ADAPTERS.kubernetes = { ...real,
+    owns: async (r: any) => active.get(r.environment) === r.id + r.commit,
+    deploy: async (r: any) => {
+      if (failBeforeWrite) return { ok: false, ref: null, url: null, note: "pre-write lookup failed" };
+      writes.push(r.id);
+      if (active.has(r.environment)) eq(r.expectedDeployment?.deploy + r.expectedDeployment?.commit, active.get(r.environment), "guard the installation being replaced");
+      active.set(r.environment, r.id + r.commit);
+      if (loseFirstReply) {
+        loseFirstReply = false;
+        return { ok: false, unsure: true, ref: null, url: null, note: "connection closed after installation" };
+      }
+      return { ok: true, url: URL_, ref: r.id, note: "installed" };
+    },
+    rollback: async () => { throw new Error("a lost installation cannot be rolled back"); },
+  };
+  try {
+    eq((await journeys.checkJourneys(dir, { at: head(dir), url: URL_, prove: true })).may, true, "confirm the negative control");
+    seal(dir);
+    sayYes(dir);
+    const lost = await move(dir, "preview");
+    yes(lost.unsure && !lost.ok, "an initial rollout may have succeeded even though its response was lost");
+    const inserted = active.get("preview")!;
+    active.set("preview", "operator-" + inserted);
+    has((await move(dir, "preview")).refused, "active deployment", "a lost reply cannot turn a retry into first enrollment");
+    eq(writes.length, 1, "no second dispatch over an operator's installation");
+    active.set("preview", inserted);
+    eq((await move(dir, "preview")).end, "accepted", "preview");
+    const preview = active.get("preview")!;
+    active.set("preview", "another-" + preview);
+    has((await move(dir, "staging")).refused, "active deployment", "do not promote an externally replaced preview");
+    eq(writes.length, 2, "no staging write");
+    active.set("preview", preview);
+    failBeforeWrite = true;
+    eq((await move(dir, "preview")).end, "failed", "failed before changing the provider");
+    failBeforeWrite = false;
+    await toProduction(dir);
+    const deps = localDeps(dir), current = active.get("production")!;
+    const watch = liveNowAndThen(dir, process.env, place(dir).recordDir, deps.journeys);
+    const watched = () => place(dir).lines.filter((l: any) => l.data.act === "watched").length;
+    const initial = await watch("live");
+    yes(initial.ok && initial.value.may && watched() > 0, "the installed app can earn a signed pass " + JSON.stringify(initial));
+    const count = watched();
+    active.set("production", "another-" + current);
+    const cached = await watch("live");
+    yes(!cached.ok && cached.reason.includes("active deployment"), "cached success cannot outlive the installation");
+    active.set("production", current);
+    rehearsalRoutes.set("/hello", () => {
+      active.set("production", "another-" + current);
+      return new Response("page /hello");
+    });
+    const p = place(dir);
+    const result = await targetJourneys(p, p.policy.targets[0], "production", new Map());
+    eq([result.may, watched()], [false, count], "a healthy response after replacement earns no signed pass");
+    has(result.reasons, "active deployment", "explain lost ownership");
+    const held = await move(dir, "production");
+    has(held.refused, "active deployment", "no blind redeploy");
+    eq(writes.length, 5, "the replacement stays installed");
+  } finally {
+    rehearsalRoutes.delete("/hello");
+    DEPLOY_ADAPTERS.kubernetes = real;
+  }
+});
+
+for (const scenario of ["monitor", "restore", "changed", "reinstalled"]) await leg(scenario === "monitor"
+  ? "J13m independently signed customer observations follow a single hosted pipeline installation"
+  : scenario === "restore" ? "J13r signed reports guard promotion and reversal on the hosted pipeline"
+  : "J13r guarded pipeline preserves an externally " + scenario + " deployment", async () => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { runJourneysCli } = await import(src("ship/cli.ts"));
+  const { localDeps, liveNowAndThen } = await import(src("ship/deliver_local.ts"));
+  const { productionPolicy } = await import(src("ship/targets.ts"));
+  const pair = generateKeyPairSync("ed25519");
+  const key = Buffer.from(pair.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  const automatic = scenario !== "monitor", repo = "acme/monitor-" + scenario;
+  const policy = { version: 1, public_key: key, max_age_s: 120, auto_rollback: automatic };
+  const pipeline = { ...(piped.pipeline as Target), workflow: "guarded.yml", guarded_rollback: true };
+  const t = { ...piped, ...(automatic ? { pipeline } : {}), journey_monitor: policy };
+  const dir = addJourney(mkRepo({ targets: [t] }), READS_PAGE, productExamples);
+  git(dir, "remote", "add", "origin", "https://github.com/" + repo + ".git");
+  const set = (m: unknown, spec = t) => writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [{ ...spec, journey_monitor: m }] } }));
+  if (scenario === "restore") {
+    for (const value of [false, "true", 1, null]) {
+      set(policy, { ...t, pipeline: { ...pipeline, guarded_rollback: value } } as typeof t);
+      let refused = false;
+      try { refused = !productionPolicy(dir).targets.length; } catch { refused = true; }
+      yes(refused, "only guarded_rollback true opts into the workflow contract");
+    }
+    set(policy);
+    const log = join(HOME, "gh.log"), dispatches = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("workflow run ")).length : 0;
+    const before = dispatches();
+    const missing = await pipelineDeploy.rollback({ target: t, repoDir: dir, recordDir: place(dir).recordDir,
+      id: ledger.newShipId(new Date()), commit: head(dir), environment: "production", secrets: { PIPELINE_TOKEN: CANARY }, env: process.env });
+    eq([missing.ok, dispatches()], [false, before], "no guarded dispatch without an expected installation");
+  }
+  for (const bad of [{ version: 2 }, { max_age_s: 301 }, { max_age_s: 29 }, { auto_rollback: "false" }, { public_key: "bad" }, { url: URL_ }]) {
+    set({ ...policy, ...bad });
+    let refused = false;
+    try { refused = !productionPolicy(dir).targets.length; } catch { refused = true; }
+    yes(refused, "invalid monitor policy rejected");
+  }
+  set(policy);
+  eq(productionPolicy(dir).targets[0]?.journey_monitor, policy, "exact target policy");
+  yes((await journeys.confirmJourney(dir, "hello", "Dana")).ok, "confirmed examples");
+  yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, "operator pinned target");
+  const commit = head(dir);
+  eq((await journeys.checkJourneys(dir, { at: commit, url: URL_, prove: true })).may, true, "feature check");
+  const command = (...args: string[]) => said(() => runJourneysCli([...args, "--dir", dir, "--at", "live", "--target", "web", "--json"]));
+  eq((await command("list")).code, 1, "a declaration is not a deployment");
+  const fixed = clock;
+  clock = Date.now() - 90_000;
+  for (const e of ledger.ENVIRONMENTS) secrets.putSecret(box(dir, e), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: 3600 }, process.env, at());
+  seal(dir);
+  sayYes(dir);
+  eq((await move(dir, "preview")).end, "accepted", "manual preview");
+  const request = async (environment = "production") => {
+    const r = await command("list", "--environment", environment);
+    eq(r.code, 0, "monitor request " + r.out);
+    yes(!r.out.includes("product 12") && !r.out.includes("product 16") && !r.out.includes(key), "operator receives inputs without answers or key");
+    return JSON.parse(r.out).request;
+  };
+  let q = await request("preview");
+  const malformed = await said(() => runJourneysCli(["list", "--at", "lve", "--target", "web", "--dir", dir, "--json"]));
+  yes(malformed.code !== 0 && !malformed.out.includes("product 12"), "a malformed monitor request never lists expected answers");
+  eq([q.commit, q.deploy, q.checks[0].values], [commit, now(dir, "preview").deploy, ["3","4","4","3"]], "observation order");
+  let file = join(HOME, q.file);
+  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+  const body = (s: string) => createHash("sha256").update(s).digest("hex");
+  const readings = q.checks[0].values.map((value: string) => ["hello", value, 200, body(value === "3" ? "product 12" : "product 16")]);
+  const wrong = readings.map((row: any) => [...row.slice(0, 3), body("product 12")]);
+  const signed = (generation: number, change: any = {}, signer = pair.privateKey) => {
+    const r = { schema: "loki.journey-report/1", boundary_sha256: q.boundary_sha256, generation, observed_at: new Date(Date.now() - 5000 + generation).toISOString(), complete: true, readings, ...change };
+    const message = JSON.stringify([r.schema, r.boundary_sha256, generation, r.observed_at, r.complete, r.readings]);
+    return { ...r, signature: sign(null, Buffer.from(message), signer).toString("hex") };
+  };
+  const putReport = (r: any) => writeFileSync(file, JSON.stringify(r), { mode: 0o600 });
+  const point = async (e: string) => { q = await request(e); file = join(HOME, q.file); };
+  const advanceManually = async () => {
+    for (const [from, to] of [["preview", "staging"], ["staging", "production"]]) {
+      await point(from);
+      const absent = await move(dir, to);
+      has(absent.refused, "signed customer report", "direct promotion requires the current report too");
+      putReport(signed(1));
+      const moved = await move(dir, to);
+      eq(moved.end, "accepted", "direct " + to + " " + JSON.stringify(moved.refused));
+      yes(place(dir).lines.some((l: any) => l.id === moved.id && l.trusted && l.data.journey_report_sha256), "signed move cites the report");
+    }
+    await point("production");
+  };
+  await advanceManually();
+  const deps = localDeps(dir);
+  const watch = liveNowAndThen(dir, process.env, place(dir).recordDir, deps.journeys);
+  const ask = async () => { const r = await watch("live"); return r.ok ? r.value.may : null; };
+  const history = () => place(dir).lines.filter((l: any) => l.data.act === "watched");
+  const RealDate = Date;
+  let queries = 0;
+  rehearsalRoutes.set("/hello", u => { if (u?.search) queries++; return new Response("page /hello"); });
+  try {
+    eq(await ask(), null, "missing report");
+    const good = signed(1);
+    for (const [name, bad] of Object.entries({
+      unsigned: { ...good, signature: undefined }, edited: { ...good, readings: wrong },
+      wrongKey: signed(1, {}, generateKeyPairSync("ed25519").privateKey), unknown: { ...good, more: true },
+      partial: signed(1, { complete: false }), absent: signed(1, { readings: readings.slice(1) }),
+      duplicate: signed(1, { readings: [...readings, readings[0]] }), mixed: signed(1, { readings: [readings[1], ...readings.slice(1)] }),
+      future: signed(1, { observed_at: new Date(Date.now() + 60_000).toISOString() }),
+      expired: signed(1, { observed_at: new Date(Date.now() - 121_000).toISOString() }),
+      staging: signed(1, { boundary_sha256: (await request("staging")).boundary_sha256 }),
+      redirect: signed(1, { readings: readings.map((r: any) => [r[0], r[1], 302, r[3]]) }),
+    })) {
+      putReport(bad);
+      eq(await ask(), null, "inconclusive " + name);
+    }
+    putReport(good);
+    chmodSync(file, 0o644);
+    eq(await ask(), null, "public report rejected");
+    chmodSync(file, 0o600);
+    eq([(await command("check")).code, history().length], [0, 0], "manual success never establishes rollback history");
+    if (process.argv[4] && !automatic) {
+      for (const verb of ["list", "check"]) {
+        const child = Bun.spawn([process.argv[4], "journeys", verb, "--at", "live", "--target", "web", "--json"],
+          { cwd: dir, stdout: "pipe", stderr: "pipe" });
+        const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+        eq(code, 0, "packaged journeys " + verb);
+        const value = JSON.parse(out);
+        eq(verb === "list" ? value.request.boundary_sha256 : value.report.boundary_sha256, q.boundary_sha256, "packaged " + verb + " uses same report");
+      }
+      eq(history().length, 0, "packaged diagnostics never establish rollback history");
+    }
+    eq(await ask(), true, "valid customer feedback");
+    eq([history().at(-1)?.trusted, history().at(-1)?.data.report?.generation], [true, 1], "signed observation");
+    if (automatic) {
+      const { step, newRecord, writeRecord } = await import(src("ship/deliver.ts"));
+      const b = put(dir, { "new.txt": "version two" });
+      seal(dir);
+      const moveNext = (e: string) => deps.deploy(e, "web", b);
+      const report = (generation: number, rows = readings) => signed(generation, { readings: rows, observed_at: new Date().toISOString() });
+      const preview = await moveNext("preview");
+      yes(preview.ok && preview.value.end === "accepted", "preview " + JSON.stringify(preview));
+      await point("preview");
+      const missing = await moveNext("staging");
+      has([missing.reason], "signed customer report", "unreported preview cannot advance");
+      putReport(report(1, wrong));
+      const held = await moveNext("staging");
+      has([held.reason], "factor=4", "wrong preview amount");
+      eq(now(dir, "staging").commit, commit, "staging has not moved");
+      putReport(report(2));
+      const staging = await moveNext("staging");
+      yes(staging.ok && staging.value.end === "accepted", "staging " + JSON.stringify(staging));
+      await point("staging");
+      putReport(report(1));
+      has([(await moveNext("production")).reason], "named person", "signed report grants no production approval");
+      sayYes(dir);
+      const green = await watch("live", true);
+      yes(green.ok && green.value.may && green.value.deployments.length, "active production monitor passed");
+      const current = await request();
+      const next = q;
+      await point("production");
+      putReport(report(2, wrong));
+      q = next; file = join(HOME, q.file);
+      const raced = await deps.deploy("production", "web", b, undefined, green.value.deployments);
+      yes(!raced.ok && now(dir, "production").deploy === current.deploy, "changed production report prevents dispatch");
+      await point("production");
+      putReport(report(3));
+      const refreshed = await watch("live", true);
+      yes(refreshed.ok && refreshed.value.may, "current production recovered before retry");
+      const production = await deps.deploy("production", "web", b, undefined, refreshed.value.deployments);
+      yes(production.ok && production.value.end === "accepted", "production rehearsal " + JSON.stringify(production));
+      await point("production");
+      const active = join(dir, ".loki", "provider.production"), expected = b + " " + q.deploy;
+      eq(readFileSync(active, "utf8"), expected, "the workflow independently recorded the running installation");
+      const r = newRecord({ repo, change: "12", pr_url: "https://github.com/" + repo + "/pull/12",
+        branch: "loki/x", base: "main", title: "New amount", head: b, run_id: null, ids: { goal: null, work: null, run: null, session: null },
+        trace_id: null, targets: ["web"], now: new Date() });
+      Object.assign(r, { state: "watching", merge_commit: b, done: ["deploy_production:web:" + b] });
+      writeRecord(place(dir).recordDir, r);
+      const guarded = { ...deps, journeys: watch, tell: async () => {} };
+      let advance = 0;
+      globalThis.Date = new Proxy(RealDate, {
+        construct: (C, args) => Reflect.construct(C, args.length ? args : [RealDate.now() + advance]),
+        get: (C, k) => k === "now" ? () => RealDate.now() + advance : Reflect.get(C, k),
+      });
+      putReport(report(1, wrong));
+      let state = await step(r, guarded);
+      yes(state.live_fail, "first wrong independent observation " + state.waits);
+      advance += 660_000;
+      if (scenario !== "restore") {
+        putReport(report(2, wrong));
+        const operator = scenario === "changed" ? commit + " " + q.deploy : b + " " + ledger.newShipId(new Date());
+        const preventRevert = async () => { throw new Error("a refused rollback cannot propose a revert"); };
+        state = await step(state, { ...guarded, revert: preventRevert, takeBack: async (...args: any[]) => {
+          writeFileSync(active, operator); // out of band, after both signed failures
+          return deps.takeBack(...args);
+        } });
+        eq(readFileSync(active + ".rejected", "utf8"), expected, "the workflow compared the original commit and installation ID");
+        const rows = place(dir).lines.filter((l: any) => l.kind === "rollback");
+        eq(rows.map((l: any) => l.data.end), ["started", "held"], "the workflow refused to overwrite another installation");
+        eq(rows.at(-1).data.rolled_back.data.how, "none", "no data reversal after refusal");
+        state = await step(state, { ...guarded, revert: preventRevert, takeBack: async () => { throw new Error("unexpected second dispatch"); } });
+        eq([readFileSync(active, "utf8"), state.intent?.act, state.done.some((k: string) => k.startsWith("take_back:")), !!state.recovery],
+          [operator, "take_back", false, false], "the replacement stays installed and recovery remains unresolved");
+        return;
+      }
+      state = await step(state, guarded);
+      eq([state.live_fail ?? null, now(dir, "production").commit], [null, b], "replaying expired wrong result breaks the pair");
+      // A healthy sibling is first in rollback order. The actual trigger recovers
+      // between the watch and the first reservation. No member may be reversed.
+      const sibling = { ...t, name: "zone" };
+      writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [sibling, t] } }));
+      yes((await merge.deliverOn(dir, { by: "Dana", targets: ["zone", "web"] })).ok, "enable both installations");
+      const zone = ledger.newShipId(new Date());
+      ledger.appendShip(place(dir).recordDir, { id: zone, kind: "deploy", at: new Date().toISOString(), target: "zone",
+        environment: "production", commit: b, by: "Dana", data: { ...rehearsed(dir, b), rehearsal: false, provider: "pipeline" } });
+      const listing = await said(() => runJourneysCli(["list", "--at", "live", "--target", "zone", "--dir", dir, "--json"]));
+      const siblingRequest = JSON.parse(listing.out).request;
+      const passZone = (generation: number) => writeFileSync(join(HOME, siblingRequest.file),
+        JSON.stringify(signed(generation, { boundary_sha256: siblingRequest.boundary_sha256, observed_at: new Date().toISOString() })), { mode: 0o600 });
+      state.targets = ["zone", "web"];
+      state.done.push("deploy_production:zone:" + b);
+      passZone(1);
+      putReport(report(2, wrong));
+      state = await step(state, guarded);
+      eq(state.live_fail?.target, "web", "second target is the only trigger");
+      advance += 660_000;
+      passZone(2);
+      putReport(report(3, wrong));
+      let attempted = "";
+      state = await step(state, { ...guarded, takeBack: async (...args: any[]) => {
+        attempted = args[1];
+        const { DEPLOY_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+        const pipeline = DEPLOY_ADAPTERS.pipeline;
+        try {
+          DEPLOY_ADAPTERS.pipeline = { ...pipeline, owns: async (r: any) => r.target.name !== "web" };
+          const drift = await deps.takeBack(...args);
+          yes(!drift.ok && drift.retryable && drift.reason.includes("observations changed"), "external replacement of web protects zone");
+        } finally { DEPLOY_ADAPTERS.pipeline = pipeline; }
+        putReport(report(4));
+        return deps.takeBack(...args);
+      } });
+      eq([attempted, now(dir, "production").commit, state.live_fail ?? null, state.done.some((k: string) => k.startsWith("take_back:"))],
+        ["zone", b, null, false], "new report on web supersedes the entire decision before zone moves");
+      has([state.waits], "observations changed", "sibling check blocked rollback");
+      set(policy);
+      yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, "back to a single installation");
+      state.targets = ["web"];
+      state.done = state.done.filter((k: string) => !k.includes(":zone:"));
+      putReport(report(5, wrong));
+      state = await step(state, guarded);
+      advance += 660_000;
+      putReport(report(6, wrong));
+      state = await step(state, guarded);
+      eq(now(dir, "production").commit, commit, "second fresh signed failure restores the prior build " + state.waits);
+      eq(readFileSync(active, "utf8"), commit + " " + now(dir, "production").deploy, "restoration recorded a fresh installation at the provider");
+      const restored = () => deps.recovered(state, [{ target: "web", environment: "production" }]);
+      eq(await restored(), false, "last failure cannot supply recovery evidence");
+      await point("production");
+      putReport(good);
+      eq(await restored(), false, "the original pass on this same commit cannot supply recovery evidence");
+      putReport(report(1));
+      eq(await restored(), true, "new report on the restored deployment confirms recovery");
+      eq(queries, 0, "no extra example reads on promotion, watch or rollback");
+      return;
+    }
+    putReport(signed(2, { readings: wrong }));
+    const bad = await watch("live");
+    eq([bad.ok, bad.value?.may, bad.value?.fails], [true, false, []], "monitor-only policy reports the regression without reversal");
+    putReport(good);
+    eq(await ask(), null, "a signed older pass cannot replace a newer failure");
+    putReport(signed(2));
+    eq(await ask(), null, "a conflicting report cannot replace the generation");
+    putReport(signed(3, { readings: [readings[0], readings[1], wrong[2], readings[3]] }));
+    eq(await ask(), null, "inconsistent duplicate read");
+    putReport(signed(4));
+    eq(await ask(), true, "newer corrected report");
+    const old = q.boundary_sha256;
+    eq((await move(dir, "preview")).end, "accepted", "new preview");
+    await advanceManually();
+    yes(q.boundary_sha256 !== old, "same commit installed again is a different boundary");
+    eq(await ask(), null, "same commit needs a new observation");
+    eq(queries, 0, "no example traffic went to the target");
+    set({ ...policy, max_age_s: 119 });
+    eq((await command("list")).code, 1, "earlier setup cannot supply the request");
+  } finally { globalThis.Date = RealDate; clock = fixed; rehearsalRoutes.delete("/hello"); }
+});
+
+await leg("J13c a script alone cannot establish customer outcomes outside a rehearsal", async () => {
+  const dir = addJourney(mkRepo(), READS_PAGE, productExamples);
+  await journeys.confirmJourney(dir, "hello", "Dana");
+  const commit = head(dir);
+  yes((await journeys.checkJourneys(dir, { at: commit, url: URL_, prove: true })).may, "script passes and detects missing feature");
+  const site = { target: "web", environment: "production", setup: envs.yesTo(target()).setup };
+  const reads: string[] = [];
+  rehearsalRoutes.set("/customer/hello", u => { if (u?.search) reads.push(u.search); return new Response("page /hello"); });
+  try {
+    const answer = await journeys.checkJourneys(dir, { at: "live", url: URL_ + "/customer", build: commit, ...site });
+    eq([answer.may, answer.passing, journeys.livedOn(dir, "hello", site), reads], [false, 0, [], []], "no extra traffic and no synthetic pass");
+    has(answer.reasons, "customer examples", "explain the missing proof");
+  } finally { rehearsalRoutes.delete("/customer/hello"); }
+});
+
 await leg("J13b a green script cannot hide a wrong customer example on a deployed rehearsal", async () => {
   const { localDeps } = await import(src("ship/deliver_local.ts"));
   const url = URL_ + "/store/production", route = "/store/production/hello";
@@ -3872,6 +5461,9 @@ await leg("J13b a green script cannot hide a wrong customer example on a deploye
   rehearsalRoutes.set(route, (u) => {
     if (!u?.search) return new Response("product 12");
     seen.push(u.search);
+    if (mode === "counter") return new Response("product " + (8 + 4 * seen.length));
+    if (mode === "unstable status" && seen.length === 4) return new Response("product 12", { status: 409 });
+    if (mode === "late stop" && seen.length === 3) merge.deliverOff(dir, { by: "Dana", why: "stop during repeated reads" });
     if (u.searchParams.get("factor") === "3") {
       if (mode === "stop") merge.deliverOff(dir, { by: "Dana", why: "stop during the first example" });
       return new Response("product 12");
@@ -3898,10 +5490,11 @@ await leg("J13b a green script cannot hide a wrong customer example on a deploye
       const result = await deps.journeys("live");
       return result.ok ? result.value.may : null;
     };
-    for (const [state, expected] of [["wrong", false], ["status", false], ["redirect", null], ["oversize", null], ["right", true]] as const) {
+    for (const [state, expected] of [["wrong", false], ["status", false], ["redirect", null], ["oversize", null], ["counter", null], ["unstable status", null], ["right", true]] as const) {
       mode = state;
       eq(await ask(), expected, "customer response " + state);
-      eq(seen, ["?currency=usd&factor=3", "?currency=usd&factor=4"], "exact path, parameters and both owner examples");
+      const inputs = state === "redirect" || state === "oversize" ? [3, 4] : [3, 4, 4, 3];
+      eq(seen, inputs.map(x => "?currency=usd&factor=" + x), "every complete response is checked again in a different position");
     }
     seen.length = 0;
     await journeys.checkJourneys(dir, { at: "live", url, observeOnly: true });
@@ -3923,7 +5516,10 @@ await leg("J13b a green script cannot hide a wrong customer example on a deploye
     writeFileSync(results, JSON.stringify(data));
     eq(journeys.livedOn(dir, "hello", site), [head(dir)], "the signed observation survives a missing history cache");
     const watched = place(dir).lines.filter((l: any) => l.data.act === "watched");
-    eq(watched.map((l: any) => l.trusted && l.data.ok), [false, false, null, null, true, false], "only automatic checks record the observed results");
+    eq(watched.map((l: any) => l.trusted && l.data.ok), [false, false, null, null, null, null, true, false], "only stable wrong answers count against a deployment");
+    mode = "late stop";
+    eq([await ask(), seen.length], [null, 3], "revocation during repeated reads stops the last request");
+    yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, "renew after late stop");
     mode = "stop";
     eq([await ask(), seen], [null, ["?currency=usd&factor=3"]], "a stop after the first example prevents the second");
     yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, "renewed local delivery");
@@ -3935,30 +5531,46 @@ await leg("J13b a green script cannot hide a wrong customer example on a deploye
 await leg("J13 a change is blamed for a failing live journey only on two separate looks at its own build, after a pass on the build before; every other case says why not", async () => { // plant: sure on the first look; sure for any live build
   const { localDeps, liveNowAndThen } = await import(src("ship/deliver_local.ts"));
   const { step, newRecord, writeRecord: keepRecord } = await import(src("ship/deliver.ts"));
-  let how: "up" | "down" | "wrong" | "drop" | "boundary" = "up";
+  let how: "up" | "down" | "wrong" | "drop" | "boundary" | "other input" | "partial" = "up";
   const { createServer } = await import("node:http");
   const live = createServer((q, a) => {
     if (how === "drop" && q.url === "/hello") return void q.socket.destroy();
-    if (q.url === "/hello?factor=3") return void a.end("product 12");
+    if (q.url === "/hello?factor=3") return void a.end(how === "other input" ? "product 16" : "product 12");
+    if (q.url === "/hello?factor=4" && how === "partial") return void a.end("x".repeat(4097));
     if (q.url === "/hello?factor=4") return void a.end(how === "boundary" ? "product 12" : "product 16");
     a.statusCode = how === "down" ? 503 : how === "wrong" && q.url !== "/health" ? 404 : 200;
     a.end(a.statusCode === 200 ? "page /hello" : "no");
   });
   await new Promise<void>((done) => live.listen(0, "127.0.0.1", () => done()));
   const url = `http://127.0.0.1:${(live.address() as { port: number }).port}`;
+  // Advance the observer's clock. Editing a saved failure must invalidate its signature.
+  const clock = Date;
+  let offset = 0;
+  globalThis.Date = new Proxy(clock, {
+    construct: (C, args) => Reflect.construct(C, args.length ? args : [clock.now() + offset]),
+    get: (C, key) => key === "now" ? () => clock.now() + offset : Reflect.get(C, key),
+  });
   try {
     /** Build A is live and was looked at, then build B of the change goes live. passed: what the app said while A was live. */
-    const world = async (passed = true, covered = false, redeploy = false) => {
+    const world = async (passed = true, covered = false, redeploy = false, sibling = false, staged = false) => {
       how = "up";
       const dir = covered ? addJourney(mkRepo(), READS_PAGE, productExamples) : withJourney();
-      writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [target({ url: { preview: url, staging: url, production: url } })] } }));
+      const targets = [target({ url: { preview: url, staging: url, production: url } })];
+      if (sibling) targets.push(target({ name: "api" }));
+      writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets } }));
       git(dir, "remote", "add", "origin", `https://github.com/acme/blame-${++n}.git`); // its own record
       await journeys.confirmJourney(dir, "hello", "Dana");
-      eq((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, true, "on");
+      eq((await merge.deliverOn(dir, { by: "Dana", targets: sibling ? ["web", "api"] : ["web"] })).ok, true, "on");
       const a = head(dir), record = place(dir).recordDir;
       const went = async (): Promise<void> => { seal(dir); await toProduction(dir); };
       eq((await journeys.checkJourneys(dir, { at: a, url, prove: true })).may, true, "seen to fail with the feature away");
       await went();
+      if (sibling) {
+        const p = place(dir);
+        ledger.appendShip(record, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target: "api", environment: "production", commit: a, by: "Dana", data: envs.yesTo(p.policy.targets[1]) });
+        for (const environment of ledger.ENVIRONMENTS)
+          eq((await envs.moveTo(place(dir), { target: "api", environment, commit: a })).end, "accepted", "previous api " + environment);
+      }
       if (!passed) how = "wrong";
       await localDeps(dir).journeys("live");
       if (redeploy) {
@@ -3968,18 +5580,110 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
       }
       how = "up";
       const b = put(dir, { "more.txt": "more" });
-      await went();
+      if (staged) {
+        seal(dir);
+        sayYes(dir);
+        for (const e of ["preview", "staging"]) eq((await move(dir, e)).end, "accepted", "prepare " + e);
+      } else await went();
+      if (sibling) for (const environment of ["preview", "staging"] as const)
+        eq((await envs.moveTo(place(dir), { target: "api", environment, commit: b })).end, "accepted", "pending api " + environment);
       const deps = localDeps(dir);
       const r = newRecord({ repo: "acme/shop", change: "7", pr_url: "https://github.com/acme/shop/pull/7", branch: "loki/x", base: "main", title: "A change", head: b, run_id: null, ids: { goal: null, work: null, run: null, session: null }, trace_id: null, targets: ["web"], now: new Date() });
       Object.assign(r, { state: "watching", merge_commit: b, merged_at: "2026-12-21T09:00:00Z", done: [`deploy_production:web:${b}`], steps: [{ n: 1, at: "2026-12-21T09:00:00Z", state: "live", act: "deploy_production", by: "Dana", say: "s", ok: true, undo: "take_back_production", undone: false, ids: r.ids, trace_id: null }] });
       keepRecord(record, r);
       return { dir, a, b, r, deps, went, record };
     };
-    const older = (r: any): any => (r.live_fail && (r.live_fail.at = new Date(Date.parse(r.live_fail.at) - 11 * 60_000).toISOString()), r);
+    const older = (r: any): any => (offset += 11 * 60_000, r);
     const nothing = (w: { dir: string; b: string }, r: any, part: string, what: string): void => {
       eq([now(w.dir, "production").commit === w.b || part.includes("not the build"), r.done.some((k: string) => k.startsWith("take_back:"))], [true, false], `${what}: nothing moved`);
       yes(String(r.waits).includes(part), `${what}: ${r.waits}`);
     };
+    // A real reservation replaces the observed sibling. Its own started row is not a competing installation.
+    {
+      const w = await world(true, false, false, true);
+      const p = place(w.dir);
+      ledger.appendShip(w.record, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target: "api",
+        environment: "production", commit: w.b, by: "Dana", data: envs.yesTo(p.policy.targets[1]) });
+      Object.assign(w.r, { state: "waiting_for_yes", targets: ["web", "api"], done: [...w.r.done, `deploy_staging:api:${w.b}`] });
+      keepRecord(w.record, w.r);
+      const finish = await step(w.r, { ...w.deps, tell: async () => {} });
+      eq([finish.state, ledger.standings(place(w.dir).lines).find((s: any) => s.target === "api" && s.environment === "production")?.commit],
+        ["live", w.b], "a healthy pending target replaces its own previous build after a signed approval " + finish.waits);
+    }
+    // Cut the worker on either side of the provider call. Recover from the intent on disk.
+    const interrupt = async (w: Awaited<ReturnType<typeof world>>, install: boolean, sibling = false) => {
+      const targets = sibling ? ["web", "api"] : ["web"];
+      Object.assign(w.r, { state: "waiting_for_yes", steps: [], targets,
+        done: targets.map(t => `deploy_staging:${t}:${w.b}`), intent: null });
+      keepRecord(w.record, w.r);
+      const crash = new Error("worker exited");
+      try {
+        await step(w.r, { ...w.deps, tell: async () => {}, deploy: async (...args: Parameters<typeof w.deps.deploy>) => {
+          if (install) {
+            const result = await w.deps.deploy(...args);
+            yes(result.ok && result.value.end === "accepted", "worker installed the approved build " + JSON.stringify(result));
+          }
+          throw crash;
+        } });
+      } catch (e) { if (e !== crash) throw e; }
+      const { readRecords } = await import(src("ship/deliver.ts"));
+      const saved = readRecords(w.record)[0];
+      eq(saved.intent?.act, "deploy_production", "persisted interrupted installation " + saved.waits);
+      return saved;
+    };
+    for (const replacement of ["descendant", "same build", "redeployed"]) {
+      const w = await world(true, false, false, false, true);
+      const saved = await interrupt(w, replacement === "redeployed");
+      if (replacement === "descendant") {
+        git(w.dir, "revert", "--no-edit", w.b);
+        await w.went();
+      } else eq((await move(w.dir, "production")).end, "accepted", "independent deployment");
+      const installed = now(w.dir, "production").deploy;
+      const key = saved.intent.key;
+      const resumed = await step(saved, { ...w.deps, tell: async () => {}, deploy: async () => { throw new Error("duplicate call"); } });
+      eq([resumed.intent?.act, resumed.done.includes(key), resumed.steps.some((s: any) => s.undo), now(w.dir, "production").deploy],
+        ["deploy_production", false, false, installed], "a separate " + replacement + " cannot resolve an interrupted deployment");
+    }
+    // The worker died after the signed installation but before recording its result.
+    // A newly failing customer check must start monitoring, even with another approval outstanding.
+    for (const sibling of [false, true]) {
+      const w = await world(true, !sibling, false, sibling, true);
+      const saved = await interrupt(w, true, sibling);
+      const site = (target: string, environment = "production") => ledger.standings(place(w.dir).lines)
+        .find((s: any) => s.target === target && s.environment === environment);
+      const untouched = () => [site("api")?.deploy, site("api", "staging")?.deploy];
+      const old = untouched(), installed = site("web").deploy;
+      if (sibling) yes(old.every(Boolean), "the sibling has two distinct installations");
+      const p = place(w.dir);
+      ledger.appendShip(w.record, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(), target: "web",
+        environment: "production", commit: w.b, by: "Lee", data: envs.yesTo(p.policy.targets[0]) });
+      const check = () => w.deps.installed("production", "web", w.b, saved.intent.attempt);
+      eq(await check(), { by: "Dana" }, "only the approval used at installation counts");
+      const pointer = join(w.record, "rehearsal", "web.production.json");
+      renameSync(pointer, pointer + ".saved");
+      try { eq(await check(), null, "a missing rehearsal cannot be recovered from its ledger alone"); }
+      finally { renameSync(pointer + ".saved", pointer); }
+      const journal = ledger.shipFile(w.record), original = readFileSync(journal);
+      try {
+        writeFileSync(journal, Buffer.concat([original, Buffer.from("{")]));
+        eq(await check(), null, "a torn journal may hide a later installation");
+      } finally { writeFileSync(journal, original); }
+      how = sibling ? "wrong" : "boundary";
+      const deps = { ...w.deps, journeys: liveNowAndThen(w.dir, process.env, w.record, w.deps.journeys),
+        tell: async () => {}, revert: async () => ({ ok: true as const, value: { pr_url: "local" } }),
+        takeKindBack: async () => ({ ok: true as const, value: undefined }) };
+      let pending = await step(saved, deps);
+      eq([pending.state, pending.steps[0].by, pending.steps[0].undo], [sibling ? "waiting_for_yes" : "live", "Dana", "take_back_production"], "signed installation recovered once");
+      if (!sibling) pending = await step(pending, deps);
+      pending = await step(pending, deps);
+      eq([!!pending.live_fail?.signature, site("web").deploy, untouched()], [true, installed, old], "first signed failure leaves all sites alone");
+      pending = await step(older(pending), deps);
+      eq([site("web").commit, untouched()], [w.a, old], "the confirmed failure reverses only the promoted build");
+      how = "up";
+      for (let i = 0; i < 5 && pending.state === "watching"; i++) pending = await step(pending, deps);
+      eq([pending.state, pending.recovery?.ok, !!merge.recoveryPause(w.record, pending), untouched()],
+        ["taken_back", true, true, old], "verified recovery and signed pause survive with the sibling unchanged");
+    }
     let w = await world();
     how = "wrong";
     let r = await step(w.r, w.deps);
@@ -4067,9 +5771,102 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
     w = await world(true, true);
     how = "boundary";
     r = await step(w.r, w.deps);
+    r.live_fail.at = new Date(Date.now() - 11 * 60_000).toISOString();
+    r = await step(r, w.deps);
+    nothing(w, r, "seen to fail once", "edited time cannot manufacture the first observation");
+    // A long positive cache interval cannot suppress fresh confirmation of a failure.
+    w = await world(true, true);
+    how = "boundary";
+    let actual = 0;
+    const slow = liveNowAndThen(w.dir, { ...process.env, LOKI_JOURNEYS_EVERY: "30" }, w.record,
+      async (...args: any[]) => { actual++; return w.deps.journeys(...args); });
+    r = await step(w.r, { ...w.deps, journeys: slow });
+    r = await step(older(r), { ...w.deps, journeys: slow });
+    eq([actual, now(w.dir, "production").commit], [2, w.a], "two real observations despite a longer success cache");
+    // The same commit was installed by another operator before the reservation.
+    w = await world(true, true);
+    how = "boundary";
+    r = await step(w.r, w.deps);
+    const previous = now(w.dir, "production").deploy;
+    r = await step(older(r), { ...w.deps, takeBack: async (...args: any[]) => {
+      await w.went();
+      return w.deps.takeBack(...args);
+    } });
+    yes(now(w.dir, "production").deploy !== previous, "a different deployment owns the target");
+    nothing(w, r, "observations changed", "new installation is preserved");
+    // Recovery after a process failure must identify the signed rollback, not infer it from absence.
+    for (const interrupted of ["replacement", "rollback"]) {
+      w = await world(true, true);
+      how = "boundary";
+      r = await step(w.r, w.deps);
+      let cut = false;
+      try {
+        await step(older(r), { ...w.deps, takeBack: async (...args: any[]) => {
+          if (interrupted === "rollback") yes((await w.deps.takeBack(...args)).ok, "rollback completed before the crash");
+          else {
+            git(w.dir, "checkout", "-q", w.a);
+            await w.went();
+          }
+          cut = true;
+          throw new Error("interrupted");
+        } });
+      } catch (e) { if (!cut) throw e; }
+      const saved = (await import(src("ship/deliver.ts"))).readRecords(w.record)[0];
+      eq([cut, saved.intent?.act, now(w.dir, "production").commit], [true, "take_back", w.a], "interrupted on " + interrupted);
+      const installed = now(w.dir, "production").deploy;
+      r = await step(saved, w.deps);
+      eq([r.intent?.act ?? null, r.done.some((k: string) => k.startsWith("take_back:")), now(w.dir, "production").deploy],
+        [interrupted === "rollback" ? null : "take_back", interrupted === "rollback", installed], "resume " + interrupted + " without a second move");
+    }
+    for (const next of ["other input", "partial"] as const) {
+      w = await world(true, true);
+      how = "boundary";
+      r = await step(w.r, w.deps);
+      how = next;
+      r = await step(older(r), w.deps);
+      eq(now(w.dir, "production").commit, w.b, next + " cannot complete the previous pair");
+      if (next === "partial") eq(r.live_fail ?? null, null, "inconclusive response ends the pair");
+      how = "boundary";
+      r = await step(older(r), w.deps);
+      nothing(w, r, "seen to fail once", "a new pair begins after " + next);
+    }
+    w = await world(true, true);
+    how = "boundary";
+    r = await step(w.r, w.deps);
     nothing(w, r, "seen to fail once", "one wrong customer example");
     r = await step(older(r), w.deps);
     eq(now(w.dir, "production").commit, w.a, "two independently observed boundary failures restore the passing build");
+    const restored = now(w.dir, "production").deploy;
+    const finish = async () => {
+      const calls: string[] = [];
+      const record = (act: string, value = {}) => (calls.push(act), { ok: true, value });
+      const deps = { ...w.deps, revert: async () => record("revert", { pr_url: "local" }), takeKindBack: async () => record("policy"),
+        pause: async () => record("pause"), tell: async () => {} };
+      for (let i = 0; i < 6 && r.state === "watching"; i++) r = await step(r, deps);
+      eq(calls, ["revert", "policy", "pause"], "containment still runs exactly once");
+    };
+    await finish();
+    eq([r.state, now(w.dir, "production").deploy, r.recovery?.ok], ["stopped", restored, false], "a healthy rollback with wrong amounts needs help");
+    has([r.waits], "customer", "explain the outstanding check");
+    const watched = () => place(w.dir).lines.filter((l: any) => l.data.act === "watched").at(-1);
+    eq([watched()?.trusted, watched()?.data.deploy, watched()?.data.ok], [true, restored, false], "fresh signed failure on the restored installation");
+    w = await world(true, true);
+    how = "boundary";
+    r = await step(w.r, w.deps);
+    r = await step(older(r), w.deps);
+    how = "up";
+    await finish();
+    eq([r.state, r.recovery?.ok, watched()?.trusted, watched()?.data.deploy, watched()?.data.ok],
+      ["taken_back", true, true, now(w.dir, "production").deploy, true], "a fresh customer pass confirms recovery");
+    w = await world(true, true);
+    how = "boundary";
+    r = await step(w.r, w.deps);
+    r = await step(older(r), w.deps);
+    how = "up";
+    yes((await journeys.confirmJourney(w.dir, "hello", "Dana")).ok, "a replacement confirmation is available");
+    eq((await journeys.checkJourneys(w.dir, { at: w.a, url, prove: true })).may, true, "the replacement script passes");
+    await finish();
+    eq([r.state, r.recovery?.ok], ["stopped", false], "a different confirmation cannot establish recovery");
     // A pass on staging cannot erase two independent production failures.
     w = await world();
     await journeys.checkJourneys(w.dir, { at: "live", url, build: w.b, target: "web", environment: "staging", setup: envs.yesTo(place(w.dir).policy.targets[0]).setup });
@@ -4092,6 +5889,7 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
     r = await step(older(r), w.deps);
     eq(r.done.filter((k: string) => k.startsWith("take_back:")), [`take_back:production:web:${w.b}`], `two wrong answers: ${r.waits}`);
   } finally {
+    globalThis.Date = clock;
     live.closeAllConnections();
     live.close();
   }
@@ -4247,6 +6045,14 @@ await leg("J29a an absent delivery folder is empty, a blocked one leaves cancell
   eq([readRecords(record).unreadable, stop.code, JSON.parse(stop.out).ok], [1, 1, false], "a blocked folder");
   yes(/code host/i.test(stop.out), "reconcile pending merges on the host");
 });
+// Model a successful cancellation followed by an authoritative host read.
+// An absent host response is exercised separately in the delivery state tests.
+async function afterCancellation<T>(run: () => Promise<T>): Promise<T> {
+  const path = join(HOME,"gh.pr"), previous = existsSync(path) ? readFileSync(path) : null;
+  writeFileSync(path, JSON.stringify({ state: "CLOSED", autoMergeRequest: null }));
+  try { return await run(); }
+  finally { if (previous) writeFileSync(path, previous); else rmSync(path,{force:true}); }
+}
 await leg("J29b delivery off and reviewer revocation still disarm known changes beside a damaged record", async () => {
   const { stepRepo, deliveryAsks, armByPerson, localDeps } = await import(src("ship/deliver_local.ts"));
   const { readRecords } = await import(src("ship/deliver.ts"));
@@ -4257,12 +6063,24 @@ await leg("J29b delivery off and reviewer revocation still disarm known changes 
   const record = await arm(), file = join(record, "deliver", "8.json");
   writeFileSync(file, "{");
   writeFileSync(log, "");
-  const off = await said(() => runDeliverCli(["off", "--dir", dir, "--by", "Lee", "--json"]));
+  const off = await afterCancellation(() => said(() => runDeliverCli(["off", "--dir", dir, "--by", "Lee", "--json"])));
   eq([merge.deliverState(dir).on, readRecords(record)[0].state, readFileSync(log, "utf8").includes("--disable-auto")], [false, "stopped", true], "known merge disarmed");
   await arm();
   writeFileSync(log, "");
-  const retry = await stepRepo(dir);
+  const retry = await afterCancellation(() => stepRepo(dir));
   eq([retry.ok, readRecords(record)[0].state, /code host/i.test(retry.say)], [false, "stopped", true], "another pass retries known disarms while off");
+  await delivery(dir, { state: "up_to_date", intent: { key: "post_answer:" + sha + ":0:0", act: "post_answer", at: new Date().toISOString() } });
+  let attempts = 0;
+  const statusOnly = { setStatus: async (a: { state: string; sha: string }) => {
+    eq([a.state, a.sha], ["failure", sha], "recovery can only withdraw the original status");
+    return ++attempts < 3 ? { ok: false, reason: "no reply", retryable: true } : { ok: true, value: undefined };
+  } };
+  for (const pending of [true, true, false]) {
+    const result = await stepRepo(dir, process.env, statusOnly);
+    const r = readRecords(record)[0];
+    eq([result.ok, !!r.withdraw_status, r.state], [false, pending, pending ? "up_to_date" : "stopped"], "a damaged sibling cannot suppress retries while off");
+  }
+  eq(attempts, 3, "the original status was withdrawn after two lost replies");
   await arm();
   writeFileSync(log, "");
   writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ production: { merge_without_review:["docs"] } }));
@@ -4274,6 +6092,7 @@ await leg("J29b delivery off and reviewer revocation still disarm known changes 
   const status = await said(() => runDeliverCli(["status", "--dir", dir, "--json"]));
   const on = await said(() => runDeliverCli(["on", "--by", "Lee", "--dir", dir, "--json"]));
   const attempt = await armByPerson(dir, "8", sha, "Lee");
+  eq([deliveryAsks(dir).hold?.kind, deliveryAsks(dir).batches], ["unreadable", []], "damaged history blocks new approvals");
   eq([off.code, status.code, on.code, merge.deliverState(dir).on, deliveryAsks(dir).can, attempt.ok], [1, 1, 1, false, [], false], "no permission while indeterminate");
   for (const warning of [off.out, status.out, on.out, attempt.say, partial.say, automatic.reason]) yes(/code host/i.test(warning), "show unresolved risk: " + warning);
   eq(readFileSync(file, "utf8"), "{", "damaged evidence retained");
@@ -4284,6 +6103,70 @@ await leg("J29b delivery off and reviewer revocation still disarm known changes 
   const clear = await none();
   eq([clear.code, JSON.parse(clear.out).reach_complete], [0, true], "clean after reconciliation");
 });
+await leg("J29 a live deployment owns its outcome even when delivery is switched off", async () => {
+  const { claimPass, localDeps } = await import(src("ship/deliver_local.ts"));
+  const { readRecords } = await import(src("ship/deliver.ts"));
+  const dir = mkRepo({}), commit = head(dir);
+  const intent = { act: "deploy_production", key: "deploy_production:web:" + commit, at: new Date().toISOString() };
+  const record = await delivery(dir, { state: "waiting_for_yes", merge_commit: commit, intent });
+  const before = readRecords(record)[0], leave = claimPass(record);
+  yes(!!leave, "the delivery pass owns its record");
+  try {
+    const off = await said(() => runDeliverCli(["off", "--dir", dir, "--by", "Lee", "--json"]));
+    eq([off.code, merge.deliverState(dir).on, readRecords(record)[0]], [1, false, before], "an active provider reply remains outstanding");
+    const finished = { ...before, intent: null, done: [intent.key] };
+    localDeps(dir).save(finished);
+    eq(readRecords(record)[0], finished, "the active writer can still persist its result");
+  } finally { leave(); }
+});
+
+await leg("J29g a failed personal merge cancellation survives a Hub restart and retries through the CLI once", async () => {
+  const cp = (name: string) => join(ROOT, "packages/control-plane/src", name);
+  const { createApp } = await import(cp("server/app.ts"));
+  const { setStopDriver } = await import(cp("server/routes/stop.ts"));
+  const { deliveryPass } = await import(cp("server/follow.ts"));
+  const { localRepos } = await import(cp("db/schema.ts"));
+  const { personArms } = await import(src("ship/deliver_local.ts"));
+  const dir = mkRepo({}), bin = join(ROOT, "bin/loki"), sha = head(dir);
+  const pr = join(HOME, "gh.pr"), fault = join(HOME, "gh.merge"), log = join(HOME, "gh.log");
+  const prior = process.env.LOKI_CONTROL_ALLOW_TMP;
+  const launch = () => createApp({ dbPath: join(T, "retry.db"), repoDir: join(T, "no-such-folder"), startBin: bin });
+  let h: ReturnType<typeof launch> | undefined;
+  try {
+    git(dir, "remote", "add", "origin", "https://github.com/acme/retry.git");
+    process.env.LOKI_CONTROL_ALLOW_TMP = "1";
+    setStopDriver(() => ({ list: async () => [], stop: async () => {}, delete: async () => {} }));
+    merge.deliverLine(dir, "Dana", { act: "arm", change: "7", head: sha, about: "by_person" });
+    const pending = () => personArms(place(dir).recordDir).get("7");
+    writeFileSync(pr, JSON.stringify({ state: "OPEN", headRefOid: sha, baseRefName: "main", autoMergeRequest: {} }));
+    writeFileSync(fault, "1");
+    writeFileSync(log, "");
+    h = launch();
+    h.db.delete(localRepos).run();
+    h.db.insert(localRepos).values({ sourceId: "0000000000000001", realpath: dir, name: "retry", discoveredAt: new Date().toISOString() }).run();
+    const stop = async (retry_id?: string) => (await h!.app.request("/v1/stop", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scope: "all", reason: "incident", retry_id }) })).json();
+    const first = await stop();
+    eq([first.stop.reached.not_reached.length, pending()], [1, sha], "the request remains pending");
+    h.close();
+    h = launch();
+    const saved = await (await h.app.request("/v1/stop")).json();
+    eq(saved.stops[0].reached, first.stop.reached, "the incomplete cancellation is still visible");
+    writeFileSync(fault, "0");
+    eq([(await deliveryPass(h.db, { bin })).repos, pending(), (await deliveryPass(h.db, { bin })).repos], [1, undefined, 0], "one retry after restart");
+    eq(readFileSync(log, "utf8").split("\n").filter(row => row.startsWith("pr merge")).map(row => row.includes("--disable-auto")),
+      [true, true], "both commands only attempted cancellation");
+    const confirmed = await stop(first.stop.id);
+    eq([confirmed.stop.id, confirmed.stop.reached.not_reached], [first.stop.id, []], "a fresh confirmation clears the warning");
+  } finally {
+    h?.close();
+    setStopDriver(null);
+    if (prior === undefined) delete process.env.LOKI_CONTROL_ALLOW_TMP;
+    else process.env.LOKI_CONTROL_ALLOW_TMP = prior;
+    for (const file of [pr, fault]) rmSync(file, { force: true });
+  }
+});
+
 await leg("J29c discovery cannot replace damaged evidence, even if it appears during a host lookup", async () => {
   const { stepRepo } = await import(src("ship/deliver_local.ts"));
   for (const during of [false, true]) {
@@ -4325,7 +6208,7 @@ await leg("J29d a policy change and reaching the host are separate results, disc
 
 await leg("J29e a signed automatic arm outlives its missing file, and only confirmed cancellation or completion resolves it", async () => {
   const { readRecords, writeRecord } = await import(src("ship/deliver.ts"));
-  const { armByPerson, disarmByPerson, localDeps, stepRepo } = await import(src("ship/deliver_local.ts"));
+  const { armByPerson, disarmByPerson, stepRepo } = await import(src("ship/deliver_local.ts"));
   const dir = mkRepo({ merge_without_review: ["docs"] }), sha = head(dir);
   git(dir, "remote", "add", "origin", "https://github.com/acme/missing-arm.git");
   const record = place(dir).recordDir, file = join(record, "deliver", "7.json"), log = join(HOME, "gh.log");
@@ -4334,8 +6217,9 @@ await leg("J29e a signed automatic arm outlives its missing file, and only confi
   const missing = () => readRecords(record).unreadable;
   yes((await merge.deliverOn(dir, { by: "Lee" })).ok, "on");
   await delivery(dir, { state: "armed", category: "docs", armed_head: sha });
-  const r = readRecords(record)[0], deps = localDeps(dir);
-  const emit = (act: "arm" | "disarm") => deps.emit(r, { n: 1, act, ok: true, by: null, say: "", state: "armed", at: new Date().toISOString(), undo: null, undone: false, ids: r.ids, trace_id: r.trace_id });
+  const r = readRecords(record)[0];
+  // Historical signed arms lack today's branch pins and must still be cancellable.
+  const emit = (act: "arm_request" | "arm" | "disarm") => merge.deliverLine(dir,null,{act,change:r.change,head:r.head});
   emit("arm");
   writeRecord(record, { ...r, state: "merged", merge_commit: sha, armed_head: null });
   eq(missing(), 0, "the surviving record confirms completion");
@@ -4345,7 +6229,7 @@ await leg("J29e a signed automatic arm outlives its missing file, and only confi
   const pass = await stepRepo(dir, process.env, { listChanges: async () => { listed = true; return { ok: true, value: [] }; } });
   writeFileSync(log, "");
   const got = await merge.takeBackAlone(dir, "docs", { by: "Lee", why: "stop" });
-  const stop = await off();
+  const stop = await afterCancellation(off);
   eq([pass.ok, listed, got.ok, got.reach_complete, stop.code, JSON.parse(stop.out).unreadable], [false, false, true, false, 1, 1], "no silent rediscovery or all clear");
   eq([readFileSync(log, "utf8").includes("--disable-auto"), readRecords(record)[0].armed_head], [true, null], "still disarm the other change");
   yes(!(await armByPerson(dir, "9", sha, "Lee")).ok, "hold new requests");
@@ -4362,7 +6246,8 @@ await leg("J29e a signed automatic arm outlives its missing file, and only confi
     emit("arm");
     writeFileSync(result, "0");
     eq([missing(), (await cancel()).ok, missing()], [1, true, 0], "explicit cancellation");
-    emit("arm");
+    emit("arm_request");
+    eq(missing(), 1, "a lost dispatch response must also remain visible");
     emit("disarm");
     eq(missing(), 0, "paired automatic disarm");
   } finally {
@@ -4389,7 +6274,7 @@ await leg("J29f an interrupted journal cannot swallow off or revive permission, 
     const intact = kind === "history";
     eq(merge.deliverState(dir).on, intact, "before " + kind);
     writeFileSync(log, "");
-    const stop = await said(() => runDeliverCli(["off", "--dir", dir, "--by", "Lee", "--json"]));
+    const stop = await afterCancellation(() => said(() => runDeliverCli(["off", "--dir", dir, "--by", "Lee", "--json"])));
     const calls = readFileSync(log, "utf8");
     eq([merge.deliverState(dir).on, calls.includes("--disable-auto"), stop.code], [false, true, intact ? 0 : 1], "after " + kind);
     if (kind !== "blocked") {

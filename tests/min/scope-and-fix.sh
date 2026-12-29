@@ -2387,6 +2387,9 @@ const cargo = "[package]\nname=\"prices\"\nversion=\"0.1.0\"\n", file = "tests/o
 const source = "#[test]\nfn order() {\n    assert_eq!(total(5,120),600);\n}\n";
 const full = { name:"full suite: cargo", cwd:".", result:"pass", argv:["cargo","test"] };
 const target = { ...full, name:"cargo:"+file, argv:["cargo","test","--test","order"], sk:0 };
+if (tm.cargoTargets(["src/lib.rs",file])?.join() !== file || tm.cargoTargets(["src/lib.rs"])?.length !== 0 ||
+    [[file],["tests/helper/mod.rs"],["tests/-flag.rs"],["tests/other.txt"],["Cargo.toml"],["build.rs"],Array.from({length:9},(_,i) => "tests/t"+i+".rs")]
+    .some((xs,i) => tm.cargoTargets(i ? ["src/lib.rs", ...xs] : xs) !== null)) throw Error("Cargo scope");
 if (!tm.rootCargoPassed(full) || !tm.rootCargoPassed(target,file) || tm.rootCargoPassed({...full,argv:["cargo","test","sample"]}) ||
     tm.rootCargoPassed({...target,cwd:"other"},file) || tm.rootCargoPassed({...target,sk:1},file) || tm.rootCargoPassed({...target,result:"fail"},file) ||
     tm.rootCargoPassed({...target,argv:[...target.argv,"--","sample"]},file) || tm.rootCargoPassed({...target,argv:["cargo","test","--test","other"]},file) ||

@@ -226,6 +226,8 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       if (!r.ok) return r;
       const j = (r.json ?? {}) as { state?: unknown; headRefOid?: unknown; baseRefName?: unknown; mergeCommit?: { oid?: unknown } | null; mergedBy?: { login?: unknown } | null; autoMergeRequest?: unknown; isDraft?: unknown; isCrossRepository?: unknown }, st = String(j.state ?? "").toUpperCase();
       if (st !== "OPEN" && st !== "MERGED" && st !== "CLOSED") return { ok: false, reason: "gh pr view gave a state Loki does not know", retryable: false, unsure: true };
+      if (st === "OPEN" && j.autoMergeRequest !== null && (typeof j.autoMergeRequest !== "object" || Array.isArray(j.autoMergeRequest)))
+        return { ok: false, reason: "gh pr view did not confirm the auto-merge state", retryable: true, unsure: true };
       return { ok: true, value: { state: st === "OPEN" ? "open" : st === "MERGED" ? "merged" : "closed", head: typeof j.headRefOid === "string" && COMMIT.test(j.headRefOid) ? j.headRefOid : null,
         merge_commit: typeof j.mergeCommit?.oid === "string" && COMMIT.test(j.mergeCommit.oid) ? j.mergeCommit.oid : null,
         ...(typeof j.isDraft === "boolean" ? { draft: j.isDraft } : {}), ...(typeof j.isCrossRepository === "boolean" ? { fork: j.isCrossRepository } : {}),

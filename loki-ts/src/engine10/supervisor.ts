@@ -211,6 +211,11 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   if ((env.LOKI_CONTROL ?? process.env.LOKI_CONTROL) !== "0") void import("../e10ext/ship_hook.ts").then((m) => m.startShip(opts.repoDir, log.path, env)).catch(() => {}); // CP-02: D56 shipper, off with LOKI_CONTROL=0
   let stopKeeping = (): void => {}; if ((env.LOKI_CONTROL ?? process.env.LOKI_CONTROL) !== "0") void import("../commands/control.ts").then((m) => { stopKeeping = m.startKeeping(env, opts.repoDir); }).catch(() => {}); // #743: the dashboard comes up with the run and is revived while it lives (refused for tests, temp repos, throwaway installs)
   const aliveDir = join(opts.repoDir, ".loki", "runs", opts.runId), lastAlive = opts.resume ? readAliveBeat(aliveDir) : null; // P12-07n: read before the first fresh beat overwrites it
+  // Slugs can coincide on different hosts. Bind queued evidence to the actual
+  // remote and shipping source before a worker or checkout can change them.
+  const queueOrigin = !opts.resume && env.LOKI_STARTED_BY?.startsWith("queue:") && origin
+    ? (await import("../util/repo_record.ts")).parseRemote(origin) : null;
+  const source = queueOrigin ? (await import("../../../packages/control-plane/src/shipper/ship.ts")).runSource(aliveDir, opts.repoDir) : null;
   const originRepo = githubRepoFromUrl(origin), issueRefStarted = opts.started?.["issue_ref"];
   const workerEnv: NodeJS.ProcessEnv = { ...env }; withholdGithubTokens(workerEnv); delete workerEnv["LOKI_OPENED_PRS_FILE"]; /* a session, of a resumed run too, never adds a pull request to the ones this start follows */ // withholdGithubTokens mutates its argument: always a copy, never env itself
   for (const k of outer.outerOnlyEnv) delete workerEnv[k]; // only this process sends a trace: the worker, and so the checks it runs from the changed repository, never hold the collector's address or login
@@ -224,6 +229,7 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
   const { engine_note: _note, began_on_version: _began, ...carried } = opts.started ?? {}; // a resume carries the first start's data, never these two
   if (otherVersion) process.stderr.write(`loki: this run began on Loki ${otherVersion} and goes on with ${getVersion()}\n`);
   log.append(opts.resume ? "run.resumed" : "run.started", null, { ...carried, loki_version: getVersion(), ...(otherVersion ? { began_on_version: otherVersion } : {}), ...(unkept ? { engine_note: `this run uses the installed files, a kept copy could not be made (${unkept}): installing another version while it works would mix the two` } : {}), ...ranUnder(opts.repoDir, typeof startedProvider === "string" ? startedProvider : "claude", workerEnv, typeof opts.started?.["model"] === "string" ? opts.started["model"] : undefined), ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : ((b) => (b ? { start_branch: b } : {}))(currentBranch(opts.repoDir))), origin_repo: originRepo,
+    ...(queueOrigin ? { queue_repo: queueOrigin.key, queue_source: source } : {}),
     ...{ trace_id: opts.resume ? (traceIdOfLog(readEvents(log.path)) ?? traceIdFor(process.env, opts.runId)) : traceIdFor(process.env, opts.runId) }, // always: every run has a trace id, collector or not; a resume reads the first line's, never works it out again
     ...(opts.resume ? {} : { change_id: changeIdFor({ env, issueRef: typeof issueRefStarted === "string" ? issueRefStarted : null, originRepo, runId: opts.runId }) }), // A1 CHANGE GRAPH: the Change this run belongs to (run.started only; a resume keeps the first)
   });
@@ -555,10 +561,14 @@ function placeSpec(args: readonly string[], wt: string): string[] {
 async function runInManaged(o: { base: import("../commands/issues_run.ts").ManagedBase; args: string[]; capUsd: number; task: string; words: boolean; json: boolean; where: "checkout" | "mirror"; /** Start from the checkout's own commit, not from origin's default branch: the run opens no pull request, so it goes on from where the person is. */ fromHead?: boolean }): Promise<number> {
   const ir = await import("../commands/issues_run.ts"), say = (s: string): void => { (o.json ? process.stderr : process.stdout).write(`${s}\n`); };
   const fail = (why: string): number => { process.stderr.write(`loki: ${why}. Nothing was run.\n`); noteRefusal("other"); return 2; };
-  const step = await ir.takeStep({ record: o.base.record, repoDir: o.base.git, task: o.task, isIssue: !o.words && isIssueTask(o.task), noPr: o.args.includes("--no-pr"), fresh: o.args.includes("--fresh"), json: o.json, capUsd: o.capUsd, flags: o.args.filter((a) => ["--json", "--verbose", "--quiet"].includes(a)) }); // a stopped attempt goes on in its own worktree, before a new one is made
+  // takeStep itself reads the issue to distinguish it from a pull request.
+  const isIssue = !o.words && isIssueTask(o.task);
+  const issueIdentity = isIssue ? ir.managedIdentity(o.base) : null;
+  if (issueIdentity && !issueIdentity.ok) return fail(issueIdentity.error);
+  const step = await ir.takeStep({ record: o.base.record, repoDir: o.base.git, task: o.task, isIssue, noPr: o.args.includes("--no-pr"), fresh: o.args.includes("--fresh"), json: o.json, capUsd: o.capUsd, flags: o.args.filter((a) => ["--json", "--verbose", "--quiet"].includes(a)) }); // a stopped attempt goes on in its own worktree, before a new one is made
   if (typeof step === "number") return step;
   const st = ir.freshStart(o.base, o.fromHead === true); if (!st.ok) return fail(`could not refresh the run's base: ${st.error}`);
-  const idn = ir.managedIdentity(o.base); if (!idn.ok) return fail(idn.error); // the worktree must be able to commit: refused here, before the issue fetch or any spend
+  const idn = issueIdentity ?? ir.managedIdentity(o.base); if (!idn.ok) return fail(idn.error);
   const runId = ir.freshRunId();
   let made: { path: string; leftOut: number; note: string };
   try { made = ir.addManaged(o.base, runId, st.sha, { prep: true }); } catch (e) { return fail(`could not create the run's worktree: ${e instanceof Error ? e.message : String(e)}`); }
@@ -606,7 +616,7 @@ export async function goOnHere(named: string | undefined, o: { isolation?: strin
   let view = (): void => {}; const provider = String(started["provider"] ?? "claude"), model = String(started["model"] ?? "");
   const t0 = Date.now(); let outcome: Outcome | null = null;
   try {
-    const rc = await resume({ prepareAgent, supervise: async (s) => {
+    const rc = await resume({ prepareAgent, holds: () => rec?.holds() ?? true, supervise: async (s) => {
       view = liveView({ repoDir, eventsPath: path, provider, json: o.json, verbose: o.verbose }); const pr = s.pr;
       if (cap.source === "budget") s.env = { ...s.env, LOKI_E10_MAX_COST_USD: String(cap.usd) };
       s.env = { ...s.env, ...quoteOf(readEvents(path)) }; const many = o.json || o.quiet ? null : multiAgentLine(s.env); if (many) process.stdout.write(`${many}\n`);
@@ -649,7 +659,7 @@ async function sayEnd(o: { repoDir: string; runId: string; json: boolean; sinceM
   return exitCodeOf(outcome);
 }
 /** The pull request step of a run that holds its issue: asked once more first, so a run that was taken over opens nothing. */
-const heldPr = (pr: PrStep, rec: { holds(): boolean } | null): PrStep => async (p) => (rec && !rec.holds() ? { url: null, draft: false, existing: null, notProven: ["PR not opened: another run took this issue over"] } : pr(p));
+const heldPr = (pr: PrStep, rec: { holds(): boolean } | null): PrStep => async (p) => (rec && !rec.holds() ? { url: null, draft: false, existing: null, notProven: ["PR not opened: could not confirm ownership of this issue"] } : pr(p));
 /** What a person sees while a run works: the live console or line, the stage lines under --verbose, nothing under --json. Returns the stop. */
 function liveView(o: { repoDir: string; eventsPath: string; provider: string; json: boolean; verbose: boolean }): () => void {
   if (o.json) return () => {};

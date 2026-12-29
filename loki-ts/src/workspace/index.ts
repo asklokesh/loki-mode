@@ -122,7 +122,7 @@ export function infer(name: string, workspaces: Workspaces, out: (s: string) => 
   const entries = (ws.repos ?? []).filter((e) => typeof e.repo === "string");
   const roots = localRoots(entries);
   for (const e of entries) if (!roots[e.repo]) out(`workspace: ${e.repo}: no local checkout, skipped`);
-  const { proposed, evidence } = inferEdges(entries, roots);
+  const { proposed, evidence, review } = inferEdges(entries, roots);
   try { orderRepos({ repos: entries.map((e): RepoEntry => ({ repo: e.repo, after: proposed[e.repo]! })) }); }
   catch (err) { out(`workspace: ${name}: inferred edges are not usable: ${(err as Error).message}`); return 1; }
   out(`workspace ${name}: suggested edges (print-only; copy into loki.yaml)`);
@@ -130,6 +130,10 @@ export function infer(name: string, workspaces: Workspaces, out: (s: string) => 
     out(e.repo);
     out(`  after: [${proposed[e.repo]!.join(", ")}]`);
     for (const d of proposed[e.repo]!) { const w = evidence[`${e.repo}\u0000${d}`]; if (w) out(`    ${d}: ${w}`); }
+  }
+  if (review.length) {
+    out("\nSource imports to review. These do not change the order.");
+    for (const line of review) out("  " + line);
   }
   const leads = earlierClients(roots, proposed);
   if (leads.length) {

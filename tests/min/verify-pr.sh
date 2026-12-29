@@ -85,7 +85,8 @@ unset LOKI_VPR_IMAGE LOKI_VPR_MEMORY LOKI_VPR_CPUS LOKI_VPR_DISK LOKI_VPR_TIMEOU
 L() { bun --no-env-file --config=/dev/null "$ROOT/loki-ts/src/cli.ts" "$@"; }
 
 # ---- rules and helpers (the fixture prints PASS/FAIL lines) ----
-res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr.ts" "$ROOT" "$T/fx" 2>&1)"
+res="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/verify-pr.ts" "$ROOT" "$T/fx" 2>&1)"; rc=$?
+[ "$rc" = 0 ] || bad "the verify-pr fixture exited $rc"
 while IFS= read -r l; do case "$l" in "  PASS: "*) ok "${l#  PASS: }" ;; "  FAIL: "*) bad "${l#  FAIL: }" ;; esac; done <<< "$res"
 grep -qx 'VPR-DONE' <<< "$res" || { bad "the verify-pr fixture did not finish"; tail -15 <<< "$res" | sed 's/^/    | /'; }
 

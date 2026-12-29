@@ -1146,12 +1146,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           if (ws && snapshot) {
             // Use the same dependencies and step order as the statement. The final read below can
             // still add an edge. A changed order then holds the statement rather than reusing checks.
-            const phased = snapshot.some((m) => m.expanded);
-            if (phased) await readCalls(p.rec);
+            const orderedChecks = ws.config.integration?.compatibility || snapshot.some((m) => m.expanded);
+            if (orderedChecks) await readCalls(p.rec);
             const result = await verifyWorkspace(ws, snapshot, rg.programWorktreeRoot(p), runCheck, async (dir, source) => {
               const rows = await landDeps(dir, source, [], `workspace-${n}`);
               if (rows.some((r) => r.result !== "pass")) throw new Error("workspace dependency setup failed");
-            }, phased ? programOrder(p.rec).changed : []);
+            }, orderedChecks ? programOrder(p.rec).changed : []);
             wsRun = result.check;
             observed = { ...result.evidence, pull_requests: !o.noPr };
             p.rec.workspace_result = observed;
@@ -1468,7 +1468,8 @@ function programStatement(repoDir: string, p: R.Program, progId: string, goal: s
     return { name, title: co.stepWords(name, basename(repoDir)), origin: originSlug(at) ?? null, branch: r?.branch ?? "", base: r?.base_branch ?? null, head, label: label ?? "NOT_PROVEN", owners, proofs };
   });
   const interface_tests = rec.acceptance.filter((l) => l.state !== "dropped" && (l.needs ?? []).length > 0).map((l) => ({ line: l.id, needs: [...l.needs!], passed: lineProven(l) }));
-  const calls = (rec.calls ?? []).map((c) => ({ from: c.from, to: c.to, kind: c.kind, name: c.name, path: c.path, line: c.line }));
+  const calls = (rec.calls ?? []).map((c) => ({ from: c.from, to: c.to, kind: c.kind, name: c.name, path: c.path, line: c.line,
+    ...(c.http && { http: c.http }), ...(c.python && { python: c.python }), ...(c.incompleteFor && { incompleteFor: c.incompleteFor }) }));
   const workspace = rec.workspace && (!observed || observed.revision !== rec.workspace.revision)
     ? { name: rec.workspace.name, revision: rec.workspace.revision, members: [], observations: [], held: "the configured workspace checks have not completed" }
     : observed;

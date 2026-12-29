@@ -3,8 +3,8 @@
 // The order, the builds and the labels come from the program's signed composite statement (plan/driver.ts programStatement, util/composite_seal.ts), the
 // folders from the goal record. Every step is checked before the first one moves. When a step fails, those that moved are taken back. When a step stops with its new
 // build there (held for a person, or nobody knows), the steps before it stay: taken back, that build would run against an older one. The same command goes on later.
-import { createHash } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { createHash, createPublicKey, verify } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -16,33 +16,44 @@ import { sendShip } from "../trace/send.ts";
 import { PROGRAM_COMPOSITE_SCHEMA, compatibilityPath, programHolds, workspaceHold, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
 import { RECEIPT_SIGNER_BASENAME, repeatedName, signedRecordProblem } from "../util/receipt_signer.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
-import { productionPolicy, type TargetSpec } from "./targets.ts";
+import { productionPolicy, simpleRehearsal, loopbackRehearsal, type ReportKeys, type TargetSpec } from "./targets.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
-import { healthUrl } from "./after_deploy.ts";
+import { healthUrl, probeHealth } from "./after_deploy.ts";
+import type { CustomerCheck, CustomerSample } from "./journeys.ts";
 import { commitOf } from "./change.ts";
 import { programMergeTurn, type ProgramPull } from "./deliver.ts";
 import { ensureSub, recordDir, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import { inspectBuild, startPointerMatches, NEEDS, type Prepared, atSetup, busyReason, completed, goesBackTo, installedInRehearsal, linesFor, moveJournal, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, running, yesTo, type MoveEnd, type Place } from "./environments.ts";
-import { actOf, alive, appendShip, isMove, newShipId, nowOf, readShip, settled, shipFile, shipRecordDir, standings, type Environment, type ReadLine } from "./ledger.ts";
+import { actOf, alive, appendShip, effectBytes, isMove, newShipId, nowOf, personOf, privateReport, readShip, sessionProblem, settled, shipFile, shipRecordDir, standings, type Environment, type ReadLine } from "./ledger.ts";
 
 export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: MoveEnd | "refused" | "not reached" | "not there" /* a take-back found this build was not there */; say: string[] }
-export interface ProgramMove { ok: boolean; reconciliation?: Observation[]; program: string; move_id?: string; composite_sha256?: string; target: string; environment: Environment; order: string[]; moved: ProgramStepMove[]; rolled_back: ProgramStepMove[]; refused: string[]; rehearsal: boolean; /** the step whose new build is, or may be, there and was not accepted: the steps before it stay until a person decides */ waits: string | null }
+interface PhaseHealth {
+  environment: Environment; service: string; commit: string; deploy: string;
+  customer?: CustomerSample;
+  status: "healthy" | "FAILED_HEALTH"; http: number | null; at: string; attempts: number;
+}
+export interface ProgramMove { ok: boolean; phase_health?: PhaseHealth[]; reconciliation?: Observation[]; program: string; move_id?: string; composite_sha256?: string; target: string; environment: Environment; order: string[]; moved: ProgramStepMove[]; rolled_back: ProgramStepMove[]; refused: string[]; rehearsal: boolean; /** the step whose new build is, or may be, there and was not accepted: the steps before it stay until a person decides */ waits: string | null }
 interface Ask { program: string; composite_sha256?: string; require_workspace_digest?: boolean; target: string; environment: Environment; by: string }
 interface Phases {
+  ordinary: boolean;
   maxAge?: number;
   matchOperations?: boolean;
   expectedOperations?: string;
+  outcomePolicy?: { digest: string; keys: ReportKeys };
   previous?: ReadLine;
   complete?: boolean;
   observations?: Observation[];
+  health?: PhaseHealth[];
   path: NonNullable<ReturnType<typeof compatibilityPath>>;
   initial: Map<string, Place>;
   builds: Map<string, NonNullable<Place["phaseBuild"]>>;
 }
 interface Review { target: string; outcome?: string; inspected: Map<string, Prepared> }
-interface Walk { review?: Review; phases?: Phases; statement: ProgramComposite; currentButHeld?: true; merged?: { release: string; steps: ProgramStep[] }; digest?: string; dirs: Map<string, string>; places: Map<string, Place>; refused: string[]; rehearsal: boolean; /** the run that built each step, by the goal record */ runs: Map<string, string>; /** the trace of those runs: every act of the change stands in it */ trace: string | null; workspace?: { digest: string; hold: () => string | null } }
+interface Walk { checkouts?: string; review?: Review; phases?: Phases; statement: ProgramComposite; currentButHeld?: true; merged?: { release: string; steps: ProgramStep[]; customers: ReadonlyMap<string, CustomerCheck> }; digest?: string; dirs: Map<string, string>; places: Map<string, Place>; refused: string[]; rehearsal: boolean; /** the run that built each step, by the goal record */ runs: Map<string, string>; /** the trace of those runs: every act of the change stands in it */ trace: string | null; workspace?: { sequence?: Phases; digest: string; hold: () => string | null } }
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+// Merged steps carry the tested merge commits. Never index them in the original PR array.
+const programSteps = (walk: Walk) => walk.merged?.steps ?? walk.statement.steps;
 const words = (s: ProgramStep): string => s.title || s.name;
 
 /** The folder of a step: the home checkout for ".", the repository's contract step is the folder of that repository. */
@@ -190,14 +201,21 @@ export async function readProgramBuilds(home: string, a: Pick<Ask, "program" | "
         walk.currentButHeld = true;
         return no("workspace delivery needs a VERIFIED goal and joint checks: " + (issue || "rerun the goal with the current verification rules"));
       }
+      const workspace: NonNullable<Walk["workspace"]> = { digest: v.receiptSha256, hold: current };
       if (w.compatibility) {
         const path = compatibilityPath(w.members, w.compatibility.order);
         if (!path) return no("the signed deployment sequence could not be confirmed");
         // Keep every receiving deployment, including services that have no change of their own.
-        if (builds.size !== statement.steps.length) return no("each phased step needs a verification receipt for its exact commit");
-        walk.phases = { path, builds, initial: new Map([...roots].map(([key, dir]) => [key, programPlace(dir, env, walk)])) };
+        const ordinary = !w.members.some(m => m.expanded);
+        if (!ordinary && builds.size !== statement.steps.length)
+          return no("each phased step needs a verification receipt for its exact commit");
+        const sequence = { ordinary, path, builds, initial: new Map([...roots].map(([key, dir]) => [key, programPlace(dir, env, walk)])) };
+        // Expansion and retirement require a local rehearsal. A one-pass order
+        // also has tested intermediate states, but can have a hosted destination.
+        if (ordinary) workspace.sequence = sequence;
+        else walk.phases = sequence;
       }
-      walk.workspace = { digest: v.receiptSha256, hold: current };
+      walk.workspace = workspace;
     } catch { return no("the workspace checkouts could not be confirmed"); }
   }
   for (const s of statement.steps) {
@@ -221,6 +239,8 @@ export async function readProgramBuilds(home: string, a: Pick<Ask, "program" | "
  * The signed program remains about the PR tips. The separate signed record below covers the
  * merge commits, the checks actually repeated there and the exact artifacts served in this run. */
 export interface LocalHost {
+  /** Kept only in the local record folder, never in the release or Hub history. */
+  workerDirs?: readonly string[];
   observe(): Promise<ProgramPull[]>;
   snapshot(): string; // synchronous digest of pinned host refs, rules, approvals and worker records
 }
@@ -229,14 +249,9 @@ type LocalChecks = LocalHost & ({ resume: { release: string; stage: string } } |
   build(dir: string): Promise<{ command: string; exit: number; output: string; bytes: Uint8Array }>;
 });
 const sha256 = (v: string | Uint8Array) => createHash("sha256").update(v).digest("hex");
-const simpleRehearsal = (t: TargetSpec, phased = false) => t.provider === "rehearsal" &&
-  Object.keys(t).every(k => ["name", "provider", "environments", "url", "health_path"].includes(k) || (phased && k === "phase_effects"));
 const rehearsalTarget = (p: Place, name: string, phased = false): string | null => {
   const t = p.policy.targets.find((x) => x.name === name);
-  if (!t || !simpleRehearsal(t, phased) || t.health_path !== "/health" || !t.url ||
-      new Set(t.environments).size !== 3 || Object.keys(t.url).length !== 3 ||
-      !t.environments.every((e) => /^http:\/\/127\.0\.0\.1:[0-9]+\/[a-zA-Z0-9_/-]+$/.test(t.url?.[e] ?? ""))) return null;
-  return yesTo(t).setup;
+  return loopbackRehearsal(t, phased) ? yesTo(t).setup : null;
 };
 const rehearsalChanged = (s: ProgramStep) => `${words(s)}: the local deployment or its signed record changed. Reconcile this rehearsal before moving the program.`;
 
@@ -256,6 +271,13 @@ function stagedOnce(home: string, a: Pick<Ask, "target" | "program">, walk: Walk
 }
 
 export async function verifyMergedRehearsal(home: string, ask: Pick<Ask, "program" | "composite_sha256" | "target">, local: LocalChecks, env: NodeJS.ProcessEnv) {
+  const result = await mergedEvidence(home, ask, local, env);
+  if (result.ok && "watching" in result) throw new Error("Unexpected monitoring handoff.");
+  return result;
+}
+
+type LocalMonitor = LocalHost & { monitor: string; current(): boolean };
+async function mergedEvidence(home: string, ask: Pick<Ask, "program" | "composite_sha256" | "target">, local: LocalChecks | LocalMonitor, env: NodeJS.ProcessEnv) {
   const { verifyWorkspace } = await import("../plan/integrate.ts"), { workspaceOf } = await import("../plan/orders.ts");
   const { signDeployRecord } = await import("../util/receipt_signer.ts");
   const no = (why: string) => ({ ok: false as const, why });
@@ -268,13 +290,22 @@ export async function verifyMergedRehearsal(home: string, ask: Pick<Ask, "progra
   if (walk.phases) return no("A phased release needs a fresh verified head and a separate merge decision for retirement.");
   if (!ws || !w.proof || !source.steps.every((s) => w.members.some((m) => m.key === s.name && w.proof!.essential.includes(m.id))))
     return no("The joint assertion must cover every changed service.");
+  const original = walk.workspace.hold;
   const snapshot = local.snapshot(), pulls = await local.observe();
   const turn = programMergeTurn(walk, digest, walk.workspace.hold(), pulls);
   if (turn.kind !== "complete") return no(turn.kind === "held" ? turn.why : "Every verified pull request must merge first.");
   if (!/^[a-f0-9]{64}$/.test(snapshot) || !pulls.every((p) => isAbsolute(p.origin))) return no("The host is not a pinned local fixture.");
   const steps = source.steps.map((s, i) => ({ ...s, head: turn.commits[i]! }));
+  const { approvedCustomer } = await import("./merge_policy.ts");
+  const customers = new Map<string, CustomerCheck>();
   for (const [i, step] of steps.entries()) {
     const dir = walk.dirs.get(step.name)!, p = pulls[i]!;
+    const record = p.records[0]!, worker = local.workerDirs?.[i];
+    if (!worker || !isAbsolute(worker) || !record.customer_base || record.customer_base !== p.parents[0])
+      return no("The original worker and approved customer base are required.");
+    const proof = approvedCustomer(worker, record.customer_base, p.head!, record.customer_pin, env);
+    if (proof.why) return no(proof.why);
+    if (proof.observe) customers.set(step.name, proof.observe);
     if (safeGit(dir, ["rev-list", "--parents", "-n1", step.head]).trim() !== [step.head, ...p.parents].join(" ") ||
         safeGit(dir, ["rev-parse", step.head + "^{tree}", p.head! + "^{tree}"]).trim() !== p.tree + "\n" + p.tree)
       return no("The local merge parents or files differ from the observed pull request.");
@@ -285,7 +316,7 @@ export async function verifyMergedRehearsal(home: string, ask: Pick<Ask, "progra
   if (targets.includes(null)) return no("Only loopback rehearsal targets without external integrations are supported.");
   const fresh = () => {
     try {
-      return !walk.workspace!.hold() && local.snapshot() === snapshot && steps.every((s, i) => {
+      return !original() && (!("monitor" in local) || local.current()) && local.snapshot() === snapshot && steps.every((s, i) => {
         const dir = walk.dirs.get(s.name)!;
         return commitOf(dir, "refs/heads/" + s.base) === s.head && rehearsalTarget(placeOf(dir, env), a.target) === targets[i];
       });
@@ -301,10 +332,11 @@ export async function verifyMergedRehearsal(home: string, ask: Pick<Ask, "progra
   };
   let evidence: import("../util/composite_seal.ts").WorkspaceEvidence;
   let recovered: Record<string, unknown> | undefined;
-  if ("resume" in local) {
+  if ("resume" in local || "monitor" in local) {
+    const id = "monitor" in local ? local.monitor : local.resume.release;
     try {
-      const raw = literal(local.resume.release, ".json"), doc = JSON.parse(raw.toString("utf8"));
-      if (sha256(raw) !== local.resume.release || signedRecordProblem(doc, "merged rehearsal")) return no("The saved release signature or digest changed.");
+      const raw = literal(id, ".json"), doc = JSON.parse(raw.toString("utf8"));
+      if (sha256(raw) !== id || signedRecordProblem(doc, "merged rehearsal")) return no("The saved release signature or digest changed.");
       evidence = doc.joint;
       if (workspaceHold(evidence) || evidence.name !== w.name || evidence.revision !== w.revision || !isDeepStrictEqual(evidence.proof, w.proof) ||
           !isDeepStrictEqual(evidence.members, members.map(({ dir: _, ...m }) => m))) return no("These joint checks belong to different commits.");
@@ -323,7 +355,7 @@ export async function verifyMergedRehearsal(home: string, ask: Pick<Ask, "progra
       const id = sha256(test.bytes);
       writeAtomic(join(root, id + ".mjs"), Buffer.from(test.bytes));
       built.set(s.name, { sha256: id, command: test.command, output_sha256: sha256(test.output) });
-    });
+    }, steps.map(s => s.name));
     if (joint.check?.exitCode !== 0 || joint.evidence.held || built.size !== steps.length || !fresh())
       return no(joint.evidence.held || "The merged checks, builds and current host could not be confirmed.");
     evidence = joint.evidence;
@@ -331,6 +363,13 @@ export async function verifyMergedRehearsal(home: string, ask: Pick<Ask, "progra
   if (evidence.command_sha256 !== w.command_sha256 || !isDeepStrictEqual(evidence.compatibility, w.compatibility) ||
       !isDeepStrictEqual(evidence.proof, w.proof)) return no("The merged checks differ from the signed workspace policy.");
 
+  // A PR's head and its merge can have identical files and different parents.
+  // Only the jointly tested merge commits can authorize these transitions.
+  // A single changed member has no intermediate combination. The joint
+  // proof already names the base and final states needed for its live check.
+  const order = evidence.compatibility?.order ?? (customers.size && steps.length === 1 ? [steps[0]!.name] : null);
+  const path = order && compatibilityPath(evidence.members, order);
+  if ((w.compatibility || customers.size) && !path) return no("The merged release needs its own complete compatibility checks.");
   const artifacts = steps.map((s, i) => {
     const p = pulls[i]!, proof = source.steps[i]!.proofs[0]!;
     const original = JSON.parse(readFileSync(join(home, ".loki", "milestones", a.program + ".composite", proof.receipt), "utf8"));
@@ -339,16 +378,32 @@ export async function verifyMergedRehearsal(home: string, ask: Pick<Ask, "progra
       receipt_sha256: original.receipt_sha256 as string, original_head: original.head_sha as string, ...built.get(s.name)! };
   });
   if (artifacts.some((x) => !/^[a-f0-9]{64}$/.test(x.receipt_sha256))) return no("Missing engine receipt digest.");
+  // Local worker paths must stay private. The release signs their digest so a
+  // restarted observer can authenticate the lookup before using any path.
+  const locations = local.workerDirs && (!recovered || recovered["workers_sha256"] !== undefined)
+    ? JSON.stringify(pulls.map((p, i) => ({ pin: p.pin, dir: local.workerDirs![i] }))) : null;
   const body = { schema: "loki.merged-rehearsal/1", at: recovered?.["at"] ?? new Date().toISOString(), composite_sha256: digest,
-    host_sha256: snapshot, target: a.target, artifacts, rollback_order: source.rollback_order, joint: evidence };
+    host_sha256: snapshot, ...(locations ? { workers_sha256: sha256(locations) } : {}), target: a.target, artifacts, rollback_order: source.rollback_order, joint: evidence };
   const signed = recovered ?? signDeployRecord(body);
   if (!signed) return no("The merged rehearsal could not be signed.");
   if (recovered && !isDeepStrictEqual(recovered, { ...body, signature: recovered["signature"] }))
     return no("The saved release names a different host, order, receipt, artifact or destination.");
   const bytes = JSON.stringify(signed), release = sha256(bytes), file = join(root, release + ".json");
-  if (!recovered) writeAtomic(file, bytes);
+  if (!recovered) {
+    if (locations) writeAtomic(join(root, release + ".workers"), locations);
+    writeAtomic(file, bytes);
+  }
   const bind = (current: Walk) => {
-    current.merged = { release, steps };
+    if (current.workspace && path && !current.workspace.sequence && steps.length === 1) {
+      current.workspace.sequence = { ordinary: true, path, builds: new Map(),
+        initial: new Map(members.map(m => [m.key, programPlace(m.dir, env, current)])) };
+    }
+    const sequence = current.workspace?.sequence;
+    if (sequence && path) {
+      sequence.path = path;
+      sequence.builds = new Map(artifacts.map(x => [x.name, { commit: x.commit, run: x.run, receipt_sha256: x.receipt_sha256 }]));
+    }
+    current.merged = { release, steps, customers };
     for (const x of artifacts) current.places.get(x.name)!.merged = { release_sha256: release, artifact_sha256: x.sha256,
       commit: x.commit, pr_head: x.pr_head, receipt_sha256: x.receipt_sha256, run: x.run };
   };
@@ -367,6 +422,12 @@ export async function verifyMergedRehearsal(home: string, ask: Pick<Ask, "progra
   };
   const issue = holds();
   if (issue) return no(issue);
+  if ("monitor" in local) {
+    // This path never returns a deployment handle or consumes a staging grant.
+    bind(walk);
+    walk.workspace.hold = holds;
+    return { ok: true as const, watching: walk };
+  }
   const move = async (request: Ask & { reason?: string }): Promise<ProgramMove> => {
     const current = await readProgramBuilds(home, request, env);
     const refuse = (why: string) => { current.refused.push(why); return result(request, current, { ok: false }); };
@@ -390,7 +451,7 @@ const stepMove = (s: ProgramStep, walk: Walk, end: ProgramStepMove["end"], r: { 
   ({ step: s.name, repo_dir: walk.dirs.get(s.name) ?? "", commit: s.head, ship_id: r.id ?? null, end, say: r.say ?? [] });
 
 function result(a: Ask, walk: Walk, parts: Partial<ProgramMove> & { ok: boolean }): ProgramMove {
-  return { program: a.program, ...(walk.phases?.observations ? { reconciliation: walk.phases.observations } : {}), ...(walk.workspace ? { composite_sha256: walk.workspace.digest } : {}), target: a.target, environment: a.environment, order: walk.statement?.steps.map((s) => s.name) ?? [], moved: [], rolled_back: [], refused: walk.refused, rehearsal: walk.rehearsal, waits: null, ...parts };
+  return { program: a.program, ...(walk.phases?.health ? { phase_health: walk.phases.health } : {}), ...(walk.phases?.observations ? { reconciliation: walk.phases.observations } : {}), ...(walk.digest ? { composite_sha256: walk.digest } : {}), target: a.target, environment: a.environment, order: walk.statement?.steps.map((s) => s.name) ?? [], moved: [], rolled_back: [], refused: walk.refused, rehearsal: walk.rehearsal, waits: null, ...parts };
 }
 
 /** The folder of a step read again, as the move finds it, with what the move belongs to: this goal, the run that built the step, and the trace of the goal. */
@@ -399,10 +460,11 @@ const placeIn = (s: ProgramStep, a: Ask, walk: Walk, env: NodeJS.ProcessEnv): Pl
   ({ ...placeOf(walk.dirs.get(s.name)!, env), ...(walk.merged ? { merged: walk.places.get(s.name)!.merged! } : {}), act: { goal: a.program, work: `program-${a.program}`, ...(walk.runs.has(s.name) ? { run: walk.runs.get(s.name)! } : {}), trace_id: actOfProgram(a, walk, env).trace_id } });
 const actOfProgram = (a: Ask, walk: Walk, env: NodeJS.ProcessEnv): ReturnType<typeof actOf> => actOf([], null, env, { goal: a.program, work: `program-${a.program}`, run: `prog-${a.program}`, trace_id: walk.trace });
 
+interface MonitorRecovery { id: string; current: (lines: ReadLine[]) => boolean }
 interface ParentMove { id: string; owned: () => boolean }
 /** The one move of the program in the ship record of the home repository: written before the first step, again after each one, and when it ended, so a move that is
  *  cut off leaves how far it got. busy: another move of the same place is running, and nothing was written. */
-function begin(home: string, a: Ask, walk: Walk, order: string[], reverse: boolean, env: NodeJS.ProcessEnv): { busy: string } | (ParentMove & { busy: null; write: (m: ProgramMove, going: boolean) => ProgramMove | null; done: (m: ProgramMove) => Promise<ProgramMove> }) {
+function begin(home: string, a: Ask, walk: Walk, order: string[], reverse: boolean, env: NodeJS.ProcessEnv, monitor?: MonitorRecovery): { busy: string } | (ParentMove & { busy: null; write: (m: ProgramMove, going: boolean) => ProgramMove | null; done: (m: ProgramMove) => Promise<ProgramMove> }) {
   const p = placeOf(home, env), id = newShipId(p.now());
   const row = (x: ProgramStepMove): { step: string; ship: string | null; end: string } => ({ step: x.step, ship: x.ship_id, end: x.end });
   // The coordinator can be a third repository. Each child must still belong to the exact
@@ -417,13 +479,15 @@ function begin(home: string, a: Ask, walk: Walk, order: string[], reverse: boole
   const write = (m: ProgramMove, going: boolean): ProgramMove | null => {
     if (written.length && !owned()) return { ...m, ok: false, move_id: id, refused: [...m.refused, REHEARSAL_CHANGED] };
     const saved = appendShip(p.recordDir, { id, kind: "program", at: p.now().toISOString(), target: a.target, environment: a.environment, commit: null, by: a.by,
-      data: { program: a.program, ...(walk.merged ? { release_sha256: walk.merged.release } : {}), ...(walk.workspace ? { composite_sha256: walk.workspace.digest } : m.rehearsal && !reverse && a.environment === "preview" ? { preview_sha256: walk.digest } : {}), ...(walk.phases?.maxAge ? { observations: walk.phases.observations ?? [] } : {}), order: m.order, moved: m.moved.map(row), rolled_back: m.rolled_back.map(row), reverse, rehearsal: m.rehearsal, ok: m.ok, waits: m.waits, ...(going ? { end: "started", pid: process.pid } : {}), ...actOfProgram(a, walk, env) } });
+      data: { program: a.program, ...(walk.merged ? { release_sha256: walk.merged.release } : {}), composite_sha256: walk.digest, ...(walk.checkouts ? { checkouts_sha256: walk.checkouts } : {}), ...(walk.phases?.maxAge ? { observations: walk.phases.observations ?? [] } : {}), ...(monitor ? { monitor: monitor.id } : {}), ...(m.phase_health ? { phase_health: m.phase_health.slice() } : {}), order: m.order, moved: m.moved.map(row), rolled_back: m.rolled_back.map(row), reverse, rehearsal: m.rehearsal, ok: m.ok, waits: m.waits, ...(going ? { end: "started", pid: process.pid } : {}), ...actOfProgram(a, walk, env) } });
     if (walk.rehearsal) written.push({ ...saved, trusted: true });
     return null;
   };
   const other = withGate(`${shipFile(p.recordDir)}.gate`, () => {
     const latest = moveJournal(p.recordDir, a.target, walk.rehearsal);
-    if (!latest) return REHEARSAL_CHANGED;
+    if (!latest || (monitor && !monitor.current(latest))) return REHEARSAL_CHANGED;
+    const changed = checkoutHold(latest, a, walk);
+    if (changed) return changed;
     const now = running(latest, a.target, a.environment);
     if (now) return busyReason(now);
     // Another coordinator could have finished between the preflight and this lock.
@@ -454,9 +518,21 @@ function begin(home: string, a: Ask, walk: Walk, order: string[], reverse: boole
 const repoOf = (s: ProgramStep): string => { const r = contractOf(s.name) ?? s.name; return r === "home" ? HOME_REPO : r; };
 
 /** Calling a mixed rollout a rehearsal could hide real deployments. Check every step before moving any of them. */
-function checkMode(a: Ask, walk: Walk): void {
+function checkMode(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv): void {
   const targets = [...walk.places.values()].flatMap((p) => p.policy.targets.filter((t) => t.name === a.target));
   walk.rehearsal = targets.length > 0 && targets.every((t) => t.provider === "rehearsal");
+  if (!walk.workspace && !walk.refused.length) {
+    try {
+      walk.checkouts = checkoutDigest(walk);
+      const changed = checkoutHold(readShip(programRecord(home, env, walk)), a, walk);
+      if (changed) walk.refused.push(changed);
+    } catch { walk.refused.push("The program checkouts could not be confirmed."); }
+  }
+  if (walk.rehearsal && walk.workspace?.sequence) {
+    walk.phases = walk.workspace.sequence;
+    if (walk.phases.builds.size !== walk.statement.steps.length)
+      walk.refused.push("Each compatibility step needs a verification receipt for its exact commit.");
+  }
   if (!walk.phases && targets.some(t => t.phase_effects)) walk.refused.push("Application observations require a signed phased rehearsal.");
   if (walk.phases) {
     const places = [...walk.phases.initial.values()];
@@ -467,11 +543,19 @@ function checkMode(a: Ask, walk: Walk): void {
         walk.phases.maxAge = declared[0].max_age_s;
         walk.phases.matchOperations = declared[0].match_operations === true;
         walk.phases.expectedOperations = declared[0].expected_operations_sha256;
+        const { expected_outcomes_sha256: digest, report_keys: keys } = declared[0];
+        if (digest !== undefined || keys !== undefined) {
+          if (!digest || !keys || !walk.phases.matchOperations || !walk.phases.expectedOperations || keys.sender === keys.receiver)
+            walk.refused.push("Signed outcomes require two distinct reporting keys and both intake digests.");
+          else walk.phases.outcomePolicy = { digest, keys };
+        }
       }
     }
-    if (!walk.rehearsal || a.environment === "production" || !walk.workspace || walk.workspace.digest !== a.composite_sha256 ||
+    if (!walk.rehearsal || (a.environment === "production" && (!walk.phases.ordinary || declared.some(Boolean))) || !walk.workspace || walk.workspace.digest !== a.composite_sha256 ||
         places.some((p) => !rehearsalTarget(p, a.target, true) || p.env["LOKI_TRACE_ENDPOINT"] || p.env["LOKI_OTEL_ENDPOINT"]))
-      walk.refused.push("Phased delivery requires the reviewed workspace digest and local rehearsal targets for preview or staging only.");
+      walk.refused.push(walk.phases.ordinary && !declared.some(Boolean)
+        ? "Review the workspace digest and configure a distinct local rehearsal target for every service, including unchanged receivers."
+        : "Phased delivery requires the reviewed workspace digest and local rehearsal targets for preview or staging only.");
     else {
       // A shared health URL could make one service answer for a different build.
       const probes = new Set<string>();
@@ -500,62 +584,38 @@ function heldAt(p: Place, a: Ask) {
 /** The application, under the operator's control, reports an observation after a whole
  * local move. This never runs a check or grants a service any authority. */
 interface Observation {
+  outcome_pinned?: true; reports_verified?: true;
   environment: Environment; file: string; receiver_file?: string; expected_operations_sha256?: string; source: "operator_report" | "operation_pair"; state: "waiting" | "outstanding" | "observed_clear"; reason: string;
   move_id?: string; boundary_sha256?: string; not_before?: string; max_age_s: number;
   sha256?: string; generation?: number; observed_at?: string;
   totals?: Record<"expected" | "settled" | "pending" | "failed" | "duplicate" | "unknown", number>;
 }
-const EFFECT_BYTES = 4096, PAIR_BYTES = 65536;
+const PAIR_BYTES = 65536, SIGNED_RECEIVER_BYTES = 131072;
 const EFFECT_KEYS = ["expected", "settled", "pending", "failed", "duplicate", "unknown"] as const;
 const REPORT_FIELDS = ["version", "boundary_sha256", "observed_at", "generation", "complete"];
 const OBSERVATION_KEYS = new Set([...REPORT_FIELDS, ...EFFECT_KEYS]);
 const PAIR_KEYS = new Set([...REPORT_FIELDS, "role", "operations"]);
+const SIGNED_KEYS = new Set([...PAIR_KEYS, "signature"]);
 
-/** No mkdir, lock, symlink traversal or blocking on a pipe during local review.
- * The path comes only from recordDir(repoId(home)) and a checked destination. */
-function effectBytes(root: string, relativeFile: string, limit = EFFECT_BYTES): Buffer {
-  const path = join(root, relativeFile);
-  const invalid = () => new Error("unsafe observation file");
-  if (typeof process.getuid !== "function" || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) throw invalid();
-  const uid = process.getuid();
-  let d = root;
-  for (const part of dirname(relativeFile).split("/")) {
-    if (!part || part === ".." || part === ".") throw invalid();
-    d = join(d, part);
-    const s = lstatSync(d);
-    if (!s.isDirectory() || s.uid !== uid || s.mode & 0o022) throw invalid();
-  }
-  return privateReport(path, limit);
-}
-
-function privateReport(path: string, limit: number): Buffer {
-  const invalid = () => new Error("unsafe observation file");
-  if (typeof process.getuid !== "function" || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) throw invalid();
-  const uid = process.getuid();
-  const entry = lstatSync(path);
-  if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== uid || entry.mode & 0o077 || entry.size > limit) throw invalid();
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const same = (s: typeof entry) => s.dev === entry.dev && s.ino === entry.ino && s.size === entry.size &&
-      s.ctimeMs === entry.ctimeMs && s.mtimeMs === entry.mtimeMs && s.nlink === 1 && s.isFile();
-    if (!same(fstatSync(fd))) throw invalid();
-    const b = Buffer.alloc(entry.size + 1), n = readSync(fd, b, 0, b.length, 0);
-    if (n !== entry.size || !same(fstatSync(fd)) || !same(lstatSync(path))) throw invalid();
-    return b.subarray(0, n);
-  } finally { closeSync(fd); }
-}
-
-// Only compare opaque IDs. Never include an input row in a reason, signed move or CLI response.
-function operationSet(sent: unknown): Set<string> | undefined {
+// Keep raw rows out of reasons, signed moves and API responses. A null result
+// denotes the original identity-only contract, never a wildcard in version 2.
+const digestField = (s: unknown): s is string => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
+function operationSet(sent: unknown, outcomes: boolean): Map<string, string | null> | undefined {
   if (!Array.isArray(sent) || !sent.length || sent.length > 256) return;
-  const expected = new Set<string>();
-  for (const id of sent) {
-    if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) || expected.has(id)) return;
-    expected.add(id);
+  const expected = new Map<string, string | null>();
+  for (const row of sent) {
+    if (outcomes && (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).length !== 2 ||
+        !digestField(row.outcome_sha256))) return;
+    const id = outcomes ? row.id : row;
+    if (!digestField(id) || expected.has(id)) return;
+    expected.set(id, outcomes ? row.outcome_sha256 : null);
   }
   return expected;
 }
-const operationDigest = (ids: Set<string>): string => sha256([...ids].sort().join("\n") + "\n");
+function operationDigest(expected: Map<string, string | null>, outcomes = false): string {
+  const ids = [...expected.keys()].sort();
+  return sha256(ids.map(id => outcomes ? id + " " + expected.get(id) : id).join("\n") + "\n");
+}
 
 /** Derive a fixed cohort from an intake export before either service supplies its report. */
 export function intakeExpectation(file: string) {
@@ -564,50 +624,70 @@ export function intakeExpectation(file: string) {
     if (realpathSync(path) !== path) return null;
     const text = new TextDecoder("utf-8", { fatal: true }).decode(privateReport(path, PAIR_BYTES));
     const v = JSON.parse(text);
-    if (repeatedName(text) !== null || v?.version !== 1 || v.role !== "intake" || v.complete !== true || Object.keys(v).length !== 4) return null;
-    const ids = operationSet(v.operations);
-    return ids ? { authorized: false, count: ids.size, expected_operations_sha256: operationDigest(ids) } : null;
+    if (repeatedName(text) !== null || (v?.version !== 1 && v?.version !== 2) || v.role !== "intake" || v.complete !== true || Object.keys(v).length !== 4) return null;
+    const ids = operationSet(v.operations, v.version === 2);
+    return ids ? { authorized: false, count: ids.size, expected_operations_sha256: operationDigest(ids),
+      ...(v.version === 2 ? { expected_outcomes_sha256: operationDigest(ids, true) } : {}) } : null;
   } catch { return null; }
 }
 
-function matchEffects(expected: Set<string>, received: unknown): Observation["totals"] {
+function matchEffects(expected: Map<string, string | null>, received: unknown): Observation["totals"] {
   if (!Array.isArray(received) || received.length > 512) return;
   type State = "settled" | "pending" | "failed" | "unknown" | "duplicate";
   const effects = new Map<string, State>();
   for (const row of received) {
-    if (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).length !== 2 ||
+    if (!row || typeof row !== "object" || Array.isArray(row) ||
         !Object.hasOwn(row, "id") || !Object.hasOwn(row, "status") || !expected.has(row.id) ||
         !["settled", "pending", "failed", "unknown"].includes(row.status)) return;
-    effects.set(row.id, effects.has(row.id) ? "duplicate" : row.status);
+    const result = expected.get(row.id);
+    const needsResult = result !== null && row.status === "settled";
+    if (Object.keys(row).length !== (needsResult ? 3 : 2) || (needsResult && !digestField(row.outcome_sha256))) return;
+    const status = needsResult && row.outcome_sha256 !== result ? "failed" : row.status;
+    effects.set(row.id, effects.has(row.id) ? "duplicate" : status);
   }
   const counts = { expected: expected.size, settled: 0, pending: 0, failed: 0, duplicate: 0, unknown: 0 };
-  for (const id of expected) counts[effects.get(id) ?? "unknown"]++;
+  for (const id of expected.keys()) counts[effects.get(id) ?? "unknown"]++;
   return counts;
 }
 
-function readEffects(root: string, bound: Observation, journal: readonly ReadLine[]): Observation {
+// Only called after exact field and row validation. The signed message fixes
+// the role, rollout, freshness, completeness and ordered operation contents.
+function signedOutcome(report: { role: string; boundary_sha256: string; generation: number; observed_at: string; complete: boolean;
+    operations: { id: string; status?: string; outcome_sha256?: string }[]; signature: unknown }, publicHex: string): boolean {
+  if (!digestField(publicHex) || typeof report.signature !== "string" || !/^[a-f0-9]{128}$/.test(report.signature)) return false;
+  const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(publicHex, "hex").toString("base64url") }, format: "jwk" });
+  const inputs = report.operations.map(op => [op.id, op.status ?? null, op.outcome_sha256 ?? null]);
+  const message = JSON.stringify(["loki-outcomes-v2", report.role, report.boundary_sha256, report.generation, report.observed_at, report.complete, inputs]);
+  return verify(null, Buffer.from(message), key, Buffer.from(report.signature, "hex"));
+}
+
+function readEffects(root: string, bound: Observation, journal: readonly ReadLine[], policy: Phases["outcomePolicy"]): Observation {
   const { environment, file, receiver_file, max_age_s, boundary_sha256, not_before, source } = bound;
   const paired = source === "operation_pair";
   const pin = bound.expected_operations_sha256;
-  const b = { environment, file, ...(paired ? { receiver_file } : {}), ...(pin ? { expected_operations_sha256: pin } : {}), max_age_s, move_id: bound.move_id, boundary_sha256, not_before, source, state: "waiting" as const };
+  const b = { environment, file, ...(paired ? { receiver_file } : {}), ...(pin ? { expected_operations_sha256: pin } : {}),
+    ...(policy ? { outcome_pinned: true as const } : {}), max_age_s, move_id: bound.move_id, boundary_sha256, not_before, source, state: "waiting" as const };
   const invalid = { ...b, reason: paired ? "Check the two reports for this rollout. Use unique sender IDs, only expected receiver IDs and the same generation." :
     "The application observation is invalid or incomplete. Report all expected effects exactly once." };
-  if (!not_before || !boundary_sha256 || !Number.isFinite(Date.parse(not_before))) return invalid;
+  if (!not_before || !boundary_sha256 || !Number.isFinite(Date.parse(not_before)) ||
+      !!policy !== !!bound.outcome_pinned || (policy && (!pin || !paired))) return invalid;
+  const receiverLimit = policy ? SIGNED_RECEIVER_BYTES : PAIR_BYTES;
   let bytes: Buffer, receiver: Buffer | undefined;
   try {
     if (paired) {
       if (!receiver_file) return invalid;
       bytes = effectBytes(root, file, PAIR_BYTES);
-      receiver = effectBytes(root, receiver_file, PAIR_BYTES);
+      receiver = effectBytes(root, receiver_file, receiverLimit);
       // The snapshots can be replaced independently. Require a stable pair before admission.
-      if (!bytes.equals(effectBytes(root, file, PAIR_BYTES)) || !receiver.equals(effectBytes(root, receiver_file, PAIR_BYTES))) return invalid;
+      if (!bytes.equals(effectBytes(root, file, PAIR_BYTES)) || !receiver.equals(effectBytes(root, receiver_file, receiverLimit))) return invalid;
     } else bytes = effectBytes(root, file);
   } catch {
-    return { ...b, reason: paired ? "Supply both private sender and receiver reports for this move (at most 65536 bytes each)." :
+    return { ...b, reason: policy ? "Supply private signed reports for this move (sender up to 65536 bytes, receiver up to 131072 bytes)." :
+      paired ? "Supply both private sender and receiver reports for this move (at most 65536 bytes each)." :
       "Supply the application's private, regular observation file for this boundary (at most 4096 bytes)." };
   }
   try {
-    const keys = paired ? PAIR_KEYS : OBSERVATION_KEYS;
+    const keys = policy ? SIGNED_KEYS : paired ? PAIR_KEYS : OBSERVATION_KEYS;
     const reports = receiver ? [bytes, receiver] : [bytes];
     const parsed = [];
     const now = Date.now();
@@ -616,7 +696,7 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
       const text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
       const v = JSON.parse(text);
       if (!v || typeof v !== "object" || repeatedName(text) !== null || Object.keys(v).length !== keys.size || Object.keys(v).some(k => !keys.has(k)) ||
-          v.version !== 1 || v.complete !== true || typeof v.observed_at !== "string" || !Number.isSafeInteger(v.generation) || v.generation < 1) return invalid;
+          v.version !== (policy ? 2 : 1) || v.complete !== true || typeof v.observed_at !== "string" || !Number.isSafeInteger(v.generation) || v.generation < 1) return invalid;
       if (v.boundary_sha256 !== boundary_sha256)
         return { ...b, reason: "This observation covers a different rollout. Observe this boundary again." };
       const at = Date.parse(v.observed_at);
@@ -630,12 +710,18 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
     if (paired) {
       if (v.role !== "sender" || other.role !== "receiver" || other.generation !== v.generation) return invalid;
       if (!Array.isArray(v.operations) || !v.operations.length) return { ...b, reason: "Report at least one expected operation before moving forward." };
-      const ids = operationSet(v.operations);
+      const ids = operationSet(v.operations, !!policy);
       if (!ids) return invalid;
       if (pin !== undefined && operationDigest(ids) !== pin)
         return { ...b, reason: "The sender report differs from the operations fixed before rollout. Check for omitted or unexpected orders." };
       totals = matchEffects(ids, other.operations);
       if (!totals) return invalid;
+      if (policy) {
+        if (!signedOutcome(v, policy.keys.sender) || !signedOutcome(other, policy.keys.receiver))
+          return { ...b, reason: "Both reports must be signed by their configured sources for this move." };
+        if (operationDigest(ids, true) !== policy.digest)
+          return { ...b, reason: "The sender report differs from the results fixed before rollout." };
+      }
     } else {
       if (EFFECT_KEYS.some(k => !Number.isSafeInteger(v[k]) || v[k] < 0) ||
           v.expected !== v.settled + v.pending + v.failed + v.duplicate + v.unknown) return invalid;
@@ -644,13 +730,14 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
     const digest = receiver ? sha256(JSON.stringify(["operation_pair", sha256(bytes), sha256(receiver)])) : sha256(bytes);
     for (const l of journal) {
       const prior = l.data["observations"];
-      if (l.kind === "program" && l.trusted && Array.isArray(prior) && prior.some(o => o?.boundary_sha256 === b.boundary_sha256 &&
+      if ((l.kind === "program" || l.kind === "program_check") && l.trusted && Array.isArray(prior) && prior.some(o => o?.boundary_sha256 === b.boundary_sha256 &&
           (o.generation > v.generation || (o.generation === v.generation && o.sha256 !== digest))))
         return { ...b, reason: "A different or newer observation was already used. Increase the generation after a fresh check." };
     }
     const clear = totals.settled === totals.expected;
-    const success = paired ? "Each expected operation has one settled effect in the receiver report." : "The operator's application reported all expected effects settled.";
-    return { ...b, sha256: digest, generation: v.generation, observed_at: new Date(oldest).toISOString(), totals,
+    const success = policy ? "Both signatures verified. Each expected operation has one settled result matching intake." :
+      paired ? "Each expected operation has one settled effect in the receiver report." : "The operator's application reported all expected effects settled.";
+    return { ...b, ...(policy ? { reports_verified: true as const } : {}), sha256: digest, generation: v.generation, observed_at: new Date(oldest).toISOString(), totals,
       state: clear ? "observed_clear" : "outstanding", reason: clear ? success :
         "Reconcile outstanding effects with the receiver and observe again. No message was retried." };
   } catch { return invalid; }
@@ -662,7 +749,9 @@ function effectsAt(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, jus
   const root = resolve(env.HOME || homedir()), max_age_s = walk.phases!.maxAge!;
   const paired = walk.phases!.matchOperations;
   const pin = walk.phases!.expectedOperations;
-  const waiting: Observation = { environment: a.environment, file: "", ...(pin ? { expected_operations_sha256: pin } : {}), max_age_s, source: paired ? "operation_pair" : "operator_report", state: "waiting",
+  const policy = walk.phases!.outcomePolicy;
+  const waiting: Observation = { environment: a.environment, file: "", ...(pin ? { expected_operations_sha256: pin } : {}),
+    ...(policy ? { outcome_pinned: true } : {}), max_age_s, source: paired ? "operation_pair" : "operator_report", state: "waiting",
     reason: "The last move or its serving identities cannot be confirmed. Review the local history before reporting effects." };
   try {
     const dir = recordDir(repoId(home), env);
@@ -693,7 +782,7 @@ function effectsAt(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, jus
       target: a.target, environment: a.environment, last, services }));
     const bound = { ...waiting, move_id: last.id, boundary_sha256, not_before: new Date(when).toISOString(),
       reason: "This move needs a new application observation, including any deliveries pending after recovery." };
-    return justFinished ? bound : readEffects(root, bound, journal);
+    return justFinished ? bound : readEffects(root, bound, journal, policy);
   } catch { return waiting; }
 }
 
@@ -703,17 +792,59 @@ function observations(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv):
   return [before, here].filter((o): o is Observation => !!o);
 }
 
+/** Older single-program preview rehearsals recorded this same digest under
+ * preview_sha256. No other unsigned or unbound history establishes ownership. */
+function sameStatement(l: ReadLine, walk: Walk): boolean {
+  if (!walk.digest || l.data["release_sha256"] !== walk.merged?.release) return false;
+  if (l.data["composite_sha256"] !== undefined) return l.data["composite_sha256"] === walk.digest;
+  return !walk.workspace && walk.rehearsal && l.data["rehearsal"] === true && l.environment === "preview" &&
+    l.data["reverse"] === false && l.data["preview_sha256"] === walk.digest;
+}
+
+/** A non-workspace record can redirect a step even to a clone sharing its
+ * journal. Pin the ordered locations and repository identities before the first
+ * write, including the child a stopped coordinator has not reported yet. */
+function checkoutDigest(walk: Walk): string {
+  return sha256(JSON.stringify(walk.statement.steps.map(({ name }) => {
+    const dir = realpathSync(walk.dirs.get(name)!);
+    return [name, dir, repoId(dir).key];
+  })));
+}
+
+function checkoutHold(lines: readonly ReadLine[], a: Ask, walk: Walk): string | null {
+  if (!walk.checkouts || walk.refused.length) return null;
+  const changed = "The program checkouts changed. Restore the original service locations and review their deployment history.";
+  try {
+    if (checkoutDigest(walk) !== walk.checkouts) return changed;
+  } catch { return changed; }
+  const attempts = settled(lines).filter(l => l.trusted && l.kind === "program" && l.data["program"] === a.program &&
+    l.target === a.target && l.environment === a.environment && l.data["reverse"] === false);
+  const latest = attempts.at(-1);
+  const conflict = "A different signed order owns this deployment. Review the original program before continuing.";
+  if (latest?.data["end"] === "started" && !sameStatement(latest, walk)) return conflict;
+  const prior = attempts.findLast(l => sameStatement(l, walk));
+  if (prior?.data["checkouts_sha256"] !== undefined && prior.data["checkouts_sha256"] !== walk.checkouts) return changed;
+  // Ordinary independent builds may be reused. A live child of this goal
+  // cannot be adopted by a different order just because the commit matches.
+  const foreign = new Set(attempts.filter(l => !sameStatement(l, walk)).map(l => l.id));
+  if (foreign.size) for (const step of walk.statement.steps) {
+    const { now, lines: service } = heldAt(walk.places.get(step.name)!, a);
+    if (now?.commit === step.head && service.some(l => l.trusted && l.id === now.deploy && foreign.has(String(l.data["program_move"])))) return conflict;
+  }
+  return null;
+}
+
 /** A goal can be rerun under the same id. Its old deployments do not establish the new statement's readiness or ownership. */
 function runsOf(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv) {
   return settled(readShip(programRecord(home, env, walk))).filter((l) => l.trusted && l.kind === "program" && l.data["program"] === a.program &&
     l.data["reverse"] === false && l.target === a.target && l.environment === a.environment &&
-    l.data["release_sha256"] === walk.merged?.release && (!walk.workspace || l.data["composite_sha256"] === walk.workspace.digest));
+    sameStatement(l, walk));
 }
 
 /** A signed last line alone does not establish that the new worker saw a whole rehearsal.
  * Check the start, each prefix written by begin(), and the end in file order. A local
  * deployment with a data step has one additional start after applying its migration. */
-function completeHandoff(lines: readonly ReadLine[], expected: ReadLine): boolean {
+function completeHandoff(lines: readonly ReadLine[], expected: ReadLine, reverseHeld = false): boolean {
   const rows = lines.filter(l => l.id === expected.id), first = rows[0], data = expected.data;
   if (!first || rows.length < 2 || !isDeepStrictEqual(rows.at(-1), expected) ||
       !Number.isSafeInteger(first.data["pid"]) || data["rehearsal"] !== true) return false;
@@ -732,7 +863,13 @@ function completeHandoff(lines: readonly ReadLine[], expected: ReadLine): boolea
         isDeepStrictEqual(l.data["merged"], data["merged"]));
   }
   const moved = data["moved"];
-  return expected.kind === "program" && data["reverse"] === false && data["ok"] === true &&
+  // Only an explicit reversal may use an installation held at the final
+  // customer check. phaseRun still requires every accepted child and owner.
+  const held = reverseHeld && data["ok"] === false && data["end"] === undefined &&
+    Array.isArray(moved) && data["waits"] === moved.at(-1)?.step && isDeepStrictEqual(data["rolled_back"], []) &&
+    Array.isArray(data["phase_health"]) && data["phase_health"].some(h => h?.environment === expected.environment &&
+      h.status === "healthy" && (h.customer?.status === "failed" || h.customer?.status === "unknown"));
+  return expected.kind === "program" && data["reverse"] === false && (data["ok"] === true || held) &&
     Array.isArray(moved) && pending.length === moved.length + 1 && pending.every((l, i) =>
       l.data["program"] === data["program"] && l.data["composite_sha256"] === data["composite_sha256"] &&
       l.data["release_sha256"] === data["release_sha256"] && l.data["reverse"] === false && l.data["ok"] === false &&
@@ -777,7 +914,7 @@ function reversePrefix(journal: readonly ReadLine[], a: Ask, walk: Walk, child: 
     const d = l.data, back = d["rolled_back"];
     if (!l.trusted || l.kind !== "program" || l.target !== a.target || l.environment !== a.environment ||
         l.by !== lines[0]!.by || l.commit !== null || d["program"] !== a.program || d["reverse"] !== true ||
-        d["composite_sha256"] !== walk.workspace!.digest || d["rehearsal"] !== true || !isDeepStrictEqual(d["order"], order) ||
+        d["composite_sha256"] !== walk.workspace!.digest || d["release_sha256"] !== walk.merged?.release || d["rehearsal"] !== true || !isDeepStrictEqual(d["order"], order) ||
         !isDeepStrictEqual(d["moved"], []) || !Array.isArray(back) || back.length > order.length) return false;
     if (d["end"] !== "started") {
       if (i !== lines.length - 1 || d["ok"] !== false || !isDeepStrictEqual(back, prior)) return false;
@@ -799,13 +936,15 @@ function reversePrefix(journal: readonly ReadLine[], a: Ask, walk: Walk, child: 
 /** A completed preview may no longer serve the expansion. Prove it was actually
  * installed before retirement by following the parent and every signed child.
  * A retry may rely on an exact suffix of this program's reversals, never a redeploy. */
-function phaseRun(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, count = walk.statement.steps.length, writing?: ParentMove) {
+function phaseRun(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, count = walk.statement.steps.length, action?: ParentMove | "reverse") {
+  const writing = action === "reverse" ? undefined : action;
   if (!walk.phases) return null;
   try {
     const parent = runsOf(home, a, walk, env).at(-1), journal = moveJournal(programRecord(home, env, walk), a.target, true);
-    const steps = writing ? walk.statement.steps.slice(0, count) : walk.statement.steps;
+    const order = programSteps(walk);
+    const steps = writing ? order.slice(0, count) : order;
     const rows = parent?.data["moved"];
-    if (!journal || !parent || (writing ? parent.id !== writing.id || !writing.owned() : !completeHandoff(journal, parent)) ||
+    if (!journal || !parent || (writing ? parent.id !== writing.id || !writing.owned() : !completeHandoff(journal, parent, action === "reverse" && !!walk.merged)) ||
         !isDeepStrictEqual(parent.data["order"], walk.statement.steps.map((s) => s.name)) ||
         !Array.isArray(rows) || rows.length !== steps.length || new Set(rows.map((r) => r.ship)).size !== steps.length) return null;
     const own = new Map<string, string>();
@@ -850,16 +989,245 @@ function promotionHold(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv)
   const reason = `Deploy this exact signed workspace to ${before.environment} first and verify all its services there.`;
   if (walk.phases) {
     const prior = phaseRun(home, before, walk, env);
-    if (!prior) return reason;
-    if (walk.phases.maxAge) {
-      // A later preview of the same commits must not inherit this observation.
-      walk.phases.previous ??= prior.parent;
-      if (!isDeepStrictEqual(walk.phases.previous, prior.parent)) return reason;
-    }
+    if (!prior || (walk.merged && typeof activeProgram(home, before, walk, env, reason) === "string")) return reason;
+    // A later preview of the same commits must not inherit an earlier health check.
+    walk.phases.previous ??= prior.parent;
+    if (!isDeepStrictEqual(walk.phases.previous, prior.parent)) return reason;
     return null;
   }
   const found = activeProgram(home, before, walk, env, reason);
   return typeof found === "string" ? found : null;
+}
+
+/** The caller that passed during expansion can break when the old interface
+ * disappears. Probe the whole signed set, including unchanged members. Only
+ * use pinned loopback locations, never a URL supplied by a health response. */
+async function checkPhaseHealth(a: Ask, walk: Walk, env: NodeJS.ProcessEnv, count: number, own: ReadonlyMap<string, string>, sampleAll = false): Promise<string | null> {
+  const phases = walk.phases;
+  if (!phases || walk.review) return null;
+  if (!walk.rehearsal || (a.environment === "production" && !phases.ordinary)) return REHEARSAL_CHANGED;
+  const guard = () => walk.workspace!.hold() ?? phaseHold(a, walk, env, count, own);
+  const issue = guard();
+  if (issue) return issue;
+  let failure: string | null = null;
+  for (const m of walk.statement.workspace!.members) {
+    const p = phases.initial.get(m.key)!;
+    const t = p.policy.targets.find(t => t.name === a.target);
+    const deploy = own.get(m.key) ?? heldAt(p, a).now?.deploy;
+    const commit = phases.path[count]?.commits[m.id];
+    if (!deploy || !commit || !t || !rehearsalTarget(p, a.target, true)) return REHEARSAL_CHANGED;
+    const h = await probeHealth(healthUrl(t, t.url![a.environment]!), env);
+    if (h.status === "unchecked") return REHEARSAL_CHANGED;
+    const row: PhaseHealth = { environment: a.environment, service: m.id, commit, deploy,
+      status: h.status, http: h.http, attempts: h.attempts, at: new Date().toISOString() };
+    (phases.health ??= []).push(row);
+    // A restored base does not promise the new feature. Unchanged receivers
+    // still take part in the combined health check.
+    const observe = count > 0 && walk.merged?.customers.get(m.key);
+    if (observe && h.status === "healthy") {
+      row.customer = await observe(t.url![a.environment]!, () => !phaseHold(a, walk, env, count, own));
+      if (row.customer.status !== "passed") {
+        const problem = row.customer.status === "failed" ? "returned a different result" : "could not be confirmed";
+        failure ??= `${m.id} customer examples ${problem} in ${a.environment}. Check the running services together.`;
+        if (!sampleAll) return guard() ?? failure;
+      }
+    }
+    if (h.status !== "healthy") {
+      failure ??= `${m.id} ${h.note} during the combined ${a.environment} health check. Check the services together.`;
+      if (!sampleAll) return failure;
+    }
+  }
+  return guard() ?? failure;
+}
+
+interface MonitorAsk extends Ask { move: string; samples: number; interval_s: number; auto_rollback: boolean }
+interface MonitorResult {
+  ok: boolean; state: "healthy" | "degraded" | "held" | "rolled_back" | "recovery_failed";
+  move: string; samples: number; why: string; check?: string; phase_health?: PhaseHealth[]; reconciliation?: Observation[]; rollback?: ProgramMove;
+}
+
+// Reopen only the local workers named by this signed release. No builder, promotion
+// handle or remote adapter is available to the observer.
+async function reopenMonitor(home: string, a: MonitorAsk, env: NodeJS.ProcessEnv, walk: Walk, root: string, release: string): Promise<Walk | null> {
+  if (!walk.workspace || env["LOKI_TRACE_ENDPOINT"] || env["LOKI_OTEL_ENDPOINT"]) return null;
+  try {
+    const folder = join(root, "merged-rehearsal");
+    const load = (suffix: string) => {
+      const file = join(folder, release + suffix);
+      if (realpathSync(file) !== file || !lstatSync(file).isFile()) throw new Error("Missing local evidence.");
+      return readFileSync(file);
+    };
+    const raw = load(".json"), doc = JSON.parse(raw.toString("utf8"));
+    if (sha256(raw) !== release || signedRecordProblem(doc, "merged rehearsal") || doc.schema !== "loki.merged-rehearsal/1" ||
+        doc.target !== a.target || doc.composite_sha256 !== a.composite_sha256) return null;
+    const bytes = load(".workers");
+    if (sha256(bytes) !== doc.workers_sha256) return null;
+    const saved = JSON.parse(bytes.toString("utf8")) as { pin: ProgramPull["pin"]; dir: string }[];
+    if (!Array.isArray(saved) || saved.length !== walk.statement.steps.length) return null;
+    const { standInForge } = await import("../integrations/git_plain.ts");
+    const { localRehearsalHost } = await import("./deliver_local.ts");
+    const { deliverState } = await import("./merge_policy.ts");
+    const { stopMarkerPath } = await import("../commands/control.ts");
+    const entries = walk.statement.steps.map(s => {
+      const { pin, dir } = saved.find(e => e.pin.name === s.name)!;
+      const parent = dirname(pin.origin), sourceDir = walk.dirs.get(s.name), run = walk.runs.get(s.name);
+      if (!sourceDir || !run || !s.branch || !s.base || !isAbsolute(dir) || realpathSync(dir) !== dir ||
+          !isAbsolute(pin.origin) || realpathSync(pin.origin) !== pin.origin || join(parent, "remote.git") !== pin.origin ||
+          !lstatSync(join(parent, "forge.json")).isFile() || !lstatSync(shipFile(recordDir(repoId(dir), env))).isFile())
+        throw new Error("Missing local worker.");
+      return { sourceDir, workerDir: dir, forge: standInForge(parent, true), pin, branch: s.branch, base: s.base, head: s.head, run };
+    });
+    const host = localRehearsalHost(entries, env);
+    const current = () => !existsSync(stopMarkerPath(env)) && sha256(load(".workers")) === doc.workers_sha256 &&
+      entries.every(e => {
+        const state = deliverState(e.workerDir, env);
+        return state.on && !state.targets.length;
+      });
+    if (host.snapshot() !== doc.host_sha256 || !current()) return null;
+    const restored = await mergedEvidence(home, a, { ...host, monitor: release, current }, env);
+    return restored.ok && "watching" in restored ? restored.watching ?? null : null;
+  } catch { return null; }
+}
+
+/** Observe a completed rehearsal, never deploy a missing one. Authority lasts only for
+ * this invocation and this move. A new invocation starts with no failure history. */
+export async function monitorProgram(home: string, ask: MonitorAsk, env: NodeJS.ProcessEnv = process.env): Promise<MonitorResult> {
+  env = { ...env, LOKI_RECORD_LOOKUP: "0", LOKI_CONTROL: "0", LOKI_JUDGE: "off" };
+  const a = { ...ask, require_workspace_digest: true };
+  let samples = 0;
+  const held = (why: string): MonitorResult => ({ ok: false, state: "held", move: a.move, samples, why });
+  if (sessionProblem(env) || typeof a.by !== "string" || !a.by || personOf(a.by, env) !== a.by)
+    return held("Monitoring requires a named operator outside an agent session.");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(a.program) || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(a.target) ||
+      !["preview", "staging"].includes(a.environment) || !/^[a-f0-9]{64}$/.test(a.composite_sha256 ?? "") ||
+      !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(a.move) || typeof a.auto_rollback !== "boolean" ||
+      !Number.isInteger(a.samples) || a.samples < 1 || a.samples > 120 || !Number.isInteger(a.interval_s) ||
+      a.interval_s < 1 || a.interval_s > 3600 || (a.auto_rollback && a.samples < 2))
+    return held("Use an exact rehearsal move and digest, 1 to 120 samples and an interval of 1 to 3600 seconds. Recovery needs at least two samples.");
+  const { stopMarkerPath } = await import("../commands/control.ts");
+  const stopped = () => existsSync(stopMarkerPath(env));
+  if (stopped()) return held("Monitoring is stopped on this machine.");
+  const root = recordDir(repoId(home), env);
+  const lines = moveJournal(root, a.target, true);
+  const owner = lines && completed(lines, a.move);
+  if (!owner || owner.kind !== "program" || owner.environment !== a.environment || owner.target !== a.target ||
+      owner.data["program"] !== a.program || owner.data["composite_sha256"] !== a.composite_sha256 ||
+      owner.data["ok"] !== true || owner.data["reverse"] !== false || owner.data["rehearsal"] !== true ||
+      lines!.findLast(l => l.kind === "program" && l.target === a.target && l.environment === a.environment)?.id !== a.move)
+    return held(REHEARSAL_CHANGED);
+  const release = owner.data["release_sha256"];
+  let walk = await readProgramBuilds(home, a, env);
+  if (!walk.statement || walk.refused.length) return held(walk.refused[0] ?? REHEARSAL_CHANGED);
+  if (release !== undefined) {
+    if (typeof release !== "string" || !/^[a-f0-9]{64}$/.test(release)) return held(REHEARSAL_CHANGED);
+    const restored = await reopenMonitor(home, a, env, walk, root, release);
+    if (!restored) return held("The signed merge, local worker permissions or release files could not be confirmed.");
+    walk = restored;
+  }
+  checkMode(home, a, walk, env);
+  const phases = walk.phases;
+  if (walk.refused.length || !phases || !walk.workspace)
+    return held("Monitoring requires a signed local compatibility rehearsal.");
+  if (phases.maxAge && (!phases.outcomePolicy || a.auto_rollback))
+    return held("Monitoring application effects requires signed outcome reports and does not allow automatic rollback.");
+  const members = walk.statement.workspace!.members;
+  const final = phases.path[programSteps(walk).length]!.commits;
+  const start = phaseRun(home, a, walk, env);
+  if (!start || start.parent.id !== a.move) return held(REHEARSAL_CHANGED);
+  const baseline = start.parent.data["phase_health"];
+  const previous = Array.isArray(baseline) ? baseline.filter(h => h?.environment === a.environment) : [];
+  if (previous.length !== members.length || members.some((m, i) => {
+    const h = previous[i], deploy = start.own.get(m.key) ?? heldAt(phases.initial.get(m.key)!, a).now?.deploy;
+    return !deploy || h.service !== m.id || h.deploy !== deploy || h.commit !== final[m.id] ||
+      (walk.merged?.customers.has(m.key) && h.customer?.status !== "passed") ||
+      h.status !== "healthy" || !Number.isInteger(h.http) || h.http < 200 || h.http >= 300;
+  })) return held("A complete signed health check for these service versions is required.");
+
+  const same = (lines: readonly ReadLine[] | null): boolean => {
+    if (!lines || stopped() || walk.workspace!.hold() ||
+        (walk.merged && typeof activeProgram(home, a, walk, env, REHEARSAL_CHANGED) === "string") ||
+        !isDeepStrictEqual(start.parent,
+        lines.findLast(l => l.kind === "program" && l.target === a.target && l.environment === a.environment))) return false;
+    const now = phaseRun(home, a, walk, env);
+    return !!now && isDeepStrictEqual(now.parent, start.parent) && isDeepStrictEqual(now.own, start.own);
+  };
+  // One request per member per sample. Network retries must never count as separate observations.
+  const probeEnv = { ...env, LOKI_DEPLOY_HEALTH_ATTEMPTS: "1", LOKI_DEPLOY_HEALTH_INTERVAL: "0" };
+  const run = newShipId(new Date());
+  let last: ReadLine | undefined, failed: PhaseHealth | undefined;
+  for (let i = 1; ; i++) {
+    if (i > 1) await new Promise(resolve => setTimeout(resolve, a.interval_s * 1000));
+    if (!same(moveJournal(root, a.target, true))) return held(REHEARSAL_CHANGED);
+    phases.health = [];
+    const issue = await checkPhaseHealth(a, walk, probeEnv, walk.statement.steps.length, start.own, true);
+    samples++;
+    const checks: PhaseHealth[] = phases.health;
+    const unknown = checks.some(h => h.customer?.status === "unknown");
+    const bad = checks.filter(h => h.status !== "healthy" || h.customer?.status === "failed");
+    const only = bad.length === 1 ? bad[0] : undefined;
+    const fault = !unknown && only && only.http !== null && only.http >= 500 && only.http < 600 &&
+      members.some(m => m.id === only.service && m.head !== m.base) ? only : undefined;
+    // A paused process cannot use old responses as fresh permission to reverse a move.
+    const gap = fault && failed ? Date.parse(fault.at) - Date.parse(failed.at) : 0;
+    const consecutive = a.auto_rollback && fault && failed && last && fault.service === failed.service &&
+      fault.commit === failed.commit && fault.deploy === failed.deploy && gap > 0 && gap <= (a.interval_s + 60) * 1000;
+    const recent = (lines: ReadLine[]) => lines.filter(l => l.kind === "program_check" && l.data["move"] === a.move);
+    const sample = withGate(shipFile(root) + ".gate", () => {
+      const lines = moveJournal(root, a.target, true);
+      if (!lines || !same(lines)) return null;
+      const observation = phases.outcomePolicy ? effectsAt(home, a, walk, env) : null;
+      if (phases.outcomePolicy && (!observation?.outcome_pinned || observation.move_id !== a.move)) return null;
+      const stale = !!last && !isDeepStrictEqual(recent(lines).at(-1), last);
+      const invalid = stale || checks.length !== members.length || (!!issue && !bad.length && !unknown);
+      const now = new Date();
+      // Report verification may itself span the end of a short validity window.
+      if (observation?.observed_at) {
+        const age = now.getTime() - Date.parse(observation.observed_at);
+        if (age < 0 || age >= observation.max_age_s * 1000) return null;
+      }
+      const state = invalid || unknown || observation?.state === "waiting" ? "held" :
+        bad.length || observation?.state === "outstanding" ? "degraded" : "healthy";
+      const row = { ...appendShip(root, { id: newShipId(now), kind: "program_check", at: now.toISOString(),
+        commit: null, target: a.target, environment: a.environment, by: a.by, data: {
+          program: a.program, composite_sha256: a.composite_sha256, rehearsal: true, move: a.move, state,
+          ...(walk.merged ? { release_sha256: walk.merged.release } : {}),
+          monitor: run, sample: i, samples: a.samples, interval_s: a.interval_s, auto_rollback: a.auto_rollback,
+          phase_health: checks, ...(observation ? { observations: [observation] } : {}), ...actOfProgram(a, walk, env) } }), trusted: true };
+      return { row, invalid, state, observation } as const;
+    });
+    if (!sample || sample.invalid) return held("Monitoring stopped because ownership, evidence or the active observer changed.");
+    const { row, state, observation } = sample;
+    const detail = { move: a.move, samples, check: row.id, phase_health: checks, ...(observation ? { reconciliation: [observation] } : {}) };
+    if (consecutive && last && fault) {
+      const pair = [last, row];
+      // The reservation is the authority boundary. Recheck the signed pair and the
+      // entire original move there, including deployments of retired builds.
+      const monitor = { id: row.id, current: (lines: ReadLine[]) => {
+        if (!same(lines) || !isDeepStrictEqual(recent(lines).slice(-2), pair)) return false;
+        const age = Date.now() - Date.parse(fault.at);
+        return age >= 0 && age <= 60_000;
+      } };
+      phases.health = undefined;
+      const rollback = await reverse(home, { ...a, reason: fault.service + " returned repeated server errors during monitoring" }, env, walk, monitor);
+      if (!rollback.move_id) return held(rollback.refused[0] ?? REHEARSAL_CHANGED);
+      return { ...detail, ok: false, state: rollback.ok ? "rolled_back" : "recovery_failed", rollback,
+        why: rollback.ok ? "Repeated server errors. The rehearsal returned to its previous versions and all services answered." :
+          "Repeated server errors. Check the service history because recovery could not be confirmed." };
+    }
+    if (i === a.samples) return { ...detail, ok: state === "healthy", state,
+      why: issue ?? observation?.reason ?? "Every service answered on the last check of the monitored rehearsal." };
+    last = row;
+    failed = fault;
+  }
+}
+
+/** A completed move may be reused, but its old health answers may not. */
+async function recheckServing(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, parent: ReadLine): Promise<string | null> {
+  const before = phaseRun(home, a, walk, env);
+  if (!before || !isDeepStrictEqual(before.parent, parent)) return REHEARSAL_CHANGED;
+  const issue = await checkPhaseHealth(a, walk, env, walk.statement.steps.length, before.own);
+  if (issue) return issue;
+  return isDeepStrictEqual(phaseRun(home, a, walk, env)?.parent, parent) ? null : REHEARSAL_CHANGED;
 }
 
 /** A promotion and a retry need the same proof of the active deployment.
@@ -875,7 +1243,7 @@ function activeProgram(home: string, before: Ask, walk: Walk, env: NodeJS.Proces
           !isDeepStrictEqual(parent.data["order"], walk.merged.steps.map(s => s.name))) return reason;
     }
     if (!Array.isArray(rows) || rows.length !== walk.statement.steps.length) return reason;
-    for (const [i, step] of (walk.merged?.steps ?? walk.statement.steps).entries()) {
+    for (const [i, step] of programSteps(walk).entries()) {
       const p = placeIn(step, before, walk, env), { now, matches } = heldAt(p, before);
       if (!matches || now?.state !== "live" || !now.healthy || now.commit !== step.head || rows[i]?.step !== step.name ||
           rows[i].end !== "accepted" || rows[i].ship !== now.deploy) return reason;
@@ -912,11 +1280,13 @@ async function undo(s: ProgramStep, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, 
   const here = current(s, a, walk, env, own);
   if (!here?.matches || here.now?.commit !== s.head || (walk.workspace && !rehearsalMatches(here.p, a, here.now)) || (walk.merged && walk.workspace?.hold())) return stale(s, walk);
   if (walk.phases) {
-    const i = walk.statement.steps.indexOf(s), m = walk.statement.workspace!.members.find((x) => x.key === repoOf(s))!;
+    const i = programSteps(walk).indexOf(s), m = walk.statement.workspace!.members.find((x) => x.key === repoOf(s))!;
     const target = here.p.policy.targets.find((t) => t.name === a.target)!;
     const valid = (skip?: string) => !walk.workspace!.hold() && !phaseHold(a, walk, env, i + 1, own, skip);
     if (!valid() || goesBackTo(here.lines, target, a.environment) !== walk.phases.path[i]!.commits[m.id]) return stale(s, walk);
-    here.p.phaseBuild = walk.phases.builds.get(s.name)!;
+    const build = walk.phases.builds.get(s.name)!;
+    if (walk.phases.ordinary && !walk.phases.maxAge) here.p.expectedBuild = build;
+    else here.p.phaseBuild = build;
     here.p.rehearsalParent = () => parent.owned() && valid(m.key);
   } else if (walk.rehearsal) here.p.rehearsalParent = parent.owned;
   const r = await rollBack(here.p, { target: a.target, environment: a.environment, by: a.by, program_move: parent.id, reason: `program ${a.program}: ${reason}` });
@@ -928,7 +1298,7 @@ async function undo(s: ProgramStep, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, 
 function restoredTogether(a: Ask, walk: Walk, env: NodeJS.ProcessEnv, own: Map<string, string>, restored: Map<string, ProgramStep>, step?: ProgramStep): boolean {
   if (step) restored.set(repoOf(step), step);
   if (step && walk.phases) {
-    const issue = phaseHold(a, walk, env, walk.statement.steps.indexOf(step), own);
+    const issue = phaseHold(a, walk, env, programSteps(walk).indexOf(step), own);
     if (issue) { walk.refused.push(issue); return false; }
   }
   for (const s of restored.values()) {
@@ -956,7 +1326,7 @@ function previewStart(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv) 
   const parent = journal.findLast((l) => l.kind === "program" && l.target === a.target && l.environment === a.environment);
   const done = parent?.data["moved"], pid = parent?.data["pid"];
   if (!parent || !Array.isArray(done) || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 || (!walk.review && alive(pid)) ||
-      parent.data["program"] !== a.program || parent.data[walk.workspace ? "composite_sha256" : "preview_sha256"] !== walk.digest || parent.data["reverse"] !== false ||
+      parent.data["program"] !== a.program || !sameStatement(parent, walk) || parent.data["reverse"] !== false ||
       !isDeepStrictEqual(parent.data["order"], steps.map((x) => x.name)) || !isDeepStrictEqual(parent.data["rolled_back"], [])) return null;
   const rows = journal.filter((l) => l.id === parent.id);
   if (rows.length !== done.length + 1 || !rows.every((l, i) => l.trusted && l.kind === "program" && l.data["pid"] === pid &&
@@ -1091,12 +1461,20 @@ export async function deployProgram(homeDir: string, a: Ask, env: NodeJS.Process
 }
 async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Walk) {
   if (!walk.statement) return result(a, walk, { ok: false });
-  const steps = walk.merged?.steps ?? walk.statement.steps;
-  checkMode(a, walk);
+  const steps = programSteps(walk);
+  checkMode(homeDir, a, walk, env);
   const retry = walk.review ? null : interruptedPreview(homeDir, a, walk, env);
+  if (!walk.workspace && !walk.review && !retry && !walk.refused.length) {
+    const last = runsOf(homeDir, a, walk, env).at(-1);
+    if (last?.data["end"] === "started" && last.data["checkouts_sha256"] === undefined)
+      walk.refused.push("An older deployment stopped before all service locations could be verified. Reconcile the unfinished service before retrying.");
+  }
   const retryPlace = (s: ProgramStep, p: Place): Place => {
     if (retry?.step === s.name) return { ...p, pendingPreview: retry.id };
-    if (walk.phases) p = { ...p, phaseBuild: walk.phases.builds.get(s.name)! };
+    if (walk.phases) {
+      const build = walk.phases.builds.get(s.name)!;
+      p = walk.phases.ordinary && !walk.phases.maxAge ? { ...p, expectedBuild: build } : { ...p, phaseBuild: build };
+    }
     if (walk.phases && a.environment === "staging") {
       const member = walk.statement.workspace!.members.find((m) => m.key === s.name && m.expanded === s.head);
       if (member) return { ...p, phasedPreview: (there, commit) => commit === s.head && there.commit === member.head &&
@@ -1104,11 +1482,19 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
     }
     return p;
   };
+  const checkPrerequisite = async () => {
+    if (!walk.phases || walk.review || a.environment === "preview") return null;
+    return walk.phases.previous
+      ? recheckServing(homeDir, { ...a, environment: a.environment === "production" ? "staging" : "preview" }, walk, env, walk.phases.previous)
+      : REHEARSAL_CHANGED;
+  };
   const unchanged = (complete: { parent: ReadLine; rows: readonly { ship: string }[] }) =>
     result(a, walk, { ok: true, move_id: complete.parent.id, moved: steps.map((s, i) =>
       stepMove(s, walk, "accepted", { id: complete.rows[i]!.ship, say: ["This signed sequence is already running."] })) });
   if (walk.phases && !walk.refused.length) {
     const complete = phaseRun(homeDir, a, walk, env);
+    if (walk.merged && complete && typeof activeProgram(homeDir, a, walk, env, REHEARSAL_CHANGED) === "string")
+      walk.refused.push(REHEARSAL_CHANGED);
     const hold = walk.workspace!.hold() ?? promotionHold(homeDir, a, walk, env) ??
       (complete ? null : phaseHold(a, walk, env, 0, new Map()));
     if (hold) walk.refused.push(hold);
@@ -1118,8 +1504,15 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
       walk.phases.observations = seen;
       for (const o of seen) if (o.state !== "observed_clear") walk.refused.push(o.environment + ": " + o.reason);
     }
-    if (!walk.refused.length && complete && ![...walk.phases.initial.values()].some((p) => busyAt(walk, p.lines, a)))
-      return unchanged(complete);
+    if (!walk.refused.length && complete && ![...walk.phases.initial.values()].some((p) => busyAt(walk, p.lines, a))) {
+      if (walk.review) return unchanged(complete);
+      const issue = await checkPrerequisite() ?? await recheckServing(homeDir, a, walk, env, complete.parent) ??
+        promotionHold(homeDir, a, walk, env);
+      if (issue) walk.refused.push(issue);
+      else if (walk.phases.observations && !isDeepStrictEqual(walk.phases.observations, observations(homeDir, a, walk, env)))
+        walk.refused.push("The application observation changed during the health checks.");
+      else return unchanged(complete);
+    }
   }
   if (walk.phases && walk.refused.length) return result(a, walk, { ok: false });
   if (a.environment === "production") for (const why of programHolds(walk.statement)) walk.refused.push(`production needs a VERIFIED program: ${why}`);
@@ -1158,8 +1551,13 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
     }
     return null;
   };
-  const hold = walk.refused.length ? null : ready();
-  if (hold) walk.refused.push(hold);
+  if (!walk.refused.length) {
+    let hold = ready();
+    if (!hold && walk.phases && !walk.review && a.environment !== "preview") {
+      hold = await checkPrerequisite() ?? ready();
+    }
+    if (hold) walk.refused.push(hold);
+  }
   if (walk.merged && !walk.refused.length && steps.some((s) => heldAt(walk.places.get(s.name)!, a).now?.commit === s.head)) {
     const active = activeProgram(homeDir, a, walk, env, REHEARSAL_CHANGED);
     if (typeof active !== "string") return unchanged(active);
@@ -1188,7 +1586,7 @@ async function forward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Wa
       if (o.environment !== a.environment)
         return isDeepStrictEqual(o, effectsAt(homeDir, { ...a, environment: o.environment }, walk, env));
       if (applied.length) return true;
-      const refresh = readEffects(resolve(env.HOME || homedir()), o, []);
+      const refresh = readEffects(resolve(env.HOME || homedir()), o, [], walk.phases?.outcomePolicy);
       return refresh.state === "observed_clear" && refresh.sha256 === o.sha256;
     }) ?? true;
     if (!valid) walk.refused.push("An application observation changed or expired during the move. Review the current boundary again.");
@@ -1228,6 +1626,23 @@ async function forward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Wa
     if (drift) { walk.refused.push(drift); stopped ??= steps.at(-1)!; }
   }
   if (!stopped && !admitted()) stopped = steps.at(-1)!;
+  if (!stopped && walk.phases) {
+    const issue = await checkPhaseHealth(a, walk, env, steps.length, own);
+    // Even an unhealthy response cannot authorize reversing a sequence whose
+    // intermediate deployment records changed while the checks were running.
+    if (!phaseRun(homeDir, a, walk, env, steps.length, log) || walk.workspace!.hold()) {
+      stopped = steps.at(-1)!;
+      stay = true;
+      walk.refused.push(rehearsalChanged(stopped));
+    } else {
+      const hold = issue ?? promotionHold(homeDir, a, walk, env);
+      if (hold) {
+        walk.refused.push(hold);
+        stopped = steps.at(-1)!;
+        stay = !!walk.phases.health?.some(h => h.environment === a.environment && h.customer && h.customer.status !== "passed");
+      } else if (!admitted()) stopped = steps.at(-1)!;
+    }
+  }
   const back: ProgramStepMove[] = [];
   if (stopped && !stay) {
     const restored = new Map<string, ProgramStep>();
@@ -1248,14 +1663,29 @@ async function forward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Wa
 export async function rollBackProgram(homeDir: string, a: Ask & { reason: string }, env: NodeJS.ProcessEnv = process.env): Promise<ProgramMove> {
   return reverse(homeDir, a, env, await readProgramBuilds(homeDir, a, env));
 }
-async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS.ProcessEnv, walk: Walk): Promise<ProgramMove> {
+async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS.ProcessEnv, walk: Walk, monitor?: MonitorRecovery): Promise<ProgramMove> {
   if (!walk.statement) return result(a, walk, { ok: false });
-  const steps = walk.merged?.steps ?? walk.statement.steps;
-  checkMode(a, walk);
+  const steps = programSteps(walk);
+  checkMode(homeDir, a, walk, env);
   const order = [...steps].reverse();
   if (JSON.stringify(order.map((s) => s.name)) !== JSON.stringify(walk.statement.rollback_order)) walk.refused.push("The rollback order does not reverse the signed deployment order.");
   // actAt keeps trace ids across redeployments. Only the signed program move and the child's explicit link to it establish ownership.
-  const runs = new Set(runsOf(homeDir, a, walk, env).map((l) => l.id));
+  const parents = runsOf(homeDir, a, walk, env), runs = new Set(parents.map(l => l.id));
+  if (parents.at(-1)?.data["end"] === "started" && !walk.workspace)
+    walk.refused.push("The latest program deployment was interrupted. Reconcile the unfinished service before reversing the group.");
+  // A redirected checkout or a lost service journal is not a step we can skip.
+  // A retry may have stopped earlier than the first move, so keep the most
+  // recent accepted or held deployment for each step across matching attempts.
+  const expected = new Map<string, string>();
+  for (const parent of parents) {
+    const rows = parent.data["moved"];
+    if (!Array.isArray(rows)) { walk.refused.push("The signed deployment history is incomplete."); break; }
+    for (const row of rows) if (row?.end === "accepted" || row?.end === "held") {
+      if (typeof row.ship !== "string" || !row.ship) walk.refused.push("A signed step has no deployment identifier.");
+      else expected.set(row.step, row.ship);
+    }
+  }
+  if (!parents.length) walk.refused.push("No signed deployment matches this exact program statement. Review the original order and service history.");
   const own = new Map<string, string>(), restored = new Map<string, ProgramStep>();
   const here: ProgramStep[] = [];
   for (const s of order) {
@@ -1265,6 +1695,14 @@ async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS
     if (!t) { walk.refused.push(`${words(s)}: no target ${a.target} is set up in its .loki/policies.json`); continue; }
     if (walk.rehearsal && !moveJournal(p.recordDir, a.target, true)) { walk.refused.push(rehearsalChanged(s)); continue; }
     const { now, lines, matches } = heldAt(p, a);
+    const id = expected.get(s.name);
+    if (id) {
+      const linked = completed(lines, id);
+      if (!linked || !isMove(linked) || linked.target !== a.target || linked.environment !== a.environment) {
+        walk.refused.push(`${words(s)}: the recorded deployment is missing from this checkout. Review the original service history.`);
+        continue;
+      }
+    }
     const history = settled(lines).filter((l) => isMove(l) && l.target === a.target && l.environment === a.environment && l.commit === s.head);
     const last = history.at(-1);
     if (!last) continue;
@@ -1289,7 +1727,8 @@ async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS
     // the first step of a repository in the reverse order is the build that has to be there now: a later build is not this program's to take back
     else if (here.find((x) => repoOf(x) === repoOf(s)) === s && now.commit !== s.head) walk.refused.push(`${words(s)}: ${a.environment} of ${a.target} holds ${now.commit.slice(0, 12)}, not this program's build ${s.head.slice(0, 12)}, so it is not taken back`);
   }
-  if (walk.phases && !walk.refused.length && (!phaseRun(homeDir, a, walk, env, here.length) ||
+  const reversible = (count: number) => phaseRun(homeDir, a, walk, env, count, monitor ? undefined : "reverse");
+  if (walk.phases && !walk.refused.length && (!reversible(here.length) ||
       !isDeepStrictEqual(here, order.slice(order.length - here.length))))
     walk.refused.push("The phased rehearsal history or its serving builds changed. Check the signed steps before rolling back.");
   if (!walk.refused.length) restoredTogether(a, walk, env, own, restored);
@@ -1298,7 +1737,7 @@ async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS
   if (walk.refused.length) return result(a, walk, { ok: false, rolled_back: order.map((s) => stepMove(s, walk, "refused")) });
 
   const names = order.map((s) => s.name);
-  const log = begin(homeDir, a, walk, names, true, env);
+  const log = begin(homeDir, a, walk, names, true, env, monitor);
   if (log.busy !== null) { walk.refused.push(log.busy); return result(a, walk, { ok: false, rolled_back: order.map((s) => stepMove(s, walk, "refused")) }); }
   const back: ProgramStepMove[] = [];
   let stopped = false;
@@ -1310,8 +1749,15 @@ async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS
     if (r.end !== "rolled back" || !restoredTogether(a, walk, env, own, restored, s)) stopped = true;
     const denied = log.write(result(a, walk, { ok: false, order: names, rolled_back: back }), true);
     if (denied) return denied;
-    if (walk.phases && !stopped && (walk.workspace!.hold() || !phaseRun(homeDir, a, walk, env, steps.indexOf(s)))) {
+    if (walk.phases && !stopped && (walk.workspace!.hold() || !reversible(steps.indexOf(s)))) {
       walk.refused.push(rehearsalChanged(s));
+      stopped = true;
+    }
+  }
+  if (!stopped && walk.phases) {
+    const issue = await checkPhaseHealth(a, walk, env, 0, own);
+    if (issue || !reversible(0)) {
+      walk.refused.push(issue ?? REHEARSAL_CHANGED);
       stopped = true;
     }
   }

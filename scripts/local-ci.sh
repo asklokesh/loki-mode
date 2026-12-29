@@ -78,14 +78,29 @@ pids=()
 # An old PID may now belong to a different process. On interruption, start
 # only at our active jobs and recheck each parent before descending or signalling.
 ci_child_of() {
-    local parent
-    parent="$(ps -p "$1" -o ppid= 2>/dev/null)" || return 1
-    [ "${parent//[[:space:]]/}" = "$2" ]
+    local parent children child
+    # In a container the scheduler itself can be PID 1, never a worker.
+    [[ "$1" =~ ^[1-9][0-9]*$ && "$2" =~ ^[1-9][0-9]*$ && "$1" != 1 ]] || return 1
+    if parent="$(ps -p "$1" -o ppid= 2>/dev/null)"; then
+        [ "${parent//[[:space:]]/}" = "$2" ]
+        return
+    fi
+    # The macOS network sandbox can block ps while allowing a child listing.
+    # A failed listing or a partial PID must never authorize a signal.
+    children="$(pgrep -P "$2" 2>/dev/null)" || return 1
+    while IFS= read -r child; do
+        [ "$child" = "$1" ] && return 0
+    done <<< "$children"
+    return 1
 }
 kill_tree() { # kill_tree <recorded pid> <parent pid>
-    local c
+    local c children
     ci_child_of "$1" "$2" || return 0
-    for c in $(pgrep -P "$1" 2>/dev/null); do kill_tree "$c" "$1"; done
+    if children="$(pgrep -P "$1" 2>/dev/null)"; then
+        while IFS= read -r c; do
+            [ -z "$c" ] || kill_tree "$c" "$1"
+        done <<< "$children"
+    fi
     ci_child_of "$1" "$2" && kill -TERM "$1" 2>/dev/null || true
 }
 cleanup() {
@@ -98,6 +113,39 @@ cleanup() {
 trap 'rc=$?; cleanup; suite_record "$rc"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Git does not track installed packages. A partial checkout of node_modules
+# can lose its manifests during a long verification and still look clean.
+check_runtime() {
+    [ -z "${LOCAL_CI_ONLY:-}" ] || return 0
+    python3 -I - "$out/runtime.json" "$1" <<'PY'
+from pathlib import Path
+import hashlib, json, sys
+
+snapshot = Path(sys.argv[1])
+after = sys.argv[2] == "after"
+before = json.loads(snapshot.read_text()) if after else {}
+current = {}
+for root in map(Path, ("loki-ts", "packages/control-plane", "packages/control-plane/ui", "packages/github-app")):
+    # Some test drivers install an absent workspace on first use. Check it
+    # once present, without making the scheduler install anything.
+    if not (root / "node_modules").is_dir():
+        continue
+    for name in json.loads((root / "package.json").read_text()).get("dependencies", {}):
+        paths = [p / "node_modules" / name / "package.json" for p in (root, *root.parents)]
+        manifest = next((p for p in paths if p.is_file()), None)
+        if manifest is None:
+            sys.exit(f"local-ci: missing {paths[0]}. Check the installed dependencies before retrying.")
+        current[str(manifest)] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+if after:
+    for path, digest in before.items():
+        if current.get(path) != digest:
+            sys.exit(f"local-ci: {path} changed during verification. Discard this attempt and retry.")
+else:
+    snapshot.write_text(json.dumps(current))
+PY
+}
+check_runtime before || exit 2
 
 # The tests are hermetic (tests/min/lib.sh: throwaway HOME and temp dir, no model calls), so they run
 # LOCAL_CI_JOBS at a time (default 4; 1 = one after another in the order above). Results print in the
@@ -167,6 +215,7 @@ done
 wait
 pids=()
 
+check_runtime after || exit 2
 if [ "${#failed[@]}" -gt 0 ]; then
     echo "local-ci: FAILED: ${failed[*]}" >&2
     exit 1

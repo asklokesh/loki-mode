@@ -28,10 +28,12 @@ export function receiptAgreement(result: { exit_code: unknown; verdict: unknown;
     /^[0-9a-f]{64}$/.test(result.signed_sha256) && result.receipt_sha256 === result.signed_sha256 ? true : null;
 }
 
-export interface VerifyResult { intake?: string; priorTest?: string | null; verdict: Verdict; reasons: string[]; receiptSha256?: string; programOutcome?: string; inFlight?: true } // inFlight: VERIFIED only up to the signed seal checkpoint (VerifyDeps.inFlight)
+export interface QueueProof { repo: string; source: string; item: string; work: string; trace: string }
+export interface VerifyResult { queue?: QueueProof; queueLog?: string; intake?: string; priorTest?: string | null; verdict: Verdict; reasons: string[]; receiptSha256?: string; programOutcome?: string; inFlight?: true } // inFlight: VERIFIED only up to the signed seal checkpoint (VerifyDeps.inFlight)
 /** The hash seal writes into receipt.json; receiptSha256 strips `verification` and `receipt_sha256` itself. */
 export const computeReceiptHash = (receipt: Record<string, unknown>): string => receiptSha256(receipt as never);
 export interface VerifyDeps {
+  readQueue?: boolean; // only identity from the sealed run start
   readIntake?: boolean; // only the task from the event prefix covered by a verified receipt
   readPriorTest?: boolean; // requested by the stricter receipt command only
   runsRoot?: string; // overrides lokiDir()/runs, for tests
@@ -194,7 +196,13 @@ export async function verifyReceipt(receiptPath: string, deps: VerifyDeps = {}):
   if (gp) return { verdict: gp.verdict, reasons: [gp.reason] };
   // Later observations may be appended after a seal. They cannot rewrite the task that determines policy holds.
   const intake = deps.readIntake && log ? log.events.slice(0, log.boundCount).findLast((e) => e.type === "stage.completed" && e.stage === "intake")?.data : undefined;
-  return { verdict: "VERIFIED", reasons: [], receiptSha256: computed, ...(seal === "in-flight" ? { inFlight: true } : {}),
+  const first = deps.readQueue && log && log.boundCount > 0 && receipt["log_seal"] === true && !seal ? log.events[0] : null;
+  const start = first?.type === "run.started" && first.run === receipt["run_id"] ? first.data : null;
+  const queue = start && typeof start.queue_repo === "string" && typeof start.queue_source === "string" &&
+    typeof start.started_by === "string" && start.started_by.startsWith("queue:") &&
+    typeof start.change_id === "string" && typeof start.trace_id === "string" && /^[a-f0-9]{32}$/.test(start.trace_id)
+    ? { repo: start.queue_repo, source: start.queue_source, item: start.started_by.slice(6), work: start.change_id, trace: start.trace_id } : null;
+  return { verdict: "VERIFIED", reasons: [], receiptSha256: computed, ...(queue && log ? { queue, queueLog: createHash("sha256").update(log.raw).digest("hex") } : {}), ...(seal === "in-flight" ? { inFlight: true } : {}),
     ...(intake ? { intake: [intake["title"], intake["task"]].filter((x) => typeof x === "string").join("\n") } : {}),
     ...(deps.readPriorTest && !seal ? { priorTest: qualifyingPriorTest(receipt) } : {}) };
 }

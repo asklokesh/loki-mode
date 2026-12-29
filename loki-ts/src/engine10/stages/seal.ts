@@ -19,7 +19,7 @@ import { lookAlikes, markBranches, neighboursOf, type Stub, stubsFor, withoutMad
 import { escapeRegex } from "../../util/regex_escape.ts";
 import { addedLinesOf, changedLinesRan, type CoverageRun, type LinesRan } from "../../util/test_coverage.ts";
 import { type CaseBook, casePassed, reportsCases } from "../../util/test_report.ts";
-import { diffTestConfig, spawnCollect } from "../../util/check_result.ts";
+import { directCargoCases, diffTestConfig, spawnCollect } from "../../util/check_result.ts";
 import { mergeResultCheck, passesOnTarget } from "../merge_result.ts";
 import { isTestSidePath } from "../../util/test_file_text.ts";
 import { RealBaseTestRunner, type DiffRunner, loadTaskText } from "./wall.ts"; import { defectPinEdits, defectPinNote, pinDroppedNotes, pinnedUpdateNotes, weakenExcuse, takeWeakMockRefusals, testWeakening, testWeakeningOn, weakeningHeldFiles, type PinnedTestUpdate } from "../../util/test_guard.ts";
@@ -32,7 +32,7 @@ import { crossPackageTestEdits, crossPackageTestNote, flagOutsideScope, outsideS
 import { canonicalJson, collectToolchain, kidOf, loadSigningKey, signReceipt } from "../../util/receipt_signer.ts";
 import { appendReceiptFact, recordRunVerdict } from "../../util/pr_lessons.ts"; import { getVersion } from "../../version.ts";
 import { sealEvidence } from "../../features/visual_evidence.ts";
-import { buildTestMap, cargoSourceOnly, impactedRefs, isTestFile, rootCargoPassed } from "../testmap.ts";
+import { buildTestMap, cargoTargets, impactedRefs, isTestFile, rootCargoPassed } from "../testmap.ts";
 import { askedCarried, askedLineOf, askedNotes, askedReader, askedReaderOn, askedResult, READ_IN_PARTS } from "../quoted.ts"; import { askedRows, maskAsked, storedOdd, storyBody, storyFacts, storyNotes } from "../receipt_story.ts"; import { UNRELATED_LEAD } from "./verify.ts";
 import { coverageMerged, crossReview, reviewGapNotes, reviewGaps, sawAllCode, type CrossReview, issueLineCheck, isUnmetNote, minVerdict, modelReviewRan, reviewExtraLimitS, reviewOfChange, reviewReceipt, sameChange, splitFlags, buildReviewOf, changedSinceReview, noReviewNote, defectsOfState, editedBetween, isPreRedInfo, mergeDefects, placeEdits, readLedger, readOn, sameForFinding, reviewKindOf, sameFinding, saveLedger } from "./xreview.ts";
 import { cascadeV0On } from "../../util/wall_knobs.ts";
@@ -232,11 +232,24 @@ const HELD_WHY = "the lines a case runs are measured for its first few only", ME
 export async function failThenPass(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; inert: ReadonlySet<string>; other?: OtherCode }, task: string, rewritten: ReadonlySet<string> = new Set(), rawDiff: readonly string[] = []): Promise<OwnTests> {
   const files = [...new Set(vraw.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && checkProvenance(String(c.name ?? ""), pctx) === "agent_authored").map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))];
   if (files.length === 0) return { ok: false, line: "", files: [], candidates: [] };
-  const prove = (supportFiles: SupportFile[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: files.map((path) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir), headSha: head, requireAssertion: true, baseMustPass: files.filter((f) => pctx.modifiedFiles?.includes(f)),
-    supportFiles, ...lookRuns(ctx, cs, rawDiff, head, task), served: servedLikeCheck(ctx.repoDir, ctx.runDir) });
+  // Keep the author even when a new integration test demonstrates the repair.
+  const crate = files.every((f) => pctx.addedFiles.includes(f) && vraw.some((c) => c.name === "cargo:" + f)) &&
+    cargoComparison(ctx.repoDir, head, rawDiff) ? buildTestMap(ctx.repoDir, { cargoProof: true }) : null;
+  const cargo = !!crate && files.every((f) => crate.tests.some((t) => t.runner === "cargo" && t.path === f));
+  const contrast = lookRuns(ctx, cs, rawDiff, head, task), prior: CaseBook = new Map(), current: CaseBook = new Map();
+  const prove = (supportFiles: SupportFile[]): Promise<MutationProof> => mutationProof({ repoDir: ctx.repoDir, baseSha: ctx.baseSha, runDir: ctx.runDir, wallFiles: files.map((path) => ({ path })), checks: vraw as { name: string }[], runner: (ms: number) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir, cargo ? { oldCargo: true, cases: prior } : undefined),
+    headRunner: cargo ? (ms) => baseProofRunner(ms, reportedErrors(task), ctx.repoDir, { cases: current }) : undefined, headSha: head, requireAssertion: true, baseMustPass: files.filter((f) => pctx.modifiedFiles?.includes(f)),
+    supportFiles, ...contrast, served: servedLikeCheck(ctx.repoDir, ctx.runDir) });
   const mp = await supportProof(prove, rawDiff, files, cs.inert), side = mp.outcome === "yes" && !proofTestSideOn() ? sharedTestSide(rawDiff, files) : [], shared = side.length > 0 ? await prove(side) : null, byShared = (f: string): boolean => shared !== null && shared.runs?.[f] === undefined; // byShared: with the helpers and data the change wrote for its tests in place, the file was not seen to fail without the change's code, so they may be what made it pass // PROOF-TEST-SIDE: the change's other test-side paths (data files, deletions, conftest.py, fixtures/), with any of them its other non-code files, and its code files with no changed symbol (confirmed with those at base), so base and head differ only in the change's code
   const facts = changeFacts(ctx, cs, task, head), { change } = facts, all = testCandidates({ mp, tests: testsOf(vraw, files), reading: "own-test", author: "change", ...facts });
-  for (const c of all) if (c.before === "assertion" && byShared(c.test)) c.before = "pass";
+  for (const c of all) if (c.before === "assertion") {
+    if (byShared(c.test)) c.before = "pass";
+    else if (cargo) {
+      const run = mp.runs?.[c.test];
+      if (!run?.exactHead || !mp.fail_before?.some((f) => f.test === c.test && f.class === "assertion" && f.counted) ||
+          !casePassed(prior, current, c.test, c.name, c.standin === "assertion", !!run.there && !!contrast.madeUp?.length)) c.after = "case unconfirmed";
+    }
+  }
   // COVERAGE (#873): a case that names nothing of the change is about it only when it runs a changed line that was asked for (util/test_coverage.ts). Measured one case at a time, so a line is never another case's.
   const why = new Map<string, string>();
   if (proofReachOn() && !all.some((c) => showsNot(c) === "")) for (const [k, c] of all.filter((x) => x.before === "assertion" && x.statement && x.rests_on && x.rests_on.kept.length + x.rests_on.invented.length === 0 && !rewritten.has(x.test)).entries()) {
@@ -378,11 +391,23 @@ async function reached(ctx: RunContext, head: string, runner: string, path: stri
   return performance.now() < until && check.outcome === "yes" && at.length === 1 && at[0]!.text.includes(probe.marker) &&
     casePassed(cases, passed, path, at[0]!.id, false, false);
 }
+/** A new standalone target need not hide a regression in an untouched one.
+ * Never extend this to edits, helpers, links or build configuration. */
+function cargoComparison(repoDir: string, head: string, raw: readonly string[], checks?: Obj[]): boolean {
+  const paths = raw.filter((p, i) => i % 2 === 1 && p !== ""), added = cargoTargets(paths);
+  return !!added && added.every((path) => {
+    if (!/^:000000 100644 .* A$/.test(raw[2 * paths.indexOf(path)]!.trim())) return false;
+    if (checks && !checks.some((c) => rootCargoPassed(c, path))) return false;
+    try {
+      return directCargoCases(safeGit(repoDir, ["show", head + ":" + path], { maxBuffer: 200_000, timeout: 5000 })).length > 0;
+    } catch { return false; }
+  });
+}
 /** Tests that were there before the change and that it did not touch, on the base commit: one that failed there and passes now was red for what the change repairs. */
 async function oldTests(ctx: RunContext, vraw: Obj[], pctx: ProvenanceCtx, head: string, cs: { all: string[]; files: ChangedFile[]; other?: OtherCode }, task: string, rawDiff: readonly string[], at?: string, discover?: DiscoverTests): Promise<Candidate[]> {
   const touched = new Set(rawDiff.filter((_, i) => i % 2 === 1)), wall = pctx.wallFiles ?? [];
   const fromChecks = (rows: Obj[]) => testsOf(rows, [...new Set(rows.filter((c) => isExecutedProof(c as { result?: unknown; n?: unknown }) && String(c.name).includes(":") && !String(c.name).startsWith("full suite")).map((c) => String(c.name).slice(String(c.name).indexOf(":") + 1)))].filter((f) => isTestFile(f) && !touched.has(f) && !wall.some((w) => w === f || w.endsWith(`/${f}`))));
-  const cargo = !!discover || (vraw.some((c) => rootCargoPassed(c)) && cargoSourceOnly([...touched]));
+  const cargo = !!discover || (vraw.some((c) => rootCargoPassed(c)) && cargoComparison(ctx.repoDir, head, rawDiff, vraw));
   const available = discover?.files ?? fromChecks(vraw).filter((t) => t.runner !== "cargo" || (cargo && vraw.some((c) => rootCargoPassed(c, t.path))));
   const found: Candidate[] = [];
   // Keep the original first group. Try another group only while proof is missing.
@@ -516,7 +541,7 @@ export async function changeChecks(repoDir: string, baseSha: string, head: strin
   if (listing.exitCode !== 0 || !listing.stdout.endsWith("\0")) return [];
   const rawDiff = listing.stdout.split("\0"), at = (st: string): string[] => rawDiff.filter((f, i) => i % 2 === 1 && f && rawDiff[i - 1]!.trim().split(" ").pop() === st);
   const added = at("A"), modified = at("M"), cs = await codeSymbols(ctx, rawDiff, head), paths = rawDiff.filter((f, i) => i % 2 === 1 && f);
-  const map = buildTestMap(repoDir, { cargoProof: passedRunner === "cargo-test" && cargoSourceOnly(paths) });
+  const map = buildTestMap(repoDir, { cargoProof: passedRunner === "cargo-test" && cargoComparison(repoDir, head, rawDiff) });
   const runner = passedRunner?.replace(/-test$/, "");
   const refs = impactedRefs(map, paths).filter((t) => !runner || t.runner === runner);
   const edits = passedRunner ? previousTests(rawDiff) : [], priority = new Set(edits.map(e => e.target));
