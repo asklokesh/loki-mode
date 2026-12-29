@@ -886,7 +886,7 @@ for (const reverse of [false, true]) {
 
 /** Three services with real commits and a named operator contract. Each fixture run seals a tracked
  * test after observing its failure on the source revision and success on the candidate. */
-async function phased(url: string, landing: "direct" | "merged" | "edited" = "direct", repeatedProbe = false, observe = false) {
+async function phased(url: string, landing: "direct" | "merged" | "edited" = "direct", repeatedProbe = false, observe: boolean | "pair" = false, intake?: string) {
   const { RunBuilder, runIdOf, writeRun } = await import(join(ROOT, "tests/min/fixtures/improve/runs.ts"));
   const { sign } = await import("node:crypto"), { signReceipt, loadSigningKey } = await import(src("util/receipt_signer.ts"));
   const { computeReceiptHash } = await import(src("engine10/verify_cmd.ts")), { proofBlock } = await import(src("util/label_gate.ts"));
@@ -899,7 +899,7 @@ async function phased(url: string, landing: "direct" | "merged" | "edited" = "di
   for (const name of names) {
     const config = JSON.parse(policy(GOOD)), target = config.production.targets[0];
     for (const e of target.environments) target.url[e] = url + "/" + name + "/" + e;
-    if (observe) target.phase_effects = { version: 1, max_age_s: 300 };
+    if (observe) target.phase_effects = { version: 1, max_age_s: 300, ...(observe === "pair" ? { match_operations: true } : {}), ...(intake ? { expected_operations_sha256: intake } : {}) };
     if (repeatedProbe && name === "labels") target.url.preview = url + "/pricing/preview/";
     services.push(await mkRepo(name, 0, JSON.stringify(config), false));
   }
@@ -1601,6 +1601,13 @@ await leg("P44 application records opt in only via an exact simple local policy"
     try { productionPolicy(dir); return true; } catch { return false; }
   };
   yes(read({}), "typed rehearsal policy");
+  yes(read({ phase_effects: { ...valid, match_operations: true } }), "explicit per-operation policy");
+  const pin = "a".repeat(64);
+  yes(read({ phase_effects: { ...valid, match_operations: true, expected_operations_sha256: pin } }), "pinned expectation");
+  yes(!read({ phase_effects: { ...valid, expected_operations_sha256: pin } }), "no pin on aggregate mode");
+  for (const invalid of [null, 1, true, pin.slice(1), pin.toUpperCase(), " " + pin])
+    yes(!read({ phase_effects: { ...valid, match_operations: true, expected_operations_sha256: invalid } }), "reject malformed pin");
+  for (const flag of [false, "true", 1, null]) yes(!read({ phase_effects: { ...valid, match_operations: flag } }), "strict operation mode");
   for (const phase_effects of [null, true, { version: 1 }, { ...valid, version: 2 }, { ...valid, max_age_s: "1" },
     { ...valid, max_age_s: 0 }, { ...valid, max_age_s: 3601 }, { ...valid, path: "use-this-instead" }])
     yes(!read({ phase_effects }), "reject malformed observation policy");
@@ -1608,7 +1615,8 @@ await leg("P44 application records opt in only via an exact simple local policy"
     yes(!read(extra), "reject nonlocal or integrated observation targets");
 });
 
-await leg("P45 a phased customer gate binds direct commands and every forward activation", async () => {
+for (const pair of [false, true]) await leg(pair ? "P47 mismatched operation IDs stop mid-rollout and trigger reversal" :
+  "P45 a phased customer gate binds direct commands and every forward activation", async () => {
   let change: (() => void) | undefined;
   const probes: string[] = [];
   const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
@@ -1622,7 +1630,7 @@ await leg("P45 a phased customer gate binds direct commands and every forward ac
     return new Response("ok");
   } });
   try {
-    const m = await phased("http://127.0.0.1:" + srv.port, "direct", false, true);
+    const m = await phased("http://127.0.0.1:" + srv.port, "direct", false, pair ? "pair" : true);
     const api = m.members[0]!, caller = m.members[1]!;
     const snapshot = () => [probes.length, ...m.records.map(d => ledger.readShip(d).length)];
     const checked = async (dir: string, ...args: string[]) => {
@@ -1631,7 +1639,7 @@ await leg("P45 a phased customer gate binds direct commands and every forward ac
       eq(snapshot(), before, "no deploy, journal write or probe");
     };
     // In particular, the retained compatibility script must fail on a real broken vector.
-    const mixed = join(T, "retirement-only");
+    const mixed = join(T, pair ? "retirement-pair" : "retirement-only");
     mkdirSync(mixed);
     writeFileSync(join(mixed, "app.js"), git(api.dir, "show", api.head + ":app.js"));
     const r = Bun.spawnSync(["sh", join(api.dir, "compat.sh")], { cwd: mixed, env: { ...process.env,
@@ -1651,9 +1659,16 @@ await leg("P45 a phased customer gate binds direct commands and every forward ac
     yes(first.ok, "preview accepted");
     const root = join(m.records[0]!, "rehearsal", "effects");
     mkdirSync(root, { mode: 0o700 });
-    const put = (generation: number, pending: number) => writeFileSync(join(root, "web.preview.json"), JSON.stringify({
-      version: 1, boundary_sha256: first.reconciliation[0].boundary_sha256, observed_at: new Date().toISOString(), generation, complete: true,
-      expected: 5, pending, settled: 5 - pending, failed: 0, duplicate: 0, unknown: 0 }), { mode: 0o600 });
+    const put = (generation: number, pending: number) => {
+      const common = { version: 1, boundary_sha256: first.reconciliation[0].boundary_sha256, observed_at: new Date().toISOString(), generation, complete: true };
+      const file = (name: string, data: object) => writeFileSync(join(root, name), JSON.stringify({ ...common, ...data }), { mode: 0o600 });
+      if (pair) {
+        const ids = ["a", "b"].map(s => s.repeat(64));
+        file("web.preview.sender.json", { role: "sender", operations: ids });
+        file("web.preview.receiver.json", { role: "receiver",
+          operations: (pending ? [ids[0],ids[0]] : ids).map(id => ({id, status:"settled"})) });
+      } else file("web.preview.json", { expected:5, pending, settled:5-pending, failed:0, duplicate:0, unknown:0 });
+    };
     put(1, 2);
     await m.held("staging", "pending preview");
     await checked(api.dir, "to", "staging", "--commit", api.head);
@@ -1675,6 +1690,132 @@ await leg("P45 a phased customer gate binds direct commands and every forward ac
     eq(m.members.map(x => at(x.dir, "staging")), m.members.map(x => x.base), "all services restored");
     await checked(api.dir, "to", "staging", "--commit", api.head);
   } finally { srv.stop(true); }
+});
+
+await leg("P46 a local rollout checks operation identity even when counts and service health agree", async () => {
+  const { planProgram } = await import(src("ship/program_deploy.ts"));
+  const { unlinkSync, symlinkSync } = await import("node:fs");
+  const m = await phased(GOOD, "direct", false, "pair");
+  await m.seed("preview");
+  await m.seed("staging");
+  const preview = { ...m.request, environment: "preview" }, staging = { ...m.request, environment: "staging" };
+  const first = await deployProgram(m.home, preview);
+  yes(first.ok, "install preview " + JSON.stringify(first.refused));
+  const o = first.reconciliation[0], folder = join(m.records[0], "rehearsal", "effects");
+  eq([o.source, o.state, join(HOME, o.file), join(HOME, o.receiver_file)], ["operation_pair", "waiting",
+    join(folder, "web.preview.sender.json"), join(folder, "web.preview.receiver.json")], "two distinct sources");
+  mkdirSync(folder, { mode: 0o700 });
+  const [a,b,c] = ["order-a","order-b","order-c"].map(k => createHash("sha256").update(k).digest("hex"));
+  const sender = join(HOME, o.file), receiver = join(HOME, o.receiver_file);
+  const base = { version: 1, complete: true, boundary_sha256: o.boundary_sha256, generation: 1, observed_at: new Date().toISOString() };
+  const put = (role: string, operations: unknown[], delta = {}) => writeFileSync(role === "sender" ? sender : receiver,
+    JSON.stringify({ ...base, role, operations, ...delta }), { mode: 0o600 });
+  const settled = (id: string) => ({ id, status: "settled" });
+  const counts = () => m.records.map(d => ledger.readShip(d).length);
+  const review = async (state: string) => {
+    const before = counts(), r = await planProgram(m.home, staging, process.env);
+    eq([r.ok, r.reconciliation[0].state, counts()], [state === "observed_clear", state, before], "no moves on read " + JSON.stringify(r.refused));
+    yes(![a,b,c].some(id => JSON.stringify(r).includes(id)), "private operation IDs stay outside plans");
+    return r.reconciliation[0];
+  };
+  writeFileSync(join(folder,"web.preview.json"), JSON.stringify({ ...base, expected: 2, settled: 2, pending: 0, failed: 0, unknown: 0, duplicate: 0 }), {mode:0o600});
+  await review("waiting");
+  put("sender",[a,b]);
+  await review("waiting");
+  put("receiver",[settled(a),settled(c)]);
+  await review("waiting");
+  await m.held("staging","same number of operations, wrong recipient");
+  put("receiver",[settled(a),settled(a)]);
+  eq((await review("outstanding")).totals,{expected:2,settled:0,pending:0,failed:0,duplicate:1,unknown:1},"duplicate and omission do not cancel");
+  for (const status of ["unknown","pending","failed"]) {
+    put("receiver",[settled(a),{ id:b,status }]);
+    eq((await review("outstanding")).totals[status],1,"unsettled effect");
+  }
+  for (const delta of [{ generation:2 }, { observed_at:new Date(0).toISOString() }, { boundary_sha256:"0".repeat(64) },
+    { role:"sender" }, { complete:false }, { unexpected:1 }]) {
+    put("receiver",[settled(a),settled(b)],delta);
+    await review("waiting");
+  }
+  unlinkSync(receiver); symlinkSync(sender,receiver); await review("waiting"); unlinkSync(receiver);
+  put("receiver",[]); put("sender",[]); await review("waiting");
+  put("receiver",[settled(a),settled(b)]);
+  for (const ids of [[a,a],["raw",b],[a,b,...Array(255).fill(a)]]) { put("sender",ids); await review("waiting"); }
+  put("sender",[a,b]);
+  put("receiver",[settled(b),settled(a)],{observed_at:new Date().toISOString()});
+  const pass = await review("observed_clear");
+  eq([pass.observed_at,pass.totals.settled],[base.observed_at,2],"older report controls expiry, order irrelevant");
+  const cli = await said(() => runDeployCli(["program", m.request.program, "--dir", m.home, "--target", "web", "--environment", "staging",
+    "--sha256", m.request.composite_sha256, "--plan"]));
+  yes(cli.code === 0 && cli.out.includes(o.file) && cli.out.includes(o.receiver_file) && ![a,b,c].some(id => cli.out.includes(id)), "operator sees paths, never IDs");
+  const { customerReview } = await import(join(ROOT, "packages/control-plane/src/server/routes/ship.ts"));
+  const { repoId } = await import(src("util/repo_record.ts"));
+  const live = await customerReview(join(ROOT,"bin/loki"), {key:repoId(m.home).key,dir:m.home}, first.move_id, "web", "preview");
+  eq([live?.matched_operations,live?.state,live?.totals?.settled],[true,"observed_clear",2],"owner view reads the real CLI");
+  yes(![a,b,c,o.file,o.receiver_file].some(id=>JSON.stringify(live).includes(id)), "CLI to Hub hides IDs and paths");
+  const result = await deployProgram(m.home,staging);
+  yes(result.ok && result.moved.length === 4, "all services advanced only with a matching pair " + JSON.stringify(result.refused));
+  const end = envs.completed(ledger.readShip(m.records[0]),result.move_id);
+  yes(end?.trusted && end.data.observations[0].sha256 === pass.sha256 && ![a,b,c].some(id=>JSON.stringify(end).includes(id)), "signed pair digest without private IDs");
+  put("receiver",[settled(a),settled(b)]);
+  const changed = await planProgram(m.home, staging, process.env);
+  yes(changed.reconciliation[0].reason.includes("generation"), "no replacing an admitted snapshot at the same generation");
+  const undo = await rollBackProgram(m.home, { ...staging, reason:"missing outcome" });
+  yes(undo.ok && undo.rolled_back.length === 4, "recovery must not wait for receipts");
+});
+
+await leg("P48 an intake export fixes the expected operations before either service reports", async () => {
+  const { readdirSync, symlinkSync, chmodSync } = await import("node:fs");
+  const dir = join(T, "expected orders"), file = join(dir, "orders.json"), home = join(dir, "home");
+  mkdirSync(home, {recursive:true});
+  const a = "a".repeat(64), b = "b".repeat(64), c = "c".repeat(64);
+  const exportIds = (operations: string[], extra = {}) => writeFileSync(file, JSON.stringify({version:1,role:"intake",complete:true,operations,...extra}),{mode:0o600});
+  const cli = (status: number, launcher = "bin/loki", args = [file,"--json"]) => {
+    const r = spawnSync(join(ROOT,launcher), ["deploy","expectations",...args], {cwd:dir,encoding:"utf8",timeout:15000,
+      env:{PATH:process.env.PATH, HOME:home,TMPDIR:T,LOKI_POLICY_RECORD:"1"}});
+    eq(r.status,status,"expectations exit " + r.stderr.slice(0,100));
+    yes(![a,b,c,file].some(value => (r.stdout+r.stderr).includes(value)), "no IDs or paths disclosed");
+    eq(readdirSync(home),[],"no home writes");yes(!readdirSync(dir).includes(".loki"),"no policy written");
+    return r.stdout;
+  };
+  exportIds([b,a]);
+  const pin = createHash("sha256").update(a+"\n"+b+"\n").digest("hex");
+  eq(JSON.parse(cli(0)),{authorized:false,count:2,expected_operations_sha256:pin},"sorted intake digest");
+  exportIds([a,b]);eq(JSON.parse(cli(0,"autonomy/loki")).expected_operations_sha256,pin,"same via legacy and different order");
+  cli(2,"bin/loki",[file,"--execute"]);cli(2,"bin/loki",[file,"--json","--json"]);
+  for (const ids of [[],[a,a],[a,"invalid"],Array.from({length:257},(_,i)=>i.toString(16).padStart(64,"0"))]) {exportIds(ids);cli(1);}
+  for (const row of [{complete:false},{role:"sender"},{extra:true}]) {exportIds([a,b],row);cli(1);}
+  exportIds([a,b]);chmodSync(file,0o644);cli(1);chmodSync(file,0o600);
+  const link = join(dir,"link");symlinkSync(file,link);cli(1,"bin/loki",[link]);
+  const {planProgram}=await import(src("ship/program_deploy.ts"));
+  const m=await phased(GOOD,"direct",false,"pair",pin);
+  await m.seed("preview");await m.seed("staging");
+  const first=await deployProgram(m.home,{...m.request,environment:"preview"});
+  yes(first.ok,"initial preview "+JSON.stringify(first.refused));
+  const o=first.reconciliation[0], stage={...m.request,environment:"staging"};
+  eq(o.expected_operations_sha256,pin,"the signed target sets the required list");
+  mkdirSync(join(m.records[0],"rehearsal","effects"),{mode:0o700});
+  const reports=(ids:string[])=>{
+    const common={version:1,complete:true,generation:1,boundary_sha256:o.boundary_sha256,observed_at:new Date().toISOString()};
+    writeFileSync(join(HOME,o.file),JSON.stringify({...common,role:"sender",operations:ids}),{mode:0o600});
+    writeFileSync(join(HOME,o.receiver_file),JSON.stringify({...common,role:"receiver",operations:ids.map(id=>({id,status:"settled"}))}),{mode:0o600});
+  };
+  for (const ids of [[a],[a,c],[a,b,c]]) {
+    reports(ids);const result=await planProgram(m.home,stage,process.env);
+    yes(!result.ok && result.reconciliation[0].reason.includes("fixed before rollout"),"two consistent but incorrect reports cannot advance");
+  }
+  reports([a]);await m.held("staging","both omit the same order");
+  const policies=m.members.map(x=>join(x.dir,".loki/policies.json")),originals=policies.map(f=>readFileSync(f,"utf8"));
+  for (const [i,f] of policies.entries()) {
+    const t=JSON.parse(originals[i]);delete t.production.targets[0].phase_effects.expected_operations_sha256;writeFileSync(f,JSON.stringify(t));
+    if (!i) await m.held("staging","mixed policies");
+  }
+  await m.held("staging","pin removed after baselines");
+  policies.forEach((f,i)=>writeFileSync(f,originals[i]));
+  reports([b,a]);
+  const passed=await deployProgram(m.home,stage);
+  yes(passed.ok && passed.moved.length===4,"matching intake advances "+JSON.stringify(passed.refused));
+  const end=envs.completed(ledger.readShip(m.records[0]),passed.move_id);
+  yes(end?.trusted && end.data.observations[0].expected_operations_sha256===pin,"signed admission binds intake");
 });
 
 good.stop(true);

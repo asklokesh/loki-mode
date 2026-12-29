@@ -87,15 +87,15 @@ PY
 [ "$pp" = ok ] && ok "release.yml publish-plugin: manifest check, tarball, marketplace install smoke, and it fails the release" || bad "release.yml publish-plugin: $pp"
 # The publishing part of release.yml ends at publishing-done, which lets the next release start: it waits for every job that publishes, no such job waits for
 # a check, and an older version never takes a moving name. Plants: drop docker from its needs; put -t latest back in the fixed tags; unpin an action.
-rp="$(python3 - <<'PY'
-import json, os, re, subprocess, textwrap
+rp="$(python3 - "$T" <<'PY'
+import json, os, pathlib, re, subprocess, sys, tempfile, textwrap
 y = open(".github/workflows/release.yml").read()
 jobs = dict(re.findall(r"\n  ([a-z][a-z0-9-]*):\n(.*?)(?=\n  [a-z][a-z0-9-]*:\n|\Z)", y.split("\njobs:", 1)[1], re.S))
 def needs(j):
     m = re.search(r"^    needs: (.*)$", jobs.get(j, ""), re.M)
     return set(re.findall(r"[a-z][a-z0-9-]*", m.group(1))) if m else set()
 ends = {"publish-npm", "release", "update-homebrew", "publish-plugin", "publish-ts-sdk", "publish-python-sdk", "docker"}
-after = {"verify-npm-registry", "verify-sdk-registry", "publish-mcp-registry", "attach-sbom", "smoke-channels", "notify-slack"}
+after = {"verify-npm-registry", "verify-sdk-registry", "publish-mcp-registry", "smoke-channels", "notify-slack"}
 done, docker = jobs.get("publishing-done", ""), jobs.get("docker", "")
 bad = []
 def want(name, good):
@@ -106,7 +106,40 @@ want("publishing-done always", "    if: ${{ always() }}\n" in done and "    perm
 want("a job in no part", set(jobs) == ends | after | {"pack-npm", "docker-build", "publishing-done"})
 want("a publishing job waits for a check", not any(needs(j) & after for j in ends | {"pack-npm", "docker-build", "publishing-done"}))
 want("signature and provenance in docker", "- name: Sign the image digest" in docker and "- name: Attest build provenance for the image digest" in docker)
-want("image SBOM from the pushed digest", "image SBOM" not in docker and "digest: ${{ steps.build.outputs.digest }}" in docker and "needs.docker.outputs.digest" in jobs.get("attach-sbom", ""))
+release = jobs.get("release", "")
+want("image SBOM from the pushed digest", "image SBOM" not in docker and "digest: ${{ steps.build.outputs.digest }}" in docker and "needs.docker.outputs.digest" in release)
+want("inventory sources before immutable publication", {"docker", "pack-npm"} <= needs("release") and "if: ${{ !cancelled() }}" in release)
+want("inventories at creation", 'gh release create ' in release and '"${inventories[@]}"' in release.split('gh release create ', 1)[1] and "gh release upload " not in y)
+for job, folder, report in (("pack-npm", "sbom-out", "npm"), ("release", "sbom/image", "image")):
+    steps = jobs.get(job, "")
+    output = "output-file: ${{ runner.temp }}/" + folder + "/loki-mode-" + report + ".spdx.json"
+    setup = re.search(r'mkdir -p [^\n]*"\$RUNNER_TEMP/' + folder + '"', steps)
+    want(report + " SBOM directory exists before scan", setup and setup.end() < steps.find(output))
+pack = jobs.get("pack-npm", "")
+want("npm publishing independent of Docker", needs("publish-npm") == {"pack-npm"})
+for consumer, source in (("sbom_scan", "sbom_unpack"), ("sbom_upload", "sbom_scan")):
+    want(consumer + " requires successful " + source, f"id: {consumer}\n        if: steps.{source}.outcome == 'success'" in pack)
+want("download only a successful upload", "steps.sbom_upload.outcome == 'success' && steps.sbom_upload.outputs.artifact-id != ''" in pack
+     and "needs.pack-npm.outputs.sbom_ready == 'true'" in release and "path: ${{ runner.temp }}/sbom/npm" in release)
+for name, writer in (("npm", "sbom_download"), ("image", "sbom_image")):
+    var = name.upper() + "_OUTCOME"
+    want(name + " inventory requires writer outcome", var + ": ${{ steps." + writer + ".outcome }}" in release
+         and 'add_inventory ' + name + ' "$' + var + '"' in release)
+# A step can fail after leaving a plausible file. Run just the selector, never the publication command.
+selector = re.search(r'^          inventories=\(\)\n(.*?)^          gh release create ', release, re.M | re.S)
+assert selector, "missing inventory selection before publication"
+with tempfile.TemporaryDirectory(dir=sys.argv[1]) as tmp:
+    for name in ("npm", "image"):
+        path = pathlib.Path(tmp, "sbom", name, "loki-mode-" + name + ".spdx.json")
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(dict(spdxVersion="SPDX-2.3", SPDXID="SPDXRef-DOCUMENT", packages=[dict(name=name, SPDXID="SPDXRef-1")])))
+    for npm, image in (("success", "success"), ("failure", "success"), ("success", "failure"), ("skipped", "cancelled")):
+        env = dict(PATH=os.environ["PATH"], RUNNER_TEMP=tmp, GITHUB_STEP_SUMMARY=os.devnull, V="1.2.3", NPM_OUTCOME=npm, IMAGE_OUTCOME=image)
+        cmd = 'set -e; inventories=(); ' + selector.group(1) + 'printf "asset=%s\\n" "${inventories[@]}"'
+        test = subprocess.run(["bash", "-c", cmd], env=env, text=True, capture_output=True)
+        selected = re.findall(r"^asset=.*/loki-mode-(.*)\.spdx\.json$", test.stdout, re.M)
+        expect = [k for k, v in (("npm", npm), ("image", image)) if v == "success"]
+        want("inventory outcomes " + npm + "/" + image, test.returncode == 0 and selected == expect and test.stdout.count("::warning::") == 2 - len(expect))
 want("latest only when newest", y.count("asklokesh/loki-mode:latest") == 1 and 0 < docker.find("--is-newest") < docker.find("asklokesh/loki-mode:latest"))
 want("formula only when newest", "--is-newest" in jobs.get("update-homebrew", ""))
 want("SDK published output", all("        id: new\n" in jobs.get(j, "") and "      published: " in jobs.get(j, "") for j in ("publish-ts-sdk", "publish-python-sdk")))

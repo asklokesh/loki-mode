@@ -243,7 +243,7 @@ const ran: string[][] = [];
 Object.assign(deliveryIo, {
   run: async (argv: string[]) => (ran.push(argv), { exit: 0, stdout: `{"ok":true,"say":"done"}\n`, stderr: "" }),
   deliveryOf: async () => ({ repo: "acme/api", say: "Never turned on.", can: ["on", "off"], changes: [{ change: "1", steps: [{ n: 0, can_undo: true }] }], batches: [], taken_back: [] }),
-  journeysState: () => ({ repo: "acme/api", journeys: [{ id: "buy", say: "Proposed.", can: ["confirm", "remove", "check"] }], can: ["propose"], say: "none" }),
+  journeysState: () => ({ repo: "acme/api", journeys: [{ id: "buy", review: "a".repeat(64), coverage: { cases: [{ body: "example for admins" }] }, say: "Proposed.", can: ["confirm", "remove", "check"] }], can: ["propose"], say: "none" }),
 });
 await row("H12 a person who may start work is refused delivery on, journey confirm and journey remove, and may turn delivery off", async () => { // plant: give the three scope rows work:start and drop the handler's role check
   const em = person("acme", "em", "operator");
@@ -282,6 +282,24 @@ await row("H14 a viewer's GET of delivery and of journeys carries no act", async
   eq([d.status, d.json.can, d.json.changes[0].steps[0].can_undo], [200, [], false], "delivery");
   const j = await api("GET", "/v1/ship/journeys?repo=acme/api", wi);
   eq([j.status, j.json.can, j.json.journeys[0].can], [200, [], []], "journeys");
+});
+await row("H14b only an administrator sees customer examples and the reviewed version travels with the decision", async () => {
+  const read = (role: string) => api("GET", "/v1/ship/journeys?repo=acme/api", person("acme", role, role));
+  for (const role of ["viewer", "operator"]) {
+    const j = (await read(role)).json.journeys[0];
+    eq(["coverage" in j, "review" in j], [false, false], role);
+  }
+  const j = (await read("admin")).json.journeys[0];
+  eq([j.coverage.cases[0].body, j.review], ["example for admins", "a".repeat(64)], "reviewable");
+  const admin = person("acme", "lea", "admin");
+  for (const verb of ["confirm", "remove"]) {
+    const submit = (review?: unknown) => api("POST", "/v1/ship/journeys/" + verb, admin, { repo: "acme/api", id: "buy", review });
+    const before = ran.length;
+    for (const bad of [undefined, "x".repeat(64), [j.review]]) eq((await submit(bad)).status, 400, "unreviewed");
+    eq(ran.length, before, "no command");
+    eq((await submit(j.review)).status, 200, "reviewed");
+    eq(ran.at(-1)!.slice(1), ["journeys", verb, "buy", "--review", j.review, "--by", "lea", "--json"], "pin through to writer");
+  }
 });
 const { needsOfDelivery } = await import(join(CP, "server/routes/needs.ts"));
 const staged = () => ({

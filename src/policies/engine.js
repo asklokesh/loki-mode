@@ -817,7 +817,14 @@ function targetErrors(t, at) {
     }
     if (!isMap(e) || e.version !== 1 || !Number.isInteger(e.max_age_s) || e.max_age_s < 1 || e.max_age_s > 3600)
       errors.push(key + ' requires version 1 and max_age_s from 1 to 3600 seconds');
-    else errors.push(...unknownKeys(e, ['version', 'max_age_s'], key));
+    else {
+      errors.push(...unknownKeys(e, ['version', 'max_age_s', 'match_operations', 'expected_operations_sha256'], key));
+      if (e.match_operations !== undefined && e.match_operations !== true)
+        errors.push(key + '.match_operations must be true when present');
+      if (e.expected_operations_sha256 !== undefined && (e.match_operations !== true ||
+          typeof e.expected_operations_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(e.expected_operations_sha256)))
+        errors.push(key + '.expected_operations_sha256 requires match_operations and a lowercase SHA-256 digest');
+    }
   }
   if (t.preview_writes !== undefined) {
     const w = t.preview_writes, key = at + '.preview_writes';

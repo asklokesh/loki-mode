@@ -271,10 +271,14 @@ export async function customerReview(bin: string, found: Found, move: string, ta
         j.ok !== (j.refused.length === 0) || !Array.isArray(j.reconciliation)) return null;
     const rows = (j.reconciliation as NonNullable<ProgramMove["reconciliation"]>).filter(o => o.environment === environment);
     const o = rows[0];
-    if (!o || rows.length !== 1 || o.source !== "operator_report" || o.move_id !== move ||
+    if (!o || rows.length !== 1 || (o.source !== "operator_report" && o.source !== "operation_pair") || o.move_id !== move ||
         typeof o.boundary_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(o.boundary_sha256)) return null;
     const checked = Date.now();
-    const base = { move, environment, checked_at: new Date(checked).toISOString(), plan_passed: j.ok as boolean };
+    // These flags identify the check, including while waiting. Keep paths, digests, operation IDs and raw reports private.
+    const paired = o.source === "operation_pair", intake = o.expected_operations_sha256;
+    if (intake !== undefined && (!paired || typeof intake !== "string" || !/^[a-f0-9]{64}$/.test(intake))) return null;
+    const base = { move, environment, checked_at: new Date(checked).toISOString(), plan_passed: j.ok as boolean,
+      ...(paired ? { matched_operations: true as const } : {}), ...(intake !== undefined ? { intake_pinned: true as const } : {}) };
     if (!j.ok && o.state === "waiting" && !o.totals) return { ...base, state: "waiting" as const };
     const at = Date.parse(o.observed_at ?? ""), expiry = at + o.max_age_s * 1000;
     if (!o.totals || !Number.isInteger(o.max_age_s) || o.max_age_s < 1 || o.max_age_s > 3600 ||
@@ -282,7 +286,7 @@ export async function customerReview(bin: string, found: Found, move: string, ta
         !Number.isFinite(Date.parse(row.at)) || expiry <= checked) return null;
     const { expected, settled, pending, failed, duplicate, unknown } = o.totals;
     if (![expected, settled, pending, failed, duplicate, unknown].every(n => Number.isSafeInteger(n) && n >= 0) ||
-        expected !== settled + pending + failed + duplicate + unknown ||
+        (paired && expected === 0) || expected !== settled + pending + failed + duplicate + unknown ||
         o.state !== (expected === settled ? "observed_clear" : "outstanding") || (j.ok && expected !== settled)) return null;
     return { ...base, state: o.state, observed_at: o.observed_at, expires_at: new Date(expiry).toISOString(),
       totals: { expected, settled, pending, failed, duplicate, unknown } };
@@ -440,9 +444,11 @@ export function deliveryFor<V extends DeliveryAsks>(v: V, may: { act: boolean; a
   return { ...v, say, can, changes: may.act ? v.changes : v.changes.map((x) => ({ ...x, steps: x.steps.map((s) => ({ ...s, can_undo: false })) })) };
 }
 function journeysFor(v: JourneysState, may: { act: boolean; admin: boolean }): JourneysState {
-  const journeys = v.journeys.map((j) => {
+  const journeys = v.journeys.map((original) => {
+    if (may.admin && may.act) return original;
+    const { coverage: _examples, review: _review, ...j } = original;
     if (!may.act) return { ...j, can: [] };
-    if (may.admin || !j.can.some((w) => w !== "check")) return j;
+    if (!j.can.some((w) => w !== "check")) return j;
     return { ...j, can: j.can.filter((w) => w === "check"), say: `${j.say} An administrator confirms or removes it.` };
   });
   return { ...v, journeys, can: may.act ? v.can : [] };
@@ -746,7 +752,12 @@ function mountDelivery(ctx: RouteCtx): void {
     return { ok, say, code: ok ? undefined : "no_repair" };
   });
   post("/v1/ship/journeys/propose", "journey.propose", "act", (_b, by) => [signed("journeys", by, "propose")]);
-  for (const verb of ["confirm", "remove"] as const) post(`/v1/ship/journeys/${verb}`, `journey.${verb}`, "admin", (b, by) => (JOURNEY_ID.test(text(b, "id")) ? [signed("journeys", by, verb, text(b, "id"))] : "Name the journey."));
+  for (const verb of ["confirm", "remove"] as const) post(`/v1/ship/journeys/${verb}`, `journey.${verb}`, "admin", (b, by) => {
+    const id = text(b, "id"), review = text(b, "review");
+    if (!JOURNEY_ID.test(id)) return "Name the journey.";
+    if (!/^[a-f0-9]{64}$/.test(review)) return "Refresh the journey and review its current definition first.";
+    return [signed("journeys", by, verb, id, "--review", review)];
+  });
   post("/v1/ship/journeys/check", "journey.check", "act", (_b, by) => [signed("journeys", by, "check")]);
 }
 

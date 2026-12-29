@@ -10,8 +10,8 @@ import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { openBrowser } from "../commands/control.ts";
 import { judgeModel, judgeOff } from "../features/opus_consult.ts";
 import { toolLessCall } from "../runner/sdk_invoker.ts";
-import { liveUrl, type AfterDeploy } from "./after_deploy.ts";
-import { deliveryOf, headChecks, localDeps, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
+import type { AfterDeploy } from "./after_deploy.ts";
+import { deliveryOf, headChecks, localDeps, targetJourneys, STILL_YOURS, stepRepo, undoStep, WILL, withAppAt, armByPerson, disarmAllByPerson, disarmByPerson } from "./deliver_local.ts";
 import { ended, mayBeArmed, readRecords, step, UNREADABLE_DELIVERIES } from "./deliver.ts";
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
@@ -20,7 +20,7 @@ import { phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, lines
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
-import { deployProgram, planProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
+import { deployProgram, intakeExpectation, planProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
 import { repoId } from "../util/repo_record.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
@@ -38,6 +38,7 @@ const HELP = `loki deploy: moving a proven build to production
                                                           says where it was said (for example slack:U123) and needs --by to be a named approver
   loki deploy yes --target T --environment preview --preview-writes --sha256 DIGEST --by NAME
                                                           Trust the exact local fixture and checks reviewed in the target configuration
+  loki deploy expectations FILE [--json]                  Compute the expected operation digest from a private intake export
   loki deploy program <id> --plan --target T --environment E [--sha256 DIGEST] [--json]     Review signed order, owners and local holds offline.
                                                           Exit 0 means local checks passed only. Nothing moves or acquires authorization.
   loki deploy program <id> --target T --environment E [--by NAME] [--sha256 DIGEST] [--json]     A change across repositories: every step in its order. When one fails, the
@@ -278,7 +279,8 @@ function printEffects(rows: ProgramMove["reconciliation"]): void {
   for (const r of rows) {
     out(`  ${r.environment} customer effects: ${r.reason}`);
     if (r.totals) out(`    At ${r.observed_at}: ${r.totals.settled} of ${r.totals.expected} settled, ${r.totals.pending} pending, ${r.totals.failed} failed, ${r.totals.duplicate} duplicate, ${r.totals.unknown} unknown.`);
-    if (r.boundary_sha256) out(`    Report ${r.boundary_sha256} in ~/${r.file} after ${r.not_before} (maximum age ${r.max_age_s}s).`);
+    if (r.boundary_sha256 && r.receiver_file) out(`    Match ${r.boundary_sha256} after ${r.not_before} (maximum age ${r.max_age_s}s). Sender ~/${r.file}, receiver ~/${r.receiver_file}.`);
+    else if (r.boundary_sha256) out(`    Report ${r.boundary_sha256} in ~/${r.file} after ${r.not_before} (maximum age ${r.max_age_s}s).`);
   }
   out("  The application report is operator controlled. Loki cannot independently confirm external effects.");
 }
@@ -542,9 +544,18 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
 }
 
 const FLAGS = ["--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id"];
-export const DEPLOY_WORDS = ["environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
+export const DEPLOY_WORDS = ["expectations", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
 
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  if (argv[0] === "expectations") {
+    if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
+    if (!argv[1] || argv[1].startsWith("-") || !(argv.length === 2 || (argv.length === 3 && argv[2] === "--json")))
+      return usage("use expectations FILE [--json] alone");
+    const result = intakeExpectation(argv[1]);
+    if (!result) { err("loki deploy: expected a private, complete intake file with 1 to 256 unique operation IDs"); return 1; }
+    out(argv[2] ? JSON.stringify(result) : `Expected operations: ${result.count}\nexpected_operations_sha256: ${result.expected_operations_sha256}\nNo policy changed.`);
+    return 0;
+  }
   const a = argsOf(argv, FLAGS);
   const verb = a.words[0];
   // A missing value or a delimiter may hide --plan from the parser. Never let that fall through to an action.
@@ -734,6 +745,7 @@ const JOURNEYS_HELP = `loki journeys: what a person says this app must do, check
   loki journeys propose                               Not built yet: write the journey and its check by hand
   loki journeys confirm ID --by NAME                  Sign that journey as it is now
   loki journeys remove ID --by NAME
+    Add --review HASH to confirm or remove only the version shown by list --json.
   loki journeys check [--at COMMIT|live] [--url ADDRESS] [--target T] [--json]
     A supplied --url is diagnostic only and cannot satisfy the delivery check.
     Automatic merge of runtime changes also needs signed coverage examples in .loki/journeys.json.
@@ -767,9 +779,9 @@ async function checkAt(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<nu
   else if (where === "live") {
     const t = p.policy.targets.find((x) => !a.get("--target") || x.name === a.get("--target"));
     const e = t?.environments.includes("production") ? "production" : "staging";
-    const live = t ? liveUrl(t, e, standings(p.lines).find((s) => s.target === t.name && s.environment === e)?.url ?? null) : null;
-    if (!t || !live) return answerWith(a, false, "No live address is known: give --url ADDRESS.");
-    got = await checkJourneys(dir, { at: "live", url: live, target: t.name }, env);
+    const live = t && await targetJourneys(p, t, e);
+    if (!live) return answerWith(a, false, "No live address is known: give --url ADDRESS.");
+    got = live;
   } else {
     const ran = await checkBuildJourneys(dir, where, env);
     if (!ran.ok) return answerWith(a, false, `Cannot tell: ${ran.reason}.`);
@@ -803,7 +815,7 @@ async function propose(dir: string, a: Args, env: NodeJS.ProcessEnv): Promise<nu
 }
 
 export async function runJourneysCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const a = argsOf(argv, ["--by", "--at", "--url", "--target", "--dir"]);
+  const a = argsOf(argv, ["--by", "--at", "--url", "--target", "--dir", "--review"]);
   const verb = a.words[0] ?? "list";
   if (a.bad) return usage(a.bad, "journeys");
   if (a.has("--help") || a.has("-h") || verb === "help") {
@@ -821,7 +833,9 @@ export async function runJourneysCli(argv: readonly string[], env: NodeJS.Proces
     if (verb === "propose") return await propose(dir, a, env);
     if (verb !== "confirm" && verb !== "remove") return usage(`unknown: journeys ${verb}`, "journeys");
     const id = need(a.words[1] ?? null, "the journey id");
-    const r = await (verb === "confirm" ? confirmJourney : removeJourney)(dir, id, person(a, env), env);
+    const review = a.get("--review");
+    if (review !== null && (a.all("--review").length !== 1 || !/^[a-f0-9]{64}$/.test(review))) return usage("Use one review hash from journeys list --json.", "journeys");
+    const r = await (verb === "confirm" ? confirmJourney : removeJourney)(dir, id, person(a, env), env, review ?? undefined);
     return answerWith(a, r.ok, r.say);
   } catch (e) {
     if (e instanceof Usage) return usage(e.message, "journeys");

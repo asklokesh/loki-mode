@@ -98,7 +98,7 @@ const endOf = (rec: any) => {
   const r = runResultOf({ runId: "r", events: ev, receipt: null }), four = Object.fromEntries(fourLines(r)) as Record<string, string>;
   return { r, four, status: render(summarize("r", ev, "/nowhere", Date.parse("2026-12-21T10:01:00Z")), r) as string };
 };
-const { plainHold } = await import(`${root}/loki-ts/src/engine10/hold_labels.ts`), { renderHandoff } = await import(`${root}/loki-ts/src/util/run_summary.ts`);
+const { plainHold, holdBasis, holdItemId } = await import(`${root}/loki-ts/src/engine10/hold_labels.ts`), { renderHandoff } = await import(`${root}/loki-ts/src/util/run_summary.ts`);
 const comparison = (detail: string, held = true) => {
   const kind = "no fail-then-pass test", verdict = "NOT_PROVEN", raw = "no test shown to fail on the base commit and pass on the change, by a check that counts: " + detail;
   const receipt = { verdict, not_proven: [raw], ...(held ? { held_by: [{kind, detail, cause:"change"}] } : {}) };
@@ -115,6 +115,19 @@ const ordinaryGap = comparison("no assertion ran");
 say("F6 an ordinary missing test keeps the existing explanation", ordinaryGap.r.label === "NOT_PROVEN" && /no test was shown/i.test(ordinaryGap.four.Left) && !ordinaryGap.four.Next.includes("expected result"), ordinaryGap.four);
 const quote = comparison("test output: No check tells this change from one that ignores the limit. Add a value where they differ.");
 say("F7 a quoted phrase in an unrelated failure cannot replace the actual explanation", !quote.four.Left.includes("ignores the limit") && !quote.four.Next.includes("expected result"), quote.four);
+const { noOwnProofNotes } = await import(`${root}/loki-ts/src/engine10/proof_rerun.ts`);
+const absent = noOwnProofNotes("issue", 0, null, {}, true, 1)[0]!, ownMissing = noOwnProofNotes("text", 1, null, {})[0]!;
+const proofSummary = (detail: string, held = true, verdict = "NOT_PROVEN") => {
+  const receipt = { verdict, not_proven: [detail], ...(held ? { held_by: [{kind:"open note", detail, cause:"loki", rule:"open choice the issue does not decide", question:"Is this right?"}] } : {}) };
+  const r = runResultOf({ runId:"r", events:[{type:"run.completed", data:{verdict}}] as any, receipt, facts:{acceptance:[{line:"calculate",status:"met"}]} });
+  return {r, four:Object.fromEntries(fourLines(r))};
+};
+const basis = holdBasis("open note", absent), missing = proofSummary(absent), left = missing.r.left[0];
+say("F8 a missing independent script stays unproven even with a met row and a stale choice", basis.rule === "missing proof script" && !!basis.check && !basis.question && missing.r.label === "NOT_PROVEN" && missing.r.who === "loki" && left?.id === holdItemId(absent) && left.raw === absent && left.check === basis.check && !left.question && !missing.four.Done.includes("passed") && missing.four.Left.includes("independent") && missing.four.Next.includes("script"), missing);
+const old = proofSummary(absent, false), text = proofSummary(ownMissing), plain = plainHold(absent, {verdict:"NOT_PROVEN",heldByKinds:["open note"]});
+say("F9 legacy and text runs also name the missing script without claiming independent authorship for text", old.r.cause === "loki" && old.r.label === "NOT_PROVEN" && old.four.Left === missing.four.Left && text.r.label === "NOT_PROVEN" && text.four.Left.includes("script") && !text.four.Left.includes("independent") && plain.holds === "yes" && plain.kind === basis.rule, [old, text, plain]);
+const choice = holdBasis("open note", "open choice the issue does not decide, picked by the run: currency");
+say("F10 true choices, quoted text, failed verdicts and disclosures keep their meaning", !!choice.question && !choice.check && holdBasis("open note", "quote: " + absent).rule !== basis.rule && proofSummary(absent, true, "FAILED").r.label === "FAILED" && plainHold(absent, {verdict:"VERIFIED",heldByKinds:[]}).holds === "no", choice);
 const e12 = endOf(w12.recs[3]);
 say("P13 with none left the end names who stopped, says the work is kept and when to start again, in the result and in loki status", e12.four.Left!.includes("m1, m2, m3 and opencode stopped answering, and no other model was there to take over") && e12.four.Next!.includes("What was done so far is kept") && e12.four.Next!.includes("after 1970-01-01 00:01 UTC") && e12.status.includes(e12.four.Left!) && e12.status.includes(e12.four.Next!) && e12.r.left.length === 1, [e12.four, e12.status]);
 const e15 = endOf(b15.recs.at(-1));
@@ -128,5 +141,5 @@ out="$(PROBE_ROOT="$ROOT" bun "$T/probe.ts" 2>&1)" || bad "probe crashed: $out"
 while IFS= read -r l; do
     case "$l" in PASS*) ok "${l#PASS }" ;; FAIL*) bad "${l#FAIL }" ;; esac
 done <<<"$out"
-[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 22 ] || bad "expected 22 legs: $out"
+[ "$(grep -c '^PASS\|^FAIL' <<<"$out")" = 25 ] || bad "expected 25 legs: $out"
 finish

@@ -23,6 +23,7 @@ set -euo pipefail
 
 # Direct invocation of the older launcher must also fail closed on a mixed tour or plan.
 if [[ "${BASH_SOURCE[0]}" = "$0" && ( "${1:-}" = tour || "${1:-}" = deploy ) ]]; then
+    if [[ "$1" = deploy && "${2:-}" = expectations ]]; then exec "$(dirname "${BASH_SOURCE[0]}")/../bin/loki" "$@"; fi
     for _arg in "${@:2}"; do
         case "$1:$_arg" in
             deploy:--) if [ "${2:-}" = secrets ] && [ "${3:-}" = run ]; then break; fi ;;

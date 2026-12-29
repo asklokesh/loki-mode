@@ -47,7 +47,12 @@ if [ "$st" = prove ]; then
       if [ -f "$cfg/prover_edit" ]; then printf '// prover was here\n' >> calc.ts; printf 'made by the prover\n' > prover-made.txt; fi
       tlog prover end ;;
     *-prv-r | *-prv-rn) logit prover-resume # -rn: the resume after Loki's own run could not run a check (RUN-SPEED)
-      [ -f "$cfg/proof2.sh" ] && [ -n "${LOKI_SCRATCH:-}" ] && cp "$cfg/proof2.sh" "$LOKI_SCRATCH/loki-proof.sh" ;;
+      if [ -f "$cfg/proof2.sh" ] && [ -n "${LOKI_SCRATCH:-}" ]; then
+        if [ -f "$cfg/retry-linked" ]; then ln -s "$cfg/proof2.sh" "$LOKI_SCRATCH/loki-proof.sh"
+        else cp "$cfg/proof2.sh" "$LOKI_SCRATCH/loki-proof.sh"; fi
+        [ ! -f "$cfg/retry-failed" ] || exit 1
+        if [ -f "$cfg/retry-incomplete" ]; then echo "LOKI_UNFINISHED: one example still missing"; exit 0; fi
+      fi ;;
     *) logit prove-other; exec "$real" "$@" ;;
   esac
   echo "LOKI_DONE"; exit 0

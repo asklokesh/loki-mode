@@ -10,7 +10,7 @@ import { checkerPin } from "../../runner/router/policy.ts";
 import { cmdSilenceS, defaultBudgetsOn, MAX_TIMER_MS, noProgressRounds } from "../types.ts";
 import { createHash } from "node:crypto";
 import { maskFilesIn } from "../session.ts";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupSessionScratch, createSessionScratch, killGroup, ownedProcesses, scratchSessionEnv, withScratchMarker, type ScratchCleanup, type SessionScratch } from "../../runner/worker_proc.ts";
@@ -541,16 +541,17 @@ export interface ProofAuthorOpts {
   issue: string; cardLine: string | null; knownText: string | null; extra: string;
   scratch: SessionScratch; pathAppend?: string[]; limitS: number; signal: AbortSignal;
   hasAuthor?: boolean; // an author session exists to repair what the proof finds; false on --seal-existing, which keeps the 11.193.0 brief
-  prior?: { opts: SessionRunOptions; session: SessionResult }; // a later round: one resume of this same prover session, never a new one
+  prior?: { opts: SessionRunOptions; session: SessionResult }; // providers without resume get the original independent brief again
+  recoverMissing?: boolean;
   suffix?: string; // the resume's iteration suffix, "-r" unless a second resume of the same session needs its own
 }
-export interface ProofAuthorRun { iterationId: string; ran: boolean; script: boolean; restored: string[]; created: string[]; seconds: number; opts: SessionRunOptions; session: SessionResult }
+export interface ProofAuthorRun { iterationId: string; ran: boolean; script: boolean; missing: boolean; restored: string[]; created: string[]; seconds: number; opts: SessionRunOptions; session: SessionResult }
 /** The paths changed since `pre`, put back: `restored` were edited or deleted (they are there again), `created` were new (they are removed). */
-export function putBackTree(repoDir: string, baseSha: string, pre: ReturnType<typeof snapshotDiff>): { restored: string[]; created: string[] } {
+export function putBackTree(repoDir: string, baseSha: string, pre: ReturnType<typeof snapshotDiff>): { restored: string[]; created: string[]; unknown?: true } {
   try {
     const paths = turnChangedPaths(pre, snapshotDiff(repoDir, baseSha)); if (paths.length) restoreTurnPaths(repoDir, baseSha, pre, paths);
     const restored = paths.filter((p) => existsSync(join(repoDir, p))); return { restored, created: paths.filter((p) => !restored.includes(p)) };
-  } catch { return { restored: [], created: [] }; }
+  } catch { return { restored: [], created: [], unknown: true }; }
 }
 /** VALUE ASK. `asked` goes to proof_rerun.ts valueSteps; `left`: acceptance lines no reader found a call for, said on the receipt. */
 export interface ValueAskRun { asked: AskedCall[]; left: string[]; notes: string[]; iterationIds: string[]; seconds: number }
@@ -607,12 +608,22 @@ export async function runValueAsk(ctx: RunContext, o: ValueAskOpts, calls: reado
   if (put.length) notes.push(`value ask: ${put.length} path(s) changed while the readers ran; they were put back: ${clean(put.join(", "), 200)}`);
   return done(lines.filter((_, i) => !asked.some((a) => a.own?.item === String(i + 1))));
 }
-const scriptLeft = (dir: string): boolean => { try { const st = statSync(join(dir, PROOF_SCRIPT)); return st.isFile() && st.size > 0; } catch { return false; } };
+// An unreadable path, link or empty file is not a missing deliverable. Do not ask for a replacement.
+function scriptLeft(dir: string): { script: boolean; missing: boolean } {
+  try {
+    const st = lstatSync(join(dir, PROOF_SCRIPT));
+    return { script: st.isFile() && st.nlink === 1 && st.size > 0, missing: false };
+  } catch (err) { return { script: false, missing: (err as NodeJS.ErrnoException).code === "ENOENT" }; }
+}
 /** One prover round: a fresh session (`${runId}-prv`, stage "prove") in the repository with the prover's own scratch as LOKI_SCRATCH and TMPDIR, or, with
  *  o.prior, one resume of that session. Afterwards every repository path it changed is put back. `script`: the scratch holds a non-empty loki-proof.sh. */
 export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promise<ProofAuthorRun> {
   const hostile = o.prior ? [] : hostileFiles(ctx.repoDir, ctx.baseSha), extra = hostile.length ? [hostileProofLine(hostile), o.extra].filter(Boolean).join("\n\n") : o.extra; // #689
-  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha), brief = proofAuthorBrief(o.issue, o.cardLine, o.knownText, !o.prior, extra, process.env, o.hasAuthor !== false, ctx.outputs().intake?.source === "text", o.prior ? null : changeFacts(pre));
+  const t0 = Date.now(), pre = snapshotDiff(ctx.repoDir, ctx.baseSha);
+  const brief = o.prior && o.recoverMissing
+    ? [`No proof script was saved at $LOKI_SCRATCH/${PROOF_SCRIPT}. Save the independent checks now. No result in a reply counts as proof.`,
+        PROOF_SCRIPT_LINE, PROOF_WRITE_LINE, extra, ctx.outputs().intake?.source === "text" ? taskWording(PROOF_AUTHOR_RULES) : PROOF_AUTHOR_RULES].filter(Boolean).join("\n\n")
+    : proofAuthorBrief(o.issue, o.cardLine, o.knownText, !o.prior, extra, process.env, o.hasAuthor !== false, ctx.outputs().intake?.source === "text", o.prior ? null : changeFacts(pre));
   let opts: SessionRunOptions, session: SessionResult, iterationId: string, ran = true;
   if (o.prior) {
     opts = o.prior.opts;
@@ -623,5 +634,6 @@ export async function runProofAuthor(ctx: RunContext, o: ProofAuthorOpts): Promi
     iterationId = opts.iterationId; session = await ctx.sessions.run(opts);
   }
   const back = putBackTree(ctx.repoDir, ctx.baseSha, pre);
-  return { iterationId, ran, script: scriptLeft(o.scratch.dir), ...back, seconds: Math.round((Date.now() - t0) / 100) / 10, opts, session };
+  if (back.unknown) throw new Error("Loki could not check or restore the repository after independent verification");
+  return { iterationId, ran, ...scriptLeft(o.scratch.dir), ...back, seconds: Math.round((Date.now() - t0) / 100) / 10, opts, session };
 }

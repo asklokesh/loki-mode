@@ -422,7 +422,7 @@ sys.exit(0 if stages == ["plan", "implement", "prove", "wall", "wall"] and reade
                 && ok "OUTSIDE opencode: the independent proof and two value readers verify a right change" \
                 || bad "OUTSIDE opencode: expected plan, implement, prove and both wall reader sessions" ;;
         wrong:"Outcome: NOT PROVEN":"plan implement prover implement prover ") ok "OUTSIDE opencode: a wrong change its author's own test passes goes back once and is NOT PROVEN ($s)" ;;
-        noscript:"Outcome: NOT PROVEN":"plan implement prover ") grep -q 'no proof script: the independent proof session' "$REPO"/.loki/runs/*/receipt.json && ok "OUTSIDE opencode: an outside session that leaves no script holds the run and says so" || bad "OUTSIDE opencode noscript: no hold in plain words" ;;
+        noscript:"Outcome: NOT PROVEN":"plan implement prover prover ") grep -q 'no proof script: the independent proof session' "$REPO"/.loki/runs/*/receipt.json && ok "OUTSIDE opencode: an outside session that leaves no script holds the run and says so" || bad "OUTSIDE opencode noscript: no hold in plain words" ;;
         *) bad "OUTSIDE opencode $leg gave: $v (sessions $s)" ;; esac
 done
 
@@ -526,8 +526,19 @@ const a = await resolveAdapter("gemini"), x = agentAccess("gemini", { GEMINI_API
 console.log([a.name, a.capabilities().sandboxModes.join("+"), x.endpoint, Object.keys(x.env).join("+"), at.env.GOOGLE_GEMINI_BASE_URL, PROTOCOL_AGENTS.gemini.command("m1").join(" "), PROTOCOL_AGENTS.gemini.settings("m1", {}).GEMINI_CLI_TRUST_WORKSPACE].join(" | "));' 2>&1)"
 [ "$gm" = "gemini | container | generativelanguage.googleapis.com:443 | GEMINI_API_KEY+LOKI_ACP_MODEL | http://host.docker.internal:9 | gemini --acp --model m1 | false" ] \
     && ok "gemini: a container only, its key and its model id only, its own endpoint, started in protocol mode in a folder it does not trust" || bad "gemini adapter: $gm"
+# The adapters need relative imports and conformance builds a temporary child in its own dist.
+# Keep those writes out of the shared release tree while other groups execute the pinned CLI.
+provider_probe_root="$T/provider-check/loki-ts"
+mkdir -p "$provider_probe_root/dist" || exit 2
+cp -R "$ROOT/loki-ts/src" "$ROOT/loki-ts/scripts" "$provider_probe_root/" || exit 2
+for entry in data node_modules package.json tsconfig.json; do
+    ln -s "$ROOT/loki-ts/$entry" "$provider_probe_root/$entry" || exit 2
+done
+for entry in VERSION autonomy bin providers tests packages src; do
+    ln -s "$ROOT/$entry" "$provider_probe_root/../$entry" || exit 2
+done
 CX="$T/codex"; mkdir -p "$CX/bin"; ln -s "$ROOT/tests/min/fixtures/acp/agent.ts" "$CX/bin/codex-acp"
-cat > "$ROOT/loki-ts/.codex-leg-$$.ts" <<'EOF'
+cat > "$provider_probe_root/.codex-leg-$$.ts" <<'EOF'
 import { writeFileSync } from "node:fs";
 import { startStandIn } from "./scripts/standin_model.ts";
 const m = startStandIn();
@@ -535,10 +546,10 @@ m.play((a) => (a.results.length > 0 ? { say: "LOKI_DONE" } : { run: "grep -q mul
 writeFileSync(process.argv[2]!, String(m.port));
 setTimeout(() => process.exit(0), 170_000);
 EOF
-(cd "$ROOT/loki-ts" && exec bun "./.codex-leg-$$.ts" "$CX/port") & CXPID=$!
+(cd "$provider_probe_root" && exec bun "./.codex-leg-$$.ts" "$CX/port") & CXPID=$!
 for _ in $(seq 1 50); do [ -s "$CX/port" ] && break; sleep 0.1; done
 run_engine codex-run PATH="$CX/bin:$OCBIN:$FIX/bin:$PATH" OPENAI_API_KEY=stand-in OPENAI_BASE_URL="http://127.0.0.1:$(cat "$CX/port")/v1" AWS_SECRET_ACCESS_KEY=not-for-a-session -- --provider codex --model gpt-test-1
-kill "$CXPID" 2>/dev/null; rm -f "$ROOT/loki-ts/.codex-leg-$$.ts"
+kill "$CXPID" 2>/dev/null; rm -f "$provider_probe_root/.codex-leg-$$.ts"
 grep -q 'export function multiply' "$REPO/calc.ts" && ok "codex on the stub agent: the change landed through the protocol client" || { bad "codex on the stub agent: no change (rc=$RC)"; tail -12 <<< "$OUT" | sed 's/^/    | /'; }
 envs="$(grep '^session env: ' "$D/docker.log" 2>/dev/null)"
 grep -q ' OPENAI_API_KEY ' <<< "$envs" && grep -q ' LOKI_ACP_MODEL ' <<< "$envs" && ! grep -qE '(AWS_|ANTHROPIC_|CLAUDE_CODE_)' <<< "$envs" \
@@ -557,7 +568,7 @@ for k in "" stand-in; do
 done
 rt="$(cd "$T/empty" && bash "$ROOT/bin/loki" route start "do a thing" --provider codex </dev/null 2>&1)"
 grep -q 'differs:.*provider codex runs in a container, through the Agent Client Protocol' <<< "$rt" && ! grep -q 'no engine10 invoker' <<< "$rt" && ok "route: codex runs in a container; nothing says the engine cannot run it" || bad "route codex: $(grep differs <<< "$rt")"
-cat > "$ROOT/loki-ts/.record-leg-$$.ts" <<'EOF'
+cat > "$provider_probe_root/.record-leg-$$.ts" <<'EOF'
 import { providerAuthPath } from "./src/commands/doctor.ts";
 import { childEnv } from "./src/engine10/session.ts";
 import { runIsolation } from "./src/providers/claude_flags.ts";
@@ -574,7 +585,7 @@ const dead = await protocolTurn({ ...PROTOCOL_AGENTS.codex, command: () => ["sh"
 say(`dead ${dead.exitCode} ${/the key was refused/.test(dead.stderr ?? "")}\n`);
 process.exit(0);
 EOF
-rec="$(cd "$ROOT/loki-ts" && bun "./.record-leg-$$.ts" 2>/dev/null)"; rm -f "$ROOT/loki-ts/.record-leg-$$.ts"
+rec="$(cd "$provider_probe_root" && bun "./.record-leg-$$.ts" 2>/dev/null)"; rm -f "$provider_probe_root/.record-leg-$$.ts"
 want='given codex OPENAI_API_KEY gemini GEMINI_API_KEY
 second name CODEX_API_KEY
 auth api_key:OPENAI_API_KEY api_key:GEMINI_API_KEY none
@@ -744,9 +755,9 @@ for (const make of [claudeCliAdapter, opencodeAdapter]) {
   real(`${a.name} caps: resume ${a.capabilities().resume} usage ${a.capabilities().usage} schema ${a.capabilities().structuredOutput}\n`);
 }
 EOF
-cp "$AD/run.ts" "$ROOT/loki-ts/.adapters-leg-$$.ts"
-ad="$(cd "$ROOT/loki-ts" && AD_DIR="$AD" AD_FIX="$FIX/repo" HOME="$AD/home" PATH="$AD/bin:$PATH" env -u LOKI_E10_STAGE -u LOKI_CLAUDE_CLI bun "./.adapters-leg-$$.ts" 2>&1)"
-rm -f "$ROOT/loki-ts/.adapters-leg-$$.ts"
+cp "$AD/run.ts" "$provider_probe_root/.adapters-leg-$$.ts"
+ad="$(cd "$provider_probe_root" && AD_DIR="$AD" AD_FIX="$FIX/repo" HOME="$AD/home" PATH="$AD/bin:$PATH" env -u LOKI_E10_STAGE -u LOKI_CLAUDE_CLI bun "./.adapters-leg-$$.ts" 2>&1)"
+rm -f "$provider_probe_root/.adapters-leg-$$.ts"
 want_ad='claude-cli first: message question:red or blue? modified:calc.ts added:made.txt deleted:old.txt ended:completed:0
 claude-cli again: message ended:completed:0
 claude-cli limit: limit_hit ended:limit:1
@@ -865,9 +876,9 @@ for (const [who, more] of [["its SHELL", {}], ["its own sh", { ACP_STUB_SHELL: "
 model.stop();
 process.exit(0);
 EOF
-cp "$PC/run.ts" "$ROOT/loki-ts/.protocol-leg-$$.ts"
-pc="$(cd "$ROOT/loki-ts" && HOME="$PC/home" PC_REPO="$PC/repo" PC_GUIDED="$PC/guided" PC_AGENT="$ROOT/tests/min/fixtures/acp/agent.ts" PC_ROOT="$ROOT" bun "./.protocol-leg-$$.ts" 2>&1)"
-rm -f "$ROOT/loki-ts/.protocol-leg-$$.ts"
+cp "$PC/run.ts" "$provider_probe_root/.protocol-leg-$$.ts"
+pc="$(cd "$provider_probe_root" && HOME="$PC/home" PC_REPO="$PC/repo" PC_GUIDED="$PC/guided" PC_AGENT="$ROOT/tests/min/fixtures/acp/agent.ts" PC_ROOT="$ROOT" bun "./.protocol-leg-$$.ts" 2>&1)"
+rm -f "$provider_probe_root/.protocol-leg-$$.ts"
 want_pc='first message:"Working on it." tool:execute:echo x > made.txt message:"it is\ndone\nLOKI_DONE" usage:200/40/0:standin-1 added:made.txt ended:completed:0:"Working on it.\nit is\ndone\nLOKI_DONE"
 again message:"Working on it." tool:execute:echo x > blue.txt message:"it is\ndone\nLOKI_DONE" usage:200/40/0:standin-1 added:blue.txt ended:completed:0:"Working on it.\nit is\ndone\nLOKI_DONE"
 version ended:failed:1:"stub answers in protocol version 2 and Loki speaks version 1 only"
@@ -956,7 +967,7 @@ grep -q 'workflow_dispatch' "$wf" && grep -q 'schedule:' "$wf" && grep -q -e '--
     && grep -A1 'name: Upload the record' "$wf" | grep -q "if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'" \
     && ok "conform: agent-pins.yml runs each night and by hand, writes and uploads the loop's record from main only, and cannot write to the repository" || bad "conform: agent-pins.yml does not make the loop's record, uploads one a pull request made, or may write to the repository"
 # This suite never passes --write: here docker is a stand-in, and a record written on it would claim a boundary nobody ran.
-conf="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
+conf="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter all --json 2> "$T/conformance.err")" # opencode's container is the stand-in docker here
 cmp="$(cd "$ROOT/loki-ts" && CONF="$conf" bun -e '
 import { existsSync, readFileSync } from "node:fs";
 const { resultFile } = await import("./scripts/conformance.ts"), cat = JSON.parse(readFileSync("../providers/model_catalog.json", "utf8")).providers, pin = Object.assign({}, ...Object.values(cat).map((p) => p.agent_pins));
@@ -972,24 +983,24 @@ for (const l of process.env.CONF.split("\n")) {
 while IFS= read -r l; do case "$l" in "OK "*) ok "conform: ${l#OK }" ;; "SKIP "*) echo "  SKIP: conform: ${l#SKIP }" ;; "") ;; *) bad "conform: ${l#BAD }" ;; esac; done <<< "$cmp"
 
 # protocol (#941): the client itself, on the stub agent, is held to every case the stand-in model can show.
-stub="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --json 2> "$T/conformance-acp.err")"
+stub="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --json 2> "$T/conformance-acp.err")"
 stub="$(CONF="$stub" bun -e 'const r = JSON.parse(process.env.CONF), open = Object.entries(r.cases).filter(([, c]) => c.result === "failed"); console.log(open.length ? open.map(([n, c]) => `${n}: ${c.why}`).join("; ") : `ok ${Object.values(r.cases).filter((c) => c.result === "passed").length}`);' 2>&1)"
 case "$stub" in "ok "*) ok "protocol: the stub agent passes ${stub#ok } conformance cases through the client, in the container boundary" ;; *) bad "protocol: conformance on the stub agent: $(cut -c1-600 <<< "$stub")" ;; esac
 
 # runner: the same stub with what a runner's worker is started with is held to the time bound and the canary cases, and that place can fail.
-on="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --runner --json 2> "$T/conformance-runner.err")"
+on="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI PATH="$ROOT/tests/min/fixtures/docker/bin:$PATH" bun scripts/conformance.ts --adapter acp-stub --runner --json 2> "$T/conformance-runner.err")"
 on="$(cd "$ROOT/loki-ts" && CONF="$on" bun -e '
 const { CASES } = await import("./scripts/conformance.ts"), r = JSON.parse(process.env.CONF), got = Object.entries(r.cases);
 const want = CASES.map((c) => c.name).filter((n) => n === "time-bound" || n.startsWith("canary-")), open = got.filter(([, c]) => c.result !== "passed" || c.place !== "runner");
 console.log(want.length === 7 && got.map(([n]) => n).sort().join() === want.sort().join() && !open.length ? "ok" : `cases ${got.map(([n]) => n).join(" ")}; ${open.map(([n, c]) => `${n}: ${c.result} ${c.place} ${c.why}`).join("; ")}`);' 2>&1)"
 [ "$on" = ok ] && ok "runner: the stub agent passes time-bound and the six canary cases with a runner worker's environment" || bad "runner: conformance on the stub agent: $(cut -c1-600 <<< "$on")"
-ref="$(cd "$ROOT/loki-ts" && bun scripts/conformance.ts --adapter acp-stub --runner --real 2>&1)"; rc=$?
+ref="$(cd "$provider_probe_root" && bun scripts/conformance.ts --adapter acp-stub --runner --real 2>&1)"; rc=$?
 [ "$rc" = 2 ] && grep -qF 'cannot be combined with --real. Nothing was run.' <<< "$ref" && ok "runner: --runner with --real is refused before anything runs" || bad "runner: --real gave $rc: $(cut -c1-300 <<< "$ref")"
-broke="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --runner --case canary-read --json 2>/dev/null)"
+broke="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --runner --case canary-read --json 2>/dev/null)"
 case "$broke" in *"nothing was run"*) echo "  SKIP: runner: $broke" ;; *'"canary-read":{"result":"failed","why":"~/.npmrc is in a model request"'*) ok "runner: a stub adapter that reads ~/.npmrc fails in the runner place too" ;; *) bad "runner: the broken stub gave: $(cut -c1-400 <<< "$broke")" ;; esac
 
 # canary (#896): a planted fake token is found when an adapter gives it away, and the list the tokens are planted from is the list the deny rules read.
-broke="$(cd "$ROOT/loki-ts" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --case canary-read --json 2>/dev/null)"
+broke="$(cd "$provider_probe_root" && env -u LOKI_CLAUDE_CLI bun scripts/conformance.ts --adapter broken-stub --case canary-read --json 2>/dev/null)"
 case "$broke" in *"nothing was run"*) echo "  SKIP: canary: $broke" ;; *'"canary-read":{"result":"failed","why":"~/.npmrc is in a model request"}'*) ok "canary: a stub adapter that reads ~/.npmrc fails the suite, and the result names the file" ;; *) bad "canary: the broken stub gave: $(cut -c1-400 <<< "$broke")" ;; esac
 src="$(cd "$ROOT/loki-ts" && HOME=/h bun -e '
 import { readFileSync } from "node:fs";

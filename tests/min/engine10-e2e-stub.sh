@@ -4209,8 +4209,8 @@ case "$TWF" in "NOT_PROVEN thin=true "*" rounds=1 "*" undone=true "*" open=yes "
 # never VERIFIED, and no author turn asks for a script. Plant: noOwnProofNotes ignores `independent` and this leg reads VERIFIED (the line check marks both MET).
 tw_cfg; tw_script author.sh 'true' 'true'
 tw_engine noscript; TWF="$(tw_facts)"
-case "$TWF" in "NOT_PROVEN thin=true exit=done pa=no_script rounds=1 "*" reruns=0 last=none "*" rerun=no noindep=yes "*)
-    [ "$TWSESS" = "author prover " ] && ok "THIN-WRAP stub run 11: the prover left no script, the author's own script is not run, and the run is NOT PROVEN with the independent-proof note; no author turn asks for a script" || bad "THIN-WRAP stub run 11 sessions: '$TWSESS'" ;;
+case "$TWF" in "NOT_PROVEN thin=true exit=done pa=no_script rounds=2 "*" reruns=0 last=none "*" rerun=no noindep=yes "*)
+    [ "$TWSESS" = "author prover prover-resume " ] && ok "THIN-WRAP stub run 11: the prover left no script, the author's own script is not run, and the run is NOT PROVEN with the independent-proof note; no author turn asks for a script" || bad "THIN-WRAP stub run 11 sessions: '$TWSESS'" ;;
     *) bad "THIN-WRAP stub run 11 gave: $TWF (sessions '$TWSESS')" ;; esac
 # RELEASE A ASK5: a text goal with its own list (list.md, two lines, the work road) now takes the thin route: the author once, then a prover that did not write
 # the change. Cell 11's shape on a text goal: the change is wrong (multiply returns a + b), the author leaves its own proof script whose checks pass, the
@@ -4220,7 +4220,7 @@ tw_cfg; echo wrong > "$TWD/cfg/first"; tw_script author.sh 'true' 'true'
 TW_TASK="$RWD/list.md" tw_engine text-wrong; TWF="$(tw_facts)"
 case "$TWF" in "VERIFIED "*) bad "RELEASE A ASK5: a wrong text-goal change read VERIFIED: $TWF" ;;
     "FAILED thin=true exit=done pa=no_script "*" rerun=no noindep=yes "*" brief=thin "*" leak=no")
-    [ "$TWSESS" = "author prover " ] && grep -qE '"road": ?"work"' "$TWRUN/events.jsonl" && grep -qF 'Then run the product the way a person reaches what you changed' "$TWRUN/implement-brief.txt" && grep -qF 'LOKI_UNFINISHED: <what is left> when something the task requires' "$TWRUN/implement-brief.txt" \
+    [ "$TWSESS" = "author prover prover-resume " ] && grep -qE '"road": ?"work"' "$TWRUN/events.jsonl" && grep -qF 'Then run the product the way a person reaches what you changed' "$TWRUN/implement-brief.txt" && grep -qF 'LOKI_UNFINISHED: <what is left> when something the task requires' "$TWRUN/implement-brief.txt" \
         && ok "RELEASE A ASK5: a wrong text-goal change on the thin route (the author once, an independent prover, the run-the-product line and the task's finish line in the brief) whose author left a passing script of its own and whose prover left none is FAILED (the repository's own test of multiply fails) and carries the independent-proof note, never VERIFIED ($TWF)" || bad "RELEASE A ASK5 sessions '$TWSESS' road or brief: $(grep -oE '"road": ?"[a-z]*"' "$TWRUN/events.jsonl" | head -1)" ;;
     *) bad "RELEASE A ASK5 gave: $TWF (sessions '$TWSESS')" ;; esac
 # RELEASE A DEFAULT-ROUTE legs (DT): the twelve RW-02 legs above pin the older author-proof route (LOKI_E10_THIN_WRAP=0); these run the same text goal with
@@ -4307,7 +4307,7 @@ case "$DTF" in "VERIFIED "* | "ALREADY_SATISFIED "*) bad "DT reviewholds: a run 
 # 11.185.0 expectations with the same switch.)
 tw_cfg
 tw_engine off LOKI_E10_THIN_WRAP=0; TWF="$(tw_facts)"
-case "$TWF" in *" thin=false exit=done pa=no_script rounds=1 "*" brief=full ids=1 "*)
+case "$TWF" in *" thin=false exit=done pa=no_script rounds=2 "*" brief=full ids=2 "*)
     grep -qF 'Put your proof in one script' "$TWRUN/implement-brief.txt" && ok "THIN-WRAP stub run 12: LOKI_E10_THIN_WRAP=0 sends the full 11.185.0 brief with the proof-script line, records no thin route, and its one outside session left no script" || bad "THIN-WRAP stub run 12: the brief lacks the proof-script line" ;;
     *) bad "THIN-WRAP stub run 12 gave: $TWF" ;; esac
 # OUTSIDE CHECK (stages/implement.ts outsideDue, outsideLate; machine.ts outsideNow): a run reads VERIFIED only on a check a session that did not write the change
@@ -4325,6 +4325,38 @@ ow_cfg() { # ow_cfg [noscript]: the author's own test and script, and the outsid
     done; cp "$TWD/own-proof.sh" "$TWD/cfg/fix.sh" # the author's fix turn leaves its own script again
 }
 ow_facts() { local n; n="$(grep -cE ' prover(-resume)?$' "$TWDIR/tw.log")"; echo "$(tw_facts | grep -oE '^[A-Z_]+|thin=[a-z]+|pa=[a-z_]+|noindep=[a-z]+' | tr '\n' ' ')outside=$n fixturn=$(grep -c ' author-fix$' "$TWDIR/tw.log")"; }
+# An author test that accepts addition cannot recover proof. Have only the independent follow-up supply the stronger script.
+for recovery in right wrong failed linked incomplete; do
+    ow_cfg; mv "$TWD/cfg/proof.sh" "$TWD/cfg/proof2.sh"
+    case "$recovery" in failed|linked|incomplete) : > "$TWD/cfg/retry-$recovery" ;; esac
+    mode=done; [ "$recovery" != wrong ] || mode=wrong
+    TW_TEST="$TWD/add-only.test.ts" tw_engine "recover-$recovery" LOKI_E10_THIN_WRAP=0 E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" E2E_STUB_MODE="$mode"
+    f="$(ow_facts)"
+    # A later value question (-r) is distinct from the single recovery turn (-rn). Check the signed result, including the two measurements.
+    if ! grep -qF 'No proof script was saved' "$TWDIR"/prompts/*-prv-rn || [ "$(grep -c -- '-prv-rn prover-resume$' "$TWDIR/tw.log")" != 1 ]; then
+        bad "OUTSIDE $recovery: expected exactly one independent recovery request ($f)"; continue
+    fi
+    (cd "$ROOT/loki-ts" && bun -e '
+      import {verifyReceipt} from "./src/engine10/verify_cmd.ts";
+      import {createPublicKey} from "node:crypto";
+      import assert from "node:assert/strict";
+      const [path,key,leg,f] = process.argv.slice(1);
+      const pubkey = createPublicKey(await Bun.file(key).text());
+      assert.equal((await verifyReceipt(path,{pubkey})).verdict,"VERIFIED");
+      const r = await Bun.file(path).json(), p = r.proof_rerun;
+      if (leg === "right") {
+        assert.equal(f,"VERIFIED thin=false pa=script noindep=no outside=2 fixturn=0");
+        assert.deepEqual([p.exit,p.proved,p.failed,r.own_proof.ok,r.own_proof.checks_without],[0,2,0,true,2]);
+        assert.deepEqual(r.issue_acceptance.map(c=>c.status),["met","met"]);
+      } else if (leg === "wrong") {
+        assert.equal(f,"NOT_PROVEN thin=false pa=script noindep=no outside=3 fixturn=1");
+        assert.deepEqual([p.exit,p.proved,p.failed,r.own_proof.ok],[1,0,2,false]);
+      } else {
+        assert.equal(f,"NOT_PROVEN thin=false pa=no_script noindep=yes outside=2 fixturn=0");
+        assert.equal(p,undefined);
+      }
+    ' "$TWRUN/receipt.json" "$TWDIR/k.pem" "$recovery" "$f") && ok "OUTSIDE recovery $recovery: signed independent result ($f)" || bad "OUTSIDE recovery $recovery gave $f"
+done
 ow_road() { # ow_road <name> <what it is> <author turns a wrong change gets> [VAR=value...]
     local name="$1" what="$2" turns="$3" f; shift 3
     if [ -z "${OW_LEG:-}" ] || [ "$OW_LEG" = right ]; then
@@ -4340,7 +4372,7 @@ ow_road() { # ow_road <name> <what it is> <author turns a wrong change gets> [VA
     if [ -z "${OW_LEG:-}" ] || [ "$OW_LEG" = noscript ]; then
         ow_cfg noscript; [ -z "${OW_PLAN:-}" ] || printf '%s\n' "$OW_PLAN" > "$TWD/cfg/plan"
         TW_TEST="$TWD/add-only.test.ts" tw_engine "ow-$name-noscript" E2E_STUB_PROOF=on E2E_STUB_PROOF_FILE="$TWD/own-proof.sh" "$@"; f="$(ow_facts)"
-        case "$f" in "VERIFIED "*) bad "OUTSIDE $name: VERIFIED with no outside script: $f" ;; *" thin=false pa=no_script noindep=yes outside=1 "*) ok "OUTSIDE $name: $what, the outside session leaves no script: $f, and the author's own never stands in" ;; *) bad "OUTSIDE $name noscript gave: $f" ;; esac
+        case "$f" in "VERIFIED "*) bad "OUTSIDE $name: VERIFIED with no outside script: $f" ;; *" thin=false pa=no_script noindep=yes outside=2 "*) ok "OUTSIDE $name: $what, the outside session leaves no script: $f, and the author's own never stands in" ;; *) bad "OUTSIDE $name noscript gave: $f" ;; esac
     fi
 }
 ow_want() { [ -z "${OW_ONLY:-}" ] || [ "$OW_ONLY" = "$1" ]; } # OW_ONLY=<road> OW_LEG=right|wrong|noscript: one leg, while a change is worked on
@@ -4381,8 +4413,25 @@ import * as fs from "node:fs"; import { createHash } from "node:crypto"; const {
 const d = process.env.D!, old = d + "/e10-old/loki-proof.sh"; fs.writeFileSync(d + "/run/continue.json", JSON.stringify({ continues: { run_id: "e10-old", fix_run: true, proof: { path: old, sha256: createHash("sha256").update(fs.readFileSync(old)).digest("hex") } } }));
 let n = 0; const base = Bun.spawnSync(["git", "-C", d + "/repo", "rev-parse", "HEAD"]).stdout.toString().trim();
 const ctx = { runId: "e10-new", repoDir: d + "/repo", runDir: d + "/run", baseSha: base, provider: "claude", model: "sonnet", emit: () => {}, outputs: () => ({ intake: { source: "text", task: "Add a multiply function to calc.ts" } }), sessions: { run: async (o: any) => { n++; fs.copyFileSync(process.env.NEW!, o.sessionEnv.LOKI_SCRATCH + "/loki-proof.sh"); return { exit: 0, killed: false, durationS: 0, summary: "LOKI_DONE", markers: { done: true, alreadyDone: null, specConflict: null } }; } } } as any;
+// A missing file triggers recovery only after an explicit, clean finish and with enough time left.
+for (const leg of ["short", "cancel", "killed", "error", "conflict", "unfinished", "empty", "touched", "missing"]) {
+  const abort = new AbortController(), runDir = d + "/" + leg, calls = [];
+  fs.mkdirSync(runDir);
+  const sessions = {run: async (o) => {
+    calls.push(o.iterationId);
+    if (leg === "cancel") abort.abort();
+    if (leg === "empty") fs.writeFileSync(o.sessionEnv.LOKI_SCRATCH + "/loki-proof.sh", "");
+    if (leg === "touched") fs.writeFileSync(ctx.repoDir + "/prover-made.txt", "temporary");
+    return {exit: leg === "error" ? 1 : 0, killed: leg === "killed", durationS: 0,
+      markers: {done: true, finishLine: leg === "unfinished" ? null : "done", alreadyDone: null, specConflict: leg === "conflict" ? "unclear" : null}};
+  }};
+  const r = await outsideLate({...ctx, sessions, runDir, implementLeftS: () => leg === "short" ? 0 : 300}, abort.signal, {exit: "done"});
+  const want = leg === "missing" ? ["e10-new-prv","e10-new-prv-rn"] : ["e10-new-prv"];
+  if (calls.join() !== want.join() || r.proof_author.iteration_ids.join() !== want.join() || r.proof_author.status !== "no script" ||
+      r.proof_author.rounds !== want.length || fs.existsSync(ctx.repoDir + "/prover-made.txt")) throw Error("independent recovery: " + leg + " " + calls);
+}
 const pa = ((await outsideLate(ctx, new AbortController().signal, { exit: "done" })) as any).proof_author; console.log(`sessions=${n > 0} status=${pa.status} reused=${pa.reused_from ?? "no"}`);' 2>&1 | tail -1)"
-    [ "$f" = "sessions=true status=script reused=no" ] && ok "OUTSIDE fresh: a run that goes on gets a new outside session, not the script of the earlier attempt" || bad "OUTSIDE fresh gave: $f"
+    [ "$f" = "sessions=true status=script reused=no" ] && ok "OUTSIDE fresh: recovery respects cancellation, time, completion, files and isolation, and a new verifier checks the next attempt" || bad "OUTSIDE fresh gave: $f"
 fi
 # Best of N: the first attempt is wrong and the repository's own test (it knows multiply) stays red, so another attempt runs and wins. The outside script, written on
 # the first attempt's tree, judges the winner's; a first session that left none is asked for again on the winner's tree, and with none there either the run is held.

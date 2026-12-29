@@ -416,14 +416,25 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
     : "";
   const pa1: ProofAuthorRun | null = reused ? null : await runProofAuthor(ctx, { ...base, extra: specProof }); if (pa1) note(pa1); let rounds = pa1 ? 1 : 0;
   // T2: Loki keeps its own copy of the prover's script and runs it; the base comparison when it passes in full
-  if (pa1?.script && !signal.aborted && keepProofScript(sd.dir, ctx.runDir)) ({ pr: pr1, pb: pb1 } = await measure());
-  // T2b RUN-SPEED: a run with a check that could not run on this machine (its own shell could not find a command, or a throwaway service did not start) measures nothing of the change.
-  // The prover that wrote the script is resumed once with what is missing; Loki keeps the script and runs it again, and that run is the measurement. The author hears nothing from the first run (T4).
+  let independent = !!pa1?.script && !signal.aborted && keepProofScript(sd.dir, ctx.runDir);
+  if (independent) ({ pr: pr1, pb: pb1 } = await measure());
+  // T2b: share one recovery turn between a missing deliverable and a check that could not start.
+  // Only a completed independent session may repair an omission. A failed check is never an omission.
   let last1: ProofAuthorRun | null = pa1, pa1b: ProofAuthorRun | null = null;
-  if (pa1 && pr1?.not_run && !signal.aborted) {
-    try { copyFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT)); } catch { /* the prover rewrites it */ }
-    pa1b = await runProofAuthor(ctx, { ...base, extra: notRunBrief(pr1), prior: { opts: pa1.opts, session: pa1.session }, suffix: "-rn" });
-    if (pa1b.ran) { note(pa1b); rounds++; last1 = pa1b; if (!signal.aborted && keepProofScript(sd.dir, ctx.runDir)) ({ pr: pr1, pb: pb1 } = await measure()); }
+  const cleanFinish = ({ session: { exit, killed, markers }, restored, created }: ProofAuthorRun): boolean =>
+    exit === 0 && !killed && markers.finishLine === "done" && markers.specConflict === null && markers.alreadyDone === null &&
+    !restored.length && !created.length;
+  const missing = !!pa1?.missing && cleanFinish(pa1);
+  if (pa1 && (missing || pr1?.not_run) && !signal.aborted) {
+    if (!missing) try { copyFileSync(withheldFile(ctx.runDir, PROOF_SCRIPT), join(sd.dir, PROOF_SCRIPT)); } catch { /* the prover rewrites it */ }
+    pa1b = await runProofAuthor(ctx, { ...base, extra: missing ? specProof : notRunBrief(pr1!), recoverMissing: missing, prior: { opts: pa1.opts, session: pa1.session }, suffix: "-rn" });
+    if (pa1b.ran) {
+      note(pa1b); rounds++; last1 = pa1b;
+      if (!signal.aborted && pa1b.script && (!missing || cleanFinish(pa1b)) && keepProofScript(sd.dir, ctx.runDir)) {
+        independent = true;
+        ({ pr: pr1, pb: pb1 } = await measure());
+      }
+    }
   }
   // T2c: a failed check is measured once more on the same tree, and the worse of the two runs is the tree's result
   // cachedRerun: the first run finished and is this tree's kept result. A run that was cut has none to put back, and a second run that passes would stand alone.
@@ -561,8 +572,8 @@ export async function thinProof(ctx: RunContext, signal: AbortSignal, d: ThinPro
   if (alike.length && tried) notes.push(`value ask: ${tried} call${tried === 1 ? " was" : "s were"} tried, and no answer to one tells this change from one that ${alike.join(", or from one that ")}`);
   const was = reused ? readReceiptJson(join(dirname(ctx.runDir), reused.from, "receipt.json")) as { tree?: unknown; not_proven?: unknown } | null : null; // the same change as the earlier attempt's: what its readers left open is not asked away
   const held = [...new Set([...told.held.map((h) => READERS_LEAD + h), ...lost, ...(was && was.tree === await worktreeTree(ctx.repoDir) ? readersHeld(was) : [])])]; notes.push(...told.notes.map((n) => `value ask: ${n}`));
-  if (reused ? reused.outside : pa1?.script) noteProverScript(ctx.runDir);
-  return { proof_author: { status: reused || pa1?.script ? "script" : "no script", ...(reused ? { reused_from: reused.from, ...(reused.outside ? { outside: true as const } : {}) } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds, ...(told.undecided.length ? { undecided: told.undecided } : {}), ...(held.length ? { held } : {}), ...(notes.length ? { notes: [...new Set(notes)] } : {}) }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
+  if (reused ? reused.outside : independent) noteProverScript(ctx.runDir);
+  return { proof_author: { status: reused || independent ? "script" : "no script", ...(reused ? { reused_from: reused.from, ...(reused.outside ? { outside: true as const } : {}) } : {}), ...(reuseFailed ? { reuse_failed: reuseFailed } : {}), iteration_ids: ids, restored: [...new Set(restored)], created: [...new Set(created)], rounds, ...(told.undecided.length ? { undecided: told.undecided } : {}), ...(held.length ? { held } : {}), ...(notes.length ? { notes: [...new Set(notes)] } : {}) }, fix_turn: fix, still_open: stillOpen, review_rounds: revRounds, ...(discarded ? { review_discarded: discarded } : {}), scratch: cleanupSessionScratch(sd) };
   } finally {
     if (early) await early;
     if (existsSync(sd.dir)) cleanupSessionScratch(sd);

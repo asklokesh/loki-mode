@@ -92,10 +92,18 @@ export const HOLD_LABELS: readonly { kinds: readonly string[]; plain: string }[]
 ];
 const BY_KIND = new Map<string, { kinds: readonly string[]; plain: string }>(HOLD_LABELS.flatMap((r) => r.kinds.map((k) => [k, r] as const)));
 
+/** Shared with proof_rerun.ts. Match only the exact receipt notes so a quoted failure cannot become a missing script. */
+export const NO_OWN_PROOF_NOTE = "no proof script: the session left nothing Loki could run itself, so no acceptance line is proved by Loki's own run";
+export const NO_INDEPENDENT_PROOF_NOTE = "no proof script: the independent proof session left nothing Loki could run itself, so no acceptance line is proved by Loki's own run";
+const MISSING_SCRIPT = "missing proof script";
+const missingScript = (line: string): string | null => line === NO_INDEPENDENT_PROOF_NOTE ? "the independent verifier left no proof script for Loki to run"
+  : line === NO_OWN_PROOF_NOTE ? "the session left no proof script for Loki to run" : null;
+const SCRIPT_TODO = "Start the task again so Loki can generate and run a proof script";
 /** The layer of each hold kind HOLD_LABELS names (the closure.ts RULES names and their seal.ts held_by aliases). A convention that starts from the
  *  classes closure.ts assigns, not a measurement: every step read from this table says `mapped`. The kinds that never hold a label are NO_STEP_KINDS. */
 export const LAYER_BY_KIND: Readonly<Record<string, BlameLayer>> = {
   // harness
+  [MISSING_SCRIPT]: "harness",
   "Loki could not finish checking": "harness", "verify stopped at its time limit": "harness", "quick re-verify only": "harness", "reverse-dependent tests dropped": "harness",
   "base not measured": "harness", "holdout not executed": "harness", "acceptance check did not answer": "harness", "harness-owned failure": "harness",
   "Wall test not executed or discarded": "harness", "Wall copy or clause": "harness", "sentence without a test": "harness", "test runner settings not read": "harness", "Wall test fails at its committed path": "harness", "review did not run": "harness", "Wall green on base": "harness",
@@ -206,12 +214,14 @@ const COMPARISON_TODO = "Add a test with an input where the two versions differ.
 /** One raw receipt line to its plain sentence, per line (never merged). A line no rule and no row above knows keeps its own first sentence, never a generic label. */
 export function plainHold(raw: string, r: { verdict: string | null; heldByKinds: readonly string[] }): PlainHold {
   const line = String(raw ?? "");
-  const claim = claimLine(line, r.verdict === "VERIFIED" || r.verdict === "ALREADY_SATISFIED"); if (claim) return claim;
+  const given = r.verdict === "VERIFIED" || r.verdict === "ALREADY_SATISFIED";
+  const claim = claimLine(line, given); if (claim) return claim;
+  const missing = missingScript(line);
+  if (missing) return { kind: MISSING_SCRIPT, plain: missing, raw: line, holds: given ? "no" : "yes" };
   const exact = BY_KIND.get(line.trim()) ?? (line.includes("the container sandbox") ? BY_KIND.get(SANDBOX_KIND) : undefined), item = openItems({ not_proven: [line] })[0];
   const kind = exact ? exact.kinds[0]! : item ? (item.kind.startsWith("other: ") ? "other" : item.kind) : "disclosure";
   const row = exact ?? BY_KIND.get(kind);
   const known = row ? null : plainRecordLine(line), plain = row ? row.plain : known !== null ? clipWords(known, 240) : firstSentence(line, 200);
-  const given = r.verdict === "VERIFIED" || r.verdict === "ALREADY_SATISFIED";
   const held = !!row && row.kinds.some((k) => r.heldByKinds.includes(k));
   const holds: PlainHold["holds"] = given || !item ? "no" : kind !== "other" || held ? "yes" : "unknown"; // a line openItems keeps is a hold; one no rule names is "unknown", never called a hold or information
   return { kind, plain: comparisonGap(line) ?? plain, holds, raw: line };
@@ -397,6 +407,8 @@ function defectItem(detail: string): DisplayItem {
   return { kind: "review defect", class: "work", what: "a reviewer found a fault and it is still open", file: `${f.place ? `${f.place}: ` : ""}${f.first}`.slice(0, 240), todo: DEFECT_TODO, raw: detail };
 }
 function itemOf(kind0: string, detail: string, reasons?: Readonly<Record<string, string>>, acceptance?: DisplayFacts["acceptance"]): DisplayItem {
+  const missing = kind0 === "open note" || kind0 === "verify not proven" ? missingScript(detail) : null;
+  if (missing) return { kind: MISSING_SCRIPT, class: "work", what: missing, file: null, todo: SCRIPT_TODO, raw: detail };
   if (kind0 === "review defect") return defectItem(detail);
   if (detail.startsWith(QUESTION_OPEN)) return { kind: "review question", class: "decision", what: detail.startsWith(`${QUESTION_OPEN}${LOKI_ASKS}`) ? "Loki needs your answer to finish this" : "the reviewer and the builder disagree on what the issue asks, so Loki asks you", file: detail.slice(QUESTION_OPEN.length + (detail.startsWith(`${QUESTION_OPEN}${LOKI_ASKS}`) ? LOKI_ASKS.length : 0)).trim().slice(0, 400), todo: QUESTION_TODO, raw: detail };
   if (REVIEW_HOLD.test(detail)) return detail.startsWith(FINDING_OPEN)
@@ -428,6 +440,7 @@ const REFUSED_WORK = /^([\s\S]*?)\. The work is staged in the run's folder and k
 export type HoldBasis = { check?: string; question?: string };
 /** The kinds a check decides, with the check in plain words. "" means the hold's own detail names it. */
 export const HOLD_CHECK: Readonly<Record<string, string>> = {
+  [MISSING_SCRIPT]: "whether a proof script was available for Loki to run",
   "a check fails": "", "check fails": "", "check not compared": "",
   "no fail-then-pass test": "the change's own tests, run on the code before the change",
   "no tests executed": "the test run, which ran 0 tests", "Wall green on base": "Loki's own tests, run on the code before the change", "Wall test fails at its committed path": "Loki's own test, run where it was committed",
@@ -737,7 +750,7 @@ function nextOfRun(o: { runId: string; label: string; ended: RunEnded; stop: str
   const refused = o.items.map((i) => REFUSED_WORK.exec(i.raw)?.[2]).find(Boolean); if (refused) return you("The work is in the run's folder, not committed: change what the hook names, then commit it. In a clean checkout this brings it back", `git cherry-pick -n ${refused}`);
   // TESTED is the person's to read. Else Loki goes on with whatever is open that is not a person's to decide and not for want of something on this machine.
   if (o.label !== DISPLAY_READY && o.items.some((i) => { const c = i.cause ?? causeOfKind(i.kind); return c !== "person" && c !== "environment"; })) {
-    if (!o.ranOut && o.items.length === 1 && o.items[0]?.todo === COMPARISON_TODO) return loki(COMPARISON_TODO, start);
+    if (!o.ranOut && o.items.length === 1 && (o.items[0]?.todo === COMPARISON_TODO || o.items[0]?.todo === SCRIPT_TODO)) return loki(o.items[0].todo, start);
     if (!o.ranOut) return loki(onPr ? WORDS_PR_NEXT : `Start it again${same}; it works on what is left`, start);
     // The run's own steps ran out: the same start would end the same way, so it is never the advice. One thing blocks it, and it is named.
     const asks = o.items.find((i) => i.kind === "review question");
@@ -813,7 +826,7 @@ export function runResultOf(o: { runId: string; events: readonly Ev[]; receipt: 
   const beside = label === "ALREADY_SATISFIED" && Array.isArray(facts.preflightStop?.unrun) ? (facts.preflightStop!.unrun as { check?: unknown; command?: unknown }[]).flatMap((x) => (typeof x?.check === "string" ? [{ check: clean(x.check), command: typeof x.command === "string" ? clean(x.command) : null }] : [])) : [], unmade = pr ? null : notOpenedWhy(np);
   return {
     v: 1, run_id: o.runId, at: done && "ts" in done ? String(done.ts) : "", label, verdict: facts.verdict, ended, cause: ended === "stopped" && why?.kind === "stopped" ? "person" : left.find((i) => i.cause !== null)?.cause ?? null,
-    done: say ? clean(dl.reason ?? "") || null : tampered ? null : doneOf(facts.acceptance ?? lastProofRows(o.events), PROVEN_LABELS.includes(label)), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },
+    done: say ? clean(dl.reason ?? "") || null : tampered ? null : left.some((i) => i.kind === MISSING_SCRIPT) ? "Loki could not verify the requirements independently" : doneOf(facts.acceptance ?? lastProofRows(o.events), PROVEN_LABELS.includes(label)), left, who: step.who, next: { command: step.next.command === null ? null : clean(step.next.command), say: clean(step.next.say) },
     pr_url: pr, tree: s(o.receipt?.["tree"]), cost_usd: typeof end["cost_usd"] === "number" && !(end["cost_usd"] === 0 && onlyUnmetered(ev)) ? end["cost_usd"] : null,
     ...(Array.isArray(o.receipt?.["pages_seen"]) ? { pages_seen: (o.receipt["pages_seen"] as unknown[]).map((x) => clean(String(x))) } : {}), ...(beside.length ? { unrun: beside } : {}), ...(noModelOf(ev)?.asks && all.some((i) => i.kind === NEEDS_YES) ? { asks_host: noModelOf(ev)!.asks! } : {}), ...(unmade ? { not_opened: unmade } : {}),
   };

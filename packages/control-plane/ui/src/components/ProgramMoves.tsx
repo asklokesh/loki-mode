@@ -284,11 +284,15 @@ function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; ow
     getCustomerReview(repo, p).then(r => {
       if (closed) return;
       if (r.move !== p.id || r.environment !== p.environment || typeof r.plan_passed !== "boolean" ||
+          (r.matched_operations !== undefined && r.matched_operations !== true) ||
+          (r.intake_pinned !== undefined && (r.intake_pinned !== true || !r.matched_operations)) ||
           !Number.isFinite(Date.parse(r.checked_at))) throw new Error();
       if (r.state !== "waiting") {
         const left = Date.parse(r.expires_at) - Math.max(Date.now(), Date.parse(r.checked_at) + performance.now() - start);
         if (!Number.isFinite(left) || left > 3600_000 || !r.totals || !["outstanding", "observed_clear"].includes(r.state))
           throw new Error();
+        if (r.matched_operations && (!Number.isSafeInteger(r.totals.expected) || r.totals.expected < 1 ||
+            (r.state === "observed_clear") !== (r.totals.expected === r.totals.settled))) throw new Error();
         if (left <= 0) { set("expired"); return; }
         expires = Date.parse(r.expires_at);
         timer = setTimeout(() => set("expired"), left);
@@ -303,12 +307,16 @@ function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; ow
     };
   }, [repo, p.id, p.target, p.environment, owner, request]);
   if (!owner) return <Note>The service result leaves customer outcomes unconfirmed. The local owner can check the application report.</Note>;
+  const paired = typeof view === "object" && view.matched_operations === true;
+  const comparison = paired && view.intake_pinned
+    ? "Loki compares the sender and receiver reports with the list of expected operation IDs fixed before rollout."
+    : "Loki compares operation IDs in the sender and receiver reports.";
   const report = typeof view === "object" && view.state !== "waiting" ? view : null;
   const n = report?.totals;
   const title = view === "reading" ? "Checking the application report" : view === "expired" ? "The report expired" :
-    view === "unknown" ? "Outcome unconfirmed" : !n ? "Waiting for a current report" :
+    view === "unknown" ? "Outcome unconfirmed" : !n ? (paired ? "Waiting for current sender and receiver reports" : "Waiting for a current report") :
     report?.state === "outstanding" ? `${n.expected - n.settled} unresolved` :
-    !report?.plan_passed ? "Local plan still on hold" : !n.expected ? "No activity reported" : "Reported settled";
+    !report?.plan_passed ? "Local plan still on hold" : paired ? "Operation IDs matched" : !n.expected ? "No activity reported" : "Reported settled";
   return <section className="lk-sect" aria-label="Customer outcomes">
     <h3>Customer outcomes</h3>
     <div role="status" aria-atomic="true" className="lk-field">
@@ -319,13 +327,13 @@ function CustomerOutcomes({ repo, p, owner }: { repo: string; p: ShipProgram; ow
           {n.expected > 0 ? <span className="lk-track" aria-hidden="true"><span className="lk-fill" style={vars({ "--w": 100 * n.settled / n.expected })} /></span> : null}
         </div>
         {n.expected > n.settled ? <p>{n.pending} pending, {n.failed} failed, {n.duplicate} duplicate, {n.unknown} unknown.</p> : null}
-        <p className="lk-sm lk-f2">Application report from {stamp(report.observed_at)}. {report.plan_passed ? "No deployment authorized." : "The local plan is on hold."}</p>
+        <p className="lk-sm lk-f2">{paired ? "Earlier report" : "Application report"} from {stamp(report.observed_at)}. {report.plan_passed ? "No deployment authorized." : "The local plan is on hold."}</p>
       </> : null}
       {view !== "reading" && !report?.plan_passed ?
         <p>Compare the application and receiver records. Check for missing or repeated requests before retrying.</p> : null}
     </div>
     <Button busy={view === "reading"} onClick={() => { set("reading"); refresh(n => n + 1); }}>Check again</Button>
-    <p className="lk-f2 lk-sm">Reads the local report only. No requests are retried.</p>
+    <p className="lk-f2 lk-sm">{paired ? `${comparison} The local operator controls both reports.` : "Reads the local report only."} No requests are retried.</p>
   </section>;
 }
 

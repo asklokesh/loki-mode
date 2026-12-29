@@ -32,7 +32,7 @@ export interface TargetSpec {
   url?: Partial<Record<Environment, string>>;
   health_path?: string;
   /** A local application reports reconciled effects at completed phased rehearsal boundaries. */
-  phase_effects?: { version: 1; max_age_s: number };
+  phase_effects?: { version: 1; max_age_s: number; match_operations?: true; expected_operations_sha256?: string };
   database?: DatabaseSpec;
   read_only_checks?: string[];
   /** Only the exact handler and HTTP checks approved by the operator, on disposable local data. */

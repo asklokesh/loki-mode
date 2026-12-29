@@ -225,7 +225,11 @@ gh release view vX.Y.Z
 
 The Release workflow runs `scripts/smoke-channels.sh` itself as its last job (`smoke-channels`), after every publish job: each channel must serve the
 version and what it serves must start. A red one names the channel. Nothing waits on it.
-The next release may start when the job `publishing-done` of the run has ended (red: a channel was not published); the registry read, the SBOMs and the channel check finish later in the same run and turn it red when they fail.
+The next release may start when `publishing-done` ends. A failure means a channel was not published. Check the registry and channel results separately.
+
+The GitHub release waits for the npm package and Docker jobs so it can attach both optional software bills of materials (SBOMs) before publication. npm publishing still depends only on the package job. Docker checks for newer tags before moving `latest`, even when the current tag has yet to be created.
+
+Check the GitHub release assets for `loki-mode-npm.spdx.json` and `loki-mode-image.spdx.json`. A failed or skipped producer, an unsuccessful download or an unusable report leaves that file off the release. Read the release job summary for warnings even if the job passed. Record any missing inventory and fix it for the next release. Published assets are immutable.
 `loki-mode-sdk` on npm and PyPI is published only when `sdk/typescript` or `sdk/python` changed since the last version the registry has; its number is then the release number. The channel check of the run leaves out an SDK that was not published; by hand, name the others: `--only npm,docker,homebrew,mcp-registry`.
 
 ### Publish check

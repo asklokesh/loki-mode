@@ -797,6 +797,10 @@ installed directly into an empty preview or staging location. Staging needs the 
 preview. Initialize both environments before moving the program. The operator selects the starting revisions.
 The program checks them against the signed workspace before it moves.
 
+For automatic comparison of operation IDs, add `"match_operations": true` inside `phase_effects` on **every**
+member before creating baselines. See [Match sender and receiver operations](#match-sender-and-receiver-operations).
+Omit that key to keep the original totals report. The two modes use different files.
+
 After a preview, inspect the service record and request a fresh, read-only plan from the home checkout.
 
 ```bash
@@ -805,7 +809,7 @@ loki deploy program "$ID" --plan --target web --environment preview \
 ```
 
 Look in `reconciliation` for the matching environment. A missing report can make the plan exit 1.
-Use its `file` relative to the operator's home directory and its `boundary_sha256` for the current move.
+For a totals report, use its `file` relative to the operator's home directory and its `boundary_sha256` for the current move.
 If the boundary is missing, reconcile the signed service history first. Never construct it by guessing.
 The first deployment from the signed baseline has no prior program move to report.
 
@@ -843,6 +847,86 @@ latest report as the local owner. History keeps the outcome of the signed servic
 can coexist with a separate hold. For staging, keep the exact preview report current too.
 Each new rollout, retry or reversal with a new move ID needs fresh evidence, even if the code is identical.
 If no report is requested in the target, service health alone says nothing about outstanding orders.
+
+##### Match sender and receiver operations
+
+An invoice can be missing even if the number of invoices equals the number of orders. To make Loki check
+identity before a local move, configure each member with the following policy.
+
+```json
+{ "phase_effects": { "version": 1, "max_age_s": 300, "match_operations": true } }
+```
+
+**Fix the expected orders before preview.** Two reports can agree even when both omit an order.
+For a fixed set of rehearsal orders, use a separate export from the system that accepted the orders.
+Create this private file before the rehearsal. Use synthetic opaque IDs and one row per expected operation.
+
+```json
+{
+  "version": 1,
+  "role": "intake",
+  "complete": true,
+  "operations": [
+    "49290b13332af32c82f55afa266f4c8e32b0db1a1f38cd0653e88b4986347177",
+    "6225d7c8c1be98ef5fca2fa5d09d977ff2b3c953ad39b24f3963dbfb709494f2"
+  ]
+}
+```
+
+```bash
+loki deploy expectations ./intake.json --json
+```
+
+Use a regular file you own with mode `0600`, no links, at most 65536 bytes and 1 to 256 unique
+64-character lowercase hexadecimal IDs. The command returns the count and `expected_operations_sha256`.
+It sorts the IDs, appends a newline to each and hashes the resulting bytes. It writes no policy or approval.
+Add the digest as `phase_effects.expected_operations_sha256` alongside `match_operations: true` on every
+member before installing the baselines. Keep the same set for preview and staging. A different set needs
+a new rehearsal. The signed target binds the digest. Removing it after baseline also stops the move.
+
+With this optional digest, a missing or substituted order stops promotion even if both services agree.
+The command cannot establish the accuracy or independence of the intake export. Without the digest,
+matching checks only the two application reports.
+
+Run the same pinned plan. For each entry with `source: "operation_pair"`, have the sender's existing
+exporter write to `file` and the receiver's exporter write to `receiver_file`, both relative to the operator's
+home directory. Use the same private ownership, permissions and atomic replacement as above. Each file can
+be at most 65536 bytes. Loki reads both automatically during planning and deployment. It does not start
+exporters, contact either system or retry requests.
+
+These templates show one operation. Replace every placeholder, set the actual UTC observation time on
+each report and increase the shared generation on each new snapshot. Use an opaque, unique 64-character
+lowercase hexadecimal token carried by both systems for each operation. Exclude raw customer data.
+
+```json
+{
+  "version": 1, "role": "sender", "complete": true,
+  "boundary_sha256": "<current boundary>", "generation": 1,
+  "observed_at": "<UTC timestamp with milliseconds>",
+  "operations": ["<opaque operation ID>"]
+}
+```
+
+```json
+{
+  "version": 1, "role": "receiver", "complete": true,
+  "boundary_sha256": "<current boundary>", "generation": 1,
+  "observed_at": "<UTC timestamp with milliseconds>",
+  "operations": [{"id": "<same opaque operation ID>", "status": "settled"}]
+}
+```
+
+- Send 1 to 256 distinct expected IDs. Report up to 512 actual effects, using `settled`, `pending`,
+  `failed` or `unknown`. Count effects at the receiver, not transport attempts. Multiple rows for
+  one expected ID count as one duplicate. A missing result counts as unknown.
+- Every expected ID needs exactly one settled effect. Extra receiver IDs, invalid data, a zero-sized
+  expectation or an expired report hold the move. The older timestamp sets the expiry. The totals
+  file cannot substitute for either report.
+- The signed move records aggregate counts and a digest of the two reports. The Hub shows the counts
+  and hides file paths and operation IDs. Keep original reports separately for an audit. Both sources
+  are under the local operator's control. Without a separate intake digest, Loki cannot tell whether both omitted the same real order.
+- During staging, a change to the accepted preview evidence stops forward progress. The usual recovery
+  checks still apply. A rollback can restore code without restoring customer data or cancelling payments.
 
 During staging the preview observation must remain current and unchanged. A changed or expired observation
 halts further activation. The coordinator attempts to restore eligible steps in reverse order. A signed
@@ -1281,6 +1365,12 @@ This still permits eligible PRs to merge. Adding destinations later cannot exten
    journey that counts, a person merges every change.
 
    Review the words, expected result, examples of incorrect behavior, kind, routes and check file before confirming.
+   In the Hub, administrators can inspect the covered files, inputs and exact expected responses on the repository's
+   Checks tab. Use synthetic data only. The Hub withholds those examples from other roles. Confirmation and removal
+   require the review value from the current journey. If the definition, script, checkout or last decision changed,
+   refresh the page and review again. Clients calling these Hub endpoints must send the journey's `review` field
+   from `GET /v1/ship/journeys?repo=owner/name` with `repo` and `id`. The terminal supports the same safeguard
+   with `--review HASH` from `loki journeys list --json`. Omitting it in the terminal acts on the current definition.
    A change to this definition needs fresh confirmation. Older confirmations that covered only part of the definition
    no longer count. Confirming again also starts a new history of checks. An earlier success or removal test cannot
    satisfy the new confirmation. Run `loki journeys check --at HEAD` to exercise the current checkout and show that
@@ -1319,6 +1409,18 @@ This still permits eligible PRs to merge. Adding destinations later cannot exten
    removed. Loki separately sends read-only GET requests to the detached local checkout. It checks status and exact
    UTF-8 response bytes without following redirects. The signed observations contain response hashes. Caller-supplied
    URLs cannot create them. The extra requests never run against a live customer deployment.
+
+   For automatic delivery to a local rehearsal, Loki repeats the approved examples on preview before moving to
+   staging and on staging before moving to the production rehearsal. Configure a loopback HTTP URL for each
+   environment. A URL such as `http://127.0.0.1:3000/store/staging` keeps its path prefix. A wrong answer,
+   missing response, redirect or change of deployment stops promotion. The signed journal records the source
+   deployment, confirmation and observed status and body hashes. A named production approval is still required.
+
+   During the rehearsal watch, a wrong response can count toward rollback. An incomplete response cannot.
+   A qualifying earlier pass must be signed for the preceding deployment, destination, setup and confirmed journey.
+   This also applies to script-only rehearsal checks. Installing the same commit again requires a fresh observation.
+   `loki journeys check --at live --target web` checks the configured rehearsal without creating rollback history.
+   A diagnostic `--url` runs the script alone and receives no extra customer examples.
 
    - Map each changed runtime file by its exact repository path. Use up to 100 files per set. A moved file needs a
      new owner decision. Documentation and test files keep the existing journey rules.

@@ -24,11 +24,11 @@ import { createExclusive, ensureSub, holderLive, listRuns, recordDir, repoId, wi
 import { processStartTime, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { liveUrl } from "./after_deploy.ts";
-import { actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, rollBack, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
+import { NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, rehearsalMatches, rollBack, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
 import { productionPolicy, type TargetSpec } from "./targets.ts";
 import { liveBefore, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
 import { AUTO_OVER, BY_PERSON, JOURNEYS_EVERY, approvedArm, automaticArms, automaticRequests, deliveryJournal, UNREADABLE_DELIVERIES, ended, endUnknown, liveFails, mayBeArmed, mayKey, newRecord, notAllBack, programMergeTurn, type ProgramActIds, type ProgramPull, readRecords, rehearsalOnly, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveFail } from "./deliver.ts";
-import { NONE_CONFIRMED, checkBuildJourneys, checkJourneys, journeysAnswer, journeysState, livedOn, passedIn } from "./journeys.ts";
+import { NONE_CONFIRMED, checkBuildJourneys, checkJourneys, checkPromotionExamples, journeysAnswer, journeysState, livedOn, passedIn, type JourneyResult } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
 /** Refused for good: asking again changes nothing. */
@@ -110,6 +110,34 @@ export async function withAppAt<T>(repoDir: string, commit: string, env: NodeJS.
   }
 }
 
+/** Only a configured rehearsal can receive extra customer examples. Recheck its signed deployment across every read. */
+function rehearsalGuard(p: Place, t: TargetSpec, environment: Environment, there: Standing | undefined, url: string) {
+  const setup = yesTo(t).setup;
+  return (): boolean => {
+    if (t.provider !== "rehearsal" || t.url?.[environment] !== url || !there?.deploy || !there.commit || !there.rehearsal) return false;
+    const journal = readShipJournal(p.recordDir);
+    if (!journal.complete) return false;
+    const latest = { ...p, lines: journal.lines, policy: productionPolicy(p.repoDir) };
+    const spec = latest.policy.targets.find(x => x.name === t.name);
+    if (!spec || yesTo(spec).setup !== setup) return false;
+    const now = thereIn(latest, spec, environment);
+    return now?.deploy === there.deploy && now.commit === there.commit &&
+      rehearsalMatches(latest, { target: t.name, environment }, now);
+  };
+}
+
+export function targetJourneys(p: Place, t: TargetSpec, environment: Environment, observations?: Map<string, JourneyResult>) {
+  const there = thereIn(p, t, environment);
+  const url = liveUrl(t, environment, there?.url ?? null);
+  if (!url) return null;
+  const setup = yesTo(t).setup, rehearsal = t.provider === "rehearsal";
+  const matches = rehearsalGuard(p, t, environment, there, url);
+  const currentRehearsal = () => matches() && (!observations || deliverState(p.repoDir, p.env).targets.includes(t.name));
+  // A manual check can display the result, but cannot add a destination to automatic rollback history.
+  return checkJourneys(p.repoDir, { at: "live", url, target: t.name, environment, setup, rehearsal, currentRehearsal,
+    observations, deploy: there?.deploy, build: observations ? there?.commit : null }, p.env);
+}
+
 /** Runs the journeys on what is live in each target. A check that could not tell is never read as a failure, and a failure never as cannot tell. A failure counts
  *  only for a journey that passed on a commit the live build holds: one of a feature that is still on its way takes nothing back.
  *  first: asked before a production deploy, so an empty place and a feature that is not there yet do not hold it. */
@@ -124,14 +152,14 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
     const where: Environment = t.environments.includes("production") ? "production" : "staging";
     const there = thereIn(p, t, where);
     if (first && where === "production" && (there === undefined || there.state === "empty")) continue; // the first build of this target: a person's yes decides
-    const url = liveUrl(t, where, there?.url ?? null);
-    if (!url) {
+    const observations = new Map<string, JourneyResult>();
+    const answer = await targetJourneys(p, t, where, observations);
+    if (!answer) {
       unsure = `${t.name} has no live address`;
       continue;
     }
     const build = there?.commit ?? null;
-    const site = { target: t.name, environment: where, setup: yesTo(t).setup };
-    const answer = await checkJourneys(repoDir, { at: "live", url, ...site, build }, env);
+    const site = { target: t.name, environment: where, setup: yesTo(t).setup, rehearsal: t.provider === "rehearsal" };
     if (answer.reasons.length === 1 && answer.reasons[0] === NONE_CONFIRMED) {
       unsure = `No journey counts here, so Loki cannot tell whether ${t.name} works. Confirm one with: loki journeys confirm ID --by NAME`;
       continue;
@@ -140,14 +168,14 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
     const merged = readRecords(shipRecordDir(repoDir, env));
     const inBuild = (c: string): boolean => build !== null && (holds(repoDir, build, c) === true || merged.some((r) => r.head === c && r.merge_commit !== null && holds(repoDir, build, r.merge_commit) === true));
     const counting = journeysState(repoDir, env).journeys.filter((j) => j.state === "confirmed" && j.counts && !j.flaky);
-    const failed = counting.filter((j) => j.live?.ok === false && j.live.target === t.name && j.live.at >= looked_at); // a result kept from an earlier look is not this one
+    const failed = counting.filter((j) => j.confirmation && observations.get(j.confirmation)?.ok === false);
     const bad = failed.filter((j) => passedIn(repoDir, j.id, inBuild, env, site));
     const early = failed.filter((j) => !bad.includes(j));
     if (bad.length) {
-      const fail = blamable(repoDir, env, p, t, where, build!, bad.map((j) => j.id), new Set(bad.filter((j) => j.live!.dropped).map((j) => j.id)));
+      const fail = blamable(repoDir, env, p, t, where, build!, bad.map((j) => j.id), new Set(bad.filter((j) => observations.get(j.confirmation!)?.dropped).map((j) => j.id)));
       // Reusing a commit or journey name after its deployment or checks changed starts a new pair of observations.
       if (there?.deploy) fail.scope = createHash("sha256").update(JSON.stringify([
-        yesTo(t).setup, there.deploy, counting.map((j) => [j.id, j.confirmation]),
+        yesTo(t).setup, there.deploy, counting.map((j) => [j.id, j.confirmation, !!j.coverage]),
       ])).digest("hex");
       fails.push(fail);
     }
@@ -163,10 +191,12 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
  *  there while it was live, and it never passed on this build or one that holds it. */
 function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSpec, environment: Environment, build: string, failing: string[], dropped: ReadonlySet<string>): LiveFail {
   const not = (why: string): LiveFail => ({ target: t.name, environment, build, ids: [], why });
-  const before = liveBefore(linesFor(p.lines, t), t.name, environment, build);
-  if (before === null) return not(`No build was live on ${t.name} before this one.`);
+  const current = thereIn(p, t, environment);
+  const prior = current?.commit === build ? liveBefore(linesFor(p.lines, t), t.name, environment, current.deploy) : null;
+  const before = prior?.commit;
+  if (!prior || !before) return not(`No build was live on ${t.name} before this one.`);
   if (tryGit(repoDir, "rev-parse", "--verify", "--quiet", `${build}^1`) !== before) return not(`More than this change arrived on ${t.name} with this build.`);
-  const site = { target: t.name, environment, setup: yesTo(t).setup };
+  const site = { target: t.name, environment, setup: yesTo(t).setup, rehearsal: t.provider === "rehearsal", previous: { commit: before, deploy: prior.deploy } };
   const lived = failing.map((id) => ({ id, on: livedOn(repoDir, id, site, env) }));
   const passedBefore = lived.filter((j) => j.on.includes(before));
   if (!passedBefore.length) return not(`It never passed on the build that was live on ${t.name} before.`);
@@ -696,8 +726,20 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         };
         const stale = customer();
         if (stale) return no(stale);
-        const deliveryOn = () => deliverState(repoDir, env).targets.includes(target) && !readRecords(record).unreadable && !customer();
+        const before = NEEDS[environment];
+        let stillDeployed: (() => boolean) | undefined;
+        const deliveryOn = () => deliverState(repoDir, env).targets.includes(target) && !readRecords(record).unreadable && !customer() && (!stillDeployed || stillDeployed());
         if (!deliveryOn()) return no("Review delivery status. This target is no longer enabled.");
+        if (before && delivery?.customer_pin && t.provider === "rehearsal") {
+          const prior = thereIn(p, t, before), url = t.url?.[before];
+          if (!url || prior?.commit !== commit || !prior.deploy || !prior.healthy || prior.state !== "live")
+            return no(`The approved build needs a healthy ${before} rehearsal with a local address before promotion.`);
+          stillDeployed = rehearsalGuard(p, t, before, prior, url);
+          const why = await checkPromotionExamples(repoDir, { target, environment: before, deploy: prior.deploy,
+            commit, url, current: deliveryOn }, env);
+          if (why) return no(why);
+          if (!deliveryOn()) return no("The approved rehearsal changed during the customer checks.");
+        }
         const m = await moveTo(p, { target, environment, commit, by: null, deliveryOn });
         if (m.refused.length || !m.end) return no(m.refused.join("; ") || "the deploy did not start");
         if (m.unsure) return no(m.say.join("; "), true);
@@ -962,7 +1004,7 @@ export function liveNowAndThen(repoDir: string, env: NodeJS.ProcessEnv, record: 
       const there = thereIn(p, t, t.environments.includes("production") ? "production" : "staging");
       return [n, yesTo(t).setup, there?.commit ?? null, there?.deploy ?? null];
     });
-    const key = JSON.stringify([builds, journeysState(repoDir, env).journeys.map((j) => [j.id, j.confirmation, j.state, j.counts])]);
+    const key = JSON.stringify(["customer-examples-v1", builds, journeysState(repoDir, env).journeys.map((j) => [j.id, j.confirmation, j.state, j.counts])]);
     const had = read()[slot];
     const age = had ? Date.now() - had.at : -1;
     if (had && had.key === key && age >= 0 && age < every) return had.answer;

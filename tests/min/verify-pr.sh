@@ -582,10 +582,13 @@ open(sys.argv[2], "w").write(str(s.server_address[1]) + "\n"); s.serve_forever()
 PYN
 : > "$T/net.proxy"; python3 -I "$T/proxy.py" "$T/net.proxy" "$T/net.port" & net_pid=$!
 for _ in $(seq 100); do [ -s "$T/net.port" ] && break; sleep 0.05; done; nport="$(cat "$T/net.port")"
+# Bun prefers lowercase proxy settings. Route all test requests, including the positive control, to the same local recorder.
+recorder="http://127.0.0.1:$nport"
+net_env=("HTTP_PROXY=$recorder" "HTTPS_PROXY=$recorder" "http_proxy=$recorder" "https_proxy=$recorder" NO_PROXY= no_proxy=)
 # netrun <name> [VAR=value...] -- <loki arguments>: sets nrc; calls go to $T/net-<name>.
 netrun() { local name="$1" v=(); shift; while [ "$1" != -- ]; do v+=("$1"); shift; done; shift
     export V_LOG="$T/v-net"; mkdir -p "$T/nh-$name" "$T/nw"; : > "$T/net-$name"
-    (cd "$T/nw" && env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u LOKI_NO_UPDATE_CHECK HOME="$T/nh-$name" NET_LOG="$T/net-$name" PATH="$T/nbin:$T/gbin:$PATH" CI=true GITHUB_ACTIONS=true HTTP_PROXY="http://127.0.0.1:$nport" HTTPS_PROXY="http://127.0.0.1:$nport" \
+    (cd "$T/nw" && env -u LOKI_TELEMETRY_DISABLED -u DO_NOT_TRACK -u LOKI_NO_UPDATE_CHECK HOME="$T/nh-$name" NET_LOG="$T/net-$name" PATH="$T/nbin:$T/gbin:$PATH" CI=true GITHUB_ACTIONS=true "${net_env[@]}" \
         LOKI_TS_ENTRY="$ROOT/loki-ts/src/cli.ts" LOKI_VPR_DOCKER="$T/bin/docker" LOKI_VPR_IMAGE=img:1 "${v[@]+"${v[@]}"}" bash "$ROOT/bin/loki" "$@" > "$T/net-$name.out" 2>&1 < /dev/null); nrc=$?; }
 netrun help -- verify-pr --help; n1=$nrc
 netrun check -- verify-pr "o/r#7" --json --out "$T/nw/out"; n2=$nrc
@@ -595,9 +598,9 @@ netrun homeon LOKI_TELEMETRY=on LOKI_TELEMETRY_DISABLED=true -- verify-pr --help
 netrun control LOKI_TELEMETRY=on -- verify-pr --help
 for _ in $(seq 200); do grep -q '^curl ' "$T/net-control" && break; sleep 0.05; done
 [ ! -s "$T/net.proxy" ] && quiet=1 || quiet=0
-HTTPS_PROXY="http://127.0.0.1:$nport" bun --no-env-file --config=/dev/null -e 'await fetch("https://loki.invalid/").catch(() => {})' >/dev/null 2>&1
+env "${net_env[@]}" bun --no-env-file --config=/dev/null -e 'await fetch("https://loki.invalid/").catch(() => {})' >/dev/null 2>&1
 kill "$net_pid" 2>/dev/null; wait "$net_pid" 2>/dev/null
-if grep -q '^curl .*posthog' "$T/net-control" && grep -q '^proxy CONNECT loki.invalid' "$T/net.proxy"; then ok "NET1 the recorders see a usage report sent with curl and a fetch made by Bun"; else bad "NET1 control: $(head -c 300 "$T/net-control") / $(cat "$T/net.proxy")"; fi
+if grep -q '^curl .*posthog' "$T/net-control" && grep -q '^proxy CONNECT loki.invalid' "$T/net.proxy"; then ok "NET1 the recorders see a usage report sent with curl and a fetch made by Bun"; else bad "NET1 control: expected both the usage stub and the Bun recorder to receive a call"; fi
 if [ "$n1" = 0 ] && grep -q 'loki verify-pr init' "$T/net-help.out" && [ "$n2" != 2 ] && [ -s "$T/nw/out/verify-pr-result.json" ] && [ "$n3" = 0 ] && grep -q 'check-runs' "$V_LOG.gh" && [ "$quiet" = 1 ] && [ ! -s "$T/net-help" ] && [ ! -s "$T/net-check" ] && [ ! -s "$T/net-post" ]
 then ok "NET2 in CI the help, a whole check and posting its result make no call with curl, wget or Bun's fetch and start no model"; else bad "NET2 $n1/$n2/$n3 quiet=$quiet: $(head -c 130 "$T/net-help") $(head -c 130 "$T/net-check") $(head -c 130 "$T/net-post") $(head -c 300 "$T/net-check.out") $(head -c 200 "$T/net.proxy")"; fi
 envres="$(python3 -I - "$WF" "$SWF" <<'PYE'

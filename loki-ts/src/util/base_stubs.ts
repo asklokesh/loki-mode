@@ -542,6 +542,15 @@ export async function neighboursOf(files: readonly { path: string; head: string;
       for (const m of l.matchAll(/(?<![<>=\-!])([<>])(=?)(?![<>=]|-(?=\s))/g)) {
         const a = start + m.index, b = a + m[0].length, rest = l.slice(m.index + m[0].length), before = l.slice(0, m.index), spaced = /\S\s+$/.test(before) && /^\s+\S/.test(rest); if (!spaced && (types?.has(m.index) || !/[\w$)\]"'`]\s*$/.test(before) || /(?<![\w$])(?:return|case|typeof|yield|await)\s*$/.test(before) || !/^\s*[\w$("'`[.!+-]/.test(rest))) continue;
         if (sameAtLimit(f.head, code, lang, start, l, m.index, m.index + m[0].length, close)) continue;
+        const tied = lang === "go" && goTiedLimit(code, start, a, b);
+        if (tied) {
+          // Toggling equality is unobservable. Instead require a failing assertion with each arm forced.
+          // OR with zero is an integer identity. If a type name was shadowed, a build failure earns no credit.
+          const test = "((" + tied.left + ") | 0) " + m[0] + " ((" + tied.right + ") | 0)";
+          put(i + 1, tied.from, tied.to, test + " || 0 == 0", "always applies the limit", true);
+          put(i + 1, tied.from, tied.to, test + " && 0 != 0", "never applies the limit", true);
+          continue;
+        }
         put(i + 1, a, b, m[2] ? m[1]! : `${m[1]}=`, "takes the limit itself the other way");
         const n = /^(\s*)(-?\d+)(?![\w.])/.exec(rest); if (n) put(i + 1, b + n[1]!.length, b + n[0].length, String(Number(n[2]) + ((m[1] === ">") === (m[2] === "") ? 1 : -1)), "puts the limit one further");
       }
@@ -640,6 +649,54 @@ function bracketsOfTypes(l: string): Set<number> {
   }
   return out;
 }
+/** Two exact identities on local Go integers. At equality, assigning one operand to the other
+ *  leaves it unchanged, and their difference is zero. Do not extrapolate to a shifted literal,
+ *  a call, a shared location, a compound condition or a second statement in the branch. */
+function goTiedLimit(code: string, start: number, sign: number, after: number) {
+  if (sign - start > 1024) return null;
+  const prefix = code.slice(start, sign);
+  const first = /^\s*if\s+([a-zA-Z_]\w*(?:\s*[-+]\s*[a-zA-Z_]\w*)?)\s*$/.exec(prefix);
+  if (!first) return null;
+  const suffix = code.slice(after, after + 4096);
+  const rest = /^[ \t]*([a-zA-Z_]\w*(?:[ \t]*[-+][ \t]*[a-zA-Z_]\w*)?)[ \t]*\{([^{}]*)\}[ \t]*\r?\n/.exec(suffix);
+  if (!rest) return null;
+  const compact = (s: string): string => s.replace(/\s/g, "");
+  const left = compact(first[1]!), right = compact(rest[1]!);
+  const arm = rest[2]!.trim().replace(/;$/, "").trim();
+  const assign = /^(\w+)\s*=\s*(.+)$/.exec(arm);
+  if (assign) {
+    const [dest, value] = [assign[1], compact(assign[2]!)];
+    if (!(dest === left && value === right || dest === right && value === left)) return null;
+  } else {
+    if (!/^return\s+0$/.test(arm) || !/^\w+$/.test(left) || !/^\w+$/.test(right)) return null;
+    const difference = /^\s*return\s+(\w+)\s*-\s*(\w+)[ \t]*;?[ \t]*\r?\n/.exec(suffix.slice(rest[0].length));
+    if (!difference || !(difference[1] === left && difference[2] === right || difference[1] === right && difference[2] === left)) return null;
+  }
+  // Accept only by-value parameters and locals in a straight-line arithmetic prefix.
+  const before = code.slice(Math.max(0, start - 8192), start);
+  const begin = before.lastIndexOf("\nfunc ");
+  if (begin < 0 && start > before.length) return null;
+  const lines = before.slice(begin + 1).trim().split("\n");
+  const fn = /^func\s+\w+\((\w+(?:\s*,\s*\w+)*)\s+(u?int(?:8|16|32|64)?)\)\s+\2\s*\{$/.exec(lines.shift()!.trim());
+  if (!fn) return null;
+  const local = new Set(fn[1]!.split(",").map(x => x.trim()));
+  let inBlock = false;
+  for (const line of lines) {
+    const s = line.trim();
+    if (!s) continue;
+    if (s === "}" && inBlock) { inBlock = false; continue; }
+    const guard = /^if\s+([\w \t+-]+[<>]=?[\w \t+-]+)\{$/.exec(s);
+    const binding = /^(\w+)\s*(:?=)\s*([\w \t+*/%-]+)$/.exec(s);
+    const expr = guard?.[1] ?? binding?.[3];
+    if (!expr || (expr.match(/[a-zA-Z_]\w*/g) ?? []).some(x => !local.has(x))) return null;
+    if (guard && !inBlock) inBlock = true;
+    else if (binding?.[2] === ":=" && !inBlock) local.add(binding[1]!);
+    else if (!binding || binding[2] !== "=" || !local.has(binding[1]!)) return null;
+  }
+  if (inBlock || ![...left.split(/[-+]/), ...right.split(/[-+]/)].every(x => local.has(x))) return null;
+  return { left, right, from: start + prefix.indexOf(first[1]!, prefix.indexOf("if") + 2), to: after + rest[0].indexOf(rest[1]!) + rest[1]!.length };
+}
+
 /** True when what follows when a comparison of A and B holds and what follows when it does not are one text once one side is written for the other. */
 function sameArms(A: string, B: string, yes: string, no: string): boolean {
   const norm = (t: string, x: string, y: string): string => {

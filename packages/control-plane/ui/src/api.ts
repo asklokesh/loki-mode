@@ -1071,7 +1071,9 @@ export interface ShipRepo { repo: string; /** the folder of a repository that ha
 /** The plan of a move and how its provider was tried (GET /v1/ship/plan). */
 export interface PlanView { target: string; environment: string; provider: string; commit: string; keys_from: string; ok: boolean; changes: string[]; note: string; unsupported?: true; /** what is missing before this build can go there */ blocked?: string[]; /** the step a person can take now */ next?: "preview" | "staging" | "yes" | null; /** this build runs there now */ there?: true; tried: { adapter: string; mark: PartMark; words: string; against: string | null; checked_at: string | null } }
 export interface ShipPlanAnswer { plans: PlanView[]; digest: string; can_decide: boolean }
-export type CustomerReview = { move: string; environment: ShipEnvironment; checked_at: string; plan_passed: boolean } &
+export type CustomerReview = { move: string; environment: ShipEnvironment; checked_at: string; plan_passed: boolean;
+  /** The plan compares sender and receiver operation IDs. Only observed_clear confirms a match. */ matched_operations?: true;
+  /** Both reports must match the intake list fixed before rollout. */ intake_pinned?: true } &
   ({ state: "waiting" } | { state: "outstanding" | "observed_clear"; observed_at: string; expires_at: string;
     totals: Record<"expected" | "settled" | "pending" | "failed" | "duplicate" | "unknown", number> });
 export const getCustomerReview = (repo: string, p: ShipProgram): Promise<CustomerReview> =>
@@ -1232,6 +1234,8 @@ export interface DeliveryView {
 }
 export interface JourneyResult { ok: boolean | null; say: string; at: string; commit: string | null }
 export interface JourneyView {
+  review?: string;
+  coverage?: { files: string[]; path: string; input: string; limit?: number; cases: { value: string | number; status: number; body: string }[] };
   id: string; words: string; expected: string; wrong: string[]; kind: "http" | "browser"; routes: string[]; check: string; sha256: string;
   state: "proposed" | "confirmed" | "changed"; by: string | null; at: string | null; shown_to_fail: JourneyResult | null; head: JourneyResult | null; live: (JourneyResult & { target: string }) | null; flaky: boolean; counts: boolean; can: ("confirm" | "remove" | "check")[]; say: string;
 }
@@ -1250,6 +1254,6 @@ export const deliveryOff = (repo: string): Promise<string> => shipPost("/v1/ship
 export const deliveryUndo = (repo: string, change: string, step: number): Promise<string> => shipPost("/v1/ship/delivery/undo", { repo, change, step });
 export const getJourneys = (repo: string): Promise<JourneysState> => get<JourneysState>(`/v1/ship/journeys?repo=${encodeURIComponent(repo)}`);
 export const journeysPropose = (repo: string): Promise<string> => shipPost("/v1/ship/journeys/propose", { repo });
-export const journeysConfirm = (repo: string, id: string): Promise<string> => shipPost("/v1/ship/journeys/confirm", { repo, id });
-export const journeysRemove = (repo: string, id: string): Promise<string> => shipPost("/v1/ship/journeys/remove", { repo, id });
+export const journeysConfirm = (repo: string, id: string, review: string): Promise<string> => shipPost("/v1/ship/journeys/confirm", { repo, id, review });
+export const journeysRemove = (repo: string, id: string, review: string): Promise<string> => shipPost("/v1/ship/journeys/remove", { repo, id, review });
 export const journeysCheck = (repo: string): Promise<string> => shipPost("/v1/ship/journeys/check", { repo });

@@ -25,23 +25,43 @@ export function factsOfJourney(j: Pick<JourneyView, "shown_to_fail" | "head" | "
   ];
 }
 
-function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: (a: JourneyAct, id: string) => void }) {
+type OnAct = (a: JourneyAct, id: string, review?: string) => void;
+
+function Examples({ c }: { c: NonNullable<JourneyView["coverage"]> }) {
+  return (
+    <section className="lk-sect lk-long" aria-label="Customer examples">
+      <h3>Customer examples</h3>
+      <p className="lk-sm">Loki sends <code>GET {c.path}</code> with a different <code>{c.input}</code> each time.{c.limit !== undefined ? <> The limit is <strong>{c.limit}</strong>.</> : null}</p>
+      <p className="lk-sm">Files covered</p>
+      <ul>{c.files.map((f) => <li className="lk-mono lk-long" key={f}>{f}</li>)}</ul>
+      {c.cases.map((row) => <div key={row.value} className="lk-long">
+        <p className="lk-sm">For <code>{c.input}={row.value}</code>, expect <strong>HTTP {row.status}</strong> and this exact response</p>
+        <pre className="lk-code">{row.body}</pre>
+      </div>)}
+    </section>
+  );
+}
+
+function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: OnAct }) {
+  const reviewed = typeof j.review === "string" && /^[0-9a-f]{64}$/.test(j.review);
   const [asking, setAsking] = useState(false);
   const results: [string, JourneyResult | null][] = [["On the app", j.head], ["With the feature taken away", j.shown_to_fail], [j.live ? `On what is live (${j.live.target})` : "On what is live", j.live]];
   return (
-    <div className="lk-sect lk-each" data-testid="journey">
+    <div className="lk-sect lk-each lk-long" data-testid="journey">
       <p className="lk-name">{j.words}</p>
       <p>Expected: {j.expected}</p>
       {j.wrong.length ? <><p className="lk-f2 lk-sm">Ways it can go wrong:</p><ul className="lk-left">{j.wrong.map((w, i) => <li key={i} className="lk-sm"><Icon id="dash" /><span>{w}</span><span /></li>)}</ul></> : null}
       {j.state === "changed" ? <Note>Its words or its check changed since {j.by ?? "somebody"} confirmed it, so it is not confirmed now.</Note> : null}
       <p className="lk-f2 lk-sm">{factsOfJourney(j).filter((f) => !(j.shown_to_fail && /feature is taken away/.test(f) && /feature is taken away/.test(j.say))).join(". ")}.{j.flaky ? " Its result changes from run to run." : ""}</p>
       {j.state === "changed" && /changed since/.test(j.say) ? null : <p>{j.say}</p>}
+      {reviewed && j.coverage ? <Examples c={j.coverage} /> : null}
+      {!reviewed && j.can.some((v) => v !== "check") ? <Note>Refresh this page to review the current check before confirming or removing it.</Note> : null}
       {j.can.length ? <p className="lk-line">
-        {j.can.includes("confirm") ? <Button small className="lk-tap" busy={busy} onClick={() => onAct("confirm", j.id)}>{j.state === "changed" ? "Confirm again" : "Confirm"}</Button> : null}
+        {reviewed && j.can.includes("confirm") ? <Button small className="lk-tap" busy={busy} onClick={() => onAct("confirm", j.id, j.review)}>{j.state === "changed" ? "Confirm again" : "Confirm"}</Button> : null}
         {j.can.includes("check") ? <Button small className="lk-tap" busy={busy} onClick={() => onAct("check", j.id)}>Check again</Button> : null}
-        {j.can.includes("remove") ? <Button small className="lk-tap" busy={busy} onClick={() => setAsking(true)}>Remove</Button> : null}
+        {reviewed && j.can.includes("remove") ? <Button small className="lk-tap" busy={busy} onClick={() => setAsking(true)}>Remove</Button> : null}
       </p> : null}
-      {asking ? <ConfirmDialog title="Remove this journey?" say="Loki stops checking it, and it no longer counts for any change to this repository." verb="Remove" busy={busy} onClose={() => setAsking(false)} onConfirm={() => { setAsking(false); onAct("remove", j.id); }} /> : null}
+      {asking && reviewed && j.can.includes("remove") ? <ConfirmDialog title="Remove this journey?" say="Loki stops checking it, and it no longer counts for any change to this repository." verb="Remove" busy={busy} onClose={() => setAsking(false)} onConfirm={() => { setAsking(false); onAct("remove", j.id, j.review); }} /> : null}
       <details><summary className="lk-tap">Details</summary>
         <p className="lk-f3 lk-xs">Check file: <span className="lk-mono lk-long">{j.check}</span>{j.routes.length ? `. Addresses: ${j.routes.join(", ")}` : ""}</p>
         {results.map(([label, r]) => (r ? <p key={label} className="lk-f3 lk-xs">{label}: {r.say} <Time at={r.at} />{r.commit ? <> <span className="lk-mono">{r.commit.slice(0, 7)}</span></> : null}</p> : null))}
@@ -51,36 +71,41 @@ function JourneyRow({ j, busy, onAct }: { j: JourneyView; busy: boolean; onAct: 
 }
 
 /** The part, pure in its props. */
-export function JourneysView({ data, err, busy, said, onRetry, onAct }: { data: JourneysState | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: (a: JourneyAct, id: string) => void }) {
+export function JourneysView({ data, err, busy, said, onRetry, onAct }: { data: JourneysState | null; err: { status: number; message: string } | null; busy: boolean; said: SaidLine; onRetry: () => void; onAct: OnAct }) {
   const wrap = (body: ReactNode): ReactNode => <section className="lk-pad lk-nobot"><section className="lk-sect" data-testid="journeys" aria-label="Journeys this repository must not break"><h2>Journeys this repository must not break</h2><p className="lk-f2 lk-sm">{WHAT}</p>{body}</section></section>;
   if (err?.status === 403) return wrap(<NotAllowed>You are not allowed to read the journeys of this repository. Ask an admin of this Hub.</NotAllowed>);
-  if (err && !data) return wrap(<ErrorNote title="The journeys could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
+  if (err) return wrap(<ErrorNote title="The journeys could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} />);
   if (!data) return wrap(<Loading what="Reading the journeys" rows={3} />);
   const more = data.confirmed === 0 && !/^No journey is confirmed/.test(data.say) ? data.say : ""; // that sentence is the title's own
   const propose = data.can.includes("propose") ? <Button busy={busy} onClick={() => onAct("propose", "")}>Propose them</Button> : null;
   return wrap(
     <>
       <Said said={said} />
-      {err ? <ErrorNote title="Could not refresh" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /> : null}
       {!data.journeys.length ? <Empty small icon="list" title={NONE_CONFIRMED} action={propose ?? <Button onClick={onRetry}>Read again</Button>}>{more || (propose ? null : BY_HAND)}</Empty>
         : <><p>{data.confirmed === 0 ? NONE_CONFIRMED : data.say}</p>{data.confirmed === 0 && more ? <p>{more}</p> : null}{propose ? <p className="lk-line">{propose}</p> : null}</>}
-      {data.journeys.map((j) => <JourneyRow key={j.id} j={j} busy={busy} onAct={onAct} />)}
+      {data.journeys.map((j) => <JourneyRow key={j.id + ":" + j.review} j={j} busy={busy} onAct={onAct} />)}
     </>,
   );
 }
 
-const CALL: Record<JourneyAct, (repo: string, id: string) => Promise<string>> = { propose: journeysPropose, confirm: journeysConfirm, remove: journeysRemove, check: journeysCheck };
+const CALL: Record<JourneyAct, (repo: string, id: string, review: string) => Promise<string>> = { propose: journeysPropose, confirm: journeysConfirm, remove: journeysRemove, check: journeysCheck };
 
 export function Journeys({ repo }: { repo: string }) {
+  return <RepositoryJourneys key={repo} repo={repo} />;
+}
+
+function RepositoryJourneys({ repo }: { repo: string }) {
   const [data, setData] = useState<JourneysState | null>(null);
   const [err, setErr] = useState<{ status: number; message: string } | null>(null);
   const [again, setAgain] = useState(0);
-  const retry = useCallback((): void => setAgain((n) => n + 1), []);
+  const retry = useCallback((): void => { setData(null); setErr(null); setAgain((n) => n + 1); }, []);
   useEffect(() => {
     let live = true;
     getJourneys(repo).then((a) => { if (live) { setData(a); setErr(null); } }, (e: unknown) => { if (live) setErr({ status: e instanceof HttpError ? e.status : 0, message: (e as Error).message }); });
     return () => { live = false; };
   }, [repo, again]);
-  const { busy, said, act } = useAct(retry);
-  return <JourneysView data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id) => { if (!busy) void act(() => CALL[a](repo, id)); }} />;
+  const { busy, said, act } = useAct();
+  return <JourneysView data={data} err={err} busy={busy} said={said} onRetry={retry} onAct={(a, id, review = "") => {
+    if (!busy && data && !err) void act(() => CALL[a](repo, id, review)).then(retry);
+  }} />;
 }

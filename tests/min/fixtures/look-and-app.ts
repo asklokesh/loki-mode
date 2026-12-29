@@ -321,9 +321,30 @@ await leg("recovery separates local service health from the current application'
     eq(calls, 0, "no invalid call");
     const res = await at(url), text = await res.text();
     eq([res.status, res.headers.get("cache-control")?.includes("no-store"), text.includes("private-")], [200, true, false], "private result");
-    eq([JSON.parse(text).plan_passed, JSON.parse(text).totals], [false, totals], "two pending despite service rollback");
+    const legacy = JSON.parse(text);
+    eq([legacy.plan_passed, legacy.totals, "matched_operations" in legacy, "intake_pinned" in legacy], [false, totals, false, false], "legacy report, two pending despite service rollback");
     const clear = { ...report, state: "observed_clear", totals: { ...totals, settled: 3, pending: 0 } };
+    const pair = { ...report, source: "operation_pair", receiver_file: "private-receiver", operation_ids: ["private-operation"] };
+    const intake = "e1".repeat(32);
+    for (const pinned of [false, true]) {
+      for (const [state, ready] of [["waiting", false], ["outstanding", false], ["observed_clear", false], ["observed_clear", true]] as const) {
+        const counts = state === "waiting" ? undefined : state === "outstanding" ? totals : clear.totals;
+        const observation = { ...pair, state, totals: counts, ...(pinned ? { expected_operations_sha256: intake } : {}) };
+        reply = { ...plan, ok: ready, refused: ready ? [] : plan.refused, reconciliation: [observation] };
+        const response = await at(url), body = await response.text(), review = JSON.parse(body);
+        eq([response.status, body.includes("private-"), body.includes(pair.boundary_sha256), body.includes(intake)], [200, false, false, false], "keep both paths, IDs and digests private");
+        eq([review.matched_operations, review.state, review.plan_passed, review.totals], [true, state, ready, counts], "report matching is separate from permission to move");
+        eq(["intake_pinned" in review, review.intake_pinned], [pinned, pinned ? true : undefined], "only an intake check has a pin flag");
+      }
+    }
+    for (const expected_operations_sha256 of [null, 1, [intake], intake.toUpperCase(), intake.slice(1), intake + "0", "g".repeat(64)]) {
+      reply = { ...plan, reconciliation: [{ ...pair, state: "waiting", totals: undefined, expected_operations_sha256 }] };
+      eq((await at(url)).status, 409, "reject malformed intake pins even before reports arrive");
+    }
     for (const bad of [{ target: "old" }, { authorized: true }, { composite_sha256: "0".repeat(64) },
+      { reconciliation: [{ ...pair, source: "unrecognized" }] },
+      { reconciliation: [{ ...report, expected_operations_sha256: intake }] },
+      { ok: true, refused: [], reconciliation: [{ ...pair, state: "observed_clear", totals: { ...clear.totals, expected: 0, settled: 0 } }] },
       { reconciliation: [report, report] }, { reconciliation: [{ ...clear, environment: "preview" }] },
       { reconciliation: [{ ...report, move_id: newShipId(new Date()) }] }, { reconciliation: [{ ...report, observed_at: new Date(0).toISOString() }] },
       { reconciliation: [{ ...report, boundary_sha256: null }] }, { ok: true, refused: [] },

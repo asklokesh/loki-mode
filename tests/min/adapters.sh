@@ -1019,11 +1019,14 @@ grep -qx "FINDINGS-DONE $m 0" <<< "$hf" || bad "holes findings fixture did not f
 # ---- CODE HOST begin (the contract any host sits behind; plain git and a stand-in forge, GitHub through a stand-in gh) ----
 mkdir -p "$T/code-host/home" "$T/code-host/repo"
 git -C "$T/code-host/repo" init --quiet -b main && git -C "$T/code-host/repo" remote add origin "https://github.com/o/r.git"
-ch="$(cd "$ROOT/loki-ts" && env HOME="$T/code-host/home" bun "$ROOT/tests/min/fixtures/code-host.ts" "$T/code-host/repo" 2>&1)"; n=0
+rc=0
+ch="$(cd "$ROOT/loki-ts" && env HOME="$T/code-host/home" bun "$ROOT/tests/min/fixtures/code-host.ts" "$T/code-host/repo" 2>&1)" || rc=$?
+[ "$rc" -eq 0 ] || bad "code host fixture exited $rc"
+n=0
 while IFS= read -r line; do
     case "$line" in "OK "*) ok "${line#OK }"; n=$((n + 1)) ;; "NO "*) bad "${line#NO }"; n=$((n + 1)) ;; esac
 done <<< "$ch"
-[ "$n" -ge 70 ] || bad "expected at least 70 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
+[ "$n" -eq 170 ] || bad "expected 170 code host assertions, saw $n: $(tail -4 <<< "$ch" | tr '\n' ' ')"
 
 # The list of files that start the gh program, by themselves or with ghSync (util/repo_record.ts). A new file that starts gh, a listed file that no longer does, or a list longer than its first line says, is red.
 GH_FIND='(spawn|spawnSync|execFile|execFileSync|exec|execer|sh|run|runStep|ghRunner|cmd:)[[:space:]]*\(?[[:space:]]*\[?[[:space:]]*["'"'"']gh["'"'"']'

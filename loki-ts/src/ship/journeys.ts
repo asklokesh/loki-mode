@@ -32,9 +32,9 @@ export interface Journey { coverage?: CustomerCoverage; id: string; words: strin
 export interface JourneysFile { v: 1; journeys: Journey[] }
 export type JourneyState = "proposed" | "confirmed" | "changed";
 export interface JourneyResult { ok: boolean | null; say: string; at: string; commit: string | null; /** it failed on a connection that was closed, not on a wrong answer */ dropped?: true }
-export interface JourneyView extends Journey { confirmation: string | null; state: JourneyState; by: string | null; at: string | null; shown_to_fail: JourneyResult | null; head: JourneyResult | null; live: (JourneyResult & { target: string }) | null; flaky: boolean; counts: boolean; can: ("confirm" | "remove" | "check")[]; say: string }
+export interface JourneyView extends Journey { review?: string; confirmation: string | null; state: JourneyState; by: string | null; at: string | null; shown_to_fail: JourneyResult | null; head: JourneyResult | null; live: (JourneyResult & { target: string }) | null; flaky: boolean; counts: boolean; can: ("confirm" | "remove" | "check")[]; say: string }
 export interface JourneysState { repo: string; journeys: JourneyView[]; confirmed: number; shown_to_fail: number; can: ("propose")[]; say: string }
-interface LiveSite { target: string; environment: Environment; setup: string }
+interface LiveSite { target: string; environment: Environment; setup: string; rehearsal?: boolean; previous?: { commit: string; deploy: string } }
 export interface JourneysAnswer { observed?: number; confirmed: number; shown_to_fail: number; passing: number; may: boolean; reasons: string[] }
 
 /** Each observation belongs to a single signed confirmation, including its complete journey definition. */
@@ -46,6 +46,11 @@ const checkPath = (id: string): string => `${JOURNEYS_DIR}/${id}.mjs`;
 
 export function journeyHash(j: Journey): string {
   return sha256(JSON.stringify({ coverage: j.coverage, check: j.check, expected: j.expected, id: j.id, kind: j.kind, routes: j.routes, sha256: j.sha256, words: j.words, wrong: j.wrong }));
+}
+
+/** A review of the actual check and the last decision in this checkout. This is a freshness check, never authority. */
+function reviewOf(dir: string, repo: string, j: Journey, sha: string, line?: ReadLine): string {
+  return sha256(JSON.stringify([realpathSync(dir), repo, journeyHash(j), sha, line?.id]));
 }
 
 const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
@@ -78,16 +83,18 @@ function examples(c: CustomerCoverage): Observation[] {
 }
 
 /** Compare bytes directly. Do not follow redirects, replay a script, forward cookies or write to a customer endpoint. */
-async function observeCases(address: string, c: CustomerCoverage): Promise<{ seen: Observation[]; why: string | null }> {
+async function observeCases(address: string, c: CustomerCoverage, current?: () => boolean): Promise<{ seen: Observation[]; why: string | null; complete: boolean }> {
   const seen: Observation[] = [];
   try {
     const origin = new URL(address);
-    if (origin.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname) || origin.username || origin.password)
+    if ((current && (origin.search || origin.hash)) || origin.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(origin.hostname) || origin.username || origin.password)
       throw new Error("not a local checkout");
     if (origin.hostname === "localhost") origin.hostname = "127.0.0.1";
     const signal = AbortSignal.timeout(10_000);
     for (const want of examples(c)) {
+      if (current && !current()) throw new Error("the rehearsed build changed");
       const url = new URL(c.path, origin.origin);
+      if (current) url.pathname = origin.pathname.replace(/\/$/, "") + url.pathname;
       url.searchParams.set(c.input, want.input);
       const res = await fetch(url, { method: "GET", redirect: "error", credentials: "omit", signal });
       const reader = res.body?.getReader();
@@ -105,9 +112,10 @@ async function observeCases(address: string, c: CustomerCoverage): Promise<{ see
       } finally { await reader.cancel().catch(() => {}); }
       seen.push({ input: want.input, status: res.status, body: digest.digest("hex") });
     }
+    if (current && !current()) throw new Error("the rehearsed build changed");
     const bad = examples(c).find((want, i) => want.status !== seen[i]?.status || want.body !== seen[i]?.body);
-    return { seen, why: bad ? "The response for " + c.input + "=" + bad.input + " differs from the confirmed customer outcome." : null };
-  } catch { return { seen, why: "The complete customer examples could not be read on this local build." }; }
+    return { seen, complete: true, why: bad ? "The response for " + c.input + "=" + bad.input + " differs from the confirmed customer outcome." : null };
+  } catch { return { seen, complete: false, why: "The complete customer examples could not be read on this local build." }; }
 }
 
 function entry(v: unknown): Journey | null {
@@ -206,11 +214,24 @@ function storedOf(all: Record<string, Stored>, id: string, confirmation: string 
   return confirmation && s?.confirmation === confirmation && s.at && typeof s.at === "object" && !Array.isArray(s.at) &&
     typeof s.flaky === "boolean" ? s : null;
 }
-function currentResults(repoDir: string, id: string, env: NodeJS.ProcessEnv): Stored | null {
+function currentResults(repoDir: string, id: string, env: NodeJS.ProcessEnv, site?: LiveSite) {
   const j = readFile(repoDir).journeys.find((row) => row.id === id);
-  if (!j) return null;
-  const { confirmation } = stateOf(repoDir, j, signedLines(repoDir, env).get(id));
-  return storedOf(readResults(repoDir, env), id, confirmation);
+  if (!j) return { s: null, live: [] };
+  const journal = readShipJournal(shipRecordDir(repoDir, env));
+  const { confirmation } = stateOf(repoDir, j, signedLines(repoDir, env, journal.lines).get(id));
+  const s = storedOf(readResults(repoDir, env), id, confirmation);
+  if (!site?.rehearsal) return { s, live: liveBuilds(s, liveKey(site)) };
+  // Neither an edited cache nor a manual check can supply the prior passing deployment for rollback.
+  const want = JSON.stringify(j.coverage ? examples(j.coverage) : []);
+  const live = new Set<string>();
+  if (journal.complete && confirmation) for (const l of journal.lines) {
+    if (l.kind === "journey" && l.by === null && l.commit && l.target === site.target && l.environment === site.environment &&
+        l.data["act"] === "watched" && l.data["id"] === id && l.data["confirmation"] === confirmation &&
+        l.data["setup"] === site.setup && l.data["deploy"] && l.data["ok"] === true &&
+        (l.commit !== site.previous?.commit || l.data["deploy"] === site.previous.deploy) && JSON.stringify(l.data["seen"]) === want)
+      live.add(l.commit);
+  }
+  return { s, live: [...live] };
 }
 function resultAt(s: Stored | null, at: string): Stored["at"][string] | null {
   const r = s && Object.hasOwn(s.at, at) ? s.at[at] : null;
@@ -244,7 +265,7 @@ export function journeysState(repoDir: string, env: NodeJS.ProcessEnv = process.
       : "Confirmed, but its check was never seen to fail when the feature is taken away, so it does not count.";
     const can: JourneyView["can"] = sha === null ? [] : state === "confirmed" ? ["remove", "check"] : ["confirm", "remove"];
     return {
-      ...j, confirmation, state, by: isConfirm(line) ? line.by : null, at: isConfirm(line) ? line.at : null,
+      ...j, ...(sha && repo ? { review: reviewOf(repoDir, repo, j, sha, line) } : {}), confirmation, state, by: isConfirm(line) ? line.by : null, at: isConfirm(line) ? line.at : null,
       shown_to_fail: s?.shown_to_fail ?? null, head: resultAt(s, head), live: live ? { ...live, target: live.target ?? "" } : null,
       flaky, counts, can, say,
     };
@@ -257,7 +278,7 @@ export function journeysState(repoDir: string, env: NodeJS.ProcessEnv = process.
   return { repo, journeys, confirmed: confirmed.length, shown_to_fail: shown, can: [], say };
 }
 
-export function journeysAnswer(repoDir: string, at: string, env: NodeJS.ProcessEnv = process.env): JourneysAnswer {
+export function journeysAnswer(repoDir: string, at: string, env: NodeJS.ProcessEnv = process.env, observations?: ReadonlyMap<string, JourneyResult>): JourneysAnswer {
   const results = readResults(repoDir, env);
   const file = readFile(repoDir);
   if (file.bad) return { confirmed: 0, shown_to_fail: 0, passing: 0, may: false, reasons: [UNREADABLE] };
@@ -275,8 +296,10 @@ export function journeysAnswer(repoDir: string, at: string, env: NodeJS.ProcessE
     }
     out.confirmed++;
     const s = storedOf(results, j.id, confirmation);
-    const r = resultAt(s, at);
-    const shown = s?.shown_to_fail?.ok === true && (at === "live" || r?.proven === true);
+    // A concurrent operator check can update the display cache but cannot answer this watch.
+    const saved = resultAt(s, at);
+    const r = at === "live" && observations ? observations.get(confirmation ?? "") : saved;
+    const shown = s?.shown_to_fail?.ok === true && (at === "live" || saved?.proven === true);
     if (shown) out.shown_to_fail++;
     else if (s?.shown_to_fail?.ok === true) against.push(`${clean(j.words)}: its check did not demonstrate a failure with the feature removed on this commit.`);
     else against.push(`${clean(j.words)}: its check was never seen to fail when the feature is taken away, so it does not count.`);
@@ -307,14 +330,14 @@ function liveBuilds(s: Stored | null, key: string | null): string[] {
 
 /** The journey passed on a commit that is in the build asked about. One that never did may be of a feature that is not there yet, so its failure says nothing of the build. */
 export function passedIn(repoDir: string, id: string, inBuild: (commit: string) => boolean, env: NodeJS.ProcessEnv = process.env, site?: LiveSite): boolean {
-  const s = currentResults(repoDir, id, env);
+  const { s, live } = currentResults(repoDir, id, env, site);
   const passed = Object.keys(s?.at ?? {}).filter((at) => COMMIT.test(at) && resultAt(s, at)?.ok === true);
-  return [...liveBuilds(s, liveKey(site)), ...passed].some(inBuild);
+  return [...live, ...passed].some(inBuild);
 }
 
 /** Only builds this journey passed on while live at the same destination. */
 export function livedOn(repoDir: string, id: string, site: LiveSite, env: NodeJS.ProcessEnv = process.env): string[] {
-  return liveBuilds(currentResults(repoDir, id, env), liveKey(site));
+  return currentResults(repoDir, id, env, site).live;
 }
 
 /** A mutable results cache cannot authorize a merge. Pair each completed set with the latest attempt on this commit. */
@@ -338,7 +361,7 @@ export function customerProof(repoDir: string, head: string, files: readonly str
     const { confirmation } = stateOf(repoDir, j, signed.get(j.id));
     if (!confirmation) return { why: clean(j.words) + ": confirm the customer examples before automatic merge." };
     const s = storedOf(results, j.id, confirmation), r = resultAt(s, head);
-    const attempts = journal.lines.filter(l => l.kind === "journey" && l.by === null && l.commit === head &&
+    const attempts = journal.lines.filter(l => l.kind === "journey" && l.by === null && l.target === null && l.commit === head &&
       l.data["id"] === j.id && l.data["confirmation"] === confirmation);
     const start = attempts.findLast(l => l.data["act"] === "measuring");
     const finish = attempts.at(-1);
@@ -354,6 +377,29 @@ export function customerProof(repoDir: string, head: string, files: readonly str
   return { pin: sha256(JSON.stringify([head, [...files].sort(), ids.sort()])) };
 }
 
+/** A promotion checks the running predecessor, without executing journey scripts or replacing checkout proof. */
+export async function checkPromotionExamples(repoDir: string, stage: { target: string; environment: Environment; deploy: string;
+    commit: string; url: string; current: () => boolean }, env: NodeJS.ProcessEnv): Promise<string | null> {
+  const problem = sessionProblem(env);
+  if (problem) return problem;
+  const file = readFile(repoDir), lines = signedLines(repoDir, env);
+  const covered = file.journeys.filter(j => j.coverage);
+  if (file.bad || !covered.length) return "The approved customer examples could not be read.";
+  for (const j of covered) {
+    const { confirmation } = stateOf(repoDir, j, lines.get(j.id));
+    if (!confirmation || !j.coverage) return "The customer examples changed before promotion.";
+    const answer = await observeCases(stage.url, j.coverage, stage.current);
+    if (!stage.current()) return "The approved rehearsal changed during the customer checks.";
+    const now = new Date();
+    appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: "journey", at: now.toISOString(),
+      target: stage.target, environment: stage.environment, commit: stage.commit, by: null,
+      data: { act: "rehearsed", id: j.id, confirmation, deploy: stage.deploy, seen: answer.seen,
+        ok: answer.complete ? !answer.why : null } });
+    if (answer.why) return stage.environment + " rehearsal: " + answer.why;
+  }
+  return null;
+}
+
 /** Only the checkout started by Loki can record a merge-grade customer observation. */
 export async function checkBuildJourneys(repoDir: string, at: string, env: NodeJS.ProcessEnv = process.env) {
   const { withAppAt } = await import("./deliver_local.ts");
@@ -362,7 +408,7 @@ export async function checkBuildJourneys(repoDir: string, at: string, env: NodeJ
 
 const NOBODY = "the app did not answer";
 /** Runs the check of each confirmed journey against `url` and keeps what was seen. An agent session stores nothing: it could name any address. */
-export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { [BOOTED]?: true; at: string; url: string; /** with at live: the build that is there */ build?: string | null; prove?: boolean; /** caller-supplied address, never a source of merge evidence */ observeOnly?: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<JourneysAnswer> {
+export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { observations?: Map<string, JourneyResult>; deploy?: string; currentRehearsal?: () => boolean; [BOOTED]?: true; at: string; url: string; /** with at live: the build that is there */ build?: string | null; prove?: boolean; /** caller-supplied address, never a source of merge evidence */ observeOnly?: boolean }, env: NodeJS.ProcessEnv = process.env): Promise<JourneysAnswer> {
   if (sessionProblem(env) || (a.at !== "live" && !COMMIT.test(a.at)))
     return { confirmed: 0, shown_to_fail: 0, passing: 0, may: false, reasons: ["A journey check needs a valid commit or live target outside an agent session."] };
   let observed = 0, attempted = 0;
@@ -429,19 +475,40 @@ export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { [B
       }
     }
     let seen: Observation[] = [];
-    if (attempt && j.coverage && result.ok && shown?.ok) {
-      const answer = await observeCases(a.url, j.coverage);
+    const rehearsal = a.at === "live" && a.rehearsal;
+    const stillConfirmed = (): boolean => {
+      if (!a.currentRehearsal?.()) return false;
+      const latest = readFile(repoDir);
+      const row = latest.journeys.find(x => x.id === j.id);
+      return !latest.bad && !!row && stateOf(repoDir, row, signedLines(repoDir, env).get(j.id)).confirmation === confirmation;
+    };
+    if (rehearsal && j.coverage && !stillConfirmed()) {
+      result = made(null, "The current rehearsal could not be matched to the deployed build.");
+    } else if (j.coverage && result.ok && (rehearsal || (attempt && shown?.ok))) {
+      const answer = await observeCases(a.url, j.coverage, rehearsal ? stillConfirmed : undefined);
       seen = answer.seen;
-      if (answer.why) result = made(false, answer.why);
+      // A partial observation says nothing about which change to roll back.
+      if (answer.why) result = made(rehearsal && !answer.complete ? null : false, answer.why);
     }
     const all = readResults(repoDir, env);
     const s: Stored = storedOf(all, j.id, confirmation) ?? { confirmation, flaky: false, shown_to_fail: null, at: {} };
     s.flaky = s.flaky || flaky;
     s.shown_to_fail = shown ?? s.shown_to_fail;
     s.at[a.at] = a.at === "live" ? { ...result, target: a.target ?? "" } : shown?.ok === true ? { ...result, proven: true } : result;
+    if (a.at === "live") a.observations?.set(confirmation, result);
     const key = a.at === "live" ? liveKey(a) : null;
-    if (key && a.build && COMMIT.test(a.build) && result.ok === true)
-      s.livePasses = { ...s.livePasses, [key]: [...new Set([...liveBuilds(s, key), a.build])] };
+    if (key && a.build && COMMIT.test(a.build)) {
+      if (rehearsal) {
+        if (a.deploy && a.target && a.environment && stillConfirmed()) {
+          const now = new Date();
+          appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: "journey", at: now.toISOString(),
+            target: a.target, environment: a.environment, commit: a.build, by: null, data: { act: "watched", id: j.id,
+              confirmation, setup: a.setup, deploy: a.deploy, seen, ok: result.ok } });
+        }
+      } else if (result.ok === true) {
+        s.livePasses = { ...s.livePasses, [key]: [...new Set([...liveBuilds(s, key), a.build])] };
+      }
+    }
     writeResults(repoDir, env, { ...all, [j.id]: s });
     if (attempt && commit) recordCases(repoDir, env, j.id, confirmation, commit,
       { attempt, measured: sha256(JSON.stringify(s.at[commit])), seen });
@@ -452,11 +519,11 @@ export async function checkJourneys(repoDir: string, a: Partial<LiveSite> & { [B
       ...(attempted ? notes : [NONE_CONFIRMED]),
     ] };
   }
-  return journeysAnswer(repoDir, a.at, env);
+  return journeysAnswer(repoDir, a.at, env, a.observations);
 }
 
 /** The journey a named person may sign for, or why not. */
-function asked(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv): { why: string } | { who: string; j: Journey; all: Journey[]; sha: string } {
+function asked(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv, review?: string): { why: string } | { who: string; j: Journey; all: Journey[]; sha: string } {
   const session = sessionProblem(env);
   if (session) return { why: session };
   const who = personOf(by, env);
@@ -468,6 +535,8 @@ function asked(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv):
   if (!j) return { why: `there is no journey ${id} in ${JOURNEYS_FILE}` };
   const sha = checkSha(repoDir, id);
   if (sha === null) return { why: `its check file ${checkPath(id)} is missing` };
+  if (review !== undefined && review !== reviewOf(repoDir, repoId(repoDir).key, j, sha, signedLines(repoDir, env).get(id)))
+    return { why: "The journey, its check or its approval changed. Refresh and review it again." };
   return { who, j, all: file.journeys, sha };
 }
 function sign(repoDir: string, env: NodeJS.ProcessEnv, who: string, act: "confirm" | "change" | "remove", j: Journey): void {
@@ -475,8 +544,8 @@ function sign(repoDir: string, env: NodeJS.ProcessEnv, who: string, act: "confir
   appendShip(shipRecordDir(repoDir, env), { id: newShipId(now), kind: "journey", at: now.toISOString(), target: null, environment: null, commit: null, by: who, data: { act, id: j.id, hash: journeyHash(j), ...(j.coverage ? { scope: sha256(repoId(repoDir).key) } : {}), ids: actIds(env), trace_id: null } });
 }
 
-export async function confirmJourney(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {
-  const a = asked(repoDir, id, by, env);
+export async function confirmJourney(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv = process.env, review?: string): Promise<{ ok: boolean; say: string }> {
+  const a = asked(repoDir, id, by, env, review);
   if ("why" in a) return { ok: false, say: a.why };
   try {
     const j = { ...a.j, sha256: a.sha };
@@ -488,8 +557,8 @@ export async function confirmJourney(repoDir: string, id: string, by: string, en
   }
 }
 
-export async function removeJourney(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; say: string }> {
-  const a = asked(repoDir, id, by, env);
+export async function removeJourney(repoDir: string, id: string, by: string, env: NodeJS.ProcessEnv = process.env, review?: string): Promise<{ ok: boolean; say: string }> {
+  const a = asked(repoDir, id, by, env, review);
   if ("why" in a) return { ok: false, say: a.why };
   try {
     sign(repoDir, env, a.who, "remove", { ...a.j, sha256: a.sha });

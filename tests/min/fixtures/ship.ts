@@ -98,7 +98,7 @@ const said = async (f: () => Promise<number>): Promise<{ code: number; out: stri
 
 // the live app and the error count
 const app = { status: 200, writes: 0, errors: 0 };
-const rehearsalRoutes = new Map<string, () => Response | Promise<Response>>();
+const rehearsalRoutes = new Map<string, (url?: URL) => Response | Promise<Response>>();
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -106,7 +106,7 @@ const server = Bun.serve({
     const path = new URL(req.url).pathname;
     if (req.method !== "GET" && req.method !== "HEAD") app.writes++;
     const serve = rehearsalRoutes.get(path);
-    if (serve) return serve();
+    if (serve) return serve(new URL(req.url));
     if (path === "/count") return Response.json({ data: { errors: app.errors } });
     return new Response(path === "/health" ? "ok" : `page ${path}`, { status: app.status });
   },
@@ -2143,6 +2143,29 @@ await leg("S13b a target that names no plan command can still be moved: its plan
 await leg("J1 an agent session cannot confirm a journey, and with none confirmed nothing may merge", async () => {
   const dir = withJourney();
   eq((await journeys.confirmJourney(dir, "hello", "Dana", { ...process.env, LOKI_E10_STAGE: "build" })).ok, false, "an agent");
+  const view = (at = dir) => journeys.journeysState(at).journeys[0]!.review;
+  const decide = (verb: string, token: string) => {
+    const answer = spawnSync("bun", [src("cli.ts"), "internal", "journeys", verb, "hello", "--review", token, "--by", "Dana", "--json"], { cwd: dir, encoding: "utf8", env: process.env });
+    yes(answer.stdout.trim().length > 0, answer.stderr);
+    const result = JSON.parse(answer.stdout);
+    eq(answer.status === 0, result.ok, "CLI result agrees with exit");
+    return result.ok;
+  };
+  addJourney(dir, READS_PAGE, productExamples);
+  const first = view();
+  yes(typeof first === "string" && /^[0-9a-f]{64}$/.test(first), "the administrator can pin the definition");
+  eq(decide("confirm", view(addJourney(mkRepo(), READS_PAGE, productExamples))), false, "different checkout");
+  addJourney(dir, READS_PAGE, example(["calc.ts"], "factor", 3, "product 12", "product 15"));
+  eq(decide("confirm", first), false, "example edited since review");
+  const second = view();
+  writeFileSync(join(dir, HELLO.check), READS_PAGE + "\n");
+  eq(decide("confirm", second), false, "script edited since review");
+  eq(journeys.journeysState(dir).confirmed, 0, "no stale approval was recorded");
+  const current = view();
+  eq(decide("confirm", current), true, "exactly as reviewed");
+  eq(decide("remove", current), false, "changed decision");
+  eq(journeys.journeysState(dir).confirmed, 1, "stale removal did not revoke it");
+  eq(decide("remove", view()), true, "current removal");
   const a = journeys.journeysAnswer(dir, head(dir));
   eq([a.may, a.reasons], [false, ["No journey is confirmed for this repository, so a person merges every change."]], "one sentence");
 });
@@ -2368,7 +2391,7 @@ const calculation = () => ({
 
 /** Serve only the two known test trees, selected by what the rehearsal provider actually recorded in each environment. */
 async function serveCalculation(dir: string, base: string, tip: string, urls: Record<string, string>) {
-  const trees = new Map<string, () => Response>();
+  const trees = new Map<string, (factor?: number) => Response>();
   for (const ref of [base, tip]) {
     const tree = git(dir, "rev-parse", `${ref}^{tree}`), appDir = join(T, `calculation-${tree}`);
     mkdirSync(appDir, { recursive: true });
@@ -2382,10 +2405,10 @@ async function serveCalculation(dir: string, base: string, tip: string, urls: Re
   const record = place(dir).recordDir;
   for (const [stage, url] of Object.entries(urls)) {
     const path = new URL(url).pathname, route = path + "/hello";
-    rehearsalRoutes.set(route, () => {
+    rehearsalRoutes.set(route, (url) => {
       const revision = prov.rehearsedCommit(record, "web", stage);
       const handler = revision && trees.get(git(dir, "rev-parse", `${revision}^{tree}`));
-      return handler ? handler() : new Response("unknown build", { status: 503 });
+      return handler ? handler(Number(url?.searchParams.get("factor") ?? 3)) : new Response("unknown build", { status: 503 });
     });
     // Probe the currently installed handler, including its exact bundle check after merge.
     rehearsalRoutes.set(path + "/health", async () => {
@@ -2602,7 +2625,23 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
       has([held.reason], "signed automatic merge", "a precise reason to inspect the recorded approval");
     }
   }
+  const holdWrongPrice = async (stage: "staging" | "production") => {
+    const prior = envs.NEEDS[stage];
+    const route = new URL(urls[prior]).pathname + "/hello", serve = rehearsalRoutes.get(route)!;
+    const { readRecords } = await import(src("ship/deliver.ts"));
+    const original = now(dir, stage).deploy;
+    const record = readRecords(place(dir).recordDir)[0];
+    yes(record.customer_pin, "the automatic change has an approved customer check");
+    rehearsalRoutes.set(route, (u) => u?.searchParams.get("factor") === "4" ? new Response("product 12") : serve(u));
+    try {
+      eq(await response(prior), [200, "product 12"], "the default customer check is still green");
+      const held = await localDeps(dir, process.env, forge.adapter).deploy(stage, "web", commit, record);
+      eq([held.ok, now(dir, stage).deploy], [false, original], "a wrong boundary response stops promotion to " + stage);
+      has([held.reason], "factor=4", "the failed customer example is named");
+    } finally { rehearsalRoutes.set(route, serve); }
+  };
   for (const stage of ["preview", "staging"]) {
+    if (engine && stage === "staging") await holdWrongPrice(stage);
     const here = await pass(stage);
     eq([here.rehearsal, here.say.includes("rehearsal"), here.steps.at(-1)?.say.includes("rehearsal")], [true, true, true], "the rehearsal is identified in the change and the step");
     eq([now(dir, stage).commit, now(dir, stage).healthy], [commit, true], stage);
@@ -2615,10 +2654,17 @@ for (const mode of ["fixture", "done", "wrong"] as const) await leg(mode === "fi
   eq(now(dir, "production").commit, base, "even the same files on another commit cannot go live");
   eq([deliveryAsks(dir).batches[0]?.commit, deliveryAsks(dir).batches[0]?.rehearsal], [commit, true], "the Hub offers only the staged rehearsal build");
   eq((await approve(commit)).code, 0, "a person approved this build");
+  if (engine) await holdWrongPrice("production");
   const live = await pass("live");
   eq([live.live_at, live.rehearsal, live.steps.at(-1)?.by, prov.rehearsedCommit(place(dir).recordDir, "web", "production")], [null, true, "Dana", commit], "the rehearsal is never recorded as live production");
   if (engine) {
     eq(await response("production"), [200, "product 12"], "the approved production rehearsal runs the merged code");
+    for (const prior of ["preview", "staging"]) {
+      const observed = place(dir).lines.filter((l: any) => l.trusted && l.commit === commit && l.target === "web" &&
+        l.environment === prior && l.data.act === "rehearsed" && l.data.deploy === now(dir, prior).deploy);
+      eq(observed.map((l: any) => l.data.ok), [false, true], "signed observations of the wrong and repaired " + prior);
+      eq(observed[1].data.seen.map((s: any) => s.body), ["product 12", "product 16"].map(s => createHash("sha256").update(s).digest("hex")), "both response digests");
+    }
     for (const stage of ledger.ENVIRONMENTS) {
       const p = place(dir), deployed = p.lines.findLast((l: { id: string }) => l.id === now(dir, stage).deploy);
       const statement = JSON.parse(readFileSync(join(p.recordDir, deployed.data.statement), "utf8"));
@@ -3738,13 +3784,89 @@ await leg("J13s an automatic reversal needs two dated failures of the same journ
   yes(result(next).sure, "ten minutes and the same evidence qualify");
 });
 
+await leg("J13b a green script cannot hide a wrong customer example on a deployed rehearsal", async () => {
+  const { localDeps } = await import(src("ship/deliver_local.ts"));
+  const url = URL_ + "/store/production", route = "/store/production/hello";
+  const dir = mkRepo({ targets: [target({ url: { preview: URL_, staging: URL_, production: url } })] });
+  git(dir, "remote", "add", "origin", "https://github.com/acme/observations.git");
+  const script = READS_PAGE.replace("page /hello", "product 12");
+  addJourney(dir, script, { ...productExamples, path: "/hello?currency=usd" });
+  yes((await journeys.confirmJourney(dir, "hello", "Lee")).ok, "owner confirmed both prices");
+  yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, "local delivery enabled");
+  let mode = "wrong";
+  const seen: string[] = [];
+  rehearsalRoutes.set(route, (u) => {
+    if (!u?.search) return new Response("product 12");
+    seen.push(u.search);
+    if (u.searchParams.get("factor") === "3") {
+      if (mode === "stop") merge.deliverOff(dir, { by: "Dana", why: "stop during the first example" });
+      return new Response("product 12");
+    }
+    if (mode === "retarget") writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [target()] } }));
+    if (mode === "redirect") return Response.redirect(URL_ + "/other");
+    if (mode === "oversize") return new Response("x".repeat(4097));
+    return new Response(mode === "wrong" ? "product 12" : "product 16", { status: mode === "status" ? 409 : 200 });
+  });
+  try {
+    eq((await journeys.checkJourneys(dir, { at: head(dir), url, prove: true })).may, true, "the ordinary script sees its feature");
+    const deps = localDeps(dir);
+    const { runJourneysCli } = await import(src("ship/cli.ts"));
+    const { targetJourneys } = await import(src("ship/deliver_local.ts"));
+    const cli = () => said(() => runJourneysCli(["check", "--dir", dir, "--at", "live", "--target", "web", "--json"]));
+    eq([(await cli()).code, seen], [1, []], "a missing deployed build cannot receive customer examples");
+    seal(dir);
+    await toProduction(dir);
+    const wrong = await cli();
+    eq(wrong.code, 1, "the manual live check sees the same wrong example");
+    has([wrong.out], "factor=4", "the owner can identify the failing input");
+    const ask = async () => {
+      seen.length = 0;
+      const result = await deps.journeys("live");
+      return result.ok ? result.value.may : null;
+    };
+    for (const [state, expected] of [["wrong", false], ["status", false], ["redirect", null], ["oversize", null], ["right", true]] as const) {
+      mode = state;
+      eq(await ask(), expected, "customer response " + state);
+      eq(seen, ["?currency=usd&factor=3", "?currency=usd&factor=4"], "exact path, parameters and both owner examples");
+    }
+    seen.length = 0;
+    await journeys.checkJourneys(dir, { at: "live", url, observeOnly: true });
+    eq(seen, [], "a diagnostic address gets no customer examples");
+    await withTornJournal(dir, async () => {
+      eq([await ask(), seen], [null, []], "damaged evidence cannot authorize additional requests");
+    });
+    const site = { target: "web", environment: "production", setup: envs.yesTo(place(dir).policy.targets[0]).setup, rehearsal: true };
+    const observed = new Map();
+    const here = place(dir);
+    mode = "wrong";
+    eq((await targetJourneys(here, here.policy.targets[0], "production", observed)).may, false, "watch recorded a wrong result");
+    mode = "right";
+    eq((await cli()).code, 0, "a manual check can update the display");
+    eq(journeys.journeysAnswer(dir, "live", process.env, observed).may, false, "the manual check cannot rewrite the earlier watch");
+    const results = join(place(dir).recordDir, "journeys", "results.json");
+    const data = JSON.parse(readFileSync(results, "utf8"));
+    data.journeys.hello.livePasses = {};
+    writeFileSync(results, JSON.stringify(data));
+    eq(journeys.livedOn(dir, "hello", site), [head(dir)], "the signed observation survives a missing history cache");
+    const watched = place(dir).lines.filter((l: any) => l.data.act === "watched");
+    eq(watched.map((l: any) => l.trusted && l.data.ok), [false, false, null, null, true, false], "only automatic checks record the observed results");
+    mode = "stop";
+    eq([await ask(), seen], [null, ["?currency=usd&factor=3"]], "a stop after the first example prevents the second");
+    yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web"] })).ok, "renewed local delivery");
+    mode = "retarget";
+    eq(await ask(), null, "a change of setup during the last response cannot count as a pass or a regression");
+  } finally { rehearsalRoutes.delete(route); }
+});
+
 await leg("J13 a change is blamed for a failing live journey only on two separate looks at its own build, after a pass on the build before; every other case says why not", async () => { // plant: sure on the first look; sure for any live build
   const { localDeps, liveNowAndThen } = await import(src("ship/deliver_local.ts"));
   const { step, newRecord, writeRecord: keepRecord } = await import(src("ship/deliver.ts"));
-  let how: "up" | "down" | "wrong" | "drop" = "up";
+  let how: "up" | "down" | "wrong" | "drop" | "boundary" = "up";
   const { createServer } = await import("node:http");
   const live = createServer((q, a) => {
     if (how === "drop" && q.url === "/hello") return void q.socket.destroy();
+    if (q.url === "/hello?factor=3") return void a.end("product 12");
+    if (q.url === "/hello?factor=4") return void a.end(how === "boundary" ? "product 12" : "product 16");
     a.statusCode = how === "down" ? 503 : how === "wrong" && q.url !== "/health" ? 404 : 200;
     a.end(a.statusCode === 200 ? "page /hello" : "no");
   });
@@ -3752,9 +3874,9 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
   const url = `http://127.0.0.1:${(live.address() as { port: number }).port}`;
   try {
     /** Build A is live and was looked at, then build B of the change goes live. passed: what the app said while A was live. */
-    const world = async (passed = true) => {
+    const world = async (passed = true, covered = false, redeploy = false) => {
       how = "up";
-      const dir = withJourney();
+      const dir = covered ? addJourney(mkRepo(), READS_PAGE, productExamples) : withJourney();
       writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [target({ url: { preview: url, staging: url, production: url } })] } }));
       git(dir, "remote", "add", "origin", `https://github.com/acme/blame-${++n}.git`); // its own record
       await journeys.confirmJourney(dir, "hello", "Dana");
@@ -3765,6 +3887,11 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
       await went();
       if (!passed) how = "wrong";
       await localDeps(dir).journeys("live");
+      if (redeploy) {
+        const previous = now(dir, "production").deploy;
+        await went();
+        yes(now(dir, "production").deploy !== previous, "the same commit has a new installation");
+      }
       how = "up";
       const b = put(dir, { "more.txt": "more" });
       await went();
@@ -3848,6 +3975,27 @@ await leg("J13 a change is blamed for a failing live journey only on two separat
     how = "wrong";
     r = await step(w.r, w.deps);
     nothing({ dir: w.dir, b: two }, r, "More than this change arrived on web with this build.", "two commits at once");
+    // The ordinary script stays green. A script-only observation on A cannot justify reverting B.
+    w = await world(false, true);
+    const setup = envs.yesTo(place(w.dir).policy.targets[0]).setup;
+    await journeys.checkJourneys(w.dir, { at: "live", url, build: w.a, target: "web", environment: "production", setup });
+    how = "boundary";
+    r = await step(w.r, w.deps);
+    r = await step(older(r), w.deps);
+    nothing(w, r, "never passed", "script-only history");
+    for (const covered of [true, false]) {
+      w = await world(true, covered, true);
+      how = covered ? "boundary" : "wrong";
+      r = await step(w.r, w.deps);
+      r = await step(older(r), w.deps);
+      nothing(w, r, "never passed", (covered ? "customer examples" : "script alone") + ": an earlier deployment of the same commit cannot authorize rollback");
+    }
+    w = await world(true, true);
+    how = "boundary";
+    r = await step(w.r, w.deps);
+    nothing(w, r, "seen to fail once", "one wrong customer example");
+    r = await step(older(r), w.deps);
+    eq(now(w.dir, "production").commit, w.a, "two independently observed boundary failures restore the passing build");
     // A pass on staging cannot erase two independent production failures.
     w = await world();
     await journeys.checkJourneys(w.dir, { at: "live", url, build: w.b, target: "web", environment: "staging", setup: envs.yesTo(place(w.dir).policy.targets[0]).setup });

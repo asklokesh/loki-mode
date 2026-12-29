@@ -75,6 +75,44 @@ async function proof(r: { dir: string; base: string; head: string }, runner: str
   ] as const) expect("Rust input scope excludes " + why, rows.length === 0, rows);
 }
 
+// At equal integer operands these two branches have the same result. Require an assertion on either side.
+{
+  const at = async (body: string, params = "stock, used, pending int", result = "int") => {
+    const head = `package store\nfunc Left(${params}) ${result} {\n${body}\n}\n`;
+    const lines = head.split("\n");
+    return await st.neighboursOf([{ path: "store.go", head, changed: new Set(lines.flatMap((s, i) => s.trim().startsWith("if ") ? [i + 1] : [])) }]);
+  };
+  const guards = [
+    "left := stock - pending\nif stock-used < left {\n left = stock - used\n}\nreturn left",
+    "if stock <= used { return 0 }\nreturn stock - used",
+    "if used > stock { return 0 }\nreturn stock-used",
+  ];
+  type Row = { name: string; requireAssertion?: boolean; text: string };
+  for (const body of guards) {
+    const rows: Row[] = await at(body);
+    expect("a Go limit needs two independent assertions: " + body.split("\n").find(l => l.startsWith("if ")), rows.length === 2 &&
+      rows.every(r => r.requireAssertion) && new Set(rows.map(r => r.text)).size === 2 &&
+      rows.some(r => r.name === "always applies the limit") && rows.some(r => r.name === "never applies the limit"), rows);
+  }
+  const ordinary = (rows: Row[]) => rows.some(r => r.name === "takes the limit itself the other way");
+  for (const body of [
+    "if stock <= used { return 1 }\nreturn stock-used",
+    "if stock <= used { return 0 }\nreturn stock-used+1",
+    "if stock <= used { return 0 } else { return 2 }\nreturn stock-used",
+    "if stock <= used { return 0 }\nreturn stock-pending",
+    "if stock <= used && pending > 1 { return 0 }\nreturn stock-used",
+    "if stock-used < pending { pending = stock - used + 1 }\nreturn pending",
+    "if current()-used < pending { pending = current() - used }\nreturn pending",
+    "if stock-used < available { available = stock - used }\nreturn available",
+    "if stock <= used { update(); return 0 }\nreturn stock-used",
+    "go adjust(&stock)\nif stock <= used { return 0 }\nreturn stock-used",
+  ]) expect("a potentially different result at equality still needs a witness: " + body.split("\n")[0], ordinary(await at(body)), body);
+  const mixed = await at("if stock-used < left { left = stock-used }\nreturn int(left)", "stock, used, left, pending float64, count int");
+  expect("a trailing int does not type earlier arguments", ordinary(mixed), mixed);
+  const shadow = await at("if stock > used {\n available := stock\n stock = available\n}\nif stock-used < available { available = stock - used }\nreturn available");
+  expect("a block-local declaration cannot certify a later use of a global", ordinary(shadow.filter((r: { line: number }) => r.line === 7)), shadow);
+  expect("a floating point difference can be NaN at equal infinities", ordinary(await at(guards[1]!, "stock, used, pending float64", "float64")), "floating point limit");
+}
 // A caller can be above or below a bound. Each alternative must preserve the surrounding expression.
 {
   for (const [path, call] of [

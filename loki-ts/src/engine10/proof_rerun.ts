@@ -23,7 +23,7 @@ import { extractClauses, specSnapshot } from "../util/spec_file.ts";
 import { declaredPackages, isDependencyManifest, LOCKFILE_NAMES, LOCKFILE_RE, repositoryPackages } from "../util/lock_ecosystems.ts";
 import { changedFiles, endedAs, endedText, saysFailure, changedSymbols, codeText, sameCode, declaredNames, checkKey as checkRecordKey, type CheckRecord, invocation, classifyCheck, ran as executedCount, CODE_FILE_EXT, DOC_FILE, holdsCode, firstError, NO_TESTS_REASON, plainTestEnv, readChecks, saveCheck, skipped, stripAnsi } from "../util/check_result.ts";
 import { errorsById, failedCount } from "./failures.ts"; import { failedOnAssertion } from "../util/proof_facts.ts";
-import { holdItemId } from "./hold_labels.ts"; import { type Candidate, type ProofObligation, whyNot } from "../util/label_gate.ts"; import { symbolSpans } from "../util/context_pack.ts"; import { answersStated, unaccountedInputs, type Branch, type ChangedSource, lookAlikes, markBranches, neighboursOf, type Near, type NearKind, type Neighbour, type StatedCall } from "../util/base_stubs.ts";  import type { ServedRun } from "../util/mutation_proof.ts";
+import { holdItemId, NO_INDEPENDENT_PROOF_NOTE, NO_OWN_PROOF_NOTE } from "./hold_labels.ts"; import { type Candidate, type ProofObligation, whyNot } from "../util/label_gate.ts"; import { symbolSpans } from "../util/context_pack.ts"; import { answersStated, unaccountedInputs, type Branch, type ChangedSource, lookAlikes, markBranches, neighboursOf, type Near, type NearKind, type Neighbour, type StatedCall } from "../util/base_stubs.ts";  import type { ServedRun } from "../util/mutation_proof.ts";
 import type { ItemSettledData, RunContext, StageName } from "./types.ts";
 import { isTestFile, isTestSidePath, TEST_SIDE_DIR_RE } from "../util/test_file_text.ts";
 import { escapeRegex } from "../util/regex_escape.ts";
@@ -882,8 +882,8 @@ export function keepProofScript(scratchDir: string, runDir: string): boolean {
   try {
     const src = join(scratchDir, PROOF_SCRIPT);
     if (!existsSync(src)) return false;
-    const st = statSync(src);
-    if (!st.isFile() || st.size === 0 || st.size > MAX_SCRIPT_BYTES) return false;
+    const st = lstatSync(src);
+    if (!st.isFile() || st.nlink !== 1 || st.size === 0 || st.size > MAX_SCRIPT_BYTES) return false;
     // A session often writes its own scratch path as a literal (". /private/tmp/lk-AbC/loki-check.sh"). That directory is gone when Loki runs the script in a
     // new one, so the kept copy names the directory by its variable instead: the same script then runs anywhere.
     const real = (() => { try { return realpathSync(scratchDir); } catch { return scratchDir; } })(), names = [...new Set([real, scratchDir, real.replace(/^\/private\//, "/")])].filter((d) => d.length > 5).sort((a, b) => b.length - a.length);
@@ -2667,13 +2667,13 @@ export async function runSetupScript(repoDir: string, setup: string, signal?: Ab
  *  the session's reply, would decide every line by itself. Only for a text task (intake source "text") with a list of its own (`listed` > 0): it stated what
  *  done means and was asked for the script. An issue run keeps its measured behavior, and a stand-in title line never holds a label. Off with the re-run
  *  itself (LOKI_E10_PROOF_RERUN=0). */
-export const NO_OWN_PROOF_NOTE = "no proof script: the session left nothing Loki could run itself, so no acceptance line is proved by Loki's own run";
+export { NO_OWN_PROOF_NOTE };
 /** THIN-WRAP (#712): a run whose proof was given to an independent proof session (implement output proof_author) and that left no script Loki could
  *  run is never VERIFIED either: without this note a model reading of the diff and the reply could decide every line. It holds for every source
  *  and every kind of acceptance line (`asks`: the lines the label is checked against, the issue's own list, the plan's, the promise's or a title stand-in, plus
  *  the fresh-install line), not only an issue's own list. `independent` is false for every run off that route, which keeps its measured behavior. LABEL: this
  *  can only lower a label. */
-export const NO_INDEPENDENT_PROOF_NOTE = "no proof script: the independent proof session left nothing Loki could run itself, so no acceptance line is proved by Loki's own run";
+export { NO_INDEPENDENT_PROOF_NOTE };
 export const noOwnProofNotes = (source: unknown, listed: number, r: ProofRerun | null, env: NodeJS.ProcessEnv = process.env, independent = false, asks = listed): string[] =>
   independent && asks > 0 && !r && proofRerunOn(env) ? [NO_INDEPENDENT_PROOF_NOTE] : source === "text" && listed > 0 && !r && proofRerunOn(env) ? [NO_OWN_PROOF_NOTE] : [];
 /** The facts for the acceptance line check: what Loki's own run of the script returned, and the script itself (so a script that checks nothing is visible).

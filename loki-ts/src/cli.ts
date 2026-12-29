@@ -566,8 +566,8 @@ if (direct === "tour" && options.some(a => a === "--delivery" || a.startsWith("-
     process.exit(1);
   }
 }
-if (direct === "deploy" && options.some((a, i) => (a === "--plan" || a.startsWith("--plan=")) &&
-    !(options[0] === "secrets" && options[1] === "run" && options.slice(0, i).includes("--")))) {
+if (direct === "deploy" && (options[0] === "expectations" || options.some((a, i) => (a === "--plan" || a.startsWith("--plan=")) &&
+    !(options[0] === "secrets" && options[1] === "run" && options.slice(0, i).includes("--"))))) {
   process.env["GIT_OPTIONAL_LOCKS"] = "0";
   process.env["GIT_ALLOW_PROTOCOL"] = "";
   process.env["GIT_NO_LAZY_FETCH"] = "1";

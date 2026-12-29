@@ -97,7 +97,7 @@ export function hostStandIn(kind: "gitlab" | "forgejo", dir: string, secret: str
     if (mode === "401") return Response.json({ message: "no" }, { status: 401 });
     if (mode === "500") return new Response("{}", { status: 500 });
     if (mode === "redirect") return new Response(null, { status: 302, headers: { location: `http://127.0.0.1:${otherSrv.port}${u.pathname}` } });
-    if (mode === "cut") return new Response((() => { let sent = false; return new ReadableStream({ pull(c) { if (!sent) { sent = true; c.enqueue(new TextEncoder().encode('{"state":')); } else c.error(new Error("cut")); } }); })(), { headers: { "content-type": "application/json" } });
+    if (mode === "cut") return new Response('{"state":', { headers: { "content-type": "application/json", "x-fixture-cut": "1" } });
     if (mode === "slow") await new Promise((r) => setTimeout(r, 200));
     if (kind === "gitlab" && u.pathname === "/api/v4/user") return Response.json({ username: "loki" });
     return route(req, u);
@@ -107,12 +107,24 @@ export function hostStandIn(kind: "gitlab" | "forgejo", dir: string, secret: str
   const front = gitFront(dir, kind, bare, `http://127.0.0.1:${srv.port}`), origin = front.origin;
   return { threads, kind, origin, calls: front.log, bodyOf: (id) => st.changes.find((c) => String(c.id) === id)?.body ?? "", titleOf: (id) => st.changes.find((c) => String(c.id) === id)?.title ?? "", otherOrigin: `http://127.0.0.1:${otherSrv.port}/o/r.git`, bare, mode: (m) => { mode = m; }, reached: () => other,
     plant: (change, by, body) => { st.notes.push({ id: Number(change), body, by }); },
-    sign: (b) => (kind === "gitlab" ? { "x-gitlab-token": secret } : { "x-forgejo-signature": createHmac("sha256", secret).update(b).digest("hex") }),
+    sign: (b): Record<string, string> => (kind === "gitlab" ? { "x-gitlab-token": secret } : { "x-forgejo-signature": createHmac("sha256", secret).update(b).digest("hex") }),
     close: () => { front.close(); srv.stop(true); otherSrv.stop(true); } };
 }
 
+// The local proxy can turn a server stream error into malformed JSON and leave Bun with a failed exit.
+// Deliver the partial bytes through the proxy, then interrupt the body where the adapter reads it.
+const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+  const response = await fetch(url, init);
+  if (response.headers.get("x-fixture-cut") !== "1") return response;
+  const partial = new Uint8Array(await response.arrayBuffer());
+  return new Response(new ReadableStream({
+    start(c) { c.enqueue(partial); },
+    pull(c) { c.error(new Error("cut")); },
+  }), { status: response.status, headers: response.headers });
+}) as typeof fetch;
+
 /** The whole conformance list through one adapter against its answerer: a work repository whose origin is the answerer's address and whose pushes land in the bare repository. */
-export async function runHostConformance(kind: "gitlab" | "forgejo", adapter: SourceControlAdapter = kind === "gitlab" ? gitlabAdapter() : forgejoAdapter()): Promise<{ rows: Awaited<ReturnType<typeof codeHostConformance>> }> {
+export async function runHostConformance(kind: "gitlab" | "forgejo", adapter: SourceControlAdapter = kind === "gitlab" ? gitlabAdapter({ fetchImpl }) : forgejoAdapter({ fetchImpl })): Promise<{ rows: Awaited<ReturnType<typeof codeHostConformance>> }> {
   const root = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-standin.")), secret = "conformance-secret", si = hostStandIn(kind, join(root, "srv"), secret);
   try {
     const work = join(root, "work"), url = `${si.origin}/o/r.git`; mkdirSync(work);
@@ -127,6 +139,10 @@ export async function runHostConformance(kind: "gitlab" | "forgejo", adapter: So
     process.env["GIT_CONFIG_GLOBAL"] = mine;
     try {
     const rows = await codeHostConformance({ adapter, repoDir: work, pinnedOrigin: url, otherOrigin: si.otherOrigin, branch: "loki/conf", sha: gitOut(["rev-parse", "HEAD"], work), canary: join(root, "canary"), secret, sign: si.sign, mode: si.mode, reached: si.reached, plantReview: si.plant });
+    si.mode("cut");
+    const cut = await adapter.mergeState({ repoDir: work, pinnedOrigin: url, change: "1", env: { ...process.env, [adapter.secretNames![0]!]: "k" } });
+    si.mode("ok");
+    rows.push({ check: "an interrupted response body is retryable and unsure", ok: !cut.ok && cut.retryable && cut.unsure === true && cut.reason.includes("was cut off"), note: cut.ok ? "accepted a partial response" : cut.reason });
     const strayed = spawnSync("git", ["--git-dir", elsewhere, "for-each-ref"], { encoding: "utf8" }).stdout.trim() !== "" || existsSync(saw);
     const moved = evil.log(), direct = si.calls().filter((l) => l.startsWith("POST /o/r.git/git-receive-pack token=true")).length;
     rows.push({ check: "the person's own git settings do not send the push or the key to another server", ok: moved.length === 0 && direct > 0, note: moved.length ? `the other server saw: ${moved.join(", ")}` : "no push reached the pinned address" });

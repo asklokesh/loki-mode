@@ -2348,6 +2348,36 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(reads, ["acme/api", "acme/api", "acme/api"], "never asks for every source or a different owner");
         } finally { await p.close(); }
       });
+      await leg("journeys: the phone sends the displayed review, drops stale controls and takes the next review only after a successful read", async () => {
+        const page = await open(`${F}#repo/acme%2Fapi/checks`, 375, "light", "[data-testid=journey]");
+        const section = page.locator("[data-testid=journeys]"), sent: unknown[] = [];
+        const press = (name: string) => section.getByRole("button", { name, exact: true }).click();
+        const next = journeysFixed() as any;
+        const body = "x".repeat(4096);
+        next.journeys[0].review = "c".repeat(64);
+        next.journeys[0].coverage.cases[0].body = body;
+        let unavailable = true;
+        try {
+          await page.route(/\/v1\/ship\/journeys[?/]/, (r: any) => {
+            const req = r.request();
+            if (req.method() === "GET") return r.fulfill(unavailable ? { status: 503, json: { error: "Read failed." } } : { json: next });
+            sent.push([new URL(req.url()).pathname, req.postDataJSON()]);
+            return r.fulfill({ json: { ok: true, say: "Done." } });
+          });
+          await press("Confirm");
+          await section.getByRole("button", { name: "Try again" }).waitFor();
+          eq(await section.locator("[data-testid=journey]").count(), 0, "a failed refresh hides the old review");
+          unavailable = false;
+          await press("Try again");
+          await section.locator("pre").first().waitFor();
+          eq(await section.locator("pre").first().textContent(), body, "the complete response");
+          eq(await section.evaluate((el: HTMLElement) => el.scrollWidth <= el.clientWidth), true, "the review fits a phone");
+          await press("Remove");
+          await page.getByRole("dialog").getByRole("button", { name: "Remove", exact: true }).click();
+          await section.getByText("Done.", { exact: false }).first().waitFor();
+          eq(sent, ["confirm", "remove"].map((verb, i) => ["/v1/ship/journeys/" + verb, { repo: "acme/api", id: "export", review: (i ? "c" : "b").repeat(64) }]), "the exact review for each action");
+        } finally { await page.close(); }
+      });
       await leg("delivery: a later PR follows its revision through merge, staging, a failed refresh and recovery without an external request", async () => {
         const page = await b.newPage({ viewport: { width: 1280, height: 920 }, reducedMotion: "reduce" });
         page.setDefaultTimeout(4_000);
@@ -3423,9 +3453,12 @@ await leg("learning U1 to U4 and U7: the kept number leads with its sentence and
 // as $0 in place of limit_say (V2: "the limit is not said as not set"); WorkDetail.tsx draws Undo where can_undo is false (V3: "Undo buttons: got 2 want 1").
 function journeysFixed(can: string[] | null = null): Record<string, unknown> {
   const res = (ok: boolean) => ({ ok, say: ok ? "It did what was expected." : "The list was empty.", at: "2026-12-22T09:00:00Z", commit: "a".repeat(40) });
-  const j = (id: string, state: string, c: string[]) => ({ id, words: `A customer can export invoices (${id})`, expected: "A file with every invoice.", wrong: ["The file is empty."], kind: "http", routes: ["/export"], check: `.loki/journeys/${id}.mjs`, sha256: "0".repeat(64),
+  const j = (id: string, state: string, c: string[]) => ({ id, review: "b".repeat(64), words: `A customer can export invoices (${id})`, expected: "A file with every invoice.", wrong: ["The file is empty."], kind: "http", routes: ["/export"], check: `.loki/journeys/${id}.mjs`, sha256: "0".repeat(64),
     state, by: "ana", at: "2026-12-21T00:00:00Z", shown_to_fail: res(true), head: res(true), live: null, flaky: false, counts: state === "confirmed", can: can ?? c, say: "It counts when it is confirmed." });
-  return { repo: "acme/api", journeys: [j("export", "proposed", ["confirm", "remove"]), j("login", "changed", ["confirm", "check"])], confirmed: 0, shown_to_fail: 2, can: can ?? ["propose"], say: "Proposing them costs about what one change costs here." };
+  return { repo: "acme/api", journeys: [{ ...j("export", "proposed", ["confirm", "remove"]), coverage: {
+    files: ["src/invoices.ts", "src/exports.ts"], path: "/export?kind=pdf", input: "count", limit: 10,
+    cases: [{ value: 10, status: 200, body: "<script>invoice</script>" }, { value: 11, status: 422, body: "Too many invoices" }],
+  } }, j("login", "changed", ["confirm", "check"])], confirmed: 0, shown_to_fail: 2, can: can ?? ["propose"], say: "Proposing them costs about what one change costs here." };
 }
 function deliveryFixed(can: string[] | null = null, undo = [true, false]): Record<string, unknown> {
   const step = (n: number, say: string, by: string | null) => ({ n, at: "2026-12-22T09:00:00Z", state: "armed", act: "arm", by, say, ok: true, undo: "disarm", undone: false, ids: {}, trace_id: null, can_undo: undo[n - 1] === true });
@@ -3440,6 +3473,23 @@ await leg("delivers V1: the journeys in their four states, their words and facts
   const h = view(journeysFixed());
   for (const t of ["Journeys this repository must not break", "None are confirmed. Until one is, a person merges every change.", "Proposing them costs about", ">Propose them<", "It passes on the app", "It fails when the feature is taken away", ">Confirm<", ">Confirm again<", "changed since ana confirmed it", ".loki/journeys/export.mjs"]) ok0(h.includes(t), `the part lacks: ${t}`);
   ok0(!/>(Propose them|Confirm|Confirm again|Remove|Check again)</.test(view(journeysFixed([]))), "a button while can is empty");
+  for (const t of ["Customer examples", "src/invoices.ts", "src/exports.ts", "/export?kind=pdf", "The limit is <strong>10</strong>", "count=10", "HTTP 200", "&lt;script&gt;invoice&lt;/script&gt;", "count=11", "HTTP 422", "Too many invoices"]) ok0(h.includes(t), `review lacks ${t}`);
+  ok0(!h.includes("<script>invoice") && h.indexOf("Too many invoices") < h.indexOf(">Confirm<"), "examples are shown as text before confirmation");
+  for (const review of [undefined, "", "no", "f".repeat(63)]) {
+    const data = journeysFixed() as { journeys: { review?: string }[] };
+    for (const j of data.journeys) j.review = review;
+    ok0(!/>(Confirm|Confirm again|Remove)</.test(view(data)), "no signing without a review");
+  }
+  const stale = view(journeysFixed(), { status: 409, message: "Read again." });
+  ok0(stale.includes("Try again") && !/Customer examples|>Confirm<|>Remove<|>Propose them<|>Check again</.test(stale), "no stale examples or actions after a failed refresh");
+  const api = await import(join(ui, "api.ts")), was = globalThis.fetch, sent: unknown[] = [];
+  globalThis.fetch = (async (path: string, init: RequestInit) => { sent.push([init.method, path, JSON.parse(String(init.body))]); return Response.json({ ok: true }); }) as never;
+  try {
+    const repo = "acme/api", id = "export", review = "b".repeat(64);
+    await api.journeysConfirm(repo, id, review);
+    await api.journeysRemove(repo, id, review);
+    eq(sent, ["confirm", "remove"].map((verb) => ["POST", "/v1/ship/journeys/" + verb, { repo, id, review }]), "sign the journey that was reviewed");
+  } finally { globalThis.fetch = was; }
   ok0(view(null).includes('data-testid="loading"'), "loading");
   ok0(view(null, { status: 500, message: "The record is locked." }).includes("The record is locked."), "error");
   ok0(view(null, { status: 403, message: "no" }).includes('data-testid="not-allowed"'), "not allowed here");

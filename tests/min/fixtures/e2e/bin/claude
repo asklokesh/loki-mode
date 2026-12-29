@@ -156,9 +156,9 @@ case "${LOKI_E10_STAGE:-}:$prompt" in
   "implement:Task (untrusted, quoted verbatim):"*) thin=author; case "$prompt" in *"say so on a line starting CHECK WRONG <item number>:"*) thin=fix ;; esac ;;
   "implement:"*"say so on a line starting CHECK WRONG <item number>:"*) thin=fix ;;
   "prove:You did not write this change."*) thin=prover ;;
-  "prove:Loki ran your script again by itself."*) thin=prover-again ;;
+  "prove:Loki ran your script again by itself."*|"prove:No proof script was saved at "*) thin=prover-again ;;
   ":You did not write this change."*) thin=prover ;; # the Agent SDK's session is not told its stage (providers.ts removes LOKI_E10_* from its env)
-  ":Loki ran your script again by itself."*) thin=prover-again ;;
+  ":Loki ran your script again by itself."*|":No proof script was saved at "*) thin=prover-again ;;
   "prove:"*"You did not write this change."*) thin=prover ;; # opencode is handed one text, in which other lines of Loki's come first
 esac
 case "$thin" in author | fix) stage=implement ;; prover | prover-again) stage=prover ;; esac

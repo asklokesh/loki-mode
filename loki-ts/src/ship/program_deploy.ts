@@ -30,6 +30,8 @@ export interface ProgramMove { ok: boolean; reconciliation?: Observation[]; prog
 interface Ask { program: string; composite_sha256?: string; require_workspace_digest?: boolean; target: string; environment: Environment; by: string }
 interface Phases {
   maxAge?: number;
+  matchOperations?: boolean;
+  expectedOperations?: string;
   previous?: ReadLine;
   complete?: boolean;
   observations?: Observation[];
@@ -461,7 +463,11 @@ function checkMode(a: Ask, walk: Walk): void {
     const declared = places.map(p => p.policy.targets.find(t => t.name === a.target)?.phase_effects);
     if (declared.some(Boolean)) {
       if (!declared[0] || declared.some(e => !isDeepStrictEqual(e, declared[0]))) walk.refused.push("Every service must use the same local observation policy.");
-      else walk.phases.maxAge = declared[0].max_age_s;
+      else {
+        walk.phases.maxAge = declared[0].max_age_s;
+        walk.phases.matchOperations = declared[0].match_operations === true;
+        walk.phases.expectedOperations = declared[0].expected_operations_sha256;
+      }
     }
     if (!walk.rehearsal || a.environment === "production" || !walk.workspace || walk.workspace.digest !== a.composite_sha256 ||
         places.some((p) => !rehearsalTarget(p, a.target, true) || p.env["LOKI_TRACE_ENDPOINT"] || p.env["LOKI_OTEL_ENDPOINT"]))
@@ -494,18 +500,20 @@ function heldAt(p: Place, a: Ask) {
 /** The application, under the operator's control, reports an observation after a whole
  * local move. This never runs a check or grants a service any authority. */
 interface Observation {
-  environment: Environment; file: string; source: "operator_report"; state: "waiting" | "outstanding" | "observed_clear"; reason: string;
+  environment: Environment; file: string; receiver_file?: string; expected_operations_sha256?: string; source: "operator_report" | "operation_pair"; state: "waiting" | "outstanding" | "observed_clear"; reason: string;
   move_id?: string; boundary_sha256?: string; not_before?: string; max_age_s: number;
   sha256?: string; generation?: number; observed_at?: string;
   totals?: Record<"expected" | "settled" | "pending" | "failed" | "duplicate" | "unknown", number>;
 }
-const EFFECT_BYTES = 4096;
+const EFFECT_BYTES = 4096, PAIR_BYTES = 65536;
 const EFFECT_KEYS = ["expected", "settled", "pending", "failed", "duplicate", "unknown"] as const;
-const OBSERVATION_KEYS = new Set(["version", "boundary_sha256", "observed_at", "generation", "complete", ...EFFECT_KEYS]);
+const REPORT_FIELDS = ["version", "boundary_sha256", "observed_at", "generation", "complete"];
+const OBSERVATION_KEYS = new Set([...REPORT_FIELDS, ...EFFECT_KEYS]);
+const PAIR_KEYS = new Set([...REPORT_FIELDS, "role", "operations"]);
 
 /** No mkdir, lock, symlink traversal or blocking on a pipe during local review.
  * The path comes only from recordDir(repoId(home)) and a checked destination. */
-function effectBytes(root: string, relativeFile: string): Buffer {
+function effectBytes(root: string, relativeFile: string, limit = EFFECT_BYTES): Buffer {
   const path = join(root, relativeFile);
   const invalid = () => new Error("unsafe observation file");
   if (typeof process.getuid !== "function" || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) throw invalid();
@@ -517,49 +525,133 @@ function effectBytes(root: string, relativeFile: string): Buffer {
     const s = lstatSync(d);
     if (!s.isDirectory() || s.uid !== uid || s.mode & 0o022) throw invalid();
   }
+  return privateReport(path, limit);
+}
+
+function privateReport(path: string, limit: number): Buffer {
+  const invalid = () => new Error("unsafe observation file");
+  if (typeof process.getuid !== "function" || !constants.O_NOFOLLOW || !constants.O_NONBLOCK) throw invalid();
+  const uid = process.getuid();
   const entry = lstatSync(path);
-  if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== uid || entry.mode & 0o077 || entry.size > EFFECT_BYTES) throw invalid();
+  if (!entry.isFile() || entry.nlink !== 1 || entry.uid !== uid || entry.mode & 0o077 || entry.size > limit) throw invalid();
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const same = (s: typeof entry) => s.dev === entry.dev && s.ino === entry.ino && s.size === entry.size &&
       s.ctimeMs === entry.ctimeMs && s.mtimeMs === entry.mtimeMs && s.nlink === 1 && s.isFile();
     if (!same(fstatSync(fd))) throw invalid();
-    const b = Buffer.alloc(EFFECT_BYTES + 1), n = readSync(fd, b, 0, b.length, 0);
+    const b = Buffer.alloc(entry.size + 1), n = readSync(fd, b, 0, b.length, 0);
     if (n !== entry.size || !same(fstatSync(fd)) || !same(lstatSync(path))) throw invalid();
     return b.subarray(0, n);
   } finally { closeSync(fd); }
 }
 
-function readEffects(root: string, bound: Observation, journal: readonly ReadLine[]): Observation {
-  const { environment, file, max_age_s, boundary_sha256, not_before, source } = bound;
-  const b = { environment, file, max_age_s, move_id: bound.move_id, boundary_sha256, not_before, source, state: "waiting" as const };
-  let bytes: Buffer;
-  try { bytes = effectBytes(root, b.file); }
-  catch { return { ...b, reason: "Supply the application's private, regular observation file for this boundary (at most 4096 bytes)." }; }
-  const invalid = { ...b, reason: "The application observation is invalid or incomplete. Report all expected effects exactly once." };
+// Only compare opaque IDs. Never include an input row in a reason, signed move or CLI response.
+function operationSet(sent: unknown): Set<string> | undefined {
+  if (!Array.isArray(sent) || !sent.length || sent.length > 256) return;
+  const expected = new Set<string>();
+  for (const id of sent) {
+    if (typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) || expected.has(id)) return;
+    expected.add(id);
+  }
+  return expected;
+}
+const operationDigest = (ids: Set<string>): string => sha256([...ids].sort().join("\n") + "\n");
+
+/** Derive a fixed cohort from an intake export before either service supplies its report. */
+export function intakeExpectation(file: string) {
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const path = resolve(file);
+    if (realpathSync(path) !== path) return null;
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(privateReport(path, PAIR_BYTES));
     const v = JSON.parse(text);
-    if (!v || typeof v !== "object" || repeatedName(text) !== null || Object.keys(v).length !== OBSERVATION_KEYS.size || Object.keys(v).some(k => !OBSERVATION_KEYS.has(k)) ||
-        v.version !== 1 || v.complete !== true || typeof v.observed_at !== "string" || !Number.isSafeInteger(v.generation) || v.generation < 1 ||
-        EFFECT_KEYS.some(k => !Number.isSafeInteger(v[k]) || v[k] < 0) ||
-        v.expected !== v.settled + v.pending + v.failed + v.duplicate + v.unknown) return invalid;
-    if (v.boundary_sha256 !== b.boundary_sha256)
-      return { ...b, reason: "This observation covers a different rollout. Observe this boundary again." };
-    const at = Date.parse(v.observed_at), now = Date.now();
-    if (new Date(at).toISOString() !== v.observed_at || at > now || at < Date.parse(b.not_before!) || now - at > b.max_age_s * 1000)
-      return { ...b, reason: "The observation is too old, from the future or predates this move. Capture a fresh observation." };
-    const digest = sha256(bytes);
+    if (repeatedName(text) !== null || v?.version !== 1 || v.role !== "intake" || v.complete !== true || Object.keys(v).length !== 4) return null;
+    const ids = operationSet(v.operations);
+    return ids ? { authorized: false, count: ids.size, expected_operations_sha256: operationDigest(ids) } : null;
+  } catch { return null; }
+}
+
+function matchEffects(expected: Set<string>, received: unknown): Observation["totals"] {
+  if (!Array.isArray(received) || received.length > 512) return;
+  type State = "settled" | "pending" | "failed" | "unknown" | "duplicate";
+  const effects = new Map<string, State>();
+  for (const row of received) {
+    if (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).length !== 2 ||
+        !Object.hasOwn(row, "id") || !Object.hasOwn(row, "status") || !expected.has(row.id) ||
+        !["settled", "pending", "failed", "unknown"].includes(row.status)) return;
+    effects.set(row.id, effects.has(row.id) ? "duplicate" : row.status);
+  }
+  const counts = { expected: expected.size, settled: 0, pending: 0, failed: 0, duplicate: 0, unknown: 0 };
+  for (const id of expected) counts[effects.get(id) ?? "unknown"]++;
+  return counts;
+}
+
+function readEffects(root: string, bound: Observation, journal: readonly ReadLine[]): Observation {
+  const { environment, file, receiver_file, max_age_s, boundary_sha256, not_before, source } = bound;
+  const paired = source === "operation_pair";
+  const pin = bound.expected_operations_sha256;
+  const b = { environment, file, ...(paired ? { receiver_file } : {}), ...(pin ? { expected_operations_sha256: pin } : {}), max_age_s, move_id: bound.move_id, boundary_sha256, not_before, source, state: "waiting" as const };
+  const invalid = { ...b, reason: paired ? "Check the two reports for this rollout. Use unique sender IDs, only expected receiver IDs and the same generation." :
+    "The application observation is invalid or incomplete. Report all expected effects exactly once." };
+  if (!not_before || !boundary_sha256 || !Number.isFinite(Date.parse(not_before))) return invalid;
+  let bytes: Buffer, receiver: Buffer | undefined;
+  try {
+    if (paired) {
+      if (!receiver_file) return invalid;
+      bytes = effectBytes(root, file, PAIR_BYTES);
+      receiver = effectBytes(root, receiver_file, PAIR_BYTES);
+      // The snapshots can be replaced independently. Require a stable pair before admission.
+      if (!bytes.equals(effectBytes(root, file, PAIR_BYTES)) || !receiver.equals(effectBytes(root, receiver_file, PAIR_BYTES))) return invalid;
+    } else bytes = effectBytes(root, file);
+  } catch {
+    return { ...b, reason: paired ? "Supply both private sender and receiver reports for this move (at most 65536 bytes each)." :
+      "Supply the application's private, regular observation file for this boundary (at most 4096 bytes)." };
+  }
+  try {
+    const keys = paired ? PAIR_KEYS : OBSERVATION_KEYS;
+    const reports = receiver ? [bytes, receiver] : [bytes];
+    const parsed = [];
+    const now = Date.now();
+    let oldest = now;
+    for (const raw of reports) {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+      const v = JSON.parse(text);
+      if (!v || typeof v !== "object" || repeatedName(text) !== null || Object.keys(v).length !== keys.size || Object.keys(v).some(k => !keys.has(k)) ||
+          v.version !== 1 || v.complete !== true || typeof v.observed_at !== "string" || !Number.isSafeInteger(v.generation) || v.generation < 1) return invalid;
+      if (v.boundary_sha256 !== boundary_sha256)
+        return { ...b, reason: "This observation covers a different rollout. Observe this boundary again." };
+      const at = Date.parse(v.observed_at);
+      if (new Date(at).toISOString() !== v.observed_at || at > now || at < Date.parse(not_before) || now - at >= max_age_s * 1000)
+        return { ...b, reason: "The observation is too old, from the future or predates this move. Capture a fresh observation." };
+      oldest = Math.min(oldest, at);
+      parsed.push(v);
+    }
+    const [v, other] = parsed;
+    let totals: Observation["totals"];
+    if (paired) {
+      if (v.role !== "sender" || other.role !== "receiver" || other.generation !== v.generation) return invalid;
+      if (!Array.isArray(v.operations) || !v.operations.length) return { ...b, reason: "Report at least one expected operation before moving forward." };
+      const ids = operationSet(v.operations);
+      if (!ids) return invalid;
+      if (pin !== undefined && operationDigest(ids) !== pin)
+        return { ...b, reason: "The sender report differs from the operations fixed before rollout. Check for omitted or unexpected orders." };
+      totals = matchEffects(ids, other.operations);
+      if (!totals) return invalid;
+    } else {
+      if (EFFECT_KEYS.some(k => !Number.isSafeInteger(v[k]) || v[k] < 0) ||
+          v.expected !== v.settled + v.pending + v.failed + v.duplicate + v.unknown) return invalid;
+      totals = { expected: v.expected, settled: v.settled, pending: v.pending, failed: v.failed, duplicate: v.duplicate, unknown: v.unknown };
+    }
+    const digest = receiver ? sha256(JSON.stringify(["operation_pair", sha256(bytes), sha256(receiver)])) : sha256(bytes);
     for (const l of journal) {
       const prior = l.data["observations"];
       if (l.kind === "program" && l.trusted && Array.isArray(prior) && prior.some(o => o?.boundary_sha256 === b.boundary_sha256 &&
           (o.generation > v.generation || (o.generation === v.generation && o.sha256 !== digest))))
         return { ...b, reason: "A different or newer observation was already used. Increase the generation after a fresh check." };
     }
-    const totals = { expected: v.expected, settled: v.settled, pending: v.pending, failed: v.failed, duplicate: v.duplicate, unknown: v.unknown };
     const clear = totals.settled === totals.expected;
-    return { ...b, sha256: digest, generation: v.generation, observed_at: v.observed_at, totals,
-      state: clear ? "observed_clear" : "outstanding", reason: clear ? "The operator's application reported all expected effects settled." :
+    const success = paired ? "Each expected operation has one settled effect in the receiver report." : "The operator's application reported all expected effects settled.";
+    return { ...b, sha256: digest, generation: v.generation, observed_at: new Date(oldest).toISOString(), totals,
+      state: clear ? "observed_clear" : "outstanding", reason: clear ? success :
         "Reconcile outstanding effects with the receiver and observe again. No message was retried." };
   } catch { return invalid; }
 }
@@ -568,13 +660,17 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
  * attempt and the individual serving IDs make its observation a separate one. */
 function effectsAt(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, justFinished = false): Observation | null {
   const root = resolve(env.HOME || homedir()), max_age_s = walk.phases!.maxAge!;
-  const waiting: Observation = { environment: a.environment, file: "", max_age_s, source: "operator_report", state: "waiting",
+  const paired = walk.phases!.matchOperations;
+  const pin = walk.phases!.expectedOperations;
+  const waiting: Observation = { environment: a.environment, file: "", ...(pin ? { expected_operations_sha256: pin } : {}), max_age_s, source: paired ? "operation_pair" : "operator_report", state: "waiting",
     reason: "The last move or its serving identities cannot be confirmed. Review the local history before reporting effects." };
   try {
     const dir = recordDir(repoId(home), env);
     if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(a.target) || (a.environment !== "preview" && a.environment !== "staging") ||
         programRecord(home, env, walk) !== dir) return waiting;
-    waiting.file = relative(root, join(dir, "rehearsal", "effects", a.target + "." + a.environment + ".json"));
+    const prefix = relative(root, join(dir, "rehearsal", "effects", a.target + "." + a.environment));
+    waiting.file = prefix + (paired ? ".sender.json" : ".json");
+    if (paired) waiting.receiver_file = prefix + ".receiver.json";
     const journal = moveJournal(dir, a.target, true);
     if (!journal) return waiting;
     const last = journal.findLast(l => l.kind === "program" && l.target === a.target && l.environment === a.environment);

@@ -5,7 +5,7 @@ name: Release
 # dist-tag script every 15 min). A push to main that changes VERSION publishes, in
 # parallel and with nothing in front of npm, every channel that has something new:
 #   pack-npm -> publish-npm      npm loki-mode under latest AND next
-#   release                      git tag vX.Y.Z + GitHub Release (CHANGELOG notes, skill zips, brew tarball)
+#   release                      after pack-npm and docker, create the immutable release with available SPDX inventories
 #   update-homebrew              asklokesh/homebrew-tap formula (needs the release asset)
 #   publish-plugin               loki-seal plugin tarball on the release, then a marketplace install smoke at the release version (fails the release)
 #   notify-slack                 release announcement
@@ -14,7 +14,6 @@ name: Release
 #   publish-python-sdk           PyPI loki-mode-sdk, only when sdk/python changed since the last one published
 #   docker-build -> docker       Docker Hub asklokesh/loki-mode multi-arch, cosign keyless signature; latest only when no newer release tag exists; day layer cache
 #   publishing-done              last job of the publishing part: the next release may start when it has ended; red when a channel was not published
-#   attach-sbom                  generates the image SBOM from the pushed digest and attaches the SPDX SBOMs (npm tarball, image) to the GitHub Release; all continue-on-error
 #   publish-mcp-registry         server.json to the MCP registry (GitHub OIDC) once npm serves the version; continue-on-error
 #   smoke-channels               once every publish job has ended: each channel serves this version and what it serves starts (scripts/smoke-channels.sh);
 #                                nothing waits on it, and a red one names the channel that does not
@@ -51,6 +50,7 @@ jobs:
       attestations: write
     outputs:
       tgz_sha256: ${{ steps.digest.outputs.sha256 }}
+      sbom_ready: ${{ steps.sbom_upload.outcome == 'success' && steps.sbom_upload.outputs.artifact-id != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,15 +147,19 @@ jobs:
         with:
           subject-path: ${{ runner.temp }}/npm-tarball/*.tgz
 
+      # continue-on-error can leave a partial file. Only the actual outcome authorizes the next step.
       - name: Unpack the tarball for the SBOM scan
+        id: sbom_unpack
         continue-on-error: true
         timeout-minutes: 3
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/sbom-src"
+          mkdir -p "$RUNNER_TEMP/sbom-src" "$RUNNER_TEMP/sbom-out"
           tar -xzf "$RUNNER_TEMP"/npm-tarball/*.tgz -C "$RUNNER_TEMP/sbom-src"
 
       - name: Generate the npm SBOM (SPDX JSON)
+        id: sbom_scan
+        if: steps.sbom_unpack.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 3
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
@@ -167,6 +171,8 @@ jobs:
           upload-release-assets: false
 
       - name: Upload the npm SBOM
+        id: sbom_upload
+        if: steps.sbom_scan.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 3
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -400,10 +406,13 @@ jobs:
           fi
           echo "PUBLISHED io.github.asklokesh/loki-mode ${VERSION} to the MCP registry" >> "$GITHUB_STEP_SUMMARY"
 
-  # Tag and GitHub Release. Needs nothing, so it runs in parallel with npm.
+  # A published release is immutable. Collect optional inventories at creation.
+  # npm still publishes independently. Missing inventory inputs must not suppress the tag.
   release:
+    needs: [pack-npm, docker]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 16
     permissions:
       contents: write
     outputs:
@@ -468,7 +477,7 @@ jobs:
           V: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p release/skill-root release/api-package/loki-mode release/loki-mode
+          mkdir -p release/skill-root release/api-package/loki-mode release/loki-mode "$RUNNER_TEMP/sbom/npm" "$RUNNER_TEMP/sbom/image"
           # loki-mode.zip and .skill (Claude.ai upload): SKILL.md at the root.
           cp SKILL.md release/skill-root/
           cp -r references release/skill-root/
@@ -509,6 +518,29 @@ jobs:
           helm package deploy/helm/autonomi --version "${V}" --app-version "${V}" --destination release
           mv "release/autonomi-${V}.tgz" "release/loki-mode-chart-${V}.tgz"
 
+      - name: Download the npm SBOM
+        id: sbom_download
+        if: steps.check_release.outputs.release_exists == 'false' && needs.pack-npm.result == 'success' && needs.pack-npm.outputs.sbom_ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: ${{ runner.temp }}/sbom/npm
+          name: sbom-npm
+
+      - name: Generate the image SBOM (SPDX JSON)
+        id: sbom_image
+        if: steps.check_release.outputs.release_exists == 'false' && needs.docker.result == 'success' && needs.docker.outputs.digest != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: asklokesh/loki-mode@${{ needs.docker.outputs.digest }}
+          format: spdx-json
+          output-file: ${{ runner.temp }}/sbom/image/loki-mode-image.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
       # a tag already on the remote is reused only if it points at the
       # release SHA. Never --force, never delete a tag.
       - name: Create Git Tag
@@ -548,8 +580,24 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           V: ${{ steps.version.outputs.version }}
+          NPM_OUTCOME: ${{ steps.sbom_download.outcome }}
+          IMAGE_OUTCOME: ${{ steps.sbom_image.outcome }}
         run: |
           set -euo pipefail
+          inventories=()
+          add_inventory() {
+            local name="$1" outcome="$2" report="$RUNNER_TEMP/sbom/$1/loki-mode-$1.spdx.json"
+            if [[ "$outcome" == success && -s "$report" && -f "$report" && ! -L "$report" ]] &&
+                jq -se 'length == 1 and (.[0] | (.spdxVersion | startswith("SPDX-2.")) and .SPDXID == "SPDXRef-DOCUMENT"
+                  and (.packages | type == "array" and length > 0 and all(.[]; (.SPDXID | startswith("SPDXRef-")) and (.name | type == "string" and length > 0))))' "$report" >/dev/null; then
+              inventories+=("$report")
+            else
+              echo "::warning::No usable $name inventory for v${V}. Release assets are immutable after publication."
+              echo "- Missing $name inventory for v${V}" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          }
+          add_inventory npm "$NPM_OUTCOME"
+          add_inventory image "$IMAGE_OUTCOME"
           gh release create "v${V}" \
             "release/loki-mode-${V}.zip" \
             "release/loki-mode-${V}.skill" \
@@ -559,6 +607,7 @@ jobs:
             "release/loki-mode-claude-code-${V}.tar.gz" \
             "release/loki-mode-chart-${V}.tgz" \
             "release/loki-seal-${V}.tgz" \
+            "${inventories[@]}" \
             --title "Loki Mode v${V}" \
             --notes-file changelog_body.txt
 
@@ -1066,56 +1115,6 @@ jobs:
             esac
           done <<< "$(jq -r 'to_entries[]|"\(.key) \(.value.result)"' <<< "$RESULTS")"
           [ "$bad" -eq 0 ] || { echo "FATAL: a publishing job failed, was cancelled or had nothing to publish"; exit 1; }
-
-  # Additive: nothing depends on this job and it never fails the run.
-  attach-sbom:
-    needs: [release, pack-npm, docker]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout (VERSION only)
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: VERSION
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-
-      - name: Download the SBOMs
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          path: ${{ runner.temp }}/sbom
-          pattern: sbom-*
-          merge-multiple: true
-
-      - name: Generate the image SBOM (SPDX JSON)
-        if: needs.docker.result == 'success'
-        continue-on-error: true
-        timeout-minutes: 3
-        uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          image: asklokesh/loki-mode@${{ needs.docker.outputs.digest }}
-          format: spdx-json
-          output-file: ${{ runner.temp }}/sbom/loki-mode-image.spdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
-      - name: Attach the SBOMs to the GitHub release
-        continue-on-error: true
-        timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          VERSION="$(tr -d '\n' < VERSION)"
-          gh release upload "v${VERSION}" "$RUNNER_TEMP"/sbom/*.spdx.json --clobber
 
   # The release gate for the channels (#999): every publish job above can be green while a registry still serves the old version, or serves a
   # package that does not start. It holds no secret and no write token, and publishing never waits on it.
