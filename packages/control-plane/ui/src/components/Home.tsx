@@ -27,6 +27,23 @@ const TRY: readonly { text: string; inRepo: boolean }[] = [
   { text: "Explain this repository to me", inRepo: true },
 ];
 
+function StoreSample({ repo }: { repo?: string }) {
+  return (
+    <details className="lk-block">
+      <summary>Try the sample</summary>
+      <h2>Offline delivery tour</h2>
+      <p>Simulated results only. No checks count toward your project.</p>
+      <p>Seven items in stock, five reserved. The shelf and catalog should both show two left.</p>
+      <details>
+        <summary>Inspect the staging hold</summary>
+        <p>Staging waited for a healthy preview. The shelf ignored reservations, so a successful HTTP response was not enough. Staging could proceed after both views agreed.</p>
+      </details>
+      <p>Run the signed tour in disposable repositories with <code>loki tour --delivery</code>.</p>
+      {repo ? <a href={href.repo(repo)}>Open {repo}</a> : <a href={href.hub("repos")}>Choose a repository</a>}
+    </details>
+  );
+}
+
 export interface HomeList { rows: WorkItem[] | null; asOf: number | null; error: string | null; onRetry: () => void }
 
 function Short({ title, list, done = false, selected }: { title: string; list: HomeList; done?: boolean; selected?: boolean }) {
@@ -156,6 +173,7 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
             {canStart && !fresh ? <Button kind={composer ? "quiet" : "main"} icon={composer ? "x" : "plus"} onClick={toggle} aria-expanded={composer}>{composer ? "Close" : "Create"}</Button> : null}
           </div>
         </header>
+        {fresh && !query.repo && !query.person ? <StoreSample repo={repos[0]} /> : null}
         {canStart ? <div hidden={!composer}>
           <div className="lk-blocks">
             <h2 className="lk-ask">What should Loki build or fix?</h2>

@@ -602,6 +602,33 @@ await leg("E19 a rehearsal whose owner changes during a health check cannot pass
     } finally { rehearsalRoutes.delete(path); }
   }
 });
+await leg("A queued deployment rechecks the signed owner and window at the local write", async () => {
+  for (const change of ["approval", "freeze"]) {
+    const end = "2099-01-01T00:00:00Z";
+    const dir = mkRepo({ targets: [target({ approvers: ["Dana"], change_windows: [{ start: "2000-01-01T00:00:00Z", end }] })] });
+    sayYes(dir, head(dir), "preview");
+    const send = prov.rehearsalDeploy.deploy, clock = Date.now;
+    prov.rehearsalDeploy.deploy = (request: unknown) => {
+      if (change === "freeze") Date.now = () => Date.parse(end);
+      else {
+        const p = place(dir);
+        ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
+          target: "web", environment: "preview", commit: head(dir), by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+      }
+      return send(request);
+    };
+    try {
+      eq((await move(dir, "preview")).ok, false, change);
+      eq(existsSync(join(place(dir).recordDir, "rehearsal/web.preview.json")), false, "no write");
+    } finally {
+      Date.now = clock;
+      prov.rehearsalDeploy.deploy = send;
+    }
+    sayYes(dir, head(dir), "preview");
+    eq((await move(dir, "preview")).end, "accepted", "fresh approval");
+    eq(place(dir).lines.filter((l: { kind: string; data: Target }) => l.kind === "deploy" && l.data.end === "accepted").length, 1, "one dispatch");
+  }
+});
 await leg("E20 a local provider rechecks the owner after a delay and before its write", async () => {
   for (const verb of ["deploy", "rollback"] as const) for (const change of ["owner", "policy", "record", "partial", "unsigned"]) {
     const dir = mkRepo(), ask = { target: "web", environment: "preview", by: "Dana", reason: "test" };
@@ -5098,6 +5125,51 @@ await leg("J13s an automatic reversal needs two dated failures of the same journ
   yes(result(next).sure, "ten minutes and the same evidence qualify");
 });
 
+for (const immediate of [true, false]) await leg("J13k a timed out Kubernetes rollback retains its " + (immediate ? "immediate" : "manual") + " installation", async () => {
+  const { DEPLOY_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+  const real = DEPLOY_ADAPTERS.kubernetes;
+  const dir = mkRepo({ targets: [target({ provider: "kubernetes", kubernetes: { namespace: "shop-{environment}", deployment: "web", image: "shop/web:{commit}" } })] });
+  const baseline = head(dir), deployed = "a".repeat(64), restored = "b".repeat(64);
+  let current: { commit: string; deploy: string; template_sha256: string } | undefined;
+  let operation = "";
+  const identity = (r: any, template_sha256: string) => ({ commit: r.commit, deploy: r.id, template_sha256 });
+  DEPLOY_ADAPTERS.kubernetes = { ...real,
+    owns: async (r: any) => current?.commit === r.commit && current?.deploy === r.id && current?.template_sha256 === r.template_sha256,
+    deploy: async (r: any) => {
+      if (current) eq([r.expectedDeployment.commit, r.expectedDeployment.deploy, r.expectedDeployment.template_sha256],
+        [current.commit, current.deploy, current.template_sha256], "replace only the current installation");
+      current = identity(r, deployed);
+      return { ok: true, ref: r.id, url: URL_, note: "installed", template_sha256: deployed };
+    },
+    rollback: async (r: any) => {
+      eq(r.expectedDeployment, current, "compare the failed rollout before the rollback");
+      operation = r.id;
+      current = identity(r, restored);
+      return { ok: false, unsure: true, ref: null, url: null, note: "rollout timed out", template_sha256: restored };
+    },
+  };
+  try {
+    seal(dir);
+    eq((await move(dir, "preview")).end, "accepted", "baseline");
+    const next = put(dir, { "next.txt": "new build" });
+    seal(dir);
+    if (immediate) rehearsalRoutes.set("/health", () => new Response("health", { status: current?.commit === next && !operation ? 500 : 200 }));
+    const changed = await move(dir, "preview");
+    const result = immediate ? changed : await takesBack(dir);
+    const site = now(dir, "preview");
+    yes(operation && operation !== changed.id && result.unsure, "rollback is a separate unconfirmed operation");
+    eq([site.state, site.healthy, site.commit, site.provider_id ?? site.deploy, site.template_sha256],
+      ["unknown", false, baseline, operation, restored], "retain the admitted rollback without declaring recovery");
+    current!.template_sha256 = deployed;
+    has((await move(dir, "preview")).refused, "active deployment", "drift after timeout prevents replacement");
+    current!.template_sha256 = restored;
+    eq((await move(dir, "preview")).end, "accepted", "a confirmed late rollout can be replaced");
+  } finally {
+    rehearsalRoutes.delete("/health");
+    DEPLOY_ADAPTERS.kubernetes = real;
+  }
+});
+
 await leg("J13k an external installation replaces the monitored build during an otherwise healthy customer check", async () => {
   const { DEPLOY_ADAPTERS } = await import(src("ship/adapters/index.ts"));
   const { localDeps, liveNowAndThen, targetJourneys } = await import(src("ship/deliver_local.ts"));
@@ -5111,8 +5183,11 @@ await leg("J13k an external installation replaces the monitored build during an 
   const active = new Map<string, string>();
   let failBeforeWrite = false, loseFirstReply = true;
   const writes: string[] = [];
+  const admitted = "a".repeat(64);
+  let template = admitted;
   DEPLOY_ADAPTERS.kubernetes = { ...real,
-    owns: async (r: any) => active.get(r.environment) === r.id + r.commit,
+    owns: async (r: any) => active.get(r.environment) === r.id + r.commit &&
+      (r.template_sha256 === undefined || r.template_sha256 === template),
     deploy: async (r: any) => {
       if (failBeforeWrite) return { ok: false, ref: null, url: null, note: "pre-write lookup failed" };
       writes.push(r.id);
@@ -5122,7 +5197,7 @@ await leg("J13k an external installation replaces the monitored build during an 
         loseFirstReply = false;
         return { ok: false, unsure: true, ref: null, url: null, note: "connection closed after installation" };
       }
-      return { ok: true, url: URL_, ref: r.id, note: "installed" };
+      return { ok: true, url: URL_, ref: r.id, note: "installed", template_sha256: admitted };
     },
     rollback: async () => { throw new Error("a lost installation cannot be rolled back"); },
   };
@@ -5139,6 +5214,10 @@ await leg("J13k an external installation replaces the monitored build during an 
     active.set("preview", inserted);
     eq((await move(dir, "preview")).end, "accepted", "preview");
     const preview = active.get("preview")!;
+    eq(now(dir, "preview").template_sha256, admitted, "the signed installation retains the admitted template");
+    template = "b".repeat(64);
+    has((await move(dir, "staging")).refused, "active deployment", "a later sidecar change prevents promotion");
+    template = admitted;
     active.set("preview", "another-" + preview);
     has((await move(dir, "staging")).refused, "active deployment", "do not promote an externally replaced preview");
     eq(writes.length, 2, "no staging write");
@@ -5168,6 +5247,32 @@ await leg("J13k an external installation replaces the monitored build during an 
     const held = await move(dir, "production");
     has(held.refused, "active deployment", "no blind redeploy");
     eq(writes.length, 5, "the replacement stays installed");
+    rehearsalRoutes.delete("/hello");
+    active.set("production", current);
+    const zone = { ...k, name: "zone", kubernetes: { ...(k.kubernetes as Target), deployment: "zone" } };
+    writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [zone, k] } }));
+    yes((await merge.deliverOn(dir, { by: "Dana", targets: ["web", "zone"] })).ok, "watch both installations");
+    const id = ledger.newShipId(at()), commit = head(dir);
+    const spec = place(dir).policy.targets.find((t: Target) => t.name === "zone");
+    ledger.appendShip(p.recordDir, { id, kind: "deploy", at: at().toISOString(), target: "zone", environment: "production", commit, by: "Dana",
+      data: { ...rehearsed(dir, commit), target_sha256: envs.yesTo(spec).setup, rehearsal: false, provider: "kubernetes" } });
+    const webOwns = DEPLOY_ADAPTERS.kubernetes.owns;
+    let change = "";
+    DEPLOY_ADAPTERS.kubernetes.owns = async (r: any) => {
+      if (r.target.name === "web") return webOwns(r);
+      if (change === "replace") active.set("production", "another-" + current);
+      if (change === "remove") await merge.deliverOn(dir, { by: "Dana", targets: ["zone"] });
+      return r.id === id && r.commit === commit;
+    };
+    const both = await watch("live");
+    yes(both.ok && both.value.may, "both unmonitored installations initially agree");
+    change = "replace";
+    const drift = await watch("live");
+    yes(!drift.ok && drift.reason.includes("active deployment"), "a replacement during a sibling check invalidates the watch");
+    active.set("production", current);
+    change = "remove";
+    const reduced = await watch("live");
+    yes(!reduced.ok && reduced.reason.includes("changed during the watch"), "removing an earlier target invalidates ordinary probes");
   } finally {
     rehearsalRoutes.delete("/hello");
     DEPLOY_ADAPTERS.kubernetes = real;
@@ -5180,7 +5285,7 @@ for (const scenario of ["monitor", "restore", "changed", "reinstalled"]) await l
   : "J13r guarded pipeline preserves an externally " + scenario + " deployment", async () => {
   const { generateKeyPairSync } = await import("node:crypto");
   const { runJourneysCli } = await import(src("ship/cli.ts"));
-  const { localDeps, liveNowAndThen } = await import(src("ship/deliver_local.ts"));
+  const { localDeps, liveNowAndThen, deliveryOf } = await import(src("ship/deliver_local.ts"));
   const { productionPolicy } = await import(src("ship/targets.ts"));
   const pair = generateKeyPairSync("ed25519");
   const key = Buffer.from(pair.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
@@ -5263,12 +5368,18 @@ for (const scenario of ["monitor", "restore", "changed", "reinstalled"]) await l
   const deps = localDeps(dir);
   const watch = liveNowAndThen(dir, process.env, place(dir).recordDir, deps.journeys);
   const ask = async () => { const r = await watch("live"); return r.ok ? r.value.may : null; };
+  const coverage = async () => (await deliveryOf(dir)).journeys;
   const history = () => place(dir).lines.filter((l: any) => l.data.act === "watched");
   const RealDate = Date;
   let queries = 0;
   rehearsalRoutes.set("/hello", u => { if (u?.search) queries++; return new Response("page /hello"); });
   try {
     eq(await ask(), null, "missing report");
+    if (!automatic) {
+      const missing = await coverage();
+      eq(missing.reports, [{ target: "web", environment: "production", observed_at: null, expires_at: null }], "healthy installation with a silent reporter");
+      has([missing.say], "Customer outcomes are unknown", "the gap is visible to the operator");
+    }
     const good = signed(1);
     for (const [name, bad] of Object.entries({
       unsigned: { ...good, signature: undefined }, edited: { ...good, readings: wrong },
@@ -5287,6 +5398,14 @@ for (const scenario of ["monitor", "restore", "changed", "reinstalled"]) await l
     chmodSync(file, 0o644);
     eq(await ask(), null, "public report rejected");
     chmodSync(file, 0o600);
+    if (!automatic) {
+      const before = place(dir).lines.length;
+      const fresh = await coverage();
+      eq(fresh.reports, [{ target: "web", environment: "production", observed_at: good.observed_at,
+        expires_at: new Date(Date.parse(good.observed_at) + policy.max_age_s * 1000).toISOString() }], "a new report restores coverage with its original expiry");
+      eq(place(dir).lines.length, before, "reading coverage cannot record a sample");
+      yes(!JSON.stringify(fresh).includes(good.signature), "the status view omits the report signature");
+    }
     eq([(await command("check")).code, history().length], [0, 0], "manual success never establishes rollback history");
     if (process.argv[4] && !automatic) {
       for (const verb of ["list", "check"]) {
@@ -5375,6 +5494,7 @@ for (const scenario of ["monitor", "restore", "changed", "reinstalled"]) await l
       }
       state = await step(state, guarded);
       eq([state.live_fail ?? null, now(dir, "production").commit], [null, b], "replaying expired wrong result breaks the pair");
+      eq((await coverage()).reports?.[0]?.observed_at, null, "the expired sample no longer supplies coverage");
       // A healthy sibling is first in rollback order. The actual trigger recovers
       // between the watch and the first reservation. No member may be reversed.
       const sibling = { ...t, name: "zone" };
@@ -5390,6 +5510,8 @@ for (const scenario of ["monitor", "restore", "changed", "reinstalled"]) await l
       state.targets = ["zone", "web"];
       state.done.push("deploy_production:zone:" + b);
       passZone(1);
+      eq((await coverage()).reports?.map((r: any) => [r.target, !!r.observed_at]), [["zone", true], ["web", false]],
+        "one current installation cannot cover a silent sibling");
       putReport(report(2, wrong));
       state = await step(state, guarded);
       eq(state.live_fail?.target, "web", "second target is the only trigger");

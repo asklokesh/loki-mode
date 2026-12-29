@@ -561,23 +561,25 @@ const verifyFast_: ToolDef = {
 
 export const VERIFY_PR = "loki_verify_pr";
 const commit = (v: unknown): v is string => typeof v === "string" && /^[0-9a-f]{40}$/.test(v) && !/^0+$/.test(v);
-interface Pins { pr: string; head: string; base: string; host: string }
+interface Pins { pr: string; head: string; base: string; host: string; request_id?: string }
 
 /** Validate the original input before the generic MCP argument parser can coerce or discard fields. */
 export function pinnedPull(input: unknown): Pins {
-  const { pr, head, base } = (input ?? {}) as Record<string, unknown>;
+  const { pr, head, base, request_id } = (input ?? {}) as Record<string, unknown>;
   const host = ghHost();
   if (!host || linkLocal(host) || typeof pr !== "string" || pr.length > 215 || pr.includes("..") ||
     !/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*#[1-9]\d*$/.test(pr) ||
-    !Number.isSafeInteger(Number(pr.split("#")[1])) || !commit(head) || !commit(base) || Object.keys(input as object).length !== 3)
-    throw new LokiToolError("invalid_argument", "Provide only owner/repo#N as pr and two full lowercase commit IDs as head and base.");
+    !Number.isSafeInteger(Number(pr.split("#")[1])) || !commit(head) || !commit(base) ||
+    (request_id !== undefined && (typeof request_id !== "string" || !/^[a-zA-Z0-9_-]{1,64}$/.test(request_id))) ||
+    Object.keys(input as object).length !== (request_id === undefined ? 3 : 4))
+    throw new LokiToolError("invalid_argument", "Provide owner/repo#N, head and base commit IDs, and optionally a task request_id.");
   try {
     const url = safeGit(process.cwd(), ["remote", "get-url", "--all", "origin"], { timeout: 3000 }).replace(/\r?\n$/, "");
     const origin = parseRemote(url);
     // parseRemote normally drops ports for indexing. Here even a port change must not redirect a verification.
     const port = /^[a-z+]+:\/\/(?:[^/]*@)?[^/:]+(:\d+)\//i.exec(url)?.[1] ?? "";
     if (!/\s/.test(url) && origin && origin.host + port === host && origin.segments.join("/") === pr.split("#")[0]!.toLowerCase())
-      return { pr, head, base, host };
+      return { pr, head, base, host, ...(request_id === undefined ? {} : { request_id }) };
   } catch { /* never echo a remote URL or git's stderr */ }
   throw new LokiToolError("invalid_argument", "The pull request must belong to this checkout's single origin on the configured GitHub host.");
 }
@@ -618,6 +620,7 @@ const verifyPr_: ToolDef = {
     { name: "pr", type: "string", required: true, description: "owner/repo#N on this checkout's origin" },
     { name: "head", type: "string", required: true, description: "PR head, 40 lowercase hex characters" },
     { name: "base", type: "string", required: true, description: "Default branch tip, 40 lowercase hex characters" },
+    { name: "request_id", type: "string", description: "Tasks only. Retry with the same ID and revisions on this connection to retrieve the original task. Use 1-64 letters, digits, _ or -. Up to 64 IDs per connection." },
   ],
   trusted: true,
   run: () => { throw new LokiToolError("invalid_argument", "A writable stdio session is required."); },

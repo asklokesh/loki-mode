@@ -515,6 +515,53 @@ function provides(p: Named, use: string, repo: RepoRef): boolean {
   return target.endsWith(`/${p.path}`) && target.toLowerCase().includes(`/${(repo.identity ?? repo.name).toLowerCase().replace(/^.*\/(?=[^/]+\/[^/]+$)/, "")}/`);
 }
 
+/** Names include the database/schema or infrastructure address. Never infer an environment. */
+export interface SharedResource {
+  kind: "table" | "infrastructure";
+  environment: string;
+  name: string;
+}
+export interface ResourceDeclaration extends SharedResource {
+  role: "owns" | "uses";
+  path: string;
+  line: number;
+}
+
+function resourceKey(resource: SharedResource): string | null {
+  const { kind, environment, name } = obj(resource);
+  if (kind !== "table" && kind !== "infrastructure") return null;
+  if (![environment, name].every(v => /^\w[\w.:/@+-]{0,255}$/.test(text(v)) && redactSecrets(text(v)) === v)) return null;
+  return JSON.stringify([kind, environment, name]);
+}
+
+/** Keep one citation per role and member. Incomplete evidence cannot establish a unique owner. */
+export function resourceEvidence(change: SharedResource, members: readonly string[], declarations: ReadonlyMap<string, readonly ResourceDeclaration[]>) {
+  const key = resourceKey(change);
+  if (!key) throw new Error("Expected a resource kind, environment and exact name");
+  type Citation = { repo: string; path: string; line: number };
+  const owners: Citation[] = [], consumers: Citation[] = [], incomplete: string[] = [];
+  for (const repo of members) {
+    const rows = declarations.get(repo);
+    if (!Array.isArray(rows)) { incomplete.push(repo); continue; }
+    const seen = new Set<string>();
+    let invalid = false;
+    for (const row of rows) {
+      const id = resourceKey(row);
+      if (!id || (row.role !== "owns" && row.role !== "uses") || !Number.isSafeInteger(row.line) || row.line < 1 ||
+          !/^(?:[\w@.-]+\/)*[\w@.-]+$/.test(text(row.path)) || /(^|\/)\.{1,2}(\/|$)/.test(row.path)) {
+        invalid = true;
+        continue;
+      }
+      if (id !== key || seen.has(row.role)) continue;
+      seen.add(row.role);
+      (row.role === "owns" ? owners : consumers).push({ repo, path: row.path, line: row.line });
+    }
+    if (invalid) incomplete.push(repo);
+  }
+  const ownership = !owners.length ? "missing" : owners.length > 1 ? "ambiguous" : incomplete.length ? "incomplete" : "declared";
+  return { ownership, owner: ownership === "declared" ? owners[0]! : null, owners, consumers, incomplete };
+}
+
 /** One call seen in traces, in the form tracing systems export service dependencies: {"parent": "web", "child": "api"}. */
 export interface TraceCall {
   parent: string;

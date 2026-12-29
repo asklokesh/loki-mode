@@ -66,6 +66,14 @@
     "worker": {
       "type": "object",
       "properties": {
+        "privateServices": {
+          "type": "object", "required": ["hub", "git", "model"], "additionalProperties": false,
+          "properties": {
+            "hub": { "type": "string", "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" },
+            "git": { "type": "string", "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" },
+            "model": { "type": "string", "pattern": "^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" }
+          }
+        },
         "hubQueue": { "properties": { "externalUrl": { "type": "string" } } },
         "enabled": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "mode": {

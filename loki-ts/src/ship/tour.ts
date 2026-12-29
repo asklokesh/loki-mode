@@ -74,7 +74,7 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
   const interrupt = () => stop(130), terminate = () => stop(143);
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
-  const events: { step: string; words: string }[] = [];
+  const events: { step: string; words: string; sample: true }[] = [];
   try {
     const decoder = new TextDecoder();
     let pending = "";
@@ -85,8 +85,8 @@ export async function runDeliveryTour(json: boolean): Promise<number> {
         if (!line.startsWith(ROW)) continue; // do not forward raw worker output, paths or errors
         const event = JSON.parse(line.slice(ROW.length));
         if (typeof event?.step !== "string" || typeof event.words !== "string") continue;
-        events.push(event);
-        if (!json) console.log(event.words);
+        events.push({ ...event, sample: true });
+        if (!json) console.log("Sample: " + event.words);
       }
     }
     const rc = await child.exited, last = events.at(-1)?.step;

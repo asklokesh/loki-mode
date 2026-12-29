@@ -265,6 +265,26 @@ await leg("P6 stand-in pass: a repository without the target refuses all of them
   eq([at(m.repos["lib"]!.dir), at(m.repos["a"]!.dir)], [m.repos["lib"]!.before, m.repos["a"]!.before], "what is on preview");
 });
 
+await leg("Program retries require the current service owner's approval before any step moves", async () => {
+  const m = await program({ noTarget: true }), b = m.repos["b"]!;
+  const config = JSON.parse(policy(GOOD));
+  config.production.targets[0].approvers = ["Lee"];
+  writeFileSync(join(b.dir, ".loki/policies.json"), JSON.stringify(config));
+  for (const by of ["Dana", "Lee"]) {
+    const yesBuild = await said(() => runDeployCli(["yes", "--target", "web", "--environment", "preview",
+      "--commit", b.heads[0]!, "--by", by, "--dir", b.dir]));
+    eq(yesBuild.code, 0, yesBuild.err);
+    const r = await deployProgram(m.home, ask(m));
+    if (by === "Dana") {
+      yes(!r.ok && r.refused.some((why: string) => why.includes("service owner")), JSON.stringify(r.refused));
+      eq(at(m.home), m.repos["lib"]!.before, "no earlier dispatch");
+    } else {
+      yes(r.ok, JSON.stringify(r.refused));
+      eq(at(b.dir), b.heads[0], "approved build");
+    }
+  }
+});
+
 await leg("P7 yes --via with a name that is not an approver is refused; with a named one it is recorded with via", async () => {
   const dir = join(T, `prog-${++n}-yes`);
   mkdirSync(join(dir, ".loki"), { recursive: true });
@@ -2366,6 +2386,63 @@ await leg("P50 two signed reports must match the intake and the actual result of
   const used = end?.data.observations[0];
   eq([end?.trusted, used?.outcome_pinned, used?.reports_verified, used?.sha256], [true, true, true, clear.sha256], "signed admission identifies the authenticated pair");
   privateRows([result, end]);
+});
+
+await leg("P51 hosted payment reports reconcile each order against both live releases", async () => {
+  const { hostedPayments } = await import(src("ship/program_deploy.ts"));
+  const { repoId } = await import(src("util/repo_record.ts"));
+  const { dir, before } = await mkRepo("payments", 0, policy(GOOD), false);
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const sender = reportKey(), receiver = reportKey(), now = Date.now();
+  const at = (seconds: number) => new Date(now - seconds * 1000).toISOString();
+  let live = true;
+  const monitor = (key: string, deploy: string) => ({ public_key: key, current: () => live,
+    request: { repo: hash(repoId(dir).key), target: deploy, environment: "staging", commit: before, deploy,
+      boundary_sha256: hash(deploy), not_before: at(120), max_age_s: 60 } });
+  const left = monitor(sender.raw, "orders"), right = monitor(receiver.raw, "charges");
+  const a = { id: "a".repeat(64), event_id: hash("first"), currency: "USD", amount_minor: 302 };
+  const b = { ...a, id: "b".repeat(64), event_id: hash("second"), amount_minor: 604 };
+  const outcome = (r: typeof a) => hash(JSON.stringify([r.event_id, r.currency, r.amount_minor]));
+  const pins = { expected_operations_sha256: hash(a.id + "\n" + b.id + "\n"),
+    expected_outcomes_sha256: hash([a, b].map(r => r.id + " " + outcome(r) + "\n").join("")) };
+  const pair = hostedPayments(dir, left, right, pins);
+  eq(hostedPayments(dir, left, { ...right, public_key: sender.raw }, pins), null, "distinct sources");
+  mkdirSync(join(HOME, pair.file, ".."), { recursive: true, mode: 0o700 });
+  let generation = 1;
+  const put = (received: typeof a[], sent = [a, b], date = at(30 - generation), signer = receiver, boundary = pair.boundary_sha256) => {
+    for (const role of ["sender", "receiver"]) {
+      const from = role === "sender", rows = from ? sent : received;
+      const operations = from ? rows : rows.map(r => ({ ...r, status: "settled" }));
+      const signature = (from ? sender : signer).sign(["loki-payments-v3", role, boundary, generation, date, true,
+        rows.map(r => [r.id, from ? null : "settled", outcome(r)])]);
+      writeFileSync(join(HOME, from ? pair.file : pair.receiver_file), JSON.stringify({ version: 3, role, generation,
+        boundary_sha256: boundary, observed_at: date, complete: true, operations, signature }), { mode: 0o600 });
+    }
+    return pair.read();
+  };
+  const swapped = [{ ...a, amount_minor: b.amount_minor }, { ...b, amount_minor: a.amount_minor }];
+  const mismatch = put(swapped);
+  eq([mismatch?.state, mismatch?.totals.failed], ["outstanding", 2], "equal total hides neither discrepancy");
+  eq(put([a, b]), null, "cannot rewrite the same generation");
+  generation++;
+  eq(put(swapped, swapped), null, "both sources still answer to intake");
+  eq(put([a, b], [a]), null, "partial sender");
+  eq(put([a, b], [a, b], at(61)), null, "expired");
+  eq(put([a, b], [a, b], at(20), sender), null, "sender cannot sign for receiver");
+  eq(put([a, b], [a, b], at(20), receiver, hash("old")), null, "other release");
+  eq(put([a, { ...b, event_id: a.event_id }]), null, "reused event");
+  const partial = put([a]);
+  eq([partial?.state, partial?.totals.unknown], ["outstanding", 1], "partial receiver");
+  generation++;
+  const duplicate = put([a, { ...a, event_id: hash("again") }, b]);
+  eq([duplicate?.state, duplicate?.totals.duplicate], ["outstanding", 1], "duplicate order");
+  generation++;
+  eq(put([{ ...a, currency: "EUR" }, { ...b, event_id: hash("other") }])?.totals.failed, 2, "currency and event");
+  generation++;
+  live = false;
+  eq(put([b, a]), null, "superseded deployment");
+  live = true;
+  eq(pair.read()?.state, "observed_clear", "fresh matching reports in different order");
 });
 
 good.stop(true);

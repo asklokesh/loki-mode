@@ -218,6 +218,66 @@ const median = (xs: readonly number[]): number | null => {
 };
 const round = (x: number, d: number): number => Math.round(x * 10 ** d) / 10 ** d;
 
+type DeliveryScope = { team: string; repo: string; risk: string };
+export type DeliveryCohort = DeliveryScope & { from: number; split: number; until: number };
+/** One row per deployment. Times are epoch milliseconds. Only confirmed restoration supplies verified_recovery. */
+export type DeliveryOutcome = DeliveryScope & {
+  id: string; started: number | null; deployed: number;
+  failed: boolean | null; rework: boolean | null;
+  incident_at?: number | null; verified_recovery?: number | null;
+};
+
+/** Compare adjacent equal windows [from, split) and [split, until) for the caller's authorized team. */
+export function compareDelivery(team: string, cohort: DeliveryCohort, rows: readonly DeliveryOutcome[]) {
+  const { repo, risk, from, split, until } = cohort;
+  const valid = (s: string) => typeof s === "string" && !!s.trim() && s === s.trim();
+  const time = (t: unknown): t is number => typeof t === "number" && Number.isSafeInteger(t) && t >= 0;
+  if (team !== cohort.team || ![team, repo, risk].every(valid) || ![from, split, until].every(time)
+    || from >= split || split - from !== until - split) return null;
+  const frozen = Object.freeze({ team, repo, risk, from, split, until });
+  const seen = new Set<string>();
+  const baseline: DeliveryOutcome[] = [], current: DeliveryOutcome[] = [];
+  for (const r of rows) {
+    if (r.team !== team || r.repo !== repo || r.risk !== risk) continue;
+    if (!time(r.deployed)) return null;
+    if (r.deployed < from || r.deployed >= until) continue;
+    if (!valid(r.id) || seen.has(r.id)) return null;
+    seen.add(r.id);
+    (r.deployed < split ? baseline : current).push(r);
+  }
+
+  const summarize = (group: DeliveryOutcome[], end: number) => {
+    const rate = (key: "failed" | "rework") => {
+      const of = group.filter(r => typeof r[key] === "boolean").length;
+      const n = group.filter(r => r[key] === true).length;
+      return { n, of, missing: group.length - of, value: of ? n / of : null };
+    };
+    const minutes = (eligible: DeliveryOutcome[], duration: (r: DeliveryOutcome) => number | null) => {
+      const known = eligible.flatMap(r => duration(r) ?? []);
+      return { of: known.length, missing: eligible.length - known.length, value: median(known) };
+    };
+    return {
+      deployments: group.length,
+      delivery_minutes: minutes(group, r => time(r.started) && r.started <= r.deployed ? (r.deployed - r.started) / 60_000 : null),
+      failures: rate("failed"),
+      recovery_minutes: minutes(group.filter(r => r.failed === true), r =>
+        time(r.incident_at) && time(r.verified_recovery) && r.deployed <= r.incident_at
+        && r.incident_at <= r.verified_recovery && r.verified_recovery < end ? (r.verified_recovery - r.incident_at) / 60_000 : null),
+      rework: rate("rework"),
+    };
+  };
+  const before = summarize(baseline, split), after = summarize(current, until);
+  const delta = (key: "delivery_minutes" | "failures" | "recovery_minutes" | "rework") => {
+    const a = before[key], b = after[key];
+    if (key === "recovery_minutes" && (before.failures.missing || after.failures.missing)) return null;
+    return a.missing || b.missing || a.value === null || b.value === null ? null : b.value - a.value;
+  };
+  return {
+    cohort: frozen, baseline: before, current: after,
+    delta: { delivery_minutes: delta("delivery_minutes"), failures: delta("failures"), recovery_minutes: delta("recovery_minutes"), rework: delta("rework") },
+  };
+}
+
 // read STAY_DAYS or more after the merge, so "no revert" means something: the one rule, asked as of the day it was read and about reverts alone
 const revertKnown = (r: CardRow): boolean => r.outcome.state === "merged" && r.outcome.reverted !== null && (!!r.outcome.reverted || stayedOf({ ...r.outcome, after_deploy: [] }, Date.parse(r.outcome.read_at)) === true);
 const settledRow = (r: CardRow) => settledOf(r.outcome, r.stayed);

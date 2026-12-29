@@ -19,7 +19,7 @@ import { ownerName, VerifySetup } from "./VerifySetup";
 
 // ---- the route's answer ----
 export interface VerifyCheck { kind: string | null; conclusion: string | null; title: string; summary: string; url: string | null; completed_at: string | null }
-export interface CheckedPr { number: number; title: string; url: string; author: string | null; head_sha: string; updated_at: string | null; check: VerifyCheck | null }
+export interface CheckedPr { number: number; title: string; url: string; author: string | null; head_sha: string; base_sha?: string; updated_at: string | null; check: VerifyCheck | null }
 export interface ChecksAnswer { repo: string; read_at: string; truncated: boolean; prs: CheckedPr[] }
 /** One repository's last read. answer stays while a newer read runs or fails, so rows never vanish under the reader. */
 export interface RepoRead { answer: ChecksAnswer | null; error: string | null; status: number; loading: boolean; at: number }
@@ -171,9 +171,27 @@ function nextLine(r: CheckRow, t: CheckText, checked: boolean): ReactNode {
     : <>If this repository does not run the check yet, <a href={href.repo(r.repo, "checks")}>set it up on its page</a>. If it does, push a commit, or close and reopen the pull request.</>;
 }
 
+export function proofPath(repo: string, pr: CheckedPr): string | null {
+  if (!pr.base_sha || !pr.head_sha || !pr.check?.url) return null;
+  return `/v1/verify-pr/proof?${new URLSearchParams({ repo, pr: String(pr.number), head: pr.head_sha, base: pr.base_sha, check: pr.check.url })}`;
+}
+
+function SignedProof({ path }: { path: string }) {
+  const [statement, setStatement] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    hubGet<{ statement: object }>(path).then((r) => {
+      if (live && r.statement) setStatement(JSON.stringify(r.statement, null, 2));
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [path]);
+  return statement ? <details><summary className="lk-tap">View signed statement (signature verified)</summary><pre className="lk-code lk-long">{statement}</pre></details> : null;
+}
+
 /** The open pull request, in the side panel: the result and its sentence first, what to do next, then the check's own text behind Details. */
-function Detail({ r, checked, now, onClose }: { r: CheckRow; checked: boolean; now: number; onClose: () => void }) {
+function Detail({ r, fresh, checked, now, onClose }: { r: CheckRow; fresh: boolean; checked: boolean; now: number; onClose: () => void }) {
   const { pr, state } = r, t = splitCheck(pr.check?.summary ?? ""), line = nextLine(r, t, checked), github = web(pr.url), aside = state === "FAILED" || state === "BLOCKED";
+  const proof = fresh && proofPath(r.repo, pr);
   // A Tested result whose package suite could not be judged says so in view, not only under Details: other tests were not checked.
   const unchecked = state === "TESTED" ? reasonsOf(t).filter((x) => /^other tests were not checked/.test(x)) : [];
   const why = state === "FAILED" || state === "NOT_PROVEN" || state === "NO_PROOF" ? reasonsOf(t) : []; // Blocked says its reason under What to do next
@@ -183,6 +201,7 @@ function Detail({ r, checked, now, onClose }: { r: CheckRow; checked: boolean; n
         <h3 className="lk-say">{sentenceOf(pr.check)}</h3>
         <p className="lk-facts"><Result state={state} /></p>
       </div>
+      {proof && <SignedProof key={proof} path={proof} />}
       {t.lead.map((l, i) => (l.trim() ? <p key={i} className="lk-text"><Text s={why.length ? l.replace(/ The reason is under Why\.$/, "") : l} /></p> : null))}
       {unchecked.map((x, i) => <p key={`u${i}`} className="lk-text"><Text s={withoutCommand(`O${x.slice(1)}`, t)} /></p>)}
       {why.length ? <section className="lk-field"><h3 className="lk-label">Why</h3><p className="lk-text"><Text s={withoutCommand(why[0]!, t)} />{why.length > 1 ? ` (${why.length - 1} more under Details)` : ""}</p></section> : null}
@@ -331,7 +350,7 @@ export function ChecksView({ known, knownError = null, listing = false, added = 
           <details><summary className="lk-tap">Add a repository</summary><AddRepo added={added} onAdd={onAdd} onRemove={onRemove} /></details>
         </div>
       )}
-      {open ? <Detail key={open.key} r={open} checked={all.some((x) => x.repo === open.repo && x.pr.check)} now={now} onClose={close} />
+      {open ? <Detail key={open.key} r={open} fresh={!reads[open.repo]?.loading && !reads[open.repo]?.error} checked={all.some((x) => x.repo === open.repo && x.pr.check)} now={now} onClose={close} />
         : query["pr"] ? <SidePanel held label="The pull request" title="Pull request" onClose={close}>{noRow(query["pr"])}</SidePanel> : null}
     </>
   );

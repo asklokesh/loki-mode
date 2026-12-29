@@ -78,6 +78,8 @@ export interface HostRemark { id: string; thread: string | null; path: string; s
 /** Only a positive GitHub App ID is a specific sender. Omitted IDs and wildcard values are unbound. */
 export const githubAppId = (id: unknown): number | null => typeof id === "number" && Number.isSafeInteger(id) && id > 0 ? id : null;
 export interface BranchRules {
+  /** Optional observations for the read-only GitHub queue preview. */
+  merge_queue?: boolean; review_gate?: boolean; unexamined_rules?: boolean;
   branch: string; required_statuses: string[]; pull_request: boolean; required_reviews: number; auto_merge: boolean;
   /** Required checks for which the host also requires the latest base. */
   strict_statuses?: string[];

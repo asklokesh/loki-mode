@@ -32,6 +32,9 @@ export interface TargetSpec {
   secrets_from?: SecretsFromSpec;
   url?: Partial<Record<Environment, string>>;
   health_path?: string;
+  /** Commit-specific signed yes from one of these service owners. */
+  approvers?: string[];
+  change_windows?: { start: string; end: string }[];
   /** Signed journey reports for a live staging or production deployment. */
   journey_monitor?: { version: 1; public_key: string; max_age_s: number; auto_rollback: boolean };
   /** A local application reports reconciled effects at completed phased rehearsal boundaries. */
@@ -153,10 +156,29 @@ export function inspectDeployPolicy(repoDir: string, d: { target: string; enviro
 const deployContext = (d: { target: string; environment: Environment; commit: string }) =>
   ({ action: "deploy", subject: d.commit, target: d.target, environment: d.environment });
 
-/** Why the policy refuses this deploy, or null when it allows it. A policy that cannot be asked refuses. The decision is recorded by the engine. */
+export function windowOpen(target: TargetSpec): boolean {
+  return createRequire(ENGINE)(ENGINE).windowOpen(target, Date.now());
+}
+
+export function preflightPolicy(repoDir: string, d: { target: string; environment: Environment; commit: string }, env: NodeJS.ProcessEnv = process.env): string | null {
+  // Use the same isolated environment and signing key as the consuming check.
+  const script = `
+    const { PolicyEngine } = require(process.argv[1]);
+    const engine = new PolicyEngine(process.env.LOKI_PROJECT_DIR);
+    const result = engine.preflightDeploy(JSON.parse(process.argv[2]));
+    process.stdout.write(JSON.stringify(result));
+    process.exitCode = result.allowed ? 0 : 1;
+  `;
+  return askPolicy(repoDir, env, ["-e", script, ENGINE, JSON.stringify(deployContext(d))]);
+}
+
+/** Record the decision, consuming approvals only at execution. */
 export function policyRefusal(repoDir: string, d: { target: string; environment: Environment; commit: string }, env: NodeJS.ProcessEnv = process.env): string | null {
-  const context = JSON.stringify(deployContext(d));
-  const r = spawnSync("node", [CHECK, "pre_deployment", context], { env: policyEnv(repoDir, env), encoding: "utf8", timeout: 30_000 });
+  return askPolicy(repoDir, env, [CHECK, "pre_deployment", JSON.stringify(deployContext(d))]);
+}
+
+function askPolicy(repoDir: string, env: NodeJS.ProcessEnv, args: string[]): string | null {
+  const r = spawnSync("node", args, { env: policyEnv(repoDir, env), encoding: "utf8", timeout: 30_000 });
   if (r.error || r.status === null) return "the policy could not be asked (node did not answer), so nothing is deployed";
   if (r.status === 0) return null;
   try {

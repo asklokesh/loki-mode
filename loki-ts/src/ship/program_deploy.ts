@@ -16,10 +16,10 @@ import { sendShip } from "../trace/send.ts";
 import { PROGRAM_COMPOSITE_SCHEMA, compatibilityPath, programHolds, workspaceHold, type ProgramComposite, type ProgramStep } from "../util/composite_seal.ts";
 import { RECEIPT_SIGNER_BASENAME, repeatedName, signedRecordProblem } from "../util/receipt_signer.ts";
 import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
-import { productionPolicy, simpleRehearsal, loopbackRehearsal, type ReportKeys, type TargetSpec } from "./targets.ts";
+import { windowOpen, productionPolicy, simpleRehearsal, loopbackRehearsal, type ReportKeys, type TargetSpec } from "./targets.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { healthUrl, probeHealth } from "./after_deploy.ts";
-import type { CustomerCheck, CustomerSample } from "./journeys.ts";
+import { admitReport, type JourneyMonitor, type CustomerCheck, type CustomerSample } from "./journeys.ts";
 import { commitOf } from "./change.ts";
 import { programMergeTurn, type ProgramPull } from "./deliver.ts";
 import { ensureSub, recordDir, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
@@ -650,18 +650,63 @@ function matchEffects(expected: Map<string, string | null>, received: unknown): 
   return counts;
 }
 
+// Hosted v3 signs the same ordered tuples as v2 under a separate domain.
+// Each outcome commits to one event and its exact monetary value in minor units.
+function paymentRows(rows: unknown, receiver: boolean) {
+  if (!Array.isArray(rows) || rows.length > 256) return;
+  const events = new Set<string>();
+  const result = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || Array.isArray(row) || Object.keys(row).length !== (receiver ? 5 : 4) ||
+        !digestField(row.id) || !digestField(row.event_id) || events.has(row.event_id) ||
+        typeof row.currency !== "string" || !/^[A-Z]{3}$/.test(row.currency) ||
+        !Number.isSafeInteger(row.amount_minor) || row.amount_minor < 1 || (receiver && row.status !== "settled")) return;
+    events.add(row.event_id);
+    result.push({ id: row.id, ...(receiver ? { status: row.status } : {}),
+      outcome_sha256: sha256(JSON.stringify([row.event_id, row.currency, row.amount_minor])) });
+  }
+  return result;
+}
+
+/** Observation only. Both target monitors must still describe the active hosted releases at admission. */
+export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver: JourneyMonitor,
+    intake: { expected_operations_sha256: string; expected_outcomes_sha256: string }, env: NodeJS.ProcessEnv = process.env) {
+  const a = sender.request, b = receiver.request, keys = { sender: sender.public_key, receiver: receiver.public_key };
+  const { expected_operations_sha256: orders, expected_outcomes_sha256: digest } = intake;
+  if (!["preview", "staging"].includes(a.environment) || a.environment !== b.environment || a.rehearsal || b.rehearsal ||
+      a.repo !== sha256(repoId(repoDir).key) || keys.sender === keys.receiver || a.boundary_sha256 === b.boundary_sha256 ||
+      ![orders, digest, keys.sender, keys.receiver, a.boundary_sha256, b.boundary_sha256].every(digestField) ||
+      ![a, b].every(r => Number.isSafeInteger(r.max_age_s) && r.max_age_s > 0 && Number.isFinite(Date.parse(r.not_before)))) return null;
+  const boundary_sha256 = sha256(JSON.stringify(["loki-payments-v3", a.boundary_sha256, b.boundary_sha256, orders, digest]));
+  const max_age_s = Math.min(a.max_age_s, b.max_age_s);
+  const not_before = new Date(Math.max(Date.parse(a.not_before), Date.parse(b.not_before))).toISOString();
+  const home = resolve(env.HOME || homedir()), root = shipRecordDir(repoDir, env);
+  const prefix = relative(home, join(root, "journeys", "reports", boundary_sha256));
+  const file = prefix + ".sender.json", receiver_file = prefix + ".receiver.json";
+  const current = () => sender.current() && receiver.current();
+  return { boundary_sha256, file, receiver_file, not_before, max_age_s, read() {
+    const report = readEffects(home, { environment: a.environment, source: "operation_pair", state: "waiting", reason: "",
+      file, receiver_file, boundary_sha256, not_before, max_age_s, expected_operations_sha256: orders, outcome_pinned: true },
+      [], { digest, keys }, true);
+    const { generation, observed_at, sha256: hash, totals, state } = report;
+    if (!report.reports_verified || !generation || !observed_at || !hash || !totals) return null;
+    return admitReport(root, { request: { ...a, boundary_sha256, max_age_s }, current }, { boundary_sha256, generation, observed_at, sha256: hash },
+      true, { state, totals });
+  } };
+}
+
 // Only called after exact field and row validation. The signed message fixes
 // the role, rollout, freshness, completeness and ordered operation contents.
-function signedOutcome(report: { role: string; boundary_sha256: string; generation: number; observed_at: string; complete: boolean;
+function signedOutcome(report: { version: number; role: string; boundary_sha256: string; generation: number; observed_at: string; complete: boolean;
     operations: { id: string; status?: string; outcome_sha256?: string }[]; signature: unknown }, publicHex: string): boolean {
   if (!digestField(publicHex) || typeof report.signature !== "string" || !/^[a-f0-9]{128}$/.test(report.signature)) return false;
   const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(publicHex, "hex").toString("base64url") }, format: "jwk" });
   const inputs = report.operations.map(op => [op.id, op.status ?? null, op.outcome_sha256 ?? null]);
-  const message = JSON.stringify(["loki-outcomes-v2", report.role, report.boundary_sha256, report.generation, report.observed_at, report.complete, inputs]);
+  const message = JSON.stringify([report.version === 3 ? "loki-payments-v3" : "loki-outcomes-v2", report.role, report.boundary_sha256, report.generation, report.observed_at, report.complete, inputs]);
   return verify(null, Buffer.from(message), key, Buffer.from(report.signature, "hex"));
 }
 
-function readEffects(root: string, bound: Observation, journal: readonly ReadLine[], policy: Phases["outcomePolicy"]): Observation {
+function readEffects(root: string, bound: Observation, journal: readonly ReadLine[], policy: Phases["outcomePolicy"], payments = false): Observation {
   const { environment, file, receiver_file, max_age_s, boundary_sha256, not_before, source } = bound;
   const paired = source === "operation_pair";
   const pin = bound.expected_operations_sha256;
@@ -696,7 +741,7 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
       const text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
       const v = JSON.parse(text);
       if (!v || typeof v !== "object" || repeatedName(text) !== null || Object.keys(v).length !== keys.size || Object.keys(v).some(k => !keys.has(k)) ||
-          v.version !== (policy ? 2 : 1) || v.complete !== true || typeof v.observed_at !== "string" || !Number.isSafeInteger(v.generation) || v.generation < 1) return invalid;
+          v.version !== (payments ? 3 : policy ? 2 : 1) || v.complete !== true || typeof v.observed_at !== "string" || !Number.isSafeInteger(v.generation) || v.generation < 1) return invalid;
       if (v.boundary_sha256 !== boundary_sha256)
         return { ...b, reason: "This observation covers a different rollout. Observe this boundary again." };
       const at = Date.parse(v.observed_at);
@@ -710,6 +755,10 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
     if (paired) {
       if (v.role !== "sender" || other.role !== "receiver" || other.generation !== v.generation) return invalid;
       if (!Array.isArray(v.operations) || !v.operations.length) return { ...b, reason: "Report at least one expected operation before moving forward." };
+      if (payments) {
+        v.operations = paymentRows(v.operations, false);
+        other.operations = paymentRows(other.operations, true);
+      }
       const ids = operationSet(v.operations, !!policy);
       if (!ids) return invalid;
       if (pin !== undefined && operationDigest(ids) !== pin)
@@ -1540,6 +1589,10 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
   const own = new Map<string, string>(), confirmed = new Map<string, { step: ProgramStep; commit: string }>();
   const applied: ProgramStep[] = [];
   const ready = (reserved?: string): string | null => {
+    for (const s of steps) {
+      const target = walk.places.get(s.name)?.policy.targets.find(t => t.name === a.target);
+      if (!target || !windowOpen(target)) return `${words(s)}: the change window closed before the program could proceed.`;
+    }
     if (!walk.workspace) return null;
     const hold = walk.workspace.hold() ?? promotionHold(homeDir, a, walk, env);
     if (hold) return hold;

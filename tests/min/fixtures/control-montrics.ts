@@ -555,3 +555,39 @@ for (const [who, token] of askers) {
   say("M5 PR state wins over history, a missing merge date and a missing PR both use history", prs.size === 2 && prs.get(first)?.state === "open" && prs.get(first)?.draft && prs.get(first)?.merged_at === at(4) && prs.get(last)?.state === "merged");
   say("M5 the ledger contains each requested URL once and never widens an empty selection", outcomes.length === 2 && outcomes.every((o: any) => urls.includes(o.prUrl)) && !empty.prs.size && !empty.outcomes.length);
 }
+
+{
+  const { a, tokens } = hub();
+  const path = `/v1/montrics/accepted-cost?from=${at(7)}&to=${at(0)}`;
+  const read = async (token: string) => (await call(a, "GET", path, token)).body;
+  const issue = { issue_ref: "red/api#95" };
+  await ingest(a, "src-cost", "first", eventsOf("first", "red/api", "failed", 10, issue));
+  const empty = await read(tokens.ann!);
+  say("9.5 failed work alone has no unit cost", empty.accepted === 0 && empty.per_accepted_usd === null, empty);
+
+  const retry = eventsOf("retry", "red/api", "running", 3, issue);
+  const invoice = { session_id: "build", invoice_id: "bill-1", usd: 2 };
+  const pr = "https://github.com/red/api/pull/95";
+  retry.push(
+    ev("retry", 2, at(3, 2), "cost", invoice, "implement"),
+    ev("retry", 3, at(3, 3), "cost", invoice, "implement"),
+    ev("retry", 4, at(3, 4), "cost", { session_id: "read", usd: 1 }, "review"),
+    ev("retry", 5, at(3, 5), "review.cost", { cost_iteration: "read", usd: 1 }),
+    ev("retry", 6, at(3, 6), "cost", { session_id: "repair", usd: null }, "fix"),
+    ev("retry", 7, at(3, 7), "receipt.sealed", { verdict: "VERIFIED", signed: false, receipt_sha256: "c".repeat(64), path: null, not_proven: [] }, "seal"),
+    ev("retry", 8, at(3, 8), "run.completed", { verdict: "VERIFIED", pr_url: pr, cost_usd: 5 }),
+  );
+  await ingest(a, "src-cost", "retry", retry);
+  a.db.insert(schema.prOutcomes).values({ prUrl: pr, repo: "red/api", state: "merged", mergedAt: at(2), checkedAt: at(1) }).run();
+  (await import(`${cp}/server/montrics_facts.ts`)).forgetFacts(a.db);
+  const result = await read(tokens.ann!);
+  say("9.5 one merge includes the earlier failure, one invoice and one review, with repair unpriced",
+    result.accepted === 1 && result.tries === 2 && result.known_usd === 3.5 && result.missing === 1 &&
+    result.total_usd === null && result.per_accepted_usd === null && result.stages.some((s: any) => s.stage === "Repair" && s.missing === 1), result);
+  const other = await read(tokens.cat!);
+  say("9.5 costs stay inside the caller's organisation", other.accepted === 0 && other.known_usd === 0, other);
+  const invalid = await call(a, "GET", "/v1/montrics/accepted-cost", tokens.ann!);
+  say("9.5 a missing period is rejected", invalid.status === 400, invalid.body);
+  const earlier = (await call(a, "GET", `/v1/montrics/accepted-cost?from=${at(12)}&to=${at(4)}`, tokens.ann!)).body;
+  say("9.5 a period before the merge has no accepted work", earlier.accepted === 0 && earlier.per_accepted_usd === null, earlier);
+}

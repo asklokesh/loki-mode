@@ -1778,6 +1778,43 @@ assert all(c["source"] in ("go.mod","package.json") for c in r["checks"])
 assert r["sample"]=="loki tour" and "PRIVATE_TEXT" not in str(r) and "SHOULD_NOT_RUN" not in str(r)
 ' <<<"$ob_json" && [ ! -e "$obd/SHOULD_NOT_RUN" ] && [ ! -e "$obd/.loki" ] \
     && ok "onboard reports two test candidates without running scripts, reading workflow arguments or creating project state" || bad "local onboarding report"
+# Isolate PATH and credentials so neither the host daemon nor a configured model can affect readiness.
+obbin="$T/onboard-bin"; mkdir "$obbin"
+ob_probe() {
+    (cd "$obd" && env -i HOME="$T" PATH="$obbin" LOKI_NO_UPDATE_CHECK=1 LOKI_TELEMETRY_DISABLED=true \
+        "$(command -v bun)" "$LOKI_TS_ENTRY" onboard "$@")
+}
+printf '#!/bin/sh\necho unexpected >> "%s/calls"\nexit 1\n' "$obbin" >"$obbin/gh"
+chmod +x "$obbin/gh"; ln -s gh "$obbin/git"
+ob_case() {
+    local report rc
+    report="$(ob_probe --preflight --json)"; rc=$?
+    [ "$rc" = "$1" ] && python3 -c '
+import json,sys
+r=json.load(sys.stdin)
+p=r["preflight"]
+assert r["checks"] and not r["executed"]
+assert p["ready"] == (sys.argv[1]=="0") and p["docker_daemon"]==sys.argv[2]
+assert p["missing_tools"]==sys.argv[3:] and p["model"]=={"required":False,"setup_detected":False}
+' "$@" <<<"$report" && ok "onboard preflight $2" || bad "onboard preflight $2"
+}
+ob_case 2 not_checked docker
+cat >"$obbin/docker" <<'SH'
+#!/bin/sh
+echo "$*" >> "$PATH/calls"
+[ -f "$PATH/version" ] || exit 1
+read -r version < "$PATH/version"
+echo "$version"
+SH
+chmod +x "$obbin/docker"
+ob_case 2 unreachable
+echo unknown >"$obbin/version"
+ob_case 2 unreachable
+echo 27.0.1 >"$obbin/version"
+ob_case 0 running
+ob_json="$(ob_probe --json)" && [[ "$ob_json" != *preflight* ]] \
+    && [ "$(cat "$obbin/calls")" = "$(printf 'info --format {{.ServerVersion}}\n%.0s' 1 2 3)" ] \
+    && ok "only explicit preflight probes Docker info, without login or pull" || bad "unexpected onboarding probes"
 printf 'no' >"$obd/package.json"; ln -s package.json "$obd/pyproject.toml"; mkfifo "$obd/Makefile"
 python3 -c 'import sys;open(sys.argv[1],"wb").truncate(1048577)' "$obd/Cargo.toml"
 ob_json="$(ob --json)" && python3 -c '

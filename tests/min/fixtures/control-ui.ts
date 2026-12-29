@@ -3988,6 +3988,13 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     const tries = (h: string): number => { const at = h.indexOf('class="lk-try"'); return (h.slice(at, h.indexOf("</div>", at)).match(/<button/g) ?? []).length; };
     const fresh = view(0);
     ok0(fresh.includes("Try one:") && tries(fresh) === 3 && !fresh.includes("<h2>Needs you"), "an empty Hub");
+    const tour = readFileSync(join(ROOT, "loki-ts/src/ship/tour.ts"), "utf8");
+    const hold = tour.match(/tell\("held", "([^"]+)"/)?.[1];
+    ok0(!!hold && fresh.includes(hold) && fresh.includes("Simulated results only.") &&
+      fresh.includes("<summary>Try the sample</summary>") && fresh.includes("<summary>Inspect the staging hold</summary>") &&
+      fresh.includes("loki tour --delivery") && fresh.includes('href="#repo/acme%2Fapi">Open acme/api</a>'), "offline sample and repository link");
+    ok0(tour.includes("events.push({ ...event, sample: true })") && tour.includes('console.log("Sample: " + event.words)'), "sample output is marked");
+    ok0(view(0, []).includes('href="#repos">Choose a repository</a>') && !view(3).includes("Try the sample"), "first use only");
     // words with no repository chosen start a new app, so an example about a repository needs one
     ok0(tries(view(0, [])) === 1 && !view(0, []).includes("Explain this repository"), "an example about a repository on a Hub that has none");
     const used = view(3);

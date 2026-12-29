@@ -37,7 +37,7 @@ import { proofOnPrOn, publishProof } from "../util/receipt_surface.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
 import { flakeAdd, flakeLine, type FlakeRow, flakeSeen, jestOtherOrder } from "./verify_pr_history.ts";
 import { serviceNotes, type ServiceSpec, servicesOf, type Started, startServices, stopServices, systemPackagesOf } from "./verify_pr_services.ts";
-import { attestedWorkflow, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { pubFor } from "../util/receipt_signer.ts";
+import { attestedWorkflow, queueJob, runAttest } from "../features/pr_statement.ts"; import { openOnPullRequest, type OpenOnPr, trustedKeysFrom } from "../util/receipt_record.ts"; import { pubFor } from "../util/receipt_signer.ts";
 
 /** Reads `path` and applies `test` to its text; an unreadable file counts as a hit (fail closed). */
 function textMatchesOrUnreadable(path: string, test: (txt: string) => boolean): boolean {
@@ -260,9 +260,16 @@ export interface LabelV2Reading {
   order: "measured" | "not measured";
   reasons: string[];
 }
+type CaseState = "pass" | "fail" | "missing" | "skipped" | "incomplete" | "unknown" | "load_error";
+type IssueExample = { check: number; example: string; base: CaseState; head: CaseState; merge: CaseState | "not_run" | "same_as_head" };
+const OBSTACLES = ["timeout", "runner_error", "image", "dependencies", "review_unavailable", "review_open", "revision_unavailable", "revision_changed"] as const;
 export interface VerifyPrResult {
+  /** Observations only. Check numbers are one-based. An example ID fingerprints the full runner identity within that check. */
+  issue_examples?: { rows: IssueExample[]; truncated: boolean };
   /** A structured observation, never inferred from test names, errors or the runner's prose. */
-  obstacle?: "timeout" | "runner_error" | "image" | "dependencies" | "review_unavailable" | "review_open" | "revision_unavailable" | "revision_changed";
+  obstacle?: typeof OBSTACLES[number];
+  /** A report job needs the limitation, never the paths or diff of a protected change. */
+  protected_changes?: true;
   label_v2?: LabelV2Reading;
   /** VERIFIED: a check from a trusted linked issue failed on base and passed on head, with tests the pull request did not write or change. TESTED: no such check, and the pull request's own tests failed on base and passed on head (not independent proof). Neither is given while Loki's own review of the pull request has a finding open. */
   verdict: Verified | "TESTED" | "NOT PROVEN";
@@ -313,20 +320,61 @@ export interface VerifyPrResult {
   /** NOT PROVEN only: the pull request's tests pass here and fail on the base commit only because the code they test is new there. */
   onlyNew?: true;
   image?: string;
+  runner?: VprKind;
   /** Seconds per step: checkout, image, install, base, head, suites, total. */
   durations?: Record<string, number>;
 }
 /** The checks the result was judged by pass on the change: VERIFIED or TESTED. Read here, by the module that makes the result. */
 export const passedChecks = (r: VerifyPrResult): boolean => r.verdict === "VERIFIED" || r.verdict === "TESTED";
 
+/** Keep the comparison separate from the proof. No test names, commands or error text go into these rows.
+ * The merge reader retains just the selected keys, never entire reports. */
+function compareExamples(out: NonNullable<VerifyPrResult["issue_examples"]>, check: number, base: SandboxResult, head: SandboxResult, same: boolean) {
+  const read = (r: SandboxResult) => r.status === "COMPLETED" && r.exit_code !== null ? parseReport(r.report, r.reportRoot, r.exit_code === 0) : null;
+  const before = read(base), after = read(head);
+  const state = (report: ParsedReport | null, key: string, minimum = 1): CaseState => {
+    if (!report) return "unknown";
+    const row = report.cases.get(key);
+    if (row?.failed) return "fail";
+    if (report.failures.some(f => f.load && f.key === key)) return "load_error";
+    if (!row) return "missing";
+    if (!row.passed) return "skipped";
+    return row.passed < Math.max(minimum, row.seen) ? "incomplete" : "pass";
+  };
+  const selected = new Map<string, { row: IssueExample; minimum: number }>();
+  const add = (key: string) => {
+    if (selected.has(key)) return;
+    if (out.rows.length >= 64) { out.truncated = true; return; }
+    const count = before?.cases.get(key)?.seen ?? 1;
+    const row: IssueExample = { check, example: createHash("sha256").update(key).digest("hex").slice(0, 24),
+      base: state(before, key), head: state(after, key, count), merge: same ? "same_as_head" : "not_run" };
+    selected.set(key, { row, minimum: Math.max(count, after?.cases.get(key)?.seen ?? 1) });
+    out.rows.push(row);
+  };
+  for (const report of [before, after]) report?.failures.forEach(f => add(f.key));
+  for (const report of [before, after]) report?.cases.forEach((_, key) => add(key));
+  return (report: ParsedReport | null) => {
+    for (const [key, { row, minimum }] of selected) row.merge = state(report, key, minimum);
+  };
+}
+
 /** Advisory routing for agents. Only the verifier sets the verdict and the existing failed flag identifies regressions. */
 export function prDecision(r: VerifyPrResult) {
+  // Correlate the same observation across transports. This reference is neither a signature nor an authorization.
+  const pins = { head: r.head, base: r.base, target: r.merge?.target ?? null };
+  const route = prRoute(r);
+  const facts = [1, r.pr.host ?? GITHUB, r.pr.repo.toLowerCase(), r.pr.number, pins, r.merge?.state, r.merge?.tree,
+    r.verdict, r.source, readProof(r), route];
+  const evidence_ref = "sha256:" + createHash("sha256").update(JSON.stringify(facts)).digest("hex");
+  return { version: 1 as const, ...pins, evidence_ref, ...route, merge_authorized: false as const };
+}
+
+export function prRoute(r: VerifyPrResult) {
   const route = (outcome: "verified" | "failed" | "unproven" | "blocked" | "stalled" | "stale", basis: string, follow_up: string) =>
-    ({ outcome, basis, follow_up, merge_authorized: false as const });
+    ({ outcome, basis, follow_up });
   if (r.obstacle === "revision_unavailable") return route("blocked", "revision_unavailable", "restore_repository_access");
   if (r.voided !== undefined || r.obstacle === "revision_changed") return route("stale", "revision_changed", "refresh_revisions");
   if (r.limit !== undefined) return route("unproven", "target_not_confirmed", "confirm_default_branch");
-  if (r.verdict === "VERIFIED") return route("verified", "independent_check", "check_delivery_policy");
   if (r.failed) return route("failed", "regression_or_removed_suite", "repair_and_recheck");
   if (r.obstacle === "review_open") return route("unproven", "review_open", "resolve_review_findings");
   if (r.obstacle === "review_unavailable") return route("blocked", "review_unavailable", "restore_review_access");
@@ -337,8 +385,9 @@ export function prDecision(r: VerifyPrResult) {
   if (r.blocked) return route("blocked", "verification_unavailable", "check_environment");
   if (r.merge?.state === "conflict") return route("unproven", "merge_conflict", "resolve_conflicts");
   if (r.merge?.state === "unknown") return route("blocked", "merge_unavailable", "check_merge_environment");
-  if (r.protected?.length) return route("unproven", "protected_changes", "review_test_configuration");
+  if (r.protected?.length || r.protected_changes) return route("unproven", "protected_changes", "review_test_configuration");
   if (r.suiteUnjudged) return route("unproven", "suite_unjudged", "check_suite");
+  if (r.verdict === "VERIFIED") return route("verified", "independent_check", "check_delivery_policy");
   if (r.verdict === "TESTED") return route("unproven", "author_tests_only", "seek_independent_check");
   if (r.noProof) return route("unproven", "no_runnable_proof", "seek_independent_check");
   return route("unproven", "insufficient_evidence", "inspect_check_results");
@@ -1494,6 +1543,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     const im = timed("image_s", () => deps.image(co.headDir, co.changed, why === null ? { checks: res.checks, baseDir: co.baseDir } : undefined));
     if ("blocked" in im) return { ...np(`sandbox blocked: ${im.blocked}`), obstacle: "image", blocked: true };
     res.image = im.image;
+    if (im.kind) res.runner = im.kind;
     const out: Prep = { image: im.image, kind: im.kind };
     // For an issue's check the check says which folder's dependencies it needs, never the files the pull request happens to touch.
     const wanted = why === null ? res.checks.flatMap((c) => checkFiles(c, co.baseDir)) : [], forInstall = why === null && im.kind === "python" ? wanted : [...new Set([...wanted, ...co.changed, ...fenced])];
@@ -1691,7 +1741,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     return null;
   };
 
-  type CheckedCommand = { cmd: string; required?: RequiredCases };
+  type CheckedCommand = { cmd: string; required?: RequiredCases; observed?: (report: ParsedReport | null) => void };
   /** The same commands on the merge result: null when they pass there too, or when the merge result is the head's own tree. `reverted`: files taken from the
    *  base commit, as in the head run. A failure names its tests; it says nothing about who caused it, so it is never a red check. */
   const mergeCheck = (prep: Prep, cmds: readonly CheckedCommand[], reverted: readonly string[], unjudged?: string[]): VerifyPrResult | null => {
@@ -1702,10 +1752,14 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     deps.checkpoint?.("checking");
     const got = timed("install_s", () => deps.install(dir, "head", [...new Set([...mine, ...fenced])], prep.kind, prep.image, workDir, co.baseDir));
     if ("blocked" in got) return { ...np(`sandbox blocked on the merge result: ${got.blocked}`), obstacle: got.timedOut ? "timeout" : "dependencies", blocked: true };
-    for (const { cmd, required } of cmds) {
+    for (const { cmd, required, observed } of cmds) {
       const r = timed("merge_s", () => box(dir, cmd, { image: prep.image, deps: got.deps }));
-      if (r.status === "BLOCKED") return { ...np(`sandbox blocked on the merge result: ${r.detail ?? "unavailable"}`), blocked: true };
+      if (r.status === "BLOCKED") {
+        observed?.(null);
+        return { ...np(`sandbox blocked on the merge result: ${r.detail ?? "unavailable"}`), blocked: true };
+      }
       const report = parseReport(r.report, dir, r.exit_code === 0);
+      observed?.(r.status === "COMPLETED" && r.exit_code !== null ? report : null);
       if (r.status === "COMPLETED" && r.exit_code === 0 && report?.passed.size && !report.failures.length) {
         const missing = required ? missingCases(required, report) : [];
         if (missing.length) return np(`${lead} ${few(missing.map(testCode))} did not run and pass on ${where}`);
@@ -1774,6 +1828,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
 
   /** The pull request's own tests as the proof. Never VERIFIED. `first` is the first reason: why no independent check counts. `ran` says a check from the issue ran, so having no own test to run is not "nothing to run". */
   const ownTestsPath = (first: string, ran = false): VerifyPrResult => {
+    delete res.issue_examples; // The check indices below belong to the pull request now.
     if (!meta.files) res.notes.push("the pull request's own file list could not be read, so its files were taken from the diff against the base commit");
     const own = ownTestGroups(co.baseDir, co.headDir, mine);
     res.checks = own.groups.map((g) => g.cmd);
@@ -1943,9 +1998,11 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   if (tests.length > 0) res.notes.push(`the linked issue's check ran on the pull request with the test-side files it changes set back to the base commit: ${few(tests)}`);
   if (depFiles.length > 0) res.notes.push(`the linked issue's check ran on the pull request with the base commit's dependencies and package manifests, because the pull request changes ${few(depFiles)}`);
   if (old.length > 0) res.notes.push(`the pull request's branch is behind its base commit, so the linked issue's check took the base commit's version of ${few(old)}`);
-  const proofs: { check: string; rows: BaseFailure[]; required: RequiredCases }[] = [];
+  const proofs: { check: string; rows: BaseFailure[]; required: RequiredCases; observed: ReturnType<typeof compareExamples> }[] = [];
+  res.issue_examples = { rows: [], truncated: false };
   for (const c of res.checks) {
     const cmd = reported.get(c)!.run, base = timed("base_s", () => box(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => box(checkHead, cmd, { image: prep.image, deps: prep.base }));
+    const observed = compareExamples(res.issue_examples, proofs.length + 1, base, head, merged.state === "same");
     const lh = loadHit(booted.has(c), head, kept);
     if (lh.stop) return np(lh.stop);
     const red = base.status === "COMPLETED" && base.exit_code !== 0 && head.status === "COMPLETED" && head.exit_code === 0;
@@ -1965,9 +2022,9 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
     if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
     if (!shown.stands) return ownTestsPath(`no independent check: ${shown.why}`, true);
-    proofs.push({ check: c, rows, required: o.required });
+    proofs.push({ check: c, rows, required: o.required, observed });
   }
-  const sr = runSuites(prep) ?? mergeCheck(prep, proofs.map(({ check, required }) => ({ cmd: reported.get(check)!.cmd, required })), ours(reverted));
+  const sr = runSuites(prep) ?? mergeCheck(prep, proofs.map(({ check, required, observed }) => ({ cmd: reported.get(check)!.cmd, required, observed })), ours(reverted));
   if (sr) return sr;
   const intended = intendedChange(prep);
   if (intended) return ownTestsPath(`no independent check: ${intended}`, true);
@@ -2008,10 +2065,10 @@ export const exitCodeFor = (res: VerifyPrResult): number =>
     res.blocked ? PR_EXIT.blocked : res.noProof ? PR_EXIT.no_proof : PR_EXIT.not_proven;
 
 /** The "Loki verify" check run for a result, written for a person: the result first, what ran, base against head, why, and how to make it provable. success only for VERIFIED on the default branch; neutral for VERIFIED on another one, TESTED, no proof and blocked; failure only when a test that passed on the base commit fails on the pull request, or it removed the package's test script (result.failed); other NOT PROVEN is neutral. A result for another commit than `headSha` is neutral and says so. */
-/** What a program reads from a check run: GitHub stores `external_id` and gives it back, and people never see it. QUEUE is the merge queue's neutral answer (QUEUE_SCRIPT). */
+/** What a program reads from a check run: GitHub stores `external_id` and gives it back, and people never see it. QUEUE identifies older queue responses. */
 export type CheckKind = "VERIFIED" | "TESTED" | "FAILED" | "NOT_PROVEN" | "NO_PROOF" | "BLOCKED" | "QUEUE" | "OTHER_COMMIT";
 const externalId = (k: CheckKind): string => `loki-verify/1 ${k}`;
-export interface CheckRun { name: "Loki verify"; head_sha: string; external_id: string; status: "completed"; conclusion: "success" | "neutral" | "failure"; output: { title: string; summary: string } }
+export interface CheckRun { name: "Loki verify"; head_sha: string; external_id: string; status: "completed"; conclusion: "success" | "neutral" | "failure"; output: { title: string; summary: string; text?: string } }
 export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
   const sha = headSha ?? res.head ?? "", short = (s: string | null): string => (s ? s.slice(0, 7) : "unknown");
   if (headSha && res.head !== null && res.head !== headSha) return { name: "Loki verify", head_sha: sha, external_id: externalId("OTHER_COMMIT"), status: "completed", conclusion: "neutral", output: { title: "No result for this commit", summary: `The result Loki received is for commit ${short(res.head)}, not ${short(headSha)}, so it says nothing about this commit. Re-run the check.` } };
@@ -2043,13 +2100,14 @@ export function checkRunFor(res: VerifyPrResult, headSha?: string): CheckRun {
     ...(kind === "VERIFIED" || kind === "TESTED" ? ["", "**What this does not show**", "", NOT_SHOWN_TEXT] : []),
     ...(res.notes.length ? ["", "**Notes**", "", ...res.notes.slice(0, 12).map((n) => `- ${line(n, 1500)}`)] : []),
     ...how].join("\n");
-  return { name: "Loki verify", head_sha: sha, external_id: externalId(kind === "NOT PROVEN" ? (res.failed === true ? "FAILED" : "NOT_PROVEN") : kind === "NO PROOF" ? "NO_PROOF" : kind), status: "completed", conclusion, output: { title, summary: summary.slice(0, 60000) } };
+  return { name: "Loki verify", head_sha: sha, external_id: externalId(kind === "NOT PROVEN" ? (res.failed === true ? "FAILED" : "NOT_PROVEN") : kind === "NO PROOF" ? "NO_PROOF" : kind), status: "completed", conclusion, output: { title, summary: summary.slice(0, 60000), text: JSON.stringify(prDecision(res)) } };
 }
 
 /** A result file read back as data (the report job of the GitHub workflow reads the verify job's artifact): the fields a check run uses, checked for type and shape; null when it is not a verify-pr result. */
 export function readResultFile(text: string): VerifyPrResult | null {
   let j: Record<string, unknown>;
   try { j = JSON.parse(text) as Record<string, unknown>; } catch { return null; }
+  if (!j || typeof j !== "object") return null;
   const pr = j["pr"] as { repo?: unknown; number?: unknown; host?: unknown } | undefined, sha = (v: unknown): string | null => (typeof v === "string" && /^[0-9a-f]{40,64}$/.test(v) ? v : null);
   const strs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").slice(0, 50) : []);
   if (!["VERIFIED", "TESTED", "NOT PROVEN"].includes(j["verdict"] as string) || !pr || typeof pr.repo !== "string" || !/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/.test(pr.repo) || !Number.isInteger(pr.number) || (pr.number as number) < 1) return null;
@@ -2060,10 +2118,32 @@ export function readResultFile(text: string): VerifyPrResult | null {
   const firstError = typeof j["firstError"] === "string" ? cleanLine(j["firstError"]) : "", firstErrorTest = firstError && typeof j["firstErrorTest"] === "string" ? testName(j["firstErrorTest"]) : "";
   const nameOr = (v: unknown): string => (firstError && typeof v === "string" && /^[\w@./+-]{1,200}$/.test(v) ? v : ""), notInstalled = nameOr(j["notInstalled"]), removedName = nameOr(j["removedName"]);
   const proof = readProof(j), verdict = label(j["verdict"] as "VERIFIED" | "TESTED" | "NOT PROVEN", partsOf([j]), "NOT PROVEN");
-  return { verdict, ...(proof ? { proof } : {}), reasons: verdict === j["verdict"] ? strs(j["reasons"]) : [`the result says VERIFIED, and ${notCounted(j) ?? "it is not counted"}`], pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
+  const result: VerifyPrResult = { verdict, ...(proof ? { proof } : {}), reasons: verdict === j["verdict"] ? strs(j["reasons"]) : [`the result says VERIFIED, and ${notCounted(j) ?? "it is not counted"}`], pr: { repo: pr.repo, number: pr.number as number, ...(pr.host === undefined || pr.host === GITHUB ? {} : { host: pr.host as string }) }, base: sha(j["base"]), head: sha(j["head"]), checks: strs(j["checks"]), criteria: Number.isInteger(j["criteria"]) ? (j["criteria"] as number) : 0,
     blocked: j["blocked"] === true, noProof: j["noProof"] === true, ...(j["failed"] === true ? { failed: true as const } : {}), ...(j["suiteUnjudged"] === true ? { suiteUnjudged: true as const } : {}), ...(j["onlyNew"] === true ? { onlyNew: true as const } : {}), ...(firstError ? { firstError } : {}), ...(firstErrorTest ? { firstErrorTest } : {}), ...(notInstalled ? { notInstalled } : {}), ...(removedName ? { removedName } : {}), issues, notes: strs(j["notes"]), limit: j["limit"] === undefined ? undefined : String(j["limit"]).slice(0, 300), source: j["source"] === "pr-tests" ? "pr-tests" : j["source"] === "issue" ? "issue" : undefined,
     suggestedCheck: typeof j["suggestedCheck"] === "string" ? j["suggestedCheck"].slice(0, 500) : undefined,
     suggestedTest: (() => { const t = j["suggestedTest"] as { path?: unknown; content?: unknown } | undefined; return t && typeof t.path === "string" && typeof t.content === "string" && PASTE_PATH.test(t.path) && Buffer.byteLength(t.content) <= FENCE_FILE_BYTES ? { path: t.path, content: t.content } : undefined; })(), image: typeof j["image"] === "string" ? j["image"].slice(0, 200) : undefined, durations };
+  const merge = j["merge"] as Record<string, unknown> | undefined;
+  if (merge !== undefined) {
+    const state = merge?.["state"], head = sha(merge?.["head"]), target = sha(merge?.["target"]), tree = sha(merge?.["tree"]);
+    if (!head || head !== result.head || !target || (state !== "same" && state !== "clean" && state !== "unknown" && state !== "conflict") ||
+        (state === "clean" && !tree)) return null;
+    result.merge = { state, head, target, ...(tree ? { tree } : {}) };
+  }
+  result.obstacle = OBSTACLES.find(x => x === j["obstacle"]);
+  if (j["voided"] !== undefined) result.voided = "The original result was withdrawn.";
+  if (Array.isArray(j["protected"]) && j["protected"].length) result.protected_changes = true;
+  // Older records either omit the decision or contain exactly the original four routing fields.
+  const claimed = j["decision"] as Record<string, unknown> | undefined;
+  if (verdict !== "NOT PROVEN" && j["obstacle"] !== undefined) return null;
+  if (claimed !== undefined) {
+    if (!claimed || typeof claimed !== "object" || Array.isArray(claimed)) return null;
+    const expected = claimed["version"] === undefined ? { ...prRoute(result), merge_authorized: false } : prDecision(result);
+    if (Object.keys(claimed).length !== Object.keys(expected).length ||
+        Object.entries(expected).some(([key, value]) => claimed[key] !== value)) return null;
+    if (verdict === "VERIFIED" && (result.voided || result.blocked || result.failed || result.noProof || result.protected_changes ||
+        result.suiteUnjudged || result.source !== "issue" || !result.base || !result.merge || !["same", "clean"].includes(result.merge.state))) return null;
+  }
+  return result;
 }
 
 /** Posts the check run with gh. A pull request from a fork gets a read-only token, so a refused post is a warning, never a failed job. */
@@ -2083,12 +2163,7 @@ function runnerLabels(v: string): string[] | null {
   const l = v.split(",").map((x) => x.trim());
   return l.length <= 10 && l.every((x) => /^[A-Za-z0-9][\w.-]{0,99}$/.test(x)) ? l : null;
 }
-/** The step of the `queue` job, in both generated files and in .github/workflows/loki-verify-pr.yml (keep the three equal): it posts the neutral "Loki verify" check on a merge queue's commit. Values come in through env, never inside the script. */
-const QUEUE_SCRIPT = `          case "$HEAD_SHA" in ''|*[!0-9a-f]*) echo "::error::The merge queue gave no commit to answer for."; exit 1 ;; esac
-          gh api -X POST "repos/$REPO/check-runs" -f name='Loki verify' -f head_sha="$HEAD_SHA" -f external_id='loki-verify/1 QUEUE' -f status=completed -f conclusion=neutral \\
-            -f 'output[title]=Checked on the pull request before it entered the queue' \\
-            -f "output[summary]=Loki did not run again on the queue's merge commit. The result on the pull request is the one that counts."`;
-/** The workflow `loki verify-pr init` writes, pinned to this release. For github.com: about ten lines that call the reusable workflow, unless `runsOn` is given (comma-separated runner labels): then the self-contained file below, which uses no action and no reusable workflow, for an organization that allows only its own. For any other `host` (a GitHub Enterprise Server, which cannot call it and has no GitHub-hosted runners and no v4 artifacts): the same two jobs in one self-contained file, for `runsOn` (default self-hosted). `requireVerified` turns that setting on in either file. */
+/** Only PR events use the reusable workflow, whose legacy queue job answers neutral. */
 export function initWorkflow(version: string, o: { host?: string; runsOn?: string; requireVerified?: boolean; attest?: boolean } = {}): string {
   if (o.attest === true) return attestedWorkflow(version, BUN_VERSION, o.requireVerified === true);
   const host = o.host === undefined ? GITHUB : cleanHost(o.host);
@@ -2103,15 +2178,16 @@ on:
   merge_group: # a merge queue waits for the required check on its own commit; the queue job answers it
 jobs:
   loki:
+    if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
     uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v${version}
-${o.requireVerified ? "    with: { require-verified: true }\n" : ""}`;
+${o.requireVerified ? "    with: { require-verified: true }\n" : ""}${queueJob(version, BUN_VERSION)}`;
 }
 /** A branch name that can stand in a link (init --link, and the Hub's setup card). */
 export const isBranchName = (b: string): boolean => b !== "" && b !== "HEAD" && b.length <= 255 && !/[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|\/\/|^[-/]|\/$/.test(b);
 /** The two settings of an earlier workflow file that `init --force` carries into the new one: require-verified (true, in either file's spelling) and the runner labels of a server file. A commented line does not count. */
 export function keptSettings(old: string): { requireVerified: boolean; attest: boolean; runsOn?: string } {
-  const on = /^    runs-on:[ \t]*([^#\n]+)/m.exec(old)?.[1]?.replace(/[[\]'"\s]/g, "");
+  const on = /^    runs-on:[ \t]*([^#\n]+)/m.exec(old.split("\n  queue:")[0]!)?.[1]?.replace(/[[\]'"\s]/g, "");
   return { requireVerified: /^[^#\n]*\brequire[-_]verified['"]?[ \t]*:[ \t]*['"]?true\b/im.test(old), attest: /^  pull_request_target:/m.test(old), ...(on && !/^  pull_request_target:/m.test(old) && runnerLabels(on) ? { runsOn: on } : {}) };
 }
 /** The self-contained workflow. Its steps mirror .github/workflows/loki-verify-pr.yml; keep the two in step. Every script first leaves the workspace: on a runner that is reused, another job's checkout can still lie there, and Bun and npm read config from the current folder. */
@@ -2128,7 +2204,7 @@ function serverWorkflow(version: string, host: string, runsOn: string, requireVe
   return `# Loki verify: runs this pull request's checks in a container and posts the "Loki verify" check.
 # Written by \`loki verify-pr init ${host === GITHUB ? `--runs-on ${labels.join(",")}\`` : `--host ${host}\` for a GitHub Enterprise Server`}. Uses no action and no artifact.
 # The runner needs Docker, Node 20 or later with npm, gh, git and bash, and network to the npm registry and the image registry.
-# Two jobs: the pull request's code runs only in containers, in the job whose token can only read. The job that can post
+# Three jobs: the pull request's code runs only in containers, in jobs whose tokens can only read. The job that can post
 # the check never sees that code: it checks out nothing and reads the result as data.
 name: Loki verify
 on:
@@ -2225,25 +2301,7 @@ ${install}
           loki verify-pr reseal --from "$RES" --out "$OUT" "\${FLAGS[@]}" || RC=$?
           [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$RC"
-  queue:
-    # A merge queue waits for the required check on its own commit. Nothing runs again here: this only answers, neutral, and
-    # the result on the pull request is the one that counts. It checks out nothing, installs nothing and runs no pull request code.
-    if: github.event_name == 'merge_group'
-    runs-on: ${on}
-    timeout-minutes: 5
-    permissions:
-      checks: write   # the "Loki verify" check run on the queue's commit
-    steps:
-      - name: Answer the merge queue
-        env:
-          ${token}: \${{ github.token }}
-          REPO: \${{ github.repository }}
-          HEAD_SHA: \${{ github.event.merge_group.head_sha }}
-        run: |
-          set -uo pipefail
-          export GH_HOST="\${GITHUB_SERVER_URL#https://}"
-${QUEUE_SCRIPT}
-`;
+${queueJob(version, BUN_VERSION, on, token)}`;
 }
 const CALLER = ".github/workflows/loki-verify.yml";
 /** The line that points a check's summary at the workflow run's files (loki-verify-pr.yml uploads them as the loki-proof artifact); "" for anything but an https address. */
@@ -2627,6 +2685,67 @@ async function runPinned(args: readonly string[], inject: Partial<VerifyPrDeps>,
   return exitCodeFor(result);
 }
 
+/** Only a complete chain of two-parent merges back to the event base identifies every member.
+ * Squashed, ambiguous or stale groups cannot borrow evidence from individual PRs. */
+export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pick<VerifyPrDeps, "env" | "out" | "err">,
+  api = (path: string, query: string) => JSON.parse(sh(["api", path, "--jq", query], deps.env, host)), judge = judgeOnce): Promise<number> {
+  const { env, out, err } = deps;
+  const reject = (why: string) => (err(`loki verify-pr merge-group: ${why}\n`), 1);
+  try {
+    const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"));
+    const repo = env.GITHUB_REPOSITORY, g = event.merge_group;
+    if (env.GITHUB_EVENT_NAME !== "merge_group" || event.action !== "checks_requested" || !repo || event.repository?.full_name !== repo ||
+        parsePrRef(`${repo}#1`, host)?.repo !== repo || !pinnedCommit(g?.head_sha) || !pinnedCommit(g.base_sha) || g.head_sha === g.base_sha ||
+        typeof event.repository.default_branch !== "string" || !isBranchName(event.repository.default_branch) ||
+        g.head_sha !== env.GITHUB_SHA || g.head_ref !== env.GITHUB_REF || !g.head_ref.startsWith(`refs/heads/gh-readonly-queue/${event.repository.default_branch}/`) ||
+        g.base_ref !== `refs/heads/${event.repository.default_branch}`) return reject("invalid queue event");
+    const head: string = g.head_sha, base: string = g.base_sha;
+    const tip = (ref: string) => api(`repos/${repo}/git/ref/${ref.slice(5).split("/").map(encodeURIComponent).join("/")}`, ".object");
+    const current = () => tip(g.head_ref)?.sha === head && tip(g.base_ref)?.sha === base;
+    if (!current()) return reject("queue or base moved");
+    const members = new Map<number, string>();
+    for (let sha = head; sha !== base;) {
+      const parents = api(`repos/${repo}/git/commits/${sha}`, "[.parents[].sha]");
+      if (!Array.isArray(parents) || parents.length !== 2 || !parents.every(pinnedCommit) || members.size >= 100) return reject("unknown merge parents");
+      const previous = parents[0]!, member = parents[1]!;
+      const pulls = api(`repos/${repo}/commits/${member}/pulls?per_page=100`, "[.[] | {number, state, head:.head.sha, base:.base.ref}]");
+      if (!Array.isArray(pulls) || pulls.length >= 100) return reject("unknown queue member");
+      const open = pulls.filter(p => p.state === "open"), [pr] = open;
+      if (open.length !== 1 || pr.head !== member || `refs/heads/${pr.base}` !== g.base_ref ||
+          !Number.isSafeInteger(pr.number) || pr.number <= 0 || members.has(pr.number)) return reject("ambiguous queue member");
+      members.set(pr.number, member);
+      sha = previous;
+    }
+    const group = [...members].reverse().map(([number, revision]) => {
+      const ref = parsePrRef(`${repo}#${number}`, host)!;
+      const d = realDeps(ref, { ...deps, outDir: "" }, deps);
+      const meta = d.prMeta(ref);
+      if (meta.headSha !== revision || meta.baseSha !== base || meta.targetSha !== base || meta.sideBase !== undefined ||
+          meta.mergedOnto !== undefined || !meta.change) throw new Error("unconfirmed member");
+      const live = () => {
+        const p = d.pinnedCurrent ? d.pinnedCurrent(ref) : pinnedCurrent(ref, env);
+        return p?.repo === repo && p.number === number && p.state === "open" && p.merged === false && p.head === revision &&
+          p.target === base && p.branch === p.defaultBranch && `refs/heads/${p.branch}` === g.base_ref;
+      };
+      return { ref, d, meta, change: meta.change, live };
+    });
+    // No member may supply another's independent check. Use the full diff, never one PR's file list.
+    const logins = group.flatMap(m => m.change.logins);
+    out(`${JSON.stringify({ repo, head, base, members: [...members].reverse() })}\n`);
+    for (const { ref, d, meta, change, live } of group) {
+      if (!live()) return reject("member moved");
+      d.prMeta = () => ({ ...meta, headSha: head, mergeBase: base, files: undefined, change: { ...change, logins } });
+      d.current = () => live() && current() ? { head, target: base } : null;
+      const result = await judge(ref, d);
+      out(`#${ref.number} on ${head}: ${result.verdict}\n`);
+      if (result.verdict !== "VERIFIED" || result.merge?.state !== "same" ||
+          pinnedSummary(resultRecord(result), exitCodeFor(result), { pr: `${repo}#${ref.number}`, host, head, base })?.verdict !== "VERIFIED")
+        return reject(`#${ref.number} lacks independent proof on the combined revision`);
+    }
+    return group.every(m => m.live()) && current() ? 0 : reject("queue revisions changed");
+  } catch { return reject("could not confirm the group or complete its checks"); }
+}
+
 export async function runVerifyPr(args: readonly string[], inject: Partial<VerifyPrDeps> = {}): Promise<number> {
   const env = inject.env ?? process.env;
   const out = inject.out ?? ((s: string) => void process.stdout.write(s));
@@ -2638,6 +2757,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (args[0] === "init") return runInit(args.slice(1), process.cwd(), out, err, env);
   const host = ghHost(env);
   if (host === null) return (err(`loki verify-pr: ${BAD_GH_HOST}\n`), 2);
+  if (args[0] === "merge-group") return args.length === 1 ? verifyGroup(host, { ...inject, env, out, err }) : 2;
   if (args.includes("--history")) {
     const h = await import("./verify_pr_history.ts");
     return h.runHistory(args, process.cwd(), host, h.productionHistoryDeps(env, host), out, err);

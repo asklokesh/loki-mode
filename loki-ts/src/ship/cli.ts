@@ -818,6 +818,7 @@ const DELIVER_HELP = `loki deliver: take the pull requests Loki opened to merged
   loki deliver on --by NAME --merge-only              Require that this repository has no deployment targets
   loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every armed merge
   loki deliver status [--json]
+  loki deliver observe BRANCH [--json]                 Read GitHub queue rules without requesting a merge
   loki deliver step [--json]                          One pass: at most one act per change
   loki deliver arm NUMBER --head SHA --by NAME [--verified-target SHA:BRANCH]
         Request a merge for this commit. The Hub also supplies the target from the reviewed receipt.
@@ -1051,6 +1052,18 @@ export async function runDeliverCli(argv: readonly string[], env: NodeJS.Process
   }
   try {
     const dir = a.get("--dir") ?? process.cwd();
+    if (verb === "observe") {
+      if (argv.length !== (a.has("--json") ? 3 : 2) || argv[0] !== "observe" || argv[1] !== a.words[1] ||
+          !a.words[1] || (argv.length === 3 && argv[2] !== "--json")) return usage("Use deliver observe BRANCH [--json].", "deliver");
+      const { safeGit } = await import("../util/safe_git.ts");
+      const { githubAdapter, observeMergeQueue } = await import("../integrations/github.ts");
+      const { STATUS_NAME } = await import("./merge_policy.ts");
+      let pinnedOrigin = "";
+      try { pinnedOrigin = safeGit(dir, ["config", "--get", "remote.origin.url"]).trim(); } catch { /* unavailable */ }
+      if (!pinnedOrigin) return answerWith(a, false, "No local GitHub origin was found.", { observation_only: true, may_merge: false, state: "unknown" });
+      const report = await observeMergeQueue(githubAdapter(), { repoDir: dir, pinnedOrigin, env, branch: a.words[1] }, STATUS_NAME);
+      return answerWith(a, report.state !== "unknown", report.say, report);
+    }
     if (verb === "status") {
       const v = await deliveryOf(dir, env);
       const say = a.has("--json") ? v.say : [v.say, ...(v.hold && !v.say.includes(v.hold.say) ? [v.hold.say] : []), `Money limit: ${v.limit_say}`, v.journeys.say, v.host.say, ...v.changes.map((c) => `  ${c.pr_url}: ${c.say}`)].join("\n");

@@ -181,7 +181,7 @@ export function targetJourneys(p: Place, t: TargetSpec, environment: Environment
   return checkJourneys(p.repoDir, { at: "live", url, target: t.name, environment, setup, rehearsal, currentDeployment,
     ...(t.journey_monitor ? { monitor: targetMonitor(p, t, environment) } : {}),
     ...(canObserveOwner(t) ? { confirmOwner: async () => !!there?.commit && currentDeployment() &&
-      await providerMatches(p, t, environment, there.commit, there.provider_id ?? there.deploy) && currentDeployment() } : {}),
+      await providerMatches(p, t, environment, there.commit, there.provider_id ?? there.deploy, there) && currentDeployment() } : {}),
     observations: observations ?? new Map(), deploy: there?.deploy, build: observations ? there?.commit : null }, p.env);
 }
 
@@ -198,7 +198,9 @@ function checksOf(repoDir: string, env: NodeJS.ProcessEnv, journeys = journeysSt
  *  first: asked before a production deploy, so an empty place and a feature that is not there yet do not hold it. */
 async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = false, watching: readonly string[] = []): Promise<AdapterResult<JourneysAsked>> {
   const p = placeOf(repoDir, env);
-  const targets = deliverState(repoDir, env).targets.flatMap((n) => p.policy.targets.find((t) => t.name === n) ?? []);
+  const names = deliverState(repoDir, env).targets;
+  const targets = names.flatMap((n) => p.policy.targets.find((t) => t.name === n) ?? []);
+  if (targets.length !== names.length) return no("A delivery target changed. Check the installed builds again.", true);
   if (!targets.length) return no("no target of delivery is in the policy file", true);
   if (watching.some(name => !targets.some(t => t.name === name && t.environments.includes("production"))))
     return no("The rollout targets changed. Review the installed builds before continuing.", true);
@@ -209,9 +211,11 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
   const checks = checksOf(repoDir, env);
   const deployments: NonNullable<JourneysAsked["deployments"]> = [];
   let unsure: string | null = null;
-  for (const t of targets) {
+  const installations = targets.map(t => {
     const where: Environment = t.environments.includes("production") ? "production" : "staging";
-    const there = thereIn(p, t, where);
+    return { t, where, there: thereIn(p, t, where) };
+  });
+  for (const { t, where, there } of installations) {
     const pending = first && !watching.includes(t.name);
     if (pending && where === "production" && (there === undefined || there.state === "empty")) continue; // the first build of this target: a person's yes decides
     const observations = new Map<string, JourneyResult>();
@@ -257,7 +261,20 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
     else if (early.length && !pending) unsure = `${early[0]!.words}: fails on ${t.name}, and it never passed on a build that is there, so Loki cannot tell whether something broke`;
     else if (answer.reasons.length > early.length) unsure = answer.reasons.find((x) => x !== NONE_CONFIRMED && !early.some((j) => x.startsWith(`${j.words}: fails`))) ?? `the journeys on ${t.name} could not all be told`;
   }
-  if (!valid.every(check => check())) return no("The customer observation changed during the watch.", true);
+  // A later sibling's probes can outlive an earlier installation. Recheck external
+  // owners before the final synchronous comparison, including targets without reports.
+  if (installations.length > 1) for (const { t, where, there } of installations) {
+    if (there?.commit && canObserveOwner(t) &&
+        !await providerMatches(p, t, where, there.commit, there.provider_id ?? there.deploy, there)) return no(OWNER_CHANGED, true);
+  }
+  const journal = readShipJournal(p.recordDir);
+  const latest = { ...p, policy: productionPolicy(repoDir), lines: journal.lines };
+  if (!journal.complete || !isDeepStrictEqual(deliverState(repoDir, env).targets, names) || !valid.every(check => check()) ||
+      installations.some(({ t, where, there }) => {
+        const spec = latest.policy.targets.find(x => x.name === t.name);
+        return !spec || yesTo(spec).setup !== yesTo(t).setup || !isDeepStrictEqual(thereIn(latest, spec, where), there);
+      }))
+    return no("The customer observation changed during the watch.", true);
   if (checksOf(repoDir, env) !== checks) return no("The confirmed journeys changed during observation. Check again.", true);
   if (failing.length) {
     for (const fail of fails) if (fail.scope)
@@ -684,7 +701,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const site = thereIn(p, t, d.environment);
       if (!site?.commit || site.state !== "live") return false;
       if (site.deploy !== d.deploy && reversal(r, d) !== "done") return false;
-      if (!await providerMatches(p, t, d.environment, site.commit, site.provider_id ?? site.deploy)) return false;
+      if (!await providerMatches(p, t, d.environment, site.commit, site.provider_id ?? site.deploy, site)) return false;
     }
     return true;
   };
@@ -1141,7 +1158,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         };
         if (!await confirmMerge()) return no(mismatch);
         if (carries(repoDir, there, commit)) {
-          if (!there?.commit || !await providerMatches(p, t, environment, there.commit, there.provider_id ?? there.deploy)) return no(OWNER_CHANGED);
+          if (!there?.commit || !await providerMatches(p, t, environment, there.commit, there.provider_id ?? there.deploy, there)) return no(OWNER_CHANGED);
           return yes({ end: "accepted" as const, say: `${commit.slice(0, 12)} is already in ${environment} of ${target}.` });
         }
         const before = NEEDS[environment];
@@ -1237,7 +1254,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         l.data["end"] === (i === rows.length - 1 ? "accepted" : "started"));
       if (!accepted) return null;
       if (canObserveOwner(t)) {
-        if (!await providerMatches(latest, t, environment, commit, current.deploy)) return null;
+        if (!await providerMatches(latest, t, environment, commit, current.provider_id ?? current.deploy, current)) return null;
         const fresh = placeOf(repoDir, env), spec = fresh.policy.targets.find(x => x.name === target);
         if (!spec || yesTo(spec).setup !== setup || !readShipJournal(record).complete ||
             thereIn(fresh, spec, environment)?.deploy !== current.deploy) return null;
@@ -1802,7 +1819,7 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
 }
 
 export interface DeliveryChangeView { auto_rehearse?: boolean; change: string; pr_url: string; title: string; state: DeliverStateName; say: string; waits: string | null; run_id: string | null; trace_id: string | null; head?: string | null; armed_head?: string | null; merge_commit?: string | null; merged_at?: string | null; live_at?: string | null; rehearsal?: boolean; steps: (DeliverStep & { can_undo: boolean })[] }
-export interface DeliveryView { hold?: DeliveryHold; unreadable?: number; repo: string; state: DeliverState; available_targets?: { name: string; target_sha256: string; rehearsal: boolean }[]; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; target_sha256?: string; rehearsal?: boolean; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; /** a journey fails on what is live: the change that says so, and the step whose undo takes it back */ failing: { change: string; pr_url: string; at: string; say: string; step: number | null }[]; can: ("on" | "off")[] }
+export interface DeliveryView { hold?: DeliveryHold; unreadable?: number; repo: string; state: DeliverState; available_targets?: { name: string; target_sha256: string; rehearsal: boolean }[]; say: string; will: string[]; still_yours: string[]; price: { per_change_usd: number | null; say: string }; limit_say: string; journeys: { confirmed: number; shown_to_fail: number; say: string; reports?: ReturnType<typeof monitorCoverage> }; host: { can_arm: boolean; say: string }; changes: DeliveryChangeView[]; batches: { target: string; commit: string; target_sha256?: string; rehearsal?: boolean; changes: string[]; /** the people whose yes counts, by name */ approvers: string[]; say: string }[]; taken_back: { change: string; pr_url: string; at: string; say: string; revert_url: string | null; /** a person said what they think of it */ answered: boolean }[]; /** a journey fails on what is live: the change that says so, and the step whose undo takes it back */ failing: { change: string; pr_url: string; at: string; say: string; step: number | null }[]; can: ("on" | "off")[] }
 /** What delivery asks of a person, read from this machine alone: no code host and no cost of past runs. */
 export type DeliveryAsks = Pick<DeliveryView, "hold" | "unreadable" | "repo" | "state" | "available_targets" | "say" | "changes" | "batches" | "taken_back" | "failing" | "can">;
 
@@ -1833,6 +1850,23 @@ async function priceOf(repoDir: string, env: NodeJS.ProcessEnv): Promise<Deliver
   return { per_change_usd: mid, say: `A change here has cost about ${money(mid)} USD in model calls: ${of}.` };
 }
 
+/** Read the same signed report as the watch without recording a sample or calling the service.
+ * A current report can describe a failure. Its presence alone says nothing about health. */
+function monitorCoverage(repoDir: string, env: NodeJS.ProcessEnv, state: DeliverState) {
+  if (!state.targets.length) return [];
+  const p = placeOf(repoDir, env);
+  return state.targets.flatMap(name => {
+    const t = p.policy.targets.find(target => target.name === name);
+    if (!t) throw new Error("Delivery targets changed.");
+    if (!t.journey_monitor) return [];
+    const environment = t.environments.includes("production") ? "production" : "staging";
+    const monitor = targetMonitor(p, t, environment);
+    const report = monitor && readJourneyReport(repoDir, monitor, env);
+    return [{ target: name, environment, observed_at: report?.pin.observed_at ?? null,
+      expires_at: report ? new Date(Date.parse(report.pin.observed_at) + t.journey_monitor.max_age_s * 1000).toISOString() : null }];
+  });
+}
+
 /** The one view the command and the Hub both show. */
 export async function deliveryOf(repoDir: string, env: NodeJS.ProcessEnv = process.env): Promise<DeliveryView> {
   const asks = deliveryAsks(repoDir, env);
@@ -1844,11 +1878,22 @@ export async function deliveryOf(repoDir: string, env: NodeJS.ProcessEnv = proce
     const can = (await h.can(pinnedOrigin, env))["armMerge"];
     host = { can_arm: can === true, say: can === true ? `${h.title ?? h.system} can be asked to merge when your rules are met.` : String(can ?? host.say) };
   } catch { /* the sentence above stands */ }
-  let journeys = { confirmed: 0, shown_to_fail: 0, say: "The journeys of this repository could not be read." };
+  let journeys: DeliveryView["journeys"] = { confirmed: 0, shown_to_fail: 0, say: "The journeys of this repository could not be read." };
   try {
     const j = journeysState(repoDir, env);
     journeys = { confirmed: j.confirmed, shown_to_fail: j.shown_to_fail, say: j.say };
   } catch { /* the sentence above stands */ }
+  try {
+    const reports = monitorCoverage(repoDir, env, state);
+    if (reports.length) {
+      journeys.reports = reports;
+      journeys.say += " " + reports.map(r => r.observed_at
+        ? `${r.target} (${r.environment}) received a signed customer report at ${r.observed_at}, valid until ${r.expires_at}.`
+        : `${r.target} (${r.environment}) has no current signed report for this installation. Customer outcomes are unknown. Automatic rollback needs fresh evidence.`).join(" ");
+    }
+  } catch {
+    journeys.say += " Customer reporting coverage could not be confirmed. Check the current installation and refresh.";
+  }
   return {
     ...asks,
     will: [...WILL],

@@ -65,7 +65,9 @@ export function provenanceRoot(dir: string, type: string): string {
 
 export interface DeployRequest {
   /** Installation to replace. A guarded provider must compare both values at the write. */
-  expectedDeployment?: { commit: string; deploy: string };
+  expectedDeployment?: { commit: string; deploy: string; template_sha256?: string };
+  /** Admitted template of the installation being checked by owns. */
+  template_sha256?: string;
   rehearsalGuard?: () => boolean; // recheck the local owner after any simulated provider delay
   id: string; // the deploy's own id, so a watched pipeline run can be told from any other
   repoDir: string;
@@ -78,6 +80,8 @@ export interface DeployRequest {
   options?: DeployOpts; // the flags of `loki deploy --execute`, for the provider that runs a host's command line tool
 }
 export interface DeployResult {
+  /** Fingerprint of the admitted Pod template, never its contents. */
+  template_sha256?: string;
   ok: boolean;
   ref: string | null; // what the provider calls this deploy
   url: string | null;

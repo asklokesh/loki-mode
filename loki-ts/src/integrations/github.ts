@@ -45,6 +45,27 @@ const REPLY = "mutation($thread:ID!,$body:String!){addPullRequestReviewThreadRep
 const RESOLVE = "mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){clientMutationId}}";
 const text = (v: unknown, n: number): string => (typeof v === "string" ? v.slice(0, n) : "");
 
+/** Ruleset observation is deliberately weaker than approval. It never reads a
+ * PR verdict, signs policy, enqueues a change or sets a status. */
+export async function observeMergeQueue(host: Pick<SourceControlAdapter, "branchRules">, ask: HostAsk & { branch: string }, context: string) {
+  const read = await host.branchRules(ask);
+  const base = { observation_only: true, may_merge: false };
+  if (!read.ok || read.value.merge_queue === undefined)
+    return { ...base, state: "unknown", say: "GitHub did not confirm the branch rules. Check repository access and the branch name." };
+  const r = read.value;
+  const pins = r.status_sources?.filter(s => s.context.toLowerCase() === context.toLowerCase()) ?? [];
+  const app = pins[0]?.integration_id;
+  const facts = { ...base, branch: r.branch, queue_required: r.merge_queue, required_checks: r.required_statuses.length,
+    required_reviews: r.required_reviews, app_id: app && pins.every(p => p.integration_id === app) ? app : null };
+  const report = (state: string, say: string) => ({ ...facts, state, say });
+  if (!r.merge_queue) return report("no_queue", "No merge queue rule was found for this branch.");
+  if (!r.pull_request) return report("missing_rule", "No pull request rule was confirmed.");
+  if (r.required_reviews || r.review_gate) return report("review_required", "Branch rules require review. Keep the host review gate in place.");
+  if (r.unexamined_rules) return report("unknown", "Review additional GitHub rules before planning queue admission.");
+  if (!r.required_statuses.includes(context) || !facts.app_id) return report("missing_check", "Check the required Loki status and its GitHub App source.");
+  return report("queue_configured", "Queue and check rules found. Confirm the trusted App, pull request and combined revision separately. No merge requested.");
+}
+
 /** scriptPath: the push script (tests inject a stub). gh: the one gh runner (tests inject a stub). Failures are final for the call (the script's own exit
  *  reason); a caller that wants retries spools them. The three calls that exist are the push child's, unchanged and made async; the others use gh with a fixed argv. */
 export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): SourceControlAdapter {
@@ -247,10 +268,16 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       if (!Array.isArray(rules.json) || rules.json.length >= 30 || typeof allow !== "boolean") return unsure("the rules of this branch could not be read in full");
       const statuses = new Set<string>(), strict = new Set<string>();
       const sources: { context: string; integration_id: number | null }[] = [];
-      let pull = false, reviews = 0;
-      for (const x of rules.json as ({ type?: unknown; parameters?: { required_status_checks?: unknown; strict_required_status_checks_policy?: unknown; required_approving_review_count?: unknown } } | null)[]) {
+      let pull = false, reviews = 0, queue = false, gate = false, other = false;
+      for (const x of rules.json as ({ type?: unknown; parameters?: { required_status_checks?: unknown; strict_required_status_checks_policy?: unknown; required_approving_review_count?: unknown; require_code_owner_review?: unknown; require_last_push_approval?: unknown; required_reviewers?: unknown } } | null)[]) {
         if (!x || typeof x.type !== "string" || !x.type) return unsure("GitHub returned an unreadable branch rule");
+        if (x.type === "merge_queue") queue = true;
+        else if (x.type !== "pull_request" && x.type !== "required_status_checks") other = true;
         if (x?.type === "pull_request") {
+          const p = x.parameters;
+          if (p?.require_code_owner_review || p?.require_last_push_approval || (Array.isArray(p?.required_reviewers) && p.required_reviewers.length)) gate = true;
+          if (typeof p?.require_code_owner_review !== "boolean" || typeof p?.require_last_push_approval !== "boolean" ||
+              (p.required_reviewers !== undefined && !Array.isArray(p.required_reviewers))) other = true;
           pull = true;
           const n = x.parameters?.required_approving_review_count;
           if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) return unsure("GitHub returned an unknown number of required reviews");
@@ -266,7 +293,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
           if (fresh === true) strict.add(c.context);
         }
       }
-      return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], strict_statuses: [...strict], status_sources: sources, pull_request: pull, required_reviews: reviews, auto_merge: allow } };
+      return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], strict_statuses: [...strict], status_sources: sources, pull_request: pull, required_reviews: reviews, auto_merge: allow, merge_queue: queue, review_gate: gate, unexamined_rules: other } };
     },
     /** GitHub's own auto-merge, held to the head that was read. Never --admin, never a force flag, never a merge without --auto. */
     async armMerge(a) {

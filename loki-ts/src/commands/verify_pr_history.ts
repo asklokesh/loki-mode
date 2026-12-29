@@ -14,7 +14,7 @@ import { originRepo } from "../integrations/delivery.ts";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { byOthers } from "../util/pr_lessons.ts";
-import { ghText, parsePrRef, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
+import { ghText, parsePrRef, prRoute, type PrRef, type VerifyPrResult, type VprKind } from "./verify_pr.ts";
 
 /** The time one pull request takes: the mean of R1 (#870, 40 public pull requests, 2026-12-25, 13.92.1; median 107 seconds, longest stopped at 5400). The mean, because
  *  it is multiplied into a total and a few long ones hold most of the time. A repository that has been replayed before uses its own mean instead. */
@@ -28,6 +28,8 @@ export interface HistoryJob { schema: "loki.verify-pr-history/1"; repo: string; 
 export type HistoryLabel = "VERIFIED" | "TESTED" | "NOT PROVEN" | "FAILED" | "BLOCKED";
 export interface HistoryRow { number: number; label: HistoryLabel; no_proof: boolean; reason: string; seconds: number; label_definition_version: number; result: VerifyPrResult }
 export interface HistorySummary {
+  pending: number;
+  by_runner: { runner: VprKind | "unknown"; attempted: number; blocked: number; no_proof: number; by_basis: Record<string, number> }[];
   repo: string; asked: number; not_judged: { count: number; prs: number[] }; judged: number; blocked: number; reverted: number; counts: Record<HistoryLabel, number>;
   wrong_holds: { count: number; of: number; prs: number[] }; not_proven: { count: number; of: number; nothing_to_run: number };
 }
@@ -37,7 +39,7 @@ const writeWhole = (file: string, text: string): void => { writeFileSync(`${file
 const readJson = <T>(file: string): T | null => { try { return JSON.parse(readFileSync(file, "utf8")) as T; } catch { return null; } };
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const words = (seconds: number): string => (seconds < 90 ? `${Math.round(seconds)} seconds` : seconds < 5400 ? `${Math.round(seconds / 60)} minutes` : `${(seconds / 3600).toFixed(1)} hours`);
-const share = (n: number, of: number): string => (of === 0 ? "none to count" : `${n} of ${of} (${((100 * n) / of).toFixed(0)}%)`);
+const share = (n: number, of: number): string => (of === 0 ? "unknown (no eligible examples)" : `${n} of ${of} (${((100 * n) / of).toFixed(0)}%)`);
 
 export const historyDir = (cwd: string, repo: string): string => join(cwd, ".loki", "verify-pr", "history", repo.replace("/", "__").toLowerCase());
 
@@ -77,12 +79,29 @@ function rowsOf(dir: string, prs: readonly number[]): HistoryRow[] {
 /** Only what history can show: how many reviewed, merged pull requests the check would have failed, and how many it could not prove. */
 export function summarize(repo: string, asked: number, reverted: readonly number[], rows: readonly HistoryRow[], notJudged: readonly number[] = []): HistorySummary {
   const counts: Record<HistoryLabel, number> = { VERIFIED: 0, TESTED: 0, "NOT PROVEN": 0, FAILED: 0, BLOCKED: 0 };
-  for (const r of rows) counts[r.label]++;
+  const byRunner = new Map<string, HistorySummary["by_runner"][number]>();
+  for (const r of rows) {
+    counts[r.label]++;
+    // Old records and jobs blocked before image selection have no observed runner.
+    const observed = r.result?.runner;
+    const runner = observed === "node" || observed === "python" || observed === "go" ? observed : "unknown";
+    const basis = r.result ? prRoute(r.result).basis : "unknown";
+    let group = byRunner.get(runner);
+    if (!group) {
+      group = { runner, attempted: 0, blocked: 0, no_proof: 0, by_basis: {} };
+      byRunner.set(runner, group);
+    }
+    group.attempted++;
+    if (r.label === "BLOCKED") group.blocked++;
+    if (r.no_proof) group.no_proof++;
+    group.by_basis[basis] = (group.by_basis[basis] ?? 0) + 1;
+  }
   const judged = rows.filter((r) => r.label !== "BLOCKED");
   const kept = judged.filter((r) => !reverted.includes(r.number));
   const wrong = kept.filter((r) => r.label === "FAILED");
   const open = judged.filter((r) => r.label === "NOT PROVEN");
   return {
+    pending: Math.max(0, asked - rows.length - notJudged.length), by_runner: [...byRunner.values()],
     repo, asked, not_judged: { count: notJudged.length, prs: [...notJudged] }, judged: judged.length, blocked: counts.BLOCKED, reverted: judged.length - kept.length, counts,
     wrong_holds: { count: wrong.length, of: kept.length, prs: wrong.map((r) => r.number) },
     not_proven: { count: open.length, of: judged.length, nothing_to_run: open.filter((r) => r.no_proof).length },
@@ -92,7 +111,9 @@ export function summarize(repo: string, asked: number, reverted: readonly number
 export function summaryLines(s: HistorySummary, running: boolean): string[] {
   const done = s.judged + s.blocked + s.not_judged.count;
   return [
-    `${s.repo}: ${done} of ${s.asked} merged pull requests replayed${running ? ", still running" : ""}`,
+    `${s.repo}: ${done} of ${s.asked} merged pull requests accounted for${running ? ", still running" : ""}`,
+    ...(s.pending ? [`  Awaiting a result for ${s.pending}.`] : []),
+    ...s.by_runner.map(r => `  ${r.runner}: ${r.attempted} attempted, ${r.blocked} blocked, ${r.no_proof} without runnable proof. ${Object.entries(r.by_basis).map(([k, v]) => k.replace(/_/g, " ") + " " + v).join(", ")}.`),
     ...(s.not_judged.count ? [`  ${s.judged} judged, ${s.not_judged.count} merged without review, not judged.`] : []),
     `  Labels: ${(["VERIFIED", "TESTED", "NOT PROVEN", "FAILED"] as const).map((l) => `${l} ${s.counts[l]}`).join(", ")}`,
     `  Wrong holds: ${share(s.wrong_holds.count, s.wrong_holds.of)}${s.wrong_holds.prs.length ? `: ${s.wrong_holds.prs.map((n) => `#${n}`).join(", ")}` : ""}.${s.wrong_holds.count ? " Somebody else reviewed these, they merged, nobody reverted them, and the check would have failed them." : ""}`,

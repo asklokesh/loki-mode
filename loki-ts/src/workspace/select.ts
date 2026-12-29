@@ -5,8 +5,10 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { duplicateKey } from "../util/knowledge.ts";
+import { redactSecrets } from "../util/redact.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { declaredBy, dependencyEvidence, rootPackages, type Declared } from "../knowledge/edges.ts";
+import { resourceEvidence, type ResourceDeclaration, type SharedResource } from "../knowledge/edges.ts";
 import type { RepoEntry, Workspace, WorkspaceCheck } from "./config.ts";
 
 export const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -81,6 +83,11 @@ export function localRoots(entries: RepoEntry[]): Record<string, string | null> 
   return roots;
 }
 
+/** Review only. An empty list means the member was checked, an absent list means unknown. */
+export function resourceImpact(ws: Workspace, change: SharedResource, declarations: ReadonlyMap<string, readonly ResourceDeclaration[]>) {
+  return resourceEvidence(change, orderRepos(ws).map(entry => entry.repo), declarations);
+}
+
 const SCAN_MAX_BYTES = 262144;
 const SPEC_KEY = /["']?(?:inputSpec|input|target)["']?\s*[:=]\s*["']?([^"',\s}]+)/g;
 const GEN_CONFIG = /^(openapitools\.json|openapi-generator.*\.(?:ya?ml|json)|orval\.config\.\w+|\.orvalrc(?:\.\w+)?)$/;
@@ -121,9 +128,28 @@ function openapiEvidence(root: string, roots: Record<string, string | null>): Re
   return found;
 }
 
-/** A deleted generator file can point to a client that still runs. Keep this
- * out of inferEdges and the planner. History alone establishes no dependency. */
-export function earlierClients(roots: Record<string, string | null>, proposed: Record<string, string[]>): string[] {
+/** AsyncAPI 3 can expose a consumer outside the build graph. Inspect only literal
+ * addresses and local channel references in a committed root asyncapi.json. */
+function eventOperations(doc: Record<string, unknown> | null) {
+  const obj = (v: unknown) => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
+  const name = (v: unknown): v is string => typeof v === "string" && /^[\w][\w.-]{0,99}$/.test(v) && redactSecrets(v) === v;
+  if (!doc || typeof doc.asyncapi !== "string" || !/^3\.\d+\.\d+$/.test(doc.asyncapi)) return [];
+  const channels = obj(doc.channels), ops = Object.entries(obj(doc.operations));
+  if (ops.length > 128) return [];
+  return ops.flatMap(([id, value]) => {
+    const op = obj(value), ref = obj(op.channel).$ref;
+    if (!name(id) || (op.action !== "send" && op.action !== "receive") || typeof ref !== "string" || !ref.startsWith("#/channels/")) return [];
+    const key = ref.slice("#/channels/".length);
+    if (!name(key) || !Object.hasOwn(channels, key)) return [];
+    const channel = obj(channels[key]), topic = channel.address;
+    if (!name(topic) || "$ref" in channel || "$ref" in op) return [];
+    return [{ id, topic, sends: op.action === "send" }];
+  });
+}
+
+/** History and matching channel names are reasons to review, never an execution
+ * order or proof of delivery. Both views use the same bounded Git reader. */
+export function reviewSources(roots: Record<string, string | null>, proposed: Record<string, string[]>, affected?: ReadonlySet<string>) {
   const leads: string[] = [];
   const members = new Map<string, string | null>();
   for (const [repo, root] of Object.entries(roots)) if (root) try {
@@ -169,7 +195,43 @@ export function earlierClients(roots: Record<string, string | null>, proposed: R
         !doc.paths || typeof doc.paths !== "object" || !Object.keys(doc.paths).some((p) => p.startsWith("/"))) continue;
     leads.push(`${repo}@${old[2]!.slice(0, 12)}/${config} pointed to a path matching ${target}@${tip.slice(0, 12)}/${m[2]}`);
   } catch { /* Missing objects, dirty checkouts and malformed documents are not leads. */ }
-  return leads;
+  const topics = new Map<string, { senders: string[]; receivers: string[]; earlier: string[]; relevant: boolean }>();
+  const file = "asyncapi.json";
+  for (const [dir, repo] of members) if (repo) try {
+    if (!lstatSync(join(dir, file), { throwIfNoEntry: false })?.isFile()) continue;
+    const head = current(dir);
+    if (!head) continue;
+    const ops = eventOperations(json(dir, head, file));
+    if (!ops.length) continue;
+    const record = (topic: string, side: "senders" | "receivers" | "earlier", source: string) => {
+      const row = topics.get(topic) ?? { senders: [], receivers: [], earlier: [], relevant: false };
+      row[side].push(source);
+      row.relevant ||= !affected || affected.has(repo);
+      topics.set(topic, row);
+    };
+    const source = (rev: string, id: string) => `${repo}@${rev.slice(0, 12)}/${file}#/operations/${id}`;
+    const sends = new Map<string, string>();
+    for (const op of ops) {
+      record(op.topic, op.sends ? "senders" : "receivers", source(head, op.id));
+      if (op.sends) sends.set(op.id, op.topic);
+    }
+    if (!sends.size) continue;
+    const parents = git(dir, "rev-list", "-1", "--parents", head).trim().split(" ");
+    if (parents.length !== 2) continue;
+    const parent = parents[1]!;
+    for (const old of eventOperations(json(dir, parent, file))) {
+      const next = sends.get(old.id);
+      if (old.sends && next && next !== old.topic) record(old.topic, "earlier", source(parent, old.id) + " now sends " + next);
+    }
+  } catch { /* Missing history or malformed documents supply no new evidence. */ }
+  const events: string[] = [];
+  for (const [topic, row] of topics) {
+    if (!row.relevant || !row.receivers.length) continue;
+    const senders = row.senders.length > 1 ? "ambiguous senders " + row.senders.join(", ") : row.senders[0] ?? "no matching sender found";
+    const earlier = row.earlier.length ? ". Earlier sender: " + row.earlier.join(", ") : "";
+    events.push(`Event ${topic}: ${senders}. Check receivers ${row.receivers.join(", ")}${earlier}. Confirm the broker and delivery independently.`);
+  }
+  return { leads, events };
 }
 
 /** Proposed `after` lists and the evidence for each inferred edge, from manifests, imports and generator configs. */

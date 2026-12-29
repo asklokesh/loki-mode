@@ -16,6 +16,7 @@
 //   P23 Escape acts behind the open search: K7. P24 "Checked 6m ago" is read aloud: K4.
 // Usage: bun control-checks.ts <repo root>   (LOKI_CHECKS_SHOTS=<dir> also writes screenshots, desktop and 375 px, light and dark)
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -65,6 +66,38 @@ const words = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&
 // since 13.18.0 the list is the shared table and a pull request opens in the side panel; its sentence is the cell Why
 const rowsOf = (html: string): { key: string; chip: string; text: string; mark: string }[] => [...html.matchAll(/<tr data-row="([^"]+)"[\s\S]*?<\/tr>/g)].map((m) => ({ key: m[1]!, chip: words(/data-testid="check-result"[^>]*>([\s\S]*?)<\/span><\/span>/.exec(m[0])?.[1] ?? ""), mark: /data-testid="check-result"[^>]*>\s*<svg[^>]*>/.exec(m[0])?.[0] ?? "", text: words(m[0]) }));
 const PANEL = 'class="lk-panel', panel = (html: string): string => { const i = html.indexOf(PANEL); return i < 0 ? "" : html.slice(html.lastIndexOf("<", i)); };
+
+await leg("K0 only the current check in this tenant opens its signed statement", async () => {
+  const { Hono } = await import(join(CP, "node_modules/hono/dist/index.js"));
+  const { mountVerifyPr, parseChecks } = await import(join(CP, "src/server/repos.ts"));
+  const { actorStore } = await import(join(CP, "src/server/actor.ts"));
+  const file = (name: string) => readFileSync(join(ROOT, "schemas/statement-conformance/pull-request", name + ".json"), "utf8");
+  const repo = "acme/shop", check = "https://github.com/acme/shop/runs/1", head = "a".repeat(40), base = "c".repeat(40);
+  const node = { number: 7, title: "Add", url: "https://github.com/acme/shop/pull/7", headRefOid: head, baseRefOid: base,
+    commits: { nodes: [{ commit: { checkSuites: { nodes: [{ checkRuns: { nodes: [{ name: "Loki verify", permalink: check }] } }] } } }] } };
+  const row = parseChecks(JSON.stringify({ data: { repository: { pullRequests: { nodes: [node] } } } })).prs[0];
+  const path = ck.proofPath(repo, row);
+  eq(ck.proofPath(repo, { ...row, base_sha: undefined }), null, "legacy check");
+  const evidence = (bundle: string) => ({ bundle, sha256: createHash("sha256").update(bundle).digest("hex") });
+  const ref = { orgId: "one", head, base, check, ...evidence(file("honest-same-repository")),
+    resultSha256: "99695ff61f5e234faf7b3e2b5242af61654f6fa1ad518b7a542990ca187726d0" };
+  let current = ref;
+  const app = new Hono();
+  mountVerifyPr(app, null, () => true, undefined, undefined, { orgId: "one", repo, branch: "main", root: JSON.parse(file("trusted-root")), current: async () => current });
+  const get = (url = path, orgId = "one") => actorStore.run({ kind: "user", orgId, repos: null }, () => app.request(url));
+  const response = await get();
+  eq(response.status, 200, "matching check");
+  eq((await response.json()).statement.predicate.pull_request, { repository: repo, number: 7 }, "signed payload");
+  eq((await get(path, "two")).status, 404, "other tenant");
+  eq((await get(ck.proofPath(repo, { ...row, number: 8 }))).status, 404, "other PR");
+  for (const change of [{ sha256: "0".repeat(64) }, { resultSha256: "0".repeat(64) }, { orgId: "two" }, { head: HEAD },
+    { base: HEAD }, { check: check + "2" }, evidence(file("forge-own-authority")), evidence(file("forge-other-workflow"))]) {
+    current = { ...ref, ...change };
+    eq((await get()).status, 404, Object.keys(change).join(", "));
+  }
+  current = { ...ref, base: HEAD };
+  eq((await get(ck.proofPath(repo, { ...row, base_sha: HEAD }))).status, 404, "signed base is stale");
+});
 
 await leg("K1 one row per pull request, each chip with its word and the check's own title as the sentence", () => {
   const rows = rowsOf(draw({ query: { show: "all" } })), chip = Object.fromEntries(rows.map((r) => [r.key, r.chip]));

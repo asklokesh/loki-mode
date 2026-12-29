@@ -30,7 +30,7 @@ import { ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { NO_MIGRATION, applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import { refusedBeforeWrite, rehearsalDigest, rehearsedCommit, type DatabasePlace, type DeployProvider, type DeployResult } from "./providers.ts";
 import { secretsFor, stepSecrets } from "./secrets.ts";
-import { inspectDeployPolicy, policyRefusal, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
+import { inspectDeployPolicy, policyRefusal, preflightPolicy, windowOpen, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
 
 const PROVIDERS: Record<string, DeployProvider> = DEPLOY_ADAPTERS; // a target whose provider is not here is refused before anything moves (adapterRefusal)
 export const UNPROVEN = "preview of an unproven build";
@@ -39,15 +39,17 @@ const canGuardRollback = (target: TargetSpec): boolean =>
   target.provider === "rehearsal" || PROVIDERS[target.provider]?.guardedRollback?.(target) === true;
 const unguarded = (target: TargetSpec) => `${target.name} cannot guard automatic rollback. Review the active installation and roll back manually.`;
 
+const templateOf = (s?: { template_sha256?: string }) => s?.template_sha256 === undefined ? {} : { template_sha256: s.template_sha256 };
+
 /** Only a provider that can read live installation identity is consulted here. The deploy
  * credentials stay inside its adapter and are never passed to the customer probes. */
-export async function providerMatches(p: Place, target: TargetSpec, environment: Environment, commit: string, id: string): Promise<boolean> {
+export async function providerMatches(p: Place, target: TargetSpec, environment: Environment, commit: string, id: string, installation?: { template_sha256?: string }): Promise<boolean> {
   const provider = PROVIDERS[target.provider];
   if (!provider) return false;
   if (!provider.owns) return true;
   try {
     const secrets = stepSecrets({ recordDir: p.recordDir, target: target.name, environment }, target, "deploy", p.env, p.now());
-    return await provider.owns({ repoDir: p.repoDir, recordDir: p.recordDir, target, environment, commit, id, secrets, env: p.env });
+    return await provider.owns({ ...templateOf(installation), repoDir: p.repoDir, recordDir: p.recordDir, target, environment, commit, id, secrets, env: p.env });
   } catch { return false; }
 }
 
@@ -549,7 +551,7 @@ export function phaseRefusal(p: Place, t: TargetSpec, a: Destination, baseline?:
 
 /** Everything a move needs, and one sentence for each thing that is missing. A production move also asks a model for holds the rules did not see; a plan (judge false) does not. */
 export async function prepare(p: Place, a: { target: string; environment: Environment; commit: string }, o: { judge?: boolean } = {}): Promise<Prepared> {
-  return prepareBuild(p, a, policyRefusal, o.judge !== false);
+  return prepareBuild(p, a, preflightPolicy, o.judge !== false);
 }
 
 /** Non-recording counterpart to prepare. No deployment caller can opt out of the real policy decision. */
@@ -628,8 +630,12 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
   else if (got.plan.migrations.length && !databaseLine(lines, target.name, a.environment)) no(`this build changes the database schema and ${a.environment} has no database yet: loki deploy database create --target ${target.name} --environment ${a.environment}`);
   if (target.provider === "rehearsal" && !got.refused.length &&
       (!moveJournal(p.recordDir, a.target, true) || !rehearsalReady({ ...p, lines }, a))) no(REHEARSAL_CHANGED);
+  if (a.environment === "production" || target.approvers) got.yes = yesLine(p.lines, target, a.environment, a.commit);
+  if (target.approvers && (!got.yes?.by || !target.approvers.includes(got.yes.by))) {
+    got.next = "yes";
+    no(`A service owner must approve this build for ${target.name} in ${a.environment}.`);
+  }
   if (a.environment !== "production") return got;
-  got.yes = yesLine(p.lines, target, "production", a.commit);
   if (p.merged && got.yes) {
     // The existing --via approval is signed. Scope this one to this bundle and this staging result.
     // Journal order still places the approval after acceptance when timestamps coincide.
@@ -679,7 +685,7 @@ const NO_DATA: DataBack = { ok: true, how: "none", note: NO_MIGRATION };
 /** Puts the earlier version back, then the data: the old code first, so new code never runs on an old schema. When the code cannot go back the data
  *  stays as it is, because the code that is still there needs it. The same when nobody sees the earlier version run (unseen): that data waits for the person
  *  who accepts the rollback. A build that never arrived needs none of its own data. */
-async function takeBack(p: Place, target: TargetSpec, environment: Environment, id: string, bad: { commit: string; step: DataStep | null; owner: "current" | "new" | "absent" }): Promise<TakenBack> {
+async function takeBack(p: Place, target: TargetSpec, environment: Environment, id: string, bad: { template_sha256?: string; commit: string; step: DataStep | null; owner: "current" | "new" | "absent" }): Promise<TakenBack> {
   const { to, since } = earlier(p.lines, target, environment, bad.commit);
   // every schema change since that build, newest first: a build can go back over one that was held, or over an earlier deploy of itself
   const all = [{ id, step: bad.step }, ...since.map((l) => ({ id: l.id, step: stepOf(p, l) }))].filter((s): s is { id: string; step: DataStep } => s.step?.applied === true);
@@ -708,10 +714,13 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   if (immediate && (operation === id || p.lines.some(l => l.id === operation)))
     return noWay("The rollback requires a unique installation ID.");
   const code = await provider.rollback({ ...guard, id: operation, repoDir: p.repoDir, recordDir: p.recordDir, target, environment,
-    expectedDeployment: { commit: bad.commit, deploy: source }, commit: to.commit, secrets, env: p.env });
-  if (!code.ok) return { ...noWay(code.note), code };
-  if (provider.owns && (!await providerMatches(p, target, environment, to.commit, operation) || !owns()))
-    return { ...noWay(OWNER_CHANGED), code: { ...code, ok: false, unsure: true, note: OWNER_CHANGED } };
+    expectedDeployment: { commit: bad.commit, deploy: source, ...templateOf(bad.owner === "current" ? current ?? undefined : bad) }, commit: to.commit, secrets, env: p.env });
+  // An admitted patch identifies the rollout to recheck even if its health is unknown.
+  const destination = { commit: to.commit, ...(operation !== id ? { provider_id: operation } : {}) };
+  const admitted = code.template_sha256 ? destination : {};
+  if (!code.ok) return { ...noWay(code.note), ...(code.unsure ? admitted : {}), code };
+  if (provider.owns && (!await providerMatches(p, target, environment, to.commit, operation, code) || !owns()))
+    return { ...noWay(OWNER_CHANGED), ...admitted, code: { ...code, ok: false, unsure: true, note: OWNER_CHANGED } };
   if (code.unseen) { // what answers now may still be the build that was taken back, so it waits for a person
     const free = bad.owner !== "absent" ? [] : all.filter((s) => s.id === id), waits = all.filter((s) => !free.includes(s)).map((s) => s.id);
     const done = free.length ? await reverseAll(p, target, environment, free.map((s) => s.step)) : NO_DATA;
@@ -720,11 +729,11 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   }
   const data = steps.length ? await reverseAll(p, target, environment, steps) : NO_DATA;
   const health = await probeHealth(healthUrl(target, liveUrl(target, environment, code.url ?? to.url)), p.env);
-  if (provider.owns && (!await providerMatches(p, target, environment, to.commit, operation) || !owns()))
-    return { ok: false, commit: to.commit, code: { ...code, ok: false, unsure: true, note: OWNER_CHANGED }, data, health: null };
+  if (provider.owns && (!await providerMatches(p, target, environment, to.commit, operation, code) || !owns()))
+    return { ...destination, ok: false, code: { ...code, ok: false, unsure: true, note: OWNER_CHANGED }, data, health: null };
   if (target.provider === "rehearsal" && (!owns() || !siteMatches(p, dest, id, to.commit)))
     return { ok: false, commit: to.commit, code: { ...code, ok: false, unsure: true, note: REHEARSAL_CHANGED }, data, health: null };
-  return { ...(operation !== id ? { provider_id: operation } : {}), ok: data.ok && health.status !== "FAILED_HEALTH" && !code.unhealthy, commit: to.commit, code, data, health };
+  return { ...destination, ok: data.ok && health.status !== "FAILED_HEALTH" && !code.unhealthy, code, data, health };
 }
 
 /** What the ship record keeps of a rollback. */
@@ -743,11 +752,11 @@ async function reverseAll(p: Place, target: TargetSpec, environment: Environment
   return { ok: done.every((d) => d.ok), how: done.at(-1)!.how === "none" ? "none" : done.some((d) => d.how === "snapshot") ? "snapshot" : "reversal", note: done.map((d) => d.note).join("; then the one before it: ") };
 }
 
-function after(b: TakenBack, bad: string, previous?: string): Now {
-  if (b.code.unsure) return { commit: b.commit ?? bad, state: "unknown", healthy: false, url: null };
-  if (!b.commit) return { commit: bad, state: "held", healthy: false, url: null, ...(previous ? { provider_id: previous } : {}) };
-  return { commit: b.commit, state: b.ok ? "live" : "held", healthy: b.health?.status === "healthy", url: b.health?.url ?? null,
-    ...(b.provider_id ? { provider_id: b.provider_id } : {}) };
+function after(b: TakenBack, bad: string, previous?: string, failed?: { template_sha256?: string }): Now {
+  const owner = { ...templateOf(b.code), ...(b.provider_id ? { provider_id: b.provider_id } : {}) };
+  if (b.code.unsure) return { ...owner, commit: b.commit ?? bad, state: "unknown", healthy: false, url: null };
+  if (!b.commit) return { ...templateOf(failed), commit: bad, state: "held", healthy: false, url: null, ...(previous ? { provider_id: previous } : {}) };
+  return { ...owner, commit: b.commit, state: b.ok ? "live" : "held", healthy: b.health?.status === "healthy", url: b.health?.url ?? null };
 }
 
 /** A monitor request is scoped to the exact installed build, operator configuration and confirmed inputs. */
@@ -794,7 +803,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       stagingProofCurrent(asked.repoDir, asked.env, lines, a.target, a.commit, permit.staging, permit.observations);
   };
   if (!proofCurrent()) return refusedMove(["The staging observations do not confirm this rehearsal."]);
-  const got = await prepareBuild(asked, a, policyRefusal, true, !!permit);
+  const got = await prepareBuild(asked, a, preflightPolicy, true, !!permit);
   if (got.refused.length || !got.target) return refusedMove(got.refused);
   const { target, receipt } = got;
   const merged = asked.merged;
@@ -830,8 +839,8 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   const was = standing(p.lines, target.name, a.environment);
   const prior = before && standing(p.lines, target.name, before);
   if (provider.owns) {
-    if (before && (!prior?.commit || !await providerMatches(p, target, before, prior.commit, prior.provider_id ?? prior.deploy))) return refusedMove([OWNER_CHANGED]);
-    if (was?.commit && (!atSetup(p.lines, target, was) || !await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy)))
+    if (before && (!prior?.commit || !await providerMatches(p, target, before, prior.commit, prior.provider_id ?? prior.deploy, prior))) return refusedMove([OWNER_CHANGED]);
+    if (was?.commit && (!atSetup(p.lines, target, was) || !await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was)))
       return refusedMove([OWNER_CHANGED]);
   }
   const say: string[] = [];
@@ -849,7 +858,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   let checks: AfterDeploy | null = null;
   let decision: AfterDecision | null = null;
   let back: TakenBack | null = null;
-  let now: Now = was ? { commit: was.commit, state: was.state, healthy: was.healthy, url: was.url } : { commit: null, state: "unknown", healthy: false, url: null };
+  let now: Now = was ? { ...templateOf(was), commit: was.commit, state: was.state, healthy: was.healthy, url: was.url } : { commit: null, state: "unknown", healthy: false, url: null };
   let end: MoveEnd = "failed";
   // written before anything changes, and again once the data did: a move that is cut off leaves a line that says so, never a gap
   const begun = (): void => void appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { ...act, ...(a.by ? { asked_by: a.by } : {}), end: "started", pid: process.pid, now: { commit: a.commit, state: "unknown", healthy: false, url: null }, verified: receipt !== null, rehearsal: provider.rehearsal, provider: provider.name, data: step ? kept(step) : null } });
@@ -867,6 +876,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     if (target.provider === "rehearsal" && !rehearsalReady({ ...p, lines: linesFor(latest, target) }, a)) return REHEARSAL_CHANGED;
     const issue = databaseProblem(asked, target, a.environment);
     if (issue) return issue;
+    if (!windowOpen(target)) return "The change window closed during preparation.";
     begun();
     return null;
   });
@@ -885,30 +895,57 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     p.tell(`${provider.name}: putting ${a.commit.slice(0, 12)} in ${a.environment}`);
     const owns = () => reserved(p, target, a.environment, id, a.commit, "deploy");
     let observationChanged = false, deliveryStopped = false;
+    const dispatch = (): string | null => {
+      try {
+        const unchanged = () => {
+          const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal");
+          return latest && !changedSince(asked, latest.filter(l => l.id !== id), target.name);
+        };
+        if (!unchanged()) return "The deployment policy or approval changed before dispatch.";
+        const refusal = policyRefusal(p.repoDir, a, p.env);
+        if (refusal) return refusal;
+        if (!unchanged())
+          return "The deployment policy or approval changed before dispatch.";
+        return windowOpen(target) ? null : "The change window closed before dispatch.";
+      } catch {
+        return "The deployment policy or approval could not be verified before dispatch.";
+      }
+    };
+    let blocked = target.provider === "rehearsal" ? null : dispatch();
     const guard = target.provider === "rehearsal" ? { rehearsalGuard: () => {
-      if (!owns() || !rehearsalReady(p, a) || phaseRefusal(p, target, a, a.commit)) return false;
+      if (!owns() || !rehearsalReady(p, a) || phaseRefusal(p, target, a, a.commit)) {
+        if (target.approvers || target.change_windows) blocked = REHEARSAL_CHANGED;
+        return false;
+      }
       // An operator can withdraw delivery while a provider waits after reservation.
       // Programs recheck their own parent and phase admission, including this pending step.
       deliveryStopped = !a.program_move && (a.deliveryOn?.(id) === false || !proofCurrent(id));
       if (deliveryStopped) return false;
       observationChanged = p.rehearsalAdmission?.() === false;
-      return !observationChanged;
+      if (observationChanged) return false;
+      blocked = dispatch();
+      return !blocked;
     } } : {};
-    deployed = await provider.deploy({ ...guard,
-      ...(provider.owns && was?.commit ? { expectedDeployment: { commit: was.commit, deploy: was.provider_id ?? was.deploy } } : {}),
+    if (!blocked) deployed = await provider.deploy({ ...guard,
+      ...(provider.owns && was?.commit ? { expectedDeployment: { ...templateOf(was), commit: was.commit, deploy: was.provider_id ?? was.deploy } } : {}),
       id, repoDir: p.repoDir, recordDir: p.recordDir, target, environment: a.environment, commit: a.commit, secrets: deploySecrets, env: p.env, ...(a.options ? { options: a.options } : {}) });
     // Retire only our reservation, with the original owner and pointer still intact.
     const phaseStopped = observationChanged && p.phaseBuild && target.phase_effects && a.program_move && p.rehearsalParent &&
       was?.healthy && was.state === "live";
-    const reason = deliveryStopped ? "delivery stopped before activation" : "application observation changed before activation";
-    if ((deliveryStopped || phaseStopped) && !step && refusedBeforeWrite(provider, deployed) &&
+    const reason = deliveryStopped || blocked ? "delivery stopped before activation" : "application observation changed before activation";
+    if (blocked) deployed = { ok: false, ref: null, url: null, note: blocked };
+    const canWithdraw = blocked && provider.rehearsal && !a.program_move;
+    if (!step && (canWithdraw || ((deliveryStopped || phaseStopped) && refusedBeforeWrite(provider, deployed))) &&
         withGate(`${shipFile(p.recordDir)}.gate`, () => {
-          if (!owns() || !rehearsalMatches(p, a, was)) return false;
+          if (blocked) {
+            const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal");
+            if (!latest?.some(l => l.id === id && l.trusted && l.data["end"] === "started" && l.data["pid"] === process.pid)) return false;
+          } else if (!owns() || !rehearsalMatches(p, a, was)) return false;
           appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null,
             data: { ...act, rehearsal: true, provider: "rehearsal", end: "withdrawn", retained: was?.deploy ?? null, reason } });
           return true;
-        })) return refusedMove([deliveryStopped ? "Delivery stopped before the local write. The installed build did not change." :
-          "The application observation changed before the local write. The previous deployment still owns this service."]);
+        })) return refusedMove([blocked ?? (deliveryStopped ? "Delivery stopped before the local write. The installed build did not change." :
+          "The application observation changed before the local write. The previous deployment still owns this service.")]);
     say.push(deployed.note);
     if (deployed.ok) {
       const live = liveUrl(target, a.environment, deployed.url);
@@ -925,7 +962,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       if (deployed.unhealthy && decision.action === "accept") decision = { action: "hold", reason: deployed.note, by: "rule" }; // measured by the provider's own check
       if (deployed.unseen && decision.action !== "hold") decision = { action: "hold", reason: "Loki cannot see when this build runs, so what answers now may be the one before it: look, then accept it or take it back", by: "rule" };
       const lost = target.provider === "rehearsal" ? !owns() || !siteMatches(p, a, id, a.commit) :
-        !!provider.owns && (!await providerMatches(p, target, a.environment, a.commit, id) || !owns());
+        !!provider.owns && (!await providerMatches(p, target, a.environment, a.commit, id, deployed) || !owns());
       if (lost) decision = { action: "hold", reason: provider.rehearsal ? REHEARSAL_CHANGED : OWNER_CHANGED, by: "rule" };
       say.push(`${decision.action === "accept" ? "accepted" : decision.action === "hold" ? "held for you" : earlier(p.lines, target, a.environment, a.commit).to ? "taking it back" : "this build should not stay"}: ${decision.reason}`);
       now = lost ? { commit: a.commit, state: "unknown", healthy: false, url: null } : { commit: a.commit, state: decision.action === "accept" ? "live" : "held", healthy: checks.health.status === "healthy" && !deployed.unseen, url: live };
@@ -938,9 +975,9 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       now = { commit: a.commit, state: "unknown", healthy: false, url: null };
       end = "held";
     } else if (decision?.action === "roll_back" || (!deployed.ok && step?.applied)) {
-      back = await takeBack(p, target, a.environment, id, { commit: a.commit, step, owner: deployed.ok ? "new" : "absent" });
+      back = await takeBack(p, target, a.environment, id, { ...templateOf(deployed), commit: a.commit, step, owner: deployed.ok ? "new" : "absent" });
       say.push(`${wentBack(back, `${a.environment} of ${target.name}`)}. Data: ${back.data.note}`, ROLLBACK_LIMITS);
-      now = after(back, a.commit);
+      now = after(back, a.commit, undefined, deployed);
       end = back.ok ? "rolled back" : "held";
     } else if (!deployed.ok && deployed.unsure && provider.owns) {
       // Even a first installation may have reached the cluster. Future attempts must
@@ -953,6 +990,9 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     }
   }
 
+  // Carry the admitted fingerprint even if the final rollout read was inconclusive.
+  // A compensation has its own installation and fingerprint from after().
+  if (!back && deployed.template_sha256) now.template_sha256 = deployed.template_sha256;
   const unproven = !receipt;
   // Hub evidence must stay scoped to this change, even after deployment. A general copy would survive trust withdrawal.
   if (receipt && !receipt.queue) copyTree(receipt.folder, join(ensureSub(p.recordDir, "runs"), receipt.run_id));
@@ -960,7 +1000,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   const statement = writeStatement(p.recordDir, id, {
     kind: "deploy", id, ...attempt, ...(merged ? { merged } : {}), ...(permit ? { rehearsal_policy: permit } : {}), target_sha256: act.target_sha256, receipt_sha256: receipt?.sha256 ?? "", authorizing_run_id: receipt?.run_id ?? "", head_sha: a.commit, anchor_sha: a.commit, tree_sha: safeGit(p.repoDir, ["rev-parse", `${a.commit}^{tree}`]).trim(),
     target: target.name, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, label: receipt ? "VERIFIED build" : a.environment === "preview" ? UNPROVEN : "unproven build",
-    started_at: started, finished_at: finished, recorded_at: finished, command: `${provider.name} deploy`, exit_code: deployed.ok ? 0 : 1, provider_ref: deployed.ref, note: deployed.note, deployed_url: deployed.url ?? "",
+    started_at: started, finished_at: finished, recorded_at: finished, command: `${provider.name} deploy`, exit_code: deployed.ok ? 0 : 1, provider_ref: deployed.ref, ...templateOf(deployed), note: deployed.note, deployed_url: deployed.url ?? "",
     health_status: checks?.health.status ?? "unchecked", health_url: checks?.health.url ?? "", health_http_code: checks?.health.http ?? null, app_proof_lines: checks?.lines ?? null, read_only_checks: checks?.scripts ?? [], errors_after: checks?.errors ?? null,
     preview_writes: checks?.preview_writes ?? null, decision, data: step ? kept(step) : null, said_yes: got.yes ? { by: got.yes.by, at: got.yes.at } : null, holds: got.holds,
     rollback_attempted: back !== null, rollback_exit: back ? (back.ok ? 0 : 1) : null, post_rollback_health: back?.health?.status ?? "unchecked", rollback: back, end,
@@ -970,7 +1010,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   if (unproven) say.unshift(a.environment === "preview" ? `this is a ${UNPROVEN}` : "this build is not proven");
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
   if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment)}`);
-  return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(end === "failed" && deployed.unsure ? { unsure: true as const } : {}) };
+  return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...((end === "failed" && deployed.unsure) || back?.code.unsure ? { unsure: true as const } : {}) };
 }
 
 /** Puts the statement on its Change in the Hub when delivery recording is on (integrations/delivery.ts), and the act in its trace when traces are sent anywhere
@@ -1035,7 +1075,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     if (!rehearsalMatches({ ...asked, lines: read }, a, cur, false)) return refusedMove([REHEARSAL_CHANGED]);
     return running(latest, a.target, a.environment) || there?.deploy !== cur.deploy || there.state !== "held" ? refusedMove([`what is in ${a.environment} of ${a.target} changed while it was looked at: look at it again with loki deploy environments`]) : null;
   };
-  const line = (end: string, state: "live" | "held", more: Obj): void => void appendShip(asked.recordDir, { id, kind: "accept", at: stamp(asked.now()), target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...actAt(asked, cur.commit), end, now: { ...(cur.provider_id ? { provider_id: cur.provider_id } : {}), commit: cur.commit, state, healthy: health?.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, ...more, ...said } });
+  const line = (end: string, state: "live" | "held", more: Obj): void => void appendShip(asked.recordDir, { id, kind: "accept", at: stamp(asked.now()), target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...actAt(asked, cur.commit), end, now: { ...templateOf(cur), ...(cur.provider_id ? { provider_id: cur.provider_id } : {}), commit: cur.commit, state, healthy: health?.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, ...more, ...said } });
   let dataBack: DataLater | null = null;
   if (waits.length) {
     const here = { ...asked, lines };
@@ -1074,7 +1114,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
       return { ok: false, refused: [], id, end: "held", statement, say: [`data: ${dataBack.note}`, `health: ${health.note}`, dataBack.ok ? `migration reversal finished but the app does not answer, so ${a.environment} of ${a.target} stays held: look at it, then accept it again` : `migration reversal did not finish, so ${a.environment} of ${a.target} stays held: put it right by hand, or accept it again to take it as it is`] };
     }
   }
-  if (!await providerMatches(asked, target, a.environment, cur.commit, cur.provider_id ?? cur.deploy)) return refusedMove([OWNER_CHANGED]);
+  if (!await providerMatches(asked, target, a.environment, cur.commit, cur.provider_id ?? cur.deploy, cur)) return refusedMove([OWNER_CHANGED]);
   const well = health!;
   const taken = withGate(`${shipFile(asked.recordDir)}.gate`, (): MoveResult => {
     const why = changed();
@@ -1133,7 +1173,7 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   const back = await takeBack(p, target, a.environment, id, { commit: cur.commit, step: null, owner: "current" });
   const receipt = await verifiedReceipt(p.repoDir, p.recordDir, cur.commit, undefined, p.phaseBuild ?? p.expectedBuild ?? p.merged);
   const finished = stamp(p.now());
-  const now = after(back, cur.commit, provider.guardedRollback?.(target) ? cur.provider_id ?? cur.deploy : undefined);
+  const now = after(back, cur.commit, provider.guardedRollback?.(target) ? cur.provider_id ?? cur.deploy : undefined, cur);
   const statement = writeStatement(p.recordDir, id, {
     kind: "rollback", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, started_at: started, finished_at: finished, recorded_at: finished,
     command: `${provider.name} rollback`, exit_code: back.code.ok ? 0 : 1, health_status: back.health?.status ?? "unchecked", health_url: back.health?.url ?? "", rollback_attempted: true, rollback_exit: back.ok ? 0 : 1, post_rollback_health: back.health?.status ?? "unchecked",

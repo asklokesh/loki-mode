@@ -8,6 +8,7 @@
 // unreadable.ts look without `age >= 0` (damaged records and dates).
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { Database } from "bun:sqlite";
 const [, , ROOT, T, PG] = process.argv as [string, string, string, string, string];
 const CP = join(ROOT, "packages/control-plane/src");
@@ -244,6 +245,60 @@ await leg("loki control copy moves a file store into an empty database: every ro
   for (const t of ["runs", "events", "changes", "actions", "audit", "orgs", "users", "memberships", "sources"]) { const rows = (h: typeof a) => (h.query(`select * from ${t}`).all() as object[]).map((r) => JSON.stringify(Object.entries(r).sort())).sort(); eq(rows(b), rows(a), t); }
   const { audit } = await import(join(CP, "server/audit.ts")); eq(audit(db, { kind: "after.copy", result: "ok" }), true, "a new action is numbered after the copied ones");
   a.close(); b.close(); const again = run(); eq([again.exitCode, /already holds runs/.test(String(again.stderr))], [1, true], "a second copy"); ok(existsSync(file), "the file stays");
+});
+await leg("an offline organisation restore checks references and audit links, preserves the other tenant and rolls back collisions", () => {
+  const src = join(T, "both.db"), dst = join(T, "only-b.db"), file = join(T, "a.json");
+  for (const path of [src, dst]) {
+    const { sqlite } = openDb(path);
+    for (const org of path === src ? ["a", "b"] : ["b"]) {
+      const id = org === "a" ? 1 : 2;
+      sqlite.query("insert into orgs (id,name,created_at) values (?,?,'1')").run(org, org);
+      sqlite.query("insert into sources values (?,'1','2')").run(org);
+      sqlite.query("insert into runs (org_id,source_id,run_id,started_at,last_seq,partial_usd,measured_sessions,total_sessions,input_tokens,output_tokens,tampered) values (?,?,'same','1',0,0,0,0,0,0,0)").run(org, org);
+      sqlite.query("insert into events (source_id,run_id,seq,ts,type,data,line_sha256,received_at) values (?,'same',0,'1','policy.decided',?,'','1')").run(org, JSON.stringify({ subject: org }));
+      sqlite.query("insert into actions (id,org_id,ts,actor,kind,target,result) values (?,?,'2','me','run.answer',?,'ok')").run(id, org, org + "/same");
+      sqlite.query("insert into audit (id,org_id,ts,actor,action,detail) values (?,?,'3','me','prune','{}')").run(id, org);
+    }
+    sqlite.close();
+  }
+  const rows = (path: string, org: string) => {
+    const db = openReadOnly(path);
+    try { return ["orgs", "sources", "runs", "events", "actions", "audit"].map(t =>
+      db.query(`select * from ${t} where ${t === "events" ? "source_id" : ["orgs", "sources"].includes(t) ? "id" : "org_id"}=?`).all(org)); }
+    finally { db.close(); }
+  };
+  const call = (code: number, ...args: string[]) => {
+    const p = Bun.spawnSync(["bun", join(ROOT, "loki-ts/src/cli.ts"), "control", ...args], { env: { HOME: T, PATH: process.env.PATH ?? "", LOKI_CONTROL_DB: src, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true" } });
+    eq(p.exitCode, code, `${args[0]} ${p.stderr}`);
+  };
+  const restore = ["restore", file, "--org", "a", "--into", dst], before = rows(dst, "b"), empty = rows(dst, "a");
+  call(0, "backup", file, "--org", "a");
+  const original = readFileSync(file, "utf8"), copy = JSON.parse(original);
+  eq([copy.rows.events.map((e: { source_id: string }) => e.source_id), copy.audit.count], [["a"], 4], "only A and its audit");
+  const replace = (data: string) => {
+    writeFileSync(file, data);
+    writeFileSync(file + ".sha256", createHash("sha256").update(data).digest("hex"));
+  };
+  for (const damage of ["reference", "audit"]) {
+    const bad = JSON.parse(original);
+    if (damage === "reference") bad.rows.events[0].source_id = "b";
+    else bad.rows.actions[0].actor = "changed";
+    replace(JSON.stringify(bad));
+    call(1, ...restore);
+    eq([rows(dst, "a"), rows(dst, "b")], [empty, before], damage);
+  }
+  replace(original);
+  call(0, ...restore, "--dry-run");
+  eq([rows(dst, "a"), rows(dst, "b")], [empty, before], "dry run");
+  const collision = new Database(dst);
+  collision.exec("update audit set id=1 where org_id='b'");
+  call(1, ...restore);
+  eq(rows(dst, "a"), empty, "a late audit id collision rolls back every insert");
+  collision.exec("update audit set id=2 where org_id='b'");
+  collision.close();
+  call(0, ...restore);
+  call(1, ...restore);
+  eq([rows(dst, "a"), rows(dst, "b")], [rows(src, "a"), before], "all rows and original audit ids");
 });
 for (const l of out) console.log(l);
 process.exit(0);

@@ -5,6 +5,25 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.112.0 - Check readiness and follow delivery across services
+
+### Onboarding and reviews
+
+- Run `loki onboard --preflight` to check for Git, GitHub CLI and a local Docker daemon. A model is optional. Try the sample from a new Hub or run `loki tour --delivery` in disposable repositories.
+- See which examples a pull request addressed and where repository checks lacked evidence. The CLI, MCP and GitHub can correlate a decision with the revisions it examined. The reference grants no merge authority.
+- Retry an asynchronous verification with the same request ID on the same MCP connection. The Hub keeps disputes with the receipt they concern and rechecks acceptance before marking a pull request ready.
+
+### Coordination and delivery
+
+- Workspace impact can identify possible consumers of changed event channels in root AsyncAPI v3 JSON files. Review inferred links before coordinating changes.
+- Preview GitHub branch rules with `loki deliver observe BRANCH`. Newly generated verification workflows check supported merge groups against their combined revision and hold ambiguous groups. Existing callers keep their previous behavior.
+- Configure worker network destinations, service approvers and deployment windows. Check the admitted Kubernetes template before changing a recorded installation. Watch status distinguishes missing and expired reports from customer outcomes.
+
+### Operations
+
+- Preview an offline restore of a standalone organization into a separate SQLite copy. Live Hub restores and PostgreSQL imports are outside this command.
+- Compare per-order payment reports and see known spending and missing costs for merged work. Unknown charges prevent a complete cost per change.
+
 ## v13.111.1 - Keep uncertain GitOps changes on hold
 
 ### Deployment recovery

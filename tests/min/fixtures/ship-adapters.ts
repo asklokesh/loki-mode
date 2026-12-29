@@ -154,8 +154,23 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   eq(tests(), ["/metadata/uid", "/metadata/resourceVersion", "/spec/template/spec/containers/1/name", "/spec/template/spec/containers/1/image"], "guard before mutation");
   yes(provider.guardedRollback(k) && await provider.owns(req) && !(await provider.owns({ ...req, id: "other" })), "only this installation owns the active deployment");
   yes((await provider.plan(req)).changes.length === 0 && (await provider.plan({ ...req, id: "next" })).changes.length === 1, "a second installation of one image rolls the template");
-  const expectedDeployment = { commit: req.commit, deploy: req.id };
+  yes(/^[a-f0-9]{64}$/.test(r.template_sha256), "an admitted template has a portable fingerprint");
+  const expectedDeployment = { commit: req.commit, deploy: req.id, template_sha256: r.template_sha256 };
   const back = { ...req, commit: "b".repeat(40), id: "dep-2", expectedDeployment };
+  const pinned = { ...req, template_sha256: r.template_sha256 };
+  const changed = structuredClone(live);
+  changed.spec.template.spec.containers[0]!.image = "other:2";
+  changed.status.observedGeneration = ++changed.metadata.generation;
+  save(changed);
+  const checkpoint = calls().length;
+  yes(!await provider.owns(pinned) && !(await provider.rollback(back)).ok && !(await provider.deploy(back)).ok,
+    "a later sidecar replacement invalidates ownership even when the image, UID and installation markers survive");
+  yes(calls().slice(checkpoint).every(a => a[2] === "get"), "no patch against changed template");
+  const scaled = structuredClone(live);
+  scaled.status.observedGeneration = ++scaled.metadata.generation;
+  scaled.spec.replicas = scaled.status.replicas = scaled.status.updatedReplicas = scaled.status.readyReplicas = scaled.status.availableReplicas = 3;
+  save(scaled);
+  yes(await provider.owns(pinned), "a healthy replica-only scale preserves admitted ownership");
   const unexpected: string[] = [];
   for (const missing of ["", marker, uidTag]) {
     const marked = structuredClone(live), start = calls().length;
@@ -175,7 +190,7 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   for (const fault of ["admission", "scale"]) {
     save(live, fault);
     const result = await provider.deploy(back);
-    if (!result.ok || !await provider.owns(back)) unexpected.push("rejected " + fault);
+    if (!result.ok || !result.template_sha256 || !await provider.owns({ ...back, template_sha256: result.template_sha256 })) unexpected.push("rejected " + fault);
   }
   eq(unexpected, [], "ownership before the write and exact admitted template after it");
   save(live);
@@ -202,6 +217,13 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
     save(live, fault);
     const result = await provider.rollback(back);
     yes(!result.ok && result.unsure && !result.note.includes("private-server-message") && !(await provider.owns(back)), "no confirmation after " + fault);
+    if (fault === "timeout") {
+      const late = current();
+      late.status.observedGeneration = late.metadata.generation;
+      save(late);
+      yes(result.template_sha256 && result.template_sha256 !== r.template_sha256 &&
+        await provider.owns({ ...back, template_sha256: result.template_sha256 }), "a late rollout matches the admitted rollback fingerprint");
+    }
   }
   save(live, "unreadable");
   yes(!(await provider.deploy(req)).ok && !(await provider.owns(req)) && !(await provider.plan(req)).note.includes("private-server-message"), "unreadable workloads never confirm an installation or print server output");

@@ -1,5 +1,8 @@
 // local_repos: the server-side map from source_id to a real repo path. Filled only by local discovery (never by /v1/ingest);
 // the path never leaves the server. The API exposes display names only.
+import { createHash } from "node:crypto";
+import { currentActor } from "./actor.ts";
+import { verifyPrStatement } from "../../../../loki-ts/src/features/pr_statement.ts";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -729,12 +732,12 @@ export function liveLease(dir: string | null, n: number): { run_id: string; host
 // Read from GitHub with this machine's gh login; nothing is stored or written. Loopback only, like /v1/pr-state (gh can be spawned). ----
 export const CHECKS_PRS = 50, CHECKS_TTL_MS = 60_000, CHECK_SUMMARY_MAX = 20_000;
 export const CHECK_KINDS = ["VERIFIED", "TESTED", "FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED", "QUEUE", "OTHER_COMMIT"] as const;
-const CHECKS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$n,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{number title url isDraft updatedAt author{login} headRefOid commits(last:1){nodes{commit{checkSuites(first:5,filterBy:{checkName:"Loki verify"}){nodes{checkRuns(first:10,filterBy:{checkName:"Loki verify"}){nodes{name externalId title summary conclusion status completedAt permalink}}}}}}}}}}}`;
+const checksQuery = (proof: boolean) => `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$n,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{number title url isDraft updatedAt author{login} ${proof ? "baseRefOid " : ""}headRefOid commits(last:1){nodes{commit{checkSuites(first:5,filterBy:{checkName:"Loki verify"}){nodes{checkRuns(first:10,filterBy:{checkName:"Loki verify"}){nodes{name externalId title summary conclusion status completedAt permalink}}}}}}}}}}}`;
 export interface VerifyCheck { kind: (typeof CHECK_KINDS)[number] | null; conclusion: string | null; title: string; summary: string; url: string | null; completed_at: string | null }
 /** receipt: what Loki's own run said about this pull request, from this Hub's store (null when no run of Loki's opened it). current: the receipt covers the pull request's head commit now
  *  (false: someone pushed since; null: the receipt's head is not readable here). */
 export interface VerifyReceipt { source_id: string; run_id: string; label: string; verdict: string | null; signed: boolean; at: string | null; head_sha: string | null; current: boolean | null }
-export interface VerifyPr { number: number; title: string; url: string; draft: boolean | null; author: string | null; head_sha: string; updated_at: string | null; check: VerifyCheck | null; receipt?: VerifyReceipt | null }
+export interface VerifyPr { number: number; title: string; url: string; draft: boolean | null; author: string | null; head_sha: string; base_sha?: string; updated_at: string | null; check: VerifyCheck | null; receipt?: VerifyReceipt | null }
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 /** The kind a check run carries in its external_id (`loki-verify/1 <KIND>`), or null for a run from before that form or one this code does not know. */
 export const kindOfExternalId = (x: unknown): VerifyCheck["kind"] => {
@@ -757,6 +760,7 @@ export function parseChecks(stdout: string): { prs: VerifyPr[]; truncated: boole
     const r = runs[0];
     prs.push({
       number: n.number, title: n.title, url: n.url, draft: typeof n.isDraft === "boolean" ? n.isDraft : null, author: str(n.author?.login), head_sha: str(n.headRefOid) ?? "", updated_at: str(n.updatedAt),
+      ...(str(n.baseRefOid) ? { base_sha: n.baseRefOid } : {}),
       check: r ? { kind: kindOfExternalId(r.externalId), conclusion: str(r.conclusion)?.toLowerCase() ?? null, title: str(r.title) ?? "", summary: (str(r.summary) ?? "").slice(0, CHECK_SUMMARY_MAX), url: str(r.permalink), completed_at: str(r.completedAt) } : null,
     });
   }
@@ -800,7 +804,19 @@ async function checkoutOf(db: Db, repo: string): Promise<string | null> {
   return null;
 }
 
-export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, ghRaw: GhRunner = defaultGh, now: () => number = Date.now): void {
+// Opt-in, tenant-scoped trust configuration. Read the current check independently of the requested revisions.
+interface PrProofSource {
+  orgId: string;
+  repo: string;
+  branch: string;
+  root: Record<string, unknown>;
+  current(pr: number): Promise<{
+    orgId: string; check: string; head: string; base: string;
+    bundle: string; sha256: string; resultSha256: string;
+  } | null>;
+}
+
+export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, ghRaw: GhRunner = defaultGh, now: () => number = Date.now, proofs?: PrProofSource): void {
   const memo = new Map<string, { at: number; res: VerifyRes }>(), flying = new Map<string, Promise<VerifyRes>>(), fitMemo = new Map<string, { at: number; lines: string[] | null }>();
   // at most GH_AT_ONCE gh processes at a time, however many pages ask; --hostname pins every call to the github.com the link and the file name
   let active = 0; const waiting: (() => void)[] = [];
@@ -834,6 +850,28 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
     }
     return p;
   };
+  if (proofs) act.get("/v1/verify-pr/proof", async (c) => {
+    const no = refuse(c); if (no) return no;
+    c.header("Cache-Control", "no-store");
+    const missing = () => c.json({ error: "No matching signed statement" }, 404);
+    const actor = currentActor(), repo = repoArg(c), { pr, head, base, check } = c.req.query();
+    if (!actor || !proofs.orgId || !repo || repo !== proofs.repo || !proofs.branch || !isBranchName(proofs.branch)) return missing();
+    if (actor.kind !== "owner" && (actor.orgId !== proofs.orgId || (actor.repos && !actor.repos.includes(repo.toLowerCase())))) return missing();
+    const sha = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+    if (!pr || !/^[1-9]\d*$/.test(pr) || !Number.isSafeInteger(Number(pr)) || !head || !sha.test(head) || !base || !sha.test(base) || !check) return missing();
+    try {
+      const ref = await proofs.current(Number(pr));
+      if (!ref || ref.orgId !== proofs.orgId || ref.check !== check || ref.head !== head || ref.base !== base) return missing();
+      const { bundle, resultSha256 } = ref;
+      if (Buffer.byteLength(bundle) > (4 << 20) || createHash("sha256").update(bundle).digest("hex") !== ref.sha256) return missing();
+      const verified = await verifyPrStatement(bundle, { repo, branch: proofs.branch, commit: head }, proofs.root);
+      if (verified.verdict !== "VERIFIED") return missing();
+      const statement = JSON.parse(Buffer.from(JSON.parse(bundle).dsseEnvelope.payload, "base64").toString("utf8"));
+      const p = statement.predicate;
+      if (p.pull_request.number !== Number(pr) || p.base !== base || !/^[a-f0-9]{64}$/.test(resultSha256) || p.result_sha256 !== resultSha256) return missing();
+      return c.json({ statement });
+    } catch { return missing(); }
+  });
   act.get("/v1/verify-pr/checks", async (c) => {
     const no = refuse(c); if (no) return no;
     const repo = repoArg(c);
@@ -841,7 +879,7 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
     const res = await read(`checks:${repo.toLowerCase()}`, c, async () => {
       const [owner, name] = repo.split("/") as [string, string];
       // -f for owner and name: -F would turn a repository named 2048 into a number
-      const r = await gh(["api", "graphql", "--hostname", "github.com", "-f", `query=${CHECKS_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `n=${CHECKS_PRS}`]);
+      const r = await gh(["api", "graphql", "--hostname", "github.com", "-f", `query=${checksQuery(proofs?.repo === repo)}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `n=${CHECKS_PRS}`]);
       if (r.code !== 0) return { status: 502 as const, body: { error: ghTrouble(r.stderr, r.code, "the pull requests") } };
       const got = parseChecks(r.stdout);
       if (!got) return { status: 502 as const, body: { error: "GitHub did not find this repository, or this sign-in cannot see it. Check gh auth status, then refresh." } };

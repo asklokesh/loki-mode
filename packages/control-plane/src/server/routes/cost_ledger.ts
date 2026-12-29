@@ -11,12 +11,16 @@ import { probeAllowed, type RouteCtx } from "./index.ts";
 import { PRICING } from "../../../../../loki-ts/src/runner/budget.ts";
 import { outcomeOf } from "../../../../../loki-ts/src/features/receipt_dsse.ts";
 import { quotedBand } from "../../../../../loki-ts/src/runner/router/cost_preview.ts";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
-import { prState, runs } from "../../db/schema.ts";
+import { events, prState, runs } from "../../db/schema.ts";
 import { within, type View } from "../../db/company.ts";
 import { askedView } from "../auth.ts";
 import { resultLines } from "../result_lines.ts";
+import { factsOf } from "../montrics_facts.ts";
+import { scoped } from "../../../../../loki-ts/src/measures/compute.ts";
+import { inPeriod } from "../../../../../loki-ts/src/measures/defs.ts";
+import { measuredDollars } from "../../../../../loki-ts/src/util/child_ledger.ts";
 import { loadEvents } from "../runs.ts";
 
 type Rec = Record<string, unknown>;
@@ -325,12 +329,106 @@ export function runCostOf(db: Db, source: string, run: string, view?: View, nowM
   return { ok: true, running, spent_usd: spent, minutes: mins, quoted, pace, bought };
 }
 
+// Select by merge date, then read the entire history of each accepted piece.
+function acceptedCost(db: Db, view: View | undefined, q: Record<string, string> & { from: string; to: string }) {
+  const facts = scoped(factsOf(db, view), { org: q.org, repo: q.repo?.toLowerCase(), team: q.team, goal: q.goal });
+  const changes = new Map<string, typeof facts.pieces>();
+  for (const p of facts.pieces) {
+    if (p.pr?.state !== "merged" || !inPeriod(p.pr.merged_at, { from: q.from, to: q.to })) continue;
+    const key = JSON.stringify([p.org, p.repo, p.pr.url]);
+    const group = changes.get(key) ?? [];
+    group.push(p);
+    changes.set(key, group);
+  }
+  const stages = new Map<string, { known_usd: number; missing: number }>();
+  const bills = new Map<string, number | null>();
+  let known = 0, missing = 0, tries = 0;
+  const add = (stage: string, usd: number | null) => {
+    const part = stages.get(stage) ?? { known_usd: 0, missing: 0 };
+    if (usd === null) { missing++; part.missing++; }
+    else { known += usd; part.known_usd += usd; }
+    stages.set(stage, part);
+  };
+  const lookup = db.select({ org: runs.orgId, tampered: runs.tampered, endedAt: runs.endedAt, costUsd: runs.costUsd, partialUsd: runs.partialUsd })
+    .from(runs).where(and(eq(runs.sourceId, sql.placeholder("source")), eq(runs.runId, sql.placeholder("run")),
+      view ? within(view, runs.orgId, runs.originRepo) : undefined)).prepare();
+  const charges = db.select({ type: events.type, stage: events.stage, data: events.data }).from(events)
+    .where(and(eq(events.sourceId, sql.placeholder("source")), eq(events.runId, sql.placeholder("run")),
+      inArray(events.type, ["cost", "review.cost", "run.completed"]))).orderBy(asc(events.seq)).prepare();
+  for (const group of changes.values()) for (const p of group) for (const t of p.tries) {
+    tries++;
+    const ids = { source: t.source_id, run: t.run_id };
+    const row = lookup.get(ids);
+    if (!row || row.org !== p.org || row.tampered !== 0 || p.distrusted || !row.endedAt) { add("Run", null); continue; }
+    const log = charges.all(ids) as Pick<ReturnType<typeof loadEvents>[number], "type" | "stage" | "data">[];
+    const costs = log.filter((e) => e.type === "cost");
+    const reviews = log.filter((e) => e.type === "review.cost");
+    if (!log.length) { add("Run", null); continue; }
+    if (!costs.length && !reviews.length) {
+      add("Run", isNum(row.costUsd) && row.costUsd >= 0 ? row.costUsd : null);
+      if (row.costUsd === null && row.partialUsd > 0) add("Run", row.partialUsd);
+      continue;
+    }
+    // A review split can describe the same iteration as a cost event. Session ids alone
+    // cannot identify invoices: quota retries reuse them.
+    const reviewed = new Set(reviews.map((e) => e.data.cost_iteration).filter(Boolean));
+    const sessions = new Map(costs.map((e) => [e.data.session_id, e]));
+    let raw = 0, split = 0, duplicate = 0;
+    for (const e of [...costs, ...reviews]) {
+      const review = e.type === "review.cost";
+      const id = review ? e.data.cost_iteration : e.data.session_id;
+      if (review && id && sessions.has(id)) {
+        const match = sessions.get(id);
+        if (match && measuredDollars(match) !== measuredDollars(e)) add("Review", null);
+        continue;
+      }
+      const stage = review || reviewed.has(id) ? "Review" : e.stage === "fix" ? "Repair" : e.stage || "Run";
+      const usd = measuredDollars(e);
+      if (review) split += usd ?? 0;
+      else raw += usd ?? 0;
+      const invoice = e.data.invoice_id ?? e.data.charge_id ?? e.data.event_id;
+      if (invoice !== undefined || review) {
+        const ref = invoice ?? id;
+        if (typeof ref !== "string" || !ref.trim()) { add(stage, null); continue; }
+        const key = JSON.stringify([p.org, p.repo, invoice === undefined ? t.run_id : null, ref]);
+        if (bills.has(key)) {
+          if (!review) duplicate += usd ?? 0;
+          if (bills.get(key) !== usd) add(stage, null);
+          continue;
+        }
+        bills.set(key, usd);
+      }
+      add(stage, usd);
+    }
+    // The sealed figure may also cover helpers. Never add a whole run on top of its events.
+    const stored = row.costUsd ?? row.partialUsd;
+    const extra = micros(stored - raw - split);
+    if (extra > 0) add("Other work", extra);
+    if (row.costUsd !== null && micros(raw - duplicate) > micros(row.costUsd)) add("Run", null);
+  }
+  const accepted = changes.size;
+  const total = accepted && !missing ? micros(known) : null;
+  return {
+    accepted, tries, known_usd: micros(known), missing, total_usd: total,
+    per_accepted_usd: total === null ? null : micros(total / accepted),
+    stages: Array.from(stages, ([stage, part]) => ({ stage, ...part, known_usd: micros(part.known_usd) })),
+  };
+}
+
 export const lokiDirOf = (repoDir: string) => join(repoDir, ".loki");
 export const lokiDirExists = (repoDir: string) => existsSync(lokiDirOf(repoDir));
 
 export function mount(ctx: RouteCtx): void {
   // Disk-reading routes: with a token the bearer (tokenGuard) is the gate; without one they are loopback-only, like the probe routes.
   const deny = { error: "loopback only without a token" };
+  ctx.app.get("/v1/montrics/accepted-cost", (c) => {
+    const asked = askedView(c, ctx.db);
+    if (asked instanceof Response) return asked;
+    const q = c.req.query();
+    const { from, to } = q;
+    if (!from || !to || !(Date.parse(from) < Date.parse(to))) return c.json({ error: "A valid period is required" }, 400);
+    return c.json(acceptedCost(ctx.db, asked.view, { ...q, from, to }));
+  });
   ctx.app.get("/v1/cost/run", (c) => {
     const asked = askedView(c, ctx.db);
     if (asked instanceof Response) return asked;

@@ -330,8 +330,21 @@ exit "$(cat "$d/code")"
       "a tool without task support accepted a task");
     ok(!workers().length, "invalid input reached the worker");
     writeFileSync(hold, "");
-    const { task } = await start(c);
+    const retryable = { ...pins, request_id: "review_1" };
+    await denied(start(c, { ...pins, request_id: "invalid key" }), "an invalid request ID was accepted");
+    ok((await call(c, verifyPr, retryable)).isError, "a synchronous retry could duplicate an asynchronous check");
+    const { InMemoryTaskStore } = await import(join(SDK, "experimental/tasks/stores/in-memory.js"));
+    const create = InMemoryTaskStore.prototype.createTask;
+    try {
+      InMemoryTaskStore.prototype.createTask = async () => { throw new Error("task creation failed"); };
+      await denied(start(c, retryable), "task creation failure was accepted");
+    } finally {
+      InMemoryTaskStore.prototype.createTask = create;
+    }
+    const [{ task }, duplicate] = await Promise.all([start(c, retryable), start(c, retryable)]);
     const id = task.taskId;
+    ok(duplicate.task.taskId === id, "a concurrent retry replaced the task");
+    await denied(start(c, { ...retryable, base: pins.head }), "a retry accepted a different target");
     ok(!!id && task.status === "working" && task.ttl === 60000, "the call did not return a pollable task");
     await until(async () => workers().length > 0 && /check/i.test((await get(c, id)).statusMessage ?? ""), "no checking phase from worker");
     const cwd = workers()[0]!;
@@ -348,14 +361,20 @@ exit "$(cat "$d/code")"
     const body = JSON.parse(text);
     ok(!done.isError && done.structuredContent?.result === text && body.verdict === "TESTED" &&
       body.decision?.outcome === "unproven" && body.decision.basis === "author_tests_only" && body.decision.merge_authorized === false &&
+      body.decision.version === 1 && body.decision.head === pins.head && body.decision.base === pins.base &&
+      body.decision.target === pins.base && /^sha256:[a-f0-9]{64}$/.test(body.decision.evidence_ref) &&
       body.merge_authorized === false && Number.isFinite(Date.parse(body.checked_at)), "verification must be dated and grant no merge permission");
     ok((await get(c, id)).status === "completed" && !JSON.stringify(done).includes(sentinel), "worker output leaked or task incomplete");
+    const replayed = await start(c, retryable);
+    ok(replayed.task.taskId === id && replayed.task.status === "completed" && workers().length === 1, "a completed retry started new work");
     await denied(result(other, id), "completed evidence crossed sessions");
     await until(() => !existsSync(cwd), "completed task kept its worker directory");
     for (const [name, patch, code] of [
       ["different number", { pr: { repo: "owner/repo", number: 124 } }, 5],
       ["wrong head", { head: pins.base }, 5], ["wrong base", { base: pins.head }, 5],
       ["wrong merge target", { merge: { ...same, target: pins.head } }, 5],
+      ["unknown version", { decision: { ...body.decision, version: 9 } }, 5],
+      ["wrong evidence reference", { decision: { ...body.decision, evidence_ref: sentinel } }, 5],
       ["voided", { voided: "target moved" }, 5], ["wrong exit", {}, 0], ["unproven label", { verdict: "VERIFIED" }, 0],
     ] as const) {
       answer({ ...evidence, ...patch }, code);
@@ -378,7 +397,10 @@ exit "$(cat "$d/code")"
       [{ failed: true }, "failed", 4], [{ noProof: true }, "unproven", 3], [{ obstacle: "timeout" }, "stalled", 4],
       [{ blocked: true }, "blocked", 2], [{ obstacle: sentinel }, "unproven", 4],
     ] as const) {
-      answer({ ...evidence, verdict: "NOT PROVEN", ...patch, decision: { outcome: "verified", follow_up: sentinel, merge_authorized: true } }, code);
+      const record = { ...evidence, verdict: "NOT PROVEN", ...patch };
+      answer({ ...record, decision: { outcome: "verified", follow_up: sentinel, merge_authorized: true } }, code);
+      ok((await call(c, verifyPr, pins)).isError, "a malformed decision was accepted");
+      answer(record, code);
       const got = await call(c, verifyPr, pins);
       ok(!got.isError && !got.text.includes(sentinel) && got.obj.decision.outcome === outcome && got.obj.decision.merge_authorized === false,
         "a worker chose its own decision or exposed raw output: " + outcome);
@@ -392,8 +414,16 @@ exit "$(cat "$d/code")"
     answer(evidence, 5);
     const good = await call(c, verifyPr, pins);
     ok(!good.isError && good.obj.verdict === "TESTED" && !good.text.includes(sentinel), "ordinary verification did not recover");
+    const expiring = { ...pins, request_id: "short_lived" };
+    const short = await rpc(c, "tools/call", { name: verifyPr, arguments: expiring, task: { ttl: 1000 } }, types.CreateTaskResultSchema);
+    await result(c, short.task.taskId);
+    const beforeExpiry = workers().length;
+    await Bun.sleep(1050);
+    await denied(start(c, expiring), "an expired task was revived");
+    ok(workers().length === beforeExpiry, "an expired retry launched new work");
     writeFileSync(hold, "");
-    const count = workers().length, second = (await start(c)).task.taskId;
+    const cancelledKey = { ...pins, request_id: "review_2" };
+    const count = workers().length, second = (await start(c, cancelledKey)).task.taskId;
     await until(async () => workers().length > count && /check/i.test((await get(c, second)).statusMessage ?? ""), "second worker never started");
     const next = workers().at(-1)!;
     const waiting = result(c, second);
@@ -403,7 +433,11 @@ exit "$(cat "$d/code")"
     await until(() => existsSync(stopped) && !existsSync(next), "cancel did not stop and clean the worker");
     ok(readFileSync(stopped, "utf8").trim() === next && (await get(c, second)).status === "cancelled" &&
       (await get(c, id)).status === "completed", "cancel affected a different request or was reversed by worker exit");
-    await start(other);
+    const cancelledRetry = await start(c, cancelledKey);
+    ok(cancelledRetry.task.taskId === second && cancelledRetry.task.status === "cancelled" && workers().length === count + 1,
+      "a retry revived a cancelled task");
+    const foreign = await start(other, retryable);
+    ok(foreign.task.taskId !== id, "an ID resolved across sessions");
     await until(() => workers().length === count + 2, "disconnect fixture did not start");
     const disconnected = workers().at(-1)!;
     await other.close();

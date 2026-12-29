@@ -111,6 +111,19 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   expect("HIST2 one result file per pull request, with its label", files.join() === "TESTED,FAILED,NOT PROVEN", files.join());
   expect("HIST3 the summary counts the wrong hold among the merged ones and the NOT PROVEN one, with counts", JSON.stringify([sum.wrong_holds, sum.not_proven]) === JSON.stringify([{ count: 1, of: 3, prs: [12] }, { count: 1, of: 3, nothing_to_run: 1 }]), JSON.stringify(sum));
   const text = h.summaryLines(sum, false).join("\n");
+  const breakdown = h.summarize("o/r", 5, [], [
+    { number: 1, label: "TESTED", result: { runner: "node", verdict: "TESTED" } },
+    { number: 2, label: "BLOCKED", result: { runner: "python", blocked: true, obstacle: "dependencies" } },
+    { number: 3, label: "NOT PROVEN", no_proof: true, result: { runner: "private-path", noProof: true } },
+  ], [4]);
+  const empty = h.summaryLines(h.summarize("o/r", 1, [], [], [1]), false).join("\n");
+  expect("HIST3b runner, setup and proof gaps reconcile without guessing a stack or treating unjudged work as a pass",
+    sum.by_runner.some((g: any) => g.runner === "node" && g.by_basis.author_tests_only === 1) &&
+    breakdown.by_runner[0].by_basis.author_tests_only === 1 && breakdown.by_runner[1].by_basis.dependencies === 1 &&
+    breakdown.by_runner[2].runner === "unknown" && breakdown.by_runner[2].no_proof === 1 &&
+    breakdown.judged + breakdown.blocked + breakdown.pending + breakdown.not_judged.count === breakdown.asked &&
+    breakdown.pending === 1 && !JSON.stringify(breakdown).includes("private-path") && empty.includes("unknown") && !empty.includes("%"),
+    JSON.stringify([breakdown, empty]));
   expect("HIST4 the summary prints both rates and no rate for a wrong VERIFIED", /Wrong holds: 1 of 3 \(33%\): #12\./.test(text) && /NOT PROVEN: 1 of 3 \(33%\), 1 of them/.test(text) && !/false.verified/i.test(text) && !/wrong change[^.]*\d/.test(text) && /no number is given/.test(text), text);
   await h.replay(dir, job, () => { calls++; return prs[11]!(); }, () => {});
   expect("HIST5 a second run keeps what is done", calls === 3 && h.secondsPerPr(dir).seconds === 30 && h.defaultN(30) === 120, `${calls} ${JSON.stringify(h.secondsPerPr(dir))}`);
@@ -605,9 +618,23 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   }
   const two = junit([bug, { ...sibling, fail: "expected 8 to be 9" }]);
   const lost = await proof(two, both, skipped), missingHead = await proof(two, skipped, both), kept = await proof(two, both, junit([sibling, fixed]));
+  const stages = (r: typeof lost) => r.issue_examples?.rows.map((x: {base: string; head: string; merge: string}) => [x.base, x.head, x.merge].join("/")).join();
+  const absent = await proof(junit([bug]), both, junit([sibling]));
+  expect("MR4d compare each trusted example across trees, separating missing, skipped and unrun cases",
+    stages(lost) === "fail/pass/skipped,fail/pass/pass" && stages(missingHead) === "fail/skipped/not_run,fail/pass/not_run" &&
+    stages(kept) === "fail/pass/pass,fail/pass/pass" && stages(absent) === "fail/pass/missing,missing/pass/pass" &&
+    stages(red.res) === "fail/pass/fail" && !JSON.stringify(kept.issue_examples).includes("sibling"),
+    JSON.stringify([lost, missingHead, kept, absent, red.res].map(x => x.issue_examples)));
   expect("MR4b every failed case must pass on head and merge in any order", lost.verdict === "NOT PROVEN" && missingHead.verdict === "NOT PROVEN" && kept.verdict === "VERIFIED", JSON.stringify([lost.reasons, missingHead.reasons, kept.reasons]));
   const dupBase = junit([bug, fixed]), dupPass = junit([fixed, fixed]), dropped = await proof(dupBase, dupPass, junit([fixed]));
   const dupOk = await proof(dupBase, dupPass, dupPass), prefix = "test ".repeat(50);
+  expect("MR4e one of two identical passing cases cannot hide a dropped duplicate",
+    stages(dropped) === "fail/pass/incomplete" && stages(dupOk) === "fail/pass/pass", JSON.stringify(dropped.issue_examples));
+  const many = Array.from({ length: 70 }, (_, i) => ({ name: "private-name-" + i }));
+  const bounded = await proof(junit([...many, bug]), junit([...many, fixed]), junit([...many, fixed]));
+  expect("MR4f bound the comparison, prioritize failed examples and omit paths and runner text",
+    bounded.issue_examples?.truncated === true && bounded.issue_examples.rows.length === 64 && stages(bounded)?.startsWith("fail/pass/pass") &&
+    !/private-name|test\.ts|expected 3/.test(JSON.stringify(bounded.issue_examples)), JSON.stringify(bounded.issue_examples?.rows.slice(0, 2)));
   const clipped = await proof(junit([{ ...bug, name: prefix + "one" }]), junit([{ name: prefix + "one" }]), junit([{ name: prefix + "two" }]));
   expect("MR4c matching clipped titles or one passing duplicate cannot stand in for the missing case",
     dropped.verdict === "NOT PROVEN" && dupOk.verdict === "VERIFIED" && clipped.verdict === "NOT PROVEN", JSON.stringify([dropped.reasons, dupOk.reasons, clipped.reasons]));
@@ -869,6 +896,9 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const r5 = await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? suitePass() : s === "head" ? done(1, junit([{ name: "doubles", fail: "x" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }]))), chk);
   expect("F5 the trusted issue's check still fails on the pull request (it failed on base too): grey, its own title and first line, exit 4, never red", r5.res.failed === undefined && r5.code === 4 && conc(r5) === "neutral" && vp.checkRunFor(r5.res).output.title === "Not proven: the linked issue's check still fails on this pull request" && /fails on the base commit and on this pull request/.test(vp.checkRunFor(r5.res).output.summary), JSON.stringify(r5.res));
   const r5b = await run(trees(BASE, srcOnly), (s, cmd) => (isSuite(cmd) ? suitePass() : done(0, junit([{ name: "doubles" }]))), chk);
+  expect("F5c an unchanged passing example is visible but cannot earn approval, and PR tests get no owner example",
+    r5b.res.issue_examples?.rows[0]?.base === "pass" && r5b.res.issue_examples.rows[0].head === "pass" &&
+    r5b.res.verdict === "NOT PROVEN" && !r4b.res.issue_examples, JSON.stringify(r5b.res.issue_examples));
   expect("F5b a trusted issue check that also passes on base does not discriminate: neutral, not failed", r5b.res.verdict === "NOT PROVEN" && r5b.res.failed === undefined && conc(r5b) === "neutral", JSON.stringify(r5b.res));
   const noScript = JSON.stringify({ name: "calc", devDependencies: { vitest: "^2" } });
   const r6 = await run(trees(BASE, { ...headChange, "package.json": noScript }), (s, cmd) => (isSuite(cmd) ? suitePass() : own(s)));
@@ -924,7 +954,10 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const bad = [JSON.stringify({ ...base, verdict: "PASS" }), JSON.stringify({ ...base, verdict: "TESTED", head: "zz" }), JSON.stringify({ ...base, verdict: "TESTED", pr: { repo: "o/r; rm", number: 3 } }), "not json"];
   expect("C3 a result file is read as data: a good one parses, a bad verdict, head or repo is refused", vp.readResultFile(good)?.verdict === "TESTED" && bad.every((b) => vp.readResultFile(b) === null), bad.map((b) => String(vp.readResultFile(b) === null)).join(","));
   const w = vp.initWorkflow("1.2.3");
-  expect("C4 the init workflow: pull_request only, read permissions plus checks: write, the reusable workflow pinned to the release", /^on:\n  pull_request:\n    types: \[opened, synchronize, reopened, edited\]/m.test(w) && !/pull_request_target/.test(w) && w.includes("permissions: { contents: read, pull-requests: read, issues: read, checks: write }") && w.includes("uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v1.2.3") && w.trim().split("\n").length <= 11, w);
+  expect("C4 generated PR and queue jobs use separate permissions and pinned releases", /^on:\n  pull_request:\n    types: \[opened, synchronize, reopened, edited\]/m.test(w) && !/pull_request_target/.test(w) && w.includes("permissions: { contents: read, pull-requests: read, issues: read, checks: write }") && w.includes("uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v1.2.3") && w.includes("if: github.event_name == 'pull_request'") &&
+    w.includes("if: github.event_name == 'merge_group'") && w.includes("loki-mode@1.2.3 bun@") &&
+    w.split("\n  queue:")[1]?.includes("permissions: { contents: read, pull-requests: read, issues: read }") === true &&
+    !w.split("\n  queue:")[1]?.includes(": write") && w.trim().endsWith("loki verify-pr merge-group"), w);
 }
 // V: servers, tokens and the generated files (private repositories, GitHub Enterprise Server).
 {
@@ -942,9 +975,9 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const inst = (d: string, output: string) => { const w = join(TMP!, `w${n++}`); mkdirSync(w, { recursive: true }); return vp.defaultInstall(d, "head", ["src/a.ts"], "node", "img", w, () => ({ status: "COMPLETED", exit_code: 1, detail: "ok", output })).blocked as string; };
   const b1 = inst(t.headDir, "npm error something\n"), b2 = inst(t2.headDir, "npm error code E401\nnpm error Incorrect or missing password\n"), b3 = inst(t2.headDir, "npm error code ENOSPC\n");
   expect("V4 a failed install that looks like a private registry says private packages are not supported (an unset ${NAME} in .npmrc, or a 401, 403 or 404); another failure does not", /\$\{NPM_TOKEN\}.*private registry are not supported/.test(b1) && /registry refused.*private registry are not supported/.test(b2) && !/private registry/.test(b3), JSON.stringify([b1, b2, b3]));
-  const caller = "# Loki verify: runs this pull request's checks in a container and posts the \"Loki verify\" check.\n# Written by `loki verify-pr init`. How it works: https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md\nname: Loki verify\non:\n  pull_request:\n    types: [opened, synchronize, reopened, edited] # edited: the branch it targets may have changed\n  merge_group: # a merge queue waits for the required check on its own commit; the queue job answers it\njobs:\n  loki:\n    permissions: { contents: read, pull-requests: read, issues: read, checks: write }\n    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v1.2.3\n";
+  const caller = "# Loki verify: runs this pull request's checks in a container and posts the \"Loki verify\" check.\n# Written by `loki verify-pr init`. How it works: https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md\nname: Loki verify\non:\n  pull_request:\n    types: [opened, synchronize, reopened, edited] # edited: the branch it targets may have changed\n  merge_group: # a merge queue waits for the required check on its own commit; the queue job answers it\njobs:\n  loki:\n    if: github.event_name == 'pull_request'\n    permissions: { contents: read, pull-requests: read, issues: read, checks: write }\n    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v1.2.3\n";
   const thrown = [{ host: "a/b" }, { host: E, runsOn: "x y" }, { host: E, runsOn: "a]: {" }].filter((o) => { try { vp.initWorkflow("1.2.3", o); return true; } catch { return false; } });
-  expect("V5 for github.com (named or not) the file is the short caller, byte for byte; a bad host or runner label never reaches a file", vp.initWorkflow("1.2.3") === caller && vp.initWorkflow("1.2.3", { host: G }) === caller && thrown.length === 0, JSON.stringify(thrown));
+  expect("V5 for github.com (named or not) the pull request caller is pinned byte for byte; a bad host or runner label never reaches a file", vp.initWorkflow("1.2.3").split("  queue:\n")[0] === caller && vp.initWorkflow("1.2.3", { host: G }) === vp.initWorkflow("1.2.3") && thrown.length === 0, JSON.stringify(thrown));
   expect("V5b the server file runs on self-hosted unless labels are given", (vp.initWorkflow("1.2.3", { host: E }).match(/^    runs-on: self-hosted$/gm) ?? []).length === 3 && (vp.initWorkflow("1.2.3", { host: E, runsOn: "self-hosted,linux" }).match(/^    runs-on: \['self-hosted', 'linux'\]$/gm) ?? []).length === 3, vp.initWorkflow("1.2.3", { host: E }).slice(0, 900));
   const back = (pr: object) => vp.readResultFile(JSON.stringify({ verdict: "TESTED", pr, base: null, head: "b".repeat(40) }));
   expect("V6 a saved result keeps its server, and one whose host is not a host name is refused", back({ repo: "o/r", number: 1, host: E })?.pr.host === E && back({ repo: "o/r", number: 1, host: "x@y/z" }) === null && back({ repo: "o/r", number: 1 })?.pr.host === undefined, "host");
@@ -1165,10 +1198,31 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   process.chdir(worker);
   try {
     const good = await pinned();
+    expect("PIN1e pinned JSON identifies unchanged merge tree without claiming another execution",
+      good.res.issue_examples?.rows[0]?.merge === "same_as_head" && good.res.issue_examples.rows[0].check === 1 &&
+      good.res.issue_examples.truncated === false, JSON.stringify(good.res.issue_examples));
     expect("PIN1 both pins hold, the ordinary JSON and exit code survive without a report folder or worker files",
       good.code === 0 && good.res?.verdict === "VERIFIED" && good.res.label_definition_version === 1 && good.res.head === open.head && good.res.merge.target === open.target && !existsSync(".loki") && !existsSync("phase"), JSON.stringify(good));
     const pins = { pr: args[0]!, head: open.head, base: open.target, host: "github.com" };
     const checked = vp.pinnedSummary(JSON.stringify(good.res), good.code, pins);
+    const parsed = vp.readResultFile(JSON.stringify(good.res));
+    const output = parsed && vp.checkRunFor(parsed, open.head).output;
+    expect("PIN1f the report job carries exactly the CLI decision, revision pair and evidence reference",
+      good.res.decision?.version === 1 && good.res.decision.head === open.head && good.res.decision.base === open.target &&
+      good.res.decision.target === open.target && /^sha256:[a-f0-9]{64}$/.test(good.res.decision.evidence_ref) &&
+      output?.text === JSON.stringify(good.res.decision) && !vp.checkRunFor(parsed, open.target).output.text, JSON.stringify(output));
+    const altered = [{ version: undefined }, { version: 2 }, { head: open.target }, { target: open.head }, { base: open.head }, { evidence_ref: "copied" }, { merge_authorized: true }];
+    const legacy = { ...vp.prRoute(good.res), merge_authorized: false };
+    expect("PIN1h accept only the original four legacy fields and reject contradictory review evidence",
+      vp.readResultFile(JSON.stringify({ ...good.res, decision: legacy }))?.verdict === "VERIFIED" &&
+      !vp.readResultFile(JSON.stringify({ ...good.res, decision: { ...legacy, extra: true } })) &&
+      !vp.readResultFile(JSON.stringify({ ...good.res, decision: undefined, obstacle: "review_open" })) &&
+      vp.prRoute({ ...good.res, obstacle: "review_unavailable" }).outcome === "blocked", JSON.stringify(legacy));
+    expect("PIN1g an unknown or mismatched decision cannot be posted or returned as verified",
+      altered.every(change => {
+        const text = JSON.stringify({ ...good.res, decision: { ...good.res.decision, ...change } });
+        return !vp.readResultFile(text) && !vp.pinnedSummary(text, good.code, pins);
+      }), JSON.stringify(altered));
     expect("PIN1a the editor and CLI agree on independent proof without granting a merge",
       checked?.verdict === "VERIFIED" && checked.merge_authorized === false && good.res.decision?.outcome === "verified" &&
       good.res.decision.merge_authorized === false && JSON.stringify(checked.decision) === JSON.stringify(good.res.decision) &&

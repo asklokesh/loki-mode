@@ -121,7 +121,7 @@ export function publishFailedSay(printed: string, exit: number | null): string {
 /** Caller text cleaned: control characters (newlines too) become one space, trimmed, capped. */
 export const clean = (s: string, max: number): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 export type { HoldingItem };
-type RunView = { source: string; run: string; label: string | null; receipt: string | null; ended: boolean; prUrl: string | null; prDraft: boolean | null; originRepo: string | null; items: HoldingItem[] };
+type RunView = { sealSeq?: number; source: string; run: string; label: string | null; receipt: string | null; ended: boolean; prUrl: string | null; prDraft: boolean | null; originRepo: string | null; items: HoldingItem[] };
 
 /** The run as this server records it: its display label, its CURRENT receipt sha (the last receipt.sealed), its pull request, and the items that
  *  hold its label: every not_proven_plain line whose holds is "yes" (as GET /v1/runs/:source/:run computes it), joined with the display label's own
@@ -130,12 +130,13 @@ export function runView(db: RouteCtx["db"], source: string, run: string): RunVie
   const d = runDetail(db, source, run);
   if (!d) return null;
   const evs = loadEvents(db, source, run);
-  const lastSeal = evs.findLast((e) => e.type === "receipt.sealed")?.data as Record<string, unknown> | undefined;
+  const seal = evs.findLast((e) => e.type === "receipt.sealed");
+  const lastSeal = seal?.data as Record<string, unknown> | undefined;
   const receipt = typeof lastSeal?.["receipt_sha256"] === "string" && SHA256.test(lastSeal["receipt_sha256"] as string) ? (lastSeal["receipt_sha256"] as string) : null;
   let dl: ReturnType<typeof displayLabel> | null = null;
   try { dl = displayLabel(displayFactsFor(db, source, run, evs)); } catch { dl = null; }
   const items = holdingItems(d.not_proven_plain, dl?.items ?? []);
-  return { source, run, label: d.display_label ?? null, receipt, ended: !!d.ended_at, prUrl: d.pr_url ?? null, prDraft: d.pr_draft ?? null, originRepo: d.origin_repo ?? null, items };
+  return { sealSeq: seal?.seq, source, run, label: d.display_label ?? null, receipt, ended: !!d.ended_at, prUrl: d.pr_url ?? null, prDraft: d.pr_draft ?? null, originRepo: d.origin_repo ?? null, items };
 }
 
 /** The holding item a caller names: its id, else its file, else its kind, else its raw line. Ambiguous (two items share the file or kind) is an error. */
@@ -151,16 +152,31 @@ export function resolveItem(items: readonly HoldingItem[], want: string): { item
 type DecisionRow = { id: number; source_id: string; run_id: string; receipt_sha256: string; item_id: string; item_kind: string; item_file: string | null; item_raw: string; decision: string; note: string | null; actor: string; created_at: string };
 type ReadyRow = { source_id: string; run_id: string; receipt_sha256: string; pr_url: string; head_sha: string; actor: string; items: string; comment_posted: number; status_set: number; created_at: string };
 
-/** Every decision on a run, newest first, each marked stale when it applied to another receipt than the current one. */
-function decisionsOf(sql: Database, source: string, run: string, receipt: string | null) {
-  const rows = sql.query("select * from run_decisions where source_id = ? and run_id = ? order by id desc limit 500").all(source, run) as DecisionRow[];
-  return rows.map((r) => ({ id: r.id, item_id: r.item_id, item_kind: r.item_kind, item_file: r.item_file, decision: r.decision, note: r.note, by: r.actor, at: r.created_at, receipt_sha256: r.receipt_sha256, stale: r.receipt_sha256 !== receipt }));
+// A fair decision closes earlier disputes on this item and receipt only. Link the
+// newer seal by sequence so the evidence cannot drift with the receipt download.
+function dispute(r: DecisionRow, v: RunView, resolution?: number) {
+  if (r.decision !== "not_fair") return {};
+  const stale = r.receipt_sha256 !== v.receipt;
+  const evidence = stale && v.receipt && v.sealSeq !== undefined && v.sealSeq > 0
+    ? { receipt_sha256: v.receipt, href: `/v1/runs/${v.source}/${v.run}/events?after=${v.sealSeq - 1}&limit=1` } : null;
+  return { dispute: { owner: r.actor, status: stale ? "historical" : resolution ? "resolved" : "open", resolved_by_decision: resolution ?? null, evidence } };
+}
+
+function decisionsOf(sql: Database, v: RunView) {
+  const rows = sql.query("select * from run_decisions where source_id = ? and run_id = ? order by id desc limit 500").all(v.source, v.run) as DecisionRow[];
+  const resolutions = new Map<string, number>();
+  return rows.map((r) => {
+    const key = r.receipt_sha256 + ":" + r.item_id;
+    if (r.decision === "fair") resolutions.set(key, r.id);
+    return { id: r.id, item_id: r.item_id, item_kind: r.item_kind, item_file: r.item_file, decision: r.decision, note: r.note, by: r.actor, at: r.created_at,
+      receipt_sha256: r.receipt_sha256, stale: r.receipt_sha256 !== v.receipt, ...dispute(r, v, resolutions.get(key)) };
+  });
 }
 /** The latest decision per holding item on the current receipt, and whether every holding item is decided fair. No items never reads as all fair. */
 export function itemState(sql: Database, v: RunView) {
   const latest = new Map<string, DecisionRow>();
   if (v.receipt) for (const r of sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? order by id asc").all(v.source, v.run, v.receipt) as DecisionRow[]) latest.set(r.item_id, r);
-  const items = v.items.map((i) => { const r = latest.get(i.id); return { ...i, decision: (r?.decision ?? null) as Decision | null, decided_by: r?.actor ?? null, decided_at: r?.created_at ?? null, note: r?.note ?? null }; });
+  const items = v.items.map((i) => { const r = latest.get(i.id); return { ...i, decision: (r?.decision ?? null) as Decision | null, decided_by: r?.actor ?? null, decided_at: r?.created_at ?? null, note: r?.note ?? null, ...(r && dispute(r, v)) }; });
   return { items, all_fair: v.receipt !== null && items.length > 0 && items.every((i) => i.decision === "fair") };
 }
 
@@ -277,7 +293,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     return c.json({
       ...(noSendBack ? { no_send_back: `${noSendBack}.` } : {}),
       source_id: v.source, run_id: v.run, display_label: v.label, decidable: v.ended && v.label === DISPLAY_READY && v.receipt !== null, receipt_sha256: v.receipt,
-      pr_url: v.prUrl, items: st.items, all_fair: st.all_fair, decisions: decisionsOf(sql, k.source, k.run, v.receipt),
+      pr_url: v.prUrl, items: st.items, all_fair: st.all_fair, decisions: decisionsOf(sql, v),
       ready: ready ? { by: ready.actor, at: ready.created_at, pr_url: ready.pr_url, head_sha: ready.head_sha, comment_posted: ready.comment_posted === 1, status_set: ready.status_set === 1 } : null,
     });
   });
@@ -291,6 +307,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const refused = scopedRefusal(c, k.source, k.run, "runs:write"); if (refused) { audit(db, { kind: "run.decision", target, result: "refused", detail: `scoped ${refused.status}` }); return refused; }
     const no = actRefusal(db, "approve", target); if (no) return c.json(no.body, no.status);
     const b = await readBody(c); if (b instanceof Response) return b;
+    if (busy.has(target)) return done(409, "refused", { error: "This run is being marked ready. Refresh before deciding again.", code: "busy" });
     const decision = b.decision, rawItem = b.item, rawNote = b.note;
     if (typeof decision !== "string" || !(DECISIONS as readonly string[]).includes(decision)) return done(400, "refused", { error: `decision must be one of ${DECISIONS.join(", ")}`, code: "invalid_decision" });
     if (typeof rawItem !== "string" || clean(rawItem, MAX_ITEM + 1).length === 0 || rawItem.length > MAX_ITEM * 4) return done(400, "refused", { error: `item must be a non-empty string of at most ${MAX_ITEM} characters`, code: "invalid_item" });
@@ -301,6 +318,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if (!v.ended) return done(409, "refused", { error: "the run has not finished", code: "run_not_finished" });
     if (v.label !== DISPLAY_READY) return done(409, "refused", { error: `only a run labelled ${DISPLAY_READY} takes decisions; this one reads ${v.label?.replace(/_/g, " ") ?? "no label"}`, code: "not_ready_for_review", display_label: v.label });
     if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt", code: "no_receipt" });
+    if (b.receipt_sha256 !== undefined && b.receipt_sha256 !== v.receipt) return done(409, "refused", { error: "the receipt changed", code: "receipt_changed" });
     const held = decision === "fair" ? runHold(db, k.source, k.run) : null;
     if (held) return done(409, "refused", { error: held, code: "held_by_station" });
     const r = resolveItem(v.items, want);
@@ -309,16 +327,20 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const who = named ? `${named.by} (${named.from})` : actorLabel(), at = now().toISOString(), it = r.item;
     // Idempotent: the same person sending the same decision and note on the same receipt again changes nothing and is answered as before.
     const last = sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(k.source, k.run, v.receipt, it.id) as DecisionRow | null;
+    // A delayed duplicate must not undo a later acceptance or offer another retry.
+    const replay = decision === "not_fair" && last?.decision === "fair" && sql.query(
+      "select 1 from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? and decision = 'not_fair' and actor = ? and note is ? limit 1"
+    ).get(k.source, k.run, v.receipt, it.id, who, note);
     let row: DecisionRow, existing = false;
-    if (last && last.decision === decision && last.actor === who && (last.note ?? null) === note) { row = last; existing = true; }
+    if (last && (replay || (last.decision === decision && last.actor === who && (last.note ?? null) === note))) { row = last; existing = true; }
     else {
       row = sql.query("insert into run_decisions (source_id, run_id, receipt_sha256, item_id, item_kind, item_file, item_raw, decision, note, actor, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning *")
         .get(k.source, k.run, v.receipt, it.id, it.kind.slice(0, 200), it.file, it.raw.slice(0, 4000), decision, note, who, at) as DecisionRow;
     }
     const st = itemState(sql, v);
-    const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256 }, all_fair: st.all_fair };
-    const noSendBack = decision === "not_fair" ? noNewStart(db, k.source, k.run) : null;
-    if (decision === "not_fair") Object.assign(body, noSendBack ? { no_send_back: `${noSendBack}.` } : { retry: retryPayload(k.source, k.run, it, note) });
+    const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256, ...dispute(row, v) }, all_fair: st.all_fair };
+    const noSendBack = row.decision === "not_fair" ? noNewStart(db, k.source, k.run) : null;
+    if (row.decision === "not_fair") Object.assign(body, noSendBack ? { no_send_back: `${noSendBack}.` } : { retry: retryPayload(k.source, k.run, it, note) });
     return done(200, existing ? "unchanged" : "ok", body, `${decision} item ${it.id} (${it.kind.slice(0, 80)}) receipt ${v.receipt.slice(0, 12)}`);
   });
 
@@ -431,8 +453,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     if ("error" in sealed) return done(409, "refused", { error: `the sealed commit cannot be confirmed: ${sealed.error}`, code: "receipt_unverifiable" });
     const key = `${k.source}/${k.run}`;
     if (busy.has(key)) return done(409, "refused", { error: "this run is already being marked ready", code: "busy" });
-    busy.add(key);
     const dir = mkdtempSync(join(tmpdir(), "loki-ready-"));
+    busy.add(key);
     try {
       const gh = deps.gh ?? defaultGh;
       const view = await gh(["pr", "view", v.prUrl!, "--repo", originRepo, "--json", "url,number,state,isDraft,headRefName,headRefOid,body"]);
@@ -444,6 +466,17 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       if (String(pr.state).toUpperCase() !== "OPEN") return done(409, "refused", { error: "the pull request is not open", code: "pr_not_open" });
       // Head drift: a push after the seal (by anyone) is code the receipt never covered, so nothing is marked, commented or given a status.
       if (!(await headCovered(git, k.run, sealed, head))) return done(409, "refused", { error: "the pull request head is not the commit the receipt sealed; a push after the run is not covered by its receipt", code: "head_moved", sealed_head: sealed.head, pr_head: head }, `head_moved sealed ${sealed.head} pr ${head}`);
+      const current = runView(db, k.source, k.run);
+      if (!current || current.receipt !== v.receipt || current.prUrl !== v.prUrl || !current.ended || current.label !== DISPLAY_READY) {
+        return done(409, "refused", { error: "The run changed during the GitHub check. Refresh before marking ready.", code: "receipt_changed" });
+      }
+      if (stopCovers(sql, k.source, k.run)) return done(409, "refused", STOPPED);
+      const currentHold = runHold(db, k.source, k.run);
+      if (currentHold) return done(409, "refused", { error: currentHold, code: "held_by_station" });
+      const latest = itemState(sql, current);
+      if (!latest.all_fair || JSON.stringify(latest.items) !== JSON.stringify(st.items)) {
+        return done(409, "refused", { error: "The holding items or decisions changed. Refresh before marking ready.", code: "not_all_fair" });
+      }
       const env: NodeJS.ProcessEnv = { ...process.env, _LOKI_ORIGIN_PINNED: "1", _LOKI_PINNED_ORIGIN: origin };
       delete env.LOKI_CONTROL_TOKEN;
       const script = deps.pushScript ?? DEFAULT_PUSH_SH;
@@ -461,7 +494,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
         const commentFile = join(dir, "comment.md"); writeFileSync(commentFile, acceptedComment(shown, v.receipt, st.items, at));
         try { commented = spawnSync("bash", [script, "comment", pm[2]!, commentFile], { env, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" }).status === 0; } catch { commented = false; }
       }
-      const statusSet = prev?.status_set === 1 || runReceiptStatus({ repoDir: git, sha: head, state: "pending", description: acceptedDescription(shown), pinnedOrigin: origin, scriptPath: script, env });
+      const statusSet = (prev?.head_sha === head && prev.status_set === 1) || runReceiptStatus({ repoDir: git, sha: head, state: "pending", description: acceptedDescription(shown), pinnedOrigin: origin, scriptPath: script, env });
       const accepted = st.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file, by: i.decided_by, at: i.decided_at }));
       if (prev) sql.query("update run_ready set comment_posted = ?, status_set = ?, head_sha = ? where source_id = ? and run_id = ? and receipt_sha256 = ?").run(commented ? 1 : 0, statusSet ? 1 : 0, head, k.source, k.run, v.receipt);
       else sql.query("insert or ignore into run_ready (source_id, run_id, receipt_sha256, pr_url, head_sha, actor, items, comment_posted, status_set, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")

@@ -705,7 +705,7 @@ function structuralErrors(parsed) {
 // listed is refused), the people who answer a held change, and the kinds of change that may merge without a reviewer. The deploy step
 // (loki-ts/src/ship) reads the block through production(). A block the engine cannot read is a structural error, so it denies every action.
 const PRODUCTION_KEYS = ['targets', 'approvers', 'merge_without_review'];
-const TARGET_KEYS = ['name', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'preview_writes', 'errors', 'phase_effects', 'journey_monitor'];
+const TARGET_KEYS = ['name', 'approvers', 'change_windows', 'environments', 'provider', 'pipeline', 'kubernetes', 'gitops', 'command', 'local', 'secrets_from', 'url', 'health_path', 'database', 'read_only_checks', 'preview_writes', 'errors', 'phase_effects', 'journey_monitor'];
 // A provider is any lowercase name; the deploy step refuses one Loki has no adapter for and says which it has (ship/adapters/index.ts), so there is one list.
 const PROVIDER_NAME = /^[a-z][a-z0-9-]{0,39}$/;
 const SECRET_STEPS = ['deploy', 'migrations', 'tests', 'checks'];
@@ -782,12 +782,29 @@ function secretsFromErrors(f, at) {
   return errors;
 }
 
+// Absolute UTC intervals, inclusive at start and exclusive at end.
+function utcInstant(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) return NaN;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString() === value.replace(/(\d{2})Z$/, '$1.000Z') ? time : NaN;
+}
+
+function windowOpen(target, now) {
+  return target.change_windows === undefined || target.change_windows.some(w => Date.parse(w.start) <= now && now < Date.parse(w.end));
+}
+
 function targetErrors(t, at) {
   if (!isMap(t)) return [at + ' must be a map'];
   const errors = unknownKeys(t, TARGET_KEYS, at);
   if (typeof t.name !== 'string' || !TARGET_NAME.test(t.name)) errors.push(at + '.name must be 1 to 40 of a-z 0-9 -');
   if (!Array.isArray(t.environments) || t.environments.length === 0 || !t.environments.every(function (e) { return ENVIRONMENTS.indexOf(e) !== -1; })) errors.push(at + '.environments must list one or more of ' + ENVIRONMENTS.join(', '));
   if (typeof t.provider !== 'string' || !PROVIDER_NAME.test(t.provider)) errors.push(at + '.provider must be the name of a deploy provider: lowercase letters, digits and -');
+  if (t.approvers !== undefined && (!isTextList(t.approvers) || !t.approvers.length ||
+      t.approvers.some(name => name.trim() !== name) || new Set(t.approvers).size !== t.approvers.length))
+    errors.push(at + '.approvers must list distinct service owner names');
+  if (t.change_windows !== undefined && (!Array.isArray(t.change_windows) || !t.change_windows.length ||
+      !t.change_windows.every(w => isMap(w) && !unknownKeys(w, ['start', 'end'], at).length && utcInstant(w.start) < utcInstant(w.end))))
+    errors.push(at + '.change_windows must list UTC start and end instants in increasing order');
   if (t.pipeline !== undefined) {
     let pipeline = t.pipeline;
     if (isMap(pipeline) && pipeline.guarded_rollback !== undefined) {
@@ -1414,6 +1431,7 @@ class PolicyEngine {
     const t = list.filter(function (x) { return x.name === context.target; })[0];
     if (!t) return 'target ' + context.target + ' is not on the allow list in .loki/policies.json (allowed: ' + names + ')';
     if (t.environments.indexOf(context.environment) === -1) return 'target ' + t.name + ' is not allowed in ' + String(context.environment || 'an unnamed environment') + ' (allowed: ' + t.environments.join(', ') + ')';
+    if (!windowOpen(t, Date.now())) return 'target ' + t.name + ' is outside its change windows';
     return null;
   }
 
@@ -1765,6 +1783,14 @@ class PolicyEngine {
     return { result: result, record: record };
   }
 
+  // Keep pending requirements approvable without spending an existing approval.
+  preflightDeploy(context) {
+    if (this.hasLoadErrors()) throw new Error('the deployment policy could not be read');
+    const { result, record } = this.decide('pre_deployment', context);
+    if (record && record.named) this.recordDecision(record);
+    return { ...result, record };
+  }
+
   /**
    * The valid approval for a decision id, or null. The signature is the only
    * thing trusted: the signed body itself carries the approver, the time, the
@@ -1833,7 +1859,10 @@ class PolicyEngine {
     list.forEach(function (a) {
       if (!a || !a.signature || typeof a.signature.sig !== 'string') throw new Error('the approval to mark is unknown');
       const line = JSON.stringify({ v: 1, sig: a.signature.sig, kid: a.signature.kid, decision_id: a.decision_id, approval_at: a.at, at: new Date().toISOString(), project_dir: dir }) + '\n';
-      withLock(store + '.lock', function () { fs.appendFileSync(store, line, { mode: 0o600 }); });
+      withLock(store + '.lock', function () {
+        if (readUsedSignatures().has(a.signature.sig)) throw new Error('the approval was already used');
+        fs.appendFileSync(store, line, { mode: 0o600 });
+      });
       try { fs.appendFileSync(approvalsPath(dir), JSON.stringify({ v: 1, used: a.decision_id, approval_at: a.at, at: new Date().toISOString() }) + '\n'); } catch (_) { /* the copy is a convenience */ }
     });
     return true;
@@ -2202,4 +2231,4 @@ PolicyEngine.policyRoot = policyRoot;
 // Exports
 // -------------------------------------------------------------------
 
-module.exports = { PolicyEngine, parseSimpleYaml, allowedActions, canonicalJson, repoFromRemote, policyLogPath, approvalsPath, runChangeIdForCommit };
+module.exports = { windowOpen, PolicyEngine, parseSimpleYaml, allowedActions, canonicalJson, repoFromRemote, policyLogPath, approvalsPath, runChangeIdForCommit };

@@ -200,7 +200,7 @@ What lands is the pull request merged with its target, so a label never holds fo
 - A pull request that does not merge into its target is NOT PROVEN, with the conflicting files named, and nothing runs.
 - The result names both commits. When the head or the target moved while the checks ran, the label is withdrawn and the result
   says which one moved. A later commit or a moved target voids a result too: run it again.
-- A merge queue's own commit is not checked again.
+- A single PR check does not cover the combined revision. Use the separate queue job below.
 
 ### A finding Loki's own review left open
 
@@ -330,8 +330,31 @@ on:
   merge_group: # a merge queue waits for the required check on its own commit; the queue job answers it
 jobs:
   loki:
+    if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.111.1
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.112.0
+  queue:
+    name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions: { contents: read, pull-requests: read, issues: read }
+    steps:
+      - name: Install Loki Mode
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.112.0 bun@1.3.13
+          echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Check the combined revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LOKI_CONTROL: '0'
+          LOKI_TELEMETRY_DISABLED: 'true'
+          LOKI_VPR_IMAGE: ${{ vars.LOKI_VPR_IMAGE }}
+        run: |
+          cd "$RUNNER_TEMP"
+          export GH_HOST="${GITHUB_SERVER_URL#https://}"
+          loki verify-pr merge-group
 ```
 
 1. Add it as `.github/workflows/loki-verify.yml` on the default branch.
@@ -364,7 +387,7 @@ against head, why, and what to add to the issue to make the pull request provabl
 
 Programs can read the kind of a result from the check run's `external_id`: `loki-verify/1 ` and one of `VERIFIED`, `TESTED`,
 `FAILED` (a test that passed before fails here, or the test script was removed), `NOT_PROVEN`, `NO_PROOF`, `BLOCKED`, `QUEUE`
-(the answer to a merge queue) or `OTHER_COMMIT`. The kind is not the colour: where VERIFIED is required, the check can be red
+(an older queue response) or `OTHER_COMMIT`. The kind is not the colour: where VERIFIED is required, the check can be red
 for other kinds too, so read the colour from the check run's `conclusion`.
 
 The file has to reach the default branch: GitHub runs the check only on pull requests that have it. `init` warns when the
@@ -396,12 +419,9 @@ and make "Loki verify" a required check. The setting turns every neutral result 
 verify" blocks only failures, because GitHub lets a neutral check satisfy a required one. With both set, pull requests to a
 branch other than the default one never pass, and neither do pull requests from forks, whose check cannot be posted.
 
-**Merge queues.** With a merge queue, a required check must also run for the queue's own commit, or the queue waits for a
-check that never arrives and the merge fails. The file `init` writes now lists `merge_group` and has a small job for it: it
-runs nothing and posts a neutral "Loki verify" on the queue's commit, saying that the result on the pull request is the
-one that counts. A pull request still has to pass the required check to enter the queue, so `require-verified` is not
-weakened. A file written by an earlier version does not have this: run `loki verify-pr init --force` to get it. This is
-built and tested offline; it has not yet been run on a real merge queue.
+**Merge queues.** Newly generated workflows verify the combined queue commit. Each member needs independent proof against the combined tree. The check fails if the queue moves, a member changes or Loki cannot identify all members through a two-parent merge chain back to the default branch. Squashed groups and queues for other branches are unsupported. The queue job uses read permissions. It does not change rules, grant approvals or merge.
+
+Older callers can still post a neutral queue response. Review the generated diff before replacing an existing caller with `loki verify-pr init --force`. Try it on an isolated branch policy first. A live protected queue still needs qualification.
 
 **A required check must be paired with a review rule on workflow files.** GitHub runs a `pull_request` workflow from the pull
 request's own version of the file, so someone who can push a branch to the repository can edit `loki-verify.yml`, or add a

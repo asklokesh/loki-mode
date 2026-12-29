@@ -400,14 +400,14 @@ print("N1 " + ("ok" if not hit and re.fullmatch(r"  pull_request:\n    types: \[
 runs = re.findall(r"^        run: \|\n((?:          .*\n|\n)+)", text, re.M)
 v, r, bun = job("verify"), job("report"), re.search(r"bun-version: (\S+)", reusable).group(1)
 ok2 = perms(v) == [("contents", "read"), ("issues", "read"), ("pull-requests", "read")] and perms(r) == [("checks", "write")] and re.search(r"^permissions: \{\}$", text, re.M) \
-    and len(runs) == 6 and not any("${{" in x for x in runs) and all("loki-mode@%s bun@%s\n" % (version, bun) in j for j in (v, r)) and "git " not in "".join(re.findall(r"^          .*\n", r, re.M))
+    and len(runs) == 7 and not any("${{" in x for x in runs) and all("loki-mode@%s bun@%s\n" % (version, bun) in j for j in (v, r, job("queue"))) and "git " not in "".join(re.findall(r"^          .*\n", r, re.M))
 print("N2 " + ("ok" if ok2 else "bad: %s %s %d" % (perms(v), perms(r), len(runs))))
 for i, x in enumerate(runs): open("%s/srv-run%d.sh" % (out, i), "w").write(re.sub(r"^          ", "", x, flags=re.M))
 PY
 )"
-grep -qx 'N1 ok' <<< "$nres" && [ "$rc" = 0 ] && grep -q "not yet been run on a real one" <<< "$srv" && ok "N1 init --host writes a self-contained file: pull_request only, the given runner labels, no action, no reusable workflow, no GitHub-hosted runner, no artifact" || bad "N1 rc=$rc $nres $srv"
+grep -qx 'N1 ok' <<< "$nres" && [ "$rc" = 0 ] && grep -q "not yet been run on a real one" <<< "$srv" && ok "N1 init --host writes a self-contained file: pull_request and merge_group, the given runner labels, no action, no reusable workflow, no GitHub-hosted runner, no artifact" || bad "N1 rc=$rc $nres $srv"
 grep -qx 'N2 ok' <<< "$nres" && ok "N2 it keeps the two jobs apart (read-only verify, checks: write report with no checkout), has no expression in a script, and installs this loki-mode and the reusable workflow's Bun, both exact" || bad "N2 $nres"
-synt=0; for f in "$T"/srv-run[0-5].sh; do bash -n "$f" 2>/dev/null || synt=1; done
+synt=0; for f in "$T"/srv-run[0-6].sh; do bash -n "$f" 2>/dev/null || synt=1; done
 # handover <runner temp>: the hand-over step as the runner runs it; prints what it put in GITHUB_OUTPUT.
 handover() { : > "$1/gh-out"; RUNNER_TEMP="$1" GITHUB_OUTPUT="$1/gh-out" bash --noprofile --norc -eo pipefail "$T/srv-run2.sh" >/dev/null 2>&1; local hrc=$?; cat "$1/gh-out"; return "$hrc"; }
 mkdir -p "$T/rt1/loki-verify" "$T/rt2/loki-verify" "$T/rt3"; cp "$T/res.json" "$T/rt1/loki-verify/verify-pr-result.json"; head -c 200000 /dev/zero | tr '\0' x > "$T/rt2/loki-verify/verify-pr-result.json"
@@ -443,7 +443,7 @@ same=0; cmp -s "$GWF" "$T/gh1.before" && same=1
 sed -i.bak "s/REQUIRE_VERIFIED: 'false'/REQUIRE_VERIFIED: 'true'/" "$GWF"; (cd "$T/gh1" && L verify-pr init --force >/dev/null 2>&1)
 if [ "$same" = 1 ] && [ "$(grep -c '^    runs-on: ubuntu-latest$' "$GWF")" = 3 ] && grep -q "REQUIRE_VERIFIED: 'true'" "$GWF" && ! grep -q 'uses:' "$GWF"; then ok "N5 init --force on that file keeps its runner labels and require-verified (it stays the self-contained file)"; else bad "N5 $(head -c 400 "$GWF")"; fi
 (cd "$T/gh2" && L verify-pr init >/dev/null 2>&1); PWF="$T/gh2/.github/workflows/loki-verify.yml"
-[ "$(wc -l < "$PWF" | tr -d ' ')" -le 11 ] && grep -qx "    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v$VERSION_NOW" "$PWF" && ok "N6 plain init on github.com still writes the ten-line caller of the reusable workflow" || bad "N6 $(cat "$PWF")"
+grep -qx "    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v$VERSION_NOW" "$PWF" && ok "N6 plain init on github.com still writes the pinned caller of the reusable workflow" || bad "N6 $(cat "$PWF")"
 
 # ---- github ----
 WF="$ROOT/.github/workflows/loki-verify-pr.yml"
@@ -489,59 +489,71 @@ mkdir -p "$T/at"
 at="$(bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/attest-forge.ts" "$ROOT" "$T/at" 2>&1)"
 while IFS= read -r l; do case "$l" in "PASS "*) ok "AT ${l#PASS }" ;; "FAIL "*) bad "AT ${l#FAIL }" ;; esac; done <<< "$at"
 grep -qx 'FORGE-DONE' <<< "$at" || { bad "AT the forge set did not finish"; tail -15 <<< "$at" | sed 's/^/    | /'; }
-# Q1-Q5: a merge queue waits for the required check on its own commit, so both generated files list merge_group and the reusable workflow and the
-# server file each have a `queue` job that only answers neutral. verify and report keep their pull_request condition.
-qres="$(python3 -I - "$WF" "$SWF" "$PWF" <<'PYQ'
-import re, sys
-wf, srv, caller = (open(a).read() for a in sys.argv[1:4])
-def strip(t): return "\n".join(l for l in t.split("\n") if not l.lstrip().startswith("#"))
-def job(t, name):
-    m = re.search(r"^  %s:\n((?:(?:    .*)?\n)+?)(?=^  \w|\Z)" % name, strip(t), re.M); return m.group(1) if m else ""
-out = []
-out.append("Q1 " + ("ok" if re.search(r"^  merge_group:", caller, re.M) and re.search(r"^  merge_group:", srv, re.M) and not re.search(r"^  merge_group:", wf, re.M) and "merge_group" in job(wf, "queue") else "bad"))
-res = []
-for label, t in (("reusable", wf), ("server", srv)):
-    q = job(t, "queue")
-    perms = sorted(re.findall(r"^      ([\w-]+): (\w+)", re.search(r"^    permissions:\n((?:      .*\n)+)", q, re.M).group(1), re.M)) if re.search(r"^    permissions:\n((?:      .*\n)+)", q, re.M) else None
-    good = bool(q) and perms == [("checks", "write")] and re.search(r"^    if: github\.event_name == 'merge_group'$", q, re.M) \
-        and not re.search(r"checkout|npm |uses:|\bbun\b|\bloki ", q) and "conclusion=neutral" in q and "require-verified" not in q.lower() and "conclusion=success" not in q
-    res.append("%s %s" % (label, "ok" if good else "bad: %r %r" % (perms, q[:60])))
-out.append("Q2 " + ("ok" if all(r.endswith(" ok") or " ok" in r.split(":")[0] for r in res) and not any("bad" in r for r in res) else "bad: %s" % res))
-conds = []
-for t in (wf, srv):
-    v, r = job(t, "verify"), job(t, "report")
-    conds.append(bool(re.search(r"^    if: .*github\.event_name == 'pull_request'", v, re.M)) and bool(re.search(r"^    if: .*github\.event_name == 'pull_request'", r, re.M)))
-out.append("Q3 " + ("ok" if all(conds) else "bad: %s" % conds))
-bad = []
-for t in (wf, srv):
-    for m in re.finditer(r"^(\s+)run: \|\n((?:\1  .*\n|\n)+)", job(t, "queue"), re.M):
-        if "${{" in m.group(2): bad.append(m.group(2)[:60])
-out.append("Q4 " + ("ok" if not bad and job(wf, "queue") and job(srv, "queue") else "bad: %s" % bad))
-def script(t):
-    q = job(t, "queue"); m = re.search(r"^        run: \|\n((?:          .*\n)+)", q, re.M)
-    return [l.strip() for l in m.group(1).split("\n") if l.strip() and "GH_HOST" not in l and "set -uo" not in l] if m else None
-out.append("Q5 " + ("ok" if script(wf) and script(wf) == script(srv) and "external_id='loki-verify/1 QUEUE'" in " ".join(script(wf)) else "bad"))
-print("\n".join(out))
-PYQ
-)"
-for q in Q1 Q2 Q3 Q4 Q5; do
-    line="$(grep "^$q " <<< "$qres")"
-    case "$line" in
-        "$q ok") case "$q" in Q1) ok "Q1 the caller and the server file list merge_group; the reusable workflow gets it from its caller and has a queue job" ;; Q2) ok "Q2 the queue job (reusable and server file) runs only on merge_group, holds only checks: write, checks out and installs nothing, and posts neutral" ;;
-                   Q3) ok "Q3 verify and report still run only for a pull_request event, in both files" ;; Q4) ok "Q4 no \${{ }} expression inside the queue job's script" ;; Q5) ok "Q5 the queue script is the same in the reusable workflow and the server file, and carries the kind QUEUE (E5)" ;; esac ;;
-        *) bad "$q ${line:-missing}" ;;
-    esac
-done
-# D1: the first yaml block under "The Loki verify check on GitHub" in the docs is the file init writes, byte for byte, so a release cannot leave it stale.
-cat > "$T/d1.ts" <<'TS'
-import { readFileSync } from "node:fs";
+# Queue checks run on the combined tree even when both individual revisions pass.
+cat > "$T/queue.ts" <<'TS'
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 const vp = await import(`${process.env.ROOT}/loki-ts/src/commands/verify_pr.ts`);
-const doc = readFileSync(`${process.env.ROOT}/docs/verify-pr.md`, "utf8"), v = readFileSync(`${process.env.ROOT}/VERSION`, "utf8").trim();
+const v = readFileSync(`${process.env.ROOT}/VERSION`, "utf8").trim();
+for (const options of [{}, { attest: true }, { host: "ghe.example.com" }]) {
+  const { on, jobs } = Bun.YAML.parse(vp.initWorkflow(v, options));
+  assert.ok("merge_group" in on);
+  const q = jobs.queue;
+  assert.equal(q["runs-on"], options.host ? "self-hosted" : "ubuntu-latest");
+  assert.deepEqual(vp.keptSettings(vp.initWorkflow(v, options)), {
+    requireVerified: false, attest: !!options.attest, ...(options.host ? { runsOn: "self-hosted" } : {})
+  });
+  assert.equal(q.if, "github.event_name == 'merge_group'");
+  assert.match(q.name, /'merge_group' && 'Loki verify'/);
+  assert.deepEqual(q.permissions, { contents: "read", "pull-requests": "read", issues: "read" });
+  assert.match(q.steps.at(-1).run, /loki verify-pr merge-group/);
+  assert.doesNotMatch(JSON.stringify(q.steps.map(s => s.run)), /checkout|neutral|\$\{\{/);
+  for (const j of options.host ? [jobs.verify, jobs.report] : [jobs.loki])
+    assert.ok(j.if.includes(`github.event_name == '${options.attest ? "pull_request_target" : "pull_request"}'`));
+}
+const doc = readFileSync(`${process.env.ROOT}/docs/verify-pr.md`, "utf8");
 const sec = doc.slice(doc.indexOf('## The "Loki verify" check on GitHub')), m = /```yaml\n([\s\S]*?)```/.exec(sec);
-console.log(m && m[1] === vp.initWorkflow(v) ? "D1 ok" : `D1 bad: ${JSON.stringify(m?.[1]?.slice(0, 200))}`);
+assert.equal(m[1], vp.initWorkflow(v));
+
+const [base, a, b, first, combined, rebuilt] = [..."abcdef"].map(c => c.repeat(40));
+const repo = "o/r", head_ref = "refs/heads/gh-readonly-queue/main/pr-2";
+const env = { GITHUB_EVENT_PATH: process.argv[2], GITHUB_EVENT_NAME: "merge_group", GITHUB_REPOSITORY: repo, GITHUB_REF: head_ref, GITHUB_SHA: combined };
+const deps = { env, out() {}, err: console.error,
+  prMeta: ({number}) => ({ headSha: number === 1 ? a : b, baseSha: base, targetSha: base, files: ["one"], change: { logins: [String(number)] } }),
+  pinnedCurrent: ({number}) => ({ repo, number, state: "open", merged: false, head: number === 1 ? a : b, target: base, branch: "main", defaultBranch: "main" }) };
+const api = path => path.includes("/git/ref/") ? { sha: path.endsWith("/heads/main") ? base : env.GITHUB_SHA }
+  : path.includes("/git/commits/") ? path.endsWith(first) ? [base, a] : [first, b]
+  : path.includes(a) ? [{number: 1, state: "open", head: a, base: "main"}] : [{number: 2, state: "open", head: b, base: "main"}];
+const seen = [];
+async function run(head_sha, conflict = false, replay = false) {
+  env.GITHUB_SHA = head_sha;
+  writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ action: "checks_requested", repository: { full_name: repo, default_branch: "main" },
+    merge_group: { head_sha, head_ref, base_sha: base, base_ref: "refs/heads/main" } }));
+  return vp.verifyGroup("github.com", deps, api, async (pr, d) => {
+    const meta = d.prMeta(pr), head = replay ? combined : meta.headSha;
+    seen.push([pr.number, meta.headSha, meta.baseSha, meta.files]);
+    const failed = conflict && head === combined && pr.number === 2;
+    const proof = { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed",
+      after: failed ? "fail" : "pass", statement: null, rests_on: null, kept_lines_ran: null }] };
+    return { pr, head, base, merge: { head, target: base, state: "same" }, blocked: false, source: "issue", proof,
+      verdict: failed ? "NOT PROVEN" : "VERIFIED" };
+  });
+}
+assert.equal(await run(combined, true), 1);
+assert.deepEqual(seen, [[1, combined, base, undefined], [2, combined, base, undefined]]);
+assert.equal(await run(combined), 0);
+assert.equal(await run(rebuilt, false, true), 1);
+assert.equal(await run(rebuilt), 0);
+const live = deps.pinnedCurrent;
+deps.pinnedCurrent = ref => ({ ...live(ref), target: first });
+assert.equal(await run(rebuilt), 1);
+deps.pinnedCurrent = ref => ({ ...live(ref), head: first });
+assert.equal(await run(rebuilt), 1);
+deps.pinnedCurrent = () => null;
+assert.equal(await run(rebuilt), 1);
 TS
-d1="$(ROOT="$ROOT" bun --no-env-file --config=/dev/null "$T/d1.ts" 2>&1)"
-[ "$d1" = "D1 ok" ] && ok "D1 the file in the docs is exactly what init writes for this version" || bad "D1 $d1"
+if ROOT="$ROOT" bun --no-env-file --config=/dev/null "$T/queue.ts" "$T/event.json" >"$T/queue.log" 2>&1
+then ok "Queue workflows require fresh combined proof for every member"; else bad "Queue checks: $(cat "$T/queue.log")"; fi
 rel="$ROOT/scripts/release.sh"
 if grep -q 'for f in .github/workflows/loki-verify-pr.yml docs/verify-pr.md; do' "$rel" && grep -q '"loki-verify-pr.yml version default"' "$rel" \
    && grep -q '^RELEASE_COMMIT_FILES=.*\.github/workflows/loki-verify-pr\.yml docs/verify-pr\.md"' "$rel"; then

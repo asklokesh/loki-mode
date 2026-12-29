@@ -137,7 +137,9 @@ it is set to false.
 {{- end }}
 
 {{- define "autonomi.hubQueueUrl" -}}
-{{- if include "autonomi.workerOnly" . -}}
+{{- if .Values.worker.privateServices -}}
+{{- printf "https://%s.%s.svc.cluster.local" .Values.worker.privateServices.hub .Release.Namespace -}}
+{{- else if include "autonomi.workerOnly" . -}}
 {{- trimSuffix "/" (include "autonomi.str" (list .Values "worker" "hubQueue" "externalUrl")) -}}
 {{- else -}}
 {{- printf "http://%s-controlplane:%v" (include "autonomi.fullname" .) .Values.service.port -}}
@@ -183,7 +185,22 @@ it is set to false.
 {{- if or (not (include "autonomi.on" (list .Values.security.podSecurityContext "runAsNonRoot"))) (and (hasKey $container "runAsNonRoot") (not $container.runAsNonRoot)) $container.privileged (ne $container.allowPrivilegeEscalation false) $container.capabilities.add (not (has "ALL" $container.capabilities.drop)) }}
 {{- fail "profile.workerOnly requires non-root workers with privilege escalation disabled and all capabilities dropped." }}
 {{- end }}
-{{- if or (not (include "autonomi.on" (list .Values "security" "networkPolicy" "enabled"))) (not (kindIs "slice" .Values.security.networkPolicy.workerEgress)) (empty .Values.security.networkPolicy.workerEgress) }}
+{{- $private := hasKey .Values.worker "privateServices" }}
+{{- if $private }}
+{{- $services := .Values.worker.privateServices }}
+{{- if or (not (kindIs "map" $services)) (ne (len $services) 3) (not (include "autonomi.on" (list .Values "config" "airgap"))) .Values.config.otelEndpoint (ne .Values.config.provider "claude") $q.externalUrl .Values.security.networkPolicy.workerEgress }}
+{{- fail "worker.privateServices requires hub, git and model Services, config.airgap=true and config.provider=claude. Leave externalUrl, workerEgress and otelEndpoint empty." }}
+{{- end }}
+{{- $names := dict }}
+{{- range $key := list "hub" "git" "model" }}
+{{- $name := include "autonomi.str" (list $services $key) }}
+{{- if or (not (regexMatch `^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$` $name)) (hasKey $names $name) }}
+{{- fail "worker.privateServices requires three distinct local Service names." }}
+{{- end }}
+{{- $_ := set $names $name true }}
+{{- end }}
+{{- end }}
+{{- if or (not (include "autonomi.on" (list .Values "security" "networkPolicy" "enabled"))) (not (kindIs "slice" .Values.security.networkPolicy.workerEgress)) (and (not $private) (empty .Values.security.networkPolicy.workerEgress)) }}
 {{- fail "profile.workerOnly requires NetworkPolicy and explicit security.networkPolicy.workerEgress rules for DNS, the Hub, source control and model access." }}
 {{- end }}
 {{- range $rule := .Values.security.networkPolicy.workerEgress }}
@@ -196,16 +213,24 @@ it is set to false.
 {{- fail "profile.workerOnly does not accept secrets.* values. Use worker.hubQueue.tokenSecret and worker.extraEnv with individual Secret key references." }}
 {{- end }}
 {{- end }}
+{{- $credentials := list "GITHUB_TOKEN" "GH_TOKEN" "ANTHROPIC_API_KEY" "CLAUDE_CODE_OAUTH_TOKEN" "OPENAI_API_KEY" "GOOGLE_API_KEY" "GEMINI_API_KEY" }}
+{{- if $private }}{{ $credentials = list "GH_ENTERPRISE_TOKEN" "ANTHROPIC_API_KEY" }}{{ end }}
 {{- $seen := dict }}
 {{- range $e := .Values.worker.extraEnv }}
 {{- $secret := include "autonomi.str" (list $e "valueFrom" "secretKeyRef" "name") }}
-{{- if or (not (has $e.name (list "GITHUB_TOKEN" "GH_TOKEN" "ANTHROPIC_API_KEY" "CLAUDE_CODE_OAUTH_TOKEN" "OPENAI_API_KEY" "GOOGLE_API_KEY" "GEMINI_API_KEY"))) (hasKey $seen $e.name) (hasKey $e "value") (not $secret) (not (include "autonomi.str" (list $e "valueFrom" "secretKeyRef" "key"))) }}
+{{- if or (not (has $e.name $credentials)) (hasKey $seen $e.name) (hasKey $e "value") (not $secret) (not (include "autonomi.str" (list $e "valueFrom" "secretKeyRef" "key"))) }}
 {{- fail "profile.workerOnly accepts only named Git and model credentials via worker.extraEnv valueFrom.secretKeyRef, once per variable." }}
 {{- end }}
 {{- if or (eq $secret $q.tokenSecret.name) (and $keda (eq $secret $q.statsTokenSecret.name)) }}
 {{- fail "Keep worker.extraEnv credentials separate from queue and stats token Secrets." }}
 {{- end }}
+{{- if and $private $e.valueFrom.secretKeyRef.optional }}
+{{- fail "worker.privateServices credentials must be required Secret keys." }}
+{{- end }}
 {{- $_ := set $seen $e.name true }}
+{{- end }}
+{{- if and $private (not (hasKey $seen "ANTHROPIC_API_KEY")) }}
+{{- fail "worker.privateServices requires an ANTHROPIC_API_KEY Secret reference for the model gateway." }}
 {{- end }}
 {{- end }}
 
@@ -246,6 +271,9 @@ airgap (on top of enterprise):
     when the init clone is enabled.
 */}}
 {{- define "autonomi.profile.preflight" -}}
+{{- if and (hasKey .Values.worker "privateServices") (not (include "autonomi.workerOnly" .)) }}
+{{- fail "worker.privateServices requires a separate values-worker-only.yaml installation." }}
+{{- end }}
 {{- $ent := include "autonomi.on" (list .Values "profile" "enterprise") }}
 {{- if include "autonomi.workerOnly" . }}
 {{- include "autonomi.workerOnly.preflight" . }}
@@ -346,6 +374,9 @@ airgap (on top of enterprise):
 {{- $allowed := ternary .Values.airgap.allowedHosts (list) (and (kindIs "map" .Values.airgap) (kindIs "slice" (get .Values.airgap "allowedHosts"))) }}
 {{- $urls := list (list "config.otelEndpoint" (toString .Values.config.otelEndpoint)) }}
 {{- if .Values.workspace.initClone.enabled }}{{ $urls = append $urls (list "workspace.initClone.repo" (toString .Values.workspace.initClone.repo)) }}{{ end }}
+{{- range $key, $service := .Values.worker.privateServices }}
+{{- $urls = append $urls (list (printf "worker.privateServices.%s" $key) (printf "https://%s.%s.svc.cluster.local" $service $.Release.Namespace)) }}
+{{- end }}
 {{- range $u := $urls }}
 {{- $url := index $u 1 }}
 {{- if $url }}
@@ -632,6 +663,12 @@ queue is on and a secret is named there, else the chart's control token.
 {{- if .Values.worker.hubQueue.anyRepo }}
 - name: LOKI_QUEUE_ANY_REPO
   value: "1"
+{{- end }}
+{{- with .Values.worker.privateServices }}
+- name: ANTHROPIC_BASE_URL
+  value: {{ printf "https://%s.%s.svc.cluster.local" .model $.Release.Namespace | quote }}
+- name: GH_HOST
+  value: {{ printf "%s.%s.svc.cluster.local" .git $.Release.Namespace | quote }}
 {{- end }}
 {{- end }}
 {{- end }}

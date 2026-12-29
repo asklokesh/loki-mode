@@ -401,6 +401,33 @@ export async function runAttest(args: readonly string[], out: (s: string) => voi
   return 0;
 }
 
+/** Actions binds this read-only job's check to GITHUB_SHA. A skipped job on a PR must have a different name. */
+export function queueJob(version: string, bun: string, runner = "ubuntu-latest", token = "GH_TOKEN"): string {
+  return `  queue:
+    name: \${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
+    if: github.event_name == 'merge_group'
+    runs-on: ${runner}
+    timeout-minutes: 60
+    permissions: { contents: read, pull-requests: read, issues: read }
+    steps:
+      - name: Install Loki Mode
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@${version} bun@${bun}
+          echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Check the combined revision
+        env:
+          ${token}: \${{ github.token }}
+          LOKI_CONTROL: '0'
+          LOKI_TELEMETRY_DISABLED: 'true'
+          LOKI_VPR_IMAGE: \${{ vars.LOKI_VPR_IMAGE }}
+        run: |
+          cd "$RUNNER_TEMP"
+          export GH_HOST="\${GITHUB_SERVER_URL#https://}"
+          loki verify-pr merge-group
+`;
+}
+
 /** The workflow `loki verify-pr init --attest` writes. The `loki` job is the same check as without it; `sign` is apart from it, holds only the job's identity,
  *  checks out nothing and runs no pull request code. */
 export function attestedWorkflow(version: string, bunVersion: string, requireVerified: boolean): string {
@@ -416,6 +443,7 @@ on:
 permissions: {}
 jobs:
   loki:
+    if: github.event_name == 'pull_request_target'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
     uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v${version}
 ${requireVerified ? "    with: { require-verified: true }\n" : ""}  sign:
@@ -453,5 +481,5 @@ ${requireVerified ? "    with: { require-verified: true }\n" : ""}  sign:
           path: \${{ runner.temp }}/loki/${PR_STATEMENT_FILE}
           if-no-files-found: ignore
           retention-days: 90
-`;
+${queueJob(version, bunVersion)}`;
 }

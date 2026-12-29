@@ -194,6 +194,14 @@ export function readJourneyReport(repoDir: string, monitor: JourneyMonitor, env:
     const message = JSON.stringify([REPORT, v.boundary_sha256, v.generation, v.observed_at, true, v.readings]);
     if (!verify(null, Buffer.from(message), key, Buffer.from(v.signature, "hex"))) return null;
     const pin: ReportPin = { boundary_sha256: v.boundary_sha256, generation: v.generation, observed_at: v.observed_at, sha256: sha256(message) };
+    return admitReport(root, monitor, pin, record, { pin, rows });
+  } catch { return null; }
+}
+
+export function admitReport<T>(root: string, monitor: Pick<JourneyMonitor, "request" | "current">,
+    pin: ReportPin, record: boolean, result: T): T | null {
+  try {
+    const { request } = monitor;
     const check = () => {
       const journal = readShipJournal(root);
       if (!journal.complete || !monitor.current()) return null;
@@ -208,7 +216,7 @@ export function readJourneyReport(repoDir: string, monitor: JourneyMonitor, env:
         appendShip(root, { id: newShipId(now), kind: "journey", at: now.toISOString(), target: request.target,
           environment: request.environment, commit: request.commit, by: null, data: { act: "reported", ...pin } });
       }
-      return { pin, rows };
+      return result;
     };
     return record ? withGate(shipFile(root) + ".gate", check) : check();
   } catch { return null; }

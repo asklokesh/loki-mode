@@ -16,7 +16,7 @@ import { budgetStart, parseCapUsd, resolveCap, unenforceableNote } from "../e10e
 import { resolveRunProvider } from "../runner/state.ts";
 import { agentModelVar, unsupportedProviderMessage, VALID_PROVIDERS } from "../runner/types.ts";
 import { canonicalSessionPin } from "../util/claude_model.ts";
-import { checkoutOf, earlierClients, inferEdges, localRoots, orderRepos, REF_RE } from "./select.ts";
+import { checkoutOf, reviewSources, inferEdges, localRoots, orderRepos, REF_RE } from "./select.ts";
 import type { RepoEntry } from "./config.ts";
 import { loadSchema, loadWorkspaces, unusedKeys, workspaceEnabled } from "./config.ts";
 import type { Workspaces } from "./config.ts";
@@ -139,9 +139,9 @@ function impact(name: string, seed: string, workspaces: Workspaces, json: boolea
       affected.push({ repo, step, head: heads.get(repo), owners: roots[repo] ? ownersOf(roots[repo]!) : [],
         reasons: via.map(d => ({ repo: d, basis: evidence[repo + "\0" + d] ?? "configured order" })) });
     }
-    const leads = earlierClients(roots, proposed);
+    const { leads, events } = reviewSources(roots, proposed, new Set(layers.keys()));
     const unconfirmed = entries.filter(({ repo }) => !heads.get(repo) || cleanHead(roots[repo]!) !== heads.get(repo)).map(e => e.repo);
-    const preview = { workspace: name, seed, affected, unconfirmed, review: [...review, ...leads], advisory: true };
+    const preview = { workspace: name, seed, affected, unconfirmed, review: [...review, ...leads, ...events], advisory: true };
     if (json) say(JSON.stringify(preview));
     else {
       say("Suggested checks in dependency order. No changes or approvals.");
@@ -176,7 +176,11 @@ export function infer(name: string, workspaces: Workspaces, out: (s: string) => 
     out("\nSource imports to review. These do not change the order.");
     for (const line of review) out("  " + line);
   }
-  const leads = earlierClients(roots, proposed);
+  const { leads, events } = reviewSources(roots, proposed);
+  if (events.length) {
+    out("\nEvent contracts to review. These do not change the order.");
+    for (const event of events) out("  " + event);
+  }
   if (leads.length) {
     out("\nEarlier client settings to review. These do not change the order.");
     for (const lead of leads) out("  " + lead);

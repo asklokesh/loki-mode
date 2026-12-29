@@ -930,6 +930,27 @@ chk "$SP/app" pre_deployment '{"action":"deploy"}'
 [ "$RC" = 1 ] && has "item 3: a subproject's own policies file (main worktree, not linked) is still read as before" "$(dep ts "$SP/app")" "policy denied deploy: actions.deploy is deny" || bad "item 3 subproject: rc $RC $(field "$OUT" reason)"
 
 
+# Service policy and single-use deploy approvals.
+svc="$(mkfx service policies.json '{"actions":{"deploy":"require_approval"},"production":{"targets":[{"name":"web","environments":["preview"],"provider":"rehearsal","approvers":["Dana"],"change_windows":[{"start":"2000-01-01T00:00:00Z","end":"2099-01-01T00:00:00Z"}]}]}}')"
+ctx='{"action":"deploy","target":"web","environment":"preview","subject":"service-build"}'
+service_preflight() {
+    OUT="$(cd "$svc" && node -e 'const {PolicyEngine}=require(process.argv[1]); process.stdout.write(JSON.stringify(new PolicyEngine(process.cwd()).preflightDeploy(JSON.parse(process.argv[2]))))' "$(dirname "$CHECK")/engine.js" "$ctx")"
+}
+service_preflight
+sid="$(field "$OUT" record.id)"
+(cd "$svc" && LOKI_PROJECT_DIR="$svc" node "$CHECK" --approve "$sid" --by Dana >/dev/null) || bad "approve service build"
+service_preflight
+[ "$(field "$OUT" allowed)" = true ] || bad "service preflight refused approval"
+chk "$svc" pre_deployment "$ctx" LOKI_POLICY_RECORD=1
+[ "$RC" = 0 ] || bad "service preflight consumed approval"
+chk "$svc" pre_deployment "$ctx" LOKI_POLICY_RECORD=1
+[ "$RC" = 2 ] || bad "service dispatch reused approval"
+for extra in '"approvers":[]' '"change_windows":[]' '"change_windows":[{"start":"2025-02-30T00:00:00Z","end":"2099-01-01T00:00:00Z"}]' '"change_windows":[{"start":"2000-01-01T00:00:00Z","end":"2001-01-01T00:00:00Z"}]'; do
+    printf '%s' "{\"production\":{\"targets\":[{\"name\":\"web\",\"provider\":\"rehearsal\",\"environments\":[\"preview\"],$extra}]}}" > "$svc/.loki/policies.json"
+    chk "$svc" pre_deployment "$ctx"
+    [ "$RC" = 1 ] || bad "service policy allowed $extra"
+done
+
 # ---- 8b. the allow list of deploy targets (#1013): production.targets decides which target may be deployed to, in which environment ----
 # Planted defect: engine.js _unlistedTarget returns null at once: the four refusal legs fail.
 PT='{"actions":{"deploy":"allow"},"production":{"targets":[{"name":"web","environments":["preview","production"],"provider":"rehearsal"}]}}'

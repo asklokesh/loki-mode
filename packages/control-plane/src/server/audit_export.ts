@@ -1,6 +1,7 @@
 // The audit records a security team takes out of the Hub (#850): runs, with who or what started each and how it was signed in; what people and services did
 // through the Hub; and policy decisions. New file: audit.ts writes the rows and routes/audit.ts pages them; the export route, `loki audit export` and the
 // stream to a sink (audit_stream.ts) all send these same records.
+import { createHash } from "node:crypto";
 import { readCell } from "../db/unreadable.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Database } from "bun:sqlite";
@@ -115,6 +116,17 @@ export function* exportLines(sqlite: Database, o: { org?: string; since?: string
     if (!matches(record, o)) continue;
     yield format === "csv" ? `${FIELDS.map((f) => csvCell(record[f])).join(",")}\n` : `${JSON.stringify(record)}\n`;
   }
+}
+
+/** Link the same ordered records an auditor receives, including their original ids.
+ * Global action numbers can have gaps occupied by another organisation. */
+export function auditContinuity(sqlite: Database, org: string) {
+  let count = 0, head = "";
+  for (const line of exportLines(sqlite, { org }, "jsonl")) {
+    head = createHash("sha256").update(head).update(line).digest("hex");
+    count++;
+  }
+  return { count, head };
 }
 
 /** How many records one page looks through before it stops and says so, so a rare filter never holds the Hub up. */

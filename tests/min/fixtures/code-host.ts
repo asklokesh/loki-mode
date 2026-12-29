@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { githubAdapter } from "../../../loki-ts/src/integrations/github.ts";
+import { githubAdapter, observeMergeQueue } from "../../../loki-ts/src/integrations/github.ts";
 import { codeHostConformance, runCodeHostConformance } from "../../../loki-ts/src/integrations/code_host_conformance.ts";
 import { CODE_HOSTS, codeHost, codeHostSays } from "../../../loki-ts/src/integrations/code_hosts.ts";
 import { HOST_CALLS } from "../../../loki-ts/src/integrations/adapter.ts";
@@ -417,6 +417,20 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   const rules = await merger.branchRules({ ...ask, branch: "main" });
   say(rules.ok && rules.value.required_statuses.join() === "loki/merge,lint" && rules.value.strict_statuses?.join() === "loki/merge" && rules.value.required_reviews === 1 && rules.value.pull_request && rules.value.auto_merge, "github: a status is strict only when its own rule requires the latest base");
   say(rules.ok && JSON.stringify(rules.value.status_sources) === JSON.stringify([{ context: "loki/merge", integration_id: 314159 }, { context: "lint", integration_id: null }]), "github: the active rules identify the expected sender for each status");
+  const queue = [{ type: "merge_queue" }, { type: "pull_request", parameters: { required_approving_review_count: 0, require_code_owner_review: false, require_last_push_approval: false } },
+    { type: "required_status_checks", parameters: { required_status_checks: [{ context: "loki/merge", integration_id: 314159 }] } }];
+  const callsSeen: string[][] = [];
+  const observe = (rows: unknown[]) => observeMergeQueue(githubAdapter({ gh: async (argv) => {
+    callsSeen.push([...argv]);
+    return { code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "repos/o/r" ? { allow_auto_merge: true } : rows) };
+  } }), { ...ask, branch: "main" }, "loki/merge");
+  const observed = await observe(queue);
+  say(observed.state === "queue_configured" && !observed.may_merge && observed.observation_only, "GitHub queue observation never grants merge permission");
+  say((await observe(queue.slice(1))).state === "no_queue" && (await observe(queue.slice(0, 2))).state === "missing_check", "queue observation names a missing rule or check");
+  say((await observe([...queue, { type: "pull_request", parameters: { required_approving_review_count: 1 } }])).state === "review_required" &&
+    (await observe([...queue, { type: "pull_request", parameters: { required_approving_review_count: 0, require_code_owner_review: true } }])).state === "review_required", "required reviews remain visible");
+  say((await observe([...queue, { type: "unknown" }])).state === "unknown" && (await observe([null])).state === "unknown", "partial or unreadable rules require inspection");
+  say(callsSeen.length > 0 && callsSeen.every(a => a.length === 2 && a[0] === "api" && ["repos/o/r", "repos/o/r/rules/branches/main"].includes(a[1]!)), "queue observation makes only read calls");
   const queryRules = (rows: unknown[], repo: unknown = { allow_auto_merge: true }) => githubAdapter({ gh: async (argv) =>
     ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "repos/o/r" ? repo : rows) }) }).branchRules({ ...ask, branch: "main" });
   const ids = [314159, 9911, "314159", -1, 0, null, undefined, 2.5, Number.MAX_SAFE_INTEGER + 1];

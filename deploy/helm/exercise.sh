@@ -83,6 +83,36 @@ if [ "$render" = 1 ]; then
         --set-json 'worker.extraEnv=[{"name":"GITHUB_TOKEN","valueFrom":{"secretKeyRef":{"name":"build-auth","key":"GIT"}}}]'
         --set-json 'security.networkPolicy.workerEgress=[{"to":[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"ports":[{"port":8443}]}]')
     stats=(--set worker.hubQueue.statsTokenSecret.name=scale-auth,worker.hubQueue.statsTokenSecret.key=STATS)
+    # An in-cluster route supplies every destination, including the model
+    # gateway. This checks manifests only. Enforcement needs a supporting CNI.
+    private=(-f "$chart/values-worker-only.yaml" --namespace builders
+        --set worker.hubQueue.tokenSecret.name=worker-auth,worker.hubQueue.tokenSecret.key=WORKER
+        --set config.airgap=true,worker.privateServices.hub=hub-proxy,worker.privateServices.git=git-internal
+        --set-json 'worker.extraEnv=[{"name":"ANTHROPIC_API_KEY","valueFrom":{"secretKeyRef":{"name":"build-auth","key":"MODEL"}}}]')
+    for mode in deployment serverless; do
+        if ! out="$(helm template ex "$chart" "${private[@]}" "${stats[@]}" --set worker.mode="$mode",worker.privateServices.model=model-proxy 2>&1)" ||
+           ! grep -q 'value: "https://hub-proxy.builders.svc.cluster.local"' <<< "$out" ||
+           ! grep -A1 'name: ANTHROPIC_BASE_URL' <<< "$out" | grep -q 'value: "https://model-proxy.builders.svc.cluster.local"' ||
+           ! grep -A1 'name: GH_HOST' <<< "$out" | grep -q 'value: "git-internal.builders.svc.cluster.local"' ||
+           ! grep -q 'k8s-app: kube-dns' <<< "$out" ||
+           [ "$(grep -Ec 'app.kubernetes.io/name: "(git-internal|hub-proxy|model-proxy)"' <<< "$out")" != 3 ] ||
+           grep -Eq 'ipBlock:|0\.0\.0\.0/0|::/0' <<< "$out"; then
+            echo "FAIL  private workers: $mode routes and isolation"
+            rc=1
+        else
+            echo "PASS  private workers: $mode renders cluster-only routes"
+        fi
+    done
+    for setting in worker.replicas=1 worker.privateServices.model=public.example \
+        worker.privateServices.model=hub-proxy worker.privateServices.model=model-proxy,config.airgap=false \
+        worker.privateServices.model=model-proxy,worker.hubQueue.externalUrl=https://hub.invalid \
+        worker.privateServices.model=model-proxy,security.networkPolicy.enabled=false \
+        'worker.privateServices.model=model-proxy,worker.extraEnv[0].valueFrom.secretKeyRef.optional=true'; do
+        if helm template ex "$chart" "${private[@]}" --set "$setting" >/dev/null 2>&1; then
+            echo "FAIL  private workers: accepted $setting"
+            rc=1
+        fi
+    done
     for mode in Deployment ScaledObject ScaledJob; do
         flags=("${fleet[@]}")
         case "$mode" in

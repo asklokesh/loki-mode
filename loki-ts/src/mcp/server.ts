@@ -138,6 +138,9 @@ export async function buildServer(opts: ServerOptions = {}): Promise<import("@mo
   // One store and one worker slot per writable stdio connection. Cancellation is terminal even
   // while the verifier finishes the current step, stops its services and cleans its directory.
   let active: { controller: AbortController; id?: string } | undefined;
+  // Only opaque keys and task IDs survive cancellation/expiry, bounded to this connection.
+  // An expired key must never quietly start another verification.
+  const requests = new Map<string, { fingerprint: string; taskId: Promise<string | null>; expires: number }>();
   const store = byName.has(VERIFY_PR) ? new class extends InMemoryTaskStore {
     override async getTask(id: string, session?: string) {
       const task = await super.getTask(id, session);
@@ -161,6 +164,7 @@ export async function buildServer(opts: ServerOptions = {}): Promise<import("@mo
   });
   server.onclose = () => {
     active?.controller.abort();
+    requests.clear();
     store?.cleanup();
   };
   server.setRequestHandler(types.ListToolsRequestSchema, async () => ({
@@ -186,11 +190,26 @@ export async function buildServer(opts: ServerOptions = {}): Promise<import("@mo
       if (requested) throw new types.McpError(types.ErrorCode.InvalidParams, text);
       return reply({ isError: true, text });
     };
-    if (active || (requested && store.getAllTasks().length >= 64))
-      return reject(errorPayload("busy", "Verification is busy or this connection has reached its task limit.", "Try again later."));
     let pins: ReturnType<typeof pinnedPull>;
     try { pins = pinnedPull(req.params.arguments); }
     catch (e) { return reject(classifyException(e)); }
+    const key = pins.request_id;
+    const fingerprint = JSON.stringify([pins.host, pins.pr.toLowerCase(), pins.head, pins.base]);
+    if (key) {
+      if (!requested) return reject(errorPayload("invalid_argument", "request_id requires an MCP task."));
+      const previous = requests.get(key);
+      if (previous) {
+        if (previous.fingerprint !== fingerprint)
+          return reject(errorPayload("invalid_argument", "This request ID belongs to a different verification."));
+        const id = await previous.taskId;
+        const task = id && Date.now() < previous.expires ? await store.getTask(id) : null;
+        if (!task) return reject(errorPayload("invalid_argument", "The original task is unavailable. Use a new request ID."));
+        return { task };
+      }
+      if (requests.size >= 64) return reject(errorPayload("busy", "The request ID limit was reached. Open a new connection."));
+    }
+    if (active || (requested && store.getAllTasks().length >= 64))
+      return reject(errorPayload("busy", "Verification is busy or this connection has reached its task limit.", "Try again later."));
 
     const controller = new AbortController();
     const cancel = () => controller.abort();
@@ -216,7 +235,15 @@ export async function buildServer(opts: ServerOptions = {}): Promise<import("@mo
     if (!requested) return tracked(execute().finally(release));
     try {
       const ttl = Math.max(1000, Math.min(3600000, Math.floor(requested.ttl ?? 3600000)));
-      const task = await extra.taskStore!.createTask({ ttl, pollInterval: 500 });
+      const creating = extra.taskStore!.createTask({ ttl, pollInterval: 500 });
+      if (key) {
+        const taskId: Promise<string | null> = creating.then(t => t.taskId, () => {
+          if (requests.get(key)?.taskId === taskId) requests.delete(key);
+          return null;
+        });
+        requests.set(key, { fingerprint, taskId, expires: Date.now() + ttl });
+      }
+      const task = await creating;
       active.id = task.taskId;
       expiry = setTimeout(cancel, ttl);
       const finish = async () => {

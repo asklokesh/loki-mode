@@ -46,6 +46,37 @@ const load = (c: object): any => { const l = ws.loadWorkspaces(c); return l.work
 
 const w3 = load(cfg(["api", "web", "docs"]));
 
+{
+  const { resourceImpact } = await W("select.ts");
+  const table = { kind: "table", environment: "prod", name: "orders" };
+  const queue = { ...table, kind: "infrastructure" };
+  const use = { ...table, role: "uses", path: "storage.json", line: 3 };
+  const own = { ...use, role: "owns" };
+  const members = { repos: ["api", "web", "docs", "stage"].map(repo) };
+  const declarations = new Map([
+    ["acme/api", [own, { ...use, ...queue }]],
+    ["acme/web", [use, use]],
+    ["acme/docs", [use, { ...own, ...queue }]],
+    ["acme/stage", [{ ...use, environment: "staging" }]],
+    ["outside/shop", [own]],
+  ]);
+  const impact = (change = table) => resourceImpact(members, change, declarations);
+  const prod = impact(), stage = impact({ ...table, environment: "staging" }), infra = impact(queue);
+  chk("orders finds two distinct production consumers with citations", prod.owner?.repo === "acme/api" &&
+    prod.consumers.map((c: any) => c.repo).join() === "acme/web,acme/docs" && prod.consumers[0].line === 3, prod);
+  chk("staging orders has no declared owner", stage.ownership === "missing" && stage.owner === null &&
+    stage.consumers.length === 1 && stage.consumers[0].repo === "acme/stage", stage);
+  chk("infrastructure references stay separate", infra.owner?.repo === "acme/docs" &&
+    infra.consumers.length === 1 && infra.consumers[0].repo === "acme/api", infra);
+  declarations.set("acme/stage", [own]);
+  chk("conflicting owners remain unresolved", impact().ownership === "ambiguous" && impact().owner === null);
+  declarations.set("acme/stage", [{ ...own, environment: "" }]);
+  declarations.delete("acme/docs");
+  const partial = impact();
+  chk("missing declarations and unqualified evidence prevent a unique owner", partial.owner === null &&
+    partial.incomplete.join() === "acme/docs,acme/stage", partial);
+}
+
 // Workspace names are bound to their full identity and real folders. Two different APIs must stay different through the plan and the final check.
 {
   const sel = await W("select.ts"), ord = await import(join(ROOT, "loki-ts/src/plan/orders.ts"));
@@ -358,6 +389,48 @@ const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync([
   chk("impact cannot pin a dirty checkout", dirty.unconfirmed.includes("acme/billing") && dirty.affected[0].head === null);
   const cycle = await run("acme/api", [{ ...repo("api"), after: ["acme/web"] }, repo("web")]);
   chk("impact refuses an inferred cycle and an unknown starting repository", cycle.rc === 1 && JSON.parse(cycle.out).error.includes("cycle") && (await run("acme/unknown")).rc === 2);
+}
+// AsyncAPI declarations are review leads only, including a sender's previous topic.
+{
+  const { symlinkSync, unlinkSync } = await import("node:fs");
+  const file = "asyncapi.json";
+  const contract = (action: string, address: string, ref = "#/channels/orders") => JSON.stringify({
+    asyncapi: "3.0.0", info: { title: "Orders", version: "1" }, channels: { orders: { address } },
+    operations: { cancellation: { action, channel: { $ref: ref } } },
+  });
+  const save = (dir: string, text: string) => {
+    writeFileSync(join(dir, file), text);
+    git(dir, "add", file); git(dir, "commit", "-qm", "contract");
+    return git(dir, "rev-parse", "HEAD").slice(0, 12);
+  };
+  const repos = ["checkout", "billing", "shipping", "other"].map(name => ({ repo: "shop/" + name, path: join(T, "event-" + name) }));
+  for (const e of repos) { mkdirSync(e.path); git(e.path, "init", "-q", "-b", "main"); }
+  const prior = save(repos[0]!.path, contract("send", "cancel.v1"));
+  for (const e of repos.slice(1, 3)) save(e.path, contract("receive", "cancel.v1"));
+  const other = repos[3]!.path;
+  save(other, contract("send", "cancel.v10"));
+  const inspect = () => { const o = lines(); cli.infer("shop", { shop: { repos } }, o.say); return o.text(); };
+  const impact = async (seed: string) => JSON.parse((await capture(() => cli.runWorkspaceCli(["impact", "shop", seed, "--json"], { shop: { repos } }))).out);
+  const current = await impact("shop/checkout");
+  chk("exact event addresses show both receivers without adding an execution step", current.affected.length === 1 && current.review.some((s: string) =>
+    s.includes("shop/billing@") && s.includes("shop/shipping@") && s.includes("asyncapi.json#/operations/cancellation") && !s.includes("shop/other@")), current);
+  chk("an unrelated topic has no impact on these receivers", !(await impact("shop/other")).review.length);
+  save(other, contract("send", "cancel.v1"));
+  const ambiguous = inspect();
+  chk("multiple senders stay advisory", ambiguous.includes("ambiguous senders") && !ambiguous.includes("after: [shop/"), ambiguous);
+  save(other, contract("send", "cancel.v1", "https://example.invalid/not-read.json"));
+  save(repos[0]!.path, contract("send", "cancel.v2"));
+  const renamed = inspect();
+  chk("a sender rename cites the old commit and leaves unmatched receivers visible", renamed.includes("shop/checkout@" + prior) &&
+    renamed.includes("now sends cancel.v2") && renamed.includes("no matching sender found") && !renamed.includes("example.invalid"), renamed);
+  const dirty = join(repos[0]!.path, file);
+  writeFileSync(dirty, contract("send", "cancel.v3"));
+  chk("a dirty sender is never attributed", !inspect().includes("shop/checkout@"));
+  save(other, contract("send", "cancel.v1").replace('"action":', '"action":"receive","action":'));
+  chk("a duplicate JSON key cannot supply a sender", !inspect().includes("shop/other@"));
+  unlinkSync(join(other, file)); symlinkSync(join(repos[1]!.path, file), join(other, file));
+  git(other, "add", file); git(other, "commit", "-qm", "linked contract");
+  chk("event discovery skips linked files", !inspect().includes("shop/other@"));
 }
 // A prior client setting is evidence to ask about a consumer. It never changes the ordering.
 {

@@ -222,5 +222,39 @@ await leg("SC11 the merge policy shows each kind's record, and a kind the policy
   yes(!cli("report", "scorecard", "--no-refresh").stdout.includes("allowed to merge without a reviewer"), "the scorecard says allowed only after a person's allow"); // plant: read the policy file alone
 });
 
+await leg("SC13 compare each team's deliveries only with its own frozen baseline", () => {
+  const m = 60_000;
+  const scope = { team: "A", repo: "app", risk: "high", from: 10 * m, split: 20 * m, until: 30 * m };
+  const row = (team: string, at: number, lead: number, failed: boolean) => ({
+    team, repo: "app", risk: "high", id: String(at), started: (at - lead) * m, deployed: at * m,
+    failed, rework: failed, incident_at: failed ? (at + 1) * m : null, verified_recovery: failed ? (at + 3) * m : null,
+  });
+  const rows = [row("A", 10, 6, true), row("B", 10, 2, false), row("A", 20, 2, false),
+    { ...row("B", 20, 6, true), verified_recovery: null }, row("A", 30, 9, true)];
+  const a = sc.compareDelivery("A", scope, rows);
+  const b = sc.compareDelivery("B", { ...scope, team: "B" }, rows);
+  eq(a.delta, { delivery_minutes: -4, failures: -1, recovery_minutes: null, rework: -1 }, "A");
+  eq(b.delta, { delivery_minutes: 4, failures: 1, recovery_minutes: null, rework: 1 }, "B");
+  eq(a.baseline.recovery_minutes, { of: 1, missing: 0, value: 2 }, "verified");
+  eq(b.current.recovery_minutes, { of: 0, missing: 1, value: null }, "unfinished");
+  eq(b.current.failures, { n: 1, of: 1, missing: 0, value: 1 }, "unfinished still failed");
+  eq(sc.compareDelivery("B", scope, rows), null, "foreign team");
+  eq(sc.compareDelivery("A", { ...scope, split: 19 * m }, rows), null, "unequal periods");
+  const unmatched = sc.compareDelivery("A", scope, [
+    { ...row("A", 10, 6, true), repo: "other" }, { ...row("A", 11, 6, true), risk: "low" },
+    row("A", 9, 6, true), row("B", 10, 6, true), { ...row("A", 20, 2, false), rework: null },
+  ]);
+  eq(unmatched.baseline.deployments, 0, "no substitute baseline");
+  eq(unmatched.current.rework, { n: 0, of: 0, missing: 1, value: null }, "unread");
+  eq(unmatched.delta, { delivery_minutes: null, failures: null, recovery_minutes: null, rework: null }, "no claim");
+  const mixed = sc.compareDelivery("A", scope, [
+    row("A", 10, 6, true), row("A", 20, 2, true), row("A", 27, 2, true),
+  ]);
+  eq(mixed.current.recovery_minutes, { of: 1, missing: 1, value: 2 }, "verification at cutoff excluded");
+  eq(mixed.delta.recovery_minutes, null, "partial recovery evidence");
+  scope.team = "B";
+  yes(Object.isFrozen(a.cohort) && a.cohort.team === "A", "scope fixed at replay");
+});
+
 console.log(lines.join("\n"));
 process.exit(lines.some((l) => l.startsWith("FAIL")) ? 1 : 0);

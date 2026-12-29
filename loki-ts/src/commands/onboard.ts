@@ -4,18 +4,40 @@
 // line for /.loki-knowledge/, and the loki/** ruleset guidance in the body. Nothing happens unless the user runs it. It writes through the
 // GitHub API on a branch of its own (never loki/, which is the run index), so the local checkout is not touched.
 // Plain `loki onboard` inspects the current folder before any host or provider setup.
+import { IMAGE_PROVIDERS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
 import { spawnSync } from "node:child_process";
 import { githubRepoOf } from "../util/receipt_record.ts";
 import { hostname } from "node:os";
 import { hubHeaders, namedHub } from "../util/credential_env.ts";
 import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 
-const HELP = "Usage: loki onboard [--json]\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
+const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
+
+function localPreflight(git: boolean) {
+  const docker = Bun.which("docker");
+  const missing_tools = [...(git ? [] : ["git"]), ...(Bun.which("gh") ? [] : ["gh"]), ...(docker ? [] : ["docker"])];
+  let daemon = "not_checked";
+  if (docker) {
+    // Keep credentials and remote Docker contexts out of the local probe.
+    const host = process.env.DOCKER_HOST || "unix:///var/run/docker.sock";
+    if ((process.env.DOCKER_CONTEXT || "default") !== "default" || !host.startsWith("unix:///")) daemon = "unsupported_context";
+    else {
+      const r = spawnSync(docker, ["info", "--format", "{{.ServerVersion}}"], {
+        env: { PATH: process.env.PATH, DOCKER_HOST: host }, cwd: "/", timeout: 5000, killSignal: "SIGKILL",
+        stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", maxBuffer: 4096,
+      });
+      daemon = !r.error && r.status === 0 && /^\d+\.\d+\.\d+\S*$/.test(r.stdout?.trim() ?? "") ? "running" : "unreachable";
+    }
+  }
+  const modelHint = PROVIDERS.some(p => Bun.which(p)) || IMAGE_PROVIDERS.some(p => protocolKeyName(p, process.env));
+  return { ready: !missing_tools.length && daemon === "running", missing_tools, docker_daemon: daemon,
+    model: { required: false, setup_detected: modelHint } };
+}
 
 /** Read fixed root manifests only. Never print script bodies, workflow arguments, paths or remote URLs. */
 export async function runOnboard(args: readonly string[]): Promise<number> {
   if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) { process.stdout.write(HELP); return 0; }
-  if (args.length && (args.length !== 1 || args[0] !== "--json")) { process.stderr.write(HELP); return 2; }
+  if (new Set(args).size !== args.length || args.some(a => a !== "--json" && a !== "--preflight")) { process.stderr.write(HELP); return 2; }
   const { MANIFESTS, manifestCommands } = await import("../runner/repo_profile.ts");
   const { snapshot, STACK_MARKERS } = await import("../util/funnel.ts");
   const markers: Record<string, string> = { ...STACK_MARKERS, "tsconfig.json": "typescript", "pytest.ini": "python", "conftest.py": "python" };
@@ -38,18 +60,25 @@ export async function runOnboard(args: readonly string[]): Promise<number> {
   const next = test ? `Review ${test.source} and the project instructions before running ${test.command} in a trusted checkout.`
     : checks.some(c => c.kind === "test") ? "Check the missing test tool on PATH. Run loki onboard again after setup."
     : "No root test command found. Try the package folder or check the project instructions.";
-  const info = { scope: "current_folder", stacks, git_found: git, checks, skipped, executed: false, next, sample: "loki tour" };
-  process.stdout.write((args.length ? JSON.stringify(info, null, 2) : [
+  const preflight = args.includes("--preflight") ? localPreflight(git) : undefined;
+  const info = { preflight, scope: "current_folder", stacks, git_found: git, checks, skipped, executed: false, next, sample: "loki tour" };
+  process.stdout.write((args.includes("--json") ? JSON.stringify(info, null, 2) : [
     "Local inspection only. No model call, installation or project commands.",
     "Stack hints: " + (stacks.join(", ") || "none in this folder"),
     "Git: " + (git ? "found" : "missing from PATH"),
     ...checks.map(c => `  ${c.kind}  ${c.command}  (${c.source}, tool ${c.tool_found ? "found" : "missing"})`),
     ...(skipped.length ? [`Skipped unreadable, invalid or oversized files: ${skipped.join(", ")}`] : []),
     "Dependencies and test results are unchecked.",
+    ...(preflight ? [
+      `Local PR prerequisites: ${preflight.ready ? "ready" : "blocked"} (gh login unchecked)`,
+      "Missing tools: " + (preflight.missing_tools.join(", ") || "none"),
+      "Docker daemon: " + preflight.docker_daemon,
+      "Optional model setup: " + (preflight.model.setup_detected ? "detected, unverified" : "not detected"),
+    ] : []),
     "Next: " + next,
     "Try a signed sample offline: loki tour",
   ].join("\n")) + "\n");
-  return 0;
+  return preflight && !preflight.ready ? 2 : 0;
 }
 
 export const ONBOARD_BRANCH = "loki-onboard";

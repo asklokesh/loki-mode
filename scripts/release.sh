@@ -557,6 +557,10 @@ bump_all_version_files() {
             "loki-verify-pr\\.yml@v${new}\$" \
             "$f workflow ref"
     done
+    update_version_slot "$ROOT_DIR/docs/verify-pr.md" \
+        "s#(loki-mode@)${digits}( bun@)#\1${new}\2#" \
+        "loki-mode@${new} bun@" \
+        "verify-pr.md queue install"
     update_version_slot "$ROOT_DIR/.github/workflows/loki-verify-pr.yml" \
         "s/^([[:space:]]*default: ')${digits}(')\$/\\1${new}\\2/" \
         "^[[:space:]]*default: '${new}'\$" \

@@ -63,7 +63,12 @@ const receiptFor = (run: string, over: Record<string, unknown> = {}) => {
 const PR = "https://github.com/o/r/pull/106";
 const ghCalls: string[][] = [];
 let prState = { url: PR, number: 106, state: "OPEN", isDraft: true, headRefName: "loki/e10-hub-r1", headRefOid: HEAD, body: "## Loki: TESTED\noriginal body" };
-const gh = async (argv: string[]) => { ghCalls.push(argv); return { code: 0, stdout: JSON.stringify(prState), stderr: "" }; };
+let duringView: (() => Promise<void>) | undefined;
+const gh = async (argv: string[]) => {
+  ghCalls.push(argv);
+  await duringView?.();
+  return { code: 0, stdout: JSON.stringify(prState), stderr: "" };
+};
 let policyMode: "allow" | "approval" | "deny" = "allow";
 const policy = () => (policyMode === "allow" ? { decision: "allow", reason: "no policy file" } : policyMode === "deny" ? { decision: "deny", reason: "pr denied by rule r1" } : { decision: "approval", reason: "needs approval", record: { id: "b".repeat(64) } });
 // The publish route's runner: records argv and cwd, answers what pubOut says. No loki binary is ever run here.
@@ -164,6 +169,8 @@ await leg("not_fair is stored and returns the exact request the retry route acce
   const S = `The assertion was loosened: it's checking "any error" now (see backend/tests/unit/jobs/index.test.ts)... so a wrong status code would still pass.\nSecond line: restore expect(res.status).toBe(404) and keep the new fixture.`;
   const r = await call(t.app, "POST", D, { tok: OWNER, body: { item: "backend/tests/unit/jobs/index.test.ts", decision: "not_fair", note: S } });
   eq([r.status, r.json.all_fair, (r.json.decision as { decision: string }).decision, (r.json.decision as { note: string }).note], [200, false, "not_fair", S.replace("\n", " ")], "stored, note cleaned");
+  const opened = r.json.decision as { by: string; dispute: { owner: string; status: string; evidence: unknown } };
+  eq([opened.dispute.owner, opened.dispute.status, opened.dispute.evidence], [opened.by, "open", null], "dispute belongs to the deciding person");
   const rt = r.json.retry as Record<string, unknown>;
   eq([rt.method, rt.path, rt.body, rt.headers, rt.note_carried], ["POST", "/v1/runs/srcH/hub-r1/retry", { note: rt.note }, { "content-type": "application/json" }, true], "retry payload: the note rides in the body (HUB-ACTIONS item 6)");
   ok(String(rt.note).startsWith("Restore the original test (weakened or changed tests: backend/tests/unit/jobs/index.test.ts) and rerun."), `note: ${rt.note}`);
@@ -192,6 +199,14 @@ await leg("fair is stored; the same decision again is idempotent (existing, no n
   eq([a.status, a.json.existing, a.json.all_fair, b.status, b.json.existing, rows()], [200, false, true, 200, true, n], "fair twice");
   const g = await call(t.app, "GET", D, { tok: OWNER });
   eq([g.json.all_fair, (g.json.items as { decision: string }[])[0]!.decision, (g.json.decisions as unknown[]).length], [true, "fair", 2], "GET");
+});
+await leg("replaying a dispute after acceptance cannot reopen it or offer another retry", async () => {
+  const g = await call(t.app, "GET", D, { tok: OWNER });
+  const [fair, original] = g.json.decisions as { id: number; note: string; dispute: { status: string; resolved_by_decision: number } }[];
+  eq([original!.dispute.status, original!.dispute.resolved_by_decision], ["resolved", fair!.id], "resolution");
+  const n = rows();
+  const r = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "not_fair", note: original!.note, receipt_sha256: SHA1 } });
+  eq([r.status, r.json.existing, r.json.all_fair, "retry" in r.json, rows()], [200, true, true, false, n], "resolved replay");
 });
 await leg("policy: a denying policy refuses ready (403 policy_denied), one requiring approval refuses it (409, names the decision id); GitHub not called", async () => {
   policyMode = "deny"; const d = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
@@ -313,7 +328,11 @@ await leg("several merges on one press: the ready one is asked for at its commit
   }
 });
 await leg("ready: marks the draft ready through the push script (pr-ready, pinned origin), comments who accepted which item, sets loki/receipt pending, never success", async () => {
-  const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
+  duringView = async () => {
+    const dispute = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "not_fair" } });
+    eq([dispute.status, dispute.json.code], [409, "busy"], "decision during GitHub check");
+  };
+  const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} }).finally(() => { duringView = undefined; });
   eq([r.status, r.json.ok, r.json.was_draft, r.json.comment_posted, r.json.status_set], [200, true, true, true, true], `ready ${r.text.slice(0, 300)}`);
   eq(ghCalls[0], ["pr", "view", PR, "--repo", "o/r", "--json", "url,number,state,isDraft,headRefName,headRefOid,body"], "gh pr view argv");
   const calls = pushCalls();
@@ -329,6 +348,21 @@ await leg("ready again on the same receipt is idempotent: existing, GitHub not c
   const n = pushCalls().length, g = ghCalls.length;
   const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
   eq([r.status, r.json.existing, pushCalls().length, ghCalls.length], [200, true, n, g], "second ready");
+});
+await leg("a partial retry sets the status on the covered Wall child when the head changes", async () => {
+  const sql = t.db.$client;
+  sql.query("update run_ready set comment_posted = 0 where run_id = 'hub-r1'").run();
+  const original = prState;
+  prState = { ...original, isDraft: false, headRefOid: WALL_CHILD };
+  const n = pushCalls().length;
+  try {
+    const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
+    eq([r.status, r.json.status_set], [200, true], "retry");
+    eq(pushCalls().slice(n).map(c => c.slice(0, 2)), [["comment", "106"], ["status", WALL_CHILD]], "status follows the head");
+  } finally {
+    prState = original;
+    sql.query("update run_ready set comment_posted = 1, head_sha = ? where run_id = 'hub-r1'").run(HEAD);
+  }
 });
 await leg("a ready whose comment failed is retried on the next POST: only the comment is redone (no second pr-ready or status), then it is idempotent", async () => {
   const R4 = "/v1/runs/srcH/hub-r4/ready";
@@ -371,6 +405,12 @@ await leg("a new receipt makes the old decisions stale: all_fair false, ready re
   await ingest("hub-r1", [{ v: 1, seq: n, ts: "2026-12-09T17:00:00.000Z", run: "hub-r1", type: "receipt.sealed", stage: "seal", data: { verdict: "NOT_PROVEN", receipt_sha256: SHA2, not_proven: (fx.events.find((e) => e.type === "receipt.sealed")!.data.not_proven as string[]) } }]);
   const g = await call(t.app, "GET", D, { tok: OWNER });
   eq([g.json.receipt_sha256, g.json.all_fair, (g.json.items as { decision: unknown }[])[0]!.decision, (g.json.decisions as { stale: boolean }[]).every((x) => x.stale), g.json.ready], [SHA2, false, null, true, null], "stale");
+  const old = (g.json.decisions as { receipt_sha256: string; dispute: { status: string; evidence: { href: string; receipt_sha256: string } } }[])[1]!;
+  eq([old.receipt_sha256, old.dispute.status, old.dispute.evidence.receipt_sha256], [SHA1, "historical", SHA2], "original and fresh receipt");
+  const proof = await call(t.app, "GET", old.dispute.evidence.href, { tok: OWNER });
+  eq((proof.json.events as { data: { receipt_sha256: string } }[]).map(e => e.data.receipt_sha256), [SHA2], "link selects the new seal");
+  const stale = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "not_fair", receipt_sha256: SHA1 } });
+  eq([stale.status, stale.json.code], [409, "receipt_changed"], "no dispute carried forward");
   const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
   eq([r.status, r.json.code], [409, "not_all_fair"], "ready after new receipt");
 });
@@ -386,6 +426,7 @@ await leg("tenancy (real guard): a scoped token of another tenant is refused and
   const n = rows();
   for (const [m, p, b] of [["GET", D], ["POST", D, { item: itemId, decision: "fair" }], ["POST", READY, {}]] as const) {
     const r = await call(t.app, m, p, { tok: bob.token, body: b });
+    if (m === "GET") ok(!r.text.includes(SHA1) && !r.text.includes("dispute"), "no dispute history across tenants");
     ok(r.status === 403 || r.status === 404, `${m} ${p}: ${r.status}`);
   }
   eq(rows(), n, "rows");
