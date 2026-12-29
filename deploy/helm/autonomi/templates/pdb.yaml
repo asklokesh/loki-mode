@@ -1,6 +1,6 @@
 {{- $multiHub := and (gt (int .Values.controlplane.replicas) 1) (include "autonomi.controlDbSecret" .) (dig "multiHub" true .Values.pdb) }}
 {{- $components := list }}
-{{- if or .Values.pdb.enabled $multiHub }}
+{{- if and (not (include "autonomi.workerOnly" .)) (or .Values.pdb.enabled $multiHub) }}
 {{- $components = append $components "controlplane" }}
 {{- end }}
 {{- /* The Hub-only budget never selects workers. Jobs have no disruption budget. */}}

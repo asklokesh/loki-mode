@@ -236,7 +236,7 @@ export interface VerifyPrDeps {
   /** The image for this pull request, present locally (Loki pulls its own pinned image once); `blocked` when there is none. */
   image: (headDir: string, changed: readonly string[], issue?: { checks: readonly string[]; baseDir: string }) => { image: string; kind: VprKind | null } | { blocked: string };
   /** Installs one tree's dependencies in their own container (network on, no token, install scripts only of packages the base commit already lets run them) and returns the folder to mount read-only, or nothing when the tree needs none. `blocked` is never a verdict about the pull request. */
-  install: (dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, baseDir?: string) => { deps?: string; note?: string } | { blocked: string };
+  install: (dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, baseDir?: string) => { deps?: string; note?: string } | { blocked: string; timedOut?: boolean };
   /** #870: the services of the base commit, started beside the box, new for every run, and stopped when the check ends. Absent: none is started. */
   services?: { start: (specs: readonly ServiceSpec[]) => Started; stop: (s: Pick<Started, "network" | "ids">) => void };
   /** --label-version 2 (#939): the base commit's own tests are measured as proof too, and the reading is put beside the result. Absent: nothing more runs. */
@@ -261,6 +261,8 @@ export interface LabelV2Reading {
   reasons: string[];
 }
 export interface VerifyPrResult {
+  /** A structured observation, never inferred from test names, errors or the runner's prose. */
+  obstacle?: "timeout" | "runner_error" | "image" | "dependencies" | "review_unavailable" | "review_open" | "revision_unavailable" | "revision_changed";
   label_v2?: LabelV2Reading;
   /** VERIFIED: a check from a trusted linked issue failed on base and passed on head, with tests the pull request did not write or change. TESTED: no such check, and the pull request's own tests failed on base and passed on head (not independent proof). Neither is given while Loki's own review of the pull request has a finding open. */
   verdict: Verified | "TESTED" | "NOT PROVEN";
@@ -316,6 +318,31 @@ export interface VerifyPrResult {
 }
 /** The checks the result was judged by pass on the change: VERIFIED or TESTED. Read here, by the module that makes the result. */
 export const passedChecks = (r: VerifyPrResult): boolean => r.verdict === "VERIFIED" || r.verdict === "TESTED";
+
+/** Advisory routing for agents. Only the verifier sets the verdict and the existing failed flag identifies regressions. */
+export function prDecision(r: VerifyPrResult) {
+  const route = (outcome: "verified" | "failed" | "unproven" | "blocked" | "stalled" | "stale", basis: string, follow_up: string) =>
+    ({ outcome, basis, follow_up, merge_authorized: false as const });
+  if (r.obstacle === "revision_unavailable") return route("blocked", "revision_unavailable", "restore_repository_access");
+  if (r.voided !== undefined || r.obstacle === "revision_changed") return route("stale", "revision_changed", "refresh_revisions");
+  if (r.limit !== undefined) return route("unproven", "target_not_confirmed", "confirm_default_branch");
+  if (r.verdict === "VERIFIED") return route("verified", "independent_check", "check_delivery_policy");
+  if (r.failed) return route("failed", "regression_or_removed_suite", "repair_and_recheck");
+  if (r.obstacle === "review_open") return route("unproven", "review_open", "resolve_review_findings");
+  if (r.obstacle === "review_unavailable") return route("blocked", "review_unavailable", "restore_review_access");
+  if (r.obstacle === "timeout") return route("stalled", "timeout", "inspect_timeout");
+  if (r.obstacle === "runner_error") return route("blocked", "runner_error", "check_runner");
+  if (r.obstacle === "image") return route("blocked", "image", "check_container_image");
+  if (r.obstacle === "dependencies") return route("blocked", "dependencies", "check_dependency_setup");
+  if (r.blocked) return route("blocked", "verification_unavailable", "check_environment");
+  if (r.merge?.state === "conflict") return route("unproven", "merge_conflict", "resolve_conflicts");
+  if (r.merge?.state === "unknown") return route("blocked", "merge_unavailable", "check_merge_environment");
+  if (r.protected?.length) return route("unproven", "protected_changes", "review_test_configuration");
+  if (r.suiteUnjudged) return route("unproven", "suite_unjudged", "check_suite");
+  if (r.verdict === "TESTED") return route("unproven", "author_tests_only", "seek_independent_check");
+  if (r.noProof) return route("unproven", "no_runnable_proof", "seek_independent_check");
+  return route("unproven", "insufficient_evidence", "inspect_check_results");
+}
 
 type Shown = Pick<VerifyPrResult, "firstError" | "firstErrorTest" | "notInstalled" | "removedName">;
 /** The line above the first error in the check: whose text it is, and which test printed it or that this is not known. */
@@ -383,7 +410,9 @@ const redact = (text: string, secrets: readonly (string | null | undefined)[]): 
 const envTokens = (env: NodeJS.ProcessEnv): string[] => GITHUB_TOKEN_VARS.map((k) => (env[k] ?? "").trim()).filter((t) => t !== "");
 
 /** Loki could not start on the pull request, for a reason a person can act on; the message is the whole reason. */
-class PrBlocked extends Error {}
+class PrBlocked extends Error {
+  constructor(message: string, readonly obstacle?: VerifyPrResult["obstacle"]) { super(message); }
+}
 
 /** fetchIssue for any server. autonomy/issue-providers.sh reads github.com issues only, so on another server the issue itself comes from the REST API and the rest (trusted comments, state) is read as before. */
 const issueExec = (env: NodeJS.ProcessEnv, host: string): Execer => (cmd, args) => {
@@ -993,7 +1022,7 @@ function takeBuilt(from: string, to: string, baseDir: string, headDir: string): 
   });
 }
 /** One tree's install, in its own container: only manifests and lockfiles go in, the dependencies come out into a per-run folder that every later run of this tree mounts read-only. */
-export function defaultInstall(dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, run: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult, baseDir?: string): { deps?: string; note?: string } | { blocked: string } {
+export function defaultInstall(dir: string, side: "base" | "head", changed: readonly string[], kind: VprKind | null, image: string, workDir: string, run: (dir: string, cmd: string, opts?: SandboxOpts) => SandboxResult, baseDir?: string): ReturnType<VerifyPrDeps["install"]> {
   const full = installPlan(dir, changed, kind);
   if (full === null) return {};
   if ("blocked" in full) return full;
@@ -1029,7 +1058,7 @@ export function defaultInstall(dir: string, side: "base" | "head", changed: read
   }
   // What a package manager prints while it downloads hides the line that says what failed.
   const said = (r.output ?? "").split("\n").map((l) => l.trim()).filter((l) => l !== "" && !/^(?:Progress:|Downloading |[+-]+$|Packages: [+-]|loki: )/.test(l)), tail = (said.some((l) => /ERR|error/i.test(l)) ? said.slice(said.findLastIndex((l) => /ERR|error/i.test(l)) - 1) : said.slice(-3)).slice(0, 3).join(" | ").replace(/\s+/g, " ").slice(0, 300);
-  return { blocked: `installing the ${side} commit's dependencies failed (${r.status}${r.exit_code !== null ? ` exit ${r.exit_code}` : ""}${r.detail && r.detail !== "ok" ? `: ${r.detail}` : ""})${tail ? `: ${tail}` : ""}${r.status === "COMPLETED" ? privatePackages(r.output ?? "", plan.files.filter((f) => basename(f) === ".npmrc").map((f) => readFileSync(join(stage, f), "utf8"))) : ""}` };
+  return { timedOut: r.status === "TIMEOUT", blocked: `installing the ${side} commit's dependencies failed (${r.status}${r.exit_code !== null ? ` exit ${r.exit_code}` : ""}${r.detail && r.detail !== "ok" ? `: ${r.detail}` : ""})${tail ? `: ${tail}` : ""}${r.status === "COMPLETED" ? privatePackages(r.output ?? "", plan.files.filter((f) => basename(f) === ".npmrc").map((f) => readFileSync(join(stage, f), "utf8"))) : ""}` };
 }
 
 const shq = (v: string): string => `'${v.replace(/'/g, "'\\''")}'`;
@@ -1309,7 +1338,7 @@ function voidIfMoved(res: VerifyPrResult, deps: VerifyPrDeps): VerifyPrResult {
   if (moved !== null && res.label_v2) res = { ...res, label_v2: { ...res.label_v2, label: "NOT PROVEN", reasons: [`void: ${moved}`, ...res.label_v2.reasons] } };
   if (res.verdict === "NOT PROVEN") return res;
   if (moved === null) return { ...res, notes: [...res.notes, `this result is for head ${short(was.head)} merged with the target at ${short(was.target)}: a later commit on the head, or a moved target, voids it, so run it again then`] };
-  return { ...res, verdict: "NOT PROVEN", voided: moved, reasons: [`void: ${moved}, so the ${res.verdict} label is withdrawn: run it again`, ...res.reasons] };
+  return { ...res, verdict: "NOT PROVEN", voided: moved, obstacle: now ? "revision_changed" : "revision_unavailable", reasons: [`void: ${moved}, so the ${res.verdict} label is withdrawn: run it again`, ...res.reasons] };
 }
 
 /** The one rule for a reviewer's finding (util/label_gate.ts openDefects) on this road: no model reads the change here, so a finding that Loki's own review left open on the pull request keeps VERIFIED and TESTED off it. The finding goes into the stored record too. */
@@ -1323,7 +1352,7 @@ function heldByFinding(res: VerifyPrResult, deps: VerifyPrDeps, author: string |
   if (reasons.length === 0) return res;
   if (res.label_v2) res = { ...res, label_v2: { ...res.label_v2, label: "NOT PROVEN", reasons: [...reasons, ...res.label_v2.reasons] } };
   if (res.verdict === "NOT PROVEN") return res;
-  return { ...res, verdict: "NOT PROVEN", reasons: [...reasons, ...res.reasons], ...(res.proof && on ? { proof: { ...res.proof, stands: false, by: null, why: reasons[0]!, defects: on.open.map(({ runId: _run, unchecked: _un, ...d }): Defect => d), tree: "" } } : {}) };
+  return { ...res, verdict: "NOT PROVEN", obstacle: unread ? "review_unavailable" : "review_open", reasons: [...reasons, ...res.reasons], ...(res.proof && on ? { proof: { ...res.proof, stands: false, by: null, why: reasons[0]!, defects: on.open.map(({ runId: _run, unchecked: _un, ...d }): Defect => d), tree: "" } } : {}) };
 }
 
 async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, later: Later = {}): Promise<VerifyPrResult> {
@@ -1418,12 +1447,17 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   };
   const box = (dir: string, cmd: string, opts: SandboxOpts): SandboxResult => {
     deps.checkpoint?.("checking");
-    if (up.length > 0 && !renewed()) return { status: "ERROR", exit_code: null, detail: "the services beside the box did not all start again, so this run does not count" };
+    if (up.length > 0 && !renewed()) {
+      res.obstacle = "runner_error";
+      return { status: "ERROR", exit_code: null, detail: "the services beside the box did not all start again, so this run does not count" };
+    }
     if (later.spoiled !== undefined) return { status: "ERROR", exit_code: null, detail: later.spoiled }; // nothing after a spoiled run is kept
     if (setup) later.usedSetup = true;
     const network = up.length > 0 ? later.services!.network : null;
     if (up.length > 0) deps.checkpoint?.("checking"); // a cancellation may have arrived during service renewal
     const r: SetupResult = deps.sandbox(dir, cmd, { ...opts, ...(setup ? { setup } : {}), ...(network ? { network } : {}) });
+    if (r.status === "TIMEOUT") res.obstacle = "timeout";
+    else if (r.status === "ERROR" || (r.status === "COMPLETED" && r.exit_code === null)) res.obstacle ??= "runner_error";
     if (!r.setup) return { ...r, reportRoot: dir };
     if (setup && !told) { told = true; tellSetup(setup, r.setup.failed); }
     const wrote = r.setup.made.find((p) => isProofSidePath(p) || isTestFile(p) || ALWAYS_CONFIG.test(p) || RUNNER_CONFIGS.some((s) => !s.shared && s.re.test(p)));
@@ -1458,7 +1492,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   const prepareOnce = (): Prep | VerifyPrResult => {
     deps.checkpoint?.("setup");
     const im = timed("image_s", () => deps.image(co.headDir, co.changed, why === null ? { checks: res.checks, baseDir: co.baseDir } : undefined));
-    if ("blocked" in im) return { ...np(`sandbox blocked: ${im.blocked}`), blocked: true };
+    if ("blocked" in im) return { ...np(`sandbox blocked: ${im.blocked}`), obstacle: "image", blocked: true };
     res.image = im.image;
     const out: Prep = { image: im.image, kind: im.kind };
     // For an issue's check the check says which folder's dependencies it needs, never the files the pull request happens to touch.
@@ -1466,7 +1500,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     for (const side of ["base", "head"] as const) {
       deps.checkpoint?.("setup");
       const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, forInstall, im.kind, im.image, workDir, co.baseDir));
-      if ("blocked" in got) return { ...np(`sandbox blocked: ${got.blocked}`), blocked: true };
+      if ("blocked" in got) return { ...np(`sandbox blocked: ${got.blocked}`), obstacle: got.timedOut ? "timeout" : "dependencies", blocked: true };
       out[side] = got.deps;
       if (got.note) res.notes.push(got.note);
     }
@@ -1667,7 +1701,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     const dir = reverted.length > 0 ? treeWith(merged.dir, co.baseDir, reverted, join(workDir, "merge-base-tests")) : merged.dir;
     deps.checkpoint?.("checking");
     const got = timed("install_s", () => deps.install(dir, "head", [...new Set([...mine, ...fenced])], prep.kind, prep.image, workDir, co.baseDir));
-    if ("blocked" in got) return { ...np(`sandbox blocked on the merge result: ${got.blocked}`), blocked: true };
+    if ("blocked" in got) return { ...np(`sandbox blocked on the merge result: ${got.blocked}`), obstacle: got.timedOut ? "timeout" : "dependencies", blocked: true };
     for (const { cmd, required } of cmds) {
       const r = timed("merge_s", () => box(dir, cmd, { image: prep.image, deps: got.deps }));
       if (r.status === "BLOCKED") return { ...np(`sandbox blocked on the merge result: ${r.detail ?? "unavailable"}`), blocked: true };
@@ -2457,7 +2491,7 @@ async function judgeOnce(ref: PrRef, deps: VerifyPrDeps, finish?: () => void): P
     finish?.(); // after the review findings and service cleanup, even for a negative verdict
     return result;
   } catch (e) {
-    return { verdict: "NOT PROVEN", reasons: [e instanceof PrBlocked ? e.message : `could not evaluate the PR: ${redact(String(e), envTokens(deps.env)).slice(0, 200)}`], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: true, issues: [], notes: [] };
+    return { verdict: "NOT PROVEN", obstacle: e instanceof PrBlocked ? e.obstacle : undefined, reasons: [e instanceof PrBlocked ? e.message : `could not evaluate the PR: ${redact(String(e), envTokens(deps.env)).slice(0, 200)}`], pr: ref, base: null, head: null, checks: [], criteria: 0, blocked: true, issues: [], notes: [] };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -2474,7 +2508,7 @@ export async function judgeMerged(ref: PrRef, env: NodeJS.ProcessEnv, inject: Pa
   }));
 }
 
-const resultRecord = (result: VerifyPrResult): string => `${JSON.stringify({ label_definition_version: LABEL_DEFINITION_VERSION, ...result }, null, 2)}\n`;
+const resultRecord = (result: VerifyPrResult, requested?: { head: string; base: string }): string => `${JSON.stringify({ label_definition_version: LABEL_DEFINITION_VERSION, ...result, requested, decision: prDecision(result) }, null, 2)}\n`;
 
 const pinnedCommit = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value) && !/^0+$/.test(value);
 
@@ -2487,8 +2521,19 @@ export function pinnedSummary(text: string, status: number | null, pins: { pr: s
   const result = readResultFile(text);
   if (!result || result.verdict !== raw.verdict || status !== exitCodeFor(result) ||
     (result.pr.host ?? GITHUB) !== host || (result.pr.repo + "#" + result.pr.number).toLowerCase() !== pr.toLowerCase() ||
-    result.head !== head || result.base !== base || raw.voided !== undefined || raw.limit !== undefined) return null;
+    raw.voided !== undefined || raw.limit !== undefined ||
+    (raw.requested !== undefined && (raw.requested?.head !== head || raw.requested?.base !== base))) return null;
+  // A rejected request has no observed commits. Preserve its failure as an MCP tool error,
+  // never fill a missing observation with what the caller asked us to verify.
+  if (raw.requested && raw.head === null && raw.base === null && raw.blocked === true && result.verdict === "NOT PROVEN" &&
+      !raw.proof && !raw.failed && !raw.merge && !raw.noProof) {
+    return raw.obstacle === "revision_changed"
+      ? { error: "The requested pull request or revisions changed.", code: "verification_stale", hint: "Refresh the open pull request and both revisions before retrying." }
+      : { error: "Could not complete the requested verification.", code: "verification_blocked", hint: "Check repository access and the local verification environment before retrying." };
+  }
+  if (result.head !== head || result.base !== base) return null;
   const merge = raw.merge;
+  if (merge !== undefined && (merge?.head !== head || merge?.target !== base)) return null;
   if (raw.protected !== undefined && !Array.isArray(raw.protected)) return null;
   const protectedChanges = !!raw.protected?.length;
   if (result.verdict === "VERIFIED" && (protectedChanges || raw.source !== "issue" || raw.suiteUnjudged)) return null;
@@ -2497,7 +2542,8 @@ export function pinnedSummary(text: string, status: number | null, pins: { pr: s
     merge?.head !== head || merge.target !== base || !(merge.state === "same" || (merge.state === "clean" && pinnedCommit(merge.tree)))))
     return null;
   // Keep the response independent of PR text, test names, command output and paths.
-  return { pr, host, head, base, verdict: result.verdict, checked_at: new Date().toISOString(), merge_authorized: false,
+  const decision = prDecision({ ...result, merge, protected: raw.protected, obstacle: raw.obstacle });
+  return { pr, host, head, base, verdict: result.verdict, checked_at: new Date().toISOString(), merge_authorized: false, decision,
     source: raw.source === "pr-tests" || raw.source === "issue" ? raw.source : null,
     criteria: Number.isSafeInteger(result.criteria) && result.criteria >= 0 ? result.criteria : 0,
     protected_changes: protectedChanges, blocked: result.blocked, failed: result.failed === true, no_proof: result.noProof === true, suite_unjudged: raw.suiteUnjudged === true };
@@ -2541,12 +2587,12 @@ async function runPinned(args: readonly string[], inject: Partial<VerifyPrDeps>,
   let first: PullState | undefined;
   const check = (): void => {
     const now = read(ref);
-    if (!now || !now.target) throw new PrBlocked("could not confirm the pinned pull request and its live target tip");
+    if (!now || !now.target) throw new PrBlocked("could not confirm the pinned pull request and its live target tip", "revision_unavailable");
     if (now.repo?.toLowerCase() !== ref.repo.toLowerCase() || now.number !== ref.number || now.state !== "open" || now.merged !== false ||
         !now.branch || !now.source || now.branch !== now.defaultBranch || (first && (first.branch !== now.branch || first.source !== now.source))) {
-      throw new PrBlocked("the pinned pull request must remain open with the same source and default target branches");
+      throw new PrBlocked("the pinned pull request must remain open with the same source and default target branches", "revision_changed");
     }
-    if (now.head !== head || now.target !== target) throw new PrBlocked("the pull request head or live target tip differs from the pinned commits");
+    if (now.head !== head || now.target !== target) throw new PrBlocked("the pull request head or live target tip differs from the pinned commits", "revision_changed");
     first ??= now;
   };
   if (worker) {
@@ -2568,7 +2614,7 @@ async function runPinned(args: readonly string[], inject: Partial<VerifyPrDeps>,
     deps.checkpoint?.("checkout");
     const m = meta(r);
     if (m.sideBase !== undefined || m.mergedOnto !== undefined || m.headSha !== head || m.baseSha !== target || (m.targetSha ?? m.baseSha) !== target) {
-      throw new PrBlocked("the checkout metadata differs from the pinned pull request");
+      throw new PrBlocked("the checkout metadata differs from the pinned pull request", "revision_changed");
     }
     return m;
   };
@@ -2577,7 +2623,7 @@ async function runPinned(args: readonly string[], inject: Partial<VerifyPrDeps>,
     check();
     deps.checkpoint?.("finalizing");
   });
-  out(resultRecord(result));
+  out(resultRecord(result, { head, base: target }));
   return exitCodeFor(result);
 }
 

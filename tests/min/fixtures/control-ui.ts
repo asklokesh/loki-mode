@@ -3804,6 +3804,32 @@ await leg("live checks: a skipped line or a missing measurement is never counted
   eq([(view(["shown"]).match(/>Passed</g) ?? []).length, view(["not_shown"]).includes(">Failed<"), view([]).includes(">Passed<")], [1, true, false], "complete, failed and empty");
 });
 
+await leg("Live recovery uses the exact signed move, separates unconfirmed rollback from recovery and never offers a new action", async () => {
+  const D = await import(join(ui, "components/Deploys.tsx"));
+  const now = { deploy: "second", state: "held", target: "shop", environment: "staging", commit: "a" };
+  const check = { health: { status: "healthy" }, scripts: [], errors: { state: "not read" } };
+  const data = { end: "held", decision: { reason: "Price mismatch" }, checks: { ...check, lines: { lines: [{ n: 2, state: "not_shown", reason: "Tax missing <b>" }] } } };
+  const row = { ...now, id: "second", kind: "deploy", trusted: true, data };
+  const draw = (lines: object[], patch = {}) => renderToStaticMarkup(createElement(D.Recovery, { now: { ...now, ...patch }, lines }));
+  const held = draw([row]);
+  ok0(held.includes("Before accepting") && held.includes("Price mismatch") && held.includes("Recheck step 2") && held.includes("Tax missing &lt;b&gt;") && !/<button|<a |<form/.test(held), held);
+  for (const wrong of [{ id: "first" }, { trusted: false }, { target: "cart" }, { environment: "production" }, { data: { ...data, rehearsal: true } }]) {
+    const missing = draw([{ ...row, ...wrong }]);
+    ok0(missing.includes("No signed move matches") && !missing.includes("Price mismatch"), missing);
+  }
+  eq([draw([row], { rehearsal: true }), draw([row], { state: "live" })], ["", ""], "no alarm on rehearsal or ordinary live build");
+  const rollback = { ...row, kind: "rollback", commit: "b", data: { end: "held", rolled_back: { unseen: true, to: "a" } } };
+  const restored = { ...rollback, data: { end: "rolled back", rolled_back: { to: "a", ok: true } } };
+  ok0(draw([rollback]).includes("Only the repository change is confirmed"), "unobserved rollback");
+  ok0(draw([{ ...rollback, data: { end: "started" } }], { state: "unknown" }).includes("Check the rollback"), "interrupted rollback");
+  ok0(draw([restored], { state: "live" }).includes("Confirm recovery"), "follow up after restoration");
+  eq(draw([restored], { state: "live", commit: "b" }), "", "different running revision");
+  const retry = { ...row, kind: "accept", id: "third", data: { end: "held", data_back: { note: "Migration stopped" } } };
+  ok0(draw([retry, rollback]).includes("Migration stopped") && !draw([rollback, retry]).includes("Migration stopped"), "only later acceptance failure matters");
+  ok0(draw([{ ...row, data: { checks: check } }]).includes("Restore the error measurement"), "missing error counts");
+  ok0(draw([{ ...row, data: { checks: { ...check, errors: { state: "watched", new_errors: 5, allowed: 2 } } } }]).includes("Compare new errors"), "excess errors");
+});
+
 // Montrics (the page of numbers): its addresses, its filters and its states. The numbers are the Hub's (the montrics legs of control-hub.ts); the page prints them as sent.
 await leg("montrics page: the old Results addresses open it at their figure, the menu names it, and the page prints what it is sent, with the empty state and the filters from the address", async () => {
   const router = await import(join(ui, "lib/router.ts")), nav = await import(join(ui, "lib/nav.ts")), m = await import(join(ui, "components/Montrics.tsx"));

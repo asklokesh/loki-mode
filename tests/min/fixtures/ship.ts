@@ -3214,7 +3214,9 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
           }
         } finally { forge.write(prior); }
       }
-      for (const when of ["lost post", "accepted arm", "lost arm", "retargeted arm"]) {
+      const outcomes = join(place(dir).recordDir, "outcomes.jsonl"), intact = readFileSync(outcomes, "utf8");
+      const damage = () => writeFileSync(outcomes, intact + '{"v":1');
+      for (const when of ["lost post", "accepted arm", "lost arm", "retargeted arm", "sender changed", "rules unavailable", "history lost"]) {
         const calls: string[] = [];
         let saved: any, offline = false;
         const lost = { ok: false, retryable: true, unsure: true, reason: "reply lost" };
@@ -3227,8 +3229,17 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
           },
           armMerge: async () => {
             calls.push("arm");
-            if (when !== "retargeted arm") rmSync(path);
+            if (when === "accepted arm" || when === "lost arm") rmSync(path);
+            if (when === "history lost") damage();
             return when === "lost arm" ? lost : { ok: true, value: { armed: true } };
+          },
+          branchRules: async (a: { branch: string }) => {
+            const rules = await forge.adapter.branchRules(a);
+            if (calls.includes("arm")) {
+              if (when === "sender changed") rules.value.status_sources = [{ ...source, integration_id: 2 }];
+              if (when === "rules unavailable") throw new Error("rules unavailable");
+            }
+            return rules;
           },
           mergeState: async (a: { change: string }) => {
             const result = await forge.adapter.mergeState(a);
@@ -3252,10 +3263,11 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
           calls.length = 0;
           await step(saved, deps);
           eq([saved.state, saved.intent, !!saved.withdraw_status, calls], ["stopped", null, false, posting ? ["failure"] : ["failure", "disarm"]], when + " recovered while off");
-        } finally { writeFileSync(path, original); }
+        } finally {
+          writeFileSync(path, original);
+          if (when === "history lost") writeFileSync(outcomes, intact);
+        }
       }
-      const outcomes = join(place(dir).recordDir, "outcomes.jsonl"), saved = readFileSync(outcomes, "utf8");
-      const damage = () => writeFileSync(outcomes, saved + '{"v":1');
       try {
         const reports: string[] = [];
         const cut = { ...forge.adapter, setStatus: async (a: { state: string }) => {
@@ -3265,7 +3277,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
         } };
         const result = await localDeps(dir, process.env, cut).mergeAnswer({ ...record, done: [] }, tip);
         eq([result.value?.may, reports], [false, ["success", "failure"]], "a torn history during the post withdraws the yes");
-      } finally { writeFileSync(outcomes, saved); }
+      } finally { writeFileSync(outcomes, intact); }
       try {
         let requests = 0, read = 0;
         const cut = { ...forge.adapter, branchRules: async (a: { branch: string }) => {
@@ -3275,7 +3287,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
         }, armMerge: async () => { requests++; return { ok: true, value: { armed: true } }; } };
         const result = await localDeps(dir, process.env, cut).arm(record, tip);
         eq([result.ok, read > 0, requests], [false, true, 0], "a cached permission cannot arm after history changed");
-      } finally { writeFileSync(outcomes, saved); }
+      } finally { writeFileSync(outcomes, intact); }
       for (const race of ["rules unavailable", "head changed before", "head changed during", "sender changed during", "permit changed during"]) {
         const reports: string[][] = [];
         const racing = { ...forge.adapter,

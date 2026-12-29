@@ -595,7 +595,9 @@ export async function verifyPullRequest(pins: Pins, job: Verification): Promise<
     writeFileSync(join(cwd, ".worker-" + nonce), "", { flag: "wx", mode: 0o600 });
     const run = await runLokiBin(["verify-pr", pr, "--json", "--expect-head", head, "--expect-base", base, "--mcp-worker=" + nonce],
       { cwd, timeoutMs: 30 * 60_000, verification: job });
-    if (job.signal.aborted || run.error || run.timedOut) throw invalid;
+    if (job.signal.aborted) throw invalid;
+    if (run.timedOut) return { error: "Verification reached its time limit.", code: "verification_stalled", hint: "Inspect the last step and its timeout before retrying." };
+    if (run.error) throw invalid;
     const summary = pinnedSummary(run.stdout, run.status, pins);
     if (!summary) throw invalid;
     return summary;
@@ -611,7 +613,7 @@ export async function verifyPullRequest(pins: Pins, job: Verification): Promise<
 
 const verifyPr_: ToolDef = {
   name: VERIFY_PR,
-  description: "Check a GitHub pull request at a specific head and default branch tip using GitHub and Docker, including dependency setup. Available over writable stdio. Supports MCP tasks. TESTED is not independent proof. No result permits a merge.",
+  description: "Check a GitHub pull request at a specific head and default branch tip using GitHub and Docker, including dependency setup. Available over writable stdio. Supports MCP tasks. Read decision.outcome, basis and follow_up. TESTED is not independent proof. No result permits a merge.",
   params: [
     { name: "pr", type: "string", required: true, description: "owner/repo#N on this checkout's origin" },
     { name: "head", type: "string", required: true, description: "PR head, 40 lowercase hex characters" },

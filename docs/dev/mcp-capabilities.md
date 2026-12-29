@@ -81,6 +81,13 @@ This runs the [Docker and GitHub checks](../verify-pr.md#verify-an-exact-pair-of
 Loki checks both commits at the start and end. Task completion alone says nothing about the verdict. Even a
 `VERIFIED` result describes the commits at the time of the check and grants no merge permission.
 
+Parse the JSON in `structuredContent.result` and follow the [agent decision](../verify-pr.md#route-the-result-to-an-agent).
+Loki recomputes it from the checked result and omits PR text, commands and runner output. A task can complete with
+a failed check or insufficient evidence. If `isError` is true, use `code` and `hint` instead. For `verification_stale`,
+refresh both revisions. For `verification_blocked`, check repository access and the local environment.
+`verification_stalled` means the worker exceeded its time budget. `verification_failed` means no usable result was
+returned for this pair. None of these errors establishes a code defect.
+
 ## Checking a signed run
 
 `loki_v10_verify` checks the named `receipt.json` or the newest Loki 10 run of `repo_path`. With no receipt for that run, it returns

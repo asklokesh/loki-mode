@@ -3057,21 +3057,27 @@ await leg("arming from a terminal refuses a run not VERIFIED or sealed at anothe
   const { armByPerson, personArms } = await import(join(ROOT, "loki-ts/src/ship/deliver_local.ts"));
   const { shipRecordDir } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
   const R = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const { computeReceiptHash } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
   const head = "a".repeat(40);
-  const arm = async (name: string, run: { verdict: string; sealed: string; repo?: string } | null, more?: (dir: string, repo: string) => void) => {
+  const arm = async (name: string, run: { verdict: string; sealed: string; repo?: string; copy?: string } | null, more?: (dir: string, repo: string) => void) => {
     const home = join(T, `arm-${name}`), repo = join(home, "repo"), bin = join(home, "bin");
     mkdirSync(repo, { recursive: true });
     mkdirSync(bin, { recursive: true });
-    execFileSync("git", ["-C", repo, "init", "-q"]);
-    execFileSync("git", ["-C", repo, "remote", "add", "origin", "https://github.com/acme/api.git"]);
+    const origin = "https://github.com/acme/api.git";
+    git(repo, "init", "-q", "-b", "main");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+    git(repo, "remote", "add", "origin", origin);
+    git(repo, "config", `url.${repo}.insteadOf`, origin); // fetch the target from this fixture's own main, never the network
     writeFileSync(join(bin, "gh"), `#!/usr/bin/env bash\ncase "$1 $2" in "pr view") printf '{"state":"OPEN","headRefOid":"${head}","baseRefName":"main","autoMergeRequest":null}' ;; esac\nexit 0\n`, { mode: 0o755 });
     const env = { ...process.env, HOME: home, LOKI_HOME: join(home, ".loki"), PATH: `${bin}:${process.env.PATH}` };
     if (run) {
-      const dir = R.repoRecord(repo, { env }).dir;
+      const dir = R.repoRecord(repo, { env }).dir, copy = run.copy ?? "runs/arm-run";
+      const receipt = { run_id: "arm-run", head_sha: run.sealed, verdict: run.verdict,
+        merge_check: { head: run.sealed, state: "same", result: "pass", target: "main", target_sha: git(repo, "rev-parse", "HEAD") } };
       R.appendRun(dir, { ev: "start", run_id: "arm-run", host_id: "h", source_id: "s", path: repo, kind: "user", issue: null, branch: "loki/x", started_at: ts() });
-      R.appendRun(dir, { ev: "end", run_id: "arm-run", host_id: "h", ended_at: ts(), verdict: run.verdict, pr_url: `https://github.com/${run.repo ?? "acme/api"}/pull/7`, pushed: true, worktree: "none", kept_reason: null, copy: "copy" });
-      mkdirSync(join(dir, "copy"), { recursive: true });
-      writeFileSync(join(dir, "copy", "receipt.json"), JSON.stringify({ head_sha: run.sealed }));
+      R.appendRun(dir, { ev: "end", run_id: "arm-run", host_id: "h", ended_at: ts(), verdict: run.verdict, pr_url: `https://github.com/${run.repo ?? "acme/api"}/pull/7`, pushed: true, worktree: "none", kept_reason: null, copy });
+      mkdirSync(join(dir, copy), { recursive: true });
+      writeFileSync(join(dir, copy, "receipt.json"), JSON.stringify({ ...receipt, receipt_sha256: computeReceiptHash(receipt) }));
       more?.(dir, repo);
     }
     const got = await armByPerson(repo, "7", head, "ann", env);
@@ -3086,6 +3092,10 @@ await leg("arming from a terminal refuses a run not VERIFIED or sealed at anothe
   const { processStartTime } = await import(join(ROOT, "loki-ts/src/util/run_pid.ts"));
   const { rawHostId } = await import(join(ROOT, "loki-ts/src/util/outbox.ts"));
   const good = { verdict: "VERIFIED", sealed: head };
+  const misplaced = await arm("misplaced", { ...good, copy: "copy" });
+  eq([misplaced.ok, misplaced.armed, misplaced.say.includes("unexpected run location")], [false, false, true], misplaced.say);
+  const changed = await arm("changed", good, (_dir, repo) => { git(repo, "commit", "-q", "--allow-empty", "-m", "advance main"); });
+  eq([changed.ok, changed.armed, changed.say.includes("target changed")], [false, false, true], changed.say);
   const start = (repo: string, run_id: string, over: object = {}) => ({ ev: "start", run_id, host_id: rawHostId(), source_id: "s", path: repo, kind: "user", issue: null, branch: "loki/x", started_at: ts(), ...over });
   const dead = await arm("dead", good, (dir, repo) => R.appendRun(dir, start(repo, "arm-later")));
   eq([dead.ok, dead.armed], [true, true], `a run that died is not going: ${dead.say}`);

@@ -1,5 +1,5 @@
 // `loki workspace ...` and the workspace half of `loki start --workspace`. A run is one goal (plan/driver.ts startProgram); this file is the command surface:
-//   loki workspace list | show <name> | infer <name> | run <name> <issue-ref | task text> | status [<run-id>]
+//   loki workspace list | show <name> | infer <name> | impact <name> <repo> | run <name> <issue-ref | task text> | status [<run-id>]
 // Which repositories a change touches is `loki wide`, which asks the knowledge layer.
 // On by default; LOKI_WORKSPACES=0 turns it off. Ported from main() and the printers in autonomy/lib/workspace.py.
 
@@ -11,6 +11,7 @@ import { programKey, readProgram } from "../plan/record.ts";
 import { hostUrl } from "../util/code_host.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import { maskForModel } from "../util/redact.ts";
+import { cleanHead, ownersOf } from "../knowledge/edges.ts";
 import { budgetStart, parseCapUsd, resolveCap, unenforceableNote } from "../e10ext/budget_cap.ts";
 import { resolveRunProvider } from "../runner/state.ts";
 import { agentModelVar, unsupportedProviderMessage, VALID_PROVIDERS } from "../runner/types.ts";
@@ -21,7 +22,7 @@ import { loadSchema, loadWorkspaces, unusedKeys, workspaceEnabled } from "./conf
 import type { Workspaces } from "./config.ts";
 
 const say = (s: string): void => { process.stdout.write(`${s}\n`); };
-const USAGE = `Usage: loki workspace list | show <name> | infer <name> | run <name> <owner/repo#N | task text> | status [<run-id>]
+const USAGE = `Usage: loki workspace list | show <name> | infer <name> | impact <name> <owner/repo> [--json] | run <name> <owner/repo#N | task text> | status [<run-id>]
 Run options: --no-pr | --pr, --fresh, --parallel N, --max-cost USD (or --budget or --budget-limit),
   --provider NAME, --session-model TIER | --model NAME, --brief TEXT | -- TEXT
 Use --no-pr to keep changes on local branches. Issue lookup, missing clones and provider calls may still use the network.
@@ -113,6 +114,46 @@ export function show(name: string, workspaces: Workspaces, out: (s: string) => v
   if (ws.integration?.proof) out(`proof: ${ws.integration.proof.script} (${ws.integration.proof.assertion})`);
   if (ws.integration?.compatibility) out(`compatibility: ${ws.integration.compatibility.script} (${ws.integration.compatibility.assertion})`);
   return 0;
+}
+
+/** A local planning preview. A declared order is a reason to check a consumer, never proof of a runtime call. */
+function impact(name: string, seed: string, workspaces: Workspaces, json: boolean): number {
+  const fail = (error: string, code: number) => { say(json ? JSON.stringify({ error }) : "workspace: " + error); return code; };
+  if (!Object.hasOwn(workspaces, name)) return fail("unknown workspace", 2);
+  const ws = workspaces[name]!;
+  const entries = ws.repos ?? [];
+  if (!entries.some(e => e.repo === seed)) return fail("the starting repository must be a member of this workspace", 2);
+  try {
+    orderRepos(ws);
+    const roots = localRoots(entries);
+    const heads = new Map(entries.map(({ repo }) => [repo, roots[repo] ? cleanHead(roots[repo]!) : null]));
+    const { proposed, evidence, review } = inferEdges(entries, roots);
+    const ordered = orderRepos({ repos: entries.map(e => ({ ...e, after: proposed[e.repo]! })) });
+    const layers = new Map<string, number>();
+    const affected = [];
+    for (const { repo } of ordered) {
+      const via = [...new Set(proposed[repo])].filter(d => layers.has(d));
+      if (repo !== seed && !via.length) continue;
+      const step = via.reduce((n, d) => Math.max(n, layers.get(d)! + 1), 1);
+      layers.set(repo, step);
+      affected.push({ repo, step, head: heads.get(repo), owners: roots[repo] ? ownersOf(roots[repo]!) : [],
+        reasons: via.map(d => ({ repo: d, basis: evidence[repo + "\0" + d] ?? "configured order" })) });
+    }
+    const leads = earlierClients(roots, proposed);
+    const unconfirmed = entries.filter(({ repo }) => !heads.get(repo) || cleanHead(roots[repo]!) !== heads.get(repo)).map(e => e.repo);
+    const preview = { workspace: name, seed, affected, unconfirmed, review: [...review, ...leads], advisory: true };
+    if (json) say(JSON.stringify(preview));
+    else {
+      say("Suggested checks in dependency order. No changes or approvals.");
+      for (const item of affected) {
+        say(`${item.step}. ${item.repo} (${item.owners.map(o => o.owner).join(", ") || "owner unknown"})`);
+        for (const r of item.reasons) say(`   after ${r.repo}: ${oneLine(r.basis)}`);
+      }
+      for (const repo of unconfirmed) say("Review checkout: " + repo);
+      for (const line of preview.review) say("Review: " + oneLine(line));
+    }
+    return 0;
+  } catch (err) { return fail(oneLine((err as Error).message), 1); }
 }
 
 /** Prints suggested `after:` edges from manifests, imports and generator configs; never writes loki.yaml. */
@@ -297,6 +338,7 @@ export async function runWorkspaceCli(argv: readonly string[], given?: Workspace
     return 0;
   }
   if (cmd === "infer" && rest.length === 1) return infer(rest[0]!, workspaces);
+  if (cmd === "impact" && (rest.length === 2 || (rest.length === 3 && rest[2] === "--json"))) return impact(rest[0]!, rest[1]!, workspaces, rest.length === 3);
   if (cmd === "show" && rest.length === 1) return show(rest[0]!, workspaces);
   if (cmd === "status" && rest.length <= 1) return status(process.cwd(), rest[0] ?? null, say);
   if (cmd === "run" && rest.length >= 2) {

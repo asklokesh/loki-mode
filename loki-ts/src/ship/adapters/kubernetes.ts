@@ -1,6 +1,7 @@
 // The installation ID travels with the Pod template so even a second rollout of the same image has its own identity.
 // kubectl runs through runStep with just the deploy step's secrets. Never include a cluster document or error in an audit note.
-import { runStep } from "../secrets.ts";
+import { isDeepStrictEqual } from "node:util";
+import { runStep, type StepRun } from "../secrets.ts";
 import type { DeployPlan, DeployProvider, DeployRequest, DeployResult } from "../providers.ts";
 
 const ROLLOUT_S = 300;
@@ -31,23 +32,26 @@ interface Deployment {
 }
 
 async function readDeployment(d: Destination) {
-  const got = await d.run(["get", "deployment", d.deployment, "-o", "json"], 30_000);
+  return deploymentFrom(d, await d.run(["get", "deployment", d.deployment, "-o", "json"], 30_000));
+}
+
+function deploymentFrom(d: Destination, got: StepRun) {
   const failed = { code: got.code, current: null };
   if (got.code !== 0) return failed;
   try {
     const { kind, metadata: m, spec, status } = JSON.parse(got.stdout) as Deployment;
     if (kind !== "Deployment" || m.name !== d.deployment || m.namespace !== d.namespace || m.deletionTimestamp ||
-        !hasText(m.uid) || !hasText(m.resourceVersion) || spec.paused) return failed;
+        !hasText(m.uid) || !hasText(m.resourceVersion) || !Number.isSafeInteger(m.generation) || m.generation <= 0 || spec.paused) return failed;
     const cs = spec.template.spec.containers, tags = spec.template.metadata.annotations;
     if (!Array.isArray(cs) || cs.filter((c) => c.name === d.container).length !== 1) return failed;
     const index = cs.findIndex((c) => c.name === d.container), image = cs[index]!.image;
     if (!hasText(image) || (tags != null && (typeof tags !== "object" || Array.isArray(tags)))) return failed;
     // rollout status can follow a replacement rollout. Read the fully observed generation and all replicas together.
     const n = spec.replicas;
-    const healthy = Number.isSafeInteger(m.generation) && m.generation > 0 && status?.observedGeneration === m.generation &&
+    const healthy = status?.observedGeneration === m.generation &&
       Number.isSafeInteger(n) && n > 0 && status.replicas === n && status.updatedReplicas === n &&
       status.readyReplicas === n && status.availableReplicas === n && (status.unavailableReplicas ?? 0) === 0;
-    return { code: got.code, current: { uid: m.uid, version: m.resourceVersion, index, image, tags, healthy } };
+    return { code: got.code, current: { uid: m.uid, version: m.resourceVersion, generation: m.generation, template: spec.template, index, image, tags, healthy } };
   } catch { return failed; }
 }
 type Current = NonNullable<Awaited<ReturnType<typeof readDeployment>>["current"]>;
@@ -72,6 +76,9 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
   if (rollback && !expected) return no("A Kubernetes rollback needs the current commit and deployment ID.");
   const { current: was, code } = await readDeployment(d);
   if (!was) return no("kubectl could not identify the active Deployment and named container. Nothing was changed.", code ? { exit: code } : {});
+  // A missing local record does not grant ownership of an existing rollout.
+  if (!expected && was.tags && (Object.hasOwn(was.tags, ID) || Object.hasOwn(was.tags, UID)))
+    return no("This Deployment already has an installation marker. Reconcile its active record before deploying. Nothing was changed.");
   if (expected && !installed(was, d, expected.commit, expected.deploy)) return no("The Kubernetes installation changed. Reconcile it before trying again.");
 
   // Test and write on the API server in a single request. Never retry against a new resourceVersion without a fresh decision.
@@ -87,12 +94,18 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
     { op: "add", path: idPath, value: r.id }, { op: "add", path: uidPath, value: was.uid },
   ];
   const resource = `deployment/${d.deployment}`;
-  const set = await d.run(["patch", resource, "--type=json", "-p", JSON.stringify(patch)], 60_000);
+  const set = await d.run(["patch", resource, "--type=json", "-o", "json", "-p", JSON.stringify(patch)], 60_000);
   if (set.code !== 0) return no("kubectl could not confirm the conditional update. Check the active installation before trying again.", { exit: set.code, unsure: true });
+  // Compare the API server's admitted template, including its defaults. A later
+  // scale change is fine, a competing rollout that inherited our labels is not.
+  const { current: admitted } = deploymentFrom(d, set);
+  if (!admitted || admitted.uid !== was.uid || !installed(admitted, d, r.commit, r.id))
+    return no("The update was sent but the server response did not confirm this installation. Check the active Deployment.", { unsure: true });
   const seen = await d.run(["rollout", "status", resource, `--timeout=${d.seconds}s`], (d.seconds + 30) * 1000);
   if (seen.code !== 0) return no("The update was sent but kubectl did not confirm the rollout.", { exit: seen.code, unsure: true });
   const { current } = await readDeployment(d);
-  if (!current?.healthy || current.uid !== was.uid || !installed(current, d, r.commit, r.id))
+  if (!current?.healthy || current.uid !== was.uid || !installed(current, d, r.commit, r.id) ||
+      current.generation < admitted.generation || !isDeepStrictEqual(current.template, admitted.template))
     return no("The active Deployment does not confirm this rollout. Check the installation and replica health.", { unsure: true });
   return { ok: true, ref: r.id, url: r.target.url?.[r.environment] ?? null, note: `${rollback ? "went back to" : "rolled out"} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${d.deployment} rolled out in ${d.namespace}`, exit: 0 };
 }

@@ -336,6 +336,29 @@ const cwd = join(T, "cliwd"); mkdirSync(cwd); process.chdir(cwd);
   chk("LOKI_WORKSPACES=0 disables the command with exit 2", off.rc === 2 && off.out.includes("disabled"), off);
 }
 const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync(["git", "-C", dir, ...a]); if (r.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.toString().trim(); };
+// Impact is a read-only downstream preview, even when the configured order lists consumers first.
+{
+  const billing = join(T, "impact-billing");
+  mkdirSync(billing);
+  git(billing, "init", "-q", "-b", "main");
+  writeFileSync(join(billing, "CODEOWNERS"), "* @acme/billing\n");
+  git(billing, "add", "CODEOWNERS"); git(billing, "commit", "-qm", "billing owners");
+  const downstream = { repo: "acme/billing", path: billing, after: ["acme/web", "acme/api"] };
+  const entries = [downstream, repo("web"), repo("docs"), repo("api"), repo("missing")];
+  const run = (seed: string, repos: any[] = entries) => capture(() => cli.runWorkspaceCli(["impact", "shop", seed, "--json"], { shop: { repos } }));
+  const first = await run("acme/api"), report = JSON.parse(first.out);
+  chk("impact follows inferred and explicit consumers once, in dependency order", first.rc === 0 && report.advisory &&
+    report.affected.map((x: any) => x.repo + x.step).join() === "acme/api1,acme/web2,acme/billing3" &&
+    report.affected[1].reasons[0].basis === "manifest dependency" && report.affected[2].reasons.length === 2, report);
+  chk("impact names owners and reports missing checkouts without cloning", report.affected[2].owners[0].owner === "@acme/billing" &&
+    report.affected[2].head === git(billing, "rev-parse", "HEAD") && report.unconfirmed.includes("acme/missing") && !existsSync(repo("missing").path));
+  chk("impact excludes upstream services and unrelated members", JSON.parse((await run("acme/billing")).out).affected.length === 1);
+  writeFileSync(join(billing, "CODEOWNERS"), "* @acme/changed\n");
+  const dirty = JSON.parse((await run("acme/billing")).out);
+  chk("impact cannot pin a dirty checkout", dirty.unconfirmed.includes("acme/billing") && dirty.affected[0].head === null);
+  const cycle = await run("acme/api", [{ ...repo("api"), after: ["acme/web"] }, repo("web")]);
+  chk("impact refuses an inferred cycle and an unknown starting repository", cycle.rc === 1 && JSON.parse(cycle.out).error.includes("cycle") && (await run("acme/unknown")).rc === 2);
+}
 // A prior client setting is evidence to ask about a consumer. It never changes the ordering.
 {
   const { symlinkSync, unlinkSync } = await import("node:fs");

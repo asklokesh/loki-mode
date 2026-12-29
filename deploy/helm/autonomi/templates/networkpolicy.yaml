@@ -1,4 +1,5 @@
 {{- if .Values.security.networkPolicy.enabled }}
+{{- if not (include "autonomi.workerOnly" .) }}
 # Control plane: accept ingress on the dashboard port from anywhere in the
 # namespace. Tracks config.controlPort so a non-default port is not silently
 # firewalled off (the port was previously hardcoded 57374).
@@ -55,9 +56,10 @@ spec:
     {{- else }}
     - {}
     {{- end }}
+{{- end }}
 {{- if ne (include "autonomi.workerMode" .) "none" }}
 ---
-# Workers: accept ingress only from the control plane
+# Workers connect out. Only a local Hub may connect in.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -72,11 +74,15 @@ spec:
   policyTypes:
     - Ingress
     - Egress
+  {{- if include "autonomi.workerOnly" . }}
+  ingress: []
+  {{- else }}
   ingress:
     - from:
         - podSelector:
             matchLabels:
               {{- include "autonomi.controlplane.selectorLabels" . | nindent 14 }}
+  {{- end }}
   egress:
     {{- $we := .Values.security.networkPolicy.workerEgress }}
     {{- if and (kindIs "slice" $we) $we }}

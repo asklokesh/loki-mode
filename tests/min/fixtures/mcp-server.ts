@@ -347,6 +347,7 @@ exit "$(cat "$d/code")"
     const text = done.content?.[0]?.text;
     const body = JSON.parse(text);
     ok(!done.isError && done.structuredContent?.result === text && body.verdict === "TESTED" &&
+      body.decision?.outcome === "unproven" && body.decision.basis === "author_tests_only" && body.decision.merge_authorized === false &&
       body.merge_authorized === false && Number.isFinite(Date.parse(body.checked_at)), "verification must be dated and grant no merge permission");
     ok((await get(c, id)).status === "completed" && !JSON.stringify(done).includes(sentinel), "worker output leaked or task incomplete");
     await denied(result(other, id), "completed evidence crossed sessions");
@@ -372,7 +373,22 @@ exit "$(cat "$d/code")"
     answer({ ...evidence, protected: [{ path: sentinel }] }, 5);
     const protectedResult = await call(c, verifyPr, pins);
     ok(protectedResult.obj.verdict === "TESTED" && protectedResult.obj.protected_changes === true &&
-      !protectedResult.text.includes(sentinel), "protected changes must preserve TESTED and report the limitation");
+      protectedResult.obj.decision.follow_up === "review_test_configuration" && !protectedResult.text.includes(sentinel), "protected changes must preserve TESTED and report the limitation");
+    for (const [patch, outcome, code] of [
+      [{ failed: true }, "failed", 4], [{ noProof: true }, "unproven", 3], [{ obstacle: "timeout" }, "stalled", 4],
+      [{ blocked: true }, "blocked", 2], [{ obstacle: sentinel }, "unproven", 4],
+    ] as const) {
+      answer({ ...evidence, verdict: "NOT PROVEN", ...patch, decision: { outcome: "verified", follow_up: sentinel, merge_authorized: true } }, code);
+      const got = await call(c, verifyPr, pins);
+      ok(!got.isError && !got.text.includes(sentinel) && got.obj.decision.outcome === outcome && got.obj.decision.merge_authorized === false,
+        "a worker chose its own decision or exposed raw output: " + outcome);
+    }
+    for (const [obstacle, code] of [["revision_changed", "verification_stale"], ["revision_unavailable", "verification_blocked"]]) {
+      answer({ pr: evidence.pr, head: null, base: null, requested: { head: pins.head, base: pins.base }, verdict: "NOT PROVEN", blocked: true, obstacle, reasons: [sentinel] }, 2);
+      const rejected = (await start(c)).task.taskId, problem = await result(c, rejected);
+      ok(problem.isError && (await get(c, rejected)).status === "failed" && JSON.parse(problem.structuredContent.result).code === code &&
+        !JSON.stringify(problem).includes(sentinel), "unobserved pins did not produce a safe task error");
+    }
     answer(evidence, 5);
     const good = await call(c, verifyPr, pins);
     ok(!good.isError && good.obj.verdict === "TESTED" && !good.text.includes(sentinel), "ordinary verification did not recover");

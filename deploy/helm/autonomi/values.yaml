@@ -30,6 +30,8 @@ imagePullSecrets: []
 profile:
   enterprise: false
   airgap: false
+  # For a separate worker fleet, use values-worker-only.yaml and its required
+  # settings. Never enable workerOnly on a release that owns a Hub.
   # Recorded exceptions: each turns off exactly one guarantee a profile checks.
   allow:
     networkPolicyOff: false
@@ -312,6 +314,8 @@ worker:
   # the model credential (ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN) in the
   # worker secret.
   hubQueue:
+    # workerOnly requires externalUrl, an HTTPS origin, plus tokenSecret
+    # name and key. It never falls back to a local Hub or an owner token.
     enabled: true
     anyRepo: true
     # Secret holding the token the workers use (LOKI_CONTROL_TOKEN). Empty name:

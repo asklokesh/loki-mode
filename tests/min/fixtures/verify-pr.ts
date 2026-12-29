@@ -86,6 +86,8 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   expect("T1e2 a finding whose fix has a receipt that cannot be checked here: NOT PROVEN, and what to add", nokey.res.verdict === "NOT PROVEN" && nokey.res.reasons[0].includes("could not be checked here: add the key of the machine that made it") && !nokey.res.reasons[0].includes("run loki start"), JSON.stringify(nokey.res.reasons));
   expect("T1f a receipt with nothing open changes nothing: TESTED (control)", clear.res.verdict === "TESTED" && clear.code === 5, JSON.stringify(clear.res.reasons));
   expect("T1g comments that cannot be read: NOT PROVEN, and why", unread.res.verdict === "NOT PROVEN" && /could not be read/.test(unread.res.reasons[0]), JSON.stringify(unread.res.reasons));
+  expect("T1h review access, an open finding and same-author tests need different follow-ups",
+    [unread, held, clear].map(r => vp.prDecision(r.res).follow_up).join() === "restore_review_access,resolve_review_findings,seek_independent_check", "review routing");
 }
 // HIST1-HIST6 (#917): the replay of merged pull requests. Three made-up ones go through the real rules: #11 its test proves it (TESTED), #12 a person merged and a
 // test of the package that passes on base fails on it (FAILED, a wrong hold), #13 has no test (NOT PROVEN, nothing to run).
@@ -289,6 +291,8 @@ const srcOnly = { "src/calc.ts": "export function double(x: number) { return x +
   expect("T8d an install that fails is BLOCKED (exit 2), never a verdict about the PR", r4.code === 2 && r4.res.blocked === true && /sandbox blocked: no lockfile/.test(r4.res.reasons.join(" ")) && r4.calls.length === 0, JSON.stringify(r4.res));
   const r5 = await run(trees(BASE, headChange), () => done(0), { image: () => ({ blocked: "docker not found (docker)" }) });
   expect("T8e no image is BLOCKED (exit 2)", r5.code === 2 && /docker not found/.test(r5.res.reasons.join(" ")), JSON.stringify(r5.res));
+  expect("T8g missing proof, dependency and image problems are distinct",
+    [r3, r4, r5].map(r => vp.prDecision(r.res).basis).join() === "no_runnable_proof,dependencies,image", "setup routing");
 }
 // T9: the pull request's own files come from GitHub's list (against the merge base). A test file the base branch added after the pull
 // request branched reads as deleted in a two-dot diff; with the list it is not the pull request's and is neither run nor called deleted.
@@ -855,6 +859,8 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const was = junit([{ name: "db", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }]);
   const r4 = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "now broken", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
   expect("F4 a suite test that passed on base fails on head: failed, a failure check, still exit 4", r4.res.verdict === "NOT PROVEN" && r4.res.failed === true && r4.code === 4 && conc(r4) === "failure" && vp.checkRunFor(r4.res).output.title === "Not proven: a test fails on this pull request", JSON.stringify(r4.res));
+  expect("F4a a confirmed regression requests a repair, not a runner retry",
+    vp.prDecision(r4.res).outcome === "failed" && vp.prDecision(r4.res).follow_up === "repair_and_recheck", JSON.stringify(r4.res));
   const r4b = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }])) : done(1, junit([{ name: "db", fail: "x", cls: "tests/db.test.ts" }]))) : own(s)));
   expect("F4b a suite test failing on both commits is not a regression: TESTED, not failed", r4b.res.verdict === "TESTED" && r4b.res.failed === undefined, JSON.stringify(r4b.res));
   const r4c = await run(trees(BASE, headChange), (s, cmd) => (isSuite(cmd) ? (s === "head" ? done(1, junit([{ name: "new", fail: "y", cls: "tests/db.test.ts" }, { name: "old", fail: "x", cls: "tests/db.test.ts" }])) : done(1, was)) : own(s)));
@@ -1164,10 +1170,22 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
     const pins = { pr: args[0]!, head: open.head, base: open.target, host: "github.com" };
     const checked = vp.pinnedSummary(JSON.stringify(good.res), good.code, pins);
     expect("PIN1a the editor and CLI agree on independent proof without granting a merge",
-      checked?.verdict === "VERIFIED" && checked.merge_authorized === false &&
+      checked?.verdict === "VERIFIED" && checked.merge_authorized === false && good.res.decision?.outcome === "verified" &&
+      good.res.decision.merge_authorized === false && JSON.stringify(checked.decision) === JSON.stringify(good.res.decision) &&
       vp.pinnedSummary(JSON.stringify({ ...good.res, proof: null }), good.code, pins) === null, JSON.stringify(checked));
     const changed = await pinned({ prMeta: () => ({ baseSha: open.target, targetSha: "d".repeat(40), headSha: open.head, cloneUrl: "x", issueRefs: [] }) });
     expect("PIN1b checkout metadata cannot override a confirmed pair", changed.code === 2 && changed.res?.blocked && changed.runs === 0, JSON.stringify(changed));
+    const unavailable = await pinned({ pinnedCurrent: () => null });
+    const handoff = (r: typeof changed) => vp.pinnedSummary(JSON.stringify(r.res), r.code, pins);
+    expect("PIN1c unobserved commits stay null and a changed request never becomes evidence of a runner failure",
+      changed.res.head === null && changed.res.base === null && changed.res.decision.outcome === "stale" && handoff(changed)?.code === "verification_stale" &&
+      unavailable.res.decision.outcome === "blocked" && handoff(unavailable)?.code === "verification_blocked" &&
+      !handoff({ ...changed, res: { ...changed.res, requested: { head: open.target, base: open.head } } }), JSON.stringify([changed, unavailable]));
+    for (const [status, outcome] of [["TIMEOUT", "stalled"], ["ERROR", "blocked"], ["COMPLETED", "unproven"]] as const) {
+      const r = await pinned({ sandbox: () => ({ status, exit_code: status === "COMPLETED" ? 1 : null, output: "VERIFIED timeout repair_and_recheck" }) });
+      expect("PIN1d a sandbox " + status + " cannot become a code regression or choose the follow-up",
+        r.code === 4 && !r.res.failed && r.res.decision.outcome === outcome && JSON.stringify(handoff(r)?.decision) === JSON.stringify(r.res.decision), JSON.stringify(r));
+    }
     let reads = 0;
     for (const invalid of [args.slice(0, 4), args.slice(1), args.filter((x) => x !== "--json"), args.map((x) => x === open.head ? x.slice(0, 12) : x), [...args, "--expect-base", open.target], [...args, "--post"], [...args, "--out", "report"], ["reseal", ...args]]) {
       const bad = await pinned({ pinnedCurrent: () => { reads++; return open; } }, invalid);
@@ -1187,7 +1205,8 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
       expect("PIN4 branch replacement at identical SHAs voids the result: " + Object.keys(drift)[0], reviewed && late.code === 2 && late.res?.blocked, JSON.stringify(late));
     }
     const conflict = await pinned({ checkout: () => ({ ...trees(BASE, srcOnly), merge: { state: "conflict", files: ["src/calc.ts"] } }) });
-    expect("PIN5 same pins but a merge conflict still gives NOT PROVEN", conflict.code === 4 && conflict.res?.verdict === "NOT PROVEN" && conflict.runs === 0, JSON.stringify(conflict));
+    expect("PIN5 same pins but a merge conflict still gives NOT PROVEN", conflict.code === 4 && conflict.res?.verdict === "NOT PROVEN" &&
+      conflict.res.decision.follow_up === "resolve_conflicts" && conflict.runs === 0, JSON.stringify(conflict));
     const nonce = "a".repeat(32), workerFlag = "--mcp-worker=" + nonce, jobArgs = [...args, workerFlag];
     const marker = ".worker-" + nonce;
     const launch = () => writeFileSync(marker, "", { flag: "wx", mode: 0o600 });

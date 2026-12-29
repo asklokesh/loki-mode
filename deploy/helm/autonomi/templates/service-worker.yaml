@@ -3,7 +3,7 @@ A run-to-completion worker Job serves no traffic and needs no Service. This
 headless Service renders ONLY for the long-running
 worker Deployment mode.
 */}}
-{{- if eq (include "autonomi.workerMode" .) "deployment" }}
+{{- if and (not (include "autonomi.workerOnly" .)) (eq (include "autonomi.workerMode" .) "deployment") }}
 apiVersion: v1
 kind: Service
 metadata:

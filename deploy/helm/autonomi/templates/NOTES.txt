@@ -1,3 +1,7 @@
+{{- if include "autonomi.workerOnly" . }}
+This release contains only queue workers. Verify the external Hub's TLS and token scopes.
+Check a queued item through completion before routing production work.
+{{- else }}
 Autonomi Control Plane is deployed. It always requires a bearer token.
 
 Get the token:
@@ -14,4 +18,5 @@ You use secrets.existingSecret ({{ .Values.secrets.existingSecret }}) for the to
 {{- if not (or .Values.persistence.controlDb.enabled (include "autonomi.controlDbSecret" .)) }}
 
 persistence.controlDb.enabled is false: the Control Plane database is lost when the pod restarts.
+{{- end }}
 {{- end }}

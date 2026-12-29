@@ -26,7 +26,10 @@
 
     "imagePullSecrets": { "type": "array", "items": { "type": "object" } },
 
-    "profile": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
+    "profile": {
+      "description": "Preserve legacy non-object profiles. The new worker-only switch accepts only a boolean.",
+      "properties": { "workerOnly": { "type": "boolean" } }
+    },
     "airgap": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
     "tests": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
 
@@ -63,6 +66,7 @@
     "worker": {
       "type": "object",
       "properties": {
+        "hubQueue": { "properties": { "externalUrl": { "type": "string" } } },
         "enabled": { "description": "Added for the install profiles and untyped on purpose: a values file valid before this key existed may hold it with another type, which the templates ignore (autonomi.on and autonomi.str in templates/_helpers.tpl)." },
         "mode": {
           "type": "string",

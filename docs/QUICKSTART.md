@@ -1,6 +1,17 @@
 # First hour
 
-**To your first label in 15 minutes.** Four commands, on a machine that has never had Loki:
+**See what this folder can test before setting up a model.** After installation, run these commands from the package folder.
+
+```bash
+loki onboard
+loki tour
+```
+
+`loki onboard` checks local stack markers, test commands and the tools on your path. For example, a Go module can show `go test ./...`. Review the project instructions before running any command in a trusted checkout. Loki does not execute those commands, read workflow arguments, install packages or contact a provider during this inspection. The scan only considers the current folder. For a monorepo, repeat it in each package.
+
+`loki onboard --json` includes skipped files, command sources and whether tools were found. A successful inspection does not establish that the tools work, dependencies are installed or tests pass. The separate `loki tour` checks a bundled sample receipt and shows what happens when that receipt changes.
+
+**Run a first task with a model.** Our target is your first label in 15 minutes. Allow for provider charges.
 
 ```bash
 npm install -g loki-mode        # 1. install

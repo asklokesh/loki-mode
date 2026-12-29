@@ -33,7 +33,11 @@ BASH_CLI="$REPO_ROOT/autonomy/loki"
 # Check the whole argument list before startup can heal links, report usage,
 # launch a provider or create completions in the user's home.
 _loki_local_review() {
-    case "${1:-}" in tour|deploy) ;; *) return 1 ;; esac
+    case "${1:-}" in
+        onboard) case "${2:-}" in pr|org) return 1 ;; *) return 0 ;; esac ;;
+        tour|deploy) ;;
+        *) return 1 ;;
+    esac
     if [ "$1" = deploy ] && [ "${2:-}" = expectations ]; then return 0; fi
     local arg
     for arg in "${@:2}"; do

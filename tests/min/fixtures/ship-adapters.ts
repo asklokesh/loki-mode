@@ -101,13 +101,13 @@ const tags = d.spec.template.metadata.annotations, marker = ${JSON.stringify(mar
 if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json") {
   if (fault === "unreadable") fail();
   console.log(JSON.stringify(d));
-} else if (verb === "patch" && item === "deployment/web" && rest[0] === "--type=json" && rest[1] === "-p") {
+} else if (verb === "patch" && item === "deployment/web" && rest[0] === "--type=json" && rest.at(-2) === "-p") {
   if (fault === "race" || fault === "version") {
     if (fault === "race") tags[marker] = "competitor";
     d.metadata.resourceVersion = String(Number(d.metadata.resourceVersion) + 1);
     save();
   }
-  for (const { op, path, value } of JSON.parse(rest[2])) {
+  for (const { op, path, value } of JSON.parse(rest.at(-1))) {
     const keys = path.slice(1).split("/").map(k => k.replaceAll("~1", "/").replaceAll("~0", "~"));
     const key = keys.pop(), base = keys.reduce((o, k) => o[k], d);
     if (op === "test") { if (base[key] !== value) fail(); }
@@ -116,9 +116,19 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   }
   d.metadata.resourceVersion = String(Number(d.metadata.resourceVersion) + 1);
   d.metadata.generation++;
+  if (fault === "admission") d.spec.template.metadata.labels.managed = "admitted";
   save();
+  if (rest.slice(1, 3).join(" ") === "-o json" && fault !== "lost") {
+    if (fault === "mismatch") d.spec.template.spec.containers[1].image = "wrong:1";
+    console.log(JSON.stringify(d));
+  }
 } else if (verb === "rollout" && item === "status" && rest[0] === "deployment/web") {
   if (fault === "timeout") fail();
+  if (fault === "template" || fault === "scale") {
+    d.metadata.generation++;
+    if (fault === "template") d.spec.template.spec.containers[0].image = "replacement:1";
+    else d.spec.replicas = d.status.replicas = d.status.updatedReplicas = d.status.readyReplicas = d.status.availableReplicas = 3;
+  }
   if (fault !== "stale") d.status.observedGeneration = d.metadata.generation;
   if (fault === "unhealthy") d.status.availableReplicas = 1;
   if (fault === "recreated") d.metadata.uid = "uid-two";
@@ -146,6 +156,29 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   yes((await provider.plan(req)).changes.length === 0 && (await provider.plan({ ...req, id: "next" })).changes.length === 1, "a second installation of one image rolls the template");
   const expectedDeployment = { commit: req.commit, deploy: req.id };
   const back = { ...req, commit: "b".repeat(40), id: "dep-2", expectedDeployment };
+  const unexpected: string[] = [];
+  for (const missing of ["", marker, uidTag]) {
+    const marked = structuredClone(live), start = calls().length;
+    if (missing) delete marked.spec.template.metadata.annotations[missing];
+    save(marked);
+    const clash = await provider.deploy({ ...req, id: "new-record" });
+    if (clash.ok || calls().slice(start).some(a => a[2] !== "get")) unexpected.push("overwrote " + (missing || "both markers"));
+  }
+  for (const fault of ["template", "lost", "mismatch"]) {
+    save(live, fault);
+    const result = await provider.rollback(back);
+    if (result.ok || !result.unsure || result.note.includes("private-annotation")) unexpected.push("confirmed " + fault);
+    const start = calls().length;
+    const retry = await provider.rollback(back);
+    if (retry.ok || calls().slice(start).some(a => a[2] !== "get")) unexpected.push("retried " + fault);
+  }
+  for (const fault of ["admission", "scale"]) {
+    save(live, fault);
+    const result = await provider.deploy(back);
+    if (!result.ok || !await provider.owns(back)) unexpected.push("rejected " + fault);
+  }
+  eq(unexpected, [], "ownership before the write and exact admitted template after it");
+  save(live);
   const prior = calls().length;
   for (const guard of [undefined, { ...expectedDeployment, commit: back.commit }, { ...expectedDeployment, deploy: "other" }]) {
     yes(!(await provider.rollback({ ...back, expectedDeployment: guard })).ok, "rollback needs the exact prior installation");

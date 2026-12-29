@@ -10,7 +10,7 @@
 #   --issue       a real issue a worker pod builds, with a model: this one costs money. Needs --secret-env, a file of KEY=value lines
 #                 (a model key and a GitHub token) that becomes the chart's Secret. Its values are never printed.
 #   --keep        leave the namespace for a look
-#   --render      render only, no cluster and no --context: more than one Hub needs the database Secret
+#   --render      render only, no cluster and no --context: Hub storage, enterprise HA and external workers
 # Steps, each PASS, FAIL or SKIP with what was seen:
 #   install   the chart installs with its default values, its own test pod passes, and a worker pod is running
 #   data      a run recorded in the Hub before a `helm upgrade` is there after it
@@ -76,6 +76,60 @@ if [ "$render" = 1 ]; then
         echo "FAIL  render: enterprise Hub overlay or its availability settings"
         rc=1
     fi
+    # The private worker install must never fall back to a local Hub or owner
+    # token, including in the KEDA metrics request. All names are synthetic.
+    fleet=(-f "$chart/values-worker-only.yaml" --set worker.hubQueue.externalUrl=https://hub.example.internal:8443/
+        --set worker.hubQueue.tokenSecret.name=worker-auth,worker.hubQueue.tokenSecret.key=WORKER
+        --set-json 'worker.extraEnv=[{"name":"GITHUB_TOKEN","valueFrom":{"secretKeyRef":{"name":"build-auth","key":"GIT"}}}]'
+        --set-json 'security.networkPolicy.workerEgress=[{"to":[{"ipBlock":{"cidr":"192.0.2.1/32"}}],"ports":[{"port":8443}]}]')
+    stats=(--set worker.hubQueue.statsTokenSecret.name=scale-auth,worker.hubQueue.statsTokenSecret.key=STATS)
+    for mode in Deployment ScaledObject ScaledJob; do
+        flags=("${fleet[@]}")
+        case "$mode" in
+            ScaledObject) flags+=("${stats[@]}" --set keda.enabled=true) ;;
+            ScaledJob) flags+=("${stats[@]}" --set worker.mode=serverless) ;;
+        esac
+        if ! out="$(helm template ex "$chart" "${flags[@]}" 2>&1)" ||
+           ! grep -qx "kind: $mode" <<< "$out" ||
+           grep -Eq '^kind: (Service|Secret|Pod|Job|Role|RoleBinding|PersistentVolumeClaim)$|secretRef:|controlplane|control-token|LOKI_CONTROL_DB' <<< "$out" ||
+           [ "$(grep -c 'automountServiceAccountToken: false' <<< "$out")" != 2 ] ||
+           ! grep -q 'ingress: \[\]' <<< "$out" || ! grep -q 'cidr: 192.0.2.1/32' <<< "$out" ||
+           ! grep -A1 'name: LOKI_CONTROL_URL$' <<< "$out" | grep -q 'value: "https://hub.example.internal:8443"$' ||
+           ! grep -A4 'name: LOKI_CONTROL_TOKEN$' <<< "$out" | grep -q 'key: "WORKER"$' ||
+           ! grep -q 'name: worker-auth' <<< "$out" || ! grep -q 'name: build-auth' <<< "$out" ||
+           ! grep -A1 'name: LOKI_QUEUE$' <<< "$out" | grep -q 'value: "control"'; then
+            echo "FAIL  workers: $mode isolation, network policy or credential references"
+            rc=1
+        elif [ "$mode" != Deployment ] && { ! grep -q 'url: https://hub.example.internal:8443/v1/queue/stats$' <<< "$out" ||
+             ! grep -A1 'name: scale-auth' <<< "$out" | grep -q 'key: "STATS"' ||
+             ! grep -q 'valueLocation: workers_wanted' <<< "$out"; }; then
+            echo "FAIL  workers: $mode stats URL or credential"
+            rc=1
+        elif [ "$mode" = ScaledJob ] && ! grep -q -- '- --once$' <<< "$out"; then
+            echo "FAIL  workers: ScaledJob missing --once"
+            rc=1
+        else
+            echo "PASS  workers: $mode uses the existing Hub and named Secret keys"
+        fi
+    done
+    rejected=0
+    for setting in worker.hubQueue.externalUrl=http://hub.invalid worker.hubQueue.externalUrl=https://user@hub.invalid \
+        worker.hubQueue.externalUrl=https://hub.invalid/api worker.hubQueue.tokenSecret.key= profile.workerOnly=false \
+        secrets.existingSecret=owner security.rbac.enabled=true security.networkPolicy.enabled=false \
+        worker.mode=job worker.mode=serverless keda.enabled=true worker.enabled=false 'queue.command={other}' \
+        security.containerSecurityContext.privileged=true 'worker.extraEnv[0].valueFrom.secretKeyRef.name=worker-auth' \
+        'worker.extraEnv[0].name=LOKI_CONTROL_URL' 'worker.extraEnv[0].name=GITHUB_TOKEN,worker.extraEnv[0].value=example' \
+        'worker.mode=serverless,worker.hubQueue.statsTokenSecret.name=worker-auth,worker.hubQueue.statsTokenSecret.key=WORKER'; do
+        # --set-json is processed before --set. Index overrides replace the
+        # worker.extraEnv name even when a Secret reference was already given.
+        if helm template ex "$chart" "${fleet[@]}" --set "$setting" >/dev/null 2>&1; then
+            echo "FAIL  workers: accepted $setting"
+            rc=1
+        else
+            rejected=$((rejected + 1))
+        fi
+    done
+    echo "INFO  workers: $rejected unsafe or incomplete configurations refused"
     exit "$rc"
 fi
 [ -n "$context" ] || usage

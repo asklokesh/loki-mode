@@ -1,3 +1,4 @@
+{{- if not (include "autonomi.workerOnly" .) }}
 {{/*
 `helm test` hook: prove the release actually SERVES, not just that manifests applied.
 
@@ -86,3 +87,4 @@ spec:
         limits:
           cpu: 100m
           memory: 64Mi
+{{- end }}

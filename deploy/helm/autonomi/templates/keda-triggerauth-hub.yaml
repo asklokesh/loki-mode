@@ -17,6 +17,6 @@ metadata:
 spec:
   secretTargetRef:
     - parameter: token
-      name: {{ include "autonomi.hubQueueStatsSecretName" . }}
+      name: {{ include "autonomi.hubQueueStatsSecretName" . | toYaml }}
       key: {{ include "autonomi.hubQueueStatsKey" . | quote }}
 {{- end }}

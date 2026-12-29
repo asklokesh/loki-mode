@@ -1555,15 +1555,20 @@ await leg("F4d worker token (#828): role worker holds only queue:work and queue:
   eq((await call(a, "POST", "/v1/queue/items", { tok: "own", body: { kind: "start", ref: "beta/web#1", repo: "beta/web" } })).status, 201, "beta item");
   eq((await call(a, "POST", "/v1/queue/lease", { tok: w.token, body: { owner: "pool-1" } })).body.item, null, "another organisation's item is not leased");
   eq((await call(a, "POST", "/v1/queue/items", { tok: "own", body: { kind: "start", ref: "acme/api#1", repo: "acme/api" } })).status, 201, "acme item");
+  const depth = async () => (await call(a, "GET", "/v1/queue/stats", { tok: w.token })).body;
+  eq(await depth(), { queued: 1, leased: 0, workers_wanted: 1, halted: false }, "only the pool's organisation contributes to demand");
+  eq((await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body.workers_wanted, 2, "the owner sees both queues");
+  eq((Q.queueStats(a.db.$client, undefined, { org: "acme", repos: [] }).body.states as Record<string, number>).queued, 0, "an empty repository allowlist counts nothing");
   const l = await call(a, "POST", "/v1/queue/lease", { tok: w.token, body: { owner: "pool-1" } });
   const item = l.body.item as { id: string; repo: string };
+  eq(await depth(), { queued: 0, leased: 1, workers_wanted: 1, halted: false }, "the pool keeps its own running worker");
   eq(item?.repo, "acme/api", "its own organisation's item");
   eq((await call(a, "POST", `/v1/queue/items/${item.id}/heartbeat`, { tok: w.token, body: { lease_token: l.body.lease_token } })).status, 200, "heartbeat");
   eq(((await call(a, "POST", `/v1/queue/items/${item.id}/complete`, { tok: w.token, body: { lease_token: l.body.lease_token, result: { rc: 0 } } })).body.item as { state: string }).state, "done", "complete");
   const st = await call(a, "GET", "/v1/queue/stats", { tok: w.token });
-  eq([st.status, st.body], [200, { queued: 1, leased: 0, workers_wanted: 1, halted: false }], "depth only for a scoped token");
+  eq([st.status, st.body], [200, { queued: 0, leased: 0, workers_wanted: 0, halted: false }], "other organisations cannot keep this pool awake");
   await call(a, "POST", "/v1/queue/lease", { tok: "own", body: { owner: "pool-2" } });
-  eq([(await call(a, "GET", "/v1/queue/stats", { tok: w.token })).body.workers_wanted, (await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body.workers_wanted], [1, 1], "#793 a leased item still wants its worker, and both tokens read the same figure");
+  eq([(await call(a, "GET", "/v1/queue/stats", { tok: w.token })).body.workers_wanted, (await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body.workers_wanted], [0, 1], "#793 only the owner counts the other organisation’s active lease");
   ok("runners" in (await call(a, "GET", "/v1/queue/stats", { tok: "own" })).body, "the owner gets the full body");
   for (const [m, p, body] of [["POST", "/v1/queue/items", { kind: "start", ref: "acme/api#2", repo: "acme/api" }], ["POST", "/v1/queue/settings", { halt: true }], ["GET", "/v1/queue/settings", undefined], ["POST", `/v1/queue/items/${item.id}/cancel`, {}], ["GET", "/v1/queue/items", undefined]] as [string, string, unknown][])
     eq((await call(a, m, p, { tok: w.token, body })).status, 403, `worker refused on ${m} ${p}`);

@@ -222,6 +222,42 @@ function CellView({ a, env, canDecide, open }: { a: App; env: ShipEnvironment; c
 }
 
 /* ---------- the panel ---------- */
+/** The standing keeps the original move id even after a failed acceptance. A commit
+ * alone is ambiguous when a build was retried or a rollback restored an older one.
+ * The place record is newest first. Never borrow a reason from an earlier move. */
+export function Recovery({ now, lines }: { now: Standing & { deploy?: string }; lines: readonly ShipLine[] }) {
+  if (now.rehearsal || now.state === "empty") return null;
+  const here = lines.filter(l => l.trusted && !l.data.rehearsal && l.target === now.target && l.environment === now.environment);
+  const index = here.findIndex(l => now.deploy && l.id === now.deploy && (l.kind === "deploy" || l.kind === "rollback"));
+  const move = here[index], back = move?.data.rolled_back;
+  const restored = now.state === "live" && move?.data.end === "rolled back" && back?.ok === true && back.to === now.commit;
+  if (now.state === "live" && !restored) return null;
+  const note = (title: string, reason: string | undefined, follow: string) =>
+    <div className="lk-field lk-long" role="group" aria-label={title}>
+      <h3>{title}</h3>
+      {reason ? <p className="lk-f2">{ended(reason)}</p> : null}
+      <p>{follow}</p>
+    </div>;
+  if (!move) return note("Check the running build", undefined, "No signed move matches this environment. Confirm the running revision and review its record before deciding.");
+  const retry = here.slice(0, index).find(l => l.kind === "accept" && l.commit === now.commit);
+  if (now.state === "held" && retry?.data.end === "held") return note("Still on hold", retry.data.data_back?.note, "Check the migration result and app health before another acceptance.");
+  if (back?.unseen) return note("Confirm the rollback", undefined, "Only the repository change is confirmed. Check the running revision, data and customer flow before accepting.");
+  if (restored) return note("Confirm recovery", move.data.decision?.reason, "Test the affected customer flow on the restored build and check for new errors.");
+  if (back || move.kind === "rollback") return note("Check the rollback", back?.data?.note, "Confirm which build is running and check the migration result before another move.");
+  if (now.state === "unknown") return note("Check the running build", undefined, "Confirm whether the deployment finished and which revision is serving traffic before retrying.");
+
+  const checks = move.data.checks, reason = move.data.decision?.reason;
+  const failed = checks?.lines?.lines.find(x => x.state === "not_shown");
+  const errors = checks?.errors;
+  const follow = checks?.health.status === "FAILED_HEALTH" ? "Restore the health endpoint and check the affected customer flow."
+    : failed ? `Recheck step ${failed.n} on this build before accepting. ${ended(failed.reason || failed.line || "The customer flow failed")}`
+    : checks?.scripts.some(x => !x.ok) ? "Review the failed acceptance scripts in the record and repeat them against this build."
+    : errors?.state === "watched" && errors.new_errors != null && errors.allowed != null && errors.new_errors > errors.allowed ? "Compare new errors with the previous build and check the affected customer flow."
+    : errors?.state === "not read" ? "Restore the error measurement and check this build again."
+    : "Review any missing checks in the record and confirm the customer flow on this build.";
+  return note("Before accepting", reason, follow);
+}
+
 function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean }) {
   const [all, setAll] = useState(false), phone = usePhone();
   const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = appHref(c.url);
@@ -232,6 +268,7 @@ function Place({ a, env, canDecide, onDecided, first }: { a: App; env: ShipEnvir
       {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
         c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
+      {c.now && <Recovery now={c.now} lines={lines} />}
       {c.mark === "Held" ? (canDecide ? <Decide repo={a.repo.repo} target={a.name} environment={env} onDone={onDecided} /> : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} /></p></details>) : null}
       {!url && onThisComputer(c.url) ? <p className="lk-f2 lk-sm">{localSay(c.url!)}</p> : null}
       {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small what="the app address" /></div> : null}

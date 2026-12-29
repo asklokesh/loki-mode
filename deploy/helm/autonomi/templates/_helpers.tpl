@@ -131,6 +131,84 @@ it is set to false.
 {{- if and (kindIs "bool" $on) (not $on) }}none{{ else }}{{ .Values.worker.mode }}{{ end }}
 {{- end }}
 
+{{/* A worker-only release has no local Hub, token, test hook or storage. */}}
+{{- define "autonomi.workerOnly" -}}
+{{- include "autonomi.on" (list .Values "profile" "workerOnly") -}}
+{{- end }}
+
+{{- define "autonomi.hubQueueUrl" -}}
+{{- if include "autonomi.workerOnly" . -}}
+{{- trimSuffix "/" (include "autonomi.str" (list .Values "worker" "hubQueue" "externalUrl")) -}}
+{{- else -}}
+{{- printf "http://%s-controlplane:%v" (include "autonomi.fullname" .) .Values.service.port -}}
+{{- end -}}
+{{- end }}
+
+{{- define "autonomi.workerOnly.preflight" -}}
+{{- $q := .Values.worker.hubQueue }}
+{{- $mode := include "autonomi.workerMode" . }}
+{{- if or (not (has $mode (list "deployment" "serverless"))) (not (include "autonomi.on" (list $q "enabled"))) (not (include "autonomi.on" (list $q "anyRepo"))) .Values.queue.command .Values.queue.extraEnv }}
+{{- fail "profile.workerOnly uses loki queue work in deployment or serverless mode, with worker.hubQueue.enabled and anyRepo true and no custom queue command or environment." }}
+{{- end }}
+{{- $url := include "autonomi.hubQueueUrl" . }}
+{{- $port := trimPrefix ":" (regexFind ":[0-9]+$" $url) }}
+{{- if or (not (regexMatch `^https://([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(:[1-9][0-9]{0,4})?$` $url)) (gt (int $port) 65535) }}
+{{- fail "worker.hubQueue.externalUrl must be an HTTPS origin with a DNS host and optional port, without credentials, path, query or fragment." }}
+{{- end }}
+{{- $keda := or (eq $mode "serverless") .Values.keda.enabled }}
+{{- $refs := list "tokenSecret" }}
+{{- if $keda }}
+{{- if or (not (include "autonomi.on" (list $q "scaleOnQueued"))) .Values.keda.triggers (ne (toString $q.queuedPerWorker) "1") }}
+{{- fail "profile.workerOnly with KEDA needs scaleOnQueued=true, queuedPerWorker=1 and no additional keda.triggers." }}
+{{- end }}
+{{- $refs = append $refs "statsTokenSecret" }}
+{{- end }}
+{{- range $ref := $refs }}
+{{- $name := include "autonomi.str" (list $q $ref "name") }}
+{{- $key := include "autonomi.str" (list $q $ref "key") }}
+{{- if or (not (regexMatch `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` $name)) (not (regexMatch `^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$` $key)) (gt (len $name) 253) (gt (len $key) 253) }}
+{{- fail (printf "worker.hubQueue.%s requires an existing Secret name and key for a scoped token." $ref) }}
+{{- end }}
+{{- end }}
+{{- if and $keda (eq $q.statsTokenSecret.name $q.tokenSecret.name) }}
+{{- fail "worker.hubQueue.statsTokenSecret must be separate from the worker token Secret." }}
+{{- end }}
+{{- if or (include "autonomi.on" (list .Values "profile" "enterprise")) (include "autonomi.controlDbSecret" .) .Values.persistence.controlDb.enabled .Values.persistence.auditLogs.enabled .Values.receiver.enabled .Values.ingress.enabled .Values.observability.serviceMonitor.enabled (include "autonomi.on" (list .Values "jobs" "wake" "enabled")) }}
+{{- fail "profile.workerOnly is a separate release. Use values-worker-only.yaml without Hub profiles, storage, ingress, receiver, monitor or wake jobs." }}
+{{- end }}
+{{- if or .Values.security.rbac.enabled (include "autonomi.boxes.on" .) (not .Values.serviceAccount.create) .Values.serviceAccount.name .Values.serviceAccount.annotations }}
+{{- fail "profile.workerOnly needs its own chart-created service account, no annotations, no RBAC and no boxes." }}
+{{- end }}
+{{- $container := .Values.security.containerSecurityContext }}
+{{- if or (not (include "autonomi.on" (list .Values.security.podSecurityContext "runAsNonRoot"))) (and (hasKey $container "runAsNonRoot") (not $container.runAsNonRoot)) $container.privileged (ne $container.allowPrivilegeEscalation false) $container.capabilities.add (not (has "ALL" $container.capabilities.drop)) }}
+{{- fail "profile.workerOnly requires non-root workers with privilege escalation disabled and all capabilities dropped." }}
+{{- end }}
+{{- if or (not (include "autonomi.on" (list .Values "security" "networkPolicy" "enabled"))) (not (kindIs "slice" .Values.security.networkPolicy.workerEgress)) (empty .Values.security.networkPolicy.workerEgress) }}
+{{- fail "profile.workerOnly requires NetworkPolicy and explicit security.networkPolicy.workerEgress rules for DNS, the Hub, source control and model access." }}
+{{- end }}
+{{- range $rule := .Values.security.networkPolicy.workerEgress }}
+{{- if or (not (kindIs "map" $rule)) (not (kindIs "slice" $rule.to)) (not $rule.to) }}
+{{- fail "Each workerEgress rule in profile.workerOnly must name a destination in to." }}
+{{- end }}
+{{- end }}
+{{- range $k, $v := .Values.secrets }}
+{{- if and $v (ne $k "controlTokenKey") }}
+{{- fail "profile.workerOnly does not accept secrets.* values. Use worker.hubQueue.tokenSecret and worker.extraEnv with individual Secret key references." }}
+{{- end }}
+{{- end }}
+{{- $seen := dict }}
+{{- range $e := .Values.worker.extraEnv }}
+{{- $secret := include "autonomi.str" (list $e "valueFrom" "secretKeyRef" "name") }}
+{{- if or (not (has $e.name (list "GITHUB_TOKEN" "GH_TOKEN" "ANTHROPIC_API_KEY" "CLAUDE_CODE_OAUTH_TOKEN" "OPENAI_API_KEY" "GOOGLE_API_KEY" "GEMINI_API_KEY"))) (hasKey $seen $e.name) (hasKey $e "value") (not $secret) (not (include "autonomi.str" (list $e "valueFrom" "secretKeyRef" "key"))) }}
+{{- fail "profile.workerOnly accepts only named Git and model credentials via worker.extraEnv valueFrom.secretKeyRef, once per variable." }}
+{{- end }}
+{{- if or (eq $secret $q.tokenSecret.name) (and $keda (eq $secret $q.statsTokenSecret.name)) }}
+{{- fail "Keep worker.extraEnv credentials separate from queue and stats token Secrets." }}
+{{- end }}
+{{- $_ := set $seen $e.name true }}
+{{- end }}
+{{- end }}
+
 {{/*
 Install profile preflight (values-enterprise.yaml sets profile.enterprise,
 values-airgap.yaml sets profile.airgap). Both default to false, and then this
@@ -169,6 +247,11 @@ airgap (on top of enterprise):
 */}}
 {{- define "autonomi.profile.preflight" -}}
 {{- $ent := include "autonomi.on" (list .Values "profile" "enterprise") }}
+{{- if include "autonomi.workerOnly" . }}
+{{- include "autonomi.workerOnly.preflight" . }}
+{{- else if and (kindIs "map" .Values.worker.hubQueue) (hasKey .Values.worker.hubQueue "externalUrl") }}
+{{- fail "worker.hubQueue.externalUrl requires profile.workerOnly=true. Install values-worker-only.yaml as a separate release." }}
+{{- end }}
 {{- if include "autonomi.on" (list .Values "profile" "enterpriseHA") }}
 {{- if not $ent }}
 {{- fail "profile.enterpriseHA needs values-enterprise.yaml first, then values-enterprise-ha.yaml." }}
@@ -534,7 +617,7 @@ queue is on and a secret is named there, else the chart's control token.
 - name: LOKI_CONTROL_TOKEN
   valueFrom:
     secretKeyRef:
-      name: {{ include "autonomi.hubQueueTokenSecretName" . }}
+      name: {{ include "autonomi.hubQueueTokenSecretName" . | toYaml }}
       key: {{ include "autonomi.hubQueueTokenKey" . | quote }}
 {{- else -}}
 {{- include "autonomi.controlTokenEnv" . }}
@@ -562,7 +645,7 @@ or being built (workers_wanted): an item keeps its worker until it is finished.
 {{- $t := list }}
 {{- range .Values.keda.triggers }}{{- $t = append $t . }}{{- end }}
 {{- if and (include "autonomi.hubQueueOn" .) .Values.worker.hubQueue.scaleOnQueued }}
-{{- $t = append $t (dict "type" "metrics-api" "metadata" (dict "url" (printf "http://%s-controlplane:%v/v1/queue/stats" (include "autonomi.fullname" .) .Values.service.port) "valueLocation" "workers_wanted" "targetValue" (toString .Values.worker.hubQueue.queuedPerWorker) "authMode" "bearer") "authenticationRef" (dict "name" (printf "%s-hub-queue" (include "autonomi.fullname" .)))) }}
+{{- $t = append $t (dict "type" "metrics-api" "metadata" (dict "url" (printf "%s/v1/queue/stats" (include "autonomi.hubQueueUrl" .)) "valueLocation" "workers_wanted" "targetValue" (toString .Values.worker.hubQueue.queuedPerWorker) "authMode" "bearer") "authenticationRef" (dict "name" (printf "%s-hub-queue" (include "autonomi.fullname" .)))) }}
 {{- end }}
 {{- if $t }}
 {{- toYaml $t }}

@@ -5,6 +5,25 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.111.0 - Inspect a project and run workers independently of the Hub
+
+### Get started and plan a change
+
+- Run `loki onboard` in a checkout to inspect stack markers, test command suggestions and available tools. Add `--json` for an editor. The inspection does not run project scripts or start a model.
+- Use `loki workspace impact NAME OWNER/REPO` to preview downstream checks, dependency order and repository owners. Add `--json` for revision hints, missing checkouts and leads to review. A preview cannot authorize a change.
+
+### Verify and deliver
+
+- CLI JSON and the MCP pull request verifier explain what happened and what to do next. A failed check, missing proof, a blocked or stalled run and a changed revision need different responses. Merge authorization stays separate.
+- Automatic delivery checks branch rules and change history again after a pending merge request. A lost requirement or an unreadable decision holds the change.
+- The Kubernetes adapter refuses to take over a marked Deployment without its active record. Before confirming rollout, it compares the final pod template with the template the server accepted. Check the active record before retrying an uncertain update.
+- The Hub explains recovery using the signed move for the current target and environment. After a rollback, check the running build, data and customer flow before deciding whether recovery succeeded.
+
+### Separate workers from the Hub
+
+- Use `values-worker-only.yaml` for a new Helm release connected to an existing HTTPS Hub. Supply scoped credentials and explicit network rules. Choose long-running workers or KEDA Jobs that each attempt one queue item. Never apply the worker profile over a Hub release.
+- A scoped worker token now counts work for its own organization. The Hub owner still sees totals. Use separate worker pools and credentials for different trust boundaries.
+
 ## v13.110.0 - Run a replicated Hub with a shared PostgreSQL writer
 
 ### Kubernetes

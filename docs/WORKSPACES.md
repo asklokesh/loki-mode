@@ -106,6 +106,7 @@ Try `bash tests/min/workspace.sh --cancellation` to see a broken expansion pass 
 loki workspace list
 loki workspace show shop
 loki workspace infer shop
+loki workspace impact shop acme/pricing --json
 loki start --workspace shop --no-pr --parallel 2 --max-cost 25 --brief "Show the cart total including tax"
 loki status
 ```
@@ -121,6 +122,12 @@ loki status
 - `--fresh` sets the earlier program aside, including its spending and proof records. It starts a new budget period. If interrupted while setting work aside, rerun with `--fresh` to recover. Inspect the prior branches before discarding any work.
 - `after` orders dependent repositories. Separate pull requests can merge at different times. Check the stated order, compatibility during the transition and recovery in reverse order.
 - `loki workspace infer <name>` suggests `after:` entries from root package.json, go.mod and pyproject.toml dependencies and client generator configurations. Suggestions cite a manifest dependency or a file and line. The command checks for cycles and leaves loki.yaml unchanged.
+
+### Preview downstream work
+
+Run `loki workspace impact shop acme/pricing` before changing a service. Each numbered step lists repositories to check together, repository-wide CODEOWNERS hints and the reason for each dependency. Later steps include indirect consumers. Add `--json` to read the proposed steps, revision hints, unconfirmed checkouts and review leads in another tool. A configured order can express a precaution even when no runtime call exists.
+
+This preview reads local checkouts only. It never clones a repository, starts a model, edits the workspace or authorizes a merge. Check any missing or changed checkout, review uncertain imports and confirm callers outside this workspace separately. A clean tracked revision does not cover untracked files. Cycles stop the preview.
 
 ### Check callers before retiring an interface
 

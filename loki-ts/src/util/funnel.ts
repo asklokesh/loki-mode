@@ -142,7 +142,7 @@ export const modelTier = (model: unknown, perModel?: unknown): (typeof MODEL_TIE
 const providerBucket = (v: unknown): (typeof RUN_PROVIDERS)[number] => (typeof v !== "string" ? "unknown" : VALID_PROVIDERS.has(v) ? (v as (typeof RUN_PROVIDERS)[number]) : "other");
 // listProjectFiles also sees untracked files. Ask the index only about marker
 // names already in that list. Never open a manifest or export any filename.
-const STACK_MARKERS: Record<string, string> = {
+export const STACK_MARKERS: Readonly<Record<string, string>> = {
   "package.json": "node", "pyproject.toml": "python", "requirements.txt": "python", "setup.py": "python",
   "go.mod": "go", "cargo.toml": "rust", "pom.xml": "jvm", "build.gradle": "jvm", "build.gradle.kts": "jvm",
   "gemfile": "ruby", "composer.json": "php",
@@ -180,7 +180,7 @@ function repoBuckets(cwd: string): string[] {
 }
 
 // Avoid blocking on special files or allocating an unbounded analytics read.
-async function snapshot(file: string, limit: number): Promise<string> {
+export async function snapshot(file: string, limit: number): Promise<string> {
   const f = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = await f.stat();

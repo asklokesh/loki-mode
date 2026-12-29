@@ -1,5 +1,6 @@
 {{- include "autonomi.controlplane.preflight" . }}
 {{- include "autonomi.profile.preflight" . }}
+{{- if not (include "autonomi.workerOnly" .) }}
 {{- $db := include "autonomi.controlDbSecret" . }}
 {{- $many := gt (int .Values.controlplane.replicas) 1 }}
 {{- /* With a database no pod mounts the SQLite claim; above one replica none mounts the audit claim (a claim serves one node). */}}
@@ -198,3 +199,4 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}

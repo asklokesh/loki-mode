@@ -55,9 +55,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return runModernStatus(rest);
     }
 
-    case "onboard": { // ADR-0007: plain `loki onboard` was the bash codebase tour
+    case "onboard": {
       if (rest[0] === "org") return (await import("./commands/onboard.ts")).runOnboardOrg(rest.slice(1));
-      if (rest[0] !== "pr") { process.stderr.write("loki onboard: the codebase tour was removed; use loki onboard org <owner> or loki onboard pr\n"); return 2; }
+      if (rest[0] !== "pr") return (await import("./commands/onboard.ts")).runOnboard(rest);
       const { runOnboardPr } = await import("./commands/onboard.ts");
       return runOnboardPr(rest.slice(1));
     }
@@ -642,7 +642,7 @@ try {
 // Only completed public commands. The engine has its own attempt and receipt
 // events. Never forward positional input, flags or internal helper calls.
 const verb = argv[0] ?? "";
-if (["status", "doctor", "verify", "verify-pr", "proof", "receipt", "deploy", "control", "dashboard", "review", "report",
+if (!(verb === "onboard" && !["pr", "org"].includes(argv[1] ?? "")) && ["status", "doctor", "verify", "verify-pr", "proof", "receipt", "deploy", "control", "dashboard", "review", "report",
      "metrics", "stats", "provider", "memory", "onboard", "pause", "rollback", "wiki"].includes(verb) &&
     !argv.some(a => a === "--help" || a === "-h" || a === "--dry-run")) {
   const seconds = Math.floor((performance.now() - started) / 1000);

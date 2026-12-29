@@ -39,6 +39,9 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       serviceAccountName: {{ include "autonomi.serviceAccountName" . }}
+      {{- if include "autonomi.workerOnly" . }}
+      automountServiceAccountToken: false
+      {{- end }}
       # On SIGTERM `loki queue work` stops the running item's run and leaves
       # the item leased; its Hub lease expires and another worker leases it
       # again (loki-ts/src/commands/queue.ts controlWork).
@@ -63,12 +66,14 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "autonomi.fullname" . }}
+            {{- if not (include "autonomi.workerOnly" .) }}
             - secretRef:
                 name: {{ include "autonomi.secretName" . }}
+            {{- end }}
           env:
-            # Ship run events to the Control Plane in this release.
+            # Take work and ship events through this Hub.
             - name: LOKI_CONTROL_URL
-              value: "http://{{ include "autonomi.fullname" . }}-controlplane:{{ .Values.service.port }}"
+              value: {{ include "autonomi.hubQueueUrl" . | quote }}
             {{- include "autonomi.workerControlTokenEnv" . | nindent 12 }}
             {{- with include "autonomi.hubQueueEnv" . }}
             # worker.hubQueue: take work from the Hub's queue (loki queue work)

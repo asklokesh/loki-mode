@@ -790,6 +790,19 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       return proof.pin && proof.pin === pin && proof.current() ? proof : null;
     } catch { return null; }
   };
+  // The request may still be pending when the host replies. A removed
+  // branch rule, changed status sender or lost history invalidates it now.
+  const armAuthority = async (r: DeliveryRecord): Promise<CheckHold | null> => {
+    try {
+      const gate = await rules(r);
+      if (!gate.ok) return { why: gate.reason, retry: true };
+      if (!gate.value.requires_status || !gate.value.auto_merge) return { why: gate.value.say, retry: false };
+      const hold = await historyHold(repoDir, r.category, env);
+      return hold ? { why: hold, retry: false } : null;
+    } catch {
+      return { why: "The branch rules or merge history could not be confirmed.", retry: true };
+    }
+  };
   const prepareArm = async (r: DeliveryRecord, head: string) => {
     if (!on()) return no(OFF);
     const lack = lacks("armMerge", "arm a merge");
@@ -805,11 +818,11 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       r.withdraw_status = true;
       return no("The pull request changed before arming. Nothing was armed.");
     }
-    const gate = await rules(r);
-    if (!gate.ok) return suspend(r, gate.reason);
-    if (!gate.value.requires_status || !gate.value.auto_merge) return no(gate.value.say);
-    const hold = await historyHold(repoDir, r.category, env);
-    if (hold) return no(hold);
+    const hold = await armAuthority(r);
+    if (hold) {
+      r.withdraw_status = true;
+      return hold.retry ? suspend(r, hold.why) : no(hold.why);
+    }
     if (!r.status_app_id || trustedApp(repoDir, r.category, env) !== r.status_app_id) return no("The GitHub App trusted for this change could not be confirmed. A person reviews it.");
     if (!on()) return no(OFF);
     const changed = await checkHold(r.change);
@@ -1065,7 +1078,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const unchanged = observed.ok && observed.value.head === head && observed.value.base === r.base &&
         (observed.value.state === "merged" || (observed.value.state === "open" && observed.value.draft === false &&
           observed.value.fork === false && currentBase(repoDir, r.base) === base));
-      const after = await checkHold(r.change);
+      const after = await armAuthority(r) ?? await checkHold(r.change);
       if (after || !unchanged || !await approvedProof(base, head, r.receipt_pin) ||
           trustedApp(repoDir, r.category, env) !== r.status_app_id || customerHold(repoDir, base, head, r.customer_pin, env)) {
         r.withdraw_status = true;

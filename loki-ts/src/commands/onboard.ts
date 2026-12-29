@@ -3,12 +3,54 @@
 // consent for, written out so a reviewer sees every default: loki.yaml (knowledge.write true, the receipt and draft defaults), a CODEOWNERS
 // line for /.loki-knowledge/, and the loki/** ruleset guidance in the body. Nothing happens unless the user runs it. It writes through the
 // GitHub API on a branch of its own (never loki/, which is the run index), so the local checkout is not touched.
-// New file: no command owns repository onboarding.
+// Plain `loki onboard` inspects the current folder before any host or provider setup.
 import { spawnSync } from "node:child_process";
 import { githubRepoOf } from "../util/receipt_record.ts";
 import { hostname } from "node:os";
 import { hubHeaders, namedHub } from "../util/credential_env.ts";
 import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
+
+const HELP = "Usage: loki onboard [--json]\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
+
+/** Read fixed root manifests only. Never print script bodies, workflow arguments, paths or remote URLs. */
+export async function runOnboard(args: readonly string[]): Promise<number> {
+  if (args.length === 1 && ["--help", "-h"].includes(args[0]!)) { process.stdout.write(HELP); return 0; }
+  if (args.length && (args.length !== 1 || args[0] !== "--json")) { process.stderr.write(HELP); return 2; }
+  const { MANIFESTS, manifestCommands } = await import("../runner/repo_profile.ts");
+  const { snapshot, STACK_MARKERS } = await import("../util/funnel.ts");
+  const markers: Record<string, string> = { ...STACK_MARKERS, "tsconfig.json": "typescript", "pytest.ini": "python", "conftest.py": "python" };
+  const files = new Map<string, string>(), skipped: string[] = [];
+  for (const name of new Set([...MANIFESTS, ...Object.keys(markers), "Cargo.toml", "Gemfile"])) {
+    // Cargo.toml and Gemfile use their canonical spelling on case-sensitive filesystems.
+    if (name === "cargo.toml" || name === "gemfile") continue;
+    try { files.set(name, await snapshot(name, 1024 * 1024)); }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") skipped.push(name); }
+  }
+  if (files.has("package.json")) {
+    try { const pkg = JSON.parse(files.get("package.json")!); if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw Error(); }
+    catch { skipped.push("package.json"); files.delete("package.json"); }
+  }
+  const stacks = [...new Set([...files.keys()].map(f => markers[f.toLowerCase()]).filter(Boolean))];
+  const commands = manifestCommands(".", ".", name => files.get(name) ?? "").filter(c => files.has(c.source));
+  const checks = commands.map(({ kind, cmd, source }) => ({ kind, command: cmd, source, tool_found: !!Bun.which(cmd.split(" ")[0]!) }));
+  const git = !!Bun.which("git");
+  const test = checks.find(c => c.kind === "test" && c.tool_found);
+  const next = test ? `Review ${test.source} and the project instructions before running ${test.command} in a trusted checkout.`
+    : checks.some(c => c.kind === "test") ? "Check the missing test tool on PATH. Run loki onboard again after setup."
+    : "No root test command found. Try the package folder or check the project instructions.";
+  const info = { scope: "current_folder", stacks, git_found: git, checks, skipped, executed: false, next, sample: "loki tour" };
+  process.stdout.write((args.length ? JSON.stringify(info, null, 2) : [
+    "Local inspection only. No model call, installation or project commands.",
+    "Stack hints: " + (stacks.join(", ") || "none in this folder"),
+    "Git: " + (git ? "found" : "missing from PATH"),
+    ...checks.map(c => `  ${c.kind}  ${c.command}  (${c.source}, tool ${c.tool_found ? "found" : "missing"})`),
+    ...(skipped.length ? [`Skipped unreadable, invalid or oversized files: ${skipped.join(", ")}`] : []),
+    "Dependencies and test results are unchecked.",
+    "Next: " + next,
+    "Try a signed sample offline: loki tour",
+  ].join("\n")) + "\n");
+  return 0;
+}
 
 export const ONBOARD_BRANCH = "loki-onboard";
 export const ONBOARD_TITLE = "Set up Loki for this repository";

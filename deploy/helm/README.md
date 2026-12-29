@@ -685,7 +685,7 @@ Independent workers <------ claim and renew via Hub API   |
   For an external database add its actual destination and port to
   `security.networkPolicy.egress`, retaining required DNS rules. Restrict
   `ingressFrom` to the gateway and worker sources. Verify enforcement in the cluster.
-- Connect separately managed workers with scoped worker tokens, `LOKI_CONTROL_URL`,
+- Connect [separately managed workers](#worker-only-install) with scoped worker tokens, `LOKI_CONTROL_URL`,
   `LOKI_QUEUE=control` and `loki queue work`. Without workers, requests wait.
   Workers handle repository access and model sessions. A retry can repeat work.
   Check existing pull requests, deploy records and external effects before retrying.
@@ -699,6 +699,76 @@ Independent workers <------ claim and renew via Hub API   |
   database deadline. A failed check discards the session. The next query must
   reconnect. Other requests may still block the process. Test a real write
   separately. Do not automatically repeat a write with unknown commit status.
+
+### Worker-only install
+
+Use a **new Helm release in a worker namespace** to give an existing Hub
+capacity inside your network. Applying this profile to a Hub release would
+remove its resources. It creates no Hub, Service, PVC, RBAC grants, Secrets
+or Hub test pod. The worker has an empty workspace, an unprivileged service
+account with token automount disabled, and a NetworkPolicy with no ingress.
+
+First enable the Hub queue and tenancy behind a TLS gateway. Register the
+organization's repositories and issue a worker-role token for that organization
+(`queue:work` and `queue:stats`). Store it in a pre-existing Secret in the
+worker namespace. Never supply the Hub owner token. Helm can validate the
+Secret reference, but only the Hub can validate the token and its scope.
+Workers can lease across the organization's authorized repositories. Limit the
+Git credential accordingly and isolate workers for different trust domains.
+
+Save site-specific values in `fleet.yaml`. Replace the example DNS policy and
+destination addresses with the actual cluster DNS, Hub, Git and model endpoints.
+The chart requires explicit egress rules. Check the CNI enforces them and the
+worker image trusts the gateway certificate. Use only Secret key references
+for Git and model credentials. Omit unused entries.
+
+```yaml
+worker:
+  hubQueue:
+    externalUrl: https://hub.example.internal
+    tokenSecret: {name: queue-worker, key: WORKER}
+  extraEnv:
+    - name: GITHUB_TOKEN
+      valueFrom: {secretKeyRef: {name: build-keys, key: GIT}}
+    - name: ANTHROPIC_API_KEY
+      valueFrom: {secretKeyRef: {name: build-keys, key: MODEL}}
+security:
+  networkPolicy:
+    workerEgress:
+      - to:
+          - namespaceSelector:
+              matchLabels: {kubernetes.io/metadata.name: kube-system}
+        ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+      - to:
+          - ipBlock: {cidr: 192.0.2.10/32}
+          - ipBlock: {cidr: 192.0.2.11/32}
+          - ipBlock: {cidr: 192.0.2.12/32}
+        ports: [{protocol: TCP, port: 443}]
+```
+
+```bash
+chart=deploy/helm/autonomi
+fleet=(-f "$chart/values-worker-only.yaml" -f fleet.yaml)
+helm lint "$chart" "${fleet[@]}"
+helm template builders "$chart" -n builders "${fleet[@]}"
+# After reviewing the output and checking the destination cluster and namespace
+helm install builders "$chart" --kube-context "$CONTEXT" -n builders "${fleet[@]}"
+```
+
+The default Deployment runs `loki queue work`. For KEDA, supply a **different**
+Secret in `worker.hubQueue.statsTokenSecret` with `name` and `key` for a separate
+token authorized to read the same queue's statistics. Use the narrowest grant
+the Hub supports. Its worker role also grants leasing. Verify older Hubs scope
+`GET /v1/queue/stats` to this fleet before enabling autoscaling on a shared Hub.
+KEDA itself needs network access and TLS trust. Set `keda.enabled=true` to
+scale a Deployment, or `worker.mode=serverless` for a ScaledJob running
+`loki queue work --once` with Kubernetes 1.31+ and the KEDA operator installed.
+Each job attempts one item. A lost lease can cause a retry.
+
+Run `bash deploy/helm/exercise.sh --render` for offline checks. On your cluster,
+verify one authorized item leases, reports progress and completes with a receipt.
+Confirm a different organization's item stays outside this fleet. Check idle
+scale-down separately. Restart worker pods after rotating Secret keys.
 
 ### Cutover and recovery
 

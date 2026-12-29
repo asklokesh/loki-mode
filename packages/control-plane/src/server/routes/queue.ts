@@ -802,6 +802,11 @@ export function cancel(sqlite: Database, id: string, o: { now?: Date; stop?: Sto
 }
 
 export interface ListQuery { /** a token's organisation */ org?: string; /** the repositories its person is held to */ repos?: readonly string[] | null; state?: string; kind?: string; repo?: string; ref?: string; dedupe_key?: string; limit?: number; cursor?: string }
+type QueueScope = Pick<ListQuery, "org" | "repos">;
+function restrictQueue(q: QueueScope, where: string[], args: (string | number)[]): void {
+  if (q.org !== undefined) { where.push("org_id = ?"); args.push(q.org); }
+  if (q.repos) { where.push("repo in (select value from json_each(?))"); args.push(JSON.stringify(q.repos)); }
+}
 /** A page of items, newest first (at most 200), with the total and an opaque offset cursor, as GET /v1/runs. Each filter is one indexed column. */
 export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   const states = q.state ? q.state.split(",").map((s) => s.trim()).filter(Boolean) : [];
@@ -810,8 +815,7 @@ export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   const offset = Math.min(Math.max(Number.parseInt(q.cursor ?? "0", 10) || 0, 0), 1_000_000_000);
   const where: string[] = [], args: (string | number)[] = [];
   if (states.length) { where.push(`state in (${states.map(() => "?").join(", ")})`); args.push(...states); }
-  if (q.org !== undefined) { where.push("org_id = ?"); args.push(q.org); }
-  if (q.repos) { where.push("repo in (select value from json_each(?))"); args.push(JSON.stringify(q.repos)); }
+  restrictQueue(q, where, args);
   if (q.kind) { where.push("kind = ?"); args.push(q.kind); }
   if (q.repo) { where.push("repo = ?"); args.push(normRepo(q.repo)); }
   if (q.ref) { where.push("ref = ?"); args.push(q.ref); }
@@ -822,9 +826,12 @@ export function listItems(sqlite: Database, q: ListQuery): QueueResult {
   return { status: 200, body: { items: rows.map(itemOut), total, next_cursor: offset + rows.length < total ? String(offset + rows.length) : null } };
 }
 
-export function queueStats(sqlite: Database, lim: QueueLimits = queueLimits()): QueueResult {
+export function queueStats(sqlite: Database, lim: QueueLimits = queueLimits(), scope: QueueScope = {}): QueueResult {
+  const where: string[] = [], args: (string | number)[] = [];
+  restrictQueue(scope, where, args);
+  const filter = where.length ? " where " + where.join(" and ") : "";
   const by = Object.fromEntries(STATES.map((s) => [s, 0])) as Record<string, number>;
-  for (const r of sqlite.query("select state, count(*) n from queue_items group by state").all() as { state: string; n: number }[]) by[r.state] = r.n;
+  for (const r of sqlite.query(`select state, count(*) n from queue_items${filter} group by state`).all(...args) as { state: string; n: number }[]) by[r.state] = r.n;
   return { status: 200, body: { states: by, limits: { max_active: lim.maxActive, max_active_per_repo: lim.maxActivePerRepo, max_open: lim.maxOpen, retention_days: lim.retentionDays } } };
 }
 
@@ -932,14 +939,15 @@ export function mount(ctx: RouteCtx): void {
   })));
   // #828: a scoped token (queue:stats, an autoscaler) gets depth only: queued, leased and the halt; the owner gets the full body
   app.get("/v1/queue/stats", async (c) => send(c, await guard(c, () => {
-    const s = queueStats(sqlite), halted = queueSettings(sqlite).halted;
+    const org = scoped();
+    const s = queueStats(sqlite, queueLimits(), org === null ? {} : { org, repos: heldRepos() }), halted = queueSettings(sqlite).halted;
     const st = s.body.states as Record<string, number>;
     const queued = st.queued ?? 0;
     const leased = st.leased ?? 0;
     // #793: how many workers have something to do. An autoscaler reads this one figure, with either token: an item being built still needs its
     // worker, so counting queued items alone would take the pod away from under it. Halted: nothing more is handed out.
     const workers_wanted = halted ? leased : queued + leased;
-    if (scoped() !== null) return { status: 200, body: { queued, leased, workers_wanted, halted } };
+    if (org !== null) return { status: 200, body: { queued, leased, workers_wanted, halted } };
     return { status: s.status, body: { ...s.body, workers_wanted, halted, runners: runnersHeard(sqlite) } };
   })));
   // F4 (#828): the halt switch and the open-item caps (owner only, auth.ts ROUTE_SCOPES)

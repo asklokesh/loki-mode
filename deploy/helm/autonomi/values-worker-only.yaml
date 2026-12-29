@@ -1,0 +1,24 @@
+# A separate worker release for an existing HTTPS Hub. Do not upgrade a Hub
+# installation with these values. Supply site-specific settings as shown in
+# deploy/helm/README.md. No local control token, dashboard, database or RBAC.
+profile:
+  workerOnly: true
+worker:
+  mode: deployment
+  hubQueue:
+    externalUrl: ""
+    anyRepo: true
+    # Set tokenSecret.name and tokenSecret.key to a pre-created worker token.
+    # KEDA also needs statsTokenSecret.name and statsTokenSecret.key.
+security:
+  rbac:
+    enabled: false
+  networkPolicy:
+    enabled: true
+    # Supply explicit workerEgress rules. Workers accept no inbound traffic.
+    workerEgress: []
+persistence:
+  controlDb:
+    enabled: false
+  auditLogs:
+    enabled: false

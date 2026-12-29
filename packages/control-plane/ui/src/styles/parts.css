@@ -36,7 +36,7 @@ body{margin:0;background:var(--bg);overflow:hidden}
 .lk-org{min-width:0;display:flex}
 .lk-line,.lk-brand,.lk-top,.lk-crumb,.lk-find,.lk-bar,.lk-check,.lk-waiting,.lk-fold,.lk-foldline,.lk-stop,.lk-table tr.lk-grouphead button,.lk-menu [role^=menuitem],.lk-menu a{display:flex;align-items:center;gap:var(--s-2)}
 .lk-parts,.lk-home,.lk-try,.lk-list,.lk-rcard,.lk-foldline-body,.lk-blocks,.lk-block,.lk-sect,.lk-part,.lk-pbody,.lk-field{grid-template-columns:minmax(0,1fr)}
-.lk-left,.lk-quiet,.lk-left1,.lk-foldline{overflow-wrap:anywhere}.lk-app,.lk-sect,.lk-box,.lk-slot,.lk-skel,.lk-log,.lk-dl,.lk-home,.lk-try,.lk-list,.lk-row1,.lk-hbars,.lk-trace{display:grid}
+.lk-left,.lk-quiet,.lk-left1,.lk-foldline,.lk-field.lk-long{overflow-wrap:anywhere}.lk-app,.lk-sect,.lk-box,.lk-slot,.lk-skel,.lk-log,.lk-dl,.lk-home,.lk-try,.lk-list,.lk-row1,.lk-hbars,.lk-trace{display:grid}
 .lk-mono{font-family:var(--mono);font-size:var(--t-xs)}
 .lk-spin{animation:lk-spin 1.2s linear infinite}.lk-crumb>.lk-line a,.lk-cut,.lk-tight th,.lk-tight .lk-line>.lk-mono{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .lk-h2,.lk-sect>h2,.lk-list-head,.lk-list-head h2,.lk-rcard-h,.lk-group,.lk-wordmark,.lk-rows h2,.lk-field>h3.lk-label{font-size:var(--t-xs);line-height:var(--l-xs);font-weight:var(--w-head);letter-spacing:var(--track-caps)}
