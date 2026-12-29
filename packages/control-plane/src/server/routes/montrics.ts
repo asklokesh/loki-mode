@@ -173,7 +173,9 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
   const beside = [...(a.heldDeploys ? [`${a.heldDeploys} held ${a.heldDeploys === 1 ? "deploy" : "deploys"}`] : []), ...(a.jobCards ? [`${a.jobCards} ${a.jobCards === 1 ? "card" : "cards"} about recurring jobs`] : []), ...(a.wideCards ? [`${a.wideCards} ${a.wideCards === 1 ? "card" : "cards"} about a change in every repository`] : [])];
   const gone = removedRuns(db, a.view, p);
   const held = beside.length ? `${beside.join(" and ")} ${a.heldDeploys + a.jobCards + a.wideCards === 1 ? "is" : "are"} counted in Needs you, not here` : "";
-  const six = SIX.map(fig).map((x) => (x.id === "waiting" && held ? { ...x, note: x.n ? `${x.note}; ${held}` : held } : x));
+  // Compose the sentence from the same six figures, before the page adds separate notices to the waiting note.
+  const figures = SIX.map(fig);
+  const six = figures.map((x) => (x.id === "waiting" && held ? { ...x, note: x.n ? `${x.note}; ${held}` : held } : x));
   const delivered = six[0]!, spent = six[5]!;
   const per = delivered.n === 0 ? "Nothing delivered" : spent.value === null ? "Not measured" : usdText(spent.value / delivered.n);
 
@@ -213,7 +215,7 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
   const times = rowsOf("time_to_delivered", f, s, p).map((r) => r.ms).filter((m): m is number => m !== null);
   const uniq = (xs: (string | null | undefined)[]): string[] => [...new Set(xs.filter((x): x is string => !!x))].sort();
   return {
-    versions, outside, compare, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
+    versions, outside, compare, period: p, before, days, scope: s, tz: "UTC" as const, read_at: f.read_at, late: f.late, say: sentence(f, s, p, figures), six, cost_per_delivered: per, cost_per_kept: costPerKeptText(f, s, p),
     activity: { sessions: fig("sessions"), pieces: started.length, running: fig("running"), lost: fig("lost"), not_now: fig("not_now"), repositories: new Set(started.map((x) => x.repo).filter(Boolean)).size, people: tryPeople.size },
     weeks: weeks(f, s, 13),
     causes: [...causes.values()].sort((x, y) => y.n - x.n || x.cause.localeCompare(y.cause)),

@@ -21,7 +21,7 @@ import { ruleOf, type Rule } from "./routes/stats.ts";
 import { titleOf } from "./runs.ts";
 import { shownOf } from "./result_lines.ts";
 import { goalOfChange, type GoalView } from "./routes/programs.ts";
-import { goalWaits, groupOf, hiddenRun, outcomeRows, pausedRuns, pausedSay, prReads, prRunOf, retriedRuns, standReader } from "./routes/work.ts";
+import { goalWaits, groupOf, hiddenRun, pausedRuns, pausedSay, prSnapshot, prRunOf, retriedRuns, standReader } from "./routes/work.ts";
 
 const DAY_MS = 86_400_000;
 export const FACTS_TTL_MS = 30_000;
@@ -41,7 +41,7 @@ const repoOf = (r: Run): string | null => {
 /** What the scorecard rows and the accuracy ledger say became of each pull request: reverted, stayed, edited, reviewed and repaired, by the pull request's address. The ledger's rule (routes/stats.ts
  *  ledgerRows) leads: a person's override decides, then a revert either of them knows, because a card made before the revert cannot know of it. */
 type Said = Pick<Pr, "reverted" | "stayed" | "edited" | "grade" | "fixed">;
-function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Map<string, Said> {
+function outcomesOf(db: Db, view: View | undefined, urls: readonly string[], recorded: ReturnType<typeof prSnapshot>["outcomes"]): Map<string, Said> {
   const out = new Map<string, Said>();
   const want = new Set(urls);
   const cards = view ? (view.orgs.length ? db.select().from(scorecards).where(inArray(scorecards.orgId, [...view.orgs])).all() : []) : db.select().from(scorecards).all();
@@ -54,19 +54,17 @@ function outcomesOf(db: Db, view: View | undefined, urls: readonly string[]): Ma
       out.set(r.pr_url, { reverted: typeof r.outcome.reverted === "boolean" ? r.outcome.reverted : null, stayed: r.stayed, edited: s?.edited ?? null, grade: s?.grade ?? "not_read", fixed: s?.fixed ?? null });
     }
   }
-  for (const part of chunk([...want])) {
-    for (const o of outcomeRows(db, part)) {
-      const have = out.get(o.prUrl), merged = o.state === "merged", said = (o.override === "reverted" || o.override === "not_reverted") && (merged || o.state === null) ? o.override : null;
-      const seen = !merged ? null : o.revert === "reverted" ? true : o.revert === "none" ? false : null;
-      const reverted = said ? said === "reverted" : have?.reverted === true || seen === true ? true : have?.reverted ?? seen;
-      let stayed: boolean | null = false;
-      if (reverted !== true) {
-        stayed = have?.reverted === true ? null : have?.stayed ?? null; // a card that called it reverted was overruled, so what it says of staying is too
-        const readAt = said ? o.overrideAt : o.revertCheckedAt;
-        if (stayed === null && merged && reverted === false && o.mergedAt && readAt && Date.parse(readAt) - Date.parse(o.mergedAt) >= STAY_DAYS * DAY_MS) stayed = true;
-      }
-      out.set(o.prUrl, { reverted, stayed, edited: have?.edited ?? null, grade: have?.grade ?? (merged ? "not_read" : null), fixed: have?.fixed ?? null }); // the ledger knows nothing of edits or reviews
+  for (const o of recorded) {
+    const have = out.get(o.prUrl), merged = o.state === "merged", said = (o.override === "reverted" || o.override === "not_reverted") && (merged || o.state === null) ? o.override : null;
+    const seen = !merged ? null : o.revert === "reverted" ? true : o.revert === "none" ? false : null;
+    const reverted = said ? said === "reverted" : have?.reverted === true || seen === true ? true : have?.reverted ?? seen;
+    let stayed: boolean | null = false;
+    if (reverted !== true) {
+      stayed = have?.reverted === true ? null : have?.stayed ?? null; // a card that called it reverted was overruled, so what it says of staying is too
+      const readAt = said ? o.overrideAt : o.revertCheckedAt;
+      if (stayed === null && merged && reverted === false && o.mergedAt && readAt && Date.parse(readAt) - Date.parse(o.mergedAt) >= STAY_DAYS * DAY_MS) stayed = true;
     }
+    out.set(o.prUrl, { reverted, stayed, edited: have?.edited ?? null, grade: have?.grade ?? (merged ? "not_read" : null), fixed: have?.fixed ?? null }); // the ledger knows nothing of edits or reviews
   }
   return out;
 }
@@ -122,8 +120,8 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
   for (const x of db.select({ s: events.sourceId, r: events.runId, d: events.data, q: events.seq }).from(events).where(eq(events.type, "outcome")).orderBy(events.seq).all()) if (wantKeys.has(`${x.s}/${x.r}`)) outcomes.set(`${x.s}/${x.r}`, x.d as Record<string, unknown>);
 
   const prUrls = [...new Set([...groups.values()].flat().map((r) => r.prUrl).filter((u): u is string => !!u))];
-  const prs = prReads(db, prUrls);
-  const outcome = outcomesOf(db, view, prUrls);
+  const { prs, outcomes: recorded } = prSnapshot(db, prUrls);
+  const outcome = outcomesOf(db, view, prUrls, recorded);
   const verified = db.$client.query("select data from events where source_id = ? and run_id = ? and stage = 'verify' order by seq"); // one statement for all: it is asked once per piece
   const routed = db.$client.query("select type, data from events where source_id = ? and run_id = ? and type in ('run.started', 'route.escalated') order by seq");
 
@@ -143,20 +141,21 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
       reverted: outcome.get(url)?.reverted ?? null, stayed: state === "merged" ? outcome.get(url)?.stayed ?? null : null, edited: outcome.get(url)?.edited ?? null, grade: state === "merged" ? outcome.get(url)?.grade ?? "not_read" : null, fixed: outcome.get(url)?.fixed ?? null, checked_at: seen?.checked_at ?? null,
     } : null;
     const verdict = (r: Run): string => String(readResult({ verdict: r.verdict, tampered: r.tampered === 1, attested: r.attested === 1, sig_checked: r.sigChecked === 1, reread: r.reread }).word ?? "UNKNOWN");
-    const sayOutcome = outcomes.get(keyOf(latest)) ?? null;
+    const latestVerdict = verdict(latest), sayOutcome = outcomes.get(keyOf(latest)) ?? null;
     const delivered = pr?.state === "merged", openPr = pr?.state === "open";
     const tries: Try[] = list.map((r, i) => {
       const k = keyOf(r), last = !r.endedAt ? heard.get(k) ?? null : null, isNewest = r === latest;
       const stateOf: Try["state"] = r.endedAt ? "ended" : paused.has(k) ? "paused" : last !== null && now - Date.parse(last) > LOST_AFTER_MS ? "lost" : "running";
-      const said = isNewest && r.endedAt && !delivered && !openPr ? causeOf(sayOutcome, currentLabel(verdict(r))) : null;
+      const label = currentLabel(isNewest ? latestVerdict : verdict(r));
+      const said = isNewest && r.endedAt && !delivered && !openPr ? causeOf(sayOutcome, label) : null;
       return {
-        source_id: r.sourceId, run_id: r.runId, n: i + 1, started_at: r.startedAt, ended_at: r.endedAt, last_heard_at: last, state: stateOf, label: currentLabel(verdict(r)), model: r.model, person: personOfRun(r),
+        source_id: r.sourceId, run_id: r.runId, n: i + 1, started_at: r.startedAt, ended_at: r.endedAt, last_heard_at: last, state: stateOf, label, model: r.model, person: personOfRun(r),
         usd: r.costUsd, partial_usd: r.partialUsd, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
       };
     });
     // what it waits for is the Hub's own answer (routes/work.ts standReader), the one Needs you, Work and the badge count
     const p = latest.endedAt ? undefined : paused.get(keyOf(latest));
-    const s = standOf({ id, latest, verdict: verdict(latest), pr: pr?.state, hasPr: !!url, outcome: sayOutcome, paused: p ? pausedSay(p.why) : null });
+    const s = standOf({ id, latest, verdict: latestVerdict, pr: pr?.state, hasPr: !!url, outcome: sayOutcome, paused: p ? pausedSay(p.why) : null });
     const shown = shownOf({ latest, prRun: prRun ?? null, prState: pr?.state, bucket: s.bucket, distrust: s.distrusted });
     const later: Piece["later"] = s.later ? { since: s.later.since, why: s.later.why } : null;
     let waiting: Piece["waiting"] = s.waiting ? { on: s.waiting.on, since: p ? p.at : s.waiting.on === s.queue?.ending ? s.queue.since : latest.endedAt, why: s.waiting.why } : null;

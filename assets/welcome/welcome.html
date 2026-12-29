@@ -5,9 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#553DE9">
   <title>Welcome to Loki Mode</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://us.i.posthog.com; base-uri 'none'; form-action 'none'">
   <style>
     :root {
       --loki-bg-primary: #FAFAF7;
@@ -169,7 +168,7 @@
       </div>
     </div>
 
-    <div class="form-card" id="formCard">
+    <div class="form-card" id="formCard" hidden>
       <h2>Tell us who you are</h2>
       <p class="form-sub">Optional, takes 10 seconds, and helps us build the right thing.</p>
 
@@ -215,17 +214,17 @@
         </div>
       </div>
 
-      <button class="btn" id="submitBtn">Send and get started</button>
+      <button class="btn" id="submitBtn">Send optional profile</button>
       <p class="consent">
-        Sends <strong>anonymous</strong> usage analytics (your role, company size, and tools)
-        to help us improve the product. We <strong>never</strong> collect your prompts, PRDs, or
-        code. Opt out anytime with <code>LOKI_TELEMETRY_DISABLED=true</code> or <code>DO_NOT_TRACK=1</code>.
+        Send your selected role, company size, tools and Loki version to Autonomi via PostHog.
+        A new random ID is used for this submission. PostHog can see your network address.
+        You can skip this form and use Loki immediately.
       </p>
+      <p id="sendError" role="alert" hidden>We could not confirm delivery. You can retry or skip this form.</p>
     </div>
 
     <div class="disabled-note" id="disabledNote">
-      Analytics are turned off for this session (LOKI_TELEMETRY_DISABLED / DO_NOT_TRACK).
-      Nothing will be sent. Welcome aboard regardless.
+      The optional profile form is off for this page. You can use Loki without it.
     </div>
 
     <div class="thanks" id="thanks">
@@ -261,46 +260,23 @@
       var POSTHOG_HOST = "https://us.i.posthog.com";
       var POSTHOG_KEY = "phc_ya0vGBru41AJWtGNfZZ8H9W4yjoZy4KON0nnayS7s87";
 
-      // Read params the CLI may pass: ?telemetry=off, ?v=<version>, ?key=<override>, ?did=<distinct_id>
-      var params = new URLSearchParams(window.location.search);
-      var telemetryOff = params.get("telemetry") === "off";
-      var version = params.get("v") || "loki-mode";
-      if (params.get("key")) { POSTHOG_KEY = params.get("key"); }
-      var verEl = document.getElementById("ver");
-      if (verEl) { verEl.textContent = version; }
-
-      // distinct_id: prefer the id the CLI injects (the existing anonymous
-      // ~/.loki-telemetry-id), else a browser-local random id. Never an email
-      // or real name (the form has no such field).
-      function distinctId() {
-        var injected = params.get("did");
-        if (injected) { return injected; }
-        try {
-          var k = "loki_welcome_did";
-          var v = localStorage.getItem(k);
-          if (!v) {
-            v = (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
-              : "web-" + Date.now() + "-" + Math.random().toString(36).slice(2);
-            localStorage.setItem(k, v);
-          }
-          return v;
-        } catch (e) {
-          return "web-anon";
-        }
-      }
+      // Only the local opener's exact launch format enables the form. Old links,
+      // missing flags, duplicate flags and extra parameters stay inert.
+      var launch = /^\?v=([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})&telemetry=(on|off)$/.exec(window.location.search);
+      var version = launch ? launch[1] : "loki-mode";
+      document.getElementById("ver").textContent = version;
 
       var formCard = document.getElementById("formCard");
       var disabledNote = document.getElementById("disabledNote");
       var thanks = document.getElementById("thanks");
       var submitBtn = document.getElementById("submitBtn");
 
-      // Opt-out: hide the form and return before any handler binds, so a
-      // capture can never fire. No network call happens on load either.
-      if (telemetryOff) {
-        if (formCard) { formCard.style.display = "none"; }
-        if (disabledNote) { disabledNote.classList.add("show"); }
+      if (!launch || launch[2] !== "on" || window.location.protocol !== "file:" ||
+          !window.crypto || !window.crypto.randomUUID) {
+        disabledNote.classList.add("show");
         return;
       }
+      formCard.hidden = false;
 
       // Tool chips toggle (local UI state only).
       var toolEls = Array.prototype.slice.call(document.querySelectorAll("#tools .chip"));
@@ -315,22 +291,28 @@
         });
       });
 
+      // Snapshot the built-in choices. Never read free text into a submission.
+      var roleField = document.getElementById("role");
+      var companyField = document.getElementById("company");
+      var roles = Array.from(roleField.options, function (o) { return o.value; });
+      var sizes = Array.from(companyField.options, function (o) { return o.value; });
+      var tools = toolEls.map(function (el) { return el.textContent.trim(); });
+      var sendError = document.getElementById("sendError");
+
       // The ONLY network call in the page happens here, on explicit click.
       submitBtn.addEventListener("click", function () {
-        var role = document.getElementById("role").value || "unspecified";
-        var company = document.getElementById("company").value || "unspecified";
-        var tools = toolEls
-          .filter(function (el) { return el.getAttribute("aria-pressed") === "true"; })
-          .map(function (el) { return el.textContent.trim(); });
-
+        if (submitBtn.disabled) return;
+        var selected = tools.filter(function (_, i) {
+          return toolEls[i].getAttribute("aria-pressed") === "true";
+        });
         var payload = {
           api_key: POSTHOG_KEY,
           event: "welcome_profile",
-          distinct_id: distinctId(),
+          distinct_id: window.crypto.randomUUID(),
           properties: {
-            role: role,
-            company_size: company,
-            tools: tools,
+            role: roles[roleField.selectedIndex] || "unspecified",
+            company_size: sizes[companyField.selectedIndex] || "unspecified",
+            tools: selected,
             source: "welcome_opener",
             loki_version: version,
             "$geoip_disable": true
@@ -339,6 +321,7 @@
           }
         };
 
+        sendError.hidden = true;
         submitBtn.disabled = true;
         submitBtn.textContent = "Sending...";
 
@@ -346,12 +329,18 @@
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
-          keepalive: true
-        }).catch(function () { /* fire-and-forget; never block the user */ })
-          .finally(function () {
-            if (formCard) { formCard.style.display = "none"; }
-            if (thanks) { thanks.classList.add("show"); }
-          });
+          credentials: "omit",
+          redirect: "error",
+          referrerPolicy: "no-referrer"
+        }).then(function (response) {
+          if (!response.ok) throw new Error("Delivery not confirmed");
+          formCard.hidden = true;
+          thanks.classList.add("show");
+        }).catch(function () {
+          sendError.hidden = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Retry sending profile";
+        });
       });
     })();
   </script>

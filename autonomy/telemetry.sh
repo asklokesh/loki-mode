@@ -37,7 +37,7 @@ _loki_telemetry_enabled() {
     [ "${LOKI_TELEMETRY_DISABLED:-}" = "true" ] && return 1
     [ "${DO_NOT_TRACK:-}" = "1" ] && return 1
     grep -q "^TELEMETRY_DISABLED=true" "$_cfg" 2>/dev/null && return 1
-    [ "$_set" = "on" ] || grep -q "^TELEMETRY_ENABLED=true" "$_cfg" 2>/dev/null || return 1
+    [ "$_set" = "on" ] || grep -q "^TELEMETRY_ENABLED=true$" "$_cfg" 2>/dev/null || return 1
     command -v curl >/dev/null 2>&1
 }
 # `loki telemetry status`, the welcome page and crash capture (crash.sh) ask under this name.
@@ -191,6 +191,64 @@ _loki_traffic() {
     printf 'user'
 }
 
+# Classify the process sending this event, not its workers or the machine owner.
+# Explicit image flags win. Missing Linux markers cannot prove a native process.
+_loki_execution() {
+    case "${LOKI_IN_CONTAINER:-}" in
+        1|true|TRUE) printf 'container' ;;
+        0|false|FALSE) printf 'local' ;;
+        '')
+            if [ -f /.dockerenv ] || [ -f /run/.containerenv ] || [ -n "${KUBERNETES_SERVICE_HOST:-}" ]; then
+                printf 'container'
+            else
+                case "${1:-}" in darwin|windows) printf 'local' ;; *) printf 'unknown' ;; esac
+            fi ;;
+        *) printf 'unknown' ;;
+    esac
+}
+
+_loki_ci_on() {
+    case "${1:-}" in 1|true|True|TRUE) return 0 ;; *) return 1 ;; esac
+}
+
+# Only fixed labels leave these functions. A terminal, URL, branch or job name
+# is never used to guess which change caused the run.
+_loki_ci_system() {
+    if _loki_ci_on "${GITHUB_ACTIONS:-}" || [ -n "${GITHUB_EVENT_NAME:-}" ]; then printf 'github'
+    elif _loki_ci_on "${GITLAB_CI:-}" || [ -n "${CI_PIPELINE_SOURCE:-}" ]; then printf 'gitlab'
+    elif [ -n "${JENKINS_URL:-}${JENKINS_HOME:-}" ]; then printf 'jenkins'
+    elif _loki_ci_on "${CIRCLECI:-}"; then printf 'circle'
+    elif _loki_ci_on "${BUILDKITE:-}"; then printf 'buildkite'
+    elif _loki_ci_on "${TF_BUILD:-}"; then printf 'azure'
+    elif _loki_ci_on "${CI:-}" || _loki_ci_on "${CONTINUOUS_INTEGRATION:-}" || [ -n "${TEAMCITY_VERSION:-}" ]; then printf 'other'
+    else printf 'none'
+    fi
+}
+
+_loki_git_context() {
+    local trigger=''
+    case "${1:-}" in
+        github) trigger="${GITHUB_EVENT_NAME:-}" ;;
+        gitlab) trigger="${CI_PIPELINE_SOURCE:-}" ;;
+        azure) trigger="${BUILD_REASON:-}" ;;
+        jenkins) [ -z "${CHANGE_ID:-}" ] || trigger=pr ;;
+        circle) [ -z "${CIRCLE_PULL_REQUEST:-}" ] || trigger=pr ;;
+        buildkite)
+            case "${BUILDKITE_PULL_REQUEST:-}" in
+                ''|false) trigger="${BUILDKITE_SOURCE:-}" ;;
+                *) trigger=pr ;;
+            esac ;;
+    esac
+    case "${1:-}:$trigger" in
+        github:pull_request|github:pull_request_target|gitlab:merge_request_event|gitlab:external_pull_request_event|azure:PullRequest|jenkins:pr|circle:pr|buildkite:pr) printf 'pull_request' ;;
+        github:push|gitlab:push|azure:IndividualCI|azure:BatchedCI) printf 'push' ;;
+        github:schedule|gitlab:schedule|azure:Schedule|buildkite:schedule) printf 'scheduled' ;;
+        github:workflow_dispatch|gitlab:web|azure:Manual|buildkite:ui) printf 'manual' ;;
+        *:) printf 'unknown' ;;
+        *) printf 'other' ;;
+    esac
+}
+
 # loki_telemetry <event> [key=value...]: the ONE send path of the bash senders.
 # Order is load-bearing: the opt-out gate runs before anything else, so with
 # LOKI_TELEMETRY=off or DO_NOT_TRACK=1 no python, no curl and no network code is
@@ -200,9 +258,15 @@ _loki_traffic() {
 # the trusted base properties are appended last so a caller cannot override them.
 loki_telemetry() {
     [ "${LOKI_AIRGAP:-}" = "true" ] && return 0
-    _loki_telemetry_enabled || return 0
-    local event="${1:-}"; shift
+    local event="${1:-}" run_context=false
     [ -n "$event" ] || return 0
+    shift
+    case "$event" in
+        run_started|run_finished|command_finished)
+            _loki_analytics_enabled || return 0
+            run_context=true ;;
+        *) _loki_telemetry_enabled || return 0 ;;
+    esac
     # The schema sits next to this file; prefer that over SCRIPT_DIR, which some
     # callers leave unset when they only source this file.
     local _lib="${_LOKI_TELEMETRY_SELF_DIR:-}/lib"
@@ -220,6 +284,11 @@ loki_telemetry() {
     local os_family arch
     os_family=$(_loki_os_family "$(uname -s 2>/dev/null)")
     arch=$(_loki_arch_family "$(uname -m 2>/dev/null)")
+    if [ "$run_context" = true ]; then
+        local ci_system
+        ci_system=$(_loki_ci_system)
+        set -- "$@" "execution=$(_loki_execution "$os_family")" "ci_system=$ci_system" "git_context=$(_loki_git_context "$ci_system")"
+    fi
 
     # ephemeral_home: the id was minted by this very process inside a container,
     # so the home is not persisted and every run looks like a new user.
@@ -270,9 +339,11 @@ _loki_analytics_enabled() {
     _loki_telemetry_enabled || return 1
     local _lower
     _lower="$(printf '%s' "${LOKI_ANALYTICS:-${LOKI_POSTHOG:-}}" | tr '[:upper:]' '[:lower:]')"
-    [ "$_lower" = "on" ] && return 0
-    [ "$_lower" = "1" ] && return 0
-    if [ -f "${HOME}/.loki/config" ] && grep -q "^ANALYTICS_ENABLED=true" "${HOME}/.loki/config" 2>/dev/null; then
+    case "$_lower" in
+        off|0|false) return 1 ;;
+        on|1) return 0 ;;
+    esac
+    if [ -f "${HOME}/.loki/config" ] && grep -q "^ANALYTICS_ENABLED=true$" "${HOME}/.loki/config" 2>/dev/null; then
         return 0
     fi
     return 1
@@ -301,6 +372,7 @@ loki_emit_funnel_once() {
     fi
     loki_telemetry "$_event" "$@" 2>/dev/null || true
     mkdir -p "${HOME}/.loki" 2>/dev/null || return 0
+    [ "${LOKI_TELEMETRY_DEBUG:-}" = 1 ] && return 0
     : > "$_mfile" 2>/dev/null || true
     return 0
 }
@@ -384,7 +456,9 @@ loki_emit_activation() {
     local _dir="${HOME}/.loki"
     [ -f "${_dir}/funnel-activation-${_step}" ] 2>/dev/null && return 0
     mkdir -p "$_dir" 2>/dev/null || return 0
-    mkdir "${_dir}/funnel-activation-${_step}.d" 2>/dev/null || return 0
+    if [ "${LOKI_TELEMETRY_DEBUG:-}" != 1 ]; then
+        mkdir "${_dir}/funnel-activation-${_step}.d" 2>/dev/null || return 0
+    fi
     if [ "$_step" != "install" ]; then
         loki_emit_activation install
     fi
@@ -401,6 +475,7 @@ loki_emit_activation() {
         second_run_within_7d) loki_telemetry "activation_second_run_within_7d" "since_install=${_bucket}" 2>/dev/null || true ;;
     esac
     mkdir -p "$_dir" 2>/dev/null || return 0
+    [ "${LOKI_TELEMETRY_DEBUG:-}" = 1 ] && return 0
     date +%s > "${_dir}/funnel-activation-${_step}" 2>/dev/null || true
     return 0
 }
@@ -433,16 +508,20 @@ loki_emit_run_started() {
     return 0
 }
 
-# loki_emit_run_finished <verdict> [key=value...]: one run_finished event.
-# Enum and integer args only: a verdict outside the fixed list sends nothing,
-# and a pair is forwarded only when its key is duration_s, fix_rounds, provider_failovers, exit_code
-# or stage_s_<engine stage> AND its value is a plain non-negative integer, or
-# its key is a context bucket (provider, model_tier, lang_bucket,
-# repo_size_bucket, test_runner, cost_bucket, token_bucket) AND its value is
-# lowercase ASCII letters, digits or underscore, checked against an explicit
-# character list so no locale collation can widen it (the schema holds the exact
-# enum, and the Python send-time filter is the authority). Never
-# a path, repo, branch, prompt or error text; the schema re-filters at send.
+# Non-engine CLI completion. No activation marker and no command arguments.
+loki_emit_command_finished() {
+    _loki_analytics_enabled || return 0
+    local cmd code="${2:-}" seconds="${3:-}"
+    case "${1:-}" in verify-pr) cmd=verify-pr ;; *) cmd=$(_loki_known_command "${1:-}") ;; esac
+    case "$code" in ''|*[!0123456789]*) return 0 ;; esac
+    case "$seconds" in ''|*[!0123456789]*) return 0 ;; esac
+    [ "${#code}" -le 3 ] && [ "$code" -le 255 ] || return 0
+    [ "${#seconds}" -le 8 ] && [ "$seconds" -le 31536000 ] || return 0
+    loki_telemetry "command_finished" "command=$cmd" "exit_code=$code" "duration_s=$seconds"
+}
+
+# Only bounded integers and short enum candidates pass through to the schema.
+# The schema rechecks exact values before the one sender sees a payload.
 loki_emit_run_finished() {
     _loki_analytics_enabled || return 0
     local _verdict="${1:-}"; shift
@@ -451,10 +530,10 @@ loki_emit_run_finished() {
     for _kv in "$@"; do
         _k="${_kv%%=*}"; _v="${_kv#*=}"
         case "$_k" in
-            duration_s|fix_rounds|provider_failovers|exit_code|stage_s_intake|stage_s_plan|stage_s_wall|stage_s_implement|stage_s_verify|stage_s_fix|stage_s_commit|stage_s_seal|stage_s_pr|stage_s_deep)
-                case "$_v" in ''|*[!0-9]*) continue ;; esac
+            duration_s|fix_rounds|provider_failovers|exit_code|checks_passed|checks_failed|checks_other|session_count|stage_s_intake|stage_s_plan|stage_s_wall|stage_s_implement|stage_s_verify|stage_s_fix|stage_s_commit|stage_s_seal|stage_s_pr|stage_s_deep)
+                case "$_v" in ''|*[!0123456789]*) continue ;; esac
                 [ "${#_v}" -le 9 ] || continue ;;
-            provider|model_tier|lang_bucket|repo_size_bucket|test_runner|cost_bucket|token_bucket)
+            provider|model_tier|lang_bucket|repo_size_bucket|test_runner|cost_bucket|token_bucket|evidence|failure_stage|failure_kind|stack|github_label|label_upsert|pr_label|issue_label)
                 case "$_v" in ''|*[!abcdefghijklmnopqrstuvwxyz0123456789_]*) continue ;; esac
                 [ "${#_v}" -le 16 ] || continue ;;
             *) continue ;;

@@ -83,11 +83,13 @@ export async function runEngine10(args: string[], load: Loader = defaultLoader):
     process.stderr.write(`loki: ${r.module} does not export ${r.fn}\n`);
     return 2;
   }
-  const startedMs = Date.now();
-  const follow = r.module === "supervisor.ts" && !asksHelp(r.args) ? (await import("../commands/issues_watch.ts")).followStart(r.args) : null; // a person's start goes on following the pull request it opens
-  const code = await (fn as (a: string[]) => unknown)(follow?.args ?? r.args);
-  const rc = typeof code === "number" ? code : 0;
-  if (r.module === "supervisor.ts" && !asksHelp(r.args)) await (await import("../util/funnel.ts")).funnelAfterRun(rc, process.cwd(), startedMs, optsOf(r.args)); // TEN-UX-03, AN-05
+  const run = r.module === "supervisor.ts" && !asksHelp(r.args);
+  const follow = run ? (await import("../commands/issues_watch.ts")).followStart(r.args) : null; // a person's start goes on following the pull request it opens
+  const invoke = async () => {
+    const code = await (fn as (a: string[]) => unknown)(follow?.args ?? r.args);
+    return typeof code === "number" ? code : 0;
+  };
+  const rc = run ? await (await import("../util/funnel.ts")).withRunFunnel(optsOf(r.args), invoke) : await invoke();
   await follow?.after(rc);
   return rc;
 }

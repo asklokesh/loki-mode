@@ -87,6 +87,10 @@ const addr = (id: string) => `/v1/montrics/rows?measure=${id}`;
 const fig = (id: string, s = {}, p = P, f: any = facts) => C.figure(id, f, s, p, addr);
 const rows = (id: string, s = {}, p = P, f: any = facts) => C.rowsOf(id, f, s, p);
 
+leg("M43 A page uses its existing figures in the summary for every filter", [{}, { repo: "acme/api" }, { team: "missing" }, { model: "medium model" }].every((scope) => {
+  const six = SIX.map((id: string) => fig(id, scope));
+  return C.sentence(facts, scope, P, six) === C.sentence(facts, scope, P);
+}), SIX);
 leg("M1 19 pieces and 25 tries went in", facts.pieces.length === 19 && facts.pieces.reduce((n: number, p: any) => n + p.tries.length, 0) === 25, [facts.pieces.length]);
 leg("M2 delivered is 6 pieces, merged in the period", fig("delivered").n === 6 && fig("delivered").text === "6", fig("delivered"));
 leg("M3 sessions are 25, one per try", fig("sessions").n === 25, fig("sessions").n);

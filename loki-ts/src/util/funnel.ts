@@ -2,22 +2,25 @@
 // Detached and best-effort; every opt-out is enforced by the bash side. Only
 // bounded enums cross: never a path, a brief or an error text.
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { constants, existsSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { REPO_ROOT, lokiDirFor } from "./paths.ts";
-import { listProjectFiles, tokenFreeEnv } from "./safe_git.ts";
+import { REPO_ROOT } from "./paths.ts";
+import { listProjectFiles, safeGit, tokenFreeEnv } from "./safe_git.ts";
 import { languageBytes } from "../project_model/linguist.ts";
 import { buildTestMap } from "../engine10/testmap.ts";
-import { currentLabel, type RunnerName } from "../engine10/types.ts";
-import { PROVIDERS } from "../runner/types.ts";
+import { currentLabel, STAGE_BUDGETS, type EventEnvelope, type RunnerName } from "../engine10/types.ts";
+import { IMAGE_PROVIDERS, PROVIDERS, VALID_PROVIDERS } from "../runner/types.ts";
 
-export type FunnelKind = "first_run_blocked" | "run_started" | "run_finished";
+export type FunnelKind = "first_run_blocked" | "run_started" | "run_finished" | "command_finished";
 
 export function emitFunnel(kind: FunnelKind, key: string, extra: readonly string[] = []): void {
   try {
     const script = resolve(REPO_ROOT, "autonomy", "telemetry.sh");
     if (!existsSync(script)) return;
-    const fn = kind === "first_run_blocked" ? 'loki_emit_first_run_blocked "$2"' : kind === "run_started" ? "loki_emit_run_started" : 'loki_emit_run_finished "$2" "${@:3}"';
+    const fn = kind === "first_run_blocked" ? 'loki_emit_first_run_blocked "$2"' : kind === "run_started" ? "loki_emit_run_started" :
+      kind === "command_finished" ? 'loki_emit_command_finished "$2" "$3" "$4"' : 'loki_emit_run_finished "$2" "${@:3}"';
     const child = spawn("bash", ["-c", `source "$1" >/dev/null 2>&1 && ${fn} >/dev/null 2>&1`, "_", script, key, ...extra], {
       detached: true,
       stdio: "ignore",
@@ -36,11 +39,59 @@ export type PreflightBlocker = (typeof PREFLIGHT_BLOCKERS)[number];
 /** Narrows an untrusted value (an event field) to the enum, or null. */
 export function blockerOf(v: unknown): PreflightBlocker | null { return typeof v === "string" && (PREFLIGHT_BLOCKERS as readonly string[]).includes(v) ? (v as PreflightBlocker) : null; }
 
-let refusal: PreflightBlocker | null = null;
-/** Called by the refusing check right before it returns nonzero. */
-export function noteRefusal(b: PreflightBlocker | null): void { if (b) refusal = b; }
-/** Reads and clears the noted class. */
-export function takeRefusal(): PreflightBlocker | null { const b = refusal; refusal = null; return b; }
+// One scope per run-route invocation. Never borrow another invocation's receipt,
+// including overlapping calls and retries of an existing run ID.
+interface Attempt {
+  repoDir: string; id: string;
+  seal?: { hash: string; verdict: string };
+  stage?: string;
+  stop?: "budget" | "provider" | "interrupted";
+  labels?: string[] | null;
+}
+interface Invocation { refusal?: PreflightBlocker; attempt?: Attempt; ambiguous?: boolean }
+const active = new AsyncLocalStorage<Invocation | null>();
+export function noteRefusal(b: PreflightBlocker | null): void {
+  const state = active.getStore();
+  if (state && b) state.refusal = b;
+}
+export function noteRunStarted(repoDir: string, id: string): void {
+  const state = active.getStore();
+  if (!state) return;
+  if (state.attempt) { state.ambiguous = true; return; }
+  state.attempt = { repoDir, id };
+  emitFunnel("run_started", "engine10");
+}
+export function noteRunSealed(id: string, hash: unknown, verdict: string): void {
+  const attempt = active.getStore()?.attempt;
+  if (attempt?.id === id && typeof hash === "string") attempt.seal = { hash, verdict };
+}
+
+export type LabelResult = "applied" | "unchanged" | "read_failed" | "edit_failed";
+/** Only one unambiguous label operation for the active attempt. A repeated
+ * call could describe a different PR or a later edit, so omit the fields. */
+export function noteLabelResult(dir: string, label: "safe" | "needs" | "ready", upsert: boolean, pr: LabelResult, issue?: LabelResult): void {
+  const a = active.getStore()?.attempt;
+  if (!a || resolve(dir) !== resolve(a.repoDir, ".loki", "runs", a.id)) return;
+  const valid = (s: LabelResult) => ["applied", "unchanged", "read_failed", "edit_failed"].includes(s);
+  if (a.labels !== undefined || !["safe", "needs", "ready"].includes(label) || !valid(pr) ||
+      (issue !== undefined && !valid(issue))) { a.labels = null; return; }
+  a.labels = [`github_label=${label}`, `label_upsert=${upsert ? "ok" : "failed"}`, `pr_label=${pr}`];
+  if (issue !== undefined) a.labels.push(`issue_label=${issue}`);
+}
+
+// Only the current attempt's explicit terminal signals count. An earlier
+// failure followed by another attempt at that stage may have recovered.
+export function noteRunStop(id: string, events: readonly EventEnvelope[], cancelled: boolean, usage: boolean): void {
+  const a = active.getStore()?.attempt;
+  if (a?.id !== id) return;
+  const cap = events.findLast(e => e.type === "cap.hit");
+  const failed = events.findLast(e => e.type === "stage.failed");
+  if (cancelled) a.stop = usage ? "provider" : "interrupted";
+  else if (cap) a.stop = "budget";
+  const stage = a.stop === "budget" ? cap?.stage : failed?.stage;
+  if (stage && Object.hasOwn(STAGE_BUDGETS, stage) &&
+      (a.stop === "budget" || events.findLast(e => e.stage === stage && e.type.startsWith("stage.")) === failed)) a.stage = stage;
+}
 /** A refusal that happened inside the run (the intake stage) is in the event log: note its class from the failed intake event. */
 export function noteRefusalFromEvents(events: readonly { type: string; stage?: string | null; data: Record<string, unknown> }[]): void {
   noteRefusal(blockerOf(events.find((e) => e.type === "stage.failed" && e.stage === "intake")?.data["blocker"]));
@@ -51,7 +102,7 @@ const RUN_STAGES = ["intake", "plan", "wall", "implement", "verify", "fix", "com
 const nonNeg = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) && v >= 0 && v < 1e9 ? Math.round(v) : null);
 
 /** AN-06: stratification buckets. Every value is a member of a fixed list (mirrored in autonomy/lib/telemetry-schema.json); nothing is a path, a name or an exact count. Unknown reads "unknown", never a number. */
-export const RUN_PROVIDERS = [...PROVIDERS, "other", "unknown"] as const;
+export const RUN_PROVIDERS = [...PROVIDERS, ...IMAGE_PROVIDERS, "other", "unknown"] as const;
 export const MODEL_TIERS = ["fast", "balanced", "deep", "mixed", "unknown"] as const;
 export const LANG_BUCKETS = ["python", "javascript", "typescript", "go", "rust", "java", "ruby", "php", "csharp", "c_cpp", "shell", "other"] as const;
 export const SIZE_BUCKETS = ["xs", "s", "m", "l", "xl"] as const;
@@ -85,9 +136,33 @@ export const modelTier = (model: unknown, perModel?: unknown): (typeof MODEL_TIE
   const tiers = new Set((names.length ? names : typeof model === "string" ? [model] : []).map(tierOfModel));
   return tiers.size === 0 || tiers.has("unknown") ? "unknown" : tiers.size === 1 ? [...tiers][0]! : "mixed";
 };
-const providerBucket = (v: unknown): (typeof RUN_PROVIDERS)[number] => (typeof v !== "string" ? "unknown" : (PROVIDERS as readonly string[]).includes(v) ? (v as (typeof RUN_PROVIDERS)[number]) : "other");
-/** Repo-derived buckets: tracked file count, top language by linguist bytes, first detected test runner. Names and paths are read but only the bucket leaves. */
+const providerBucket = (v: unknown): (typeof RUN_PROVIDERS)[number] => (typeof v !== "string" ? "unknown" : VALID_PROVIDERS.has(v) ? (v as (typeof RUN_PROVIDERS)[number]) : "other");
+// listProjectFiles also sees untracked files. Ask the index only about marker
+// names already in that list. Never open a manifest or export any filename.
+const STACK_MARKERS: Record<string, string> = {
+  "package.json": "node", "pyproject.toml": "python", "requirements.txt": "python", "setup.py": "python",
+  "go.mod": "go", "cargo.toml": "rust", "pom.xml": "jvm", "build.gradle": "jvm", "build.gradle.kts": "jvm",
+  "gemfile": "ruby", "composer.json": "php",
+};
+function trackedStack(cwd: string, files: readonly string[]): string {
+  const markers = new Map<string, string>();
+  let bytes = 0;
+  for (const file of files) {
+    const name = file.slice(file.lastIndexOf("/") + 1).toLowerCase();
+    const stack = Object.hasOwn(STACK_MARKERS, name) ? STACK_MARKERS[name] : /\.(csproj|fsproj|vbproj|sln)$/.test(name) ? "dotnet" : null;
+    if (!stack) continue;
+    if (markers.size >= 256 || (bytes += Buffer.byteLength(file)) > 32768) return "unknown";
+    markers.set(file, stack);
+  }
+  if (!markers.size) return files.length ? "other" : "unknown";
+  const paths = [...markers.keys()].map(f => `:(literal)${f}`);
+  const indexed = safeGit(cwd, ["ls-files", "--cached", "-z", "--", ...paths], { timeout: 1000, maxBuffer: 256 * 1024 });
+  const stacks = new Set(indexed.split("\0").flatMap(f => markers.has(f) ? [markers.get(f)!] : []));
+  return stacks.size > 1 ? "mixed" : stacks.values().next().value ?? "other";
+}
+/** Existing project buckets include untracked work. Only stack requires markers in the index. */
 function repoBuckets(cwd: string): string[] {
+  let stack = "unknown";
   let size: (typeof SIZE_BUCKETS)[number] = "xs", lang: (typeof LANG_BUCKETS)[number] = "other", runner: RunnerKind = "unknown";
   try {
     const files = listProjectFiles(cwd);
@@ -95,24 +170,59 @@ function repoBuckets(cwd: string): string[] {
     const bytes = languageBytes(cwd, files, (f) => LANG_EXTS[f.slice(f.lastIndexOf(".") + 1).toLowerCase()] ?? null);
     let best = 0;
     for (const [k, v] of bytes) if (v > best && (LANG_BUCKETS as readonly string[]).includes(k)) { best = v; lang = k as (typeof LANG_BUCKETS)[number]; }
+    stack = trackedStack(cwd, files);
   } catch { /* stays at the defaults */ }
   try { const r = buildTestMap(cwd).runners[0]; runner = r ?? "none"; } catch { /* unknown */ }
-  return [`lang_bucket=${lang}`, `repo_size_bucket=${size}`, `test_runner=${runner}`];
+  return [`lang_bucket=${lang}`, `repo_size_bucket=${size}`, `test_runner=${runner}`, `stack=${stack}`];
 }
 
-/** AN-05: the run_finished pairs. Reads the run's receipt.json ONLY through this allowlist (verdict, time, fix_rounds count, exit code); no other receipt key is read, so a path or text in the receipt cannot reach the payload. No fresh receipt (none, or one older than this run) is INTERRUPTED, or BLOCKED on the engine's own blocked exit code 4. */
-export function runFinishedArgs(code: number, cwd: string, startedMs?: number): string[] {
+// Avoid blocking on special files or allocating an unbounded analytics read.
+async function snapshot(file: string, limit: number): Promise<string> {
+  const f = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = await f.stat();
+    if (!st.isFile() || st.size > limit) throw new Error("unavailable");
+    const buf = Buffer.alloc(st.size);
+    if ((await f.read(buf, 0, st.size, 0)).bytesRead !== st.size) throw new Error("short read");
+    return buf.toString("utf8");
+  } finally { await f.close(); }
+}
+
+// Early filter for expensive work. The shell rechecks both opt-ins at every send.
+export async function analyticsEnabled(): Promise<boolean> {
+  const e = process.env, tel = e.LOKI_TELEMETRY?.toLowerCase();
+  if (!e.HOME || e.LOKI_AIRGAP === "true" || tel === "off" || e.LOKI_TELEMETRY_DISABLED === "true" || e.DO_NOT_TRACK === "1") return false;
+  let config = "";
+  try { config = await snapshot(join(e.HOME, ".loki", "config"), 128 * 1024); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code !== "ENOENT") return false; }
+  const mode = (e.LOKI_ANALYTICS || e.LOKI_POSTHOG || "").toLowerCase();
+  if (["off", "0", "false"].includes(mode)) return false;
+  return !/^TELEMETRY_DISABLED=true/m.test(config) && (tel === "on" || /^TELEMETRY_ENABLED=true$/m.test(config)) &&
+    (mode === "on" || mode === "1" || /^ANALYTICS_ENABLED=true$/m.test(config));
+}
+
+export async function reportCommandEnd(command: string, code: number, seconds: number): Promise<void> {
+  try {
+    if (!Number.isInteger(code) || code < 0 || code > 255 || !Number.isInteger(seconds) || seconds < 0 || seconds > 31536000 || !await analyticsEnabled()) return;
+    const schema = JSON.parse(await snapshot(join(REPO_ROOT, "autonomy", "lib", "telemetry-schema.json"), 128 * 1024));
+    const names: unknown = schema.events.command_finished.command.values;
+    if (Array.isArray(names)) emitFunnel("command_finished", names.includes(command) ? command : "other", [String(code), String(seconds)]);
+  } catch { /* an unavailable schema or sender cannot change the command result */ }
+}
+
+// Bind the bounded receipt to this supervisor's seal. A stale receipt after a
+// resume or a file changed after sealing cannot earn an activation milestone.
+async function runFinishedArgs(code: number, { repoDir, id, seal, stage, stop, labels }: Attempt): Promise<string[]> {
   let verdict: string = code === 4 ? "BLOCKED" : "INTERRUPTED";
   const pairs: string[] = [];
   let rec: Record<string, unknown> = {};
   try {
-    const root = join(lokiDirFor(cwd), "runs");
-    const id = existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort().pop() ?? null : null; // run ids embed a sortable UTC timestamp
-    const file = id ? join(root, id, "receipt.json") : null;
-    if (file && existsSync(file) && (startedMs === undefined || statSync(file).mtimeMs >= startedMs)) {
-      const r = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    if (seal && (code !== 4 || seal.verdict === "SPEC_CONFLICT") && /^[a-z0-9][a-z0-9._-]*$/i.test(id) && !id.includes("..")) {
+      const file = join(repoDir, ".loki", "runs", id, "receipt.json");
+      const r = JSON.parse(await snapshot(file, 16 * 1024 * 1024)) as Record<string, unknown>;
       const said = currentLabel(String(r["verdict"] ?? ""));
-      if ((RUN_VERDICTS as readonly string[]).includes(said)) {
+      if (r.run_id === id && r.receipt_sha256 === seal.hash && said === seal.verdict && (RUN_VERDICTS as readonly string[]).includes(said)
+          && (await import("../engine10/stages/seal.ts")).receiptSha256(r as never) === seal.hash) {
         rec = r;
         verdict = said;
         const time = (r["time"] ?? {}) as Record<string, unknown>;
@@ -129,18 +239,38 @@ export function runFinishedArgs(code: number, cwd: string, startedMs?: number): 
   }
   const cost = (rec["cost"] ?? {}) as Record<string, unknown>;
   const fo = rec["failover"];
-  pairs.push(`provider=${providerBucket(rec["provider"])}`, `model_tier=${modelTier(rec["model"], cost["per_model"])}`, ...repoBuckets(cwd), `cost_bucket=${costBucket(cost)}`, `token_bucket=${tokenBucket(cost["input_tokens"], cost["output_tokens"], cost["tokens_measured"] !== undefined)}`);
-  if (Object.keys(rec).length > 0) pairs.push(`provider_failovers=${Array.isArray(fo) ? Math.min(fo.length, 1000) : 0}`); // omitted with no receipt: 0 would claim a run with no failover
+  const bound = Object.keys(rec).length > 0, checks = rec.checks, sessions = cost.total_sessions;
+  pairs.push(`evidence=${bound ? "bound" : "unavailable"}`);
+  if (labels) pairs.push(...labels);
+  if (typeof sessions === "number" && Number.isInteger(sessions) && sessions >= 0 && sessions < 1e9) pairs.push(`session_count=${sessions}`);
+  let failed = 0;
+  if (Array.isArray(checks) && checks.every(c => c && ["pass", "fail", "not_run"].includes(c.result))) {
+    let passed = 0;
+    for (const c of checks) { if (c.result === "pass") passed++; else if (c.result === "fail") failed++; }
+    pairs.push(`checks_passed=${passed}`, `checks_failed=${failed}`, `checks_other=${checks.length - passed - failed}`);
+  }
+  // A missing receipt alone says nothing about the cause. Never classify
+  // from a free-text reason, file name or a provider that recovered.
+  const kind = verdict === "VERIFIED" || verdict === "ALREADY_SATISFIED" ? "none" :
+    verdict === "SPEC_CONFLICT" ? "conflict" : stop ?? (failed ? "check" : "unknown");
+  pairs.push(`failure_kind=${kind}`, `failure_stage=${kind === "none" ? "unknown" : stage ?? "unknown"}`);
+  pairs.push(`provider=${providerBucket(rec["provider"])}`, `model_tier=${modelTier(rec["model"], cost["per_model"])}`, ...repoBuckets(repoDir), `cost_bucket=${costBucket(cost)}`, `token_bucket=${tokenBucket(cost["input_tokens"], cost["output_tokens"], cost["tokens_measured"] !== undefined)}`);
+  if (bound) pairs.push(`provider_failovers=${Array.isArray(fo) ? Math.min(fo.length, 1000) : 0}`); // omitted with no receipt: 0 would claim a run with no failover
   return [verdict, ...pairs, `exit_code=${Math.max(0, Math.min(255, Math.trunc(code)))}`];
 }
 
-/** Called once after a run-route command returns. Every run (not --dry-run) reports run_started and run_finished (AN-05); a noted refusal class is sent for any nonzero exit; exit 2 with none noted is "other". */
-export async function funnelAfterRun(code: number, cwd: string, startedMs?: number, args: readonly string[] = []): Promise<void> {
-  const b = takeRefusal();
-  if (!args.includes("--dry-run")) {
-    const [verdict, ...rest] = runFinishedArgs(code, cwd, startedMs);
-    emitFunnel("run_started", "engine10");
-    emitFunnel("run_finished", verdict!, rest);
-  }
-  if (code !== 0 && (b || code === 2)) emitFunnel("first_run_blocked", b ?? "other");
+/** Only an actual supervisor start counts. A preflight refusal has no run. */
+export async function withRunFunnel(args: readonly string[], invoke: () => Promise<number>): Promise<number> {
+  if (args.includes("--dry-run") || !await analyticsEnabled()) return active.run(null, invoke);
+  const state: Invocation = {};
+  const code = await active.run(state, invoke);
+  try {
+    if (!await analyticsEnabled()) return code;
+    if (state.attempt && !state.ambiguous) {
+      const [verdict, ...rest] = await runFinishedArgs(code, state.attempt);
+      emitFunnel("run_finished", verdict!, rest);
+    }
+    if (code !== 0 && (state.refusal || code === 2)) emitFunnel("first_run_blocked", state.refusal ?? "other");
+  } catch { /* telemetry must not affect the engine result */ }
+  return code;
 }

@@ -541,3 +541,17 @@ for (const [who, token] of askers) {
   const src = (f: string): string => readFileSync(`${cp}/server/${f}`, "utf8"), files = ["routes/work.ts", "montrics_facts.ts", "work_index.ts"];
   say("ends one-story 5 one rule picks the run a piece is told by, and no sentence gives up", files.every((f) => src(f).includes("shownOf(") && !src(f).includes("does not say why")) && !src("routes/work.ts").includes("? prRun! : latest"));
 }
+
+// A single ledger read supplies both the Work list and Montrics, even beyond the usual query parameter limit.
+{
+  const { prSnapshot } = await import(`${cp}/server/routes/work.ts`);
+  const h = hub(), urls = Array.from({ length: 1200 }, (_, i) => `https://github.com/red/api/pull/${i + 1}`);
+  const first = urls[0]!, last = urls[1199]!;
+  h.a.db.insert(schema.prState).values({ prUrl: first, state: "open", draft: 1, mergedAt: null, checkedAt: at(0) }).run();
+  for (const prUrl of [first, last, "https://github.com/blue/other/pull/1"]) {
+    h.a.db.insert(schema.prOutcomes).values({ prUrl, repo: "red/api", state: "merged", mergedAt: at(4), revert: null, checkedAt: at(1) }).run();
+  }
+  const { prs, outcomes } = prSnapshot(h.a.db, [...urls, first]), empty = prSnapshot(h.a.db, []);
+  say("M5 PR state wins over history, a missing merge date and a missing PR both use history", prs.size === 2 && prs.get(first)?.state === "open" && prs.get(first)?.draft && prs.get(first)?.merged_at === at(4) && prs.get(last)?.state === "merged");
+  say("M5 the ledger contains each requested URL once and never widens an empty selection", outcomes.length === 2 && outcomes.every((o: any) => urls.includes(o.prUrl)) && !empty.prs.size && !empty.outcomes.length);
+}

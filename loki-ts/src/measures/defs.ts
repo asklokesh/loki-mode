@@ -41,6 +41,13 @@ function workRow(p: Piece, result: string, when: string | null, ms: number | nul
   for (const t of p.tries) { if (tampered(t)) continue; usd += t.usd ?? t.partial_usd; if (t.usd === null) priced = false; }
   return { kind: "work", id: p.id, piece_id: p.id, title: p.title, org: p.org, repo: p.repo, result, tries: p.tries.length, n: null, usd: p.tries.length ? micros(usd) / 1e6 : null, priced, at: when, source_id: last?.source_id ?? p.run?.source_id ?? null, run_id: last?.run_id ?? p.run?.run_id ?? null, trace_id: last?.trace_id ?? null, pr_url: p.pr?.url ?? null, ms };
 }
+/** Spend and sessions count the same tries. Order matters for lists, but a count can skip sorting. */
+export function sessionRows(f: Facts, p: Period): Row[] {
+  const rows: Row[] = [];
+  for (const x of f.pieces) for (const t of x.tries) if (inPeriod(t.started_at, p)) rows.push(sessionRow(x, t, t.label, t.started_at));
+  return rows;
+}
+export const unpricedSession = (r: Row): boolean => !r.priced && !r.result.toUpperCase().startsWith("TAMPERED");
 function sessionRow(p: Piece, t: Try, result: string, when: string | null): Row {
   const left = tampered(t);
   return { kind: "session", id: `${t.source_id}/${t.run_id}`, piece_id: p.id, title: p.title, org: p.org, repo: p.repo, result, tries: p.tries.length, n: t.n, usd: left ? null : micros(t.usd ?? t.partial_usd) / 1e6, priced: t.usd !== null, at: when, source_id: t.source_id, run_id: t.run_id, trace_id: t.trace_id, pr_url: p.pr?.url ?? null, ms: null };
@@ -151,11 +158,11 @@ export const MEASURES: Readonly<Record<MeasureId, Measure>> = {
     rows: (f, _s, p) => deliveredRows(f, p).filter((r) => r.ms !== null && r.ms >= 0).sort((a, b) => b.ms! - a.ms! || a.id.localeCompare(b.id)) }),
   spent: def({ id: "spent", name: "Spent", say: "What the models cost for every session started in the period, failed work included. A session with no price counts for its known part and is named.", event: "session started", kind: "session", unit: "usd",
     rule: "The tries of sessions, by the day they started; the value is the sum of each try's price, else its priced part, in whole millionths of a dollar. The money of a try whose record was edited is left out and named.", unmeasured: "People's review time and machines are not in it; sessions with no price are in it only for their known part.",
-    rows: (f, _s, p) => f.pieces.flatMap((x) => x.tries.filter((t) => inPeriod(t.started_at, p)).map((t) => sessionRow(x, t, t.label, t.started_at))).sort(bySpend) }),
+    rows: (f, _s, p) => sessionRows(f, p).sort(bySpend) }),
   unpriced: def({ id: "unpriced", name: "No full price", say: "Sessions started in the period whose cost was not measured in full.", event: "session started", kind: "session", rule: "Rows of spent whose try has no price. A try whose record was edited is not here: its money is left out and named.", unmeasured: "What these sessions cost beyond their known part.",
-    rows: (f, s, p) => MEASURES.spent.rows(f, s, p).filter((r) => !r.priced && !r.result.toUpperCase().startsWith("TAMPERED")) }),
+    rows: (f, s, p) => MEASURES.spent.rows(f, s, p).filter(unpricedSession) }),
   sessions: def({ id: "sessions", name: "Sessions", say: "Each time Loki started work on a piece. A piece tried three times is one piece and three sessions.", event: "session started", kind: "session", rule: "Tries by the day they started. A Loki command that was typed as a task (doctor --json) is not work: it is counted neither here nor in any other number, as on Work.", unmeasured: "Sessions of machines that have not sent their lines yet.",
-    rows: (f, _s, p) => f.pieces.flatMap((x) => x.tries.filter((t) => inPeriod(t.started_at, p)).map((t) => sessionRow(x, t, t.label, t.started_at))).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id)) }),
+    rows: (f, _s, p) => sessionRows(f, p).sort((a, b) => (b.at ?? "").localeCompare(a.at ?? "") || a.id.localeCompare(b.id)) }),
   running: def({ id: "running", name: "Running now", say: "Sessions that are working at this moment.", event: "session started", kind: "session", now: true, rule: "Pieces whose newest try is running and was heard from in the last 30 minutes.", unmeasured: "Machines that stopped sending lines show under lost.",
     rows: (f) => liveTries(f).filter(({ t }) => t.state === "running" && t.ended_at === null && !isLost(t, f.now)).map(({ p, t }) => sessionRow(p, t, "running", t.started_at)) }),
   lost: def({ id: "lost", name: "Lost", say: "Sessions with no end that nothing has been heard from for 30 minutes.", event: "session started", kind: "session", now: true, rule: "Newest try has no end and the Hub last heard from it more than 30 minutes ago, by the Hub's receive time.", unmeasured: "Whether the work is still going on a machine that cannot reach the Hub.",

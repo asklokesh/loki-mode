@@ -12,7 +12,7 @@
   "ephemeral_home": {"type": "bool"}
  },
  "introspective_commands": ["--help", "--version", "-h", "-v", "completion", "completions", "help", "internal", "memory", "version"],
- "introspective_source": {"cli_command": "command", "installed": "first_command"},
+ "introspective_source": {"cli_command": "command", "command_finished": "command", "installed": "first_command"},
  "events": {
   "installed": {
    "first_command": {"type": "enum", "values": ["--help", "--version", "-h", "-v", "agent", "analyze", "api", "assets", "audit", "bench", "checkpoint", "ci", "cleanup", "cluster", "cockpit", "code", "completion", "completions", "compliance", "compound", "config", "context", "control", "cost", "council", "cp", "crash", "ctx", "dashboard", "demo", "deploy", "docker", "docs", "doctor", "dogfood", "enterprise", "explain", "export", "factory", "failover", "github", "grill", "handoff", "heal", "help", "import", "init", "internal", "issue", "kpis", "logs", "magic", "mcp", "memory", "metrics", "migrate", "modernize", "monitor", "next", "notify", "onboard", "open", "optimize", "otel", "own", "pause", "plan", "preview", "projects", "proof", "provider", "quick", "quickstart", "rc", "receipt", "remote", "report", "reset", "resume", "review", "rollback", "run", "sandbox", "secrets", "secure", "self_update", "self-update", "sentrux", "serve", "setup-skill", "share", "ship", "spec", "start", "state", "stats", "status", "steer", "stop", "syslog", "telemetry", "template", "test", "tour", "trigger", "trust", "trust-metrics", "ultracode", "update", "verify", "version", "voice", "watch", "watchdog", "web", "welcome", "why", "wiki", "worktree", "wow", "wt", "other"]}
@@ -47,16 +47,42 @@
   "activation_first_run_finished": {"since_install": {"type": "enum", "values": ["lt_1h", "lt_1d", "lt_7d", "lt_30d", "ge_30d"]}},
   "activation_first_verified": {"since_install": {"type": "enum", "values": ["lt_1h", "lt_1d", "lt_7d", "lt_30d", "ge_30d"]}},
   "activation_second_run_within_7d": {"since_install": {"type": "enum", "values": ["lt_1h", "lt_1d", "lt_7d", "lt_30d", "ge_30d"]}},
+  "command_finished": {
+   "command": {"type": "enum", "values": ["--help", "--version", "-h", "-v", "agent", "analyze", "api", "assets", "audit", "bench", "checkpoint", "ci", "cleanup", "cluster", "cockpit", "code", "completion", "completions", "compliance", "compound", "config", "context", "control", "cost", "council", "cp", "crash", "ctx", "dashboard", "demo", "deploy", "docker", "docs", "doctor", "dogfood", "enterprise", "explain", "export", "factory", "failover", "github", "grill", "handoff", "heal", "help", "import", "init", "internal", "issue", "kpis", "logs", "magic", "mcp", "memory", "metrics", "migrate", "modernize", "monitor", "next", "notify", "onboard", "open", "optimize", "otel", "own", "pause", "plan", "preview", "projects", "proof", "provider", "quick", "quickstart", "rc", "receipt", "remote", "report", "reset", "resume", "review", "rollback", "run", "sandbox", "secrets", "secure", "self_update", "self-update", "sentrux", "serve", "setup-skill", "share", "ship", "spec", "start", "state", "stats", "status", "steer", "stop", "syslog", "telemetry", "template", "test", "tour", "trigger", "trust", "trust-metrics", "ultracode", "update", "verify", "verify-pr", "version", "voice", "watch", "watchdog", "web", "welcome", "why", "wiki", "worktree", "wow", "wt", "other"]},
+   "exit_code": {"type": "int", "min": 0, "max": 255},
+   "duration_s": {"type": "int", "min": 0, "max": 31536000},
+   "execution": {"type": "enum", "values": ["local", "container", "unknown"]},
+   "ci_system": {"type": "enum", "values": ["github", "gitlab", "jenkins", "circle", "buildkite", "azure", "other", "none"]},
+   "git_context": {"type": "enum", "values": ["pull_request", "push", "scheduled", "manual", "other", "unknown"]}
+  },
   "run_started": {
+   "execution": {"type": "enum", "values": ["local", "container", "unknown"]},
+   "ci_system": {"type": "enum", "values": ["github", "gitlab", "jenkins", "circle", "buildkite", "azure", "other", "none"]},
+   "git_context": {"type": "enum", "values": ["pull_request", "push", "scheduled", "manual", "other", "unknown"]},
    "engine": {"type": "enum", "values": ["engine10"]}
   },
   "run_finished": {
+   "execution": {"type": "enum", "values": ["local", "container", "unknown"]},
+   "ci_system": {"type": "enum", "values": ["github", "gitlab", "jenkins", "circle", "buildkite", "azure", "other", "none"]},
+   "git_context": {"type": "enum", "values": ["pull_request", "push", "scheduled", "manual", "other", "unknown"]},
+   "evidence": {"type": "enum", "values": ["bound", "unavailable"]},
+   "github_label": {"type": "enum", "values": ["safe", "needs", "ready"]},
+   "label_upsert": {"type": "enum", "values": ["ok", "failed"]},
+   "pr_label": {"type": "enum", "values": ["applied", "unchanged", "read_failed", "edit_failed"]},
+   "issue_label": {"type": "enum", "values": ["applied", "unchanged", "read_failed", "edit_failed"]},
+   "checks_passed": {"type": "int", "min": 0, "max": 999999999},
+   "checks_failed": {"type": "int", "min": 0, "max": 999999999},
+   "checks_other": {"type": "int", "min": 0, "max": 999999999},
+   "session_count": {"type": "int", "min": 0, "max": 999999999},
+   "failure_stage": {"type": "enum", "values": ["intake", "plan", "wall", "implement", "prove", "verify", "fix", "commit", "seal", "pr", "deep", "unknown"]},
+   "failure_kind": {"type": "enum", "values": ["check", "policy", "budget", "provider", "conflict", "interrupted", "other", "unknown", "none"]},
+   "stack": {"type": "enum", "values": ["node", "python", "go", "rust", "jvm", "dotnet", "ruby", "php", "mixed", "other", "unknown"]},
    "engine": {"type": "enum", "values": ["engine10"]},
    "verdict": {"type": "enum", "values": ["VERIFIED", "NOT_PROVEN", "ALREADY_SATISFIED", "SPEC_CONFLICT", "FAILED", "INTERRUPTED", "BLOCKED"]},
    "duration_s": {"type": "int", "min": 0, "max": 31536000},
    "fix_rounds": {"type": "int", "min": 0, "max": 1000},
    "exit_code": {"type": "int", "min": 0, "max": 255},
-   "provider": {"type": "enum", "values": ["claude", "opencode", "other", "unknown"]},
+   "provider": {"type": "enum", "values": ["claude", "opencode", "codex", "gemini", "loki", "other", "unknown"]},
    "model_tier": {"type": "enum", "values": ["fast", "balanced", "deep", "mixed", "unknown"]},
    "lang_bucket": {"type": "enum", "values": ["python", "javascript", "typescript", "go", "rust", "java", "ruby", "php", "csharp", "c_cpp", "shell", "other"]},
    "repo_size_bucket": {"type": "enum", "values": ["xs", "s", "m", "l", "xl"]},

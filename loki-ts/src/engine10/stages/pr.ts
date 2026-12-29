@@ -15,6 +15,7 @@ import { aiMarkerLine, closedFindingRows, sinceSection, draftReason, faultSectio
 import { displayFactsOf, displayLabel, fourLines, labelOf, leftLine, noLocalPaths, quoteSafe, readMergeState, RESULT_BEGIN, runResultOf, withResultBlock, type ItemAdvice, type LastCheck, type RunResult } from "../hold_labels.ts"; import { findingKey, openFindings } from "../../util/label_gate.ts"; import { endOfRunAdvice } from "../../features/opus_consult.ts";
 import { specPrLine } from "../../util/spec_file.ts";
 import { REPO_ROOT } from "../../util/paths.ts";
+import { noteLabelResult, type LabelResult } from "../../util/funnel.ts";
 import { mergeHoldNote, mergeLine, mergeState, type PrScope, prScope, prScopeLine, prTargetRef, writeMergeFact } from "../../util/base_guard.ts";
 import { diffAgainstBase, safeGit } from "../../util/safe_git.ts"; import { collapseNotProven, pushErrLine, taskTitle } from "../../util/term_width.ts"; import { readConcerns, readJudgedSize } from "../sizing.ts";
 import { branchHeadProblem, parseSliceHead, receiptNumbers, stackBase, stackSection } from "../../util/run_outputs.ts"; import { publishFallback } from "../../util/engine_origin.ts"; import { ghHost, GITHUB, pageRe, tokenVars } from "../../util/code_host.ts";
@@ -388,14 +389,16 @@ export function applyLokiLabel(a: { label: string; url: string; runDir: string; 
   const repo = m[1]!, want = lokiLabelFor(a.label), others: string[] = [...Object.values(PR_LABELS).filter((l) => l !== want).map((l) => l.name), ...OLD_LABELS];
   const arg = (n: string): string => (n.includes(",") ? `"${n}"` : n); // gh reads --add-label and --remove-label as a comma list
   const gh = (args: string[]): string | null => { try { const r = spawnSync("gh", args, { env: a.env, encoding: "utf8", timeout: a.timeoutMs, killSignal: "SIGKILL" }); return r.status === 0 ? r.stdout ?? "" : null; } catch { return null; } };
-  const put = (kind: "pr" | "issue", n: string): boolean => {
-    const have = gh(["api", `repos/${repo}/issues/${n}/labels`, "--jq", ".[].name"])?.split("\n"); if (!have) return false;
-    const drops = others.filter((l) => have.includes(l)); if (have.includes(want.name) && !drops.length) return true;
-    return gh([kind, "edit", n, "--repo", repo, "--add-label", arg(want.name), ...drops.flatMap((l) => ["--remove-label", arg(l)])]) !== null;
+  const put = (kind: "pr" | "issue", n: string): LabelResult => {
+    const have = gh(["api", `repos/${repo}/issues/${n}/labels`, "--jq", ".[].name"])?.split("\n"); if (!have) return "read_failed";
+    const drops = others.filter((l) => have.includes(l)); if (have.includes(want.name) && !drops.length) return "unchanged";
+    return gh([kind, "edit", n, "--repo", repo, "--add-label", arg(want.name), ...drops.flatMap((l) => ["--remove-label", arg(l)])]) !== null ? "applied" : "edit_failed";
   };
-  gh(["label", "create", want.name, "--repo", repo, "--color", want.color, "--description", want.description, "--force"]);
+  const upsert = gh(["label", "create", want.name, "--repo", repo, "--color", want.color, "--description", want.description, "--force"]) !== null;
   let issue: string | null = null; try { const i = JSON.parse(readFileSync(join(a.runDir, "issue.json"), "utf8")) as { repo?: unknown; number?: unknown }; if (i.repo === repo && Number.isInteger(i.number)) issue = String(i.number); } catch { /* a text goal has no issue */ }
-  const missed = [...(put("pr", m[2]!) ? [] : ["the pull request"]), ...(issue === null || put("issue", issue) ? [] : ["the issue"])];
+  const pr = put("pr", m[2]!), linked = issue === null ? undefined : put("issue", issue);
+  noteLabelResult(a.runDir, labelOf(a.label).github, upsert, pr, linked);
+  const missed = [...(pr.endsWith("_failed") ? ["the pull request"] : []), ...(linked?.endsWith("_failed") ? ["the issue"] : [])];
   return missed.length ? `label "${want.name}" not set on ${missed.join(" and ")}` : null;
 }
 export { readingInputs } from "../pr_body.ts";

@@ -2512,21 +2512,15 @@ cmd_dashboard_help() {
 
 # Welcome opener (the "magic opener"). Shows a branded welcome page in the
 # browser, or a terminal welcome when no browser is available (headless,
-# Docker, CI). Analytics are OPT-IN and OFF by default: unless the user has
-# opted in via the unified gate (loki_collection_enabled), the page is loaded
-# with ?telemetry=off so its form is inert and no analytics are ever sent.
+# Docker, CI). The browser form can only post to the default service. Never
+# pass an endpoint, key or local installation id to the browser.
 WELCOME_MARKER="${HOME}/.loki/.welcomed"
 
-# _loki_welcome_analytics_on: true only when the unified opt-in gate is on.
-# Falls back to "off" (no analytics) if the gate function is unavailable, which
-# keeps a default install from ever phoning home.
 _loki_welcome_analytics_on() {
     [ "${LOKI_AIRGAP:-}" = "true" ] && return 1
-    if type loki_collection_enabled &>/dev/null; then
-        loki_collection_enabled && return 0
-        return 1
-    fi
-    return 1
+    [ "${LOKI_TELEMETRY_DEBUG:-}" = "1" ] && return 1
+    [ -z "${LOKI_TELEMETRY_ENDPOINT:-}" ] || return 1
+    declare -F loki_collection_enabled >/dev/null && loki_collection_enabled
 }
 
 cmd_welcome_terminal() {
@@ -2548,10 +2542,10 @@ cmd_welcome_terminal() {
     # One-time line (this welcome screen shows once, via the WELCOME_MARKER),
     # shown only when the person turned usage reports on. Turn off: loki telemetry off.
     if _loki_welcome_analytics_on; then
-        echo -e "  ${DIM}Anonymous diagnostics on (os/arch/version/error type only -- never${NC}"
-        echo -e "  ${DIM}code, prompts, or paths). Off: loki telemetry off  -  docs/PRIVACY.md${NC}"
+        echo -e "  ${DIM}Usage diagnostics on. See docs/PRIVACY.md for the fields sent.${NC}"
+        echo -e "  ${DIM}Turn off with loki telemetry off. This terminal has no profile form.${NC}"
         echo ""
-    elif [ -n "${LOKI_TELEMETRY_DISABLED:-}" ] || [ -n "${DO_NOT_TRACK:-}" ]; then
+    elif [ "${LOKI_TELEMETRY_DISABLED:-}" = "true" ] || [ "${DO_NOT_TRACK:-}" = "1" ]; then
         # Off-by-default means silence otherwise (nothing to disclose), but an
         # EXPLICIT opt-out via env var deserves a confirmation that it took
         # effect, distinct from the default off state nobody asked about.
@@ -2566,16 +2560,10 @@ cmd_welcome() {
 
     local welcome_file="${SKILL_DIR}/assets/welcome/welcome.html"
 
-    # Build the file URL with params: version, opt-in state, and the existing
-    # anonymous telemetry distinct-id (so browser + install share one id).
-    # Analytics are OFF by default: pass telemetry=off (inert form) UNLESS the
-    # user has opted in via the unified gate.
-    local q="v=${ver}"
-    if _loki_welcome_analytics_on; then
-        local idfile="${HOME}/.loki-telemetry-id"
-        [ -f "$idfile" ] && q="${q}&did=$(cat "$idfile" 2>/dev/null | tr -d '[:space:]')"
-    else
-        q="${q}&telemetry=off"
+    local q="telemetry=off"
+    if [[ "$ver" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]]; then
+        q="v=${ver}&telemetry=off"
+        if _loki_welcome_analytics_on; then q="v=${ver}&telemetry=on"; fi
     fi
 
     # Headless / Docker / CI / tests / no-browser: print the terminal welcome.
@@ -11570,17 +11558,7 @@ cmd_telemetry() {
             ;;
 
         analytics)
-            # Opt-in gate for build-outcome analytics (telemetry.sh
-            # _loki_analytics_enabled). That gate reads ANALYTICS_ENABLED=true from
-            # ~/.loki/config, and until now NOTHING in this repo ever wrote that
-            # key -- docs/PRIVACY.md told users to hand-edit the file. So the
-            # first-run funnel (first_start_attempted / first_run_blocked /
-            # run_finished) could not fire for anyone, and drop-off was
-            # structurally unmeasurable.
-            #
-            # Stays STRICTLY OPT-IN and default OFF: this only gives the existing
-            # consent a way to be expressed. Same filter-then-append shape as
-            # start|on above, so it is idempotent and never clobbers other keys.
+            # The saved choice and the effective sender state can differ.
             local global_config="${HOME}/.loki/config"
             local _an_action="${1:-status}"
             case "$_an_action" in
@@ -11591,10 +11569,11 @@ cmd_telemetry() {
                         mv "${global_config}.tmp" "$global_config"
                     fi
                     echo "ANALYTICS_ENABLED=true" >> "$global_config"
-                    echo -e "${BOLD}Build analytics enabled${NC}"
+                    echo -e "${BOLD}Build analytics preference saved${NC}"
                     echo ""
                     echo "  Opt-in saved to: $global_config"
-                    echo "  Only already-computed scalars are sent -- never code, spec text, or paths."
+                    echo "  Reports command exits, run outcomes, stack and CI categories, check counts and Loki label results."
+                    echo "  No arguments, code, raw errors, private label names or paths are sent."
                     echo "  Requires telemetry to be on as well (loki telemetry status)."
                     echo "  Run 'loki telemetry analytics off' to opt back out."
                     ;;
@@ -11603,24 +11582,24 @@ cmd_telemetry() {
                         grep -v "^ANALYTICS_ENABLED=" "$global_config" > "${global_config}.tmp" 2>/dev/null || true
                         mv "${global_config}.tmp" "$global_config"
                     fi
-                    echo -e "${BOLD}Build analytics disabled${NC}"
+                    echo -e "${BOLD}Build analytics preference cleared${NC}"
                     echo ""
                     echo "  ANALYTICS_ENABLED removed from: $global_config"
-                    echo "  Nothing build-related is sent. This is the default state."
                     ;;
-                status)
-                    if [ -f "$global_config" ] && grep -q "^ANALYTICS_ENABLED=true" "$global_config" 2>/dev/null; then
-                        echo -e "  Build analytics: ${GREEN}enabled${NC} (you opted in; opt out with: loki telemetry analytics off)"
-                    else
-                        echo -e "  Build analytics: ${YELLOW}off${NC} (the default; opt in with: loki telemetry analytics on)"
-                    fi
-                    ;;
+                status) ;;
                 *)
                     echo -e "${RED}Unknown analytics action: $_an_action${NC}"
                     echo "Usage: loki telemetry analytics on|off|status"
                     return 1
                     ;;
             esac
+            if ! declare -f _loki_analytics_enabled >/dev/null || ! _loki_analytics_enabled; then
+                echo "  Build analytics are off for this process."
+            elif [ "${LOKI_TELEMETRY_DEBUG:-}" = 1 ]; then
+                echo "  Build analytics are in debug mode. Only event and property names are logged locally."
+            else
+                echo "  Build analytics are enabled for this process. Set LOKI_ANALYTICS=off to override saved or inherited settings."
+            fi
             ;;
 
         show)
@@ -11671,7 +11650,7 @@ for ev, props in s["events"].items():
             echo "  start               Alias for 'on' (persistent opt-in across all sessions)"
             echo "  stop                Alias for 'off' (persistent opt-out across all sessions)"
             echo "  analytics on|off|status"
-            echo "                      Opt in/out of build-outcome analytics (off by default)"
+            echo "                      Opt in/out of command and run outcomes (off by default)"
             echo "  show                Print the telemetry schema and the last debug-recorded events"
             echo "                      (LOKI_TELEMETRY_DEBUG=1 prints event keys instead of sending)"
             echo ""

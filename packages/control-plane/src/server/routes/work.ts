@@ -442,22 +442,29 @@ export const checkSay = (c: PrChecks): string => {
   const name = names.length > 1 ? `${first} and ${names.length - 1} more` : first;
   return c.red.length ? `A check is red: ${name}. Do not merge yet.` : `A check is still running: ${name}. Wait for it.`;
 };
-/** What the accuracy ledger kept of these pull requests; nothing on a store without its table, so the pages that read it still answer. */
-export const outcomeRows = (db: Db, urls: readonly string[]): (typeof prOutcomes.$inferSelect)[] =>
-  (hasTable(db.$client, "pr_outcomes") ? db.select().from(prOutcomes).where(inArray(prOutcomes.prUrl, [...urls])).all() : []);
-/** What the Hub knows of these pull requests: what it read last (pr_state), else what the accuracy ledger kept (pr_outcomes). One reading for the list and for Montrics,
- *  so a pull request is not merged in one and unread in the other. */
-export function prReads(db: Db, urls: readonly string[]): Map<string, PrRead> {
-  const out = new Map<string, PrRead>();
-  for (const part of chunk([...urls])) {
-    for (const x of db.select().from(prState).where(inArray(prState.prUrl, part)).all()) out.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, merged_at: x.mergedAt, checked_at: x.checkedAt });
-    for (const x of outcomeRows(db, part)) {
-      const have = out.get(x.prUrl);
-      if (have) have.merged_at ??= x.mergedAt;
-      else if (x.state) out.set(x.prUrl, { state: x.state, draft: null, merged_at: x.mergedAt, checked_at: x.checkedAt });
-    }
+/** The Work and Montrics pages read the same pull request states. Keep the underlying outcomes beside them
+ *  so a caller that also needs the review history does not read the ledger twice. Both queries use the same
+ *  URL set from the caller's scope, as one bound value for SQLite and the PostgreSQL adapter. */
+export function prSnapshot(db: Db, urls: readonly string[]) {
+  const prs = new Map<string, PrRead>();
+  const outcomes: (typeof prOutcomes.$inferSelect)[] = [];
+  if (!urls.length) return { prs, outcomes };
+  const selected = sql`(select value from json_each(${JSON.stringify(urls)}))`;
+  for (const x of db.select().from(prState).where(sql`${prState.prUrl} in ${selected}`).all()) {
+    prs.set(x.prUrl, { state: x.state, draft: x.draft === null ? null : x.draft === 1, merged_at: x.mergedAt, checked_at: x.checkedAt });
   }
-  return out;
+  // Older stores have no accuracy ledger. Explicit PR state wins, a missing merge date can come from either record.
+  if (hasTable(db.$client, "pr_outcomes")) for (const x of db.select().from(prOutcomes).where(sql`${prOutcomes.prUrl} in ${selected}`).all()) {
+    outcomes.push(x);
+    const have = prs.get(x.prUrl);
+    if (have) have.merged_at ??= x.mergedAt;
+    else if (x.state) prs.set(x.prUrl, { state: x.state, draft: null, merged_at: x.mergedAt, checked_at: x.checkedAt });
+  }
+  return { prs, outcomes };
+}
+
+export function prReads(db: Db, urls: readonly string[]): Map<string, PrRead> {
+  return prSnapshot(db, urls).prs;
 }
 /** Where a piece of work stands: its list, what it waits for, and what was read to say so. later: its queue item, when Loki comes back to it by itself. doing: the one word for a newest attempt that has not ended (doingOf). */
 export interface Stand { bucket: "needs" | "running" | "delivered" | "history"; waiting: Waiting | null; later: QueueEnd | null; queue: QueueEnd | null; ack: { by: string; at: string } | null; app: AppRef | null; distrusted: boolean; answered: boolean; doing: Doing | null }

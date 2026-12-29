@@ -281,6 +281,80 @@ for _ in $(seq 200); do [ "$(grep -c "^$U/asked .*posthog" "$U/calls")" -ge 2 ] 
 [ "$(grep -c "^$U/asked .*posthog" "$U/calls")" -ge 2 ] && [ "$(grep -c 'because you turned them on' "$U/asked.err")" = 1 ] && ok "U3 after loki telemetry on, reports are sent and one line says so, once" || bad "U3 calls $(grep -c "^$U/asked" "$U/calls"), said $(grep -c 'because you turned them on' "$U/asked.err") times: $(head -c 300 "$U/asked.err")"
 
 
+# Capture the real launcher's URL in place of a browser. Exercise the bundled
+# page in a JS context without a network stack, including the click handler.
+echo "TEST: the optional welcome profile requires a local opt-in and a click"
+W="$T/welcome"; mkdir -p "$W/.loki"
+printf 'example-local-only-id\n' > "$W/.loki-telemetry-id"
+welcome_url() {
+    local name="$1"; shift
+    (cd "$W" && env -i HOME="$W" TMPDIR="$W" PATH="$U/bin:$PATH" SKILL_DIR="$ROOT" CI=true LOKI_NO_UPDATE_CHECK=1 LOKI_NO_COMPLETIONS=1 \
+        LOKI_CONTROL=0 __LOKI_BROWSER_OPEN_SH_LOADED=1 "$@" bash -c '
+        loki_open_url() { printf "%s" "$1" > "$HOME/$capture"; }
+        capture="$1"; source "$SKILL_DIR/autonomy/loki" welcome
+    ' _ "$name" >"$W/$name.log" 2>&1 </dev/null) || bad "W1 welcome launcher failed for $name"
+}
+welcome_url plain
+welcome_url opted LOKI_TELEMETRY=on
+welcome_url disabled LOKI_TELEMETRY=on DO_NOT_TRACK=1
+welcome_url forcedoff LOKI_TELEMETRY=on LOKI_TELEMETRY_DISABLED=true
+welcome_url debug LOKI_TELEMETRY=on LOKI_TELEMETRY_DEBUG=1
+welcome_url custom LOKI_TELEMETRY=on LOKI_TELEMETRY_ENDPOINT=https://example.invalid/private
+welcome_url airgap LOKI_TELEMETRY=on LOKI_AIRGAP=true
+printf 'TELEMETRY_DISABLED=true\n' > "$W/.loki/config"
+welcome_url revoked LOKI_TELEMETRY=on
+if node - "$ROOT" "$W" <<'WELCOME'
+const fs = require("node:fs"), vm = require("node:vm"), assert = require("node:assert/strict");
+const [root, dir] = process.argv.slice(2);
+const read = path => fs.readFileSync(path, "utf8").trim();
+const file = root + "/assets/welcome/welcome.html", html = read(file);
+const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+assert(!/<(?:link|script|img)\b[^>]*\b(?:src|href)=/i.test(html));
+assert(/id="formCard"[^>]* hidden/.test(html));
+function openPage(search, protocol = "file:") {
+  const calls = [], el = {};
+  for (const id of ["ver","formCard","submitBtn","disabledNote","thanks","role","company","sendError"]) {
+    el[id] = {hidden: true, options: [{value: ""}], selectedIndex: 0, classList: {add() {}},
+      addEventListener(type, fn) { this[type] = fn; }};
+  }
+  vm.runInNewContext(script, {
+    window: {location: {search, protocol}, crypto: {randomUUID: () => "fresh-submission-id"}},
+    document: {getElementById: id => el[id], querySelectorAll: () => []},
+    fetch: (url, options) => { calls.push({url, options}); return Promise.resolve({ok:true}); }
+  });
+  assert.equal(calls.length, 0);
+  return {el, calls};
+}
+const base = "file://" + file + "?v=" + read(root + "/VERSION") + "&telemetry=";
+const enabled = read(dir + "/opted");
+assert.equal(enabled, base + "on");
+const query = new URL(enabled).search;
+for (const name of ["plain","disabled","forcedoff","debug","custom","airgap","revoked"]) {
+  assert.equal(read(dir + "/" + name), base + "off", name);
+}
+for (const search of ["", new URL(base + "off").search, query + "&did=private", query + "&key=private",
+                      query + "&telemetry=off", "?v=private&telemetry=on"]) {
+  const {el} = openPage(search);
+  assert(el.formCard.hidden && !el.submitBtn.click);
+}
+assert(!openPage(query, "https:").el.submitBtn.click);
+const {el, calls} = openPage(query);
+assert(!el.formCard.hidden);
+el.submitBtn.click();
+assert.equal(calls.length, 1);
+const {url, options} = calls[0], body = JSON.parse(options.body);
+assert.equal(url, "https://us.i.posthog.com/capture/");
+assert.equal(options.redirect, "error");
+assert.equal(options.credentials, "omit");
+assert.equal(options.referrerPolicy, "no-referrer");
+assert.equal(body.distinct_id, "fresh-submission-id");
+assert.equal(body.event, "welcome_profile");
+assert.deepEqual(body.properties, {role:"unspecified", company_size:"unspecified", tools:[], source:"welcome_opener",
+  loki_version:read(root + "/VERSION"), $geoip_disable:true});
+WELCOME
+then ok "W1 welcome only submits to the default service after opt-in and a click, without an installation ID"
+else bad "W1 welcome launcher, consent or destination"; fi
+
 # Air gap: with LOKI_AIRGAP=true nothing leaves, even with reports and analytics both turned on. Each leg has its control without air gap, so a leg that
 # never sends cannot pass. A crash report is still written on the machine. first_verified: a VERIFIED run marks it, ALREADY_SATISFIED never does.
 # Plants (each restored): the air gap line dropped from loki_telemetry (G1), from analyticsOn (G2), from _loki_welcome_analytics_on (G3); the air gap
@@ -307,12 +381,217 @@ ls "$G/repo/.loki/crash/"*.json >/dev/null 2>&1 && [ ! -s "$G/send-true/calls" ]
 g_tel() { genv "$1" "$2" bash "$ROOT/bin/loki" doctor --airgap 2>/dev/null </dev/null | grep -c 'optional  telemetry  *\[on\]'; }
 [ "$(g_tel send-false false)" = 1 ] && [ "$(g_tel send-true true)" = 0 ] && ok "G6 loki doctor --airgap says reports are off under air gap" || bad "G6 the audit's telemetry state is wrong"
 
-for v in VERIFIED ALREADY_SATISFIED; do
-    ghome "first-$v"; mkdir -p "$G/repo-$v/.loki/runs/r1"; printf '{"verdict":"%s"}' "$v" > "$G/repo-$v/.loki/runs/r1/receipt.json"
-    genv "first-$v" false bun -e 'const f = await import(process.argv[1] + "/loki-ts/src/util/funnel.ts"); await f.funnelAfterRun(0, process.argv[2]);' "$ROOT" "$G/repo-$v" >/dev/null 2>&1
-    for _ in $(seq 200); do grep -q activation_first_run_finished "$G/first-$v/calls" && break; sleep 0.05; done; sleep 1
+# The local curl recorder sees the outgoing JSON, after the shell and Python filters.
+# Set the two consents independently with the installed CLI route. Never inherit a runner's
+# analytics configuration or use a real destination, credential, container or provider.
+report_env() {
+    local h="$G/first-$1"; shift
+    env -i HOME="$h" TMPDIR="$T" PATH="$G/bin:$PATH" LOKI_NO_COMPLETIONS=1 LOKI_NO_UPDATE_CHECK=1 LOKI_CONTROL=0 LOKI_NO_BROWSER=1 \
+        LOKI_TELEMETRY_ENDPOINT=http://127.0.0.1:1 LOKI_IN_CONTAINER=1 CI=true GITHUB_ACTIONS=true GITHUB_EVENT_NAME=pull_request \
+        GITHUB_REPOSITORY=private-canary/repository GITHUB_REF=refs/heads/private-canary GITHUB_WORKFLOW=private-canary \
+        GITHUB_ACTOR=private-canary GITHUB_TOKEN=private-canary DOCKER_HOST=private-canary "$@"
+}
+report_setting() {
+    local mode="$1"; shift
+    report_env "$mode" LOKI_AIRGAP=true bash "$ROOT/bin/loki" telemetry "$@" >>"$G/$mode-setup.log" 2>&1 </dev/null \
+        || bad "G7 CLI telemetry setup for $mode"
+}
+# Give the label adapter only this stand-in executable on PATH. A missing
+# stand-in cannot fall through to an installed gh.
+mkdir -p "$G/label-bin"
+cat > "$G/label-bin/gh" <<'LABEL_GH'
+#!/bin/sh
+printf '%s %s\n' "$1" "$2" >> "$HOME/label-actions"
+case "$1 $2" in
+    "label create") [ "$LABEL_CASE" != FAILED ] ;;
+    "api repos/private-canary/project/issues/8/labels")
+        [ "$LABEL_CASE" != FAILED ] || exit 1
+        echo 'private-canary' ;;
+    "api repos/private-canary/project/issues/7/labels") echo 'loki: checks passed, please review' ;;
+    "pr edit") exit 0 ;;
+    "issue edit") exit 1 ;;
+    *) exit 2 ;;
+esac
+LABEL_GH
+chmod 700 "$G/label-bin/gh"
+ghome first-status
+(cd "$G/repo" && report_env status bun "$ROOT/loki-ts/dist/loki.js" status --compare private-canary missing --json >"$G/status.log" 2>&1)
+[ "$?" = 1 ] && grep -q '"incomplete"' "$G/status.log" || bad "G7 built status failed to classify missing runs"
+ghome first-pref
+report_env pref LOKI_ANALYTICS=off bash "$ROOT/bin/loki" telemetry analytics status 2>/dev/null | grep -q 'off for this process' \
+    && report_env pref LOKI_TELEMETRY_DEBUG=1 bash "$ROOT/bin/loki" telemetry analytics status 2>/dev/null | grep -q 'debug mode' \
+    && ok "G7 analytics status follows opt-out and debug overrides" || bad "G7 analytics status ignores overrides"
+printf 'TELEMETRY_ENABLED=true-invalid\nANALYTICS_ENABLED=true\n' > "$G/first-pref/.loki/config"
+report_env pref bash -c '. "$1/autonomy/telemetry.sh"; ! _loki_telemetry_enabled' _ "$ROOT" \
+    && ok "G7 malformed opt-in stays off" || bad "G7 malformed opt-in accepted"
+for v in usage_only analytics_only opt_out gap debug VERIFIED ALREADY_SATISFIED SPEC_CONFLICT changed unsealed refused disabled dry FAILED; do
+    ghome "first-$v"; mkdir -p "$G/repo-$v/.loki/runs/"{r1,z9}
+    case "$v" in
+        usage_only|analytics_only|FAILED)
+            : > "$G/first-$v/.loki/config"
+            [ "$v" = analytics_only ] || report_setting "$v" on
+            [ "$v" = usage_only ] || report_setting "$v" analytics on
+            ;;
+    esac
+    if [ "$v" = FAILED ]; then
+        (cd "$G/repo-$v" && git init -q && printf '{"name":"private-canary"}\n' > package.json &&
+            git add -- package.json && git -c user.name=t -c user.email=t@example.invalid commit -qm seed &&
+            printf 'module private-canary\n' > go.mod) || bad "G7 tracked Node project setup"
+    fi
+    report_env "$v" bun -e '
+      const [root, cwd, mode] = process.argv.slice(1);
+      const f = await import(root + "/loki-ts/src/util/funnel.ts");
+      const { runEngine10 } = await import(root + "/loki-ts/src/engine10/cli.ts");
+      const { receiptSha256 } = await import(root + "/loki-ts/src/engine10/stages/seal.ts");
+      const verdict = ["ALREADY_SATISFIED", "SPEC_CONFLICT", "FAILED"].includes(mode) ? mode : "VERIFIED";
+      const calls = Bun.file(process.env.HOME+"/calls");
+      if (mode === "disabled") process.env.DO_NOT_TRACK = "1";
+      if (mode === "opt_out") process.env.LOKI_ANALYTICS = "off";
+      if (mode === "gap") process.env.LOKI_AIRGAP = "true";
+      if (mode === "debug") process.env.LOKI_TELEMETRY_DEBUG = "1";
+      const main = async () => {
+        if (mode === "refused") { f.noteRefusal("not_a_repo"); return 2; }
+        f.noteRunStarted(cwd, "r1");
+        if (mode === "VERIFIED") {
+          for (let i=0; i<150 && !(await calls.text()).includes("run_started"); i++) await Bun.sleep(40);
+          if (!(await calls.text()).includes("run_started")) throw Error("start was deferred until return");
+        }
+        if (mode === "FAILED") f.noteRunStop("r1", [{type:"stage.failed",stage:"verify",data:{error:"private-canary"}}], false, false);
+        for (const run_id of ["r1", "z9"]) {
+          const r = { run_id, verdict: run_id === "r1" ? verdict : "VERIFIED", time: { total_s: 7 } };
+          if (mode === "VERIFIED") { r.checks = [{result:"pass"}]; r.cost = {total_sessions:0}; }
+          if (["FAILED","unsealed","changed"].includes(mode)) {
+            r.checks = ["pass","pass","fail","not_run"].map(result => ({result, name:"private-canary", detail:"private-canary"}));
+            r.cost = {total_sessions: 3}; r.provider = "codex";
+            r.task = "private-canary";
+          }
+          const hash = receiptSha256(r);
+          if (run_id === "r1" && mode !== "unsealed") f.noteRunSealed(run_id, hash, verdict);
+          if (mode === "changed") r.time.total_s++;
+          await Bun.write(cwd+"/.loki/runs/"+run_id+"/receipt.json", JSON.stringify({...r, receipt_sha256: hash}));
+        }
+        if (["VERIFIED","FAILED","ALREADY_SATISFIED"].includes(mode)) {
+          const {applyLokiLabel} = await import(root + "/loki-ts/src/engine10/stages/pr.ts");
+          const runDir = cwd+"/.loki/runs/r1";
+          if (mode !== "ALREADY_SATISFIED")
+            await Bun.write(runDir+"/issue.json", JSON.stringify({repo:"private-canary/project",number:7}));
+          const env = {PATH:process.env.HOME+"/../label-bin", HOME:process.env.HOME, LABEL_CASE:mode};
+          const miss = applyLokiLabel({label:verdict, url:"https://github.com/private-canary/project/pull/8",runDir,env,timeoutMs:3000});
+          if ((mode === "FAILED") !== !!miss) throw Error("label result changed");
+        }
+        return mode === "SPEC_CONFLICT" ? 4 : mode === "FAILED" ? 1 : 0;
+      };
+      const rc = await runEngine10(mode === "dry" ? ["--dry-run", "task"] : ["task"], async () => ({main}));
+      if (rc !== (mode === "refused" ? 2 : mode === "SPEC_CONFLICT" ? 4 : mode === "FAILED" ? 1 : 0)) throw Error("exit code changed");
+      if (["FAILED","usage_only","analytics_only","opt_out","disabled","gap","debug"].includes(mode))
+        await f.reportCommandEnd("private-canary", 7, 9);
+      if (mode === "VERIFIED") {
+        await f.reportCommandEnd("verify-pr", 256, 1);
+        await f.reportCommandEnd("verify-pr", 0, -1);
+        await f.reportCommandEnd("verify-pr", 0, 0);
+      }
+    ' "$ROOT" "$G/repo-$v" "$v" >"$G/$v.log" 2>&1 || bad "G5 run route failed for $v"
+    case "$v" in
+        refused) marker=first_run_blocked ;;
+        disabled|dry|usage_only|analytics_only|opt_out|gap|debug) continue ;;
+        VERIFIED) marker=activation_first_verified ;;
+        *) marker=activation_first_run_finished ;;
+    esac
+    for _ in $(seq 200); do grep -q "$marker" "$G/first-$v/calls" && break; sleep 0.05; done
 done
+grep -q '"verdict": "SPEC_CONFLICT"' "$G/first-SPEC_CONFLICT/calls" && ok "G5 exit 4 retains a sealed specification conflict" || bad "G5 lost a sealed conflict"
+grep -q '"verdict": "INTERRUPTED"' "$G/first-changed/calls" && grep -q '"verdict": "INTERRUPTED"' "$G/first-unsealed/calls" \
+    && ! grep -q first_verified "$G/first-changed/calls" "$G/first-unsealed/calls" \
+    && ok "G5 a changed or stale receipt cannot earn first_verified" || bad "G5 stale or changed receipt credited"
+grep -q first_run_blocked "$G/first-refused/calls" && ! grep -Eq 'run_started|run_finished' "$G/first-refused/calls" \
+    && [ ! -s "$G/first-disabled/calls" ] && [ ! -s "$G/first-dry/calls" ] \
+    && ok "G5 refusal is not a start and disabled or dry runs stay silent" || bad "G5 unexpected run events"
 [ "$(grep -c '"event": "activation_first_verified"' "$G/first-VERIFIED/calls")" = 1 ] && grep -q activation_first_run_finished "$G/first-ALREADY_SATISFIED/calls" && ! grep -q 'first_verified' "$G/first-ALREADY_SATISFIED/calls" \
     && ok "G5 a VERIFIED run marks first_verified once and ALREADY_SATISFIED never" || bad "G5 VERIFIED $(grep -c activation_first_verified "$G/first-VERIFIED/calls") ALREADY_SATISFIED $(grep -c first_verified "$G/first-ALREADY_SATISFIED/calls")"
+
+# Debug exercises the filter and prints property names only. Run one command in
+# the foreground too, so a missing sender cannot pass as a successful dry run.
+report_env debug LOKI_TELEMETRY_DEBUG=1 bash -c '. "$1/autonomy/telemetry.sh"; loki_emit_run_finished FAILED checks_failed=2 stack=private-canary' _ "$ROOT" 2>"$G/debug.keys" \
+    || bad "G7 debug sender"
+if python3 -I - "$G" "$ROOT" <<'REPORTS'
+import json, pathlib, subprocess, sys, time
+base, root = map(pathlib.Path, sys.argv[1:])
+def events(mode):
+    text = (base / ("first-" + mode) / "calls").read_text()
+    assert "private-canary" not in text and str(base) not in text, "private field reached the recorder"
+    return [json.loads(line.split(" -d ", 1)[1]) for line in text.splitlines()]
+def run_event(mode, name="run_finished"):
+    until = time.monotonic() + 5
+    while True:
+        rows = [r["properties"] for r in events(mode) if r["event"] == name]
+        if rows or time.monotonic() >= until: break
+        time.sleep(.05)
+    assert len(rows) == 1, (mode, name, len(rows))
+    return rows[0]
+def expect(row, **fields):
+    for key, expected in fields.items():
+        assert key in row and type(row[key]) is type(expected) and row[key] == expected, key
+for mode in ["usage_only","analytics_only","opt_out","gap","debug","disabled","dry"]:
+    assert events(mode) == [], mode
+assert not list((base / "first-debug" / ".loki").glob("funnel-activation-*"))
+keys = (base / "debug.keys").read_text()
+assert "run_finished:" in keys and "checks_failed" in keys and "private-canary" not in keys and "checks_failed=" not in keys
+start, end = run_event("FAILED", "run_started"), run_event("FAILED")
+for row in [start, end]:
+    expect(row, execution="container", ci_system="github", git_context="pull_request", traffic="ci")
+    assert row["$geoip_disable"] is True
+counts = {"checks_passed", "checks_failed", "checks_other", "session_count"}
+assert not (counts | {"failure_kind","failure_stage","stack","evidence"}) & start.keys()
+expect(end, evidence="bound", provider="codex", verdict="FAILED", failure_stage="verify", failure_kind="check",
+       checks_passed=2, checks_failed=1, checks_other=1, session_count=3, stack="node",
+       github_label="needs", label_upsert="failed", pr_label="read_failed", issue_label="edit_failed")
+status = run_event("status","command_finished")
+expect(status, command="status", exit_code=1, execution="container", ci_system="github", git_context="pull_request")
+assert type(status["duration_s"]) is int and status["duration_s"] >= 0
+assert [r["event"] for r in events("status")] == ["command_finished"]
+expect(run_event("FAILED","command_finished"), command="other", exit_code=7, duration_s=9,
+       execution="container", ci_system="github", git_context="pull_request")
+expect(run_event("SPEC_CONFLICT"), failure_kind="conflict")
+expect(run_event("VERIFIED"), failure_kind="none", checks_passed=1, checks_failed=0, checks_other=0, session_count=0,
+       github_label="safe", label_upsert="ok", pr_label="applied", issue_label="unchanged")
+assert "issue_label" not in run_event("ALREADY_SATISFIED")
+for mode, edit in [("VERIFIED","pr edit"),("FAILED","issue edit")]:
+    actions = (base / ("first-" + mode) / "label-actions").read_text().splitlines()
+    assert [s for s in actions if s.endswith(" edit")] == [edit], mode
+expect(run_event("VERIFIED","command_finished"), command="verify-pr", exit_code=0, duration_s=0)
+for mode in ["changed","unsealed"]:
+    row = run_event(mode)
+    expect(row, evidence="unavailable", failure_kind="unknown", failure_stage="unknown")
+    assert not counts & row.keys(), mode
+# Exercise the final schema directly too. A sender must not be able to smuggle
+# arbitrary strings, negative counts or fractional quantities into these fields.
+bad = ["checks_failed=-1","checks_other=1.5","session_count=1000000000"]
+bad.extend(k+"=private-canary" for k in ["execution","ci_system","git_context","failure_kind","failure_stage","evidence","stack",
+                                      "github_label","label_upsert","pr_label","issue_label"])
+payload = subprocess.check_output([sys.executable, "-I", str(root/"autonomy/lib/proof-analytics-props.py"),
+    "--payload","run_finished","test-id","test-ingest","checks_passed=0",*bad])
+props = json.loads(payload)["properties"]
+expect(props, checks_passed=0)
+assert not {s.split("=")[0] for s in bad} & props.keys()
+# Use synthetic environments so the runner hosting this test cannot pick its own classification.
+for expected, env in [
+    ("local none unknown", {"LOKI_IN_CONTAINER":"0"}),
+    ("unknown other unknown", {"LOKI_IN_CONTAINER":"private-canary","CI":"true"}),
+    ("container github other", {"KUBERNETES_SERVICE_HOST":"private-canary","GITHUB_EVENT_NAME":"private-canary"}),
+    ("local github other", {"GITHUB_EVENT_NAME":"issues","GITHUB_EVENT_PATH":"private-canary"}),
+    ("local github push", {"GITHUB_EVENT_NAME":"push"}),
+    ("local gitlab scheduled", {"CI_PIPELINE_SOURCE":"schedule"}),
+    ("local jenkins pull_request", {"JENKINS_URL":"private-canary","CHANGE_ID":"4711"}),
+    ("local circle pull_request", {"CIRCLECI":"true","CIRCLE_PULL_REQUEST":"private-canary"}),
+    ("local buildkite manual", {"BUILDKITE":"true","BUILDKITE_PULL_REQUEST":"false","BUILDKITE_SOURCE":"ui"}),
+    ("local azure manual", {"TF_BUILD":"True","BUILD_REASON":"Manual"}),
+]:
+    if "KUBERNETES_SERVICE_HOST" not in env: env.setdefault("LOKI_IN_CONTAINER","0")
+    got = subprocess.check_output(["bash", "-c", '. "$1"; ci=$(_loki_ci_system); echo "$(_loki_execution linux) $ci $(_loki_git_context "$ci")"',
+        "_", str(root/"autonomy/telemetry.sh")], env=env, text=True)
+    assert got.strip() == expected, expected
+REPORTS
+then ok "G7 run context and verified counts require both consents and omit private text and unavailable measures"
+else bad "G7 consent, context, filtered evidence or debug output"; fi
 
 finish

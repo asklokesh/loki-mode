@@ -20,7 +20,7 @@ import sys
 
 SCHEMA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "telemetry-schema.json")
 _SEMVER = re.compile(r"^\d{1,6}\.\d{1,6}\.\d{1,6}(-[0-9A-Za-z.]{1,24})?$")
-_INT = re.compile(r"^-?\d{1,12}$")
+_INT = re.compile(r"-?[0-9]{1,12}")
 
 
 def load_schema(path=None):
@@ -48,7 +48,7 @@ def _coerce(spec, v):
             return False, None
         if isinstance(v, int):
             n = v
-        elif isinstance(v, str) and _INT.match(v):
+        elif isinstance(v, str) and _INT.fullmatch(v):
             n = int(v)
         else:
             return False, None

@@ -3,7 +3,7 @@
 import { CATEGORIES, categoryOf } from "../ship/change.ts";
 import { resolveClaudeModel } from "../util/claude_model.ts";
 import { chooseBuilder, kindAgrees, type KindMatch } from "./choose.ts";
-import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, STAY_DAYS } from "./defs.ts";
+import { CHANGE_PCT_MIN, DAY_MS, MEASURES, PCT_MIN, pieceAt, STAY_DAYS, sessionRows, unpricedSession } from "./defs.ts";
 import { ALL_CHANGES, costPerKept, KEPT_MIN, keptText, RESULT_SAY, type Result } from "./kept.ts";
 import type { Deploy, Facts, Figure, MeasureId, Period, Piece, Row, Scope, Whose } from "./types.ts";
 
@@ -117,7 +117,9 @@ export function costPerKeptText(f: Facts, s: Scope, p: Period): string {
 
 /** One number with the rows it counts. n === rowsOf(...).length always; a count never reads 0 where nothing was recorded at all. */
 export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Address): Figure {
-  const m = MEASURES[id], sf = scoped(f, s), rows = m.rows(sf, s, p), n = rows.length;
+  const m = MEASURES[id], sf = scoped(f, s);
+  const forPeriod = (period: Period): Row[] => id === "sessions" ? sessionRows(sf, period) : m.rows(sf, s, period);
+  const rows = forPeriod(p), n = rows.length;
   const base = { id, name: m.name, n, of: null as number | null, rows: address(id), change: null as string | null };
   if (f.pieces.length === 0 && f.deploys.length === 0 && id !== "person_acts" && id !== "opened_to_live") return { ...base, value: null, text: "Nothing recorded yet", note: "", unmeasured: m.unmeasured };
   const other = (x: MeasureId): Row[] => MEASURES[x].rows(sf, s, p);
@@ -186,7 +188,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
     }
     case "spent": {
       const cut = rows.filter((r) => r.result.toUpperCase().startsWith("TAMPERED")).length;
-      const unpriced = other("unpriced").length;
+      const unpriced = rows.filter(unpricedSession).length;
       value = moneyOf(rows);
       text = n === 0 ? "No sessions" : usdText(value);
       note = ["failed work included", unpriced ? `${unpriced} without a full price` : "", cut ? `the money of ${cut} edited ${plural(cut, "record")} left out` : ""].filter(Boolean).join("; ");
@@ -205,7 +207,7 @@ export function figure(id: MeasureId, f: Facts, s: Scope, p: Period, address: Ad
   }
   if (CHANGED.has(id) && !m.now) {
     const b = before(p);
-    base.change = changeText(n, m.rows(sf, s, b.prev).length, b.days);
+    base.change = changeText(n, forPeriod(b.prev).length, b.days);
   }
   return { ...base, value, text, note, unmeasured };
 }
@@ -217,9 +219,9 @@ const periodTitle = (f: Facts, p: Period): string => {
 };
 
 /** The one sentence at the top of the page, built only from the six figures. */
-export function sentence(f: Facts, s: Scope, p: Period): string {
+export function sentence(f: Facts, s: Scope, p: Period, figures: readonly Figure[] = []): string {
   if (f.pieces.length === 0 && f.deploys.length === 0) return "Nothing has been recorded yet, so there is nothing to count.";
-  const read = (id: MeasureId) => figure(id, f, s, p, () => "");
+  const read = (id: MeasureId) => figures.find((x) => x.id === id) ?? figure(id, f, s, p, () => "");
   const del = read("delivered"), wait = read("waiting"), nd = read("not_delivered");
   const title = periodTitle(f, p);
   if (del.n === 0 && nd.n === 0 && wait.n === 0) return `Nothing was delivered in ${title}, and nothing is waiting.`;

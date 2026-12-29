@@ -625,10 +625,11 @@ if (!["completion", "version", "internal"].includes(Bun.argv[2] ?? "")) { // bin
   const { takeHandedOver } = await import("./util/credential_env.ts"), lost = takeHandedOver(); // #955: what this process may not show in its environment comes over a pipe
   if (lost !== null) process.stderr.write(`loki: ${lost}\n`);
 }
+const argv = Bun.argv.slice(2), started = performance.now();
 let code = 0;
 try {
-  await followRun(Bun.argv.slice(2));
-  code = await dispatch(Bun.argv.slice(2));
+  await followRun(argv);
+  code = await dispatch(argv);
 } catch (e) {
   const gone = e as { code?: string; message?: string } | null; // a part of this build removed under a running command: not a crash
   if (gone?.code === "ERR_MODULE_NOT_FOUND" && gone.message?.includes(`${import.meta.dir}/`)) {
@@ -637,5 +638,15 @@ try {
   }
   if (!outputGone(e)) process.exit(endPlainly(e));
   endQuietly();
+}
+// Only completed public commands. The engine has its own attempt and receipt
+// events. Never forward positional input, flags or internal helper calls.
+const verb = argv[0] ?? "";
+if (["status", "doctor", "verify", "verify-pr", "proof", "receipt", "deploy", "control", "dashboard", "review", "report",
+     "metrics", "stats", "provider", "memory", "onboard", "pause", "rollback", "wiki"].includes(verb) &&
+    !argv.some(a => a === "--help" || a === "-h" || a === "--dry-run")) {
+  const seconds = Math.floor((performance.now() - started) / 1000);
+  try { await (await import("./util/funnel.ts")).reportCommandEnd(verb, code, seconds); }
+  catch { /* a missing optional reporter cannot change the command status */ }
 }
 process.exit(code);

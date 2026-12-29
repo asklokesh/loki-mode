@@ -781,7 +781,7 @@ mres="$(HOME="$MH" TMPDIR="$MH" bun --no-env-file "$ROOT/tests/min/fixtures/meas
 rm -rf "$MH"
 while IFS= read -r l; do case "$l" in PASS\ *) ok "${l#PASS }" ;; FAIL\ *) bad "${l#FAIL }" ;; esac; done <<< "$mres"
 # Check the expected cases, not just a total. A duplicate cannot make up for a skipped case.
-measures_plan="M1 M2 M3 M4 M5 M6 M6b M7 M8b M8 M9 M9b M10 M11 M12 M13 M14 M15 M16 M17 M17b M18 M19 M20 M20a-all M20a-repo M20a-model M20a-person M20b M21 M22 M23 M23b M24 M25 M25b M28 M29 M31 M32 M30 M26 K1 K2 K3 K10 K11 K12 K13 K4 K5 K6 K9 K7 M41 M42a M42 M27"
+measures_plan="M43 M1 M2 M3 M4 M5 M6 M6b M7 M8b M8 M9 M9b M10 M11 M12 M13 M14 M15 M16 M17 M17b M18 M19 M20 M20a-all M20a-repo M20a-model M20a-person M20b M21 M22 M23 M23b M24 M25 M25b M28 M29 M31 M32 M30 M26 K1 K2 K3 K10 K11 K12 K13 K4 K5 K6 K9 K7 M41 M42a M42 M27"
 measures_ids="$(awk '/^PASS / { print $2 }' <<< "$mres" | sort)"
 [ "$measures_ids" = "$(tr ' ' '\n' <<< "$measures_plan" | sort)" ] || bad "measures: unexpected coverage. Expected $measures_plan, saw $(tr '\n' ' ' <<< "$measures_ids")"
 
