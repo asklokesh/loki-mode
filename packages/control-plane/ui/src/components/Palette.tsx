@@ -1,16 +1,17 @@
 // "Search or do anything": a modal list of every place in the Hub, the actions that work from here, and a search of work and goals by title and issue.
 // Opens on K and Cmd or Ctrl K (App.tsx). A native modal dialog keeps focus inside it; arrow keys move, Enter opens, Escape closes.
 import { PARTS } from "../lib/switches";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { getWork } from "../api";
 import { workHref, workTitle } from "../lib/model";
 import { href, montricsRows } from "../lib/router";
 import { MENU, MORE_LINKS } from "../lib/nav";
 import { Dialog } from "./Controls";
+import { NEW_WORK } from "./Shell";
 import { Empty, Loading } from "./Status";
-import { Icon } from "./Icon";
+import { Icon, type IconId } from "./Icon";
 
-export interface PaletteAction { group: string; label: string; /** for a Keys row: the key (the Keys dialog of App.tsx lists them; the search does not) */ cli?: string; go: () => void; words?: string }
+export interface PaletteAction { group: string; label: string; icon?: IconId; /** for a Keys row: the key (the Keys dialog of App.tsx lists them; the search does not) */ cli?: string; go: () => void; words?: string }
 
 
 /** The fixed entries: the pages and their parts, New work, Stop everything and the theme switch. The pages come from MENU and MORE_LINKS (lib/nav.ts), so the palette cannot list a page the menu lacks.
@@ -19,12 +20,12 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
   const to = (h: string) => () => { location.hash = h; };
   const a: PaletteAction[] = [
     // One row for Start: the contract preview is a button inside it, so a second row that opened the same dialog was a duplicate.
-    { group: "Do", label: "Start from an issue, a PRD or one line (it can show what Loki promises before spending)", go: o.onNew, words: "new start build fix dry run preflight check contract estimate" },
-    { group: "Do", label: "Switch between light and dark", go: o.onToggleTheme, words: "theme dark light" },
+    { group: "Do", icon: "plus", label: "Start from an issue, a PRD or one line", go: o.onNew, words: "new start build fix dry run preflight check contract estimate preview promises spending" },
+    { group: "Do", icon: "sun", label: "Switch between light and dark", go: o.onToggleTheme, words: "theme dark light" },
   ];
-  if (o.onStop) a.push({ group: "Do", label: "Stop everything", go: o.onStop, words: "halt kill switch pause runs" });
+  if (o.onStop) a.push({ group: "Do", icon: "stop", label: "Stop everything", go: o.onStop, words: "halt kill switch pause runs" });
   const words: Record<string, string> = { Home: "inbox needs you waiting questions approvals approve holds queue answer first run setup get started", Work: "runs list running delivered done history all", Repositories: "repository repo issues pull request checks knowledge moves", Live: "deploys production staging preview rollback environments", Montrics: "numbers results money cost budget spend failures delivery delivered week measures", Settings: "config providers about version connect runners people access" };
-  for (const m of [...MENU, ...MORE_LINKS]) a.push({ group: "Go to", label: m.label, go: to(m.href), words: words[m.label] });
+  for (const m of [...MENU, ...MORE_LINKS]) a.push({ group: "Go to", label: m.label, icon: m.icon, go: to(m.href), words: words[m.label] });
   const tabs: [string, string, string][] = [
     ["Running work", href.state("running"), "running now"], ["Done work", href.state("delivered"), "delivered finished merged verified"], ["Closed work", href.state("history"), "history failed stopped closed seen"],
     ["Pull request checks", href.hub("checks"), "pull request verify check github merge"],
@@ -37,9 +38,9 @@ export function paletteActions(o: { repos: string[]; org?: boolean; onNew: () =>
   for (const [label, h, w] of tabs) a.push({ group: "Go to", label, go: to(h), words: w });
   for (const [name, label] of PARTS) a.push({ group: "Go to", label: `Settings: ${label}`, go: to(`#settings/connections?part=${name}`), words: "switch turn on off part connections" });
   if (o.org) { a.push({ group: "Go to", label: "People and roles", go: to("#settings/people"), words: "organisation admin members" }); a.push({ group: "Go to", label: "Access, endpoints and audit", go: to("#settings/access"), words: "endpoints retention tenants tokens audit export" }); }
-  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 3"], ["New work", "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
+  for (const [label, cli] of [["Move down and up the list", "j and k"], ["Open the row in focus", "Enter"], ["Back to the list from a piece of work", "Escape"], ["Open one tab of a piece of work", "1 to 3"], [NEW_WORK, "n"], ["Open this search", "/, Shift K or Ctrl K"], ["Show these keys", "?"]] as const)
     a.push({ group: "Keys", label, cli, go: () => undefined });
-  for (const r of o.repos) a.push({ group: "Repositories", label: r, go: to(href.repo(r)), words: "repository repo" });
+  for (const r of o.repos) a.push({ group: "Repositories", label: r, icon: "repo", go: to(href.repo(r)), words: "repository repo" });
   return a;
 }
 
@@ -57,62 +58,79 @@ export async function findWork(q: string, get: typeof getWork = getWork): Promis
 }
 
 function useWorkHits(q: string): { hits: Hit[]; failed: boolean; pending?: boolean } {
-  const [found, setFound] = useState<{ hits: Hit[]; failed: boolean; pending?: boolean }>({ hits: [], failed: false });
+  const [found, setFound] = useState<{ query: string; hits: Hit[]; failed: boolean } | null>(null);
   const s = q.trim();
   useEffect(() => {
-    if (!s) { setFound({ hits: [], failed: false }); return; }
+    setFound(null);
+    if (!s) return;
     let alive = true;
-    setFound((f) => ({ ...f, pending: true }));
-    const t = setTimeout(() => { void findWork(s).then((r) => { if (alive) setFound(r); }); }, 150);
+    const t = setTimeout(() => { void findWork(s).then((r) => { if (alive) setFound({ ...r, query: s }); }); }, 150);
     return () => { alive = false; clearTimeout(t); };
   }, [s]);
-  return found;
+  return found?.query === s ? found : { hits: [], failed: false, pending: !!s };
 }
 export function Palette({ open, onClose, actions }: { open: boolean; onClose: () => void; actions: PaletteAction[] }) {
   if (!open) return null;
   return <PaletteDialog onClose={onClose} actions={actions} />;
 }
 
-/** The dialog; search is the work search (a test hands in its own answer). Arrow keys move the focus down the list, Enter in the box opens the first. */
+/** The dialog; search is the work search (a test hands in its own answer). Arrows move the selection without taking focus from the input. A late reply must never replace a selected action. */
 export function PaletteDialog({ onClose, actions, search = useWorkHits }: { onClose: () => void; actions: PaletteAction[]; search?: (q: string) => { hits: Hit[]; failed: boolean; pending?: boolean } }) {
   const inp = useRef<HTMLInputElement>(null), res = useRef<HTMLDivElement>(null);
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(""), [selected, select] = useState(""), id = useId();
   const { hits, failed, pending } = search(q);
   useEffect(() => { inp.current?.focus(); }, []);
   const n = q.trim().toLowerCase();
   const found = (n ? actions.filter((a) => `${a.label} ${a.group} ${a.words ?? ""}`.toLowerCase().includes(n)) : actions).filter((a) => a.group !== "Keys");
   const order = [...new Set(found.map((a) => a.group))], rank = (a: PaletteAction): number => order.indexOf(a.group) * 2 + (n && a.label.toLowerCase().startsWith(n) ? 0 : 1); // in each group a page named by the typed letters comes before one that only mentions them
-  const items: { group: string; label: string; right: string; run: () => void }[] = [
-    ...hits.map((h) => ({ group: "Work", label: h.label, right: h.sub, run: () => { location.hash = h.open; } })),
-    ...[...found].sort((x, y) => rank(x) - rank(y)).map((a) => ({ group: a.group, label: a.label, right: "", run: a.go })),
+  const items: { key: string; group: string; label: string; icon: IconId; right: string; run: () => void }[] = [
+    ...hits.map((h) => ({ key: h.open, group: "Work", icon: "work" as const, label: h.label, right: h.sub, run: () => { location.hash = h.open; } })),
+    ...[...found].sort((x, y) => rank(x) - rank(y)).map((a) => ({ key: a.group + "/" + a.label, group: a.group, icon: a.icon ?? "right", label: a.label, right: "", run: a.go })),
   ];
   const pick = (i: number): void => { const it = items[i]; if (!it) return; onClose(); it.run(); };
-  const rows = (): HTMLElement[] => Array.from(res.current?.querySelectorAll<HTMLElement>("button.lk-row") ?? []);
+  const index = selected ? items.findIndex((it) => it.key === selected) : pending || !items.length ? -1 : 0;
+  const active = index >= 0 ? id + index : undefined;
+  useEffect(() => {
+    if (selected) res.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    else if (res.current) res.current.scrollTop = 0;
+  }, [index, selected, q]);
   const onKey = (e: React.KeyboardEvent): void => {
-    const list = rows(), at = list.indexOf(document.activeElement as HTMLElement);
-    if (e.key === "ArrowDown") { e.preventDefault(); list[Math.min(at + 1, list.length - 1)]?.focus(); }
-    else if (e.key === "ArrowUp") { e.preventDefault(); if (at <= 0) inp.current?.focus(); else list[at - 1]?.focus(); }
-    else if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") { e.preventDefault(); pick(0); }
+    if (e.nativeEvent.isComposing) return;
+    const list = e.currentTarget !== inp.current;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next = e.key === "ArrowDown" ? index + 1 : index < 0 ? items.length - 1 : index - 1;
+      select(items[Math.max(0, Math.min(next, items.length - 1))]?.key ?? "");
+    } else if (list && (e.key === "Home" || e.key === "End")) {
+      e.preventDefault();
+      select(items[e.key === "Home" ? 0 : items.length - 1]?.key ?? "");
+    } else if (e.key === "Enter" || (list && e.key === " ")) { e.preventDefault(); pick(index); }
   };
-  let last = "";
+  const groups: { label: string; start: number; rows: typeof items }[] = [];
+  items.forEach((it, i) => {
+    const last = groups.at(-1);
+    if (last?.label === it.group) last.rows.push(it);
+    else groups.push({ label: it.group, start: i, rows: [it] });
+  });
   return (
     <Dialog title="Search or do anything" onClose={onClose}>
-      <div onKeyDown={onKey} data-testid="palette">
-        <input ref={inp} className="lk-in" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Type what you want to do, or search work" type="search" enterKeyHint="search" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-label="Search or do anything" data-testid="palette-input" />
-        <div ref={res} aria-label="Results" role="listbox" data-testid="palette-results">
+      <div className="lk-view" data-testid="palette">
+        <input ref={inp} onKeyDown={onKey} role="combobox" aria-expanded={!!items.length} aria-controls={id} aria-activedescendant={active} className="lk-in" value={q} onChange={(e) => { setQ(e.target.value); select(""); }} placeholder="Search work, repositories and actions" type="text" enterKeyHint="search" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} aria-label="Search or do anything" data-testid="palette-input" />
+        <div ref={res} className="lk-scroll" data-testid="palette-results">
           {failed ? <Empty icon="alert" title="The search did not answer">Try again.</Empty> : null}
           {pending && hits.length === 0 && items.length === 0 ? <Loading what="Searching work" rows={2} /> : null}
           {items.length === 0 && !failed && !pending ? <Empty icon="search" title="Nothing matches">Try fewer words.</Empty> : null}
-          <div className="lk-rows">
-            {items.map((it, i) => {
-              const head = it.group !== last ? <h2 key={`g-${it.group}`}>{it.group}</h2> : null;
-              last = it.group;
-              return [head, (
-                <button key={`i-${i}`} type="button" role="option" aria-selected={false} tabIndex={-1} className="lk-row" data-testid="palette-row" onClick={() => pick(i)}>
-                  <Icon id="right" /><span className="lk-grow"><span className="lk-name lk-two2">{it.label}</span>{it.right ? <span className="lk-xs lk-f3">{it.right}</span> : null}</span>
-                </button>
-              )];
-            })}
+          <div className="lk-rows" role="listbox" aria-label="Results" id={id} aria-busy={!!pending} hidden={!items.length} tabIndex={0} onKeyDown={onKey} aria-activedescendant={active}>
+            {groups.map(({ label, start, rows }) => (
+              <div role="group" aria-label={label} key={label}>
+                <h2 aria-hidden="true">{label}</h2>
+                {rows.map((it, offset) => (
+                  <button key={it.key} id={id + (start + offset)} type="button" role="option" aria-selected={index === start + offset} tabIndex={-1} className="lk-row lk-row1" onMouseDown={(e) => e.preventDefault()} data-testid="palette-row" onClick={() => pick(start + offset)}>
+                    <Icon id={it.icon} /><span className="lk-name lk-two2">{it.label}</span>{it.right ? <span className="lk-xs lk-f3">{it.right}</span> : null}
+                  </button>
+                ))}
+              </div>
+            ))}
           </div>
         </div>
       </div>

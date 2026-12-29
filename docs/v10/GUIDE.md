@@ -192,9 +192,16 @@ Flags, from the engine's own `--help`:
 `--no-pr`, `--deep` and `--provider` are parsed by the supervisor
 (`loki-ts/src/engine10/supervisor.ts`) and take effect on a real run.
 
-`loki status`, `loki verify` and `loki dashboard` are all built on main
- and route through cli.ts's
-table like any other subcommand.
+Use `loki status` to follow a run and `loki verify` to check its receipt.
+Open `loki dashboard` to see work in the [Hub](../INSTALLATION.md#control-plane).
+On **Home**, use **Focus** to inspect a decision or **Metrics** to open
+the records behind a count. The **Workstream** filters are part of the
+address, so a bookmark can reopen the same view.
+
+On wide screens **Work** keeps the list beside the selected change.
+Choose **Hide workstream** for more reading room, **Show workstream** to
+bring it back, or **Back to list** to return to your filters. Use **Live**
+to check deployment records separately from merged pull requests.
 
 The free-text and issue-ref run itself (the supervisor that plans, builds
 and verifies) is wired into the CLI on main: `loki "<task>"` and `loki
@@ -240,7 +247,7 @@ statement that showed it, what was asked of you, days and dollars.
 **Where to watch it.** Run `loki status` in the top folder of the repository, the one that holds `.git`; the goal's record is
 kept there, also when you started the goal from a folder inside it. It shows the parts with their receipts, each goal line as
 proven, open or dropped, any question that is waiting for you with the command that answers it, the cost so far, the pull
-request once there is one, and what to do next. In the Hub (`loki control open`), open Goals to follow it there.
+request once there is one, and what to do next. In the Hub (`loki control open`), select the goal in **Work** to follow it.
 
 **Compare two runs.** In the same checkout, run `loki status --compare <first-run-id> <second-run-id>`
 with optional `--json`. The first difference follows the recorded order of stage outcomes and test results.
@@ -601,9 +608,9 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.107.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-issue-to-pr.yml@v13.108.0
     with:
-      version: '13.107.0'
+      version: '13.108.0'
     secrets:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
 ```

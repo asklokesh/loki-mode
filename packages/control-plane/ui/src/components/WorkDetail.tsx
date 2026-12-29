@@ -180,7 +180,7 @@ function trimKept(): void {
 export function WorkPage({ id, section, tick, rows, onGone }: {
   id: string; section: RunSection; tick: number; rows: readonly RunRow[]; onGone: () => void; onBack?: () => void; backLabel?: string; backHref?: string; beside?: boolean;
 }) {
-  const [w, setW] = useState<WorkView | null>(null), [newer, setNewer] = useState(false), asked = useRef(0);
+  const [w, setW] = useState<{ id: string; view: WorkView } | null>(null), [newer, setNewer] = useState(false), asked = useRef(0);
   const [err, setErr] = useState<string | null>(null);
   const [again, setAgain] = useState(0), [refused, setRefused] = useState(false);
   useEffect(() => { setW(null); setErr(null); setNewer(false); setRefused(false); asked.current = 0; }, [id]);
@@ -189,15 +189,17 @@ export function WorkPage({ id, section, tick, rows, onGone }: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     getWorkItem(id).then((x) => {
       if (!live) return;
-      setW({ work: x.work, caps: x.caps ?? null, checking: !!x.checking }); setErr(null); setRefused(false);
+      setW({ id, view: { work: x.work, caps: x.caps ?? null, checking: !!x.checking } }); setErr(null); setRefused(false);
       if (x.checking && asked.current++ < 10) timer = setTimeout(() => setAgain((n) => n + 1), 3000);
     }).catch((e: Error) => { if (live) { setErr(e.message); if (isRefusal(e)) { setRefused(true); setW(null); } } });
     return () => { live = false; if (timer) clearTimeout(timer); };
   }, [id, tick, again]);
   // A start that began a run: read the work again now and twice more while the new run reaches this Hub (the event stream's tick also does).
   const onStartedRun = (): void => { setAgain((n) => n + 1); for (const ms of [2000, 5000]) setTimeout(() => setAgain((n) => n + 1), ms); };
-  const mine = w && [w.work.id, w.work.change_id, w.work.latest.run_id].includes(id) ? w : null;
-  const copy = useKeptCopy<WorkView>(`piece.${id}`, mine), old = !w && !refused ? copy : null, view = w ?? old?.v ?? null;
+  // Any earlier attempt can link to this item. Bind the response to the ID
+  // requested, even when the latest attempt now has a different change ID.
+  const mine = w?.id === id ? w.view : null;
+  const copy = useKeptCopy<WorkView>(`piece.${id}`, mine), old = !mine && !refused ? copy : null, view = mine ?? old?.v ?? null;
   const retry = <Button onClick={() => setAgain((n) => n + 1)}>Try again</Button>;
   if (!view) {
     const found = rows.find((r) => r.change_id === id);
@@ -206,7 +208,7 @@ export function WorkPage({ id, section, tick, rows, onGone }: {
   const l = view.work.shown ?? view.work.latest, row = rows.find((r) => r.source_id === l.source_id && r.run_id === l.run_id) ?? null;
   return <>
     {old ? <div className="lk-pad lk-nobot"><AsOf at={old.at} /></div> : null}
-    <WorkDetail row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone}
+    <WorkDetail key={`${l.source_id}/${l.run_id}`} row={row} source={l.source_id} run={l.run_id} section={section} tick={tick} onGone={onGone}
       workView={{ ...view, err, retry: () => setAgain((k) => k + 1), newer, onSeen: (n) => { setNewer(n); setAgain((k) => k + 1); } }} onStartedRun={onStartedRun} />
   </>;
 }
@@ -230,8 +232,8 @@ function Elapsed({ seconds, at }: { seconds: number; at: number }) {
 
 /** The page of one thing: head (title, state, proof, the one main button, a menu), notes, what is left, the result cards, the tabs and the foot, in that order.
  *  state is the State mark's word; proof, facts and actions are drawn in the head as given. */
-export function DetailPage({ title, seal, state, proof, facts, actions, notes, left, result, tabs, current, tabsLabel = "Sections", foot, children }: {
-  title: string; seal?: React.ReactNode; state?: WorkState; proof?: React.ReactNode; facts?: React.ReactNode; actions?: React.ReactNode; notes?: React.ReactNode; left?: React.ReactNode; result?: React.ReactNode;
+export function DetailPage({ title, seal, state, proof, facts, actions, stages, notes, left, result, tabs, current, tabsLabel = "Sections", foot, children }: {
+  title: string; stages?: ReactNode; seal?: React.ReactNode; state?: WorkState; proof?: React.ReactNode; facts?: React.ReactNode; actions?: React.ReactNode; notes?: React.ReactNode; left?: React.ReactNode; result?: React.ReactNode;
   tabs: TabItem[]; current: string; tabsLabel?: string; foot?: React.ReactNode; children?: React.ReactNode;
 }) {
   return (
@@ -239,6 +241,7 @@ export function DetailPage({ title, seal, state, proof, facts, actions, notes, l
       <div className="lk-pad" data-testid="detail-main">
         <PageHead title={title} seal={seal} facts={<>{proof}{state ? <span data-testid="state-mark" data-state={state}>{STATE_WORD[state]}</span> : null}{facts}</>} actions={actions} />
         {notes}
+        {stages}
         {left ? <div className="lk-left1" data-testid="detail-left">{left}</div> : null}
         {result ? <div className="lk-result">{result}</div> : null}
         <Tabs label={tabsLabel} tabs={tabs} current={current} inPage />
@@ -558,10 +561,40 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
 
   // ---- what is left, and the result ----
   const steps: Step[] = folded.map((g) => ({ name: g.name, state: (g.status === "running" ? "now" : g.status === "failed" ? "broke" : g.status === "waiting" ? "idle" : g.status) as StepState, seconds: g.seconds }));
+  const logGroups = useMemo(() => logOf(events, folded), [events, folded]);
+  const [selectedStep, selectStep] = useState<number | null>(null);
+  const step = selectedStep === null ? null : logGroups[selectedStep];
+  const evidence = useRef<HTMLDivElement>(null), changes = useRef<HTMLDivElement>(null), factsBlock = useRef<HTMLDivElement>(null);
+  // These are real destinations within the three existing addressable tabs.
+  const target = section === "proof" ? evidence : section === "change" ? changes : section === "cost" ? factsBlock : null;
+  useEffect(() => {
+    if (!target) return;
+    const frame = requestAnimationFrame(() => target.current?.scrollIntoView({ block: "start" }));
+    return () => cancelAnimationFrame(frame);
+  }, [target, !!d]);
+  const progress = (
+    <div data-work-stages="">
+      {stages.length || (running && !halted && !paused) ? (
+        <StageLine steps={steps} onSelect={(i) => selectStep((at) => at === i ? null : i)} attempt={work && work.attempts > 1 ? { n: work.runs.findIndex((a) => a.run_id === r.run_id) < 0 ? work.attempts : work.attempts - work.runs.findIndex((a) => a.run_id === r.run_id), of: work.attempts, items: work.runs.filter((a) => a.run_id !== r.run_id).slice(0, 8).map((a) => ({ label: `${ago(a.started_at)}, ${workLabelWord(a.label)}`, href: href.run(a.source_id, a.run_id) })) } : undefined} />
+      ) : null}
+      {step ? (
+        <div className="lk-sect" aria-live="polite">
+          <div className="lk-line"><h2 className="lk-grow">{step.step}</h2><Button small kind="plain" onClick={() => selectStep(null)}>Close</Button></div>
+          {step.lines.length ? step.lines.slice(-3).map((line, i) => <p className="lk-long" key={i}>{line.time} {line.text}</p>)
+            : <p className="lk-f2">{events ? "No activity recorded for this step." : "Reading activity."}</p>}
+          <Button small kind="plain" href={to("activity")}>View history</Button>
+        </div>
+      ) : null}
+      <div className="lk-line" data-work-links="">
+        <Button kind="plain" small href={to("proof")} icon="book">Evidence</Button>
+        {!running && d && r.diff_stat ? <Button kind="plain" small href={to("change")} icon="change">Changes</Button> : null}
+        <Button kind="plain" small href={to("cost")} icon="clock">Run details</Button>
+      </div>
+    </div>
+  );
   const resultBody = running
     ? <>
         <p>{waits ? work?.queue?.why : halted ? (doing === "HELD" ? "It is held for you. No process works on it now." : "It waits in the queue. No process works on it now.") : paused ? "Loki paused this run." : <>{now.sentence}{elapsed ? <> {elapsed} so far.</> : null}</>}</p>
-        {halted || paused ? null : <StageLine steps={steps} onSelect={() => undefined} attempt={work && work.attempts > 1 ? { n: work.runs.findIndex((a) => a.run_id === r.run_id) < 0 ? work.attempts : work.attempts - work.runs.findIndex((a) => a.run_id === r.run_id), of: work.attempts, items: work.runs.filter((a) => a.run_id !== r.run_id).slice(0, 8).map((a) => ({ label: `${ago(a.started_at)}, ${workLabelWord(a.label)}`, href: href.run(a.source_id, a.run_id) })) } : undefined} />}
       </>
     : lines ? <>
         {metSay || !(lines.done.trim() || lines.left.trim()) ? null : <p>{resultSay(!/^\d+ things?$/.test(lines.left.trim()) ? lines : holding > 0 && !nothing ? { ...lines, left: `${holding} thing${holding === 1 ? "" : "s"} to check` } : !holding && !measuredAny(acc) ? { ...lines, left: "" } : lines)}</p>}
@@ -587,13 +620,13 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
           {([["Closed", since.closed], ["Still open", since.open], ["New", since.new]] as const).map(([word, rows]) => rows?.length ? (
             <Fragment key={word}>
               <p className="lk-f2 lk-sm">{word}</p>
-              <ul>{rows.map((t, i) => <li key={i} style={{ overflowWrap: "anywhere" }}>{t}</li>)}</ul>
+              <ul>{rows.map((t, i) => <li key={i} className="lk-long">{t}</li>)}</ul>
             </Fragment>
           ) : null)}
           {since.untouched?.length ? (
             <>
               <p className="lk-f2 lk-sm">Still open, and nobody touched its lines since the last review</p>
-              <ul>{since.untouched.map((t, i) => <li key={i} style={{ overflowWrap: "anywhere" }}>{t}</li>)}</ul>
+              <ul>{since.untouched.map((t, i) => <li key={i} className="lk-long">{t}</li>)}</ul>
             </>
           ) : null}
           {since.settled ? <p className="lk-f2 lk-sm">{since.settled === 1 ? "1 thread on the pull request was closed." : `${since.settled} threads on the pull request were closed.`}</p> : null}
@@ -614,10 +647,10 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
           {d && !edited && !distrusted && !app && !merged ? <DeliveryCard prUrl={prNow} prDraft={r.pr_draft ?? d.delivery?.published?.draft ?? null} prState={prRead} checking={checking} delivery={d.delivery} say={told} head={r.diff_stat?.head ?? null} publish={publish} gone={caps?.repo_local === false} todo={(!told || told.state === "none") && (!r.diff_stat || files.length > 0) && !isGoneNext(said) ? openDo : ""} primary={prFirst} changeId={r.change_id ?? d.change_id ?? null} /> : null}
           {!edited && !distrusted && !app && !merged ? <GitHubCard merge={d?.merge} prUrl={null} prDraft={r.pr_draft} prState={null} checking={false} /> : null}
           {shipped}
-          {r.diff_stat || fold === "change" ? <Folded label="See what changed" open={fold === "change"}>
+          {r.diff_stat || fold === "change" ? <div ref={changes}><Folded label="See what changed" open={fold === "change"}>
             {r.diff_stat ? <ChangeView workId={workId} pr={prSafe ? { href: `${prSafe.replace(/\/+$/, "")}/files`, label: "See the pull request", short: "Pull request" } : undefined} />
               : <p className="lk-f2">The files this run changed are not measured on this Hub.</p>}
-          </Folded> : null}
+          </Folded></div> : null}
         </section>
       ) : null}
       <section className="lk-rcard" data-testid="card-see">
@@ -678,10 +711,9 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
     </>
   );
 
-  const logGroups = useMemo(() => logOf(events, folded), [events, folded]);
   const activityTab = (
     <>
-      <Section title="Steps"><StageLine steps={steps} />{skippedSay(folded) ? <p className="lk-f2 lk-sm">{skippedSay(folded)}</p> : null}</Section>
+      {skippedSay(folded) ? <p className="lk-f2 lk-sm">{skippedSay(folded)}</p> : null}
       {stoppable ? <Section title="Tell it something"><Steer source={r.source_id} run={r.run_id} events={events} /></Section> : null}
       {!running ? <Steer source={r.source_id} run={r.run_id} events={events} /> : null}
       <Section title="Log">{events ? <LogView groups={logGroups} running={running} name="Log of this run" /> : <Loading what="Reading the log" rows={3} />}{eventsCut ? <p className="lk-f2 lk-sm">This run has more events than the page reads, so the oldest lines are not shown.</p> : null}</Section>
@@ -693,7 +725,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   );
   const recordTab = (
     <>
-      <ReceiptSection r={r} d={d} />
+      <div ref={evidence}><ReceiptSection r={r} d={d} /></div>
       {running ? null : <Section title="Was Loki right?"><RunMarks source={r.source_id} run={r.run_id} tick={r.last_seq} /></Section>}
       {running || halted ? null : <SavePlaybook sourceId={r.source_id} runId={r.run_id} />}
       {workPage && work ? <Section title="Decisions, approvals and deploys"><Record ids={recordIds(work)} tick={r.last_seq} /></Section> : null}
@@ -708,7 +740,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const spent = work && workPage && typeof work.cost_usd_total === "number" ? usd(work.cost_usd_total) : money(r);
   const foot = (
     <>
-      <FoldLine label="Details" state={running ? undefined : `${took ? `Took ${took}, c` : "C"}ost ${spent}`} open={det} onToggle={() => setDet((o) => !o)}>
+      <div ref={factsBlock}><FoldLine label="Details" state={running ? undefined : `${took ? `Took ${took}, c` : "C"}ost ${spent}`} open={det} onToggle={() => setDet((o) => !o)}>
         {det ? (
           <>
             <FactList items={details} />
@@ -716,7 +748,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
             <Cost r={r} d={d} folded={folded} events={events} cut={eventsCut} running={running} />
           </>
         ) : null}
-      </FoldLine>
+      </FoldLine></div>
       {undoHere ? (
         <div className="lk-sect" id="undo">
           <Fold label="Undo this change" open={undo} onToggle={() => setUndo((o) => !o)} />
@@ -730,7 +762,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   return (
     <>
       <DetailPage title={title} state={takenBack ? undefined : state} seal={<Mark size="page" state={takenBack ? "closed" : state} label={markLabel(pf.label)} proven={pf.n} total={pf.total} failed={/FAIL/.test(label) ? acc.filter((a) => a.status === "unmet").length : undefined} say={takenBack ? "Taken back" : undefined} />}
-        proof={<>{takenBack ? <b>Taken back</b> : null}{running ? null : <LabelWord label={pf.label} proven={pf.n} total={pf.total} />}{!running && !aside && !byLine && acc.length > 0 && pf.total === 0 ? <span>{NOT_BY_LINE}</span> : null}{running ? null : metSay ? <span>{metSay}</span> : pf.unchecked && pf.label === "Verified" && !/signature/i.test(lines?.done ?? "") ? <span title="This Hub holds no key to check the signature. Run loki verify where the key is.">signature not checked here</span> : null}</>} facts={facts} actions={head} notes={notes} left={left} result={resultCards} foot={foot}
+        proof={<>{takenBack ? <b>Taken back</b> : null}{running ? null : <LabelWord label={pf.label} proven={pf.n} total={pf.total} />}{!running && !aside && !byLine && acc.length > 0 && pf.total === 0 ? <span>{NOT_BY_LINE}</span> : null}{running ? null : metSay ? <span>{metSay}</span> : pf.unchecked && pf.label === "Verified" && !/signature/i.test(lines?.done ?? "") ? <span title="This Hub holds no key to check the signature. Run loki verify where the key is.">signature not checked here</span> : null}</>} facts={facts} actions={head} stages={progress} notes={notes} left={left} result={resultCards} foot={foot}
         tabs={tabs} current={tab} tabsLabel="Sections of this work">
         {tab === "left" ? leftTab : tab === "asked" ? askedTab : <>{activityTab}{recordTab}</>}
         {sw.view && tab !== "left" ? <Note tone={sw.view.phase === "refused" || sw.view.phase === "exited" ? "bad" : "ok"}>{sw.view.text}</Note> : null}

@@ -283,7 +283,7 @@ export function useViewer(): { me: Viewer | null; theme: Theme; density: Density
   }, []);
   useEffect(() => { if (theme) document.documentElement.dataset.theme = theme; else delete document.documentElement.dataset.theme; }, [theme]);
   // the browser bar of a phone follows the picked theme; with none picked each tag answers for its own colour scheme
-  useEffect(() => { for (const m of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) m.content = (theme ?? (m.media.includes("dark") ? "dark" : "light")) === "dark" ? "#0E0E0E" : "#F4F3F1"; }, [theme]);
+  useEffect(() => { for (const m of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) m.content = (theme ?? (m.media.includes("dark") ? "dark" : "light")) === "dark" ? "#121215" : "#FFFFFF"; }, [theme]);
   useEffect(() => { if (density === "compact") document.documentElement.dataset.density = density; else delete document.documentElement.dataset.density; }, [density]);
   const setTheme = useCallback((t: Theme): void => { setT(t); keepTheme(t); void putMe({ theme: t ?? "system" }).catch(() => undefined); }, []);
   const toggleTheme = useCallback((): void => setTheme((theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")) === "dark" ? "light" : "dark"), [theme, setTheme]);

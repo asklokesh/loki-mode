@@ -5,6 +5,18 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.108.0 - A new overview and workstream in Loki Hub
+
+### See what needs you
+
+- Open the Hub with `loki dashboard`. Home brings together pending decisions, running work, merged changes and the repositories behind them. Switch between Focus and Metrics or filter the workstream.
+- On desktop, open a task or a goal beside the list. Move to the next item, hide the list for more room or bring it back without closing the work. On smaller screens each item gets its own page.
+
+### Move through the Hub
+
+- Desktop navigation puts work, repositories, Montrics, live delivery and settings across the top. Use search to jump to a page or find work. Keyboard users can move through grouped results.
+- Light and dark themes share the same layout. Labels and symbols distinguish states. The Hub keeps existing access rules for starting work and reviewing decisions.
+
 ## v13.107.0 - Usage and outcome reporting controls
 
 ### Before you upgrade

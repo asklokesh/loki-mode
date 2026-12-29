@@ -2,14 +2,14 @@
 // and export. What is listed, how many there are in each state, the order and the pages are the server's answer (GET /v1/work with a state, a sort and a cursor,
 // lib/data.ts useWorkIndex); this file only draws it. The whole view lives in the address (WORK_QUERY_KEYS): filters, sort, columns and the table switch.
 // GET /v1/work takes one state, so Needs you is two reads (waiting, then ready), joined in that order.
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ackWork, downloadWorkCsv, getViews, ownsHub, saveView, type PieceState, type ProofLabel, type SavedView, type WorkIndexQuery, type WorkIndexResponse, type WorkItem, type WorkSort } from "../api";
 import { ageText, AsOf, Bar, countText, durText, Empty, Loading, Money, Note, NotAllowed, Person, proofSay, proofWord, Quiet, RepoName, STATE_WORD, StillReading, Tag, Time } from "./Status";
 import { LabelWord, StateWord } from "./LabelWord";
 import { Mark } from "./Mark";
 import { StopRun } from "./WorkDetail";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListRow, ListRows, ViewMenu, type Column, type FilterDef } from "./Table";
-import { Button, Checkbox, Dialog, Tabs, TextField, toast, type TabItem } from "./Controls";
+import { Button, Checkbox, Dialog, IconButton, MenuButton, Tabs, TextField, toast, type TabItem } from "./Controls";
 import { copyText } from "../lib/touch";
 import { Jobs, useJobs } from "./Lines";
 import { NOT_HERE } from "./Goals";
@@ -109,7 +109,9 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   const route = useRoute();
   if (!beside) lastList = { tab: route.state ?? "all", query: route.query ?? {} };
   const tab = lastList.tab, query: Record<string, string> = lastList.query, queryRef = useRef(query); queryRef.current = query;
-  const recurring = query["view"] === "jobs", table = query["table"] === "1", stateQ = Object.hasOwn(FILTER_STATE, query["state"] ?? "") ? query["state"]! : "";
+  const recurring = !beside && query["view"] === "jobs", table = !beside && query["table"] === "1", stateQ = Object.hasOwn(FILTER_STATE, query["state"] ?? "") ? query["state"]! : "";
+  const [tools, setTools] = useState(false), [expanded, setExpanded] = useState(false);
+  const stream = useRef<HTMLDivElement>(null);
   const besideRef = useRef(!!beside); besideRef.current = !!beside;
   const put = useCallback((patch: Record<string, string | null | undefined>, keepOpen = false): void => {
     const { view, ...rest } = queryRef.current; // a saved view is a name for the address, not a part of it; view=jobs is what draws the jobs, so it stays
@@ -125,7 +127,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   useEffect(() => { if (qText === (queryRef.current["q"] ?? "")) return; const t = setTimeout(() => put({ q: qText.trim() || null }), 300); return () => clearTimeout(t); }, [qText, put]);
   useEffect(() => { setSel(new Set()); }, [tab, stateQ, table, query["repo"], query["person"], query["proof"], query["age"], query["q"]]);
   // an old link to an opened row goes to the piece itself
-  useEffect(() => { if (!recurring && query["open"]) location.replace(href.work(query["open"])); }, [recurring, query["open"]]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!beside && !recurring && query["open"]) location.replace(href.work(query["open"])); }, [beside, recurring, query["open"]]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sortQ = query["sort"], sort: WorkSort = sortQ && Object.hasOwn(COL_OF, sortQ) ? (sortQ as WorkSort) : "updated", dir = query["dir"] === "asc" ? "asc" : "desc";
   const age = query["age"] ?? "", since = useMemo(() => (age && /^\d+$/.test(age) ? new Date(Date.now() - Number(age) * 86_400_000).toISOString().slice(0, 10) : undefined), [age]);
@@ -163,8 +165,9 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   // the server's counts leave the long goals out
   const tabs: TabItem[] = WORK_TABS.map((t) => ({ id: t, label: TAB_WORD[t], href: href.state(TAB_NAME[t], without("open", "view", "state")), count: tabCount(t, counts, goalsFor, needs) }));
 
+  const goals = recurring ? [] : goalsFor(states[0]!);
   const rows: Row[] = [
-    ...(recurring ? [] : goalsFor(states[0]!)).map((g): Row => ({ id: `goal:${g.program_id}:${g.repo ?? ""}`, goal: g })),
+    ...goals.map((g): Row => ({ id: `goal:${g.program_id}:${g.repo ?? ""}`, goal: g })),
     ...list.map((i): Row => ({ id: i.id, item: inFolder(i, i.latest.source_id, folders) })),
   ];
 
@@ -214,7 +217,7 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   useEffect(loadViews, [loadViews, tick]);
   const views = saved.map((v) => { const l = viewLink(v); return { id: v.id, label: l.label, href: l.href }; });
   const current = views.find((v) => sameView(v.href, here));
-  const copyLink = (): void => { void copyText(location.href); };
+  const copyLink = (): void => { void copyText(beside ? new URL(here, location.href).href : location.href); };
   const exporter = (): void => { downloadWorkCsv(ask, states).then(() => toast({ text: "Saved a CSV with every row of this list" }), (e) => toast({ text: said(e), error: true })); };
   const sortBy = (k: string): void => { const s = SORT_OF[k]; if (s) put(s === sort ? { dir: dir === "desc" ? "asc" : "desc" } : { sort: s, dir: "desc" }); };
 
@@ -240,11 +243,29 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
 
   /** One row as a line: the list draws it at every width, and Table view draws it on a phone. */
   const rowOf = (r: Row) => {
+    if (r.goal && beside) return { ...goalSummary(r.goal), right: null as ReactNode };
     if (r.goal) return { ...goalSummary(r.goal), facts: shortRepo(r.goal.origin ?? r.goal.repo), right: <Tag>Long goal</Tag> as ReactNode };
     const i = r.item!, s = workState(i), unread = s === "running" || s === "queued", more = proofSay(i.proof);
+    if (beside) return {
+      mark: sealOf(i), title: titleOf(i), href: workHref(i),
+      facts: [shortRepo(i.origin_repo ?? i.folder), STATE_WORD[s], !unread && more, i.latest.job && "Recurring"].filter(Boolean).join(" · "),
+      right: <Time at={i.updated_at ?? i.latest.started_at} ago={false} /> as ReactNode,
+    };
     return { mark: sealOf(i), title: titleOf(i), facts: [shortRepo(i.origin_repo ?? i.folder), unread ? "" : more].filter(Boolean).join(" \u00b7 "), href: workHref(i), right: <>{i.latest.job ? <Tag>Recurring</Tag> : null}{!i.proof ? <Bar w="s" /> : unread ? <StateWord word={STATE_WORD[s]} weight="quiet" /> : labelOf(i)}<Time at={i.updated_at ?? i.latest.started_at} ago={false} /></> as ReactNode };
   };
-  const isOpen = (r: Row): boolean => !!r.item && (route.work?.id === r.item.id || (!!route.run && route.run.source === r.item.latest.source_id && route.run.run === r.item.latest.run_id));
+  const isOpen = (r: Row): boolean => r.goal ? route.goal === r.goal.program_id : !!r.item && (
+    (!!route.work && (route.work.id === r.item.id || route.work.id === r.item.change_id)) ||
+    (!!route.run && route.run.source === r.item.latest.source_id && route.run.run === r.item.latest.run_id)
+  );
+  // Keep the same list, sort, and cursor while stepping. Never guess an adjacent
+  // item for a deep link that is outside the current page of results.
+  const index = beside ? rows.findIndex(isOpen) : -1, selected = rows[index];
+  const previous = rows[index - 1], next = index >= 0 ? rows[index + 1] : undefined;
+  const itemKey = route.work ? `work:${route.work.id}` : route.run ? `run:${route.run.source}/${route.run.run}` : `goal:${route.goal}`;
+  useEffect(() => {
+    if (!expanded && selected) stream.current?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [expanded, selected?.id]);
+  const stateTabs = <Tabs label="State" current={recurring ? "all" : tab} tabs={tabs} />;
 
   const notAllowed = !!failed && /not allowed|forbidden|403/i.test(failed);
   const reading = !complete && !kept && list.length === 0;
@@ -265,17 +286,30 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
 
   const listing = (
     <>
-      <Tabs label="State" current={recurring ? "all" : tab} tabs={tabs} />
+      {beside ? (
+        <div className="lk-line lk-pad" data-workstream-head="">
+          <h2>Workstream</h2>
+          <span className="lk-grow">{complete && total + goals.length > 0 ? <Tag>{countText(total + goals.length)}</Tag> : null}</span>
+          <MenuButton ariaLabel="Sort work" icon="up" small align="end" items={[
+            { label: "Recently updated", href: href.state(TAB_NAME[tab], { ...query, sort: "updated", dir: "desc" }) },
+            { label: "Oldest update", href: href.state(TAB_NAME[tab], { ...query, sort: "updated", dir: "asc" }) },
+            { label: "Newest start", href: href.state(TAB_NAME[tab], { ...query, sort: "started", dir: "desc" }) },
+          ]} />
+          <IconButton label="Filter work" icon="filter" aria-expanded={tools} onClick={() => setTools(!tools)} />
+          {canStart && onStart ? <Button small icon="plus" onClick={onStart}>New goal</Button> : null}
+        </div>
+      ) : stateTabs}
       {recurring ? <Jobs jobs={jobs} openId={query["open"] ?? null} onOpen={(id) => put({ open: id }, true)} onClose={() => put({ open: null }, true)} canAdd={canStart} adding={adding} setAdding={setAdding} me={me} /> : (
         <>
           {two ? <SecondRead ask={{ ...ask, state: states[1]! }} tick={tick} onState={setSecond} /> : null}
-          {bar}
+          {beside ? tools ? <div data-workstream-tools="">{stateTabs}{bar}</div>
+            : filtered || tab !== "all" ? <Button kind="plain" small onClick={() => setTools(true)}>{TAB_WORD[tab]}{filtered ? " · Filtered" : ""}</Button> : null : bar}
           <GoalsNotes g={goalsState} />
-          <WideRows />
-          {tab === "all" ? <Waiting repo={query["repo"]} /> : null}
+          {!beside ? <WideRows /> : null}
+          {!beside && tab === "all" ? <Waiting repo={query["repo"]} /> : null}
           <StillReading what="the work list" on={loading && !complete} />
           {error}
-          <div className="lk-scroll" tabIndex={0} aria-label="List of work" aria-busy={loading}>
+          <div ref={stream} className="lk-scroll" tabIndex={0} aria-label="List of work" aria-busy={loading}>
             {kept ? <div className="lk-rows"><AsOf at={asOf} /></div> : null}
             {reading && !failed ? <Loading what="the work list" rows={3} />
               : rows.length === 0 ? (failed ? null : empty)
@@ -287,14 +321,32 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
                     return stop ? <div key={r.id} className="lk-line"><div className="lk-grow">{line}</div>{stop}</div> : line;
                   })}</ListRows>}
             {hasMore ? <div ref={sentinel} aria-hidden="true" data-testid="more-sentinel" /> : null}
-            {!hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all{tab === "needs" && !filtered && (needs?.count ?? 0) > total ? <> here. <a className="lk-link" href={href.home()}>Home lists everything that needs you</a></> : null}</p> : null}
+            {!beside && !hasMore && total > 0 ? <p className="lk-pad lk-f3 lk-sm">{countText(total)} in all{tab === "needs" && !filtered && (needs?.count ?? 0) > total ? <> here. <a className="lk-link" href={href.home()}>Home lists everything that needs you</a></> : null}</p> : null}
           </div>
         </>
       )}
       {saving ? <SaveView query={{ state: stateQ ? FILTER_STATE[stateQ]!.name : TAB_NAME[tab], ...Object.fromEntries(Object.entries(query).filter(([k]) => SAVED_KEYS.includes(k))) }} onClose={(ok) => { setSaving(false); if (ok) { loadViews(); pulse(); } }} /> : null}
     </>
   );
-  return beside ? <div className="lk-beside"><div className="lk-beside-list">{listing}</div><div className="lk-beside-detail">{beside}</div></div> : listing;
+  if (!beside) return listing;
+  const repo = selected?.goal?.origin ?? selected?.goal?.repo ?? selected?.item?.origin_repo ?? selected?.item?.folder;
+  return (
+    <div className="lk-beside" data-expanded={expanded}>
+      <div className="lk-beside-list" data-workstream="">{listing}</div>
+      <div className="lk-beside-detail" data-work-focus="">
+        <nav className="lk-line" aria-label="Workstream navigation" data-work-nav="">
+          <IconButton label={expanded ? "Show workstream" : "Hide workstream"} icon="panel" aria-expanded={!expanded} onClick={() => setExpanded(!expanded)} />
+          <Button kind="plain" small icon="back" href={here}>Back to list</Button>
+          <span className="lk-grow lk-cut lk-f2">{shortRepo(repo)}</span>
+          {previous ? <IconButton label="Previous work" icon="up" href={rowOf(previous).href} /> : null}
+          {next ? <IconButton label="Next work" icon="dn" href={rowOf(next).href} /> : null}
+          {index >= 0 && !next && hasMore ? <Button small kind="plain" busy={loading} onClick={() => nextPage?.()}>Load more</Button> : null}
+          <IconButton label="Export work list" icon="get" onClick={exporter} />
+        </nav>
+        <Fragment key={itemKey}>{beside}</Fragment>
+      </div>
+    </div>
+  );
 }
 
 const EMPTY: Record<Tab, string> = { all: "No work yet. Start something.", needs: "Nothing needs you.", running: "Nothing is running.", done: "Nothing is merged yet." };

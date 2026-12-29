@@ -35,18 +35,19 @@ New file: no other document owns what a Hub page must do before a release. One p
     light and dark, and does the job the page is for. `LOKI_UI_SHOTS=<folder> bash tests/min/control-ui.sh` writes
     pictures of the frame at both widths and in both themes as a start; it does not replace that person.
 
-11. **Three entries.** The menu is Home, Work, Repositories, in that order (`MENU` in `lib/nav.ts`), and Home carries the only
-    badge (`count` of `GET /v1/needs`). Montrics, Live and Settings are under More (`MORE_LINKS`). A page is added only when no
-    page can hold it: a new thing is a tab, a filter or a line on a page there is, and every address that ever opened a page
-    keeps opening the place that holds its content (`parse` in `lib/router.ts`). The recent work in the side bar is a list of
-    links into Work, not entries.
+11. **One navigation model.** Home, Work and Repositories stay in that order (`MENU` in `lib/nav.ts`). Home carries the only
+    badge (`count` of `GET /v1/needs`). The wide header also shows Montrics, Live and Settings (`MORE_LINKS`). Compact
+    navigation keeps these destinations under More. Recent work links into Work. Preserve old addresses through
+    `parse` in `lib/router.ts`. Use a tab, filter or row on an existing page whenever it fits.
+    Home's Focus and Metrics views and Workstream filters keep their selections in the address. On wide screens,
+    keep the list and selected work together and let the reader hide the list without losing the filters.
 12. **Buttons come from the server's actions.** A button is drawn only when the server said the action exists for this viewer
     (`NeedAction`, `caps`, or `lines.can_rerun`); otherwise the sentence says what to do instead. No dead button.
 13. **Phone has a bottom bar of four.** Under 620 px the bar holds Home, Work, New and More (`PHONE` in `lib/nav.ts`). More
     opens a sheet of three groups: Places (Repositories, Montrics, Live, Settings, Search, Stop everything), Yours (the
     organisation switch) and This Hub (runners, Theme, Density, version, Keys, Sign out). The 56 px rail of a tablet or a phone
-    on its side opens the same sheet from the person's entry. The badge sits beside the icon and is red only when the queue
-    holds an item that could cause harm, as in the side bar. There is no drawer.
+    on its side opens the same sheet from the person's entry. The Home count sits beside the icon. Describe possible harm
+    in the queue with words so it remains clear in either theme. There is no drawer.
 
 Two more things every list page holds to. Which list a piece of work is on, why it waits on a person, how many there are, what the filters offer and which goal stands for
 its parts is decided once, on the server: `waitingOf` and `listWork` in `packages/control-plane/src/server/routes/work.ts`, and `goalBucket` in `routes/programs.ts` for a long
@@ -56,5 +57,5 @@ and when until a new attempt arrives. Nothing is kept in the browser to change a
 that is about the product and not about a person's work (Deploy and connect, What is real today) is not a page: it lives under the empty list or in Settings. A tab
 with no sign-in shows the sign-in page, never an error inside an empty page: the ways the server has (the company sign-in, a token) and, under a fold,
 the one command that signs in on the Hub's own machine (`SignIn` in `components/Shell.tsx`).
-The count on Home is `count` of `GET /v1/needs`, made in `needsQueue` (`routes/needs.ts`) over the whole queue; the badge, the tab title and the page sentence are that one count (`counts.needs` of `GET /v1/work` is the older reading of the same things, and goes when the Work page reads the index), and a button that changes what waits calls `pulse()` (`lib/pulse.ts`) so they are read again at once.
+The Home badge and browser title use `count` from `GET /v1/needs`, made in `needsQueue` (`routes/needs.ts`) over the whole queue. A filtered queue uses its own answer. The card position in Focus refers only to the available cards. The Pipeline and work counts come from `states` on the work index, never the handful of rows on screen. A button that changes what waits calls `pulse()` (`lib/pulse.ts`) so the counts refresh at once.
 What one piece of work waits for is `standReader` in `routes/work.ts` and what a goal waits for is `goalWaits`; `listWork` and Montrics (`montrics_facts.ts`) both ask them, so `Waiting on people` is the count of Needs you without the held deploys, which are no piece of work. No other file decides it.

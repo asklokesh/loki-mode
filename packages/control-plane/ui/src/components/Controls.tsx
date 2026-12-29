@@ -426,7 +426,7 @@ export function TopBar({ crumbs, titled = false, onSearch, hint = "/", unfold }:
   return (
     <header className="lk-top" data-testid="top-bar">
       {unfold ? <IconButton label="Open the side bar" icon="fold" small onClick={unfold} /> : null}
-      {last <= 0 ? (titled ? null : <h1 className="lk-toptitle lk-cut">{crumbs[0]?.label}</h1>) : (
+      {last <= 0 ? (titled ? <span className="lk-line lk-phoneonly"><Logo /><b>Autonomi</b></span> : <h1 className="lk-toptitle lk-cut">{crumbs[0]?.label}</h1>) : (
         <nav className="lk-crumb" aria-label="Where you are">
           {up?.href ? <a className="lk-phoneonly lk-line" href={up.href} aria-label={`Back to ${up.label}`}><Icon id="back" />{titled ? <span className="lk-cut">{up.label}</span> : null}</a> : null}
           {crumbs.map((c, i) => (i === last ? (titled ? null : <h1 key={i} className="lk-cut" title={c.label}>{c.label}</h1>) : <span key={i} className="lk-phonehide lk-line">{c.href ? <a href={c.href} title={c.label}>{c.label}</a> : c.label}{titled && i === last - 1 ? null : <span aria-hidden="true">/</span>}</span>))}

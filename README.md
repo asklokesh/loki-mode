@@ -80,7 +80,9 @@ Start with a small issue whose answer you know. NOT PROVEN is common and does no
 loki dashboard
 ```
 
-This opens the Hub in your browser. Start work, answer a question, read a change and merge it, from your desk or your phone. It runs on your own computer.
+This opens the Hub on your computer. On **Home**, describe your first task or choose **Create** to start another. Once you have work, **Focus** highlights a decision or a run to follow. Switch to **Metrics** to see counts and open the lists behind them.
+
+Use **Work** to read a change alongside the workstream. Open **Live** to check what actually reached a deployment target. [Explore the Hub](docs/INSTALLATION.md#control-plane).
 
 ## What you get back
 

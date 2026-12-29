@@ -2930,6 +2930,26 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         eq([await badge(p), await p.evaluate(() => ({ rows: document.querySelectorAll("section[aria-label=\"Needs you\"] [data-testid=list-row]").length, text: document.querySelector("section[aria-label=\"Needs you\"] h2")!.textContent!.replace(/\s+/g, " ") }))], [2, { rows: 2, text: "Needs you 2" }], "count and rows");
         await snap(p, "needs-goal-1280-light"); await p.close();
       });
+      await leg("overview: switch decisions and layouts, then inspect a goal without losing the workstream", async () => {
+        const p = await open(`${F}#home`, 1280, "light", "[data-focus] h2");
+        try {
+          const focus = p.locator("[data-focus] h2"), first = await focus.innerText();
+          await p.getByRole("button", { name: "Next decision" }).click();
+          ok0(await focus.innerText() !== first, "the next decision did not change");
+          await p.getByRole("button", { name: "Previous decision" }).click();
+          eq(await focus.innerText(), first, "previous decision");
+          await p.getByText("Metrics", { exact: true }).first().click();
+          await p.waitForSelector("[data-focus]", { state: "detached" });
+          await p.getByText("Focus", { exact: true }).first().click();
+          await p.waitForSelector("[data-focus] h2");
+          await p.goto(`${F}#goal/${gid}`);
+          await p.waitForSelector("[data-workstream]");
+          await p.getByLabel("Hide workstream").click();
+          eq(await p.locator("[data-workstream]").isVisible(), false, "expanded goal");
+          await p.getByLabel("Show workstream").click();
+          eq(await p.locator("[data-workstream]").isVisible(), true, "restored list");
+        } finally { await p.close(); }
+      });
       await leg("goals H1d: the pill's number, the line above the list and the rows agree on the goals and the pieces of work, and j and k keep the list on screen", async () => {
         const p = await open(`${F}#all?table=1`, 1280, "light", 'tr[data-row] a[href^="#goal/"]');
         await p.waitForFunction(() => document.querySelectorAll("tr[data-row]").length >= 4);

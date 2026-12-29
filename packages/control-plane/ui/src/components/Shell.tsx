@@ -7,13 +7,14 @@ import { href, parse } from "../lib/router";
 import { crumbsOf, entryOf, MENU, MORE_LINKS, PHONE, type MenuId } from "../lib/nav";
 import { goalIdOf, SERVICE_DOWN } from "../lib/model";
 import type { Density, Said as SaidOf, Theme } from "../lib/data";
-import { Button, Frame, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
+import { Button, Frame, IconButton, MenuButton, PhoneBar, SideBar, ToastHost, TopBar, useMedia, type MenuItem, type NavEntry } from "./Controls";
 import { MEDIA, useTouch } from "../lib/touch";
-import { Sprite } from "./Icon";
+import { Icon, Logo, Sprite } from "./Icon";
 import type { MarkState } from "./Mark";
-import { Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
+import { Count, Empty, ErrorBoundary, Note, UnreadableNote } from "./Status";
 
 export { Loading } from "./Status";
+export const NEW_WORK = "New work";
 
 const hashNow = (): string => (typeof location === "undefined" ? "" : location.hash);
 /** The address of the page, read again on every change (empty when there is no window). */
@@ -107,16 +108,48 @@ export function Shell({ menu, down = false, needs = 0, canStart = true, open, on
     { heading: "Yours", items: org?.menu ?? [] },
     { heading: "This Hub", items: [...runnersLine, ...themes, ...density_, ...(release ? [{ label: `${release}.`, href: href.settings("hub") }] : []), ...keys, ...out] },
   ];
-  const person: MenuItem[] = narrow && !phone
+  const rail = narrow || folded;
+  const person: MenuItem[] = rail && !phone
     ? groups.flatMap((g): MenuItem[] => (g.items.length ? [{ group: g.heading! }, ...g.items] : []))
     : [...runnersLine, ...themes, ...density_, ...(keys.length || out.length ? ["line" as const] : []), ...keys, ...out];
   const onNew = canStart ? onStart : undefined;
+  const darkSystem = useMedia("(prefers-color-scheme: dark)"), dark = theme ? theme === "dark" : darkSystem;
+  const crumbs = crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }];
+  const titled = !!told.title || route.hub === "home";
+  const active = route.hub === "deploys" ? "#live" : route.hub === "montrics" ? "#montrics" : "#settings";
+  const history = recent.filter((r) => r.href);
+  const more: MenuItem[] = [
+    ...(history.length ? [{ group: "Recent" }, ...history.map((r) => ({ label: r.title || "Work with no title", href: r.href })), "line" as const] : []),
+    ...(release ? [{ label: release, href: href.settings("hub") }] : []),
+    { label: "Use compact navigation", icon: "fold", onSelect: () => setFolded(true) },
+    ...stop,
+  ];
+  const mast = (
+    <header className="lk-mast lk-top" data-testid="side-bar">
+      <Logo /><b>Autonomi</b>
+      {org ? <><span className="lk-f3" aria-hidden="true">/</span>{org.menu?.length
+        ? <MenuButton bare="lk-org" items={org.menu} ariaLabel="Organisation" chevron><span className="lk-cut">{org.name}</span></MenuButton>
+        : <span className="lk-cut" title={org.name}>{org.name}</span>}</> : null}
+      <nav className="lk-tabs nav" aria-label="Pages">
+        {MENU.map((m) => <a key={m.id} href={m.href} aria-current={menu === m.id ? "page" : undefined}><Icon id={m.icon} /><span className="w">{m.label}</span>{m.id === "home" && needs > 0 ? <Count n={needs} say="need you" /> : null}</a>)}
+      </nav>
+      <nav className="lk-tabs" aria-label="More pages">
+        {MORE_LINKS.map((m) => <a key={m.href} className="lk-line" href={m.href} aria-current={menu === "more" && active === m.href ? "page" : undefined}><Icon id={m.icon} />{m.label}</a>)}
+      </nav>
+      <span className="lk-grow" />
+      {onSearch ? <button type="button" className="lk-find gsearch" onClick={onSearch} aria-label="Search or do anything" aria-keyshortcuts="/ Shift+K Control+K Meta+K" data-testid="search-field"><Icon id="search" /><kbd className="lk-kbd">/</kbd></button> : null}
+      {onTheme ? <IconButton label={dark ? "Use light theme" : "Use dark theme"} icon={dark ? "sun" : "moon"} onClick={() => onTheme(dark ? "light" : "dark")} /> : null}
+      {onNew ? <IconButton label={NEW_WORK} icon="plus" kind="quiet" onClick={onNew} /> : null}
+      <MenuButton align="end" items={more} ariaLabel="More" />
+      {person.length ? <MenuButton align="end" bare="lk-face lk-big" items={[{ group: [name, role].filter(Boolean).join(" · ") }, ...person]} ariaLabel={`Your menu, ${name}`}>{name.slice(0, 1).toUpperCase()}</MenuButton> : null}
+    </header>
+  );
   return (
     <Frame folded={folded} open={open}
-      side={<SideBar entries={MENU.map((m) => entry(m.id))} current={menu} onFold={() => setFolded(true)} org={org ?? { name: "Loki Hub" }}
+      side={rail ? <SideBar entries={MENU.map((m) => entry(m.id))} current={menu} org={org ?? { name: "Loki Hub" }}
         onNew={onNew} quietNew={!!told.ownMain || (menu === "home" && canStart)} recent={recent} onStop={onStop} stopped={stopped} more={[...links, ...find]}
-        note={release ? { text: `${release}.`, href: href.settings("hub") } : undefined} person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} />}
-      top={<TopBar crumbs={crumbsOf(route, { title: told.title ?? place?.title, repo: told.repo ?? place?.repo }) ?? [{ label: title }]} titled={!!told.title || (route.hub === "home" && canStart)} onSearch={onSearch} unfold={folded && !narrow ? () => setFolded(false) : undefined} />}
+        note={release ? { text: `${release}.`, href: href.settings("hub") } : undefined} person={{ name, role: role && role[0]!.toUpperCase() + role.slice(1), menu: person }} /> : mast}
+      top={rail || !titled || crumbs.length > 1 ? <TopBar crumbs={crumbs} titled={titled} onSearch={rail ? onSearch : undefined} unfold={folded && !narrow ? () => setFolded(false) : undefined} /> : null}
       phone={<PhoneBar entries={PHONE.map(entry)} current={menu} onNew={onNew} more={{ current: menu === "more" || menu === "repos", groups: groups.filter((g) => g.items.length > 0) }} />}>
       <Sprite />
       {down ? <p className="lk-note lk-bad lk-down" role="status"><span><Say text={SERVICE_DOWN} /></span></p> : null}
