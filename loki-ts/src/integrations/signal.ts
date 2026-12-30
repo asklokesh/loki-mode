@@ -2,6 +2,7 @@
 // data, reads it, and makes a sample of it. New file: adapter.ts owns tickets Loki writes back to and the alert intake owns
 // alerts; nothing owns a business signal. A signal's text is outside data: it is stored and shown, never an instruction.
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { repeatedName } from "../util/receipt_signer.ts";
 import type { CheckResult } from "../runner/box/conformance.ts";
 
 /** repo and labels are set by a sender whose post belongs to a repository; the intake holds them against the source. */
@@ -74,14 +75,20 @@ export function readSignals(body: string, contentType: string): Signal[] | { err
   if (contentType.toLowerCase().includes("csv")) {
     const [head, ...rows] = csvRows(body);
     const cols = (head ?? []).map((h) => h.trim().toLowerCase());
+    if (new Set(cols).size !== cols.length) return { error: "CSV signal headers must be unique" };
     if (!["id", "source", "text"].every((c) => cols.includes(c))) return { error: "CSV needs a header with id, source and text; customer, count, at, kind, key, release, state, repo, service, measure_name, measure_value and measure_unit are optional" };
     raw = rows.map((r) => Object.fromEntries(cols.map((c, i) => [c, r[i] ?? ""])));
   } else {
     let v: unknown;
     try { v = JSON.parse(body); } catch { return { error: "the body is not JSON" }; }
     if (!Array.isArray(v)) return { error: "a JSON array of signals is required" };
+    if (repeatedName(body) !== null) return { error: "JSON signal fields must be unique" };
     raw = v.filter(obj);
   }
+  // The generic parser normally drops an unfamiliar kind while retaining
+  // the row. Never let a feedback report fall through to raw signal storage.
+  if (raw.some(row => str(row.kind) === "customer_feedback"))
+    return { error: "Submit one consented report as a JSON object." };
   const now = new Date().toISOString();
   const out = raw.map((r) => toSignal(r, now)).filter((s): s is Signal => s !== null);
   return out.length ? out : { error: "no row has an id, a source and a text" };

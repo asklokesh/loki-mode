@@ -520,7 +520,7 @@ async function deliver(root: string, services: Service[], shop: Shop, merged: Aw
       ]);
       const { level, item } = state(environment);
       assert.equal(level, back ? 0 : 3);
-      const waited = environment === "staging" ? "Staging waited until the shelf counted reservations correctly. " : "";
+      const waited = environment === "staging" ? "With four reserved, the shelf showed seven available instead of three. HTTP 200 did not prove the count was right. Staging waited until the shelf counted reservations correctly. " : "";
       tell(back ? "restored" : "tested", back ? `Restored ${environment} in reverse order. Both original views are back.` :
         `${waited}The ${environment} store shows "${item.label}" on both views. Seven in stock, five reserved.`, { environment, item, examples: vectors.length });
       return result;

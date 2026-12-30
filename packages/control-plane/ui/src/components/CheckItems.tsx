@@ -6,8 +6,8 @@
 import { Button, CopyButton } from "./Controls";
 import { Note, Tag } from "./Status";
 import { useEffect, useState } from "react";
-import { getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RunDecisions } from "../api";
-import { diffReading } from "../lib/detail";
+import { get, getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RunDecisions } from "../api";
+import { diffReading, type RunEvent } from "../lib/detail";
 import { adviceOf, advisedGroups, ago, findingOf, groupHolding, holdKindOf, noRunHelps, noRunLine, notRunWhy, type HoldKindGroup, type StartPhase } from "../lib/model";
 
 /** Why an item matters, in one sentence, by kind. Only a person can judge intent, so a sentence asks for a read, never for a verdict. */
@@ -198,6 +198,45 @@ export function CheckItems({ items, full }: { items: readonly CheckItem[]; full:
 export const whoWord = (by: string | null): string => (!by ? "someone" : by === "local" ? "the owner of this Control Plane" : by);
 const when = (at: string | null): string => (at ? `${ago(at)} (${at.slice(0, 16).replace("T", " ")} UTC)` : "");
 
+/** Read through the Hub client so a scoped session can inspect the seal without putting a token in the URL. */
+function NewSeal({ href, hash }: { href: string; hash: string }) {
+  const [seal, setSeal] = useState<RunEvent | null>(null);
+  const [busy, setBusy] = useState(false), [failed, setFailed] = useState(false);
+  const read = async () => {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const { events } = await get<{ events: RunEvent[] }>(href, { fresh: true });
+      const e = events[0];
+      if (events.length !== 1 || e.type !== "receipt.sealed" || e.data.receipt_sha256 !== hash) throw new Error();
+      setSeal(e);
+    } catch { setFailed(true); }
+    finally { setBusy(false); }
+  };
+  return seal ? <pre className="lk-code lk-pad lk-mono">{JSON.stringify(seal, null, 2)}</pre> : <>
+    <Button busy={busy} onClick={read}>View the new seal</Button>
+    {failed ? <Note tone="bad">Could not confirm this receipt. Refresh the run and try again.</Note> : null}
+  </>;
+}
+
+/** A later receipt can remove the entire list of holding items. Its predecessor's disputes still belong to the run. */
+export function DisputeHistory({ dec }: { dec: RunDecisions }) {
+  const history = dec.decisions.filter(d => d.dispute?.status === "historical");
+  if (!history.length) return null;
+  const evidence = history[0].dispute?.evidence;
+  const sealPath = `/v1/runs/${encodeURIComponent(dec.source_id)}/${encodeURIComponent(dec.run_id)}/events?after=`;
+  return <details className="lk-sect">
+    <summary className="lk-tap">Historical disputes ({history.length})</summary>
+    {history.map(d => <p className="lk-text" key={d.id}>
+      {d.item_file ?? d.item_kind} on receipt <code title={d.receipt_sha256}>{d.receipt_sha256.slice(0, 12)}</code>.
+      {" "}Opened by {whoWord(d.by)}, {when(d.at)}.{d.dispute?.resolved_by_decision ? " Resolved before the new seal." : ""}
+      {d.note ? ` ${d.note}` : ""}
+    </p>)}
+    {evidence && evidence.receipt_sha256 === dec.receipt_sha256 && evidence.href.startsWith(sealPath) && /^\d+&limit=1$/.test(evidence.href.slice(sealPath.length))
+      ? <NewSeal key={evidence.href + evidence.receipt_sha256} href={evidence.href} hash={evidence.receipt_sha256} /> : null}
+  </details>;
+}
+
 /** The one line under an item: its decision on the current receipt, else a stale decision on an earlier receipt, else not decided. */
 export function decisionLine(it: DecisionItem, history: readonly DecisionRecord[]): { text: string; decided: boolean } {
   if (it.decision === "fair") return { text: `Decided fair by ${whoWord(it.decided_by)}, ${when(it.decided_at)}.${it.note ? ` Note: ${it.note}` : ""}`, decided: true };
@@ -240,19 +279,13 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
   const shared = sharedStep(rows.map((r) => r.ci));
   const one = ({ row: { it, ci } }: { row: { it: DecisionItem; ci: CheckItem } }) => {
     const line = decisionLine(it, dec.decisions);
-    const previous = dec.decisions.find(d => d.item_id === it.id && d.dispute?.status === "historical");
-    const dispute = it.dispute ?? previous?.dispute;
-    const evidence = dispute?.evidence;
-    const sealPath = `/v1/runs/${encodeURIComponent(dec.source_id)}/${encodeURIComponent(dec.run_id)}/events?after=`;
+    const dispute = it.dispute;
     return (
       <div className="lk-sect" key={it.id}>
         <div>
           <ItemReading it={ci} full shared={shared} />
           <p className={line.decided ? "lk-text" : "lk-f2 lk-text"}>{line.text}</p>
-          {dispute ? <p className="lk-f3 lk-sm">Dispute {dispute.status} with {whoWord(dispute.owner)}.
-            {evidence && evidence.receipt_sha256 === dec.receipt_sha256 && evidence.href.startsWith(sealPath) && /^\d+&limit=1$/.test(evidence.href.slice(sealPath.length))
-              ? <> <a href={evidence.href}>View the new seal</a></> : null}
-          </p> : null}
+          {dispute ? <p className="lk-f3 lk-sm">Dispute {dispute.status} with {whoWord(dispute.owner)}.</p> : null}
           {dec.decidable ? (
             <div className="lk-line">
               <Button active={it.decision === "fair"} disabled={busy} aria-pressed={it.decision === "fair"} onClick={() => onDecide(it.id, "fair")}>It is fair</Button>
@@ -269,6 +302,7 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
   const openNotes = g.notes.filter((x) => x.row.it.decision === null).length, undecided = dec.items.filter((i) => i.decision === null).length;
   return (
     <div data-testid="decisions">
+      <DisputeHistory dec={dec} />
       {shared ? <p className="lk-f2">{shared}</p> : null}
       {dec.decidable && onAll && undecided > 1 ? <div className="lk-line"><Button disabled={busy} onClick={onAll}>{`Mark all ${undecided} fair`}</Button></div> : null}
       {g.fix.length > 0 ? (

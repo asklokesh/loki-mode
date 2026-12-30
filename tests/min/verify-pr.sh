@@ -502,7 +502,9 @@ grep -qx 'FORGE-DONE' <<< "$at" || { bad "AT the forge set did not finish"; tail
 # Queue checks run on the combined tree even when both individual revisions pass.
 cat > "$T/queue.ts" <<'TS'
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 const vp = await import(`${process.env.ROOT}/loki-ts/src/commands/verify_pr.ts`);
 const v = readFileSync(`${process.env.ROOT}/VERSION`, "utf8").trim();
 for (const options of [{}, { attest: true }, { host: "ghe.example.com" }]) {
@@ -558,6 +560,55 @@ assert.deepEqual(seen, [[1, combined, base, undefined], [2, combined, base, unde
 assert.equal(await run(combined), 0);
 assert.equal(await run(rebuilt, false, true), 1);
 assert.equal(await run(rebuilt), 0);
+// Exercise the real judge with a synthetic checkout and sandbox. Both
+// changes fix the same bug alone. Applying both fixes doubles the result.
+const work = mkdtempSync(join(tmpdir(), "group-proof-"));
+const trees = new Map();
+for (const [sha, left, right] of [[base, 0, 0], [a, 1, 0], [b, 0, 1], [combined, 1, 1], [rebuilt, 1, 0]]) {
+  const dir = join(work, sha);
+  mkdirSync(join(dir, "tests"), { recursive: true });
+  mkdirSync(join(dir, "src"));
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "calc", scripts: { test: "vitest run" }, devDependencies: { vitest: "^2" } }));
+  writeFileSync(join(dir, "package-lock.json"), "{}");
+  writeFileSync(join(dir, "tests/calc.test.ts"), "old test\n");
+  writeFileSync(join(dir, "src/calc.ts"), `export const count = ${left} + ${right}\n`);
+  trees.set(sha, dir);
+}
+const issue = "Check: `npx vitest run tests/calc.test.ts`";
+const checked = [];
+const simulation = { ...deps,
+  prMeta: ref => ({ ...deps.prMeta(ref), cloneUrl: "fixture", issueRefs: [repo + "#3"] }),
+  issue: () => ({ repo, author: "owner", authorAssociation: "OWNER", body: issue,
+    versions: [{ author: "owner", at: "2025-12-01T00:00:00Z", bot: false, text: issue }] }),
+  findings: () => null,
+  checkout: (_, meta) => ({ baseDir: trees.get(base), headDir: trees.get(meta.headSha), changed: ["src/calc.ts"], merge: { state: "same" } }),
+  image: () => ({ image: "fixture", kind: "node" }),
+  install: () => ({ deps: "/fixture", note: "synthetic" }),
+  sandbox: (dir, cmd) => {
+    const suite = cmd.startsWith("npm test");
+    const result = readFileSync(join(dir, "src/calc.ts"), "utf8").match(/(\d) \+ (\d)/);
+    const count = Number(result[1]) + Number(result[2]);
+    const pass = suite || count === 1;
+    if (!suite) checked.push(count);
+    const failure = pass ? "" : `<failure message="expected ${count} to be 1">expected ${count} to be 1</failure>`;
+    return { status: "COMPLETED", exit_code: pass ? 0 : 1, detail: "fixture", output: "",
+      report: `<testsuites tests="1" failures="${Number(!pass)}"><testsuite name="calc"><testcase classname="tests/calc.test.ts" name="count">${failure}</testcase></testsuite></testsuites>` };
+  },
+};
+for (const number of [1, 2]) {
+  const ref = { repo, number };
+  const result = await vp.judgePr(ref, { ...simulation, packageSuites: vp.defaultPackageSuites,
+    current: () => ({ head: simulation.prMeta(ref).headSha, target: base }) }, join(work, "member-" + number));
+  assert.equal(result.verdict, "VERIFIED", JSON.stringify(result.reasons));
+}
+await run(combined);
+checked.length = 0;
+assert.equal(await vp.verifyGroup("github.com", simulation, api), 1);
+assert.ok(checked.includes(2), "the combined checkout must fail the independent check");
+await run(rebuilt);
+checked.length = 0;
+assert.equal(await vp.verifyGroup("github.com", simulation, api), 0);
+assert.ok(checked.filter(count => count === 1).length >= 2, "both members need fresh proof on the rebuilt revision");
 env.LOKI_VPR_QUEUE_HOST = "ghe.example.com";
 env.GITHUB_SERVER_URL = "https://ghe.example.com";
 assert.equal(await run(rebuilt, false, false, "ghe.example.com"), 0);

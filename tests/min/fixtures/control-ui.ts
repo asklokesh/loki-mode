@@ -2916,6 +2916,45 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq([await box.locator("code").count(), errors], [0, []], "no stale heads or browser errors");
         } finally { await page.unrouteAll({ behavior: "wait" }); await page.close(); }
       });
+      await leg("home: keyboard sample, staging hold and return to the selected repository leave checks untouched", async () => {
+        const p = await b.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce", serviceWorkers: "block" });
+        p.setDefaultTimeout(8000);
+        const writes: string[] = [], errors: string[] = [];
+        p.on("pageerror", (err: Error) => errors.push(err.message));
+        const counts = () => empty.db.$client.query("select (select count(*) from runs) as runs, (select count(*) from events) as events").get();
+        const before = counts();
+        // Empty Hub data and built UI, with two recorded names. Never contact a forge or a provider.
+        await p.route("**/*", (route: any) => {
+          const req = route.request(), { origin, pathname } = new URL(req.url());
+          if (origin !== new URL(E).origin || req.method() !== "GET") { writes.push(req.method() + " " + pathname); return route.abort(); }
+          if (pathname === "/v1/workspace") return route.fulfill({ json: { repos: [], recorded: ["acme/api", "web/store"] } });
+          if (pathname === "/v1/repos") return route.fulfill({ json: { repos: [], default_repo: null } });
+          if (pathname === "/v1/doctor") return route.fulfill({ json: { checks: [] } });
+          if (pathname.startsWith("/v1/") && !["/v1/work", "/v1/needs", "/v1/runs"].includes(pathname))
+            return route.fulfill({ status: 404, json: { error: "unavailable" } });
+          return route.continue();
+        });
+        try {
+          await p.goto(`${E}#home`);
+          const sample = p.getByText("Try the sample", { exact: true });
+          await sample.waitFor();
+          for (let n = 0; n < 60 && !await sample.evaluate((el: Element) => el === document.activeElement); n++) await p.keyboard.press("Tab");
+          eq(await sample.evaluate((el: Element) => el === document.activeElement), true, "sample reachable with Tab");
+          await p.keyboard.press("Enter");
+          await p.getByText("Simulated results only.", { exact: false }).waitFor();
+          await p.keyboard.press("Tab");
+          await p.keyboard.press("Space");
+          await p.getByText("the shelf showed seven available instead of three", { exact: false }).waitFor();
+          await p.keyboard.press("Tab");
+          await p.keyboard.press("w");
+          await p.keyboard.press("Tab");
+          eq(await p.locator(":focus").innerText(), "Open web/store", "selected repository link");
+          await p.keyboard.press("Enter");
+          await p.getByRole("heading", { name: "web/store", exact: true }).waitFor();
+          await sample.waitFor({ state: "detached" });
+          eq([new URL(p.url()).hash, await sample.count(), counts(), writes, errors], ["#repo/web%2Fstore", 0, before, [], []], "no sample actions or stored runs");
+        } finally { await p.close(); }
+      });
       await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and opens on one start box with lines to try", async () => {
         const worn = process.env.HOME; process.env.HOME = join(box, "new-person"); // no record either
         try {
@@ -4143,6 +4182,8 @@ await leg("first second: a kept list is shown only to the sign-in that kept it, 
     ok0(!!hold && fresh.includes(hold) && fresh.includes("Simulated results only.") &&
       fresh.includes("<summary>Try the sample</summary>") && fresh.includes("<summary>Inspect the staging hold</summary>") &&
       fresh.includes("loki tour --delivery") && fresh.includes('href="#repo/acme%2Fapi">Open acme/api</a>'), "offline sample and repository link");
+    const failure = "With four reserved, the shelf showed seven available instead of three.";
+    ok0(fresh.includes(failure) && tour.includes(failure) && fresh.includes("five reserved left two available"), "separate the failed preview from the staging result");
     ok0(tour.includes("events.push({ ...event, sample: true })") && tour.includes('console.log("Sample: " + event.words)'), "sample output is marked");
     ok0(view(0, []).includes('href="#repos">Choose a repository</a>') && !view(3).includes("Try the sample"), "first use only");
     // words with no repository chosen start a new app, so an example about a repository needs one

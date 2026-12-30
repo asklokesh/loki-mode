@@ -1501,7 +1501,9 @@ await leg("P2r a signed pipeline resumes the original dispatch after a dropped r
   writeFileSync(key, builder.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   const image_signer = Buffer.from(builder.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
   const pipeline = { ...piped.pipeline as Target, ref: "main", image: "registry.example.com/shop/web:{commit}", image_signer };
-  const dir = mkRepo({ targets: [target({ provider: "pipeline", pipeline })] });
+  const end = "2099-01-01T00:00:00Z";
+  const dir = mkRepo({ targets: [target({ provider: "pipeline", pipeline, approvers: ["Dana"],
+    change_windows: [{ start: "2000-01-01T00:00:00Z", end }] })] });
   const origin = "https://github.com/example/pipeline-shop.git", pin = "sha256:" + "a".repeat(64);
   git(dir, "remote", "add", "origin", origin);
   const commit = head(dir), receipt = JSON.parse(readFileSync(join(dir, ".loki", "runs", seal(dir), "receipt.json"), "utf8")).receipt_sha256;
@@ -1523,6 +1525,7 @@ await leg("P2r a signed pipeline resumes the original dispatch after a dropped r
   const starts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("workflow run ")) : [];
   const before = starts().length;
   try {
+    sayYes(dir, commit, "preview");
     writeFileSync(ack, "1");
     const lost = await move(dir, "preview");
     const invocation = readFileSync(join(HOME, "gh.id"), "utf8").trim();
@@ -1533,6 +1536,19 @@ await leg("P2r a signed pipeline resumes the original dispatch after a dropped r
     yes(starts().at(-1)?.includes("-f loki_target=web -f image_digest=" + pin), "dispatch inputs");
     const exact = { databaseId: 72, headBranch: "main", attempt: 1, status: "completed", conclusion: "success",
       displayTitle: ["deploy", "web", "preview", commit, pin, invocation].join(" "), url: "https://github.com/acme/shop/actions/runs/72" };
+    writeFileSync(runs, JSON.stringify([exact]));
+    const originalCalls = readFileSync(log, "utf8");
+    const p = place(dir);
+    ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
+      target: "web", environment: "preview", commit, by: "Other", data: envs.yesTo(p.policy.targets[0]) });
+    has((await move(dir, "preview")).refused, "service owner", "a replacement decision blocks resume");
+    sayYes(dir, commit, "preview");
+    const clock = Date.now;
+    try {
+      Date.now = () => Date.parse(end);
+      eq((await move(dir, "preview")).ok, false, "the exact end of the window blocks resume");
+    } finally { Date.now = clock; }
+    eq(readFileSync(log, "utf8"), originalCalls, "no provider call during the hold");
     for (const candidates of [[], [exact, { ...exact, databaseId: 73 }], [{ ...exact, attempt: 2 }], [{ ...exact, headBranch: "other" }],
       [exact, ...Array.from({ length: 99 }, (_, i) => ({ ...exact, databaseId: 100 + i, displayTitle: "different invocation" }))],
       [{ ...exact, displayTitle: exact.displayTitle.replace(pin, "sha256:" + "c".repeat(64)) }],

@@ -1310,6 +1310,8 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
       if (r.merge_commit !== outcome.final) return hold(r, deps, before, "The merge revision changed.");
       // Continue through the usual sealed receipt, customer and rollout checks.
     }
+    if (!outcome && r.queue_request?.github)
+      return hold(r, deps, before, "The original queue request still needs host confirmation.");
   }
   if (r.queue_request && !r.queue_request.github && (!deps.rehearsalQueue || !queueState))
     return hold(r, deps, before, "Check the original queue request and host evidence before continuing.");
@@ -1320,6 +1322,9 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
   if (r.withdraw_status || (r.intent?.act === "post_answer" && deps.withdrawStatus))
     return withdrawPending(r, deps, before, r.withdraw_reason ?? "The merge status could not be confirmed. A person reviews this change.");
   if (!deps.state().on) return switchedOff(r, deps, before);
+  if (r.queue_request?.github && ["merged", "preview", "staging", "waiting_for_yes"].includes(r.state) &&
+      (!deps.queueGuard || !r.queue_request.final || r.queue_request.final !== r.merge_commit))
+    return hold(r, deps, before, "The confirmed queue revision and deployment check are required.");
   if (deps.queueGuard && ["opened", "answering", "up_to_date", "answered", "armed", "waiting_for_merge", "merged", "preview", "staging", "waiting_for_yes"].includes(r.state)) {
     const why = await deps.queueGuard(r).catch(() => "The queue evidence could not be confirmed. Review the pull request on the host.");
     if (why) {

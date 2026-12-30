@@ -154,7 +154,7 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
       const said = isNewest && r.endedAt && !delivered && !openPr ? causeOf(sayOutcome, label) : null;
       return {
         source_id: r.sourceId, run_id: r.runId, n: i + 1, started_at: r.startedAt, ended_at: r.endedAt, last_heard_at: last, state: stateOf, label, model: r.model, person: personOfRun(r),
-        usd: r.costUsd, partial_usd: r.partialUsd, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
+        usd: r.conflict ? null : r.costUsd, partial_usd: r.conflict ? 0 : r.partialUsd, agent_sessions: r.totalSessions, trace_id: r.traceId, cause: said?.cause ?? null, whose: said?.whose ?? null,
       };
     });
     // what it waits for is the Hub's own answer (routes/work.ts standReader), the one Needs you, Work and the badge count
@@ -286,7 +286,7 @@ export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, p
       const line = journal.lines.findLast(l => l.id === end.id && l.kind === "deploy");
       const candidates = linked.filter(r => r.runId === end.run);
       const r = candidates[0];
-      if (!line?.target || !line.commit || candidates.length !== 1 || !r || r.tampered || !r.endedAt ||
+      if (!line?.target || !line.commit || candidates.length !== 1 || !r || r.tampered || r.conflict || !r.endedAt ||
           r.attested !== 1 || r.sigChecked !== 1 || line.data.verified !== true || !(Date.parse(r.endedAt) <= deployed)) { missing.links++; continue; }
       const piece = facts.pieces.find(p => p.org === org && p.repo === repo && p.teams.length === 1 && p.teams[0] === team &&
         p.tries.some(t => t.source_id === r.sourceId && t.run_id === r.runId));

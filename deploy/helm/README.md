@@ -131,6 +131,13 @@ runs without a bearer token:
 
 ## Upgrade
 
+Chart 0.3.0 uses `/live` for Hub liveness and `/ready` for readiness. Keep
+the Hub image at the chart's application version to get the PostgreSQL
+writer check. If you pin an older image, confirm that it serves both paths
+before upgrading. For an image without `/live`, keep
+`controlplane.probes.liveness.path=/health` until the image upgrade.
+Keep the existing database, lease records and queue holds during a rollout.
+
 Chart 0.2.0 changes two defaults. Read this before upgrading from 0.1.0:
 
 - `worker.mode` is `deployment`: worker pods take work from the Hub's queue. It was
@@ -618,7 +625,7 @@ them without a refusal.
 - (refused, no override) The store directory is not also one of the emptyDirs
   (`config.controlDb=/tmp/control.db` would put the store off its volume).
 - Resource requests and limits, and liveness and readiness probes on the
-  Control Plane's own routes: `/health`, and `/ready`, which queries the store.
+  Control Plane's own routes. `/live` checks the process and `/ready` queries the store.
 - Organisations are on by default; `controlplane.tenancy` sets `LOKI_TENANCY=1` as well.
 - No Kubernetes API token in the Control Plane pod
   (`controlplane.automountServiceAccountToken=false`) and no Role
@@ -695,10 +702,49 @@ Independent workers <------ claim and renew via Hub API   |
   updates. A budget does not protect against node loss. The chart does not
   provision a database, elect a primary, replicate local files or guarantee uptime.
 - Use `/live` for liveness and `/ready` to route requests. On PostgreSQL, readiness
-  checks a table read, transaction mode and recovery state with a two-second
-  database deadline. A failed check discards the session. The next query must
+  checks the expected database name, a table read, transaction mode, recovery state
+  and insert and update privileges on sources and, when enabled, queue items.
+  The database probe has a two-second deadline. A failed check discards the session. The next query must
   reconnect. Other requests may still block the process. Test a real write
   separately. Do not automatically repeat a write with unknown commit status.
+
+A Hub joining a PostgreSQL installation leaves existing worker deadlines intact.
+During a rollout, drain older Hubs that reset deadlines on startup. A shared
+writer address still needs external fencing, replication and promotion. Two
+writable databases with the same name can both pass readiness. A missing
+synchronous standby can block commits even when a read probe succeeds.
+
+### Rehearse a writer interruption locally
+
+Use a source checkout with the control plane dependencies already installed.
+Run as an unprivileged user with Python 3.9+, Bun and PostgreSQL 15 server and
+client tools on PATH. This local mode ignores cluster contexts and existing
+database connections. It needs free loopback ports and temporary disk space.
+
+```bash
+(cd packages/control-plane && bun run build:server)
+bash deploy/helm/exercise.sh --local-failover --jobs 32 --recovery-seconds 15
+```
+
+Choose 5 to 500 jobs and a 1 to 120 second recovery budget before the run.
+The exercise starts two Hubs, a fresh writer and a named synchronous replica.
+Three assignments are active when it stops one Hub and the writer. It checks
+that the surviving Hub rejects a read-only replica, promotes the replica only
+after the old writer has stopped, and times recovery through an acknowledged
+completion. The deadline includes the interruption and the checks before that
+completion. Backup and restore to a third database are timed separately.
+
+The exercise requires every ordinary job to finish once, one uncertain order
+to remain held for a receipt, and matching queue and audit rows after restore.
+A competing worker tests the expired assignment and the previous holder must
+lose write access to it. The last JSON line reports results on success.
+A failure exits nonzero. All database processes and Hubs are temporary.
+
+Both regional worker pools are simulated clients with separate local identities
+on one machine. The relay changes the writer endpoint locally. The promoted
+writer has no replacement standby. Repeat on your own isolated infrastructure
+with real workers, routing, fencing and a replacement standby before relying
+on a recovery objective. No payment provider or Kubernetes cluster is used.
 
 ### Worker-only install
 

@@ -11,7 +11,7 @@ import { probeAllowed, type RouteCtx } from "./index.ts";
 import { PRICING } from "../../../../../loki-ts/src/runner/budget.ts";
 import { outcomeOf } from "../../../../../loki-ts/src/features/receipt_dsse.ts";
 import { quotedBand } from "../../../../../loki-ts/src/runner/router/cost_preview.ts";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { Db } from "../../db/migrate.ts";
 import { events, prState, runs } from "../../db/schema.ts";
 import { within, type View } from "../../db/company.ts";
@@ -20,7 +20,7 @@ import { resultLines } from "../result_lines.ts";
 import { factsOf } from "../montrics_facts.ts";
 import { scoped } from "../../../../../loki-ts/src/measures/compute.ts";
 import { inPeriod } from "../../../../../loki-ts/src/measures/defs.ts";
-import { measuredDollars } from "../../../../../loki-ts/src/util/child_ledger.ts";
+import { costUsdOf, measuredDollars } from "../../../../../loki-ts/src/util/child_ledger.ts";
 import { loadEvents } from "../runs.ts";
 
 type Rec = Record<string, unknown>;
@@ -268,10 +268,10 @@ export function costTimeline(lokiDir: string, o: { runs?: readonly string[]; cur
 // A run with no stored cost answers null, never 0. Nothing here stops, caps or refuses a run.
 const micros = (n: number): number => Math.round(n * 1e6) / 1e6;
 const usdText = (n: number): string => (n < 0.005 ? "<$0.01" : `$${n.toFixed(2)}`);
-type CostRow = Pick<typeof runs.$inferSelect, "costUsd" | "partialUsd" | "tampered">;
+type CostRow = Pick<typeof runs.$inferSelect, "costUsd" | "partialUsd" | "tampered" | "conflict">;
 /** One try's money as Spent counts it: its price, else its priced part; null when nothing was priced or the record was edited. */
 export function storedCost(r: CostRow): number | null {
-  if (r.tampered === 1) return null;
+  if (r.tampered || r.conflict) return null;
   const usd = r.costUsd ?? (r.partialUsd > 0 ? r.partialUsd : null);
   return usd === null ? null : micros(usd);
 }
@@ -313,15 +313,25 @@ export function runCostOf(db: Db, source: string, run: string, view?: View, nowM
     const perLine = spent !== null && lines !== null && lines > 0 ? micros(spent / lines) : null;
     const pr = row.prUrl ? db.select({ state: prState.state }).from(prState).where(eq(prState.prUrl, row.prUrl)).get()?.state ?? null : null;
     const merged = pr === "merged" ? true : pr === "open" || pr === "closed" ? false : null;
-    const same = row.changeId ? db.select().from(runs).where(and(eq(runs.changeId, row.changeId), row.orgId === null ? undefined : eq(runs.orgId, row.orgId))).all() : [row];
-    const priced = same.map(storedCost).filter((x): x is number => x !== null);
-    const perMerged = merged === true && priced.length > 0 ? micros(priced.reduce((n, x) => n + x, 0)) : null;
-    const costEvents = evs.filter((e) => e.type === "cost" && typeof e.data["usd"] === "number");
-    const fixed = costEvents.filter((e) => e.stage === "fix");
-    const retries = row.tampered === 1 ? null : fixed.length > 0 ? micros(fixed.reduce((n, e) => n + (e.data["usd"] as number), 0)) : row.fixRounds === 0 && costEvents.length > 0 ? 0 : null;
+    // Change IDs recur in different checkouts. A personal run also has to
+    // stay separate from every tenant, even for an unfiltered owner.
+    const same = row.changeId ? db.select().from(runs).where(and(
+      eq(runs.changeId, row.changeId),
+      row.orgId === null ? isNull(runs.orgId) : eq(runs.orgId, row.orgId),
+      row.originRepo === null ? and(isNull(runs.originRepo), eq(runs.sourceId, source)) : eq(runs.originRepo, row.originRepo),
+      view ? within(view, runs.orgId, runs.originRepo) : undefined,
+    )).all() : [row];
+    const complete = same.length > 0 && same.every(t => t.endedAt && !t.tampered && !t.conflict && t.costUsd !== null);
+    const perMerged = merged === true && complete ? micros(same.reduce((n, t) => n + t.costUsd!, 0)) : null;
+    const costEvents = evs.filter((e) => e.type === "cost");
+    const fixed = costEvents.filter(e => e.stage === "fix");
+    const billed = costUsdOf(costEvents);
+    // The run may have a partial price even when individual fixes look fully priced.
+    const retries = spent === null || row.costUsd === null || billed === null || micros(billed) !== spent ||
+      fixed.length !== row.fixRounds ? null : fixed.length ? micros(costUsdOf(fixed)!) : 0;
     const say = [
       spent === null ? "This run has no stored cost, so nothing is priced per line." : lines === null ? `This run cost ${usdText(spent)}; it recorded no list of lines to count.` : lines === 0 ? `This run cost ${usdText(spent)} and none of its lines hold.` : `This run cost ${usdText(spent)} for ${lines} line${lines === 1 ? " that holds" : "s that hold"}, ${usdText(perLine!)} a line.`,
-      merged === true ? (perMerged !== null ? `The change merged; with ${same.length === 1 ? "its one try" : `all ${same.length} tries, failed ones included,`} it cost ${usdText(perMerged)}.` : "The change merged, but no try has a stored cost.") : merged === false ? "The change has not merged." : "Whether the change merged is not known.",
+      merged === true ? (perMerged !== null ? `The change merged; with ${same.length === 1 ? "its one try" : `all ${same.length} tries, failed ones included,`} it cost ${usdText(perMerged)}.` : "The change merged. Its full cost is unavailable because at least one attempt has incomplete or conflicting records.") : merged === false ? "The change has not merged." : "Whether the change merged is not known.",
       retries !== null && retries > 0 ? `${usdText(retries)} of this run went into retries.` : retries === 0 ? "None of it went into retries." : "",
     ].filter((x) => x !== "").join(" ");
     bought = { lines_done: lines, per_line_usd: perLine, merged, tries: same.length, per_merged_usd: perMerged, own_retries_usd: retries, say };
@@ -349,7 +359,7 @@ function acceptedCost(db: Db, view: View | undefined, q: Record<string, string> 
     else { known += usd; part.known_usd += usd; }
     stages.set(stage, part);
   };
-  const lookup = db.select({ org: runs.orgId, tampered: runs.tampered, endedAt: runs.endedAt, costUsd: runs.costUsd, partialUsd: runs.partialUsd })
+  const lookup = db.select({ org: runs.orgId, tampered: runs.tampered, conflict: runs.conflict, endedAt: runs.endedAt, costUsd: runs.costUsd, partialUsd: runs.partialUsd })
     .from(runs).where(and(eq(runs.sourceId, sql.placeholder("source")), eq(runs.runId, sql.placeholder("run")),
       view ? within(view, runs.orgId, runs.originRepo) : undefined)).prepare();
   const charges = db.select({ type: events.type, stage: events.stage, data: events.data }).from(events)
@@ -359,7 +369,7 @@ function acceptedCost(db: Db, view: View | undefined, q: Record<string, string> 
     tries++;
     const ids = { source: t.source_id, run: t.run_id };
     const row = lookup.get(ids);
-    if (!row || row.org !== p.org || row.tampered !== 0 || p.distrusted || !row.endedAt) { add("Run", null); continue; }
+    if (!row || row.org !== p.org || row.tampered !== 0 || row.conflict !== 0 || p.distrusted || !row.endedAt) { add("Run", null); continue; }
     const log = charges.all(ids) as Pick<ReturnType<typeof loadEvents>[number], "type" | "stage" | "data">[];
     const costs = log.filter((e) => e.type === "cost");
     const reviews = log.filter((e) => e.type === "review.cost");

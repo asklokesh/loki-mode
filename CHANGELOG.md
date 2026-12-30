@@ -5,6 +5,24 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.119.0 - Keep work assigned through Hub recovery
+
+### Private installations
+
+- A replacement Hub can recognize work already leased through PostgreSQL. Readiness checks the current writer. Liveness checks the Hub process separately.
+- The Autonomi chart now uses `/live` for liveness. Check pinned images before upgrading. See the Helm guide for the local failover exercise.
+
+### Reviews and delivery
+
+- See historical disputes after a new receipt replaces an earlier finding. When the receipt changes, refresh the decision before submitting it again.
+- Recheck service approvals and change windows before dispatch. A queued change can stop if a review is withdrawn.
+- Kubernetes automatic rollback requires the recorded workload fingerprint and a matching live workload. Review older installations without that evidence manually.
+
+### Getting started and tracking costs
+
+- Open the sample from Home and return to the selected repository. Setup checks distinguish unavailable tools from an unverified model connection.
+- Keep costs for matching change IDs in different repositories separate. Incomplete retry records leave the retry cost unknown.
+
 ## v13.118.0 - Recover interrupted work without repeating it
 
 ### Payments

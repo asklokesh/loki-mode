@@ -24,6 +24,7 @@ import { recordAction } from "../audit.ts";
 import { repairLeaseReview } from "../follow.ts";
 import { reachedRepos } from "../../db/caps.ts";
 import { dbOf, hasColumn, hasTable } from "../../db/migrate.ts";
+import { PgDatabase } from "../../db/pg.ts";
 import { ownerOrg, repoOrgOf, tenantOf } from "../../db/tenancy.ts";
 import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
@@ -469,11 +470,13 @@ export function hasLeaseEpoch(sqlite: Database): boolean {
   return v;
 }
 
-/** Extend leases after restart without reviving single-use operations whose lease expired. */
+/** Only a standalone SQLite restart grants recovery time. A PostgreSQL Hub
+ * joining a shared store cannot infer that any worker went offline. */
 export function standStill(sqlite: Database, now: Date, lifeSeconds = 300): number {
+  if (sqlite instanceof PgDatabase) return 0;
   const until = new Date(now.getTime() + lifeSeconds * 1000).toISOString();
-  return sqlite.query(`update queue_items set lease_expires_at = ? where state = 'leased' and lease_expires_at is not null
-    and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:' or lease_expires_at > ?)`).run(until, now.toISOString()).changes;
+  return sqlite.query(`update queue_items set lease_expires_at = ? where state = 'leased' and lease_expires_at < ?
+    and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:' or lease_expires_at > ?)`).run(until, until, now.toISOString()).changes;
 }
 
 /** A given lease_epoch that is not the row's is a worker from an older lease: 409 stale_epoch. Not given: as before. */
@@ -853,8 +856,8 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     const capabilities = Array.isArray(b.can) ? b.can : [];
     const pin = settlementConfigured() && privateReceiptDirectory() ? settlementSource()?.pin : undefined;
     const legacy = "(json_extract(request, '$.settlement_pin') is null and json_extract(request, '$.provider_payment') is null)";
-    const eligible = !capabilities.includes("provider_operation") ? "0" : !settlementConfigured() ? legacy :
-      pin && capabilities.includes("provider_payment_v1") ? `json_extract(request, '$.settlement_pin') = '${pin}'` : "0";
+    const eligible = !capabilities.includes("provider_operation") ? "false" : !settlementConfigured() ? legacy :
+      pin && capabilities.includes("provider_payment_v1") ? `json_extract(request, '$.settlement_pin') = '${pin}'` : "false";
     const where = [`state = 'queued'`, `kind in (${kindIn})`, ...(hasRepo ? [repo === null ? "repo is null" : "repo = ?"] : []), ...(full.length && (!hasRepo || files.free.length) ? [`(repo is null or repo not in (${fullIn})${orFree})`] : []),
       ...(files.skip.length ? [`id not in (${marks(files.skip)})`] : []),
       ...(notCapped ? [notCapped.replace(" and ", "")] : []),
@@ -864,7 +867,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       ...(hasEndings(sqlite) ? ["held_reason is null"] : []), // a held item waits for a person and is never leased
       ...(Array.isArray(b.can) && b.can.includes("tries") ? [] : [`(request is null or request not like '%"tries":%')`]), // an older runner would run it once
       ...(Array.isArray(b.can) && b.can.includes("split") ? [] : [`(request is null or request not like '%"split":%')`]), // an older runner would build it as one run
-      `(dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:' or case when json_valid(request) then ${eligible} else 0 end)`,
+      `(dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:' or case when json_valid(request) then ${eligible} else false end)`,
       DEFERRED_UNTIL]; // F5 (#828): an item handed back for a provider wait is not leased before its not_before
     const placement = regionalScope(sqlite, o.org, t);
     where.push(placement.sql);
@@ -1349,7 +1352,7 @@ export function mount(ctx: RouteCtx): void {
   const g = queueGuard(ctx, "work queue");
   if (!g) return;
   const { app, guard, send } = g, sqlite = ctx.sqlite!;
-  if (hasTable(sqlite, "queue_items")) standStill(sqlite, new Date()); // a Hub that was down gives every held lease one more life before anything is swept
+  if (hasTable(sqlite, "queue_items")) standStill(sqlite, new Date());
   const scoped = askingOrg;
   // #828, #860: a token enqueues only for its own organisation's repositories (enqueue checks it), the owner for any. The open-item caps apply to all
   // alike; the halt stops leasing, not enqueueing. A token reads and cancels its organisation's items only.

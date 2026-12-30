@@ -1209,13 +1209,14 @@ for (const { runner, flags, runtime, setup } of vp.runnerCapabilities) {
   const command = py ? "python -m pytest" : runner === "bun" ? "bun test" : `npx ${runner}${runner === "vitest" ? " run" : ""}`;
   const base = { [file]: py ? "from calc import double\n" : 'import { double } from "../src/calc";\n',
     [source]: py ? "def double(x): return x\n" : "export function double(x: number) { return x }\n" };
-  const cases = ["correct", "wrong", "missing", "missing head report"];
+  const cases = ["correct", "wrong", "missing", "missing head report", "runner unavailable", "blocked install"];
   if (py) cases.push("changed module loaded before collection", "missing load record");
   if (runner === "jest") cases.push("missing counters");
   for (const scenario of cases) {
     const term = scenario === "wrong" ? "1" : "x";
     const change = py ? `def double(x): return x + ${term}\n` : `export function double(x: number) { return x + ${term} }\n`;
     const result = await run(trees(base, { [source]: change }), (side) => {
+      if (scenario === "runner unavailable") return { ...done(127), output: `sh: ${runner}: command not found` };
       if (side === "base" && scenario === "missing") return { ...done(1), output: py ? "ModuleNotFoundError: No module named 'helper'" : "Cannot find module 'helper'" };
       if (side === "head" && scenario === "missing head report") return done(0);
       const failed = side === "base" || scenario === "wrong";
@@ -1232,10 +1233,17 @@ for (const { runner, flags, runtime, setup } of vp.runnerCapabilities) {
       }
       return response;
     }, { issueRefs: ["o/r#2"], issueBody: `Check: \`${command} ${file}\``,
-      image: () => ({ image: "img", kind: py ? "python" : "node" }) });
+      image: () => ({ image: "img", kind: py ? "python" : "node" }),
+      install: (_, side) => scenario === "blocked install" && side === "base"
+        ? { blocked: "base dependencies unavailable" } : { deps: "/fixture" } });
+    if (scenario === "blocked install") {
+      expect(`${runner} missing base installation blocks before testing`, result.res.blocked &&
+        result.res.verdict === "NOT PROVEN" && result.calls.length === 0, JSON.stringify(result.res));
+      continue;
+    }
     expect(`${runner} ${scenario}`, result.calls.some(c => c.side === "base" && c.cmd.includes(flags.split("<report>")[0])) &&
       result.res.verdict === (scenario === "correct" ? "VERIFIED" : "NOT PROVEN"), JSON.stringify(result.res));
-    if (scenario === "missing" || scenario === "missing head report")
+    if (scenario === "missing" || scenario === "missing head report" || scenario === "runner unavailable")
       expect(`${runner} gives runner-specific setup guidance for ${scenario}`,
         result.res.reasons.join(" ").includes(setup), JSON.stringify(result.res.reasons));
   }

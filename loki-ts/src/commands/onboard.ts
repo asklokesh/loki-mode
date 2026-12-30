@@ -32,8 +32,15 @@ export async function localPreflight(git: boolean) {
       });
     }
   }
-  const modelHint = PROVIDERS.some(p => Bun.which(p)) || IMAGE_PROVIDERS.some(p => protocolKeyName(p, process.env));
+  const modelHint = !!process.env.ANTHROPIC_API_KEY?.trim() || PROVIDERS.some(p => Bun.which(p)) ||
+    IMAGE_PROVIDERS.some(p => protocolKeyName(p, process.env));
+  const next = [
+    ...(missing_tools.length ? [`Make ${missing_tools.join(", ")} available on PATH.`] : []),
+    ...(daemon === "unsupported_context" ? ["Select the default local Docker context with a Unix socket."] :
+      daemon === "unreachable" ? ["Start Docker or check access to its local socket."] : []),
+  ];
   return { ready: !missing_tools.length && daemon === "running", missing_tools, docker_daemon: daemon,
+    ...(next.length ? { next: next.join(" ") + " Retry loki onboard --preflight." } : {}),
     model: { required: false, setup_detected: modelHint } };
 }
 
@@ -64,7 +71,7 @@ export async function runOnboard(args: readonly string[]): Promise<number> {
     : checks.some(c => c.kind === "test") ? "Check the missing test tool on PATH. Run loki onboard again after setup."
     : "No root test command found. Try the package folder or check the project instructions.";
   const preflight = args.includes("--preflight") ? await localPreflight(git) : undefined;
-  const info = { preflight, scope: "current_folder", stacks, git_found: git, checks, skipped, executed: false, next, sample: "loki tour" };
+  const info = { preflight, scope: "current_folder", stacks, git_found: git, checks, skipped, executed: false, next: preflight?.next ?? next, sample: "loki tour" };
   process.stdout.write((args.includes("--json") ? JSON.stringify(info, null, 2) : [
     "Local inspection only. No model call, installation or project commands.",
     "Stack hints: " + (stacks.join(", ") || "none in this folder"),
@@ -78,7 +85,7 @@ export async function runOnboard(args: readonly string[]): Promise<number> {
       "Docker daemon: " + preflight.docker_daemon,
       "Optional model setup: " + (preflight.model.setup_detected ? "detected, unverified" : "not detected"),
     ] : []),
-    "Next: " + next,
+    "Next: " + info.next,
     "Try a signed sample offline: loki tour",
   ].join("\n")) + "\n");
   return preflight && !preflight.ready ? 2 : 0;

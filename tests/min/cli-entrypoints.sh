@@ -1784,8 +1784,9 @@ assert r["sample"]=="loki tour" and "PRIVATE_TEXT" not in str(r) and "SHOULD_NOT
 # Isolate PATH and credentials so neither the host daemon nor a configured model can affect readiness.
 obbin="$T/onboard-bin"; mkdir "$obbin"
 ob_probe() {
-    (cd "$obd" && env -i HOME="$T" PATH="$obbin" LOKI_VPR_DOCKER="${LOKI_VPR_DOCKER:-}" LOKI_NO_UPDATE_CHECK=1 LOKI_TELEMETRY_DISABLED=true \
-        "$(command -v bun)" "$LOKI_TS_ENTRY" onboard "$@")
+    (cd "$obd" && env -i HOME="$T" TMPDIR="$T" PATH="$obbin" LOKI_VPR_DOCKER="${LOKI_VPR_DOCKER:-}" LOKI_NO_UPDATE_CHECK=1 LOKI_TELEMETRY_DISABLED=true \
+        DOCKER_HOST="${ob_host:-}" DOCKER_CONTEXT="${ob_context:-}" ANTHROPIC_API_KEY="${ob_key:-}" \
+        "$(command -v bun)" --no-env-file --no-install "$LOKI_TS_ENTRY" onboard "$@")
 }
 printf '#!/bin/sh\necho unexpected >> "%s/calls"\nexit 1\n' "$obbin" >"$obbin/gh"
 chmod +x "$obbin/gh"; ln -s gh "$obbin/git"
@@ -1799,8 +1800,15 @@ p=r["preflight"]
 assert r["checks"] and not r["executed"]
 assert p["ready"] == (sys.argv[1]=="0") and p["docker_daemon"]==sys.argv[2]
 assert p["missing_tools"]==sys.argv[3:] and p["model"]=={"required":False,"setup_detected":False}
+if not p["ready"]:
+    assert p["next"]==r["next"] and "loki onboard --preflight" in p["next"]
+    if p["missing_tools"]: assert all(t in p["next"] for t in p["missing_tools"])
+    if p["docker_daemon"]=="unreachable": assert "Start Docker" in p["next"]
 ' "$@" <<<"$report" && ok "onboard preflight $2" || bad "onboard preflight $2"
 }
+mv "$obbin/gh" "$obbin/hidden"
+ob_case 2 not_checked git gh docker
+mv "$obbin/hidden" "$obbin/gh"
 ob_case 2 not_checked docker
 cat >"$obbin/docker" <<'SH'
 #!/bin/sh
@@ -1815,9 +1823,13 @@ echo unknown >"$obbin/version"
 ob_case 2 unreachable
 echo 27.0.1 >"$obbin/version"
 ob_case 0 running
+ob_host=tcp://remote.invalid:2375 ob_case 2 unsupported_context
+ob_context=other ob_case 2 unsupported_context
 LOKI_VPR_DOCKER="$obbin/missing" ob_case 2 not_checked docker
+ob_text="$(ob_key=fixture-only ob_probe --preflight)" && [[ "$ob_text" == *"Optional model setup: detected, unverified"* && "$ob_text" != *fixture-only* ]] \
+    && ok "API setup is an unverified hint without exposing the key" || bad "onboard optional model hint"
 ob_json="$(ob_probe --json)" && [[ "$ob_json" != *preflight* ]] \
-    && [ "$(cat "$obbin/calls")" = "$(printf 'info --format {{.ServerVersion}}\n%.0s' 1 2 3)" ] \
+    && [ "$(cat "$obbin/calls")" = "$(printf 'info --format {{.ServerVersion}}\n%.0s' 1 2 3 4)" ] \
     && ok "only explicit preflight probes Docker info, without login or pull" || bad "unexpected onboarding probes"
 printf 'no' >"$obd/package.json"; ln -s package.json "$obd/pyproject.toml"; mkfifo "$obd/Makefile"
 python3 -c 'import sys;open(sys.argv[1],"wb").truncate(1048577)' "$obd/Cargo.toml"

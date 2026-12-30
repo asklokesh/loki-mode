@@ -2,7 +2,7 @@
 // New file: no route owns a person's decision on a run's holding items; control.ts owns stop, retry and resume and stays as it is.
 //
 //   GET  /v1/runs/:source/:run/decisions   the holding items of the run's current receipt, each with its latest decision, and all_fair
-//   POST /v1/runs/:source/:run/decisions   { item, decision: "fair" | "not_fair", note? }: one decision on one holding item
+//   POST /v1/runs/:source/:run/decisions   { item, decision: "fair" | "not_fair", note?, receipt_sha256? }: hash required after a replacement seal
 //   POST /v1/runs/:source/:run/ready       {}: every holding item decided fair, the policy allows it, a draft pull request exists: mark it ready
 //                                          for review through the engine's push script (pr-ready), comment who accepted which items, set the
 //                                          loki/receipt status to pending "items accepted by <who>, ready to merge on your review"
@@ -121,7 +121,7 @@ export function publishFailedSay(printed: string, exit: number | null): string {
 /** Caller text cleaned: control characters (newlines too) become one space, trimmed, capped. */
 export const clean = (s: string, max: number): string => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
 export type { HoldingItem };
-type RunView = { sealSeq?: number; source: string; run: string; label: string | null; receipt: string | null; ended: boolean; prUrl: string | null; prDraft: boolean | null; originRepo: string | null; items: HoldingItem[] };
+type RunView = { sealSeq?: number; resealed: boolean; source: string; run: string; label: string | null; receipt: string | null; ended: boolean; prUrl: string | null; prDraft: boolean | null; originRepo: string | null; items: HoldingItem[] };
 
 /** The run as this server records it: its display label, its CURRENT receipt sha (the last receipt.sealed), its pull request, and the items that
  *  hold its label: every not_proven_plain line whose holds is "yes" (as GET /v1/runs/:source/:run computes it), joined with the display label's own
@@ -136,7 +136,8 @@ export function runView(db: RouteCtx["db"], source: string, run: string): RunVie
   let dl: ReturnType<typeof displayLabel> | null = null;
   try { dl = displayLabel(displayFactsFor(db, source, run, evs)); } catch { dl = null; }
   const items = holdingItems(d.not_proven_plain, dl?.items ?? []);
-  return { sealSeq: seal?.seq, source, run, label: d.display_label ?? null, receipt, ended: !!d.ended_at, prUrl: d.pr_url ?? null, prDraft: d.pr_draft ?? null, originRepo: d.origin_repo ?? null, items };
+  const resealed = evs.some(e => e.type === "receipt.sealed" && e.data.receipt_sha256 !== receipt);
+  return { sealSeq: seal?.seq, resealed, source, run, label: d.display_label ?? null, receipt, ended: !!d.ended_at, prUrl: d.pr_url ?? null, prDraft: d.pr_draft ?? null, originRepo: d.origin_repo ?? null, items };
 }
 
 /** The holding item a caller names: its id, else its file, else its kind, else its raw line. Ambiguous (two items share the file or kind) is an error. */
@@ -340,10 +341,11 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       if ("error" in r) return done(r.error === "item_ambiguous" ? 409 : 422, "refused", { error: r.error === "item_ambiguous" ? "more than one holding item matches; send its id" : "no item that holds this run's label matches", code: r.error, ...(r.candidates ? { candidates: r.candidates } : {}), items: v.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file })) });
       const caller = currentActor(), named = !caller || caller.kind === "owner" ? stopOrderOf(b) : null; // #956: the entry from chat holds the owner's token and names the person who said yes
       const who = named ? `${named.by} (${named.from})` : actorLabel(), at = now().toISOString(), it = r.item;
-      // An unpinned replay must never migrate an earlier decision to a new seal.
-      if (b.receipt_sha256 === undefined && sql.query(
+      // Even a first submission may have been composed before the replacement seal.
+      // Keep the decision check for retained history whose older events have expired.
+      if (b.receipt_sha256 === undefined && (v.resealed || sql.query(
         "select 1 from run_decisions where source_id = ? and run_id = ? and item_id = ? and receipt_sha256 <> ? limit 1"
-      ).get(k.source, k.run, it.id, v.receipt))
+      ).get(k.source, k.run, it.id, v.receipt)))
         return done(409, "refused", { error: "Refresh and send the current receipt hash before deciding again.", code: "receipt_changed" });
       // Idempotent: the same person sending the same decision and note on the same receipt again changes nothing and is answered as before.
       const last = sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(k.source, k.run, v.receipt, it.id) as DecisionRow | null;

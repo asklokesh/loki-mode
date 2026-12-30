@@ -171,6 +171,52 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   scaled.spec.replicas = scaled.status.replicas = scaled.status.updatedReplicas = scaled.status.readyReplicas = scaled.status.availableReplicas = 3;
   save(scaled);
   yes(await provider.owns(pinned), "a healthy replica-only scale preserves admitted ownership");
+  // Start a new monitor process with only the signed on-disk installation,
+  // then exercise the automatic rollback boundary against the same stand-in.
+  const { placeOf, yesTo } = await import(src("ship/environments.ts"));
+  const { appendShip } = await import(src("ship/ledger.ts"));
+  const { OWNER_CHANGED, NONE_CONFIRMED } = await import(src("ship/journeys.ts"));
+  const recorded = (fingerprint?: string) => {
+    const dir = fresh();
+    mkdirSync(join(dir, ".loki"), { recursive: true });
+    writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ production: { targets: [{ ...k, environments: ["staging"] }] } }));
+    const p = placeOf(dir, env), setup = yesTo(p.policy.targets[0]).setup;
+    for (const [id, commit] of [["prior", back.commit], [req.id, req.commit]]) {
+      appendShip(p.recordDir, { id, kind: "deploy", at: new Date().toISOString(), target: k.name, environment: "staging", commit, by: "Dana",
+        data: { end: "accepted", provider: k.provider, rehearsal: false, target_sha256: setup, verified: true,
+          now: { commit, state: "live", healthy: true, url: k.url.staging, ...(id === req.id && fingerprint ? { template_sha256: fingerprint } : {}) } } });
+    }
+    return dir;
+  };
+  const restart = (dir: string, reverse: boolean) => {
+    const child = Bun.spawnSync([process.execPath, "--no-install", "--no-env-file", "-e", `
+      globalThis.fetch = async () => { throw new Error("unexpected request"); };
+      const { placeOf, rollBack } = await import(${JSON.stringify(src("ship/environments.ts"))});
+      const { targetJourneys } = await import(${JSON.stringify(src("ship/deliver_local.ts"))});
+      const p = placeOf(process.cwd());
+      const observed = await targetJourneys(p, p.policy.targets[0], "staging");
+      const back = ${reverse} ? await rollBack(p, { target: "web", environment: "staging", by: "Dana", reason: "monitor", deliveryOn: () => true }) : null;
+      console.log(JSON.stringify({ reasons: observed.reasons, rollback: back && [back.ok, ...back.refused, ...back.say] }));
+    `], { cwd: dir, env, timeout: 30_000 });
+    yes(child.exitCode === 0, "monitor did not restart: " + child.stderr.toString().slice(-400));
+    return JSON.parse(child.stdout.toString());
+  };
+  const monitored = recorded(r.template_sha256);
+  const monitorStart = calls().length;
+  eq(restart(monitored, false).reasons, [NONE_CONFIRMED], "scale preserves ownership but cannot supply customer checks");
+  const driftStart = calls().length;
+  yes(driftStart > monitorStart, "the restarted monitor observed the scaled installation");
+  save(changed);
+  const lost = restart(monitored, true);
+  eq(lost.reasons, [OWNER_CHANGED], "a fresh monitor rejects a changed sidecar");
+  eq(lost.rollback, [false, OWNER_CHANGED], "the rollback independently checks ownership before reservation");
+  yes(calls().length >= driftStart + 2 && !placeOf(monitored, env).lines.some((l: any) => l.kind === "rollback"),
+    "both readers observed drift and no rollback was reserved");
+  save(live);
+  const legacy = restart(recorded(), true);
+  yes(legacy.rollback[0] === false && legacy.rollback.join(" ").includes("template fingerprint"), "markers alone never authorize automatic rollback");
+  const monitorCalls = calls().slice(monitorStart);
+  yes(monitorCalls.every(a => a[2] === "get"), "monitor restarts and blocked rollbacks send zero patches");
   const unexpected: string[] = [];
   for (const missing of ["", marker, uidTag]) {
     const marked = structuredClone(live), start = calls().length;

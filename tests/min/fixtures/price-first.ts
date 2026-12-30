@@ -90,4 +90,23 @@ say("PF8b with no minutes in the quote it says only what the run has cost", noQu
 
 say("PF9b a person held to another organisation does not find the run", led.runCostOf(db, "s1", "rB", { orgs: ["other"], repos: null }) === null && led.runCostOf(db, "s1", "rB", { orgs: [], repos: null }) === null);
 say("PF9c lines that hold are read from the engine's own sentence, never invented", led.linesThatHold("all 3 things asked for are proven") === 3 && led.linesThatHold("2 of 4 things asked for are proven; the reviewer disputes 1") === 2 && led.linesThatHold("the one thing asked for is proven") === 1 && led.linesThatHold("all 3 things asked for passed their checks, but Loki cannot call it proven yet: 5 things to check") === 3 && led.linesThatHold("1 of 2 things asked for passed its checks") === 1 && led.linesThatHold("none of the 3 things asked for passed its checks, so Loki cannot call it proven yet") === 0 && led.linesThatHold(null) === null && led.linesThatHold("the request was not checked line by line") === null);
+// A shared change identifier alone cannot make another repository's bill part of this merge.
+store("other", [started("other", { origin_repo: "acme/other" }), ev("other", 2, 5, "run.completed", { cost_usd: 90 })]);
+const isolated = led.runCostOf(db, "s1", "rB")?.bought;
+say("PF9d the same change ID in another repository does not inflate cost", isolated?.tries === 2 && isolated.per_merged_usd === 2.25, isolated);
+sqlite.query("update runs set conflict=1 where run_id='rA'").run();
+const uncertain = led.runCostOf(db, "s1", "rB")?.bought;
+say("PF9e a disputed earlier attempt makes the merged total unknown", uncertain?.per_merged_usd === null && uncertain.tries === 2, uncertain);
+sqlite.query("update runs set conflict=1 where run_id='rB'").run();
+const disputed = led.runCostOf(db, "s1", "rB");
+say("PF9f disputed charges give no spend, pace or retry figure", disputed?.spent_usd === null &&
+  disputed.pace.usd === null && disputed.bought?.own_retries_usd === null, disputed);
+for (const id of ["missing-round", "partial-bill"]) {
+  store(id, [started(id, { change_id: id }), ev(id, 2, 1, "fix.round"),
+    ev(id, 3, 2, "cost", { usd: 0.25 }, "fix"),
+    id === "missing-round" ? ev(id, 4, 3, "fix.round") : ev(id, 4, 3, "cost", { cost_status: "unmeasured" }, "implement"),
+    ev(id, 5, 4, "run.completed", {})]);
+  const result = led.runCostOf(db, "s1", id);
+  say("PF9g an incomplete retry total stays unknown for " + id, result?.bought?.own_retries_usd === null, result);
+}
 sqlite.close();

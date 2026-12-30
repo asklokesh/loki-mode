@@ -123,7 +123,7 @@ function teamFacts(db: Db, org: string, team: string, at: Date) {
       and ((started_at >= ? and started_at < ?) <>
           (julianday(started_at) >= julianday(?) and julianday(started_at) < julianday(?))
         or (started_at >= ? and started_at < ? and
-            (tampered <> 0 or cost_usd is null or cost_usd < 0 or cost_usd > 9007199254 or
+            (tampered <> 0 or conflict <> 0 or cost_usd is null or cost_usd < 0 or cost_usd > 9007199254 or
              measured_sessions <> total_sessions)))
     limit 1`).get(org, org, team, since, until, since, until, since, until);
   const spend = incomplete || uncertainSpend ? null : teamSpent(db, org, team, at);

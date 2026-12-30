@@ -2,7 +2,7 @@
 # deploy/helm/exercise.sh - install the Loki chart on a real cluster, use it, and write down what was seen (#793).
 # Rendering and linting a chart does not show that it installs. This makes one namespace of its own, never touches another, and removes it at the end.
 #
-# usage: deploy/helm/exercise.sh --context NAME [--chart DIR|FILE.tgz|URL] [--from DIR|FILE.tgz|URL] [--image REPO:TAG] [--issue OWNER/REPO#N --secret-env FILE] [--keep], or --render [--chart DIR]
+# usage: deploy/helm/exercise.sh --context NAME [--chart DIR|FILE.tgz|URL] [--from DIR|FILE.tgz|URL] [--image REPO:TAG] [--issue OWNER/REPO#N --secret-env FILE] [--keep], or --render [--chart DIR], or --local-failover [--jobs N] [--recovery-seconds N]
 #   --context     the kubectl context to use. There is no default, so it never lands on whatever cluster happens to be current.
 #   --chart       the chart to exercise (default: deploy/helm/autonomi beside this script; a release carries loki-mode-chart-X.Y.Z.tgz)
 #   --from        an earlier chart: installed first, given data, then upgraded to --chart
@@ -11,6 +11,7 @@
 #                 (a model key and a GitHub token) that becomes the chart's Secret. Its values are never printed.
 #   --keep        leave the namespace for a look
 #   --render      render only, no cluster and no --context: Hub storage, enterprise HA and external workers
+#   --local-failover   run two bundled Hubs and a temporary PostgreSQL pair on loopback only
 # Steps, each PASS, FAIL or SKIP with what was seen:
 #   install   the chart installs with its default values, its own test pod passes, and a worker pod is running
 #   data      a run recorded in the Hub before a `helm upgrade` is there after it
@@ -21,6 +22,10 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 usage() { sed -n '5p' "${BASH_SOURCE[0]}" | cut -c3- >&2; exit 2; }
+if [ "${1:-}" = --local-failover ]; then
+    shift
+    exec python3 -IB "$HERE/exercise-postgres.py" "$@"
+fi
 context="" chart="$HERE/autonomi" from="" image="" issue="" secret_env="" keep=0 render=0
 while [ $# -gt 0 ]; do
     case "$1" in

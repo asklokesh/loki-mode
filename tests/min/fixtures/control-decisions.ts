@@ -83,6 +83,7 @@ mods[decAt] = (ctx) => dec.registerDecisions(ctx as never, deps as never);
 // ---- the run: FireLater#101 (display-label-run.json, one hold: an edited existing test), with run.started, a receipt sha and run.completed ----
 const fx = JSON.parse(readFileSync(join(ROOT, "tests/min/fixtures/display-label-run.json"), "utf8")) as { events: { type: string; stage: string | null; ts: string; data: Record<string, unknown> }[] };
 const SHA1 = receiptFor("hub-r1"), SHA2 = "2".repeat(64), SHA4 = receiptFor("hub-r4");
+const receiptPath = join(REPO, ".loki/runs/hub-r1/receipt.json"), originalReceipt = readFileSync(receiptPath, "utf8");
 const runEvents = (run: string, edit?: (e: { type: string; stage: string | null; data: Record<string, unknown> }) => void) => {
   const list = [{ type: "run.started", stage: null, ts: "2026-12-09T15:37:21.000Z", data: { provider: "claude", model: "haiku", task_source: "issue", issue_ref: "o/r#101", origin_repo: "o/r" } }, ...fx.events.map((e) => structuredClone(e))];
   const sealNp = (list.find((e) => e.type === "stage.completed" && e.stage === "seal")!.data.not_proven as string[]).slice();
@@ -439,6 +440,42 @@ await leg("a fresh pinned dispute has its own resolution and a delayed duplicate
   eq(history.filter(r => r.dispute).map(r => [r.receipt_sha256, r.dispute!.status]),
     [[SHA2, "resolved"], [SHA2, "resolved"], [SHA1, "historical"]], "receipt-scoped history");
 });
+await leg("a replacement seal needs a pin even on a first decision and an empty-note retry cannot reopen it", async () => {
+  const run = "hub-delayed", events = runEvents(run), path = `/v1/runs/srcH/${run}/decisions`;
+  const seal = events.find(e => e.type === "receipt.sealed")!;
+  await ingest(run, events);
+  await ingest(run, [{ ...seal, seq: events.length, ts: "2026-12-09T17:00:00.000Z", data: { ...seal.data, receipt_sha256: SHA2 } }]);
+  const send = (decision: string, receipt_sha256?: string) => call(t.app, "POST", path, { tok: OWNER, body: { item: itemId, decision, receipt_sha256 } });
+  const n = rows();
+  for (const decision of ["not_fair", "fair"]) {
+    const r = await send(decision);
+    eq([r.status, r.json.code, rows()], [409, "receipt_changed", n], "first unpinned decision");
+  }
+  const opened = await send("not_fair", SHA2), accepted = await send("fair", SHA2), late = await send("not_fair", SHA2);
+  eq([opened.status, accepted.status, late.json.existing, late.json.decision, "retry" in late.json, rows()],
+    [200, 200, true, accepted.json.decision, false, n + 2], "the latest decision stands");
+});
+
+await leg("history and fresh evidence survive a new dispute and the removal of the holding item", async () => {
+  const ui = join(ROOT, "packages/control-plane/ui");
+  const { createElement } = await import(join(ui, "node_modules/react/index.js"));
+  const { renderToStaticMarkup } = await import(join(ui, "node_modules/react-dom/server.js"));
+  const { RunPage } = await import(join(ui, "src/components/WorkDetail.tsx"));
+  const decisions = (await call(t.app, "GET", D, { tok: OWNER })).json;
+  const run = (await call(t.app, "GET", D.slice(0, -"/decisions".length), { tok: OWNER })).json;
+  eq([run.verdict, run.effective_verdict, run.display_label], ["NOT_PROVEN", "NOT_PROVEN", "TESTED"], "unchanged verdict");
+  eq(readFileSync(receiptPath, "utf8"), originalReceipt, "original receipt bytes");
+  for (const removed of [false, true]) {
+    const r = removed ? { ...run, display_label: null, not_proven_plain: [] } : run;
+    const page = renderToStaticMarkup(createElement(RunPage, { r, d: r, err: null, section: "overview", onGone: () => {}, events: [],
+      decisions: removed ? { ...decisions, items: [], decidable: false, all_fair: false } : decisions }));
+    ok(page.includes("Historical disputes (1)") && page.includes(SHA1) && page.includes("View the new seal"), "missing history, removed=" + removed);
+    if (removed) ok(!page.includes("It is fair"), "historical decisions are read only");
+  }
+  const other = { ...run, source_id: "srcOther" };
+  const stale = renderToStaticMarkup(createElement(RunPage, { r: other, d: other, err: null, section: "overview", onGone: () => {}, events: [], decisions }));
+  ok(!stale.includes("Historical disputes") && !stale.includes(SHA1), "a prior source's decisions cannot flash while loading");
+});
 
 // ---- tenancy: through the real guard (auth.ts declares GET and POST decisions as runs:read and runs:write, ready as machine) another tenant's
 // token is refused before the handler; with the actor set as the guard sets it, another tenant's token gets the unknown-run 404 and a member cannot approve ----
@@ -448,10 +485,15 @@ await leg("tenancy (real guard): a scoped token of another tenant is refused and
   for (const u of ["alice", "ada", "bob"]) ten.createUser(t.db, { id: u });
   ten.setMembership(t.db, { orgId: "acme", userId: "alice", role: "member" }); ten.setMembership(t.db, { orgId: "acme", userId: "ada", role: "admin" }); ten.setMembership(t.db, { orgId: "beta", userId: "bob", role: "admin" });
   const bob = ten.createToken(t.db, { orgId: "beta", name: "bob", userId: "bob" });
+  const member = ten.createToken(t.db, { orgId: "acme", name: "member", userId: "alice" });
+  const history = (await call(t.app, "GET", D, { tok: member.token })).json.decisions as { dispute?: { evidence?: { href: string } } }[];
+  const href = history.find(d => d.dispute?.evidence)!.dispute!.evidence!.href;
+  const evidence = await call(t.app, "GET", href, { tok: member.token });
+  ok(evidence.status === 200 && evidence.text.includes(SHA2), "member reads the fresh seal");
   const n = rows();
-  for (const [m, p, b] of [["GET", D], ["POST", D, { item: itemId, decision: "fair" }], ["POST", READY, {}]] as const) {
+  for (const [m, p, b] of [["GET", D], ["GET", href], ["POST", D, { item: itemId, decision: "fair" }], ["POST", READY, {}]] as const) {
     const r = await call(t.app, m, p, { tok: bob.token, body: b });
-    if (m === "GET") ok(!r.text.includes(SHA1) && !r.text.includes("dispute"), "no dispute history across tenants");
+    if (m === "GET") ok(!r.text.includes(SHA1) && !r.text.includes(SHA2) && !r.text.includes("dispute"), "no history or fresh evidence across tenants");
     ok(r.status === 403 || r.status === 404, `${m} ${p}: ${r.status}`);
   }
   eq(rows(), n, "rows");

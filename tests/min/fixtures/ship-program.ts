@@ -103,11 +103,13 @@ await leg("schema retirement requires every sealed partition and a successful pr
   await held("missing guard", { ...db, drain: { read: db.drain.read } });
   await held("incomplete evidence", { ...db, drain: { ...db.drain, read: async () => ({}) } });
   await held("production", db, { ...place, environment: "production" });
-  await run("insert into loki_queue_jobs values ('west','v1','delayed',4102444800)");
+  await run("insert into loki_queue_jobs values ('west','v1','delayed',4102444800), ('east','v1','leased',0)");
   const preflight = () => migrationReady({ recordDir: root, repoDir: root,
     lines: [{ trusted: true, kind: "database", target: "drain", environment: "preview", data: { id } }] }, target, "preview", migrations);
   yes(!await preflight(), "preflight catches a delayed job");
-  await held("delayed job");
+  await held("old jobs across partitions");
+  await run("delete from loki_queue_jobs where partition = 'east'");
+  await held("delayed job left after another partition drained");
   await run("update loki_queue_jobs set state = 'leased'");
   await held("leased job");
   await run("delete from loki_queue_jobs; delete from loki_queue_partitions where partition = 'east'");
@@ -165,6 +167,10 @@ await leg("schema retirement requires every sealed partition and a successful pr
   await run("update orders set backup = 'old'");
   yes((await reverseData(db, place, step)).ok, "rollback");
   eq((await db.facts(place, id)).orders, before, "previous reader data restored");
+  // Reopen as a restarted worker using the previous application query.
+  const previous = new Database(file, { readonly: true });
+  try { eq(previous.query("select legacy from orders where id = ?").get(1), { legacy: "old" }, "old reader after rollback"); }
+  finally { previous.close(); }
   const unguarded = { ...place, target: { ...target, database: { provider: "rehearsal" } } };
   const ordinary = await applyMigrations(db, unguarded, id, [{ name: "ordinary", up: "create table extra (id integer)", down: "drop table extra" }]);
   yes(ordinary.applied && !ordinary.proof.drain && (await reverseData(db, unguarded, ordinary)).ok, "ordinary migration and reversal");

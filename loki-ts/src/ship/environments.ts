@@ -1041,11 +1041,16 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
           return latest && !changedSince(asked, latest.filter(l => l.id !== id), target.name);
         };
         if (!unchanged()) return "The deployment policy or approval changed before dispatch.";
-        if (a.program_move && target.provider !== "rehearsal" && p.serviceGate?.() === false)
-          return "The program's deployment approval or change window changed before dispatch.";
         if (!imageCurrent()) return "The signed image changed before dispatch.";
         const refusal = policyRefusal(p.repoDir, a, p.env);
         if (refusal) return refusal;
+        // The policy subprocess can outlive another service's approval or
+        // window. Recheck the entire program after it returns, before dispatch.
+        serviceStopped = !!a.program_move && p.serviceGate?.() === false;
+        if (serviceStopped)
+          return "The program's deployment approval or change window changed before dispatch.";
+        if (!a.program_move && target.provider !== "rehearsal" && a.deliveryOn && !a.deliveryOn(id))
+          return "Delivery stopped before dispatch.";
         if (!unchanged())
           return "The deployment policy or approval changed before dispatch.";
         return windowOpen(target) ? null : "The change window closed before dispatch.";
@@ -1063,8 +1068,6 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       // Programs recheck their own parent and phase admission, including this pending step.
       deliveryStopped = !a.program_move && (a.deliveryOn?.(id) === false || !proofCurrent(id));
       if (deliveryStopped) return false;
-      serviceStopped = !!a.program_move && p.serviceGate?.() === false;
-      if (serviceStopped) return false;
       observationChanged = p.rehearsalAdmission?.() === false;
       if (observationChanged) return false;
       blocked = dispatch();
@@ -1324,6 +1327,16 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
     ...(asked.phaseBuild ? { phased: true } : {}), ...(target.phase_effects ? { phase_effects: true } : {}) };
   const provider = PROVIDERS[target.provider]!;
   if (a.deliveryOn && !canGuardRollback(target)) return refusedMove([unguarded(target)]);
+  const disabled = "Review delivery status. This target is no longer enabled for automatic rollback.";
+  if (a.deliveryOn && target.provider === "kubernetes") {
+    // A replacement controller can preserve both installation markers.
+    // Check before reserving a rollback. The adapter checks again at patch time.
+    if (typeof cur.template_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(cur.template_sha256))
+      return refusedMove(["Automatic rollback needs the original Kubernetes Pod template fingerprint. Review the active installation before rolling back manually."]);
+    if (!a.deliveryOn()) return refusedMove([disabled]);
+    if (!await providerMatches(p, target, a.environment, cur.commit, cur.provider_id ?? cur.deploy, cur))
+      return refusedMove([OWNER_CHANGED]);
+  }
   // written before anything changes, as a deploy's is: no move starts meanwhile, and a rollback that is cut off never reads as the build still being live
   const overtaken = withGate(`${shipFile(p.recordDir)}.gate`, () => {
     const latest = moveJournal(p.recordDir, a.target, target.provider === "rehearsal");
@@ -1332,7 +1345,7 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
     if (other) return busyReason(other);
     if (changedSince(asked, latest, a.target)) return "The deployment policy or record changed during preparation. Review what is running before rolling back.";
     if (!rehearsalMatches({ ...asked, lines: latest }, a, cur, false)) return REHEARSAL_CHANGED;
-    if (a.deliveryOn && !a.deliveryOn()) return "Review delivery status. This target is no longer enabled for automatic rollback.";
+    if (a.deliveryOn && !a.deliveryOn()) return disabled;
     appendShip(p.recordDir, { id, kind: "rollback", at: started, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...act, end: "started", pid: process.pid, now: { commit: cur.commit, state: "unknown", healthy: false, url: cur.url }, rehearsal: provider.rehearsal, provider: provider.name, reason: a.reason } });
     return null;
   });

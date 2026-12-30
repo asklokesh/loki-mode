@@ -2044,10 +2044,11 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       return withError({ ...np(w.reason), blocked: w.blocked }, whole);
     }
     if (!o.ok) {
-      const missingReport = !o.blocked && base.status === "COMPLETED" && head.status === "COMPLETED" &&
-        base.exit_code !== 0 && head.exit_code === 0 && (!base.report || !head.report);
-      const reason = missingReport ? `${o.reason}. Setup: ${reported.get(c)!.setup}. Confirm the runner and dependencies on base before retrying.` : o.reason;
-      return withError({ ...np(reason), blocked: o.blocked }, head);
+      const missing = [base, head].find(run => run.status === "COMPLETED" &&
+        (run.exit_code === 127 || (run.exit_code !== null && !run.report)));
+      const reason = missing && !o.blocked && base.exit_code !== 0
+        ? `${o.reason}. Setup: ${reported.get(c)!.setup}. Confirm the runner and dependencies on base before retrying.` : o.reason;
+      return withError({ ...np(reason), blocked: o.blocked }, head.exit_code === 0 && missing ? missing : head);
     }
     if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing check is not proof: ${c}`);
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));

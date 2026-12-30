@@ -5,7 +5,7 @@ import type { MessagePort } from "node:worker_threads";
 import pg from "pg";
 
 export interface PgAsk { id: number; sql: string; args: unknown[]; inTx: boolean }
-export type PgAnswer = { id: number } & ({ rows: unknown[][]; names: string[]; n: number } | { error: string; code: string | null });
+export type PgAnswer = { id: number } & ({ rows: unknown[][]; names: string[]; n: number } | { error: string; code: string | null; lost: boolean });
 
 const { signal, port, url, setup } = workerData as { signal: SharedArrayBuffer; port: MessagePort; url: string; setup: string[] };
 const flag = new Int32Array(signal);
@@ -15,14 +15,28 @@ for (const oid of NUMERIC_TYPES) pg.types.setTypeParser(oid, Number);
 pg.types.setTypeParser(16, (v) => (v === "t" ? 1 : 0));
 
 let client: pg.Client | null = null;
+function discard(c: pg.Client): void {
+  if (client !== c) return;
+  client = null;
+  void c.end().catch(() => { /* the original failure belongs to the caller */ });
+}
+port.on("close", () => { if (client) discard(client); });
+
 async function connected(): Promise<pg.Client> {
   if (client) return client;
   const c = new pg.Client({ connectionString: url, connectionTimeoutMillis: 10_000, application_name: "loki-hub", keepAlive: true });
-  c.on("error", () => { if (client === c) client = null; }); // the server went away between statements: the next one connects again
-  await c.connect();
-  for (const s of setup) await c.query(s);
   client = c;
-  return c;
+  c.on("error", () => discard(c));
+  c.on("end", () => { if (client === c) client = null; });
+  try {
+    await c.connect();
+    for (const s of setup) await c.query(s);
+    if (client !== c) throw new Error("the connection was lost during setup");
+    return c;
+  } catch (e) {
+    discard(c);
+    throw e;
+  }
 }
 
 port.on("message", (m: PgAsk) => {
@@ -34,7 +48,11 @@ port.on("message", (m: PgAsk) => {
       answer = { id: m.id, rows: r.rows as unknown[][], names: (r.fields ?? []).map((f) => f.name), n: r.rowCount ?? 0 };
     } catch (e) {
       const err = e as Error & { code?: string };
-      answer = { id: m.id, error: err.message || err.code || "no answer", code: err.code ?? null };
+      // Ordinary SQL errors can be rolled back to a savepoint. A transport
+      // failure, client timeout or read-only writer needs a fresh session.
+      const recoverable = e instanceof pg.DatabaseError && e.severity === "ERROR" && !e.code?.startsWith("08") && e.code !== "25006";
+      if (client && !recoverable) discard(client);
+      answer = { id: m.id, error: err.message || err.code || "no answer", code: err.code ?? null, lost: !client };
     }
     port.postMessage(answer);
     Atomics.add(flag, 0, 1);

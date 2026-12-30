@@ -563,9 +563,9 @@ res("enterprise: NetworkPolicy admits only this namespace and limits egress to D
 res("enterprise: Control Plane runs non-root with a read-only root filesystem and writable /tmp and /home/loki",
     [m for m, ok in (("readOnlyRoot", "readOnlyRootFilesystem: true" in dep), ("runAsNonRoot", "runAsNonRoot: true" in dep), ("drop ALL", "- ALL" in dep),
                      ("/tmp", "mountPath: /tmp" in dep), ("/home/loki", "mountPath: /home/loki\n" in dep)) if not ok])
-res("enterprise: resources and probes on /ready and /health",
+res("enterprise: resources and probes on /ready and /live",
     [m for m, ok in (("limits", "limits:" in dep), ("requests", "requests:" in dep), ("ready", re.search(r"readinessProbe:\n\s+httpGet:\n\s+path: /ready", dep)),
-                     ("health", re.search(r"livenessProbe:\n\s+httpGet:\n\s+path: /health", dep))) if not ok])
+                     ("live", re.search(r"livenessProbe:\n\s+httpGet:\n\s+path: /live", dep))) if not ok])
 tmpvol = re.search(r"- name: writable-0\n\s+emptyDir:\n\s+sizeLimit: \d+Gi\n", dep)
 res("enterprise: the /tmp emptyDir has a sizeLimit", [] if tmpvol and "mountPath: /tmp" in dep else ["no sizeLimit"])
 res("enterprise: no Kubernetes API token in the Control Plane pod and no Role",
@@ -1020,6 +1020,35 @@ for (const [air, base] of [["true", ""], ["true", "https://gw.site.test/"], ["",
 await readTracker("linear:TEAM", globalThis.fetch, { LINEAR_API_KEY: "k", LOKI_LINEAR_URL: "https://linear.site.test/graphql" }).catch(() => {});
 console.log(tried.join(" "));' 2>&1)"
     [ "$mc" = "| gw.site.test | api.anthropic.com | linear.site.test" ] && ok "a site's own model and Linear addresses are the ones asked, and the model check asks nobody outside under LOKI_AIRGAP=true" || bad "own addresses: $mc"
+    if mc_check="$(cd "$ROOT/loki-ts" && HOME="$T/home" LOKI_AIRGAP=true LOKI_MODEL_CATALOG="$T/doctor-catalog.json" bun --no-install --no-env-file -e '
+import assert from "node:assert/strict";
+globalThis.fetch = async () => { throw new Error("unexpected fetch"); };
+const { checkModelCapabilities, parseModelCapabilities } = await import("./src/commands/doctor.ts");
+const env = { LOKI_MODEL_CATALOG: process.env.LOKI_MODEL_CATALOG, ANTHROPIC_API_KEY: "stub-only" };
+const catalog = models => Bun.write(env.LOKI_MODEL_CATALOG, JSON.stringify({ providers: { claude: { models } } }));
+const check = retrieve => checkModelCapabilities(env, retrieve);
+const match = { effort: ["low"], thinking: ["adaptive"] };
+await catalog(["a", "b"].map(id => ({ id, effort: { levels: ["low"] }, thinking: { types: ["adaptive"] } })));
+const offline = await check(async id => { if (id === "a") throw new Error("offline"); return null; });
+assert.equal(offline.status, "warn");
+assert.match(offline.detail, /Compared 0 of 2 models.*unavailable for 2/);
+const partial = await check(async id => id === "a" ? match : null);
+assert.equal(partial.status, "warn");
+assert.match(partial.detail, /Compared 1 of 2 models.*unavailable for 1/);
+const mixed = await check(async id => id === "a" ? { ...match, effort: ["high"] } : null);
+assert.equal(mixed.status, "warn");
+assert.match(mixed.detail, /unavailable for 1.*mismatch on 1/);
+assert.deepEqual(mixed.mismatches.map(m => m.id), ["a"]);
+assert.equal((await check(async () => match)).status, "pass");
+assert.equal(parseModelCapabilities({ capabilities: {} }), null);
+assert.deepEqual(parseModelCapabilities({ capabilities: { effort: { supported: false }, thinking: { supported: false } } }), { effort: [], thinking: [] });
+await catalog([]);
+assert.equal((await check(async () => match)).status, "warn");
+' 2>&1)"; then
+        ok "doctor reports missing and partial model comparisons, retains mismatches and passes only complete matches"
+    else
+        bad "doctor model comparisons: $mc_check"
+    fi
     [ "$fs" = 'false true false
 false true false
 tried=

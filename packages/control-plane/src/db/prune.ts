@@ -196,7 +196,7 @@ const cutoff = (days: number, now: Date): string => new Date(now.getTime() - day
 const agedLogs = "select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(last_event_at) < julianday(?) and exists (select 1 from events e where e.source_id = r.source_id and (e.run_id = r.run_id or (e.run_id = 'merge-queue-' || r.run_id and e.type = 'merge_queue.observed')))";
 // A hold covers the run and its complete log, including any advisory stream.
 type PreviewRow = Key & {
-  repo: string; last_seq: number; tampered: number; started_at: string; ended_at: string | null; last_event_at: string | null;
+  repo: string; last_seq: number; tampered: number; conflict: number; started_at: string; ended_at: string | null; last_event_at: string | null;
   aged: number; has_log: number; log_aged: number;
 };
 const runKey = (row: Key) => JSON.stringify([row.source_id, row.run_id]);
@@ -224,7 +224,7 @@ function scopedHolds(inventory: unknown, org: string, team: string, repos: strin
         typeof item.run_id !== "string" || typeof item.repo !== "string" || typeof item.held !== "boolean" ||
         !Number.isSafeInteger(item.last_seq)) return null;
     const key = runKey({ source_id: item.source_id, run_id: item.run_id }), row = records.get(key);
-    if (!row || row.tampered || row.repo.toLowerCase() !== item.repo.toLowerCase() || Number(row.last_seq) !== item.last_seq ||
+    if (!row || row.tampered || row.conflict || row.repo.toLowerCase() !== item.repo.toLowerCase() || Number(row.last_seq) !== item.last_seq ||
         [row.started_at, row.ended_at, row.last_event_at].some(value => {
           if (value === null) return false;
           const timestamp = parseBefore(value);
@@ -303,7 +303,7 @@ export function previewAge(sqlite: Database, org: string, team: string, days: nu
   // Use the same two age clocks as retention. An absent log timestamp is
   // unknown for expiry even if the run itself has a usable end time.
   const rows = sqlite.query(`
-    select r.source_id, r.run_id, r.origin_repo as repo, r.last_seq, r.tampered, r.started_at, r.ended_at, r.last_event_at,
+    select r.source_id, r.run_id, r.origin_repo as repo, r.last_seq, r.tampered, r.conflict, r.started_at, r.ended_at, r.last_event_at,
       case when r.ended_at is not null and julianday(coalesce(r.last_event_at, r.ended_at)) < julianday(?) then 1 else 0 end as aged,
       case when exists (select 1 from events e where e.source_id = r.source_id and
         (e.run_id = r.run_id or (e.run_id = 'merge-queue-' || r.run_id and e.type = 'merge_queue.observed'))) then 1 else 0 end as has_log,

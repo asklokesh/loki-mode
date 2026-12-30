@@ -42,7 +42,15 @@ await leg("network decisions stay scoped to the run and export only the destinat
       { decision: "deny", destination: "https://blocked.example.test/path#" + secret, headers: { authorization: secret } },
     ];
     eq((await send("r1", "acme/api", decisions)).status, 200, "observations accepted");
-    await send("r2", "other/test", [{ decision: "allow", destination: "https://other.example.test" }]);
+    eq((await send("r1", "acme/api", decisions)).status, 200, "duplicate delivery accepted");
+    eq((await send("r2", "other/test", [{ decision: "allow", destination: "https://other.example.test" }])).status, 200, "another organisation");
+    const scoped = lines((await call(t, "GET", "/v1/audit/export", { tok })).text).filter(r => r.type === "network");
+    eq(scoped.map(r => [r.id, r.org, r.target, r.result]), [
+      ["s/r1/1", "acme", "https://api.example.test:8443", "allowed"],
+      ["s/r1/2", "acme", "https://blocked.example.test", "blocked"],
+    ], "the two scoped decisions survive replay exactly once");
+    ok(!/private-marker|user:|password|authorization|other\.example|\/path|\/x\?|secret=/.test(JSON.stringify(scoped)), "no URL credentials, query, headers or body");
+    ok(scoped.every(r => r.detail === null && r.actor === null), "no request details or supplied actor claims");
     const { recordSession } = await import(join(ROOT, "loki-ts/src/util/outside_log.ts"));
     const seat = { runId: "r3", sessionId: "one", stage: "implement", provider: "claude", role: "builder",
       agentId: "r3/one", forPerson: "mia", repoDir: join(t.dir, "repo"), runDir: null, cwd: t.dir, box: "container" };
@@ -135,6 +143,12 @@ if (!process.env.LOKI_TEST_PG) await leg("local outbound comparison preserves sc
     };
     const match = await compare([allowed, denied]);
     eq([match.code, match.rows.length, match.rows[0]?.outcome, match.rows[0]?.allowed_outside_list], [0, 3, "counts_match", 0], "deny outside list is expected");
+    eq(match.rows.slice(1).map(r => [r.run, r.authority, r.listed, r.worker, r.operator]), [
+      ["s/order", allowed.authority, true, { allowed: 1, blocked: 0 }, { allowed: 1, blocked: 0 }],
+      ["s/order", denied.authority, false, { allowed: 0, blocked: 1 }, { allowed: 0, blocked: 1 }],
+    ], "both independent records match the original run and decisions");
+    const swapped = await compare([{ ...allowed, decision: "deny" }, { ...denied, decision: "allow" }]);
+    eq([swapped.code, swapped.rows[0]?.mismatched, swapped.rows[0]?.allowed_outside_list], [1, 2, 1], "equal totals cannot hide switched decisions");
     const policyGap = await compare([allowed, denied], []);
     eq([policyGap.code, policyGap.rows[0]?.allowed_outside_list], [1, 1], "matching logs can violate policy");
     const duplicate = await compare([allowed, denied, denied]);

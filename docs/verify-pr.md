@@ -207,7 +207,10 @@ separate runners. Pipelines and chained commands cannot establish which runner w
 Unsupported commands cannot earn VERIFIED. Use a supported check with its dependencies available on base.
 If the runner failed to produce its report, verify the base lockfile and dependency setup before retrying.
 The local fixture `tests/min/fixtures/verify-pr.ts` supplies synthetic reports for each listed runner.
-It covers a correct fix, a wrong fix, a missing base dependency and a missing head report.
+It covers a correct fix, a wrong fix, a missing base dependency, a missing head report,
+an unavailable runner and an installation blocked on base. A blocked installation stops
+the check before the tests run. If both runs cannot find the runner, check the named
+runner's setup on base before retrying.
 These cases check the decision path without qualifying a new runtime or executing a real runner.
 A missing third-party dependency does not demonstrate a failing assertion. For a name introduced by the change,
 Loki can retry the base check with a stand-in. The check still needs a failing assertion on base and a pass on head. The table covers issue checks for `loki verify-pr`.
@@ -392,7 +395,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.118.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.119.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -403,7 +406,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.118.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.119.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:

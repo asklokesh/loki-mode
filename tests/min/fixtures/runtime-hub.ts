@@ -1,5 +1,5 @@
 // Hub lane of 13.4.0: the lease keeps its holder's rights (a lease nobody took is renewed by its token), every take raises an epoch and a stale one is
-// refused, standStill moves every held lease one life ahead, a stopped item ends its run's login, and fleet:stop is its own scope.
+// refused, standStill grants standalone SQLite recovery time, a stopped item ends its run's login, and fleet:stop is its own scope.
 // Usage: bun runtime-hub.ts <repo root>   (run it with a throwaway HOME; the migration 0031 of the store lane gives lease_epoch)
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -62,15 +62,17 @@ try {
     check("the current epoch is accepted", good.status === 200, JSON.stringify(good.body));
   });
 
-  await leg("standStill", () => {
+  await leg("standStill", async () => {
+    const { PgDatabase } = await import(join(CP, "db/pg.ts"));
     const { sqlite } = fresh("still");
+    const shared = sqlite instanceof PgDatabase;
     for (const r of ["c1", "c2", "c3"]) add(sqlite, r);
     Q.lease(sqlite, { owner: "w", lease_seconds: 5 }, { now: at(0), limits: lim });
     Q.lease(sqlite, { owner: "w", lease_seconds: 5 }, { now: at(0), limits: lim });
     const n = Q.standStill(sqlite, at(1000), 300);
     const rows = sqlite.query("select lease_expires_at e from queue_items where state = 'leased'").all() as { e: string }[];
-    check("standStill returns the count of held leases", n === 2, String(n));
-    check("every held lease is one life ahead", rows.length === 2 && rows.every((r) => r.e === at(1300).toISOString()), JSON.stringify(rows));
+    check("standStill counts only extended leases", n === (shared ? 0 : 2), String(n));
+    check("only standalone leases receive restart grace", rows.length === 2 && rows.every((r) => r.e === at(shared ? 5 : 1300).toISOString()), JSON.stringify(rows));
     const q = sqlite.query("select lease_expires_at e from queue_items where state = 'queued'").get() as { e: string | null };
     check("a queued row is left alone", q.e === null);
   });

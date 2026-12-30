@@ -18,10 +18,13 @@ is never baked into the image, and no setting turns the refusal off.
 
 Use `/live` for process liveness without a database query and `/health` for version and status.
 The image health check and Helm readiness probe call `/ready`. With PostgreSQL the probe
-checks a table read, recovery state and transaction mode. A missed two-second database
+checks the database name, a table read, recovery state, transaction mode and
+insert and update privileges on sources and on queue items when the queue is enabled. A missed two-second database
 deadline or a read-only session returns 503 and retires the connection. The next query
 opens a new one. This does not guarantee write permissions or an upper bound on the time
-spent waiting behind other requests.
+spent waiting behind other requests. A second Hub leaves PostgreSQL lease deadlines
+unchanged. Use the [local failover exercise](../deploy/helm/README.md#rehearse-a-writer-interruption-locally)
+to check recovery with a temporary database pair before a cluster trial.
 
 A SQLite store has one writer: run exactly one Hub per volume. More than one Hub needs the database below.
 

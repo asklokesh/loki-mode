@@ -76,7 +76,7 @@ const wire: MiddlewareHandler = async (c, next) => {
   c.res.headers.set("server-timing", `app;dur=${(performance.now() - began).toFixed(1)}`);
 };
 
-/** dbPath ":memory:" for tests. Migrations run here, so /ready is true as soon as this returns. uiDir overrides the built-UI location. */
+/** dbPath ":memory:" for tests. Migrations run here. /ready rechecks the current store on each request. */
 export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string; uiDir?: string; answerDir?: string; /** the owner token; serve.ts always gives one, only an app bound to no port (a test) has none */ token?: string; /** the name the token holder's actions are recorded under */ owner?: string; loopbackOnly?: boolean; repoDir?: string; startBin?: string; spawnImpl?: typeof spawnStart; checkImpl?: typeof runCheck; ghImpl?: GhRunner; /** this server's own install directory (serve.ts passes it): once it is gone the page says so and onInstallGone runs */ installDir?: string; onInstallGone?: () => void; /** #743: the wrapper that keeps this server up, and how the server exits for a restart or a stop (serve.ts passes the real one, tests a recorder) */ service?: ServiceCtl; /** LOKI_TENANCY=1 (serve.ts): scoped API tokens from the store, beside the owner token */ tenancy?: boolean; /** B1 LOKI_QUEUE=control (serve.ts): the work queue routes under /v1/queue; off = not mounted */ queue?: boolean; /** D3 LOKI_CP_ACCURACY=1 (serve.ts): the accuracy ledger refresh pass on the reconcile timer (loopback-bound servers only); off = no GitHub call */ accuracy?: boolean; /** HUB-ACTIONS: where each Hub-spawned start's output goes (0600 logs); default: requests/ beside the database file, none for ":memory:" */ requestsDir?: string | null; /** how long a start click waits for the CLI's first answer (spawn.ts START_WATCH_MS; 0 when spawnImpl is a stub) */ startWatchMs?: number; /** E3: the newest published release, from the update-check cache (serve.ts passes loki-ts latestReader; tests an injected source; absent: null, no registry read) */ latestVersion?: () => string | null; /** the second app of one process, the one other machines reach (serve.ts, when sharing is on): it shares the first app's store, runs no timer and no start-up work, accepts neither the owner token nor the lkb_ of a browser of this machine, and answers only a Host that names this machine, its share names or its public address */ /** the address people open this Hub on (serve.ts LOKI_CONTROL_PUBLIC_URL): what links the Hub makes begin with */ publicUrl?: string | null; /** why the network listener is not up although the switch is on (serve.ts writes it after this app is made) */ shareState?: { problem: string | null }; far?: { names: string[]; public_url: string | null; /** its listener speaks https itself */ secure?: boolean; shared?: { db: Db; sqlite: Database } }; /** where share.json is (routes/door.ts): GET and PUT /v1/share */ shareFile?: string | null; /** the tests' seams for routes/door.ts */ door?: DoorSeams }) {
   const uiDir = opts.uiDir ?? defaultUiDir();
   const far = !!opts.far;
@@ -230,17 +230,28 @@ export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string;
   // keeper_pid: the `loki control serve` wrapper that owns this server (null when not started by loki); a stop checks it equals the recorded PID.
   // tenancy: install_path is this machine's layout (and part of a checkout's source id), so once the store holds an API token only the owner gets it; nor does
   // another machine without the owner's token, which would read the host of a team's database here.
-  const healthOwner = (c: Context): boolean => !far && (((!opts.tenancy || !anyToken(db)) && (!!opts.loopbackOnly || peerIsLoopback(c))) || (!!opts.token && tokenMatches(c.req.header("authorization"), opts.token)));
+  const healthOwner = (c: Context): boolean => !far && ((!!opts.token && tokenMatches(c.req.header("authorization"), opts.token)) ||
+    ((!!opts.loopbackOnly || peerIsLoopback(c)) && (!opts.tenancy || anyToken(db) === false)));
   // db: the store this server uses (owner only, as install_path; never a password), so a second start on the same store finds this one and uses it.
   const dbFile = opts.dbPath === ":memory:" || isPgUrl(opts.dbPath) ? null : resolve(opts.dbPath), store = opts.dbPath === ":memory:" ? null : storeLabel(opts.dbPath);
   // whether people can sign in here; a store that does not answer never fails /health
   const signIn = (): string | null => { try { return opts.tenancy && providerOrgs(db).length > 0 ? "/auth/login" : null; } catch { return null; } };
+  for (const path of ["/health", "/live", "/ready"]) app.use(path, async (c, next) => { c.header("Cache-Control", "no-store"); await next(); });
   app.get("/health", (c) => c.json({ service: "loki-control", pid: process.pid, ...(healthOwner(c) ? { install_path: import.meta.dir, db: store } : {}), version: startVersion, installed_version: readInstalled(), ui: !!uiDir && existsSync(join(uiDir, "index.html")), keeper_pid: opts.service?.keeperPid ?? null, supervised: typeof opts.service?.keeperPid === "number", act: !!opts.loopbackOnly, sign_in: signIn(), queue: !!opts.queue, hub_work: opts.queue && (!opts.loopbackOnly || hubWorkQueue()) ? "queue" : "local" }));
   // Unlike /health's sign-in hints, liveness never consults the database.
   app.get("/live", (c) => c.json({ live: true }));
   app.get("/ready", (c) => {
     let ready = false;
-    try { ready = sqlite instanceof PgDatabase ? sqlite.ready() : !!sqlite.query("select 1").get(); } catch { /* closed store */ }
+    try {
+      // A shared listener must probe the very handle backing its routes.
+      // A local store must never satisfy a configured Postgres probe.
+      const pg = isPgUrl(opts.dbPath);
+      if (!closed && db.$client === sqlite) {
+        ready = sqlite instanceof PgDatabase
+          ? (!pg || sqlite.filename === store) && sqlite.ready(!!opts.queue) === true
+          : !pg && !!sqlite.query("select 1").get();
+      }
+    } catch { /* Never include a database error or connection string in a probe. */ }
     return c.json({ ready }, ready ? 200 : 503);
   });
 

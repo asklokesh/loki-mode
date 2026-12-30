@@ -688,6 +688,36 @@ const approvedGroup = (q: QueueRequest, description: string) =>
   description === groupApproval(q) || description === GROUP_APPROVAL; // previously issued status
 const changedQueue = () => ({ wait: "The signed permission, required checks or queue identity changed. Review the request on GitHub.", revoke: true });
 
+/** Apply the same identity and review checks on the first read and the last
+ * read before reporting a combined success. */
+export function queueEligible(pr: GitHubQueueState, head: string, base: string, pull?: string): boolean {
+  return pr.head === head && pr.base === base && (!pull || pr.pullRequestId === pull) &&
+    !pr.draft && pr.state !== "closed" && pr.entryState !== "UNMERGEABLE" &&
+    (pr.reviewDecision === null || pr.reviewDecision === "APPROVED");
+}
+
+/** The signed request is the durable dispatch boundary. A lost response,
+ * interrupted save or competing worker can only lead to observation. */
+export async function submitQueueRequest(record: string, r: DeliveryRecord, request: QueueRequest,
+    authorize: () => boolean, sign: () => void,
+    submit: () => ReturnType<NonNullable<SourceControlAdapter["enqueuePullRequest"]>>) {
+  const won = withGate(join(record, "queue-request.gate"), () => {
+    if (!authorize() || queueJournal(record, request)) return false;
+    sign();
+    queueJournal(record, request, true);
+    return true;
+  });
+  if (!won) return null;
+  r.queue_request = request;
+  const result = await submit().catch(() => null);
+  if (result?.ok && result.value.request === request.request) {
+    const accepted = { ...request, entry: result.value.entry };
+    withGate(join(record, "queue-request.gate"), () => queueJournal(record, accepted, true));
+    r.queue_request = accepted;
+  }
+  return result;
+}
+
 /** A missing queue entry or status is no reason to keep a revoked approval green. */
 export async function queueWait(message: string, recheck: () => Promise<boolean>) {
   return await recheck().catch(() => false) ? { wait: message, revoke: false } : changedQueue();
@@ -1150,9 +1180,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       return queueWait(uncertain().wait, recheck);
     }
     const pr = state.value;
-    if (!current() || pr.head !== head || pr.base !== r.base || pr.draft || pr.state === "closed" ||
-        pr.reviewDecision === "REVIEW_REQUIRED" || pr.reviewDecision === "CHANGES_REQUESTED" ||
-        pr.entryState === "UNMERGEABLE" || (q && q.github?.pull !== pr.pullRequestId)) return changed();
+    if (!current() || !queueEligible(pr, head, r.base, q?.github?.pull)) return changed();
     const persist = (next: QueueRequest) => {
       withGate(join(record, "queue-request.gate"), () => {
         if (!current() || !validArm()) throw new Error("Queue permission changed.");
@@ -1179,23 +1207,12 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const leave = claimPolicy();
       if (!leave) return uncertain();
       try {
-        const won = withGate(join(record, "queue-request.gate"), () => {
-          if (!current() || signed() || queueJournal(record, request)) return false;
-          signArm(r, "arm_request");
-          queueJournal(record, request, true);
-          return true;
-        });
-        if (!won) return uncertain();
-        r.queue_request = request;
-        const result = await host.enqueuePullRequest({ ...bound, pullRequestId: pr.pullRequestId, branchTip: tip,
-          request: request.request, recheck, authorized: () => current() && validArm() && queueJournal(record, request)?.request === request.request });
+        const result = await submitQueueRequest(record, r, request, () => current() && !signed(),
+          () => signArm(r, "arm_request"), () => host.enqueuePullRequest!({ ...bound, pullRequestId: pr.pullRequestId, branchTip: tip,
+            request: request.request, recheck, authorized: () => current() && validArm() && queueJournal(record, request)?.request === request.request }));
+        if (!result) return queueWait(uncertain().wait, recheck);
         if (!result.ok || result.value.request !== request.request)
           return !result.ok && !result.unsure ? changed() : queueWait(uncertain().wait, recheck);
-        // A matching receipt records a fact even if permission was withdrawn
-        // in flight. It cannot release the hold or authorize another write.
-        const accepted = { ...request, entry: result.value.entry };
-        withGate(join(record, "queue-request.gate"), () => queueJournal(record, accepted, true));
-        r.queue_request = accepted;
         if (!current() || !validArm()) return changed();
         return wait("GitHub accepted the request. Waiting for combined checks and the final branch update.");
       } finally { leave(); }
@@ -1225,10 +1242,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const again = await host.queueState(bound);
       if (!again.ok) return queueWait(uncertain().wait, recheck);
       const latest = again.value;
-      if (latest.state !== "open" || latest.entry !== q.entry || latest.pullRequestId !== pr.pullRequestId ||
-          latest.entryHead !== group || latest.entryBase !== tip || latest.branchTip !== tip || latest.draft ||
-          latest.entryState === "UNMERGEABLE" || latest.reviewDecision === "REVIEW_REQUIRED" ||
-          latest.reviewDecision === "CHANGES_REQUESTED" || !current() || !validArm()) return changed();
+      if (!queueEligible(latest, head, r.base, pr.pullRequestId) || latest.state !== "open" || latest.entry !== q.entry ||
+          latest.entryHead !== group || latest.entryBase !== tip || latest.branchTip !== tip || !current() || !validArm()) return changed();
       // Journal once before the remote write. An ambiguous response needs
       // reconciliation, never a second green status from a stale worker.
       const leave = claimPolicy();

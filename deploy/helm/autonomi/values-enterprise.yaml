@@ -98,9 +98,8 @@ controlplane:
       cpu: "1"
       memory: 1Gi
 
-  # The real health routes of the Control Plane (packages/control-plane/src/server/app.ts):
-  # /ready runs `select 1` against the store and answers 503 when it cannot;
-  # /health answers while the process is up. Both are outside /v1, so no token.
+  # /ready checks the configured store, including writer readiness on Postgres.
+  # /live checks the process without querying the store. Neither needs a token.
   probes:
     readiness:
       path: /ready
@@ -110,7 +109,7 @@ controlplane:
       timeoutSeconds: 5
       failureThreshold: 3
     liveness:
-      path: /health
+      path: /live
       port: ""
       initialDelaySeconds: 15
       periodSeconds: 20

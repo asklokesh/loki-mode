@@ -22,14 +22,15 @@ import { causeOf, paymentIncidents, type Cause } from "../../../../../loki-ts/sr
 import { pressable, readRecords, stateSay, type DeliveryRecord } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { shipRecordDir } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
+import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { dbOf } from "../../db/migrate.ts";
-import { tenantOf } from "../../db/tenancy.ts";
+import { tenantOf, tokenScopesNow, viewNow } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { syncWork } from "../work_index.ts";
 import { audit, recordAction } from "../audit.ts";
-import { currentActor, personKey } from "../auth.ts";
+import { browserEnded, currentActor, personKey } from "../auth.ts";
 import { NOT_IN_RECORD, quotedSignals, repairBrief, repairHeld, startRepair } from "../follow.ts";
 import { expectedFor } from "./expected.ts";
 import { startRepos } from "./chat.ts";
@@ -172,9 +173,19 @@ export function mount(ctx: RouteCtx): void {
   };
 
   /** How the work of an accepted proposal ended, or null while it runs. A person held to some repositories is told of those only. */
-  const endOfProposal = (p: PRow, org: string): string | null => {
+  const endOfProposal = (p: PRow, org: string, run?: { source_id: string; run_id: string } | null): string | null => {
     const a = currentActor(), only = a && a.kind !== "owner" ? a.repos : null;
     if (only && !(p.repo && only.includes(p.repo.toLowerCase()))) return null;
+    if (p.kind === "feedback") {
+      if (!run || !p.repo) return null;
+      // A sibling run can reuse the same change or claim the same start.
+      // Only the work entry for the displayed run may describe its outcome.
+      const work = sqlite.query(`select w.change_id from work_index w where w.org_id = ? and w.latest_source = ? and w.latest_run = ?
+        and (lower(w.origin_repo) = lower(?) or lower(w.origin_repo) = 'github.com/' || lower(?))
+        and not exists (select 1 from work_index other where other.org_id = w.org_id and other.change_id = w.change_id and other.id <> w.id)`)
+        .get(org, run.source_id, run.run_id, p.repo, p.repo) as { change_id: string | null } | null;
+      return work?.change_id ? workEndSay(sqlite, org, work.change_id)?.say ?? null : null;
+    }
     return workEnd(p, org)?.say ?? null;
   };
 
@@ -256,9 +267,9 @@ export function mount(ctx: RouteCtx): void {
       // example or a run linked to a repository that has since moved.
       const feedback = p.kind === "feedback" ? JSON.parse(p.cause ?? "null") : null;
       const run = p.item_id ? sqlite.query(`select source_id, run_id from runs where started_by = ? and
-        ${feedback ? "org_id = ? and (lower(origin_repo) = lower(?) or lower(origin_repo) = 'github.com/' || lower(?))" : "coalesce(org_id, ?) = ?"}
+        ${feedback ? "org_id = ? and tampered = 0 and conflict = 0 and (lower(origin_repo) = lower(?) or lower(origin_repo) = 'github.com/' || lower(?))" : "coalesce(org_id, ?) = ?"}
         order by started_at desc limit 1`).get(`queue:${p.item_id}`, org, ...(feedback ? [p.repo, p.repo] : [org])) as { source_id: string; run_id: string } | null : null;
-      return { ...(feedback ? { feedback, work_source: run?.source_id ?? null } : {}), incident: incidentOf(p, org, all, records), id: p.id, title: p.title, why: p.why, repo: p.repo, place: p.repo ? null : PLACE, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, end: ran(p) && (!feedback || run) ? endOfProposal(p, org) : null, work: p.item_id, work_run: run?.run_id ?? null, at: p.at };
+      return { ...(feedback ? { feedback, work_source: run?.source_id ?? null } : {}), incident: incidentOf(p, org, all, records), id: p.id, title: p.title, why: p.why, repo: p.repo, place: p.repo ? null : PLACE, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, end: ran(p) ? endOfProposal(p, org, run) : null, work: p.item_id, work_run: run?.run_id ?? null, at: p.at };
     }).sort((a, b) => Number(!!b.incident) - Number(!!a.incident) || b.signals - a.signals || b.customers - a.customers || b.at.localeCompare(a.at));
     const a = currentActor(), waiting = proposals.filter((p) => p.state === "proposed").length;
     return c.json({
@@ -437,9 +448,10 @@ export function mount(ctx: RouteCtx): void {
     if (type.toLowerCase().startsWith("application/json")) {
       let value;
       try { value = JSON.parse(body); } catch { /* The ordinary parser reports invalid JSON. */ }
-      if (value?.kind === "customer_feedback") return feedback(c, org, value);
-      if (Array.isArray(value) && value.some(entry => entry?.kind === "customer_feedback"))
-        return c.json({ code: "bad_feedback", error: "Submit one consented report as a JSON object." }, 400);
+      if (value?.kind === "customer_feedback") {
+        if (repeatedName(body) !== null) return c.json({ code: "bad_feedback", error: "Use each feedback field only once." }, 400);
+        return feedback(c, org, value);
+      }
     }
     const read = SOURCES["plain"]!.read(body, type);
     if (!Array.isArray(read)) return c.json({ error: read.error, code: "bad_signals" }, 400);
@@ -583,6 +595,18 @@ export function mount(ctx: RouteCtx): void {
       return c.json({ error: "A person must review the example." }, 403);
     const current = (): boolean => {
       const row = byId(id, org);
+      // The body may have arrived after an administrator withdrew access.
+      // Recheck the reviewer's current rights inside the claim transaction.
+      if (p.kind === "feedback") {
+        if (!a || browserEnded(db, a) || orgNow() !== org) return false;
+        if (a.kind !== "owner") {
+          const now = new Date(), view = viewNow(db, a.tokenId, now);
+          if (!view || view.orgs[0] !== org || (view.repos !== null && !view.repos.includes(p.repo!.toLowerCase())) ||
+              !tokenScopesNow(db, a.tokenId, now)?.includes("work:start") ||
+              !sqlite.query("select 1 from api_tokens where id = ? and user_id = ? and org_id = ?").get(a.tokenId, a.userId, org))
+            return false;
+        }
+      }
       return switchOn(sqlite, org || null, "signals") && !!row && row.kind === p.kind && row.state === p.state && row.repo === p.repo && row.item_id === p.item_id &&
         row.cause === p.cause && row.decided_at === p.decided_at && !!p.repo && tenantOf(db, p.repo) === org;
     };
@@ -609,7 +633,8 @@ export function mount(ctx: RouteCtx): void {
             // A hand-back or a pruned row cannot establish that work never began.
             const untouched = sqlite.query(`select state from queue_items where id = ? and org_id = ? and lower(repo) = lower(?)
               and lease_epoch = 0 and leased_at is null and attempts = 0 and state in ('queued','cancelled')
-              and json_extract(request, '$.via') = ?`).get(p.item_id, org, p.repo, `signal:${id}`) as { state: string } | null;
+              and json_extract(request, '$.via') = ?
+              and not exists (select 1 from runs where started_by = 'queue:' || queue_items.id)`).get(p.item_id, org, p.repo, `signal:${id}`) as { state: string } | null;
             if (!untouched || (untouched.state === "queued" && cancel(sqlite, p.item_id).status !== 200))
               return "The Hub cannot confirm this work has never started. Check its original run.";
           } else if (p.state !== "rejected") return "No decision is available to withdraw.";

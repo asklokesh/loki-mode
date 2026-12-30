@@ -72,6 +72,7 @@ const auth = await import(join(CP, "server/auth.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
 const people = await import(join(CP, "db/people.ts"));
 const { dbOf, openDb } = await import(join(CP, "db/migrate.ts"));
+const { PgDatabase } = await import(join(CP, "db/pg.ts"));
 
 const out: string[] = [];
 // A leg that never finishes (a planted defect can leave a worker polling forever) fails by name: after 240 s the legs so far are printed with one
@@ -88,12 +89,56 @@ process.stderr.write = ((s: string | Uint8Array) => { captured.push(String(s)); 
 const GUARD_STDERR = (pid: number, dir: string) => `\x1b[0;31mError: another loki run (pid ${pid}) is active in this checkout (${dir}).\x1b[0m\n\x1b[1;33mRunning several issues at once from ONE checkout + shared .loki/ collides on worktrees and branches.\x1b[0m\n\x1b[1;33mGive each issue its own worktree AND state dir, e.g.:\x1b[0m\n\x1b[1;33m  git worktree add ../repo-issue-N -b loki/issue-N && (cd ../repo-issue-N && LOKI_DIR="$PWD/.loki" loki start owner/repo#N --pr --detach)\x1b[0m\n\x1b[1;33mSee 'skills/github-integration.md' (Multiple issues at once). Override with LOKI_ALLOW_SHARED_CHECKOUT=1.\x1b[0m\n`;
 let n = 0;
 const store = () => { const dir = join(T, `s-${++n}`); mkdirSync(dir, { recursive: true }); return openDb(join(dir, "control.db")).sqlite; };
+// Check the indexes actually visited on the populated fixture. Refresh statistics
+// for the bulk load without changing planner settings or forcing index scans.
+function plans(db: ReturnType<typeof store>, table: "queue_items" | "campaign_items") {
+  if (!(db instanceof PgDatabase)) return (sql: string, ...args: string[]) => JSON.stringify(db.query(`explain query plan ${sql}`).all(...args));
+  db.exec(`analyze ${table}`);
+  type Node = { "Node Type": string; "Index Name"?: string; "Actual Loops": number; Plans?: Node[] };
+  return (sql: string, ...args: string[]) => {
+    const row = db.query(`explain (analyze, format json) ${sql}`).get(...args) as { "QUERY PLAN": { Plan: Node }[] };
+    const plan = row["QUERY PLAN"][0]!.Plan, indexes: string[] = [];
+    const visit = (node: Node) => {
+      if (!node["Actual Loops"]) return;
+      ok(node["Node Type"] !== "Seq Scan", `sequential scan: ${sql}`);
+      if (node["Index Name"]) indexes.push(node["Index Name"]);
+      node.Plans?.forEach(visit);
+    };
+    visit(plan);
+    return indexes.join(" ");
+  };
+}
 const at = (s: number) => new Date(Date.UTC(2026, 11, 9, 10, 0, 0) + s * 1000);
 const LIM = { maxActive: 4, maxActivePerRepo: 2, maxOpen: 10_000, retentionDays: 30 };
 const add = (db: unknown, ref: string, o: Record<string, unknown> = {}, s = 0) => Q.enqueue(db, { kind: "start", ref, repo: ref.includes("#") && ref.includes("/") ? ref.split("#")[0] : null, ...o }, { now: at(s), limits: LIM });
 const actions = (db: { query: (s: string) => { all: () => unknown[] } }) => db.query("select kind, target, result from actions where kind like 'queue.%' order by id").all() as { kind: string; target: string; result: string }[];
 
 // ---------- store ----------
+await leg("Restart preserves long leases and shared deadlines, and fences a replaced worker", async () => {
+  const { PgDatabase } = await import(join(CP, "db/pg.ts"));
+  const db = store(), shared = db instanceof PgDatabase;
+  const take = (owner: string, time: number, seconds: number) =>
+    Q.lease(db, { owner, lease_seconds: seconds }, { now: at(time), limits: LIM }).body;
+  add(db, "acme/api#81");
+  const long = take("long", 0, 3600);
+  add(db, "acme/api#82");
+  const first = take("first", 0, 5);
+  eq(Q.standStill(db, at(1)), shared ? 0 : 1, "only SQLite grants grace");
+  eq(Q.standStill(db, at(6)), shared ? 0 : 1, "second startup");
+  const deadline = (id: string) => db.query("select lease_expires_at from queue_items where id = ?").get(id).lease_expires_at;
+  eq(deadline(long.item.id), at(3600).toISOString(), "long deadline preserved");
+  const expires = shared ? 5 : 306;
+  eq(deadline(first.item.id), at(expires).toISOString(), "original shared deadline or standalone grace");
+  eq(take("early", expires - 1, 60).item, null, "no premature lease");
+  const second = take("second", expires + 1, 60);
+  eq(second.item.id, first.item.id, "expired work reissued");
+  eq(second.lease_epoch, first.lease_epoch + 1, "new lease epoch");
+  const stale = { lease_token: first.lease_token, lease_epoch: first.lease_epoch };
+  eq(Q.heartbeat(db, first.item.id, stale, { now: at(expires + 2) }).status, 409, "stale renewal refused");
+  eq(Q.finish(db, first.item.id, "complete", stale, { now: at(expires + 2) }).status, 409, "stale completion refused");
+  eq(deadline(second.item.id), at(expires + 61).toISOString(), "new lease intact");
+});
+
 await leg("Q1 enqueue: the server mints the id, the item is queued, change_id comes from the issue (A1 rule), one queue.enqueue actions row", async () => {
   const db = store();
   const r = add(db, "acme/api#7", { request: { pr: true } });
@@ -444,11 +489,11 @@ await leg("Q10 cost at 5000 queued and 5000 finished items: lease in a saturated
   t = performance.now(); const byKey = Q.listItems(db, { kind: "trigger.job", dedupe_key: "trigger:j4321", limit: 1 }); const keyMs = performance.now() - t;
   eq(byKey.body.total, 1, "dedupe key lookup among finished rows");
   eq([p.body.items.length, p.body.total], [200, 4999], "list page");
-  const plan = (sql: string) => JSON.stringify(db.query(`explain query plan ${sql}`).all());
+  const plan = plans(db, "queue_items");
   ok(/queue_items_pick/.test(plan("select * from queue_items where state = 'queued' and kind in ('start') and (repo is null or repo not in ('acme/big')) order by priority desc, created_at, rowid limit 1")), "pick uses queue_items_pick");
   ok(/queue_items_lease/.test(plan("select id from queue_items where state = 'leased' and lease_expires_at <= '2027'")), "sweep uses queue_items_lease");
   ok(/queue_items_finished/.test(plan("select id from queue_items where state in ('done', 'failed', 'cancelled') and finished_at < '2026' limit 100")), "retention delete uses queue_items_finished");
-  ok(/queue_items_dedupe/.test(plan("select count(*) n from queue_items where kind = 'trigger.job' and dedupe_key = 'k'")), "dedupe key lookup uses queue_items_dedupe");
+  ok(/queue_items_dedupe/.test(plan("select count(*) n from queue_items where kind = 'trigger.job' and dedupe_key = ?", "trigger:j4321")), "dedupe key lookup uses queue_items_dedupe");
   ok(leaseMs < 500 && listMs < 500 && enqMs < 500 && keyMs < 500, `too slow: lease ${leaseMs.toFixed(1)} ms, list ${listMs.toFixed(1)} ms, enqueue ${enqMs.toFixed(1)} ms, key ${keyMs.toFixed(1)} ms`);
   out.push(`COST 5000 queued + 5000 finished items: lease ${leaseMs.toFixed(1)} ms (worst case: 4999 capped rows passed over), list page ${listMs.toFixed(1)} ms, enqueue ${enqMs.toFixed(1)} ms (with the retention delete), GET /jobs dedupe lookup ${keyMs.toFixed(1)} ms`);
 });
@@ -1183,9 +1228,9 @@ await leg("K10 cost at 5000 items: create and seal, the pump inside a lease, sta
   t = performance.now(); const st = K.campaignStatus(db, id); const stMs = performance.now() - t;
   t = performance.now(); const pg = K.campaignItems(db, id, { cursor: "4800", limit: 200 }); const pgMs = performance.now() - t;
   eq([st.body.total, pg.body.items.length], [5000, 200], "sizes");
-  const plan = (sql: string) => JSON.stringify(db.query(`explain query plan ${sql}`).all());
-  ok(/campaign_items_state/.test(plan("select * from campaign_items where campaign_id = 'x' and state = 'pending' order by seq limit 50")), "pending pick uses campaign_items_state");
-  ok(/campaign_items_queue/.test(plan("select campaign_id from campaign_items where queue_item_id = 'q' limit 1")), "finish hook uses campaign_items_queue");
+  const plan = plans(db, "campaign_items");
+  ok(/campaign_items_state/.test(plan("select * from campaign_items where campaign_id = ? and state = 'pending' order by seq limit 50", id)), "pending pick uses campaign_items_state");
+  ok(/campaign_items_queue/.test(plan("select campaign_id from campaign_items where queue_item_id = ? limit 1", l.body.item.id)), "finish hook uses campaign_items_queue");
   ok(leaseMs < 500 && finMs < 500 && stMs < 1000 && pgMs < 500, `too slow: lease ${leaseMs.toFixed(1)} finish ${finMs.toFixed(1)} status ${stMs.toFixed(1)} page ${pgMs.toFixed(1)}`);
   out.push(`COST campaign of 5000 items: create and seal in 25 batches ${createMs.toFixed(0)} ms, lease with the pump ${leaseMs.toFixed(1)} ms, finish with the pump ${finMs.toFixed(1)} ms, status ${stMs.toFixed(1)} ms, items page ${pgMs.toFixed(1)} ms`);
 });

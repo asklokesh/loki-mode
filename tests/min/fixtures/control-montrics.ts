@@ -504,6 +504,12 @@ for (const [who, token] of askers) {
   say("an unfinished incident supplies no recovery time", b?.current.recovery_minutes.missing === 1 &&
     b?.current.recovery_minutes.value === null && b?.delta?.recovery_minutes === null, b);
   say("no foreign comparison", await read("beta", tokens.ann!) === null && await read("alpha", tokens.bob!) === null);
+  const collision = await ingest(h, "blue-worker", "blue-run-0",
+    [ev("blue-run-0", 1, at(15, 1), "stage.completed", { title: "Different intake" }, "intake")]);
+  const conflicted = await read("beta", tokens.cat!);
+  say("conflicting source events invalidate the team comparison without changing another team",
+    collision === 409 && conflicted?.missing.links === 1 && conflicted.comparisons[0]?.delta === null &&
+    (await read("alpha", tokens.ann!))?.comparisons[0]?.delta?.delivery_minutes === -30, [collision, conflicted]);
   h.db.$client.query("update runs set sig_checked=0 where run_id='red-run-0'").run();
   const partial = await read("alpha", tokens.ann!);
   say("no inference from an unchecked baseline", partial?.missing.links === 1 && partial.comparisons[0]?.delta === null, partial);
@@ -640,6 +646,12 @@ for (const [who, token] of askers) {
   say("9.5 a priced stage with an incomplete run has no unit cost",
     incomplete.accepted === 1 && incomplete.known_usd === 2 && incomplete.missing === 1 &&
     incomplete.total_usd === null && incomplete.per_accepted_usd === null, incomplete);
+  const collision = await ingest(a, "src-cost", "retry",
+    [ev("retry", 2, at(3, 2), "cost", { ...invoice, usd: 20 }, "implement")]);
+  const disputed = await read(tokens.ann!);
+  say("a conflicting invoice contributes no trusted dollars and preserves the earlier attempt",
+    collision === 409 && disputed.accepted === 1 && disputed.tries === 2 && disputed.known_usd === 0.5 &&
+    disputed.missing === 1 && disputed.per_accepted_usd === null, [collision, disputed]);
   const other = await read(tokens.cat!);
   say("9.5 costs stay inside the caller's organisation", other.accepted === 0 && other.known_usd === 0, other);
   const invalid = await call(a, "GET", "/v1/montrics/accepted-cost", tokens.ann!);

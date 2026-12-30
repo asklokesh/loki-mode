@@ -91,6 +91,10 @@ await leg("no Hub statement holds a function only SQLite has that toPg leaves in
   eq([...sent, ...literal].filter(left), [], "statements Postgres cannot read");
   for (const store of [":memory:", database()]) {
     const { sqlite, db } = openDb(store), at = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    const row = sqlite.query("select json_set(?, '$.revision', ?, '$.last_unstarted', ?) as updated")
+      .get('{"revision":"old","keep":1}', "fresh", "item-42") as { updated: string };
+    const { revision, last_unstarted, keep } = JSON.parse(row.updated);
+    eq([revision, last_unstarted, keep], ["fresh", "item-42", 1], "both feedback updates preserve the other fields");
     const put = (run: string, seq: number, ts: string, data: string) => sqlite.query("insert into events (source_id, run_id, seq, ts, type, stage, data, line_sha256, received_at) values ('s', ?, ?, ?, 'network.summary', null, ?, '', '')").run(run, seq, ts, data);
     put("good", 1, at(9), JSON.stringify({ refused: [{ host: "a.example", count: 2 }, { host: "b.example" }] })); put("good", 2, at(5), JSON.stringify({ refused: [{ host: "b.example", count: 4 }] }));
     put("bad", 1, at(4), "{\"refused\": [{"); put("none", 1, at(3), JSON.stringify({ refused: [] })); put("odd", 1, at(2), JSON.stringify({ refused: "x" })); put("old", 1, at(31 * 1440), JSON.stringify({ refused: [{ host: "a.example", count: 1 }] }));
@@ -188,28 +192,53 @@ await leg("a Hub requiring Postgres refuses missing or mistaken Secrets before o
   }
   eq([join(dir, "pgsecret.db"), join(dir, "control.db"), join(dir, ".loki/control/control.db")].some((f) => existsSync(f)), false, "no fallback database");
 });
-await leg("readiness rejects a read-only session and a blocked table, then reconnects without restarting the Hub", async () => {
+await leg("a local store can serve a standalone Hub but never replace the configured Postgres writer", async () => {
+  const local = createApp({ dbPath: ":memory:", loopbackOnly: true, repoDir: T });
+  const shared = { db: local.db, sqlite: local.db.$client };
+  const remote = createApp({ dbPath: "postgres://u:pgsecret@writer.invalid/hub", far: { names: ["localhost"], public_url: null, shared }, repoDir: T });
+  try {
+    for (const [server, status] of [[local, 200], [remote, 503]] as const) {
+      const res = await server.app.request("http://localhost/ready", { headers: { host: "localhost" } });
+      eq([res.status, await res.json()], [status, { ready: status === 200 }], "only the standalone listener is ready");
+    }
+  } finally { remote.close(); local.close(); }
+});
+await leg("readiness rejects another database, a read-only session and a blocked table, then reconnects without restarting the Hub", async () => {
   const url = database(), lock = new PgDatabase(url);
-  const hub = createApp({ dbPath: url, loopbackOnly: true, tenancy: true, token: TOKEN, repoDir: T });
+  const hub = createApp({ dbPath: url, loopbackOnly: true, tenancy: true, queue: true, token: TOKEN, repoDir: T });
   const probe = async (p: string) => {
     const r = await hub.app.request(`http://localhost${p}`, { headers: { host: "localhost" } });
+    eq(r.headers.get("cache-control"), "no-store", "probe cannot be served from cache");
     return [r.status, await r.json()];
   };
   try {
     eq(await probe("/ready"), [200, { ready: true }], "writer");
+    // Keep the actual session and SQL probe. Simulate a relay sending a
+    // healthy connection to a different named database on the same host.
+    Object.assign(hub.db.$client, { expectedDatabase: "other_writer" });
+    eq(await probe("/ready"), [503, { ready: false }], "wrong writer");
+    Object.assign(hub.db.$client, { expectedDatabase: new URL(url).pathname.slice(1) });
+    eq(await probe("/ready"), [200, { ready: true }], "correct writer restored");
     hub.db.$client.exec("set default_transaction_read_only = on");
     eq(await probe("/ready"), [503, { ready: false }], "read-only connection");
     eq(await probe("/ready"), [200, { ready: true }], "new writer connection");
     hub.db.$client.exec("set statement_timeout = 6000");
+    const { pid } = hub.db.$client.query("select pg_backend_pid() as pid").get();
     lock.exec("begin"); lock.exec("lock table sources in access exclusive mode");
     const start = Date.now();
     eq(await probe("/ready"), [503, { ready: false }], "blocked query");
-    ok(Date.now() - start < 4500, "readiness must beat a 5 s probe timeout");
+    ok(Date.now() - start < 4000, "readiness must beat the shorter chart timeout");
+    eq(await probe("/live"), [200, { live: true }], "a blocked store cannot fail liveness");
     lock.exec("rollback");
     eq(await probe("/ready"), [200, { ready: true }], "after unblock");
+    const oldSession = () => lock.query("select 1 from pg_stat_activity where pid = ?").get(pid);
+    for (let i = 0; i < 40 && oldSession(); i++) await Bun.sleep(50);
+    ok(!oldSession(), "the timed-out database session was retired");
     hub.db.$client.close();
     eq(await probe("/live"), [200, { live: true }], "process is alive without the store");
     eq(await probe("/ready"), [503, { ready: false }], "store closed");
+    const [status, health] = await probe("/health");
+    eq([status, "db" in health, "install_path" in health, health.sign_in], [200, false, false, null], "unknown tenancy hides owner details");
   } finally { lock.close(); hub.close(); }
 });
 await leg("a connection the database drops is made again: the next call answers, and /ready says so", async () => {
@@ -221,6 +250,35 @@ await leg("a connection the database drops is made again: the next call answers,
   admin.query("select pg_terminate_backend(pid) from pg_stat_activity where datname = ?").all(name); await Bun.sleep(200);
   eq([await get("/v1/runs"), await get("/ready")], [200, 200], "after the drop");
   admin.close(); app.close();
+});
+await leg("losing the writer inside a transaction rolls back its work and never reconnects inside the callback", () => {
+  const pg = new PgDatabase(database()), admin = new PgDatabase(`${PG}/postgres`);
+  try {
+    pg.exec("create table effects (id integer)");
+    let calls = 0, pid = 0, lost = false, failed = false;
+    try {
+      pg.transaction(() => {
+        calls++;
+        pid = (pg.query("select pg_backend_pid() pid").get() as { pid: number }).pid;
+        pg.exec("insert into effects values (1)");
+        eq(admin.query("select pg_terminate_backend(?) killed").get(pid), { killed: 1 }, "only the transaction's backend");
+        const until = performance.now() + 3000;
+        while (admin.query("select 1 from pg_stat_activity where pid = ?").get(pid)) {
+          ok(performance.now() < until, "interrupted backend did not exit");
+          admin.exec("select pg_sleep(0.01)");
+        }
+        // Even if the callback handles a failed statement, the next one
+        // must never run on a replacement connection outside its lock.
+        try { pg.query("select 1").get(); } catch { lost = true; }
+        pg.exec("insert into effects values (2)");
+      })();
+    } catch { failed = true; }
+    eq([lost, failed, calls], [true, true, 1], "the statement and transaction both failed without replay");
+    ok((pg.query("select pg_backend_pid() pid").get() as { pid: number }).pid !== pid, "fresh session outside the callback");
+    eq(pg.query("select id from effects").all(), [], "no partial or replayed writes");
+    pg.transaction(() => pg.exec("insert into effects values (3)"))();
+    eq(pg.query("select id from effects").all(), [{ id: 3 }], "a new transaction can write");
+  } finally { pg.close(); admin.close(); }
 });
 await leg("a question to a closed database is refused at once, as a closed file refuses it: a timer that ticks once more never holds the process", () => { // plant: PgDatabase without `closed` (120 s of silence)
   const pg = new PgDatabase(database()), t0 = Date.now(); pg.close(); let said = "";

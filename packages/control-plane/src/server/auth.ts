@@ -494,8 +494,8 @@ const HELD_ROUTES = [/^\/v1\/ship\/incidents(\/(ack|escalate))?$/, /^\/v1\/runs(
 // Read only for a held person: these answers name repositories and are filtered to theirs; the writes on the same paths stay with the whole organisation.
 const HELD_READS = [/^\/v1\/(envs(\/of)?|footprints|backlog|estate|numbers|edge)$/];
 
-/** True when the store holds any API token. A store whose tenancy tables cannot be read holds none. */
-export const anyToken = (db: Db): boolean => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return false; } };
+/** An unavailable store cannot establish that the Hub has no API tokens. */
+export const anyToken = (db: Db): boolean | null => { try { return !!db.select({ id: apiTokens.id }).from(apiTokens).limit(1).get(); } catch { return null; } };
 /** The run actor a presented run token stands for (#792), or null. It carries the item id the token was made for, so a route can later require the run
  *  to be that item's; today the guard enforces only the routes runs:ingest declares. Its label (run:<item id>) is what an audit row records. */
 export function runActorOf(bearer: string, ownerSha256: string | undefined, at: Date): ScopedActor | null {

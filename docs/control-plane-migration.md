@@ -70,7 +70,7 @@ The old routes came from the removed classic server (`server.py` in `dashboard/`
 | (none) | `POST /v1/runs/<source>/<run>/retry`, `POST /v1/runs/<source>/<run>/verify`, `POST /v1/runs/<source>/<run>/answer` |
 | log streaming | `GET /v1/runs/<source>/<run>/events`, `GET /v1/runs/<source>/<run>/stream`, `GET /v1/stream`, `GET /v1/runs/<source>/<run>/artifact/<path>` |
 | `GET /api/audit` | `GET /v1/audit` |
-| `GET /api/health` family | `GET /health` (liveness), `GET /ready` (database check) |
+| `GET /api/health` family | `GET /live` (liveness), `GET /health` (status), `GET /ready` (database check) |
 | (no direct legacy route) | `GET /v1/config`, `PUT /v1/config` |
 | (no direct legacy route) | `GET /v1/providers`, `GET /v1/integrations` |
 | (no direct legacy route) | `GET /v1/notifications` |

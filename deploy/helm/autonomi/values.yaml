@@ -135,7 +135,7 @@ controlplane:
   # Pod-level annotations (e.g. Prometheus scrape)
   podAnnotations: {}
 
-  # Readiness / liveness probe overrides.
+  # /ready checks the store. /live checks the process without querying the store.
   # port: empty = probe the named container port "http" (tracks config.controlPort
   # automatically). Set a numeric value only to override.
   probes:
@@ -147,7 +147,7 @@ controlplane:
       timeoutSeconds: 5
       failureThreshold: 3
     liveness:
-      path: /health
+      path: /live
       port: ""
       initialDelaySeconds: 15
       periodSeconds: 20

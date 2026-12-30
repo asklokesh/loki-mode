@@ -178,6 +178,75 @@ function row(name: string, expected: unknown, got: unknown): void {
 
 {
   const { mkdirSync } = await import("node:fs");
+  const { execFileSync } = await import("node:child_process");
+  const { githubAdapter } = await import(join(ROOT, "loki-ts/src/integrations/github.ts"));
+  const { queueEligible, submitQueueRequest } = await import(join(ROOT, "loki-ts/src/ship/deliver_local.ts"));
+  const { queueJournal } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const recordDir = join(process.argv[3]!, "github-queue");
+  mkdirSync(recordDir, { recursive: true });
+  const pinnedOrigin = "https://github.com/o/n.git";
+  execFileSync("git", ["init", "-q"], { cwd: recordDir });
+  execFileSync("git", ["remote", "add", "origin", pinnedOrigin], { cwd: recordDir });
+  const r = fresh(), head = "a".repeat(40), tip = "b".repeat(40), group = "c".repeat(40);
+  r.head = head;
+  r.state = "answered";
+  r.done = [line.mayKey(r)];
+  line.writeRecord(recordDir, r);
+  const pull = "PR_1", request = "d".repeat(32);
+  const q = { repo: r.repo, change: r.change, head, base: r.base, request,
+    github: { pull, tip, authority: "e".repeat(64), requested_at: r.opened_at, policy_source: "worker" } };
+  const bound = { repoDir: recordDir, pinnedOrigin, env: { GH_HOST: "github.com" }, change: r.change, head, base: r.base };
+  const entry = { id: "MQE_1", state: "AWAITING_CHECKS", pullRequest: { id: pull },
+    baseCommit: { oid: tip }, headCommit: { oid: group } };
+  const entries: typeof entry[] = [], calls: string[] = [];
+  const adapter = () => githubAdapter({ gh: async (argv: string[]) => {
+    if (argv[3] !== "graphql") throw new Error("Unexpected host operation");
+    if (argv.some(v => v.startsWith("query=mutation"))) {
+      calls.push("enqueue");
+      entries.push(entry);
+      throw new Error("lost response after the host stored the entry");
+    }
+    calls.push("read");
+    const pullRequest = { id: pull, number: 1, state: "OPEN", headRefOid: head, baseRefName: r.base,
+      isDraft: false, isCrossRepository: false, reviewDecision: null, baseRef: { name: r.base, target: { oid: tip } },
+      mergeCommit: null, autoMergeRequest: null, mergeQueue: { id: "MQ_1" }, isInMergeQueue: !!entries.length,
+      mergeQueueEntry: entries[0] ?? null };
+    return { code: 0, stderr: "", stdout: JSON.stringify({ data: { repository: { nameWithOwner: r.repo, pullRequest } } }) };
+  } });
+  let permitted = false;
+  const send = (record: any) => submitQueueRequest(recordDir, record, q, () => permitted, () => {},
+    () => adapter().enqueuePullRequest({ ...bound, branchTip: tip, pullRequestId: pull, request,
+      authorized: () => permitted, recheck: async () => permitted }));
+  await send(r);
+  row("revoked permission blocks even the first queue write", [], calls);
+  permitted = true;
+  const lost = await send(r);
+  row("GitHub lost response after accepting a single request", [true, 1], [lost?.unsure, entries.length]);
+  for (let restart = 1; restart <= 2; restart++) {
+    const recovered = line.readRecords(recordDir)[0]!;
+    const seen = await adapter().queueState(bound);
+    if (!seen.ok) throw new Error(seen.reason);
+    row("restart " + restart + " observes the original signed request and one entry",
+      [request, entry.id, group, null, 1], [recovered.queue_request?.request, seen.value.entry,
+        seen.value.entryHead, await send(recovered), entries.length]);
+    if (restart === 1) queueJournal(recordDir, { ...q, entry: seen.value.entry, group: seen.value.entryHead }, true);
+    const w = world();
+    w.deps.githubQueue = async () => ({ wait: "Unconfirmed final revision" });
+    for (const state of ["merged", "preview", "staging", "waiting_for_yes"])
+      await line.step({ ...recovered, state, merge_commit: group }, w.deps);
+    w.deps.githubQueue = async () => null;
+    await line.step(recovered, w.deps);
+    row("unconfirmed final blocks deployment and direct merge", [], w.acts);
+    for (const changed of [{ reviewDecision: "REVIEW_REQUIRED" }, { reviewDecision: "CHANGES_REQUESTED" },
+      { head: tip }, { base: "other" }, { pullRequestId: "PR_2" }])
+      row("changed queue eligibility " + JSON.stringify(changed), false,
+        queueEligible({ ...seen.value, ...changed }, head, r.base, pull));
+  }
+  row("no automatic resubmission or direct merge", ["read", "enqueue", "read", "read"], calls);
+}
+
+{
+  const { mkdirSync } = await import("node:fs");
   const recordDir = join(process.argv[3]!, "queue-rehearsal");
   mkdirSync(recordDir, { recursive: true });
   const w = world(), r = fresh(), revision = "b".repeat(40);

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { agentSeated } from "../util/agent_identity.ts";
 import { hubOf } from "./holes.ts";
 import { hubHeaders } from "../util/credential_env.ts";
+import { repeatedName } from "../util/receipt_signer.ts";
 
 export const SIGNALS_USAGE = `Usage: loki control signals <command>
   send FILE.json|FILE.csv           Send signals to the Hub (a token of the intake role). Needed in each row: id, source, text. Optional: customer, count, at, kind (error, alert, slow or complaint), key, release, state (firing or resolved), measure_name, measure_value, measure_unit
@@ -36,7 +37,8 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (act === "feedback") {
       try {
         const value = JSON.parse(body);
-        if (rest.length !== 2 || value?.kind !== "customer_feedback" || value.consent !== true) return fail("A consented customer feedback report is required.", 2);
+        if (rest.length !== 2 || repeatedName(body) !== null || value?.kind !== "customer_feedback" || value.consent !== true)
+          return fail("A consented customer feedback report is required.", 2);
         const { kind, consent, report_id, repo, incident, release, example, text } = value;
         body = JSON.stringify({ kind, consent, report_id, repo, incident, release, example,
           text: typeof text === "string" && text.trim() ? "[redacted]" : "" });
