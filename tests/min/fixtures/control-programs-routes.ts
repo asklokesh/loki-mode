@@ -405,6 +405,87 @@ await leg("P7w local writer observation never accepts an unbound receipt, extern
   } finally { t.close(); }
 });
 
+await leg("P7c the enrolled local catalog creates only the missing rehearsal manifest and reopens a lost reply", async () => {
+  // Exercise the stock service with an in-process stand-in for the already verified Hub source.
+  const { rehearsalCatalog } = await import(join(CP, "server/rehearsal_catalog.ts"));
+  const { actorStore, awayStore } = await import(join(CP, "server/actor.ts"));
+  const { renameSync, statSync } = await import("node:fs");
+  const env = process.env, setting = "LOKI_HUB_REHEARSAL_CATALOG_SHA256";
+  const previous = [setting, "HOME", "LOKI_TENANCY", "LOKI_QUEUE", "LOKI_HUB_GOALS", "LOKI_E10_STAGE"]
+    .map(k => [k, env[k]] as const);
+  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+  const ship = (suffix: string) => "ship-20261230T000000Z-" + suffix.repeat(6);
+  const denied = (f: () => void) => { try { f(); } catch { return true; } return false; };
+  try {
+    env.HOME = join(T, "catalog-home"); env.LOKI_TENANCY = "1"; env.LOKI_QUEUE = "control"; env.LOKI_HUB_GOALS = "1";
+    delete env.LOKI_E10_STAGE;
+    const root = join(env.HOME, ".loki", "rehearsal-catalog"), file = join(root, "enrollment.json");
+    const goal_sha256 = hash("catalog goal"), program = goal_sha256.slice(0, 16);
+    const org = "acme", item = "q-" + randomUUID(), target = "catalog", environment = "preview";
+    const metric = "rehearsal_manifest_available", installation_sha256 = hash("installation"), move_id = ship("a");
+    const release_sha256 = hash("protected"), assignment_sha256 = hash("assignment"), composite_sha256 = hash("composite");
+    const expectation_sha256 = hash("expectation"), boundary_sha256 = hash("boundary"), miss = ship("b"), miss_sha256 = hash("miss");
+    const receipt = { rehearsed: true, program, target, environment, move_id, assignment_sha256, composite_sha256,
+      protected_sha256: release_sha256, scope_kind: "paired_receiver", single_sha256: hash("primary"), receiver_sha256: hash("receiver") };
+    const scope = { program, target, environment, receipt, expectation_sha256, boundary_sha256, miss, miss_sha256 };
+    const fields = { org, item, program, target, environment, assignment_sha256, move_id, installation_sha256,
+      release_sha256, expectation_sha256, boundary_sha256, miss, miss_sha256, metric };
+    const config = JSON.stringify({ schema: "loki.rehearsal-catalog/1", ...fields }), pin = hash(config);
+    const dir = join(root, installation_sha256), path = join(dir, "release.json");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    env[setting] = pin;
+    eq(rehearsalCatalog(pin), undefined, "missing enrollment is disabled");
+    writeFileSync(file, config, { mode: 0o600, flag: "wx" });
+    eq([spawnLib.childEnv()[setting], env[setting]], [undefined, pin], "child did not inherit or remove the owner pin");
+    const resolve = rehearsalCatalog(pin);
+    const boundary = { scope: "rehearsal", move: move_id, target, environment, goal_sha256, release_sha256, installation_sha256,
+      expectation_sha256, composite_sha256, boundary_sha256, expectation: { metric, direction: "increase", baseline: 0,
+        target: 1, observer: { target, environment } } };
+    const incident = { miss, miss_sha256, state: "open" };
+    const measurement = { ...boundary, record: miss, sha256: miss_sha256, value: 0, incident, expires_at: new Date(Date.now() + 60000).toISOString() };
+    const members = [{ repo: "acme/catalog", head: "a".repeat(40), tree: "b".repeat(40), archive_sha256: hash("tar") }];
+    let live = true;
+    const source = { org, item, assignment_sha256, boundary, measurement, members, current: () => live };
+    const owner = { kind: "owner", label: "Catalog operator" };
+    eq(actorStore.run({ kind: "user", label: "owner" }, () => resolve(scope, source)), undefined, "owner label cannot grant authority");
+    actorStore.run(owner, () => {
+      const expired = new Date(0).toISOString();
+      eq([awayStore.run(true, () => resolve(scope, source)), resolve(scope, { ...source, org: "other" }),
+        resolve(scope, { ...source, measurement: { ...measurement, expires_at: expired } }),
+        resolve(scope, { ...source, boundary: { ...boundary, expectation: { ...boundary.expectation, metric: "orders" } } }),
+        resolve(scope, { ...source, members: [...members, ...members] })],
+        [undefined, undefined, undefined, undefined, undefined], "remote, foreign, stale, unrelated and expanded scopes stay disabled");
+      const service = resolve(scope, source), action = hash("approved"), repair = ship("c"), hold = ship("d");
+      const grant = { action_sha256: action, repair, mode: "apply", current: () => live };
+      const link = { ...grant, hold, miss, reference: service.reference }, adapter = service.open(grant);
+      eq(adapter.read(action, link), "pending", "a review performs no write");
+      const apply = () => adapter.applyOnce(action, link);
+      live = false;
+      eq([denied(apply), existsSync(path)], [true, false], "withdrawn source blocks the effect");
+      live = true;
+      writeFileSync(path, "other", { mode: 0o600, flag: "wx" });
+      eq([resolve(scope, source), denied(apply), readFileSync(path, "utf8")], [undefined, true, "other"], "never overwrite an existing manifest");
+      rmSync(path);
+      apply(); // Discard the reply before the effect can be recorded.
+      const expected = { schema: "loki.rehearsal-manifest/1", ...fields, enrollment_sha256: pin, members,
+        action_sha256: action, hold, repair, reference: service.reference };
+      const bytes = JSON.stringify(expected) + "\n";
+      eq([readFileSync(path, "utf8"), statSync(path).mode & 0o777, denied(apply)], [bytes, 0o600, true], "one complete private manifest");
+      const after = { ...source, measurement: { ...measurement, expires_at: expired, incident: { ...incident, state: "awaiting_observation",
+        effect: { state: "awaiting_effect", hold, action_sha256: action }, repair: { record: repair, by: "owner", reference: service.reference } } } };
+      const again = rehearsalCatalog(pin)(scope, after).open({ ...grant, mode: "reconcile" });
+      eq([again.read(action, link), again.read(hash("other"), link), denied(() => again.applyOnce(action, link))],
+        ["applied", "conflict", true], "a stale signed miss can corroborate only its exact prior effect without another write");
+      env[setting] = hash("changed");
+      eq([again.read(action, link), rehearsalCatalog(pin)], ["conflict", undefined], "the boot pin cannot be switched");
+      env[setting] = pin;
+      renameSync(dir, dir + ".original"); mkdirSync(dir, { mode: 0o700 });
+      writeFileSync(path, bytes, { mode: 0o600, flag: "wx" });
+      eq([resolve(scope, after), rehearsalCatalog(pin)(scope, after)], [undefined, undefined], "a replacement service cannot borrow the effect");
+    });
+  } finally { for (const [k, value] of previous) { if (value === undefined) delete env[k]; else env[k] = value; } }
+});
+
 await leg("P8 an answer to a part's question lands in the goal's record as `loki answer` puts it there, and the real `loki status` then shows the question closed", async () => {
   const d = folder("ask"), p = goalIn(d); register([d]);
   const run = join(d, ".loki", "runs", "e10-a3"), ev = (seq: number, type: string, data: unknown) => JSON.stringify({ v: 1, seq, ts: new Date().toISOString(), run: "e10-a3", type, stage: null, data }); mkdirSync(run, { recursive: true });

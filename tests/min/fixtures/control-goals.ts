@@ -185,7 +185,7 @@ function requesterHistoryFixture(now: number) {
 
 // These are public Hub projections. The UI checks shape and readback. The
 // live writer fixture in control-queue exercises the observer signature.
-function writerObservation(now: number) {
+function writerObservation(now: number, catalog = false) {
   const { goal, terminal, work } = writerFixture;
   const when = (seconds: number) => new Date(now + seconds * 1000).toISOString();
   const record = (seconds: number, suffix: string) => "ship-" + when(seconds).replace(/[-:]/g, "").slice(0, 15) + "Z-" + suffix;
@@ -193,7 +193,8 @@ function writerObservation(now: number) {
   const receipt = { ...terminal.receipt, environment, move_id: record(-240, "111111"), review_sha256: "1".repeat(64) };
   const observer = { observer_sha256: "9".repeat(64), target, environment, min_samples: 2, max_age_s: 600 };
   const agreement = { id: goal.hub_request.assignment.expectation_sha256, goal_sha256: goal.goal_sha256, owner: work.operator,
-    request_ref: work.request_ref, metric: "order_errors", baseline: 1, direction: "decrease" as const, target: 0, window_seconds: 60,
+    request_ref: work.request_ref, metric: catalog ? "rehearsal_manifest_available" : "order_errors",
+    baseline: catalog ? 0 : 1, direction: catalog ? "increase" as const : "decrease" as const, target: catalog ? 1 : 0, window_seconds: 60,
     observer, observation: "pending" as const };
   const assigned = { ...goal, hub_consent: "approved", assignment_work: { ...work, agreement } };
   const boundary = { boundary_sha256: "b".repeat(64), installation_sha256: "c".repeat(64), release_sha256: receipt.protected_sha256,
@@ -213,7 +214,7 @@ function writerObservation(now: number) {
       timing: { deployed_at, admitted_at: when(end + 2) }, expires_at: when(end + observer.max_age_s), prior_misses: generation - 1 };
     return { report, measurement };
   };
-  const first = window(1, 1, -120), second = window(2, 0, -10);
+  const first = window(1, catalog ? 0 : 1, -120), second = window(2, catalog ? 1 : 0, -10);
   const point = (m: typeof first.measurement) => ({ record: m.record, sha256: m.sha256, admitted_at: m.timing.admitted_at, generation: m.generation });
   const incident = { state: "open", miss: first.measurement.record, miss_sha256: first.measurement.sha256,
     opened_at: first.measurement.timing.admitted_at, origin: point(first.measurement) };
@@ -1263,7 +1264,7 @@ try {
     // The stand-in answers as the real routes do (server/routes/programs.ts): a stop is written in the record and the goal stays listed; its driver ends when it ends
     // (ended()); an answer is stored at once, but a status that began before it still lists the question (lag); a start opens the goal a moment later (opening).
     let programs: O[] = [], denied = false, lag = false, opening = 0, localGoalConsent: boolean | undefined;
-    let operatorIntake = false, operatorReceipt = "remote", singleGoalObserver: O | null | undefined;
+    let operatorIntake = false, operatorReceipt = "remote", singleGoalObserver: O | null | undefined, singleCheckoutReady = true;
     let pairedGoalOffer: O | undefined;
     let writerRole: "owner" | "operator" | undefined, rehearsalRead: ((query: URLSearchParams) => unknown) | undefined;
     let assignedWorkRead: ((path: string) => unknown) | undefined;
@@ -1312,7 +1313,8 @@ try {
         return writerRole === "owner" ? json(approvalPlan) : json({ error: "owner only" }, 403);
       if (operatorIntake && p === "/v1/goal-options") return json({ operator: assignedOperator, providers: ["claude"],
         destinations: [{ project: "checkout", repo: "acme/payments", ...(pairedGoalOffer ? { receiver: pairedGoalOffer } :
-          { workspace: fixtureWorkspace, ...(singleGoalObserver === undefined ? {} : { observer: singleGoalObserver }) }) }] });
+          singleCheckoutReady ? { checkout_ready: true, workspace: fixtureWorkspace, ...(singleGoalObserver === undefined ? {} : { observer: singleGoalObserver }) }
+            : { checkout_ready: false }) }] });
       if (operatorIntake && p.startsWith("/v1/start-receipts/")) {
         const original = posts.find(entry => entry.path === "/v1/start" && entry.body.local_goal);
         return p === "/v1/start-receipts/" + original?.body.request_id
@@ -1580,6 +1582,18 @@ try {
         await dialog.getByLabel("Baseline").fill("2");
         await dialog.getByLabel("Target").fill("0");
         await dialog.getByLabel("Observation window (seconds)").fill("60");
+        singleCheckoutReady = false;
+        await submit.press("Enter");
+        await dialog.getByText("The Hub checkout changed before submission.", { exact: false }).waitFor();
+        eq(posts.length, 0, "checkout loss between review and submit produces no start request");
+        await refresh.press("Enter");
+        await dialog.getByText("This Hub is not serving the matching checkout.", { exact: false }).waitFor();
+        ok(await submit.isDisabled(), "a scoped but unavailable checkout is not actionable");
+        eq(await dialog.getByText("The business outcome will remain unmeasured.", { exact: false }).count(), 0,
+          "an unavailable checkout cannot be mistaken for an unmeasured destination");
+        singleCheckoutReady = true;
+        await refresh.press("Enter");
+        await chooseProvider();
         singleGoalObserver = null;
         await submit.press("Enter");
         await dialog.getByText("operator, project, workspace or observer changed", { exact: false }).waitFor();
@@ -1607,7 +1621,7 @@ try {
         const sent = posts[0]!.body.local_goal as O;
         eq([Object.keys(sent).sort(), sent.observer_sha256], [["agreement", "observer_sha256", "project"], observer.observer_sha256],
           "only the reviewed digest accompanies the original single-repository request");
-      } finally { operatorIntake = false; operatorReceipt = "remote"; singleGoalObserver = undefined; await close(); }
+      } finally { operatorIntake = false; operatorReceipt = "remote"; singleGoalObserver = undefined; singleCheckoutReady = true; await close(); }
     });
     await leg("G17b3 assigned read-only peer requires explicit review and the exact current intake", async () => {
       const peer = fixtureWriters[1]!;
@@ -2486,7 +2500,7 @@ try {
       } finally { delete says[path]; programs = []; writerRole = undefined; rehearsalRead = undefined; }
     });
     await leg("G18correction reviews once, reads back an ambiguous correction and still requires a fresh window", async () => {
-      const { assigned, missed, waiting, second } = writerObservation(Date.now());
+      const { assigned, missed, waiting, second } = writerObservation(Date.now(), true);
       const route = `goal/${assigned.program_id}?repo=acme%2Fpayments`, start = posts.length;
       const path = `/v1/programs/${assigned.program_id}/local-correction`;
       const miss = missed.observation.measurement.record, review_sha256 = "5".repeat(64), action_sha256 = "6".repeat(64);
@@ -2497,7 +2511,7 @@ try {
       const applied = { ...held, observation: { ...held.observation, correction: { ...offer, state: "applied", action_sha256 },
         measurement: { ...held.observation.measurement, incident: { ...held.observation.measurement.incident,
           effect: { ...held.observation.measurement.incident.effect, state: "applied", record: "ship-20261219T100001Z-abcd12", observed_at: second.started_at } } } } };
-      let stage: O = { ...missed, observation: { ...missed.observation, correction: offer } };
+      let stage: O = { ...missed, observation: { ...missed.observation, catalog_enrollment_org: "acme", correction: offer } };
       programs = [assigned]; writerRole = "owner";
       rehearsalRead = query => query.get("environment") === "staging" ? stage : writerFixture.terminal;
       const { page, close } = await open("phone", "light", route, 'button:text-is("Review local targets")');
@@ -2506,6 +2520,22 @@ try {
         const evidence = page.getByRole("region", { name: "Independent observation" });
         await button("Review local targets").press("Enter");
         await button("Review staging").press("Enter");
+        const download = async (name: string) => {
+          const saving = page.waitForEvent("download");
+          await button(name).press("Enter");
+          const file = await saving, chunks: Buffer[] = [];
+          for await (const chunk of await file.createReadStream()) chunks.push(Buffer.from(chunk));
+          return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        };
+        const enrollment = await download("Download catalog enrollment");
+        eq(enrollment, { schema: "loki.rehearsal-catalog/1", org: "acme", item: missed.writer_evidence.item_id,
+          program: missed.program, target: missed.target, environment: "staging", assignment_sha256: missed.receipt.assignment_sha256,
+          move_id: missed.receipt.move_id, installation_sha256: missed.observation.installation_sha256,
+          release_sha256: missed.observation.release_sha256, expectation_sha256: missed.observation.expectation_sha256,
+          boundary_sha256: missed.observation.boundary_sha256, miss, miss_sha256: missed.observation.measurement.sha256,
+          metric: "rehearsal_manifest_available" }, "the catalog download contains exactly the scoped owner enrollment");
+        const observer = await download("Download observer request");
+        ok(!("org" in observer) && !("item" in observer) && !("miss_sha256" in observer), "observer handoff omits catalog enrollment details");
         const review = button("Review local correction");
         await review.press("Enter");
         const confirmation = page.getByRole("dialog", { name: "Apply this local correction?" });

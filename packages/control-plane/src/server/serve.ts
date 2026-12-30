@@ -5,6 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createApp } from "./app.ts";
+import { rehearsalCatalog } from "./rehearsal_catalog.ts";
 import { localPrProofSource } from "./repos.ts";
 import { configuredIncidentAuthority, incidentReaderOptions } from "../../../../loki-ts/src/util/incident_connector.ts";
 import { postgresRefusal, storeLabel } from "../db/migrate.ts";
@@ -96,7 +97,12 @@ const incidentAccess = loopbackBind && token && tenancyOn(process.env) ? configu
 if (!incidentAccess && (process.env.LOKI_INCIDENT_DIR || process.env.LOKI_INCIDENT_KEY_SHA256)) {
   process.stderr.write("loki control: Enterprise incident reads are unavailable. Check local binding, tenancy and the signed enrollment.\n");
 }
-const { app, db } = start({ ...(incidentAccess ? incidentReaderOptions(incidentAccess) : {}), prProofSource, shareFile, shareState, publicUrl, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath, token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: loopbackBind });
+const catalogPin = process.env.LOKI_HUB_REHEARSAL_CATALOG_SHA256;
+const localOutcomeCorrection = loopbackBind && token && tenancyOn(process.env) && queueOn(process.env) &&
+  process.env.LOKI_HUB_GOALS === "1" && catalogPin ? rehearsalCatalog(catalogPin) : undefined;
+if (catalogPin && !localOutcomeCorrection)
+  process.stderr.write("loki control: Local release catalog unavailable. Check local binding, tenancy, queue, goals and the private enrollment.\n");
+const { app, db } = start({ ...(incidentAccess ? incidentReaderOptions(incidentAccess) : {}), localOutcomeCorrection, prProofSource, shareFile, shareState, publicUrl, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath, token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: loopbackBind });
 hubDb = db.$client;
 // A database file that is removed or replaced while the Hub runs still takes writes, into a file nobody can open again: the Hub says so and stops.
 if (dbPath !== ":memory:" && !/:\/\//.test(dbPath)) {

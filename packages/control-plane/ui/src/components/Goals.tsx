@@ -1278,7 +1278,7 @@ const rehearsalOrder = (p: GoalRehearsalPlan) => JSON.stringify([
   p.scope_kind, p.single_sha256, p.receiver_sha256, p.receiver, (p.approval ?? p.receipt ?? p.review_only)?.protected_sha256,
   p.protected_members, p.steps.map(({service, commit}) => [service, commit]),
 ]);
-type ObservationView = NonNullable<GoalRehearsalPlan["observation"]>;
+type ObservationView = NonNullable<GoalRehearsalPlan["observation"]> & { catalog_enrollment_org?: string };
 type Agreement = NonNullable<GoalAssignmentWork["agreement"]>;
 function observerMatches(a: Agreement, p: GoalRehearsalPlan) {
   return a.observer?.target === p.target && a.observer.environment === p.environment;
@@ -1448,7 +1448,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
     window.addEventListener("loki-hub-changed", clearFile);
     return () => { turn.current++; fileTurn.current++; window.removeEventListener("loki-hub-changed", clearFile); };
   }, [enabled, plan, scope.assignment_sha256, agreement.id]);
-  const v = plan.observation, receipt = plan.receipt;
+  const v: ObservationView | undefined = plan.observation, receipt = plan.receipt;
   const outcome = currentObservation(plan, agreement, Math.max(now, Date.now())), m = outcome?.measurement;
   const expiration = outcomeTime(m?.expires_at);
   useEffect(() => {
@@ -1475,6 +1475,27 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
     (effect?.state === "applied" && incident?.state !== "target_restored" && correction?.state !== "applied") ||
     (correctionStarted && effect?.state !== "applied") || (!!v.correction && !correction);
   const canImport = !effectPending && (shared || history.state === "awaiting_window");
+  const catalogOrg = v.catalog_enrollment_org;
+  const catalogEnrollment = typeof catalogOrg === "string" && /^[a-z0-9][a-z0-9-]{0,39}$/.test(catalogOrg) &&
+    enabled && !reload && shared && !effectPending && outcome.observation === "missed" && !outcome.replacement &&
+    (plan.scope_kind === "paired_receiver" || (plan.scope_kind === undefined && plan.environment === "staging")) &&
+    agreement.metric === "rehearsal_manifest_available" && agreement.baseline === 0 && agreement.direction === "increase" && agreement.target === 1 &&
+    m?.value === 0 && incident?.state === "open" && !incident.repair && !effect && m.record === incident.miss && m.sha256 === incident.miss_sha256 &&
+    isGoalItem(writer.item_id) && writer.item_id === scope.item_id && writerDigest(receipt.assignment_sha256) &&
+    receipt.assignment_sha256 === scope.assignment_sha256 && outcomeId(receipt.move_id) ? {
+      schema: "loki.rehearsal-catalog/1", org: catalogOrg, item: writer.item_id, program: receipt.program,
+      target: receipt.target, environment: receipt.environment, assignment_sha256: receipt.assignment_sha256,
+      move_id: receipt.move_id, installation_sha256: v.installation_sha256, release_sha256: v.release_sha256,
+      expectation_sha256: v.expectation_sha256, boundary_sha256: v.boundary_sha256, miss: incident.miss,
+      miss_sha256: incident.miss_sha256, metric: agreement.metric,
+    } : undefined;
+  const downloadEnrollment = () => {
+    if (!catalogEnrollment || flight.current) return;
+    try {
+      saveBlob(new Blob([JSON.stringify(catalogEnrollment, null, 2) + "\n"], { type: "application/json" }), "enrollment.json");
+      setFileNotice("Catalog enrollment prepared for download. Keep it with the deployment owner.");
+    } catch { setFileNotice("The catalog enrollment could not be downloaded in this browser."); }
+  };
   const loadFile = async (file: File) => {
     if (!enabled || reload || flight.current || !canImport) return;
     const id = ++fileTurn.current, from = location.hash, token = authToken(), hub = base();
@@ -1701,6 +1722,8 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       {shared && miss ? <p>Further missed windows can still be recorded. A successful recovery window must start after the repair is recorded.</p> : null}
       {shared ? <p><Button small disabled={!enabled || reload || busy} onClick={downloadRequest}>Download observer request</Button></p> : null}
       {shared ? <p className="lk-f2">Share the request with the configured observer. Its timing is guidance. A recovery window must follow any required repair and confirmed effect.</p> : null}
+      {catalogEnrollment ? <p><Button small disabled={busy} onClick={downloadEnrollment}>Download catalog enrollment</Button>{" "}
+        <span className="lk-f2">For the deployment owner’s Hub configuration. Keep it separate from the observer request.</span></p> : null}
       <label className="lk-field">Choose signed observation file
         <input className="lk-long" type="file" accept=".json,application/json" disabled={!enabled || reload || busy}
           onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) void loadFile(file); }} />

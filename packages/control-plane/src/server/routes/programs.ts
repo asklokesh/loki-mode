@@ -1312,7 +1312,12 @@ type CorrectionScope = Readonly<{
 }>;
 type CorrectionCommand = Pick<CorrectionScope, "expectation_sha256" | "boundary_sha256" | "miss"> &
   { receipt: Rec; review_sha256: string; mode: "apply" | "resume" | "reconcile" };
-export type LocalOutcomeCorrection = (scope: CorrectionScope) => {
+export type LocalCorrectionSource = Readonly<{
+  org: string; item: string; assignment_sha256: string; boundary: OutcomeBoundary; measurement: OutcomeMeasurement;
+  members: readonly { repo: string; head: string; tree: string; archive_sha256: string }[];
+  current(): boolean;
+}>;
+export type LocalOutcomeCorrection = (scope: CorrectionScope, source: LocalCorrectionSource) => {
   enrollment_sha256: string; description: string; reference: string; adjustment: RehearsalAdjustment;
   open(binding: Readonly<{ action_sha256: string; repair: string; current(): boolean; mode: "apply" | "reconcile" }>): LocalOutcomeAdapter;
 } | undefined;
@@ -1329,9 +1334,9 @@ function correctionCommand(body: Rec, program: string): CorrectionCommand | unde
   return { receipt, expectation_sha256, boundary_sha256, miss, review_sha256, mode };
 }
 
-function correctionOffer(resolve: LocalOutcomeCorrection | undefined, scope: CorrectionScope, key: string,
-    assignment_sha256: string, installation_sha256: string) {
-  const service = resolve?.(scope);
+function correctionOffer(resolve: LocalOutcomeCorrection, scope: CorrectionScope, key: string, source: LocalCorrectionSource) {
+  const { assignment_sha256, measurement: { installation_sha256 } } = source;
+  const service = resolve(scope, source);
   if (!service) return;
   const { enrollment_sha256, description, reference } = service;
   const { subject_sha256, service_evidence_sha256, adjustment_sha256 } = service.adjustment;
@@ -1496,6 +1501,7 @@ type WriterObservation = Omit<Awaited<ReturnType<typeof import("../../../../../l
   boundary_sha256: string; goal_sha256: string; expectation_sha256: string; observer_sha256: string;
   request_history?: RequestHistory;
   correction?: CorrectionView;
+  catalog_enrollment_org?: string;
   release_sha256: string; installation_sha256: string; deployed_at: string;
 };
 type RegressionExample =
@@ -1829,6 +1835,13 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
         return command ? undefined : input;
       const { boundary_sha256, expectation_sha256, installation_sha256 } = input;
       const { miss, miss_sha256 } = issue;
+      const original = exampleBoundary;
+      if (!original || original.boundary_sha256 !== boundary_sha256 || original.predecessor) return command ? undefined : input;
+      const expectation = original.expectation;
+      if (issue.state === "open" && input.observation === "missed" && m.value === 0 &&
+          expectation.metric === "rehearsal_manifest_available" && expectation.direction === "increase" &&
+          expectation.baseline === 0 && expectation.target === 1)
+        input = { ...input, catalog_enrollment_org: org };
       const scope: CorrectionScope = Object.freeze({ program, environment, target, receipt: Object.freeze({ ...receipt }),
         expectation_sha256, boundary_sha256, miss, miss_sha256 });
       const log = correctionRecord(sqlite, org, item, pin.assignment_sha256, m, receipt)!;
@@ -1836,7 +1849,25 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       if (!initial) throw new Error("The correction record is incomplete.");
       if (!initial.stage && (issue.repair || input.observation !== "missed"))
         return command ? undefined : input;
-      const offer = () => correctionOffer(resolveService, scope, log.key, pin.assignment_sha256, installation_sha256);
+      // The enrolled service sees protected writer identities only. Never
+      // forward a peer checkout, archive bytes, the brief, or a model output.
+      const inspect = () => {
+        if (!currentObservation(receipt)) return;
+        const fresh = measurementView(home, original, m.timing.goal_opened_at).measurement;
+        return fresh?.record === miss && fresh.sha256 === miss_sha256 && fresh.installation_sha256 === installation_sha256 &&
+          fresh.incident?.miss === miss && fresh.incident.state !== "target_restored" ? fresh : undefined;
+      };
+      const offer = () => {
+        if (!resolveService) return;
+        const fresh = inspect(), group = exact(pin)?.protected;
+        if (!fresh || !group || group.state !== "merged" || group.receipt_sha256 !== original.release_sha256 ||
+            !group.members.length || group.members.some(w => createHash("sha256").update(w.archive).digest("hex") !== w.archive_sha256)) return;
+        const members = group.members.map(({ repo, head, tree, archive_sha256 }) => Object.freeze({ repo, head, tree, archive_sha256 }));
+        return correctionOffer(resolveService, scope, log.key, Object.freeze({
+          org, item, assignment_sha256: pin.assignment_sha256, boundary: structuredClone(original), measurement: structuredClone(fresh),
+          members: Object.freeze(members), current: () => !!inspect(),
+        }));
+      };
       const chosen = offer();
       if (!chosen && !initial.stage) return command ? undefined : input;
       if (!chosen) throw new Error("Reopen the original service enrollment.");

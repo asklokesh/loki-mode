@@ -877,6 +877,50 @@ matching readback evidence and never applies the correction again. A confirmed e
 unmeasured. Ask for a fresh signed window that starts after the confirmed
 effect time.
 
+##### Enroll the local release manifest check
+
+The stock loopback Hub can optionally register a release manifest in a
+private local catalog for a paired preview or staging rehearsal, or a joint
+staging rehearsal. A paired manifest lists only the protected primary writer.
+Use the outcome metric
+`rehearsal_manifest_available` with baseline `0`, direction `increase` and
+target `1`. Measure the original rehearsal with an independent observer.
+A signed `0` records that the manifest is absent. It does not grant write
+authority. A later signed `1` must come from an independent read of the exact
+manifest after the Hub confirms the correction.
+
+1. Once the original signed miss appears in Goals, download the owner-only
+   **Catalog enrollment** under **Independent observation**. Keep this JSON
+   separate from the observer request. It pins the original organization,
+   queue item, program, target, stage, assignment, move, installation,
+   release, agreement, observation boundary and miss. Keep the exact bytes.
+2. As the Hub service owner, prepare the canonical
+   `~/.loki/rehearsal-catalog` directory and its child named by the enrollment's
+   `installation_sha256`. Each directory must have mode `0700`. Save the
+   JSON as `enrollment.json` in the catalog root with mode `0600`. Use regular,
+   owner-only entries with no symlinks. The child's `release.json` must be
+   absent. An existing file must be handled via original receipt readback,
+   since the adapter never replaces it.
+3. Set `LOKI_HUB_REHEARSAL_CATALOG_SHA256` to the lowercase SHA-256 of the
+   exact enrollment file bytes in the Hub's launch configuration. The Hub
+   reads this pin at startup. Restart the authorized loopback Hub in the
+   original checkout with tenancy, control queue and private goals enabled.
+   Keep the setting unset when the deployment owner has not authorized a
+   catalog. A Hub accepts one enrollment. Review and reconfigure it out of
+   band before using a different move.
+
+After the owner confirms the local correction in Goals, the Hub can create
+the missing `release.json` from the protected writer heads, trees and
+archive digests. The manifest binds the correction action to the original
+move. Use **Check
+correction status** if the result is uncertain. Reopen the same enrollment
+and retain its catalog and receipt data. Give the observer a separate copy of
+the observer request and policy-approved read access to the local artifact.
+Ask them to check the exact manifest and start a fresh signed window after
+the confirmed effect. The catalog records a local rehearsal. It grants no
+authority to publish an artifact, activate another installation or change an
+application service.
+
 These are local rehearsal controls. A healthy preview, successful staging receipt or signed local observation is evidence for that fixture or local installation only. It establishes no production result. This workflow can advance isolated local refs. It cannot create a remote pull request, merge a protected branch on a host or deploy to production.
 
 ### Open this computer's Hub to the network
