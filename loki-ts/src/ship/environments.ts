@@ -27,7 +27,7 @@ import { refusedBeforePatch } from "./adapters/kubernetes.ts";
 import { refusedBeforePush } from "./adapters/gitops.ts";
 import { runsDir } from "./gate.ts";
 import { HOLD_REVIEW_UNAVAILABLE, holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
-import { actOf, alive, appendShip, gitopsSource, isMove, newShipId, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type ActIds, type Now, type PaymentIncidentScope, type ReadLine, type Standing } from "./ledger.ts";
+import { actOf, alive, appendShip, configurationOid, gitopsReadback, gitopsSource, isMove, newShipId, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type ActIds, type Now, type PaymentIncidentScope, type ReadLine, type Standing } from "./ledger.ts";
 import { sendShip } from "../trace/send.ts";
 import { ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { DRAIN_HOLD, NO_MIGRATION, applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
@@ -118,6 +118,22 @@ export function goesBackTo(lines: readonly ReadLine[], target: TargetSpec, envir
 }
 /** What became of data that waited: `ids`, the deploys whose data went back; `tried`, every one that was asked. It is in the line of the acceptance. */
 interface DataLater extends DataBack { ids: string[]; tried: string[] }
+// A stopped operator process may already have changed the database. Only a
+// matching terminal record can distinguish that case from a safe new decision.
+function unfinishedAcceptance(lines: ReadLine[], target: string, environment: Environment): string | null {
+  for (const start of lines) {
+    if (!start.trusted || start.kind !== "accept" || start.target !== target ||
+        start.environment !== environment || start.data.end !== "started") continue;
+    const finish = completed(lines, start.id);
+    if (!finish || finish.kind !== "accept" || finish.target !== target || finish.environment !== environment ||
+        finish.commit !== start.commit || finish.data.accepts !== start.data.accepts || finish.by !== start.by ||
+        finish.data.target_sha256 !== start.data.target_sha256 ||
+        finish.data.gitops_source_sha256 !== start.data.gitops_source_sha256 ||
+        (finish.data.end !== "held" && finish.data.end !== "accepted"))
+      return `Acceptance ${start.id} is unfinished. Check the original decision and database before any further change. No migration will be retried.`;
+  }
+  return null;
+}
 /** The deploys whose data still has to go back because their rollback has not been accepted, newest first. One that was tried does not wait any more. */
 function dataWaits(lines: readonly ReadLine[], target: TargetSpec, environment: Environment): string[] {
   let waits: string[] = [];
@@ -667,8 +683,6 @@ function reservation(p: Place, target: TargetSpec, environment: Environment, id:
 }
 const reserved = (...args: Parameters<typeof reservation>): boolean => !!reservation(...args);
 
-const configurationOid = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
-
 /** A signed intent survives an interrupted push. It says which object to inspect,
  * never that the configuration branch or the serving application changed. */
 function gitopsIntent(p: Place, target: TargetSpec, environment: Environment, id: string, commit: string,
@@ -833,6 +847,8 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
     if (!source) { no("The original GitOps checkout and origin could not be identified."); return got; }
     got.gitops_source_sha256 = source;
   }
+  const interrupted = unfinishedAcceptance(lines, target.name, a.environment);
+  if (interrupted) { no(interrupted); return got; }
   const independent = phaseRefusal(p, target, a, a.commit);
   if (independent) { no(independent); return got; }
   if (programExpectationAt(p, lines, a, target) === false) { no(PROGRAM_EXPECTATION_REQUIRED); return got; }
@@ -875,12 +891,14 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
       no("The prior environment was not confirmed from this GitOps checkout. Repeat the preceding stage with the original source.");
     else if (got.image_digest && there.image_digest !== got.image_digest) no("The previous environment did not run this signed image. Repeat the preceding deployment before promotion.");
     else if (there.state !== "live" || !there.healthy) no(`this build is on ${before} but ${there.state === "live" ? "nobody saw it answer there" : `it is ${there.state === "held" ? "held" : "in an unknown state"} there`}`);
+    else if (got.gitops_source_sha256 && !gitopsReadback(lines, got.gitops_source_sha256).current(there))
+      no("The prior GitOps stage needs one signed operator confirmation for its original configuration.");
     else if (!atSetup(lines, target, there)) {
       got.next = before === "production" ? null : before;
       no(`the target changed or its prior configuration is unknown. Deploy this build to ${before} again before promoting it`);
     }
   }
-  if (dataWaits(lines, target, a.environment).length) no(`the last rollback of ${a.environment} still has data to take back: when the earlier build runs there, ${acceptCommand(target.name, a.environment)}`);
+  if (dataWaits(lines, target, a.environment).length) no(`the last rollback of ${a.environment} still has data to take back: when the earlier build runs there, ${acceptCommand(target.name, a.environment, standing(lines, target.name, a.environment)?.deploy)}`);
   const db = databaseLine(p.lines, target.name, a.environment);
   const issue = databaseProblem(p, target, a.environment);
   if (issue) no(issue);
@@ -895,7 +913,9 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
     // Retrying the same application revision does not run its migrations a
     // second time. The last attempt alone cannot release the original hold.
     const layer = layersOf(lines, target.name, a.environment).at(-1);
-    if (layer?.commit === prior.commit && layer.deploys.some(l => l.trusted && l.kind === "deploy" &&
+    const history = gitopsReadback(lines, got.gitops_source_sha256 ?? null);
+    const lastAccepted = layer?.deploys.findLastIndex(l => l.kind === "accept" && !!history.confirmation(l)) ?? -1;
+    if (layer?.commit === prior.commit && layer.deploys.slice(lastAccepted + 1).some(l => l.trusted && l.kind === "deploy" &&
         (l.data["data"] as KeptStep | undefined)?.applied))
       no("A GitOps deployment with an applied migration is unconfirmed. Reconcile the cluster and database before another build. Retry only the same build or request an authorized rollback.");
   }
@@ -1518,7 +1538,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   if (unproven) say.unshift(a.environment === "preview" ? `this is a ${UNPROVEN}` : "this build is not proven");
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
   if (step?.left) say.push(SCHEMA_RECONCILE);
-  else if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment)}`);
+  else if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment, id)}`);
   const uncertain = deployed.unsure && (end === "failed" || target.provider === "gitops");
   return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(rollbackUnconfirmed || step?.left || uncertain || back?.code.unsure ? { unsure: true as const } : {}) };
 }
@@ -1542,7 +1562,8 @@ function stepOf(p: Place, l: ReadLine): DataStep | null {
   return { ...s, proof: { ...s.proof, proven: s.proof.proven && same }, migrations };
 }
 
-const acceptCommand = (target: string, environment: Environment): string => `loki deploy accept --target ${target} --environment ${environment} --by "<name>" --reason "<why>"`;
+const acceptCommand = (target: string, environment: Environment, id?: string): string =>
+  `loki deploy accept --target ${target} --environment ${environment} --by "<name>" --reason "<why>"${id ? " --expected-deploy " + id : ""}`;
 /** `loki deploy accept`: a named person takes the build that is held in an environment, with a reason. The app is asked once more whether it answers, and one that
  *  does not is not accepted. Data that waited for this yes (a rollback nobody could see) goes back first: the person says the earlier build is the one that runs.
  *  Nothing that was measured is changed: the deploy's own statement stays as it is, and this one names it. */
@@ -1554,6 +1575,8 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
   const independent = phaseRefusal(asked, target, a);
   if (independent) return refusedMove([independent]);
   const lines = linesFor(asked.lines, target);
+  const interrupted = unfinishedAcceptance(lines, a.target, a.environment);
+  if (interrupted) return refusedMove([interrupted]);
   const cur = standing(lines, a.target, a.environment);
   if (!cur?.commit) return refusedMove([`nothing Loki put there is in ${a.environment} of ${a.target}`]);
   if (a.expectedDeploy !== undefined && a.expectedDeploy !== cur.deploy)
@@ -1565,10 +1588,15 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
   if (!rehearsalMatches(asked, a, cur, false)) return refusedMove([REHEARSAL_CHANGED]);
   let reportedConfiguration: string | undefined;
   const gitopsOrigin = target.provider === "gitops" ? gitopsSource(asked.repoDir) : null;
+  const reviewed = target.provider === "gitops" ? completed(asked.lines, cur.deploy) : null;
   if (target.provider === "gitops") {
-    const move = settled(lines).findLast(l => l.id === cur.deploy);
+    // A later signed row cannot disambiguate two terminal outcomes for one move.
+    const journal = moveJournal(asked.recordDir, a.target, true);
+    const move = journal && completed(journal, cur.deploy);
     const config = move?.data.configuration_commit;
-    if (!move?.trusted || !gitopsOrigin || move.data["gitops_source_sha256"] !== gitopsOrigin ||
+    if (!journal || !move || !isDeepStrictEqual(reviewed, move) || changedSince(asked, journal, a.target) ||
+        !gitopsOrigin || !gitopsReadback(journal, gitopsOrigin).current(cur) ||
+        nowOf(move)?.state !== "held" || nowOf(move)?.commit !== cur.commit ||
         move.target !== a.target || move.environment !== a.environment ||
         move.data["provider"] !== "gitops" || move.data["end"] !== "held" ||
         move.data["configuration_attempt"] !== undefined || !configurationOid(config) ||
@@ -1606,23 +1634,31 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     const latest = linesFor(read, target);
     const there = standing(latest, a.target, a.environment);
     if ((a.expectedDeploy !== undefined && a.expectedDeploy !== there?.deploy) ||
-        (gitopsOrigin && gitopsSource(asked.repoDir) !== gitopsOrigin)) return refusedMove([OWNER_CHANGED]);
+        (gitopsOrigin && (gitopsSource(asked.repoDir) !== gitopsOrigin ||
+          !isDeepStrictEqual(completed(read, cur.deploy), reviewed)))) return refusedMove([OWNER_CHANGED]);
     if (!rehearsalMatches({ ...asked, lines: read }, a, cur, false)) return refusedMove([REHEARSAL_CHANGED]);
     return running(latest, a.target, a.environment) || there?.deploy !== cur.deploy || there.state !== "held" ? refusedMove([`what is in ${a.environment} of ${a.target} changed while it was looked at: look at it again with loki deploy environments`]) : null;
   };
-  const line = (end: string, state: "live" | "held", more: Obj): void => void appendShip(asked.recordDir, { id, kind: "accept", at: stamp(asked.now()), target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...actAt(asked, cur.commit), end, now: { ...templateOf(cur), ...(cur.provider_id ? { provider_id: cur.provider_id } : {}), commit: cur.commit, state, healthy: health?.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, ...more, ...said } });
+  const line = (end: string, state: "live" | "held", more: Obj, recordedAt = stamp(asked.now())): void => void appendShip(asked.recordDir, { id, kind: "accept", at: recordedAt, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...actAt(asked, cur.commit), end, now: { ...templateOf(cur), ...(cur.provider_id ? { provider_id: cur.provider_id } : {}), commit: cur.commit, state, healthy: health?.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, ...more, ...said } });
   let dataBack: DataLater | null = null;
   if (waits.length) {
     const here = { ...asked, lines };
     let steps: { id: string; step: DataStep }[];
     try { // read before anything is written, as a deploy's is
       dbPlace(here, target, a.environment);
-      steps = waits.flatMap((w) => { const l = settled(lines).findLast((x) => x.id === w), step = l ? stepOf(here, l) : null; return step?.applied ? [{ id: w, step }] : []; });
+      steps = waits.flatMap(w => {
+        const l = completed(lines, w);
+        if (!l || l.kind !== "deploy" || l.target !== a.target || l.environment !== a.environment ||
+            l.data.target_sha256 !== yesTo(target).setup || (gitopsOrigin && l.data.gitops_source_sha256 !== gitopsOrigin)) return [];
+        const step = stepOf(here, l);
+        return step?.applied ? [{ id: w, step }] : [];
+      });
     } catch (e) {
       return refusedMove([(e as Error).message]);
     }
-    if (target.database?.drain && steps.length !== waits.length)
-      return refusedMove(["The pending guarded migration proof could not be confirmed. Reconcile the rehearsal before accepting."]);
+    if (new Set(waits).size !== waits.length || steps.length !== waits.length)
+      return refusedMove([target.database?.drain ? "The pending guarded migration proof could not be confirmed. Reconcile the rehearsal before accepting." :
+        "The original pending migration could not be confirmed. Reconcile its signed deployment before accepting."]);
     const other = withGate(`${shipFile(asked.recordDir)}.gate`, () => {
       const why = changed();
       if (!why) line("started", "held", { pid: process.pid });
@@ -1642,11 +1678,12 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     dataBack = { ok: got.ok, how: got.how, note: notes.join("; then the one before it: ") || got.note, ids, tried: waits };
     health = await probeHealth(healthUrl(target, url), asked.env);
     if (!dataBack.ok || health.status === "FAILED_HEALTH") {
+      const finished = stamp(asked.now());
       const statement = writeStatement(asked.recordDir, id, {
         kind: "accept", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, authorizing_run_id: "why" in receipt ? "" : receipt.run_id, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal,
-        started_at: at, finished_at: stamp(asked.now()), recorded_at: at, command: "a person accepted a held rollback and it stays held", exit_code: 1, health_status: health.status, health_url: health.url ?? "", health_http_code: health.http, asked_by: a.by, data_back: dataBack, ...said,
+        started_at: at, finished_at: finished, recorded_at: finished, command: "a person accepted a held rollback and it stays held", exit_code: 1, health_status: health.status, health_url: health.url ?? "", health_http_code: health.http, asked_by: a.by, data_back: dataBack, ...said,
       });
-      line("held", "held", { statement: `deploys/${id}.json`, data_back: dataBack });
+      line("held", "held", { statement: `deploys/${id}.json`, data_back: dataBack }, finished);
       await sendShip([asked.recordDir], asked.env);
       return { ok: false, refused: [], id, end: "held", statement, say: [`data: ${dataBack.note}`, `health: ${health.note}`, dataBack.ok ? `migration reversal finished but the app does not answer, so ${a.environment} of ${a.target} stays held: look at it, then accept it again` : target.database?.drain ? "The guarded reversal is still pending. Restore the recorded queue and database conditions before retrying acceptance." : `migration reversal did not finish, so ${a.environment} of ${a.target} stays held: put it right by hand, or accept it again to take it as it is`] };
     }
@@ -1656,11 +1693,12 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
   const taken = withGate(`${shipFile(asked.recordDir)}.gate`, (): MoveResult => {
     const why = changed();
     if (why) return why;
+    const finished = stamp(asked.now());
     const statement = writeStatement(asked.recordDir, id, {
       kind: "accept", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, authorizing_run_id: "why" in receipt ? "" : receipt.run_id, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal,
-      started_at: at, finished_at: at, recorded_at: at, command: "a person accepted a held deploy", exit_code: 0, health_status: well.status, health_url: well.url ?? "", health_http_code: well.http, accepted_by: a.by, ...(dataBack ? { data_back: dataBack } : {}), ...said,
+      started_at: at, finished_at: finished, recorded_at: finished, command: "a person accepted a held deploy", exit_code: 0, health_status: well.status, health_url: well.url ?? "", health_http_code: well.http, accepted_by: a.by, ...(dataBack ? { data_back: dataBack } : {}), ...said,
     });
-    line("accepted", "live", { statement: `deploys/${id}.json`, ...(dataBack ? { data_back: dataBack } : {}) });
+    line("accepted", "live", { statement: `deploys/${id}.json`, ...(dataBack ? { data_back: dataBack } : {}) }, finished);
     return { ok: true, refused: [], id, end: "accepted", statement, say: [`${a.by} accepted build ${cur.commit!.slice(0, 12)}, which was held: ${heldFor}`, ...(dataBack ? [`data: ${dataBack.note}`] : []), `health: ${well.note}`] };
   });
   await sendShip([asked.recordDir], asked.env);
@@ -1668,7 +1706,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
 }
 
 /** `loki deploy rollback`: requests the earlier healthy build, then attempts to reverse applicable migrations. */
-export async function rollBack(asked: Place, a: { target: string; environment: Environment; by: string; reason: string; classification?: "policy" | "defect" | "unknown"; program_move?: string; deliveryOn?: () => boolean }): Promise<MoveResult> {
+export async function rollBack(asked: Place, a: { target: string; environment: Environment; by: string; reason: string; expectedDeploy?: string; classification?: "policy" | "defect" | "unknown"; program_move?: string; deliveryOn?: () => boolean }): Promise<MoveResult> {
   const target = asked.policy.targets.find((t) => t.name === a.target);
   if (!target) return refusedMove([`no target ${a.target} is set up in .loki/policies.json`]);
   if (pendingPipeline(asked.lines, target.name, a.environment))
@@ -1680,10 +1718,14 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   if (asked.phaseBuild && (!a.program_move || !asked.rehearsalParent || target.provider !== "rehearsal" || a.environment === "production"))
     return refusedMove(["Only its signed local program may reverse a phased build."]);
   const p: Place = { ...asked, lines: linesFor(asked.lines, target) };
+  const interrupted = unfinishedAcceptance(p.lines, a.target, a.environment);
+  if (interrupted) return refusedMove([interrupted]);
   const busy = running(p.lines, a.target, a.environment, a.program_move);
   if (busy) return refusedMove([busyReason(busy)]);
   const cur = standing(p.lines, a.target, a.environment);
   if (!cur?.commit) return refusedMove([`nothing Loki put there is in ${a.environment} of ${a.target}`]);
+  if (a.expectedDeploy !== undefined && (cur.deploy !== a.expectedDeploy || !completed(asked.lines, cur.deploy)))
+    return refusedMove(["The deployment changed since you reviewed it. Reopen the current deployment."]);
   if (completed(p.lines, cur.deploy)?.data["writer_protected"])
     return refusedMove(["A protected writer rollback needs authority for the exact previous archive. Review the original Hub assignment."]);
   if (!atSetup(p.lines, target, cur)) return refusedMove(["The deployment target changed or its configuration is unknown. Review the earlier target before rolling back."]);
@@ -1693,9 +1735,11 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   const rollbackOrigin = target.provider === "gitops" ? gitopsSource(p.repoDir) : null;
   if (target.provider === "gitops") {
     const { to, since } = earlier(p.lines, target, a.environment, cur.commit);
+    const history = gitopsReadback(p.lines, rollbackOrigin), destination = to?.deploys.at(-1);
     if (!rollbackOrigin || completed(p.lines, cur.deploy)?.data["gitops_source_sha256"] !== rollbackOrigin ||
-        !to || to.deploys.at(-1)?.data["gitops_source_sha256"] !== rollbackOrigin ||
-        since.some(l => l.data["gitops_source_sha256"] !== rollbackOrigin))
+        (cur.state !== "unknown" && !history.current(cur)) ||
+        !destination || !history.confirmation(destination) ||
+        since.some(l => !history.matches(l) || l.data["gitops_source_sha256"] !== rollbackOrigin))
       return refusedMove(["The original GitOps checkout for this rollback could not be confirmed."]);
   }
   const rollbackScope = { target: a.target, environment: a.environment, commit: cur.commit };
@@ -1732,6 +1776,7 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
     if (!latest || p.rehearsalParent?.() === false) return REHEARSAL_CHANGED;
     const other = running(latest, a.target, a.environment, a.program_move);
     if (other) return busyReason(other);
+    if (a.expectedDeploy && !isDeepStrictEqual(completed(latest, a.expectedDeploy), completed(asked.lines, a.expectedDeploy))) return OWNER_CHANGED;
     if (changedSince(asked, latest, a.target)) return "The deployment policy or record changed during preparation. Review what is running before rolling back.";
     if (!rehearsalMatches({ ...asked, lines: latest }, a, cur, false)) return REHEARSAL_CHANGED;
     if (a.deliveryOn && !a.deliveryOn()) return disabled;
@@ -1747,9 +1792,10 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   const statement = writeStatement(p.recordDir, id, {
     kind: "rollback", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal, started_at: started, finished_at: finished, recorded_at: finished,
     command: `${provider.name} rollback`, exit_code: back.code.ok ? 0 : 1, health_status: back.health?.status ?? "unchecked", health_url: back.health?.url ?? "", rollback_attempted: true, rollback_exit: back.ok ? 0 : 1, post_rollback_health: back.health?.status ?? "unchecked",
-    asked_by: a.by, reason: a.reason, classification: act.classification, rolled_back_deploy: cur.deploy, target_sha256: act.target_sha256, rollback: back,
+    asked_by: a.by, reason: a.reason, classification: act.classification, rolled_back_deploy: cur.deploy, target_sha256: act.target_sha256,
+    ...(rollbackOrigin ? { gitops_source_sha256: rollbackOrigin } : {}), rollback: back,
   });
   appendShip(p.recordDir, { id, kind: "rollback", at: finished, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...act, end: back.ok ? "rolled back" : "held", now, rehearsal: provider.rehearsal, provider: provider.name, statement: `deploys/${id}.json`, ...(back.code.configuration_attempt ? { configuration_attempt: back.code.configuration_attempt } : {}), ...(back.code.configuration_commit ? { configuration_commit: back.code.configuration_commit } : {}), reason: a.reason, rolled_back: backIn(back) } });
   await onItsChange(p, statement);
-  return { ok: back.ok, ...(back.code.unsure ? { unsure: true as const } : {}), refused: [], id, end: back.ok ? "rolled back" : "held", statement, say: [wentBack(back, `${a.environment} of ${a.target}`), `data: ${back.data.note}`, ...(back.health ? [`health: ${back.health.note}`] : []), ROLLBACK_LIMITS, ...(back.code.unseen ? [`when the earlier build runs, say so: ${acceptCommand(a.target, a.environment)}`] : [])] };
+  return { ok: back.ok, ...(back.code.unsure ? { unsure: true as const } : {}), refused: [], id, end: back.ok ? "rolled back" : "held", statement, say: [wentBack(back, `${a.environment} of ${a.target}`), `data: ${back.data.note}`, ...(back.health ? [`health: ${back.health.note}`] : []), ROLLBACK_LIMITS, ...(back.code.unseen ? [`when the earlier build runs, say so: ${acceptCommand(a.target, a.environment, id)}`] : [])] };
 }

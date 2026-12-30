@@ -1524,6 +1524,10 @@ def writer_owner_history(row, evidence, primary, composite):
     intake = writer_intake_history(row, evidence, sql["intake"], org)
     if not intake:
         return False
+    hosts = {member["host"] for member in composite["goal_context"]["workspace_approval"]["members"]}
+    if len(hosts) != 1:
+        return False
+    host = next(iter(hosts))
     last_id, last_time = intake
     for snapshot, stage in zip(sql["stages"], row["stages"]):
         env, review, move = stage["environment"], stage["review_sha256"], stage["move_id"]
@@ -1537,6 +1541,14 @@ def writer_owner_history(row, evidence, primary, composite):
         steps = [dict(service=s["origin"], commit=s["head"]) for s in composite["steps"]]
         binding = sha(encoded([op, scope, row["output"]["composite_sha256"], row["terminal_result_sha256"],
                                evidence["configuration_sha256"], steps]))
+        review_key = sha(encoded(["loki.writer.review/1", op]))
+        retained = snapshot["committed"]["review"]
+        review_text = report(retained["start_receipt"])
+        steps_sha256 = review_text["steps_sha256"]
+        if (not digest(steps_sha256) or
+                not exact(retained, reservation(review_key, dict(host=host, steps_sha256=steps_sha256))) or
+                sha(encoded(["loki.writer.review/1", op, binding, host, steps_sha256])) != review):
+            return False
         reserved = dict(binding=binding, review_sha256=review)
         approved = dict(scope, review_sha256=review)
         expected = (("goal.rehearsal_reserved", approved),
@@ -1556,8 +1568,9 @@ def writer_owner_history(row, evidence, primary, composite):
                 return False
             last_id, last_time = action["id"], stamp
         if not exact(snapshot, dict(environment=env,
-                pending=dict(reservation=reservation(op, reserved), actions=actions[:1]),
-                committed=dict(reservation=reservation(op, dict(reserved, move_id=move, reconciled=True)), actions=actions))):
+                pending=dict(reservation=reservation(op, reserved), review=retained, actions=actions[:1]),
+                committed=dict(reservation=reservation(op, dict(reserved, move_id=move, reconciled=True)),
+                               review=retained, actions=actions))):
             return False
     return True
 

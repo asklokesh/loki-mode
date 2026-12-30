@@ -4055,22 +4055,32 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const p = await b.newPage({ viewport: { width: 375, height: 820 } });
         const repo = "github.com/acme/gitops-app", target = "orders", environment = "staging", build = "a".repeat(40);
         const partial = "b".repeat(40), confirmed = "c".repeat(40);
-        const first = "ship-20261222T100000Z-aabbcc", final = "ship-20261222T110000Z-ddeeff";
+        const first = "ship-20261222T100000Z-aabbcc", final = "ship-20261222T110000Z-ddeeff", replacement = "ship-20261222T120000Z-aabbff";
         const at = "2026-12-22T11:00:00.000Z";
-        let held = false, posted: unknown;
+        let held = false, replaced = false, posted: unknown, rollback: unknown, submissions = 0;
         try {
           await p.route("**/v1/ship/history", route => {
-            const deploy = held ? final : first;
+            const deploy = replaced ? replacement : held ? final : first;
             return route.fulfill({ json: { can_decide: true, repos: [{ repo, history: [{
               id: deploy, kind: "deploy", target, environment, commit: build, at, by: "owner", trusted: true,
-              data: { end: held ? "held" : "started", provider: "gitops" },
+              data: { end: replaced ? "accepted" : held ? "held" : "started", provider: "gitops" },
               gitops: held ? { state: "confirmed", commit: confirmed, build } : { state: "attempted", commit: partial },
-            }], environments: [{ target, environment, commit: held ? build : null, state: held ? "held" : "unknown",
-              healthy: false, url: null, at, deploy, verified: true, rehearsal: false, database: null, gitops: true }] }] } });
+            }], environments: [{ target, environment, commit: held ? build : null, state: replaced ? "live" : held ? "held" : "unknown",
+              healthy: false, url: null, at, deploy, verified: true, rehearsal: false, database: null, gitops: true }],
+              door: [{ target, open: null, actions: [{ id: "take_back", label: "Take back staging", method: "POST", path: "/v1/ship/rollback",
+                body: { repo, target, environment }, ask: [{ name: "reason", label: "Reason", required: true }] }] }],
+            }] } });
+          });
+          await p.route("**/v1/ship/rollback", async route => {
+            rollback = route.request().postDataJSON();
+            await route.fulfill({ status: 409, json: { error: "Review current deployment.", code: "move_changed" } });
           });
           await p.route("**/v1/ship/accept", async route => {
             posted = route.request().postDataJSON();
-            await route.fulfill({ status: 409, json: { error: "Refresh the original GitOps move.", code: "gitops_changed" } });
+            submissions++;
+            await route.fulfill({ status: 409, json: submissions === 1 ?
+              { error: "Refresh the original GitOps move.", code: "move_changed" } :
+              { error: "The signed result could not be confirmed.", code: "outcome_unknown" } });
           });
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
           const place = p.getByTestId("place").filter({ has: p.getByRole("heading", { name: "Staging", exact: true }) });
@@ -4081,6 +4091,12 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.evaluate(() => window.dispatchEvent(new Event("loki-hub-changed")));
           await place.getByText(confirmed, { exact: true }).waitFor();
           await place.getByText("The applied configuration and serving image are unconfirmed.", { exact: false }).waitFor();
+          await place.getByRole("button", { name: "Take back", exact: true }).press("Enter");
+          await place.getByRole("textbox", { name: "Reason" }).fill("Review staged order");
+          await place.getByRole("button", { name: "Take back in staging", exact: true }).press("Enter");
+          await place.getByText("Review current deployment.", { exact: true }).waitFor();
+          eq(rollback, { repo, target, environment, expected_deploy: final, reason: "Review staged order" },
+            "the held take-back carries the original deployment pin");
           await accept.press("Enter");
           const reason = place.getByRole("textbox", { name: "Reason" });
           const submit = place.getByRole("button", { name: "Accept", exact: true });
@@ -4090,7 +4106,46 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await submit.press("Enter");
           await place.getByText("Refresh the original GitOps move.", { exact: true }).waitFor();
           eq(posted, { repo, target, environment, reason: `Checked applied configuration ${confirmed} and the serving image`,
-            gitops_move: final }, "the owner action carries the exact original move");
+            expected_deploy: final, gitops_move: final }, "the owner action carries the exact original move");
+          await submit.press("Enter");
+          const hold = place.getByText("The previous decision is unconfirmed.", { exact: false });
+          await hold.waitFor();
+          eq(await hold.evaluate(el => el === document.activeElement), true, "the uncertain result receives keyboard focus");
+          const refreshEvidence = place.getByRole("button", { name: "Refresh original decision evidence" });
+          await refreshEvidence.press("Enter");
+          await hold.waitFor();
+          await p.reload();
+          await hold.waitFor();
+          eq([await accept.count(), await place.getByRole("button", { name: "Take back", exact: true }).count(), submissions],
+            [0, 0, 2], "readback and reload keep the original hold without replay or another action");
+          const fields = await p.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith("loki.deploy-decision.v1.")));
+          eq(fields.length, 1, "exactly one pending decision is retained");
+          eq([/^loki\.deploy-decision\.v1\.[a-f0-9]{64}$/.test(fields[0]![0]), fields[0]![1]], [true, "pending"],
+            "the pending browser record contains only an opaque scoped key");
+          replaced = true;
+          await refreshEvidence.press("Enter");
+          const door = p.getByRole("region", { name: "Moves" });
+          await door.getByRole("button", { name: "Take back staging" }).press("Enter");
+          await door.getByRole("textbox", { name: "Reason" }).fill("Review replacement");
+          await door.locator("form").getByRole("button", { name: "Take back staging" }).press("Enter");
+          await door.getByText("Review current deployment.", { exact: true }).waitFor();
+          eq(rollback, { repo, target, environment, expected_deploy: replacement, reason: "Review replacement" },
+            "the app door carries the currently displayed deployment pin");
+          await p.addInitScript(() => {
+            const set = Storage.prototype.setItem;
+            Storage.prototype.setItem = function (key, value) {
+              if (this === sessionStorage && key.startsWith("loki.deploy-decision.v1.")) throw new Error("Storage denied");
+              return set.call(this, key, value);
+            };
+          });
+          await p.reload();
+          await door.getByRole("button", { name: "Take back staging" }).press("Enter");
+          await door.getByRole("textbox", { name: "Reason" }).fill("Blocked browser storage");
+          await door.locator("form").getByRole("button", { name: "Take back staging" }).press("Enter");
+          await door.getByText("Decision controls are unavailable.", { exact: false }).waitFor();
+          eq([await door.getByRole("button", { name: "Take back staging" }).count(), rollback],
+            [0, { repo, target, environment, expected_deploy: replacement, reason: "Review replacement" }],
+            "blocked storage prevents dispatch and then removes the action");
         } finally { await p.close(); }
       });
       await leg("payment incident History pins the deployment, revision and team disposition on a phone", async () => {

@@ -3,7 +3,7 @@
 // GET /v1/ship/history, which reads the signed ship record (loki-ts/src/ship/ledger.ts). A held build is accepted or taken back from its place, by the person the Hub
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { authToken, base, get, getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
 import { useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
@@ -160,29 +160,107 @@ function Line({ l }: { l: ShipLine }) {
 /** Accept or take back the build held in one environment: a reason is asked for, production also asks for the environment's name. The server runs the command the
  *  terminal runs, so its refusal is the command's own sentence and is shown as it is. */
 type GitOpsDecision = { move: string; commit: string } | "unconfirmed";
-function Decide({ repo, target, environment, onDone, gitops }: {
-  repo: string; target: string; environment: ShipEnvironment; onDone: () => void; gitops?: GitOpsDecision;
+type DecisionFence = { state: "ready"; key: string; reserve: () => Promise<(() => void) | undefined> } |
+  { state: "reading" | "held" | "unavailable"; key?: string };
+function useDecisionFences(a: App, enabled: boolean): (environment: ShipEnvironment) => DecisionFence {
+  const token = authToken(), hub = base();
+  const scope = JSON.stringify([hub, a.repo.repo, a.name, ENVS.map(e => a.cells[e].now?.deploy ?? null)]);
+  const [read, setRead] = useState<{ scope: string; keys: (string | null)[] }>();
+  const [, refresh] = useState(0);
+  const keyFor = async (environment: ShipEnvironment) => {
+    const move = a.cells[environment].now?.deploy;
+    if (!move || !deploymentId.test(move)) return null;
+    try {
+      const input = JSON.stringify(["loki.deploy-decision/1", hub, token, a.repo.repo, a.name, environment, move]);
+      const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+      return "loki.deploy-decision.v1." + Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+    } catch { return null; }
+  };
+  useLayoutEffect(() => {
+    setRead(undefined);
+    if (!enabled) return;
+    let live = true;
+    void Promise.all(ENVS.map(keyFor)).then(keys => { if (live && token === authToken() && hub === base()) setRead({ scope, keys }); });
+    return () => { live = false; };
+  }, [enabled, scope, token]);
+  return environment => {
+    if (!enabled || read?.scope !== scope) return { state: "reading" };
+    const key = read.keys[ENVS.indexOf(environment)];
+    if (!key) return { state: "unavailable" };
+    try {
+      if (sessionStorage.getItem(key) !== null) return { state: "held", key };
+    } catch { return { state: "unavailable" }; }
+    return { state: "ready", key, reserve: async () => {
+      const address = location.hash;
+      if (await keyFor(environment) !== key || token !== authToken() || hub !== base() || address !== location.hash) return;
+      try {
+        if (sessionStorage.getItem(key) !== null) return;
+        sessionStorage.setItem(key, "pending");
+      } catch {
+        setRead({ scope, keys: read.keys.map(value => value === key ? null : value) });
+        return;
+      }
+      refresh(n => n + 1);
+      return () => {
+        try { sessionStorage.removeItem(key); } catch { /* Preserve the hold. */ }
+        refresh(n => n + 1);
+      };
+    } };
+  };
+}
+function Decide({ repo, target, environment, move, onDone, gitops, fence, rollbackLabel }: {
+  repo: string; target: string; environment: ShipEnvironment; move?: string; onDone: () => void; gitops?: GitOpsDecision;
+  fence: DecisionFence; rollbackLabel?: string;
 }) {
   const [kind, setKind] = useState<"accept" | "rollback" | null>(null);
   const [reason, setReason] = useState("");
   const [typed, setTyped] = useState("");
+  const heldHeading = useRef<HTMLParagraphElement>(null), submitted = useRef(false);
   const { busy, said, act } = useAct(onDone), phone = usePhone();
+  useEffect(() => {
+    if (!busy && fence.state === "held" && submitted.current) heldHeading.current?.focus();
+  }, [busy, fence.state]);
   const needsName = kind === "rollback" && environment === "production";
   const confirmed = typeof gitops === "object" ? gitops : undefined;
   const ready = reason.trim().length > 0 && (!needsName || typed === environment) &&
     (kind !== "accept" || !gitops || (!!confirmed && reason.match(/[0-9a-f]+/gi)?.includes(confirmed.commit)));
   const send = (): void => {
-    if (!kind || !ready) return;
-    const body = { repo, target, environment, reason: reason.trim(), ...(needsName ? { confirm: typed } : {}),
+    if (!kind || !ready || !move || !deploymentId.test(move) || fence.state !== "ready") return;
+    const body = { repo, target, environment, expected_deploy: move, reason: reason.trim(), ...(needsName ? { confirm: typed } : {}),
       ...(kind === "accept" && confirmed ? { gitops_move: confirmed.move } : {}) };
-    void act(async () => (await (kind === "accept" ? acceptDeploy(body) : rollBackDeploy(body))).say).then((ok) => { if (ok) { setKind(null); setReason(""); setTyped(""); } });
+    void act(async () => {
+      const release = await fence.reserve();
+      if (!release) throw new Error("The original decision could not be reserved. Refresh the deployment evidence.");
+      submitted.current = true;
+      try {
+        const answer = await (kind === "accept" ? acceptDeploy(body) : rollBackDeploy(body));
+        if (answer?.ok !== true || typeof answer.say !== "string" || !answer.say.trim()) throw new Error("The decision response was incomplete.");
+        release();
+        return answer.say;
+      } catch (e) {
+        if (e instanceof HttpError && ((e.status === 409 && ["gitops_changed", "move_changed", "repo_ambiguous"].includes(e.code ?? "")) ||
+            [400, 401, 403, 404].includes(e.status))) release();
+        else { setKind(null); setReason(""); setTyped(""); }
+        throw e;
+      }
+    }).then((ok) => { if (ok) { setKind(null); setReason(""); setTyped(""); } });
   };
+  if (busy) return <p role="status">Waiting for the Hub to confirm this decision.</p>;
+  if (fence.state === "held") return <div className="lk-sect">
+    <p role="status" ref={heldHeading} tabIndex={-1}>The previous decision is unconfirmed. A held deployment record alone cannot tell whether the action changed the environment or its data.</p>
+    <Button small onClick={onDone}>Refresh original decision evidence</Button>
+    <p>Review the original move and any recorded data changes before taking another action.</p>
+  </div>;
+  if (fence.state !== "ready") return <p role="status">{fence.state === "reading"
+    ? "Checking for a previous decision."
+    : "Decision controls are unavailable. Reopen the deployment from the owner’s local Hub in a browser that permits session storage."}</p>;
+  if (gitops === "unconfirmed") return <p role="status">The original GitOps configuration could not be confirmed. Review the source checkout and controller before acting.</p>;
   return (
     <div className="lk-sect" data-testid="decide">
       {/* on a phone the two are stacked, never side by side */}
       <div className={phone ? "lk-field" : "lk-line"}>
-        {gitops !== "unconfirmed" ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button> : null}
-        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>Take back</Button>
+        {!rollbackLabel ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button> : null}
+        <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>{rollbackLabel ?? "Take back"}</Button>
       </div>
       {kind ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
@@ -190,7 +268,7 @@ function Decide({ repo, target, environment, onDone, gitops }: {
           {kind === "accept" && confirmed ? <p>Check the applied configuration and serving image in Argo CD or Flux, then include the complete configuration commit in your reason.</p> : null}
           <TextField label="Reason" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus />
           {needsName ? <TextField label={`Type ${environment} to take back`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
-          <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : `Take back in ${environment}`}</Button><Button onClick={() => setKind(null)}>Cancel</Button></div>
+          <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : rollbackLabel ?? `Take back in ${environment}`}</Button><Button onClick={() => setKind(null)}>Cancel</Button></div>
         </form>
       ) : null}
       <Told said={said} />
@@ -315,7 +393,7 @@ export function Recovery({ now, lines }: { now: Standing & { deploy?: string }; 
     </div> : null}</>;
 }
 
-function Place({ a, env, canDecide, onDecided, first, historical }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean; historical: boolean }) {
+function Place({ a, env, canDecide, onDecided, first, historical, fence }: { a: App; env: ShipEnvironment; canDecide: boolean; onDecided: () => void; first: boolean; historical: boolean; fence: DecisionFence }) {
   const [all, setAll] = useState(false), phone = usePhone();
   const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = appHref(c.url);
   const current = !historical && c.mark === "Live" ? currentPaymentDeployment(c.now, lines) : null;
@@ -338,8 +416,8 @@ function Place({ a, env, canDecide, onDecided, first, historical }: { a: App; en
         {original?.data.data?.note ? <p className="lk-f2">Data: {ended(original.data.data.note)}</p> : null}
       </> : c.now && <Recovery now={c.now} lines={lines} />}
       {current && paymentScope(a.repo.repo, current) ? <p><a className="lk-link" href={paymentHistoryHref(a.repo.repo, current)}>Payment incidents for this deployment</a></p> : null}
-      {c.mark === "Held" ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision])} repo={a.repo.repo}
-        target={a.name} environment={env} onDone={onDecided} gitops={decision} />
+      {c.mark === "Held" || (canDecide && c.mark !== "Live" && fence.state === "held") ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision, fence.key])} repo={a.repo.repo}
+        target={a.name} environment={env} move={c.now?.deploy} onDone={onDecided} gitops={decision} fence={fence} />
         : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm">{decision
           ? "Ask the Hub owner to review this original GitOps move." :
           <Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} />}</p></details>) : null}
@@ -498,7 +576,17 @@ function PaymentIncidents({ repo, record, selected }: { repo: string; record: Sh
 
 function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, onClose, onAllPlaces }: { a: App; at: ShipEnvironment | null; record?: ShipLine; incident: string | null; historical: boolean; canDecide: boolean; onDecided: () => void; onClose: () => void; onAllPlaces: () => void }) {
   const appDoor = onlyMatch(a.repo.door ?? [], (d) => d.target === a.name);
-  const door = appDoor && at ? { ...appDoor, actions: appDoor.actions.filter((act) => act.body?.["environment"] === at) } : appDoor;
+  const fenceFor = useDecisionFences(a, canDecide);
+  const actions = appDoor?.actions.filter(act => {
+    const env = ENVS.find(e => e === act.body?.["environment"]);
+    if (!env) return !at && act.id !== "take_back";
+    const move = a.cells[env].now?.deploy;
+    if (at && env !== at) return false;
+    if (act.id === "take_back") return !!move && deploymentId.test(move) && a.cells[env].mark === "Live";
+    return !canDecide || !move || (a.cells[env].mark !== "Held" && fenceFor(env).state === "ready");
+  }) ?? [];
+  const door = appDoor && { ...appDoor, actions: actions.filter(act => act.id !== "take_back") };
+  const rollbacks = actions.filter(act => act.id === "take_back" && !act.instead);
   const order = at ? historical ? [at, ...ENVS.filter((e) => e !== at)] : [at] : [...ENVS].reverse();
   const elsewhere = a.repo.history.filter((l) => !l.target || !l.environment);
   const original = record ? originalIncidentDeployment(a.repo.history, record) : null;
@@ -529,8 +617,20 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
             <p className="lk-f2">The environments below show the latest recorded status.</p>
           </section>
         ) : null}
-        {order.map((e, i) => <Place key={e} a={a} env={e} canDecide={canDecide} onDecided={onDecided} first={i === 0} historical={historical} />)}
-        {door && door.actions.length > 0 && !historical ? <section className="lk-sect" aria-label="Moves"><h2>{at ? `Moves in ${at}` : "Put it somewhere, or take back"}</h2>{canDecide ? <DoorActions repo={a.repo.repo} door={door} onDone={onDecided} /> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}</section> : null}
+        {order.map((e, i) => <Place key={e} a={a} env={e} canDecide={canDecide} onDecided={onDecided} first={i === 0} historical={historical} fence={fenceFor(e)} />)}
+        {door && (door.actions.length > 0 || rollbacks.length > 0) && !historical ? <section className="lk-sect" aria-label="Moves">
+          <h2>{at ? `Moves in ${at}` : "Put it somewhere, or take back"}</h2>
+          {canDecide ? <>
+            {door.actions.length ? <DoorActions repo={a.repo.repo} door={door} onDone={onDecided} /> : null}
+            {rollbacks.map(act => {
+              const env = ENVS.find(e => e === act.body?.["environment"])!;
+              const move = a.cells[env].now?.deploy;
+              const fence = fenceFor(env);
+              return <Decide key={JSON.stringify([env, move, fence.key])} repo={a.repo.repo} target={a.name} environment={env} move={move}
+                onDone={onDecided} fence={fence} rollbackLabel={act.label} />;
+            })}
+          </> : <p className="lk-f2">The person who runs this Hub makes these moves.</p>}
+        </section> : null}
         {appDoor && !historical && (!at || at === "production") ? <section className="lk-sect" aria-label="Look after this app"><h2>Look after this app</h2><LookAfter key={a.id} target={a.name} repo={a.repo.repo} /></section> : null}
         {elsewhere.length ? <details><summary>Approvals and notes ({elsewhere.length})</summary><div role="list">{[...elsewhere].reverse().map((l) => <Line key={l.id} l={l} />)}</div></details> : null}
       </div>

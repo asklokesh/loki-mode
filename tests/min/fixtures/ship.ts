@@ -2771,6 +2771,25 @@ await leg("Q2 a gitops deploy waits for a person: the address that answers may s
   const took = await envs.acceptHeld(place(dir), { ...review, expectedDeploy: r.id });
   eq([took.end, now(dir, "preview").healthy], ["accepted", true], "a named person's yes, with the app asked once more");
   eq(JSON.parse(readFileSync(took.statement, "utf8")).operator_reported_configuration, observed, "signed operator report, not independent measurement");
+  const accepted = place(dir), once = accepted.lines.find((line: any) => line.id === took.id && line.data.end === "accepted");
+  yes(ledger.gitopsReadback(accepted.lines, source).current(now(dir, "preview")), "one signed report matches the accepted build");
+  ledger.appendShip(accepted.recordDir, { id: ledger.newShipId(accepted.now()), kind: "accept", at: once.at,
+    target: once.target, environment: once.environment, commit: once.commit, by: once.by, data: once.data });
+  has((await move(dir, "staging")).refused, "one signed operator confirmation", "a second signed operator outcome cannot unlock staging");
+
+  // Two valid signatures on the same move are not a unique terminal record.
+  const duplicate = mkRepo({ targets: [target({ provider: "gitops", gitops: files({ path: "duplicate/{environment}" }) })] });
+  const held = await move(duplicate, "preview"), snapshot = place(duplicate);
+  const original = snapshot.lines.findLast((l: any) => l.id === held.id && l.data.end === "held");
+  yes(original?.trusted && original.data.configuration_commit, "a real held move precedes the duplicate terminal record");
+  const { id, kind, target: name, environment, commit, at, by, data } = original;
+  ledger.appendShip(snapshot.recordDir, { id, kind, target: name, environment, commit, at, by, data });
+  for (const current of [snapshot, place(duplicate)]) {
+    const missing = await envs.acceptHeld(current, { ...review, expectedDeploy: id, reason: "confirmed " + data.configuration_commit });
+    has(missing.refused, "configuration revision is unconfirmed", "both stale and fresh views hold conflicting signed outcomes");
+    yes(!missing.id, "no acceptance is written on ambiguous configuration");
+  }
+  yes(!place(duplicate).lines.some((l: any) => l.kind === "accept"), "the ambiguous build stays held");
   for (const [why, extra] of [["path must hold {environment}", { path: "web" }], ["namespace must hold {environment}", { namespace: "web" }], ["host must hold {environment}", { host: "web.example.test" }], ["path must stay inside the repository", { path: "../{environment}" }]] as const) {
     let text = "";
     try { text = (await move(mkRepo({ targets: [target({ provider: "gitops", gitops: files(extra) })] }), "preview")).refused.join(" "); } catch (e) { text = (e as Error).message; }
@@ -2804,6 +2823,10 @@ await leg("Q3 a gitops rollback leaves the data while the cluster may still run 
   put(dir, M2);
   eq([(await move(dir, "preview")).end, (await accepts(dir)).end], ["held", "accepted"], "the second build, with a new column");
   const bad = head(dir), withColumn = await facts(dir, "preview");
+  const beforeRollback = place(dir);
+  const replaced = await envs.rollBack(beforeRollback, { target: "web", environment: "preview", by: "Dana",
+    reason: "old form", expectedDeploy: ledger.newShipId(beforeRollback.now()) });
+  has(replaced.refused, "changed since", "the same form cannot take back a replacement");
   const r = await takesBack(dir);
   eq([r.end, await facts(dir, "preview")], ["held", withColumn], `the data is as the new build needs it: ${r.say.join(" | ")}`);
   yes(git(config, "show", "main:web/preview/deployment.yaml").includes(good), "the earlier image is in the repository");
@@ -2816,6 +2839,28 @@ await leg("Q3 a gitops rollback leaves the data while the cluster may still run 
   yes(!r.say.some((x: string) => x.includes("is back at")), `nothing claims the place is back: ${r.say.join(" | ")}`);
   const next = put(dir, { "app.js": "// next\n" });
   has((await move(dir, "preview", next)).refused, "loki deploy accept", "no new build goes there while the data waits");
+  const reviewing = place(dir), file = ledger.shipFile(reviewing.recordDir), intact = readFileSync(file);
+  const rollback = reviewing.lines.findLast((line: any) => line.id === r.id && line.data.end === "held");
+  const pending = rollback.data.rolled_back.data.waits;
+  const applied = reviewing.lines.findLast((line: any) => line.id === pending[0] && line.data.end !== "started");
+  const afterPush = git(config, "rev-parse", "refs/heads/main");
+  try {
+    ledger.appendShip(reviewing.recordDir, { id: ledger.newShipId(reviewing.now()), kind: "accept", at: reviewing.now().toISOString(),
+      target: "web", environment: "preview", commit: good, by: "Dana", data: { end: "started", pid: 999_999, accepts: r.id,
+        target_sha256: rollback.data.target_sha256, gitops_source_sha256: rollback.data.gitops_source_sha256,
+        provider: "gitops", rehearsal: false, now: rollback.data.now } });
+    for (const action of [accepts, takesBack, (root: string) => move(root, "preview", next)])
+      has((await action(dir)).refused, "is unfinished", "loss during reversal blocks retries and replacement until reconciled");
+    eq([await facts(dir, "preview"), git(config, "rev-parse", "refs/heads/main")], [withColumn, afterPush], "no repeated reversal or configuration push");
+    writeFileSync(file, intact);
+    ledger.appendShip(reviewing.recordDir, { id: applied.id, kind: "deploy", at: applied.at, by: applied.by,
+      target: applied.target, environment: applied.environment, commit: applied.commit, data: applied.data });
+    // Retain the original rollback as the last move, with two terminal rows for the step it would reverse.
+    const extra = readFileSync(file).subarray(intact.length);
+    writeFileSync(file, Buffer.concat([extra, intact]));
+    has((await accepts(dir)).refused, "original pending migration", "duplicate migration evidence cannot authorize the reversal");
+    eq(await facts(dir, "preview"), withColumn, "ambiguous reversal leaves the original data alone");
+  } finally { writeFileSync(file, intact); }
   const took = await accepts(dir);
   eq([took.end, now(dir, "preview").commit, now(dir, "preview").state, await facts(dir, "preview")], ["accepted", good, "live", before], `code and data are as before: ${JSON.stringify(took)}`);
   const s = JSON.parse(readFileSync(took.statement, "utf8"));

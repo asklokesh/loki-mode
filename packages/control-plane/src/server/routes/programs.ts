@@ -47,7 +47,7 @@ import { contractOf } from "../../../../../loki-ts/src/knowledge/change_order.ts
 import { PROGRAM_COMPOSITE_SCHEMA, programHolds, workspaceHold, type WorkspaceEvidence } from "../../../../../loki-ts/src/util/composite_seal.ts";
 import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { recordDir, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
+import { parseRemote, recordDir, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { liveRuns } from "../../../../../loki-ts/src/util/run_control.ts";
 import { readIntentRevisions } from "../../../../../loki-ts/src/util/steer.ts";
 import { startRight, tenantOf } from "../../db/tenancy.ts";
@@ -1074,6 +1074,24 @@ function exactRehearsalEvents(actions: ReturnType<typeof rehearsalEvents>, recei
   ]);
 }
 
+// The original review includes pre-installation state. Re-running the plan
+// after dispatch would hash a different view, so retain only its digest and
+// the approved endpoint alongside the reservation. The signed parent commits
+// to both, the exact operation and the original SQL binding.
+const reviewKey = (operation: string) => historyHash(["loki.writer.review/1", operation]);
+const reviewDigest = (operation: string, binding: string, host: string, steps: string) =>
+  historyHash(["loki.writer.review/1", operation, binding, host, steps]);
+function retainedReview(sqlite: Database, operation: string, binding: unknown, review: unknown) {
+  const raw = retainedText(sqlite, reviewKey(operation));
+  if (!digest(binding) || !digest(review) || !raw || raw.length > 512) return;
+  let proof: Rec | null;
+  try { proof = object(JSON.parse(raw)); } catch { return; }
+  const host = proof?.host, steps_sha256 = proof?.steps_sha256;
+  if (typeof host !== "string" || host !== ghHost() || !digest(steps_sha256) ||
+      raw !== JSON.stringify({ host, steps_sha256 }) || reviewDigest(operation, binding, host, steps_sha256) !== review) return;
+  return host;
+}
+
 /** Historical requester readback. No checkout, serving probe or owner action. */
 export function requestedRehearsalStages(sqlite: Database, item: string,
     pin: NonNullable<ReturnType<typeof localItemPin>>, progress: ReturnType<typeof goalAssignmentProgress>) {
@@ -1083,8 +1101,8 @@ export function requestedRehearsalStages(sqlite: Database, item: string,
   try {
     const { org, repo, requester, project, invocation, agreement } = pin;
     const start = retainedOwnerGoal(sqlite, invocation), a = start?.goal_assignment, original = start?.goal_request?.assignment;
-    const agreement_sha256 = outcomeId(agreement), host = ghHost(childEnv());
-    if (!host || start?.state !== "accepted" || start.mode !== "local" || !a || !original ||
+    const agreement_sha256 = outcomeId(agreement);
+    if (start?.state !== "accepted" || start.mode !== "local" || !a || !original ||
         a.org !== org || a.repo !== repo || a.project !== project || a.requester !== requester || a.item !== item ||
         a.invocation !== invocation || a.worker_claim_sha256 !== progress.worker_claim_sha256 ||
         a.lease_epoch !== progress.lease_epoch || a.expectation_sha256 !== agreement_sha256 ||
@@ -1103,8 +1121,8 @@ export function requestedRehearsalStages(sqlite: Database, item: string,
     if (typeof target !== "string" || !localTarget.test(target) || !digest(protected_sha256)) return;
     const operation = (stage: "preview" | "staging") => historyHash(["loki.writer.rehearsal/1", org, item, assignment, target, stage]);
     if (fence !== JSON.stringify({ target, preview: operation("preview"), protected_sha256 })) return;
-    const journal = readShipJournal(recordDir(`${host}/${repo}`, childEnv()));
-    if (!journal.complete) return;
+    let journal: ReturnType<typeof readShipJournal> | undefined;
+    let previewHost: string | undefined;
     const stage = (environment: "preview" | "staging") => {
       const key = operation(environment), raw = retainedText(sqlite, key);
       if (!raw || repeatedName(raw) !== null) return;
@@ -1112,6 +1130,16 @@ export function requestedRehearsalStages(sqlite: Database, item: string,
       if (!saved || !digest(saved.binding) || !digest(saved.review_sha256) || !shipId(saved.move_id) ||
           raw !== JSON.stringify({ binding: saved.binding, review_sha256: saved.review_sha256, move_id: saved.move_id,
             ...(saved.reconciled === true ? { reconciled: true } : {}) })) return;
+      const host = retainedReview(sqlite, key, saved.binding, saved.review_sha256);
+      if (!host || (previewHost && previewHost !== host)) return;
+      // repoId strips ports for storage. Never use that key as authority.
+      if (!journal) {
+        const id = parseRemote(`https://${host}/${repo}.git`);
+        if (!id || id.segments.join("/") !== repo) return;
+        previewHost = host;
+        journal = readShipJournal(recordDir(id, childEnv()));
+      }
+      if (!journal.complete) return;
       const actions = rehearsalEvents(sqlite, org, item, key), detail = actions.at(-1)?.detail;
       if (!detail || repeatedName(detail) !== null) return;
       const receipt = object(JSON.parse(detail));
@@ -1180,7 +1208,8 @@ export function requestedOutcomeHistory(sqlite: Database, item: string,
     const move = retainedText(sqlite, row.operation);
     if (!move || historyHash(move) !== row.move_sha256 || repeatedName(move) !== null) return;
     const held = JSON.parse(move);
-    if (!digest(held.binding) || held.move_id !== receipt.move_id || held.review_sha256 !== receipt.review_sha256) return;
+    if (!retainedReview(sqlite, row.operation, held.binding, held.review_sha256) ||
+        held.move_id !== receipt.move_id || held.review_sha256 !== receipt.review_sha256) return;
     if (!exactRehearsalEvents(rehearsalEvents(sqlite, org, item, row.operation, latest.id), receipt, held.reconciled === true)) return;
     const sample = historicalRehearsalWindow(boundary, agreement, report, row.admitted_at);
     const pointer: ObservationPin = { generation: sample.generation, boundary_sha256: boundary.boundary_sha256,
@@ -1375,6 +1404,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   const members = single ? [{ ...single, dir: root }] : roster!.members.map(m => ({
     ...m, head: heads![m.alias] ?? "", dir: services.find(s => s.name === m.alias && s.id === m.repo)?.dir ?? "",
   }));
+  const host = members.find(m => m.alias === "." && m.repo === authority.repo)?.host;
+  if (!host || host !== ghHost(env) || members.some(m => m.host !== host)) return;
   const grant = { ...pin, composite_sha256: canonical, writer_terminal_sha256, approval_sha256, members };
   const eligible = () => hash(setups(policies())) === configuration &&
     recordDir(repoId(root), env) === home && !!authority(pin);
@@ -1389,22 +1420,24 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   const events = (key = operation) => rehearsalEvents(sqlite, org, item, key);
   const saved = snapshot(), recorded = events();
   const previewSaved = snapshot(preview), previewEvents = events(preview);
-  const reviewed = (raw: string | null | undefined) => {
+  const reviewed = (key: string, raw: string | null | undefined) => {
     if (!raw || repeatedName(raw) !== null) return;
-    const value = object(JSON.parse(raw))?.review_sha256;
-    return digest(value) ? value : undefined;
+    const row = object(JSON.parse(raw));
+    if (row && digest(row.review_sha256) && retainedReview(sqlite, key, row.binding, row.review_sha256) === host)
+      return row.review_sha256;
   };
   const reviews: Partial<Record<"preview" | "staging", string>> = {};
   if (previewSaved) {
-    const pin = reviewed(previewSaved.start_receipt);
+    const pin = reviewed(preview, previewSaved.start_receipt);
     if (!pin) return;
     reviews.preview = pin;
   }
   if (environment === "staging" && saved) {
-    const pin = reviewed(saved.start_receipt);
+    const pin = reviewed(operation, saved.start_receipt);
     if (!pin || pin === reviews.preview) return;
     reviews.staging = pin;
   }
+  if (!saved && lookup(reviewKey(operation))) return;
   const unclaimed = () => !lookup(fence) && !existsSync(join(groups, pin.assignment_sha256 + ".git")) &&
     !sqlite.query("select 1 from actions where org_id=? and target=? and kind in ('goal.rehearsal_reserved','goal.rehearsal_reconciled','goal.rehearsal') limit 1").get(org, item);
   const claimed = () => lookup(fence)?.start_receipt === reservation;
@@ -1419,6 +1452,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   const current: WriterTerminalAuthority = expected => {
     try {
       if (!isDeepStrictEqual(expected, pin) || !authorized() ||
+          (previewSaved && reviewed(preview, previewSaved.start_receipt) !== reviews.preview) ||
+          (environment === "staging" && saved && reviewed(operation, saved.start_receipt) !== reviews.staging) ||
           (merged ? merged.receipt_sha256 !== protected_sha256 || !merged.current() : !eligible())) return null;
       const proof = merged ?? inspected;
       return { item_id: item, result_sha256, protected: { receipt_sha256: protected_sha256,
@@ -1464,6 +1499,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   type Decision = typeof scope & { review_sha256: string };
   const pendingFor = (d: Decision) => JSON.stringify({ binding, review_sha256: d.review_sha256 });
   const pendingOwner = (d: Decision) => claimed() && previewCurrent() && snapshot()?.start_receipt === pendingFor(d) &&
+    retainedReview(sqlite, operation, binding, d.review_sha256) === host &&
     isDeepStrictEqual(events(), [{ actor: "owner", kind: "goal.rehearsal_reserved", detail: JSON.stringify(d) }]);
   const finish = async (d: Decision, move: string, reconcile: boolean) => {
     if (!merged || !current(pin) || reviews[environment] !== d.review_sha256) return;
@@ -1626,14 +1662,18 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       plan.steps.some(step => !step.checked || step.provider !== "rehearsal" || !digest(step.target_sha256)))
     return hold(environment === "staging" ? "Confirm a healthy local preview for every writer and review the staging checks." :
       "Review the signed builds, local rehearsal policies and outstanding checks for every writer.");
-  const approval = { ...scope, review_sha256: hash([binding, plan.steps]) };
+  const steps_sha256 = hash(plan.steps);
+  const approval = { ...scope, review_sha256: reviewDigest(operation, binding, host, steps_sha256) };
   const rehearse = async () => {
     // Preserve an interrupted reservation. The owner may read a matching
     // completed receipt again, but a lost response never repeats a move.
     const pending = pendingFor(approval);
     const reserved = sqlite.transaction(() => {
-      if (!current(pin) || events().length || !sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing")
-        .run(operation, pending).changes) return false;
+      if (!current(pin) || events().length || lookup(reviewKey(operation)) ||
+          !sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing")
+            .run(operation, pending).changes) return false;
+      sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)")
+        .run(reviewKey(operation), JSON.stringify({ host, steps_sha256 }));
       if (environment === "preview")
         sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)").run(fence, reservation);
       recordAction(sqlite, { org, kind: "goal.rehearsal_reserved", target: item, result: operation, detail: JSON.stringify(approval) });

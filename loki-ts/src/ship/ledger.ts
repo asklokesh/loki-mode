@@ -352,6 +352,74 @@ export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: reado
   // Observations and delivery decisions never move an environment.
   return lines.filter((l) => l.kind !== "program_check" && l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
 };
+export const configurationOid = (v: unknown): v is string =>
+  typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
+
+/** The CLI and Hub must attribute the same confirmed Git object and the same single
+ * operator report. Neither a push attempt nor an operator report observes a controller. */
+export function gitopsReadback(rows: readonly ReadLine[], source: string | null) {
+  const unique = new Map<string, ReadLine | null>(), reports = new Map<string, ReadLine | null>();
+  const unfinished = new Set<string>();
+  for (const l of settled(rows)) {
+    unique.set(l.id, unique.has(l.id) ? null : l);
+    const id = l.data.accepts;
+    if (l.kind === "accept" && l.data.end === "started" && typeof id === "string") unfinished.add(id);
+    if (l.kind === "accept" && l.data.end === "accepted" && typeof id === "string")
+      reports.set(id, reports.has(id) ? null : l);
+  }
+  // A truncated journal or a different source cannot identify the original move.
+  const finished = new Set<string>();
+  for (const l of rows) {
+    const last = unique.get(l.id);
+    if (!last || last.data.provider !== "gitops") continue;
+    if (l === last) finished.add(l.id);
+    if ((l !== last && finished.has(l.id)) || !source || !l.trusted || l.data.gitops_source_sha256 !== source || l.data.provider !== "gitops" ||
+        l.data.rehearsal === true || l.kind !== last.kind || l.target !== last.target ||
+        l.environment !== last.environment || l.commit !== last.commit || l.data.target_sha256 !== last.data.target_sha256)
+      unique.set(l.id, null);
+  }
+  const report = (move: ReadLine) => {
+    const l = reports.get(move.id), config = move.data.configuration_commit, build = nowOf(move);
+    if (unfinished.has(move.id) || unique.get(move.id) !== move || (move.kind !== "deploy" && move.kind !== "rollback") ||
+        move.data.provider !== "gitops" || move.data.end !== "held" || move.data.configuration_attempt !== undefined ||
+        !configurationOid(config) || build?.state !== "held" || !configurationOid(build.commit) ||
+        (move.kind === "deploy" ? move.commit : (move.data.rolled_back as { to?: string } | null)?.to) !== build.commit ||
+        !l || unique.get(l.id) !== l || l.data.provider !== "gitops" || !l.by || l.data.withdrawn ||
+        l.target !== move.target || l.environment !== move.environment || l.commit !== build.commit || l.at < move.at ||
+        typeof move.data.target_sha256 !== "string" || l.data.target_sha256 !== move.data.target_sha256 ||
+        l.data.operator_reported_configuration !== config || typeof l.data.reason !== "string" ||
+        !l.data.reason.match(/[0-9a-f]+/gi)?.includes(config)) return;
+    const current = nowOf(l);
+    if (current?.state === "live" && current.commit === build.commit) return l;
+  };
+  const confirmation = (l: ReadLine) => {
+    const move = typeof l.data.accepts === "string" ? unique.get(l.data.accepts) : undefined;
+    return move && report(move) === l ? move.data.configuration_commit as string : undefined;
+  };
+  const evidence = (move: ReadLine) => {
+    if (move.data.provider !== "gitops" || move.data.rehearsal === true ||
+        (move.kind !== "deploy" && move.kind !== "rollback")) return;
+    if (unique.get(move.id) !== move) return { state: "unconfirmed" as const };
+    const { configuration_commit: commit, configuration_attempt: attempt } = move.data;
+    if (attempt !== undefined && commit === undefined && configurationOid(attempt))
+      return { state: "attempted" as const, commit: attempt };
+    if (move.data.end === "started" || attempt !== undefined || !configurationOid(commit)) return { state: "unconfirmed" as const };
+    const build = nowOf(move)?.commit, l = report(move);
+    return { state: "confirmed" as const, commit, ...(configurationOid(build) ? { build } : {}),
+      ...(l?.by ? { reported: { by: l.by, at: l.at } } : {}) };
+  };
+  const current = (s: Standing): boolean => {
+    const move = unique.get(s.deploy);
+    if (!move || move.target !== s.target || move.environment !== s.environment || unfinished.has(s.deploy)) return false;
+    const seen = evidence(move);
+    if (seen?.state !== "confirmed" || !seen.build || seen.build !== s.commit ||
+        (move.kind === "deploy" ? move.commit : (move.data.rolled_back as { to?: string } | null)?.to) !== s.commit) return false;
+    return s.state === "live" ? !!seen.reported : s.state === "held" && move.data.end === "held" &&
+      nowOf(move)?.state === "held" && !reports.has(move.id);
+  };
+  return { evidence, confirmation, current, matches: (l: ReadLine) => unique.get(l.id) === l };
+}
+
 /** The process that wrote the start of a move is still there. */
 export const alive = (pid: unknown): boolean => {
   if (typeof pid !== "number") return false;

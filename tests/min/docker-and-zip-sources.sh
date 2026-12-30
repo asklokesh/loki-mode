@@ -1650,7 +1650,15 @@ def check_writer_rehearsal():
     main = repos[0][1]
     for v,e in enumerate(("preview","staging"),1):
         second,number = v*10,v*3-2
-        stage = dict(environment=e,review_sha256=str(v)*64,move_id=ship(number),protected_sha256=row["protected_sha256"],children=[],
+        operation = operation_of(e)
+        stage_scope = dict(target="orders",environment=e,assignment_sha256=assignment,workspace_sha256=scope,
+                           heads_sha256=heads_pin,composite_sha256=row["composite_sha256"],protected_sha256=row["protected_sha256"])
+        binding = h([operation,stage_scope,output["composite_sha256"],terminal_result,configuration,planned_steps])
+        review_key = h(["loki.writer.review/1",operation])
+        review_record = dict(host="github.com",steps_sha256=h([e,planned_steps]))
+        review = h(["loki.writer.review/1",operation,binding,review_record["host"],review_record["steps_sha256"]])
+        retained_review = dict(digest=review_key,start_receipt=assessor.encoded(review_record).decode())
+        stage = dict(environment=e,review_sha256=review,move_id=ship(number),protected_sha256=row["protected_sha256"],children=[],
                      reconciliation=dict(pending=200,owner_only=403,ordinary=409,wrong_move=409,stale_review=409,
                                          missing_group=409,reconciled=200,replayed=200,no_redeploy=True))
         pin = dict(program=program,writer_terminal_sha256=terminal,composite_sha256=row["composite_sha256"],
@@ -1676,10 +1684,6 @@ def check_writer_rehearsal():
             entry(main,number,second+i,"program",e,dict(pin,end="started",pid=1,ok=False,moved=moved[:]))
         entry(main,number,second+3,"program",e,dict(pin,ok=True,moved=moved))
         row["stages"].append(stage)
-        operation, review = operation_of(e), stage["review_sha256"]
-        stage_scope = dict(target="orders",environment=e,assignment_sha256=assignment,workspace_sha256=scope,
-                           heads_sha256=heads_pin,composite_sha256=row["composite_sha256"],protected_sha256=row["protected_sha256"])
-        binding = h([operation,stage_scope,output["composite_sha256"],terminal_result,configuration,planned_steps])
         stage_approval = dict(stage_scope,review_sha256=review)
         binding_fields = dict(binding=binding,review_sha256=review)
         def reservation(detail):
@@ -1691,9 +1695,9 @@ def check_writer_rehearsal():
         reconciled = owner_action(2,at(second+3,100),"goal.rehearsal_reconciled",dict(stage_approval,confirm_move=stage["move_id"]))
         completed = owner_action(3,at(second+3,100),"goal.rehearsal",dict(stage_approval,rehearsed=True,program=program,move_id=stage["move_id"]))
         owner_sql["stages"].append(dict(environment=e,
-            pending=dict(reservation=reservation(binding_fields),actions=[reserved]),
+            pending=dict(reservation=reservation(binding_fields),review=retained_review,actions=[reserved]),
             committed=dict(reservation=reservation(dict(binding_fields,move_id=stage["move_id"],reconciled=True)),
-                           actions=[reserved,reconciled,completed])))
+                           review=retained_review,actions=[reserved,reconciled,completed])))
         row["holds"].extend(dict(control=name,environment=e,status=409) for name in
                            ("review_sha256_stale","heads_sha256_stale","composite_sha256_stale","protected_sha256_stale",
                             "member_target_removed","member_checkout_missing"))
@@ -1906,7 +1910,8 @@ def check_writer_rehearsal():
         # Matching sidecar digests or claims alone cannot establish owner SQL
         # continuity. These variants leave signed parent evidence unchanged.
         for change in ("missing-action","duplicate-action","foreign-owner","out-of-order","wrong-fence","same-wrong-review",
-                       "same-wrong-binding","staging-borrowed-preview","flag-only","bool-id"):
+                       "same-wrong-binding","missing-review-row","same-foreign-host","same-wrong-steps",
+                       "staging-borrowed-preview","flag-only","bool-id"):
             altered = json.loads(json.dumps(sidecar))
             proof = altered["owner_sql"]
             staged = proof["stages"][1]
@@ -1931,6 +1936,16 @@ def check_writer_rehearsal():
                         for event in state["actions"]:
                             detail = json.loads(event["detail"])
                             event["detail"] = assessor.encoded(dict(detail,review_sha256="f"*64)).decode()
+            elif change == "missing-review-row":
+                del done["review"]
+            elif change in ("same-foreign-host","same-wrong-steps"):
+                for state in (pending,done):
+                    value = json.loads(state["review"]["start_receipt"])
+                    if change == "same-foreign-host":
+                        value["host"] = "github.com:8443"
+                    else:
+                        value["steps_sha256"] = "f"*64
+                    state["review"]["start_receipt"] = assessor.encoded(value).decode()
             elif change == "staging-borrowed-preview":
                 proof["stages"][1] = dict(proof["stages"][0],environment="staging")
             elif change == "flag-only":

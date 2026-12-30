@@ -758,8 +758,8 @@ await leg("R6 review M1: on a non-loopback bind the queue is not mounted without
 // ---------- loki queue (CLI) ----------
 const git = (cwd: string, ...a: string[]) => { const p = Bun.spawnSync(["git", ...a], { cwd, env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } }); if (p.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${p.stderr}`); };
 const checkout = (name: string, origin = "https://github.com/acme/api.git") => { const d = join(T, name); mkdirSync(d, { recursive: true }); git(d, "init", "-q"); git(d, "remote", "add", "origin", origin); return d; };
-async function withCheckoutReplacement(path: string, name: string, exercise: () => Promise<void>, metadataOnly = false) {
-  const donor = checkout(name), original = join(T, name + "-original"), target = metadataOnly ? join(path, ".git") : path;
+async function withCheckoutReplacement(path: string, name: string, exercise: () => Promise<void>, metadataOnly = false, origin?: string) {
+  const donor = checkout(name, origin), original = join(T, name + "-original"), target = metadataOnly ? join(path, ".git") : path;
   const replacement = metadataOnly ? join(donor, ".git") : donor;
   renameSync(target, original);
   try {
@@ -1162,7 +1162,9 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   const key = programKey(goal), goalPath = "/v1/programs/" + key.slice(0, 16) + "/plan";
   const fixture = receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
     : closePlanning ? "goal-close-planning" : rehearsal ? "goal-writer-rehearsal" : writerRoster ? "goal-writer-roster" : ownerSettlement ? "goal-owner-settlement" : "goal-cli-restart";
-  const d = realpathSync(checkout(fixture, "https://github.com/" + repo + ".git"));
+  const goalHost = singleRehearsal ? "github.enterprise.test:8443" : "github.com";
+  const goalOrigin = "https://" + goalHost + "/" + repo + ".git";
+  const d = realpathSync(checkout(fixture, goalOrigin));
   git(d, "symbolic-ref", "HEAD", "refs/heads/main");
   git(d, "config", "user.name", "Fixture");
   git(d, "config", "user.email", "fixture@example.invalid");
@@ -1355,7 +1357,7 @@ fi
       delete process.env.LOKI_HUB_GOAL_WRITERS;
       process.env.LOKI_HUB_GOAL_RECEIVER = JSON.stringify({ org, project, repo, receiver: peer.repo, base_ref: peer.base_ref, head: peer.start_sha });
     } else process.env.LOKI_HUB_GOAL_WRITERS = "1";
-    process.env.GH_HOST = "github.com"; process.env.LOKI_RECORD_LOOKUP = "0";
+    process.env.GH_HOST = goalHost; process.env.LOKI_RECORD_LOOKUP = "0";
     delete process.env.LOKI_TRACE_ENDPOINT; delete process.env.LOKI_OTEL_ENDPOINT; delete process.env.LOKI_TRACE_FILE;
     if (observer) process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project,
       repositories: singleRehearsal ? [repo] : [repo, peerRepo], observer });
@@ -1706,7 +1708,7 @@ fi
           const denied = await call(hub, "POST", goalPath, { tok: "own", body: { go: true,
             revision: shown.body.revision, outcome_id: shownAgreement?.id } });
           eq(denied.status, 409, "a replacement checkout cannot inherit the original owner decision");
-        }, true);
+        }, true, goalOrigin);
         const decision = { go: true, revision: shown.body.revision, outcome_id: shownAgreement?.id };
         const go = () => call(hub, "POST", goalPath, { tok: "own", body: decision });
         if (singleRehearsal) {
@@ -1741,7 +1743,7 @@ fi
           ok((await retain({}, person)).status >= 400, "the scoped operator cannot retain the owner decision");
           await withCheckoutReplacement(d, fixture + "-retain-replaced", async () => {
             eq((await retain({})).status, 409, "changed checkout cannot retain the original approval");
-          }, true);
+          }, true, goalOrigin);
           const confirmed = { ...marker, state: "retained" };
           for (const attempt of [await retain({}), await retain({})])
             eq([attempt.status, attempt.body.decision_readback], [200, confirmed], "one exact idempotent retention");
@@ -2406,12 +2408,13 @@ fi
           };
           const readOwnerStage = (operation: string) => {
             const reservation = readOwnerReservation(operation);
+            const review = readOwnerReservation(digest(JSON.stringify(["loki.writer.review/1", operation])));
             const actions = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions
                 where org_id=? and target=? and result=? and kind in
                 ('goal.rehearsal_reserved','goal.rehearsal_reconciled','goal.rehearsal') order by id limit 4`)
               .all(org, item, operation) as { id: number; ts: string; actor: string; org_id: string; kind: string;
                 target: string; result: string; detail: string }[];
-            return { reservation, actions };
+            return { reservation, review, actions };
           };
           const ownerStages: { environment: "preview" | "staging"; pending: ReturnType<typeof readOwnerStage>;
             committed: ReturnType<typeof readOwnerStage> }[] = [];
@@ -3260,7 +3263,7 @@ fi
     const pin = JSON.parse(kept.start_receipt);
     ok(/^[a-f0-9]{64}$/.test(pin.checkout_identity_sha256) && !kept.start_receipt.includes(d),
       "physical identity is retained only as a digest in the private lease lookup");
-    const alternate = createApp({ ...opts, repoDir: realpathSync(checkout("terminal-same-origin")), loopbackOnly: true });
+    const alternate = createApp({ ...opts, repoDir: realpathSync(checkout("terminal-same-origin", goalOrigin)), loopbackOnly: true });
     try {
       const changed = await call(alternate, "POST", status, { tok: worker, body: operations });
       eq([changed.body.state, changed.body.output], ["reconcile", undefined], "another checkout cannot confirm committed output");
@@ -3276,7 +3279,7 @@ fi
       eq((await call(hub, "POST", path + "/complete", { tok: worker, body: finishBody })).status, 403,
         "same-path replacement cannot replay terminal finish");
       eq(snapshot(), terminal, "same-path replacement cannot change terminal data");
-    });
+    }, false, goalOrigin);
     // Plant damaged evidence transactionally. Each negative reads the real
     // handler through a fresh CLI invocation and leaves it unchanged.
     for (const damage of [
@@ -3359,7 +3362,7 @@ fi
       (r.body.requests as Record<string, unknown>[] | undefined)?.[0];
     const requested = await readRequest(), list = await readRequest(person, mine), ownRow = publicRow(requested);
     const { repo_key, ...listed } = ownRow ?? {};
-    eq([requested.status, list.status, repo_key, listed], [200, 200, "github.com/" + repo, publicRow(list)],
+    eq([requested.status, list.status, repo_key, listed], [200, 200, goalHost + "/" + repo, publicRow(list)],
       "ordinary operator can reopen the same request from a durable exact link or the Work list");
     ok(ownRow && ownRow.item_id === item && ownRow.request_ref === requestRef && ownRow.repo === repo &&
       ownRow.phase === "committed" && ownRow.agreement_sha256 === outcome_id &&
@@ -3528,6 +3531,41 @@ fi
             pendingRequest?.outcome_history],
           ["rehearsal", item, requestRef, outcome_id, stages.map(s => s.environment), digest(JSON.stringify(receipt)), undefined],
           "requester sees the exact completed receipts before a signed outcome exists");
+          const operation = digest(JSON.stringify(["loki.writer.rehearsal/1", org, item, assignment_sha256, target, environment]));
+          const reviewKey = digest(JSON.stringify(["loki.writer.review/1", operation]));
+          const readProof = (key: string) => {
+            const row = requesterDb.query("select start_receipt from queue_operation_keys where digest=?").get(key) as { start_receipt: string };
+            return JSON.parse(row.start_receipt);
+          };
+          const savedMove = readProof(operation), proof = readProof(reviewKey);
+          eq([pendingRequest?.repo_key, members[0].host, proof.host, approval.review_sha256],
+            [goalHost + "/" + repo, goalHost, goalHost, digest(JSON.stringify([
+              "loki.writer.review/1", operation, savedMove.binding, goalHost, proof.steps_sha256,
+            ]))], "the signed review retains the exact GHES port even though the journal key omits it");
+          const otherEndpoint = "github.enterprise.test:9443";
+          try {
+            process.env.GH_HOST = otherEndpoint;
+            eq((await readRequest()).status, 404, "another port cannot inherit the original intake");
+          } finally { process.env.GH_HOST = goalHost; }
+          for (const [key, value] of [
+            [operation, { ...savedMove, binding: digest("different binding") }],
+            [reviewKey, { ...proof, host: otherEndpoint }],
+            [reviewKey, { ...proof, steps_sha256: digest("different original steps") }],
+            [reviewKey, null],
+          ] as const) {
+            const restoreReview = queueProbe(requesterDb);
+            try {
+              const changed = value === null
+                ? requesterDb.query("delete from queue_operation_keys where digest=?").run(key)
+                : requesterDb.query("update queue_operation_keys set start_receipt=? where digest=?").run(JSON.stringify(value), key);
+              eq(changed.changes, 1, "alter exactly one private review field or remove the proof");
+              const held = publicRow(await readRequest());
+              const prior = held?.rehearsal_delivery as { stages: { environment: string }[] } | undefined;
+              eq([held?.item_id, prior?.stages.map(s => s.environment)], [item, environment === "preview" ? undefined : ["preview"]],
+                "the requester sees only stages with their original binding, endpoint and review");
+            } finally { restoreReview(); }
+          }
+          eq(publicRow(await readRequest())?.rehearsal_delivery, deliveryEvidence, "restoring the proof reopens the original stage");
         }
         const due = (await plan("staging")).body.observation;
         eq([due?.observation, due?.next_generation, due?.expectation_sha256, due?.release_sha256, due?.observer_sha256],

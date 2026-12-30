@@ -19,7 +19,7 @@ import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
 import { imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
-import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, nowOf, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
+import { appendShip, ENVIRONMENTS, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
 import { deployProgram, historicalProgramMeasurement, hostedPayments, intakeExpectation, monitorProgram, planProgram, programMeasurement, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { repeatedName } from "../util/receipt_signer.ts";
@@ -64,12 +64,15 @@ const HELP = `loki deploy: moving a proven build to production
     Reporting a repair leaves promotion on hold until an independent window meets the target.
   loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
   loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
-  loki deploy accept --target T --environment E --by NAME --reason TEXT     Take a build that is held there, when it answers
+  loki deploy accept --target T --environment E --by NAME --reason TEXT [--expected-deploy ID]
+      Review the held build first. For GitOps, check the applied revision and serving image in the controller,
+      then include the full confirmed configuration commit in the reason.
   loki deploy secrets form|set|list|remove|run            Values a step needs, kept outside every agent session
   loki deploy database rebind --target T --environment E --id DB --commit FULL_SHA --sha256 DIGEST --by NAME
                                                           Confirm an existing local rehearsal database against a signed migration and healthy baseline
   loki deploy database create --target T --environment E --by NAME
-  loki deploy rollback --target T --environment E --by NAME --reason TEXT [--classification policy|defect|unknown]
+  loki deploy rollback --target T --environment E --by NAME --reason TEXT [--expected-deploy ID] [--classification policy|defect|unknown]
+      For accept and rollback, --expected-deploy pins the deployment ID shown by loki deploy environments.
       ${ROLLBACK_ACTION}.
       ${ROLLBACK_LIMITS}
       Classification defaults to unknown.
@@ -185,11 +188,25 @@ export function printMove(what: string, r: MoveResult): number {
 
 const short = (c: string | null): string => (c ? c.slice(0, 12) : "nothing");
 
+function gitopsHere(p: Place) {
+  const journal = readShipJournal(p.recordDir);
+  const source = journal.wellFormed && JSON.stringify(journal.lines) === JSON.stringify(p.lines) ? gitopsSource(p.repoDir) : null;
+  return gitopsReadback(p.lines, source);
+}
+
 function environmentsCmd(p: Place, a: Args): number {
   const now = standings(p.lines);
+  const gitopsIds = new Set(p.lines.filter(l => l.trusted && l.data.provider === "gitops").map(l => l.id));
+  let read: ReturnType<typeof gitopsHere> | undefined;
   const rows = p.policy.targets.flatMap((t) => t.environments.map((e) => {
     const last = now.find((s) => s.target === t.name && s.environment === e);
     const current = last?.commit ? atSetup(p.lines, t, last) : null;
+    if (last?.commit && !last.rehearsal && (t.provider === "gitops" || gitopsIds.has(last.deploy)) &&
+        !(read ??= gitopsHere(p)).current(last)) {
+      return { ...last, state: "unknown", commit: null, healthy: false, verified: false, url: null,
+        current_target: current, database_status: databaseStatus(p.lines, t, e),
+        problem: "GitOps deployment unconfirmed. Review the original checkout, deployment history and controller before another action." };
+    }
     const lost = t.provider === "rehearsal" && current !== false && last?.state !== "unknown" && !rehearsalMatches(p, { target: t.name, environment: e }, last, false);
     return { ...(last ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal", database: null }),
       ...(lost ? { state: "unknown", healthy: false, problem: REHEARSAL_CHANGED } : {}),
@@ -204,8 +221,13 @@ function environmentsCmd(p: Place, a: Args): number {
     const label = r.commit === null ? "" : r.verified ? ", VERIFIED build" : `, ${r.environment === "preview" ? UNPROVEN : "unproven build"}`;
     const state = r.current_target === false ? "historical record only, target changed or unknown" : `${r.state}${r.healthy ? ", answers" : ", not seen to answer"}`;
     const db = r.database_status ? `, database${r.database ? ` ${r.database}` : ""} (${r.database_status.replace("_", " ")})` : "";
-    if (r.problem) { out(`${r.target} ${r.environment}: last recorded ${short(r.commit)} (rehearsal)${db}. ${r.problem}`); continue; }
-    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${state}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal)" : ""}${db}${r.url ? ` ${r.url}` : ""}`);
+    if (r.problem) {
+      const where = r.rehearsal ? `last recorded ${short(r.commit)} (rehearsal)` : "unknown";
+      out(`${r.target} ${r.environment}: ${where}${db}. ${r.problem}`);
+      continue;
+    }
+    const deployment = r.commit && r.deploy ? `  deployment ${r.deploy}` : "";
+    out(`${r.target} ${r.environment}: ${short(r.commit)}${r.commit ? ` ${state}${label} since ${r.at}` : ""}${r.rehearsal ? " (rehearsal)" : ""}${db}${r.url ? ` ${r.url}` : ""}${deployment}`);
   }
   return 0;
 }
@@ -338,9 +360,9 @@ function printProgram(m: ProgramMove, reverse: boolean): void {
   printEffects(m.reconciliation);
   const at = m.moved.find((r) => r.step === m.waits);
   if (!at) return;
-  if (at.end === "held") {
-    out(`${at.step} is held and its new build is there, so the steps before it stay. When a person accepts it, run the same command again and it goes on with the rest:`);
-    out(`  loki deploy accept --dir "${at.repo_dir}" --target ${m.target} --environment ${m.environment} --by "<name>" --reason "<why>"`);
+  if (at.end === "held" && at.ship_id) {
+    out(`${at.step} is held. Check the deployment and serving build first. After acceptance, run the same program command again.`);
+    out(`  loki deploy accept --dir "${at.repo_dir}" --target ${m.target} --environment ${m.environment} --expected-deploy ${at.ship_id} --by "<name>" --reason "<why>"`);
   } else out(`Nobody knows whether the new build of ${at.step} is there, so the steps before it stay. Look at it, then run the same command again.`);
   out("To take the change back instead:");
   out(`  loki deploy program ${m.program} --rollback --target ${m.target} --environment ${m.environment} --by "<name>" --reason "<why>"${m.composite_sha256 ? " --sha256 " + m.composite_sha256 : ""}`);
@@ -540,26 +562,25 @@ const programSays = (d: Record<string, unknown>): string => {
   const count = (k: string, end?: string): number => Array.isArray(d[k]) ? d[k].filter((r) => !end || r?.end === end).length : 0;
   return `program ${String(d["program"])}: ${d["ok"] === false ? "did not finish" : d["rehearsal"] ? "rehearsal complete" : d["reverse"] ? "taken back" : "deployed"}; ${count("order")} steps, ${count("moved", "accepted")} accepted, ${count("rolled_back", "rolled back")} taken back`;
 };
-const configOid = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
-function gitopsHistorySay(l: ReadLine, moves: ReadonlySet<ReadLine>): string | null {
-  if (!l.trusted || l.data.provider !== "gitops" || l.data.rehearsal === true) return null;
-  if (l.kind === "accept" && l.data.end === "accepted" && !l.data.withdrawn && l.by) {
-    const commit = l.data.operator_reported_configuration;
-    const sources = [...moves].filter(x => x.trusted && (x.kind === "deploy" || x.kind === "rollback") &&
-      x.id === l.data.accepts && x.target === l.target && x.environment === l.environment && x.at <= l.at &&
-      x.data.provider === "gitops" && x.data.rehearsal !== true && x.data.end === "held" &&
-      x.data.configuration_attempt === undefined && x.data.configuration_commit === commit && nowOf(x)?.commit === l.commit &&
-      typeof x.data.target_sha256 === "string" && x.data.target_sha256 === l.data.target_sha256);
-    if (sources.length === 1 && configOid(commit) && typeof l.data.reason === "string" && l.data.reason.match(/[0-9a-f]+/gi)?.includes(commit))
-      return `operator reported applied configuration ${commit} and confirmed the serving image, without independent controller confirmation`;
+function gitopsHistorySay(l: ReadLine, read: ReturnType<typeof gitopsReadback>) {
+  if (l.data.provider !== "gitops" || l.data.rehearsal === true ||
+      (l.kind !== "deploy" && l.kind !== "rollback" && l.kind !== "accept")) return null;
+  if (!read.matches(l)) return { say: "GitOps record source unconfirmed for this checkout", matched: false };
+  if (l.kind === "accept") {
+    if (l.data.end === "started")
+      return { say: "GitOps acceptance unfinished. Reconcile pending migration reversals before taking further action.", matched: false };
+    if (l.data.end === "held")
+      return { say: "GitOps acceptance remains held. Review the database and application health.", matched: true };
+    const commit = read.confirmation(l);
+    if (commit) return { say: `operator reported applied configuration ${commit} and confirmed the serving image, without independent controller confirmation`, matched: true };
+    return { say: "GitOps operator confirmation unconfirmed", matched: false };
   }
-  if (l.kind !== "deploy" && l.kind !== "rollback") return null;
-  const { configuration_commit: commit, configuration_attempt: attempt } = l.data;
-  if (commit === undefined && configOid(attempt))
-    return `GitOps push unconfirmed, attempted configuration commit ${attempt}. Check the Git branch, controller revision and serving image`;
-  if (l.data.end !== "started" && attempt === undefined && configOid(commit))
-    return `GitOps configuration commit ${commit} confirmed in Git. Applied configuration and serving image are unconfirmed by this move`;
-  return "GitOps configuration revision unconfirmed";
+  const result = read.evidence(l);
+  if (result?.state === "attempted")
+    return { say: `GitOps push unconfirmed, attempted configuration commit ${result.commit}. Check the Git branch, controller revision and serving image`, matched: true };
+  if (result?.state === "confirmed")
+    return { say: `GitOps configuration commit ${result.commit} confirmed in Git. Applied configuration and serving image are unconfirmed by this move`, matched: true };
+  return { say: "GitOps configuration revision unconfirmed", matched: false };
 }
 
 function historyCmd(p: Place, a: Args): number {
@@ -571,6 +592,7 @@ function historyCmd(p: Place, a: Args): number {
     out(JSON.stringify(lines));
     return 0;
   }
+  const read = lines.some(l => l.data.provider === "gitops") ? gitopsHere(p) : null;
   if (!lines.length) out("Nothing has been deployed through Loki here.");
   for (const l of lines) {
     if (l.kind === "program_check") {
@@ -579,8 +601,10 @@ function historyCmd(p: Place, a: Args): number {
       continue;
     }
     const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; unseen?: boolean; data?: { note?: string } } | null; data_back?: { note?: string }; reason?: string; class?: string; link?: string; id?: string; finding?: { plain?: string }; withdrawn?: boolean };
-    const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? `the files went back to ${short(d.rolled_back.to ?? null)}` : d.end === "rolled back" && d.rolled_back.to ? `went back to ${short(d.rolled_back.to)}` : "rollback incomplete. Check the running build"}. ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, l.kind === "rollback" ? `classification: ${l.data["classification"] ?? "unknown"}` : null, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
-    const detail = [said, gitopsHistorySay(l, moves)].filter(Boolean).join("; ");
+    const gitops = read && gitopsHistorySay(l, read);
+    const said = gitops ? "" : [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? `the files went back to ${short(d.rolled_back.to ?? null)}` : d.end === "rolled back" && d.rolled_back.to ? `went back to ${short(d.rolled_back.to)}` : "rollback incomplete. Check the running build"}. ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, l.kind === "rollback" ? `classification: ${l.data["classification"] ?? "unknown"}` : null, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
+    const dataNote = gitops?.matched ? d.data_back?.note ?? d.rolled_back?.data?.note ?? d.data?.note : undefined;
+    const detail = gitops ? [gitops.matched && l.id, gitops.say, dataNote && `data: ${dataNote}`].filter(Boolean).join("; ") : said;
     out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${detail ? `  ${detail}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
   }
   return 0;
@@ -838,9 +862,9 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
   if (!rebind && a.has("--sha256") && verb !== "yes" && verb !== "watch" && verb !== "program") return usage("--sha256 is only valid for a target, program or job approval");
   if (a.has("--deploy") && verb !== "incident") return usage("--deploy is only valid for incident");
   const expectedDeploy = a.get("--expected-deploy") ?? undefined;
-  if (a.has("--expected-deploy") && (verb !== "accept" || a.all("--expected-deploy").length !== 1 ||
+  if (a.has("--expected-deploy") && ((verb !== "accept" && verb !== "rollback") || a.all("--expected-deploy").length !== 1 ||
       !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(expectedDeploy ?? "")))
-    return usage("The expected deployment must identify one original deploy to accept.");
+    return usage("The expected deployment must identify one original deployment to accept or roll back.");
   if (a.has("--classification") && verb !== "rollback") return usage("--classification is only valid for rollback");
   if (!verb || (a.has("--help") && verb !== "secrets") || (a.has("--plan") && a.has("-h"))) {
     out(HELP);
@@ -882,7 +906,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
         const where = environment(a.get("--environment"));
         const classification = a.get("--classification") ?? "unknown";
         if (classification !== "policy" && classification !== "defect" && classification !== "unknown") throw new Usage("--classification must be policy, defect or unknown");
-        return printMove(`rollback of ${where}`, await rollBack(p, { target: need(a.get("--target"), "--target"), environment: where, by: person(a, env), classification, reason: redactSecrets(need(a.get("--reason"), "--reason")).slice(0, 300) }));
+        return printMove(`rollback of ${where}`, await rollBack(p, { target: need(a.get("--target"), "--target"), environment: where, by: person(a, env), classification, ...(expectedDeploy ? { expectedDeploy } : {}), reason: redactSecrets(need(a.get("--reason"), "--reason")).slice(0, 300) }));
       }
       case "database": {
         byPerson(env);

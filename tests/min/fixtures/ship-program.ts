@@ -597,7 +597,9 @@ await leg("P9 stand-in pass: a held step leaves the steps before it in place; af
   eq(onNow(m), [lib.heads[0], a.heads[0], b.before], "the held caller stands on the new library");
   eq(ledger.stepsNow(programLines(m).at(-1), [m.home, a.dir, b.dir].map((d) => ledger.readShip(envs.placeOf(d).recordDir))), { ".": "live", "caller-a": "held" }, "what the places hold now");
   const o = await said(() => runDeployCli(["program", m.program, "--target", "web", "--environment", "preview", "--by", "Dana", "--dir", m.home]));
-  yes(o.out.includes(`loki deploy accept --dir "${a.dir}"`) && o.out.includes(`loki deploy program ${m.program} --rollback`), `what to do next: ${o.out}`);
+  const held = ledger.standings(envs.placeOf(a.dir).lines).find((s: { target: string; environment: string }) => s.target === "web" && s.environment === "preview");
+  yes(held?.state === "held" && o.out.includes(`loki deploy accept --dir "${a.dir}"`) && o.out.includes(`--expected-deploy ${held.deploy}`) &&
+    o.out.includes(`loki deploy program ${m.program} --rollback`), `what to do next: ${o.out}`);
   recovering = true;
   eq((await envs.acceptHeld(envs.placeOf(a.dir), { target: "web", environment: "preview", by: "Dana", reason: "seen by hand" })).end, "accepted", "the yes");
   const moves = (d: string): number => ledger.settled(ledger.readShip(envs.placeOf(d).recordDir)).filter((l: { kind: string }) => l.kind === "deploy").length, was = [moves(m.home), moves(a.dir)];
@@ -3577,18 +3579,60 @@ await leg("GitOps history separates push attempts, confirmed Git commits and ope
   mkdirSync(dir);
   git(dir, "init");
   git(dir, "commit", "--allow-empty", "-m", "history fixture");
+  mkdirSync(join(dir, ".loki"), { recursive: true });
+  writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [
+    { name: "web", provider: "gitops", environments: ["staging"], gitops: { repo: "private-config.git",
+      path: "app/{environment}", namespace: "app-{environment}", image: "registry.test/app:{commit}", port: 80 } },
+  ] } }));
   const build = git(dir, "rev-parse", "HEAD"), root = envs.placeOf(dir).recordDir;
-  const attempted = "a".repeat(40), confirmed = "b".repeat(40), superseded = "c".repeat(40), setup = "d".repeat(64);
+  const attempted = "a".repeat(40), confirmed = "b".repeat(40), superseded = "c".repeat(40), setup = envs.yesTo(envs.placeOf(dir).policy.targets[0]).setup;
   const at = "2026-12-22T10:00:00.000Z", target = "web", environment = "staging" as const;
   const attempt = "ship-20261222T100000Z-aaaabb", move = "ship-20261222T100000Z-aaaacc";
   const common = { at, target, environment, commit: build, by: "Dana" };
-  const provider = { provider: "gitops", target_sha256: setup };
+  const source = ledger.gitopsSource(dir);
+  yes(source, "a physical checkout without a configured origin can be pinned");
+  const provider = { provider: "gitops", target_sha256: setup, gitops_source_sha256: source };
   ledger.appendShip(root, { ...common, id: attempt, kind: "deploy", data: { ...provider, end: "started", configuration_attempt: attempted } });
   ledger.appendShip(root, { ...common, id: move, kind: "deploy", data: { ...provider, end: "started", configuration_attempt: superseded } });
   ledger.appendShip(root, { ...common, id: move, kind: "deploy", data: { ...provider, end: "held", configuration_commit: confirmed,
     now: { commit: build, state: "held", healthy: false, url: null }, checks: {} } });
+  const environments = async (state: "held" | "live" | "unknown", why: string) => {
+    const flags = ["environments", "--dir", dir];
+    const machine = await said(() => runDeployCli([...flags, "--json"]));
+    const row = JSON.parse(machine.out).targets.find((v: { target: string; environment: string }) => v.target === target && v.environment === environment);
+    eq([machine.code, row?.state, row?.commit, row?.healthy, row?.deploy],
+      [0, state, state === "unknown" ? null : build, state === "live", move], why);
+    const text = await said(() => runDeployCli(flags));
+    yes(text.code === 0 && (state === "unknown"
+      ? text.out.includes("GitOps deployment unconfirmed") && !text.out.includes(build.slice(0, 12))
+      : text.out.includes("deployment " + move) && text.out.includes(state)), why + " in the operator view");
+  };
+  await environments("held", "a confirmed push awaits controller review");
+  const file = ledger.shipFile(root), held = readFileSync(file);
+  for (const action of ["accept", "rollback"]) {
+    const denied = await said(() => runDeployCli([action, "--dir", dir, "--target", target, "--environment", environment,
+      "--expected-deploy", attempt, "--by", "Dana", "--reason", "Reviewed " + confirmed]));
+    yes(denied.code === 1 && denied.err.includes("changed since") && readFileSync(file).equals(held),
+      action + " refuses the earlier deployment ID without reserving a move");
+  }
+  const duplicateLast = (bytes: Buffer) => {
+    const end = bytes.toString("utf8").trimEnd().split("\n").at(-1)!;
+    writeFileSync(file, Buffer.concat([bytes, Buffer.from(end + "\n")]));
+  };
+  try {
+    duplicateLast(held);
+    await environments("unknown", "duplicate signed deployments cannot establish a hold to accept");
+    writeFileSync(file, held);
+    ledger.appendShip(root, { ...common, id: "ship-20261222T100000Z-aaaaff", kind: "accept", data: { ...provider,
+      end: "started", accepts: move, operator_reported_configuration: confirmed,
+      now: { commit: build, state: "held", healthy: false, url: null } } });
+    await environments("unknown", "interrupted acceptance needs reconciliation");
+    const pending = await said(() => runDeployCli(["history", "--dir", dir]));
+    yes(pending.code === 0 && pending.out.includes("acceptance unfinished"), "show the unfinished acceptance in history");
+  } finally { writeFileSync(file, held); }
   ledger.appendShip(root, { ...common, id: "ship-20261222T100000Z-aaaadd", kind: "accept", data: { ...provider, end: "accepted",
-    accepts: move, operator_reported_configuration: confirmed, reason: `Checked ${confirmed} in the controller` } });
+    accepts: move, operator_reported_configuration: confirmed, reason: `Checked ${confirmed} in the controller`,
+    now: { commit: build, state: "live", healthy: true, url: null } } });
   const args = ["history", "--dir", dir];
   const human = await said(() => runDeployCli(args));
   yes(human.code === 0 && human.out.includes(`GitOps push unconfirmed, attempted configuration commit ${attempted}`) &&
@@ -3597,6 +3641,38 @@ await leg("GitOps history separates push attempts, confirmed Git commits and ope
     !human.out.includes(superseded), "history distinguishes the exact attempt, completed move and operator report");
   const machine = await said(() => runDeployCli([...args, "--json"]));
   eq(JSON.parse(machine.out), ledger.settled(ledger.readShip(root)), "human output leaves the JSON journal view intact");
+  const signed = readFileSync(ledger.shipFile(root));
+  await environments("live", "one matching operator report confirms the original deployment");
+  try {
+    duplicateLast(signed);
+    await environments("unknown", "a repeated signed acceptance is ambiguous");
+    writeFileSync(file, signed);
+    ledger.appendShip(root, { ...common, id: "ship-20261222T100000Z-aaaaee", kind: "accept", data: { ...provider, end: "accepted",
+      accepts: move, operator_reported_configuration: confirmed, reason: "Reviewed " + confirmed,
+      now: { commit: build, state: "live", healthy: true, url: null } } });
+    await environments("unknown", "two distinct operator confirmations cannot establish current ownership");
+    writeFileSync(file, Buffer.concat([signed, Buffer.from('{"id":')]));
+    await environments("unknown", "a truncated journal cannot prove the latest move");
+  } finally { writeFileSync(file, signed); }
+  const conflict = "https://other.example.test:9443/private/source.git", local = "file://" + join(T, "private-origin");
+  for (const [name, urls] of [
+    ["changed hosted origin", ["https://forge.example.test:8443/private/source.git"]],
+    ["multiple configured origins", ["https://forge.example.test:8443/private/source.git", conflict]],
+    ["configured local-file origin", [local]],
+  ] as const) {
+    for (const url of urls) git(dir, "config", "--add", "remote.origin.url", url);
+    try {
+      const here = envs.placeOf(dir).recordDir;
+      if (here !== root) writeFileSync(ledger.shipFile(here), signed);
+      await environments("unknown", name + " cannot retain the live environment");
+      const unconfirmed = await said(() => runDeployCli(args));
+      yes(unconfirmed.code === 0 && unconfirmed.out.includes("GitOps record source unconfirmed") &&
+        ![attempted, confirmed, conflict, local, "private/source", "checked"].some(s => unconfirmed.out.toLowerCase().includes(s.toLowerCase())),
+        name + " cannot disclose the original GitOps configuration, reason or origin");
+      const raw = await said(() => runDeployCli([...args, "--json"]));
+      eq(raw.out, machine.out, name + " does not change signed raw JSON history");
+    } finally { git(dir, "config", "--unset-all", "remote.origin.url"); }
+  }
 });
 
 good.stop(true);

@@ -1131,6 +1131,99 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
   }
 });
 
+await leg("Ship decisions pin the displayed move and confirm the action-specific signed link", async () => {
+  const { appendShip } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const dir = join(T, "ship-decision-pins"), shim = join(dir, "loki"), marker = join(dir, "invoked");
+  const repo = "github.com/ship-pin/app", journal = RR.recordDir(repo), policy = join(dir, ".loki", "policies.json");
+  mkdirSync(join(dir, ".loki"), { recursive: true });
+  git(dir, "init", "-q");
+  git(dir, "remote", "add", "origin", "https://github.com/ship-pin/app.git");
+  const keep = process.env.LOKI_RECEIPT_SIGNING_KEY;
+  process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));
+  const t = createApp({ dbPath: join(dir, "control.db"), repoDir: dir, loopbackOnly: true, startBin: shim, ghImpl: ghStub });
+  const earlier = "ship-20261221T090000Z-aaaaaa", current = "ship-20261221T090001Z-bbbbbb";
+  const commit = "a".repeat(40), reason = "Reviewed the original deployment.";
+  const callMove = (kind: "accept" | "rollback", fields: object) => post(t, "/v1/ship/" + kind,
+    { body: { repo, target: "web", environment: "staging", reason, ...fields } });
+  const setProvider = (provider: string) => writeFileSync(policy, JSON.stringify({ production: {
+    targets: [{ name: "web", provider, environments: ["staging"], url: { staging: "http://127.0.0.1:4300" }, health_path: "/health",
+      ...(provider === "gitops" ? { gitops: { repo: join(dir, "unused.git"), path: "web/{environment}",
+        image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}" } } : {}) }],
+  } }));
+  try {
+    mkdirSync(journal, { recursive: true });
+    const target_sha256 = "c".repeat(64);
+    const seed = (id: string, environment: "preview" | "staging") => appendShip(journal, { id, kind: "deploy",
+      at: ts(), target: "web", environment, commit, by: null, data: { end: "held",
+        provider: "rehearsal", rehearsal: true, target_sha256, now: { state: "held", commit, healthy: true, url: null } } });
+    seed(earlier, "staging");
+    seed(current, "staging");
+    const other = "ship-20261221T090002Z-cccccc";
+    seed(other, "preview");
+    setProvider("gitops");
+    for (const [kind, fields, code] of [
+      ["accept", { expected_deploy: earlier }, "move_changed"],
+      ["rollback", { expected_deploy: other }, "move_changed"],
+      ["accept", { expected_deploy: current }, "gitops_changed"],
+      ["accept", { expected_deploy: current, gitops_move: earlier }, "gitops_changed"],
+    ] as const) {
+      const refused = await callMove(kind, fields);
+      eq([refused.status, refused.json.code], [409, code], "equivalent commits and another destination cannot replace an exact move");
+    }
+    setProvider("rehearsal");
+    const before = readFileSync(join(journal, "ship.jsonl"));
+    const child = join(dir, "ship-result.ts");
+    const quote = (s: string) => "'" + s.replaceAll("'", "'\"'\"'") + "'";
+    writeFileSync(shim, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(child)} "$@"\n`, { mode: 0o700 });
+    const destinationCommit = "b".repeat(40);
+    for (const [n, variant, status] of [[3, "journal-link", 409], [4, "missing-statement", 409],
+      [5, "statement-link", 409], [6, "exact", 200]] as const) {
+      const result = `ship-20261221T09000${n}Z-dddddd`;
+      const link = variant === "journal-link" ? "accepts" : "rolled_back_deploy";
+      const statementLink = variant === "statement-link" ? earlier : current;
+      writeFileSync(child, `
+import { writeFileSync } from "node:fs";
+import { appendShip, writeStatement } from ${JSON.stringify(join(ROOT, "loki-ts/src/ship/ledger.ts"))};
+const args = process.argv.slice(2);
+if (args[0] !== "deploy" || args[1] !== "rollback" || args[args.indexOf("--expected-deploy") + 1] !== ${JSON.stringify(current)}) process.exit(7);
+writeFileSync(${JSON.stringify(marker)}, "rollback");
+const row = appendShip(${JSON.stringify(journal)}, {
+  id: ${JSON.stringify(result)}, kind: "rollback", at: new Date().toISOString(), target: "web",
+  environment: "staging", commit: ${JSON.stringify(commit)}, by: args[args.indexOf("--by") + 1],
+  data: { end: "rolled back", reason: ${JSON.stringify(reason)}, statement: "deploys/${result}.json",
+    provider: "rehearsal", rehearsal: true, target_sha256: ${JSON.stringify(target_sha256)},
+    now: { commit: ${JSON.stringify(destinationCommit)}, state: "live", healthy: true, url: null },
+    rolled_back: { ok: true, to: ${JSON.stringify(destinationCommit)} },
+    ${link}: ${JSON.stringify(current)} },
+});
+const statement = ${JSON.stringify(variant)} === "missing-statement"
+  ? ${JSON.stringify(join(journal, "deploys", result + ".json"))}
+  : writeStatement(${JSON.stringify(journal)}, row.id, {
+  id: row.id, kind: row.kind, target: row.target, destination: row.environment, head_sha: row.commit,
+  asked_by: row.by, reason: row.data.reason, provider: row.data.provider, rehearsal: row.data.rehearsal,
+  target_sha256: row.data.target_sha256, recorded_at: row.at, started_at: row.at, finished_at: row.at,
+  exit_code: 0, rollback_exit: 0, rollback: { ok: true, commit: ${JSON.stringify(destinationCommit)}, code: { ok: true } },
+  rolled_back_deploy: ${JSON.stringify(statementLink)},
+});
+console.log("statement: " + statement);
+`);
+      const response = await callMove("rollback", { expected_deploy: current });
+      eq([response.status, response.json.code, readFileSync(marker, "utf8")],
+        [status, status === 200 ? undefined : "outcome_unknown", "rollback"], `require the original rollback link in both signed records: ${variant}`);
+      writeFileSync(join(journal, "ship.jsonl"), before);
+    }
+    rmSync(marker);
+    seed(current, "staging");
+    const duplicate = await callMove("rollback", { expected_deploy: current });
+    eq([duplicate.status, duplicate.json.code, existsSync(marker)],
+      [409, "move_changed", false], "two signed endings cannot confirm the selected move");
+  } finally {
+    t.close();
+    if (keep === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY; else process.env.LOKI_RECEIPT_SIGNING_KEY = keep;
+    rmSync(journal, { recursive: true, force: true });
+  }
+});
+
 await leg("SIGHT See it: a signed app proof gives its lines, no path of this computer and no file outside its own pictures; one of another run gives none", async () => {
   const t = mkHub(), L = join(T, "local-sight"), runDir = join(L, ".loki", "runs", "sight-run"); mkdirSync(join(runDir, "app-proof"), { recursive: true });
   process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }));

@@ -1918,13 +1918,32 @@ original application checkout. Replace `web` with your target name.
 |---|---|
 | Push unconfirmed | Keep the move on hold. Compare the attempted commit with the configuration branch and the controller's history before requesting another move. |
 | Configuration confirmed in Git | In Argo CD or Flux, check the applied configuration commit and the image serving traffic. Check the agreed customer result too. |
-| Operator confirmation | Read the operator and time. This records a person's observation. Independent customer measurements have their own evidence. |
+| Operator confirmation | Read the operator and time. The signed report records what the operator says they saw. Verify applied configuration and the serving image independently if you need current controller evidence. Customer measurements have their own signed evidence. |
 
-For a held, confirmed change, include the full configuration commit in the
-acceptance reason. The Hub checks the exact move again when accepting. A healthy
-endpoint alone cannot tell you which image is serving. A changed checkout or
-origin, including a different port, requires a new review. Older moves without
-this evidence need a fresh recording of the same build before acceptance.
+For a held, confirmed change, review the exact move ID, target and environment
+in Live. Include the full configuration commit in the acceptance reason.
+**Accept this build** and **Take back** send the displayed move ID. From the
+original checkout, find its full `ship-…` ID with
+`loki deploy history --target web --json`. Pass the held move ID to acceptance
+and the move currently recorded for the destination to rollback.
+
+```bash
+loki deploy accept --target web --environment staging --expected-deploy "$MOVE_ID" --by Dana --reason "Confirmed applied configuration $CONFIG_COMMIT and its serving image"
+loki deploy rollback --target web --environment staging --expected-deploy "$MOVE_ID" --by Dana --reason "Restoring the previous reviewed build"
+```
+
+A healthy endpoint alone cannot tell you which image is serving. A changed
+checkout or origin, including a different port, requires a new review. Older
+moves without the original source evidence need a fresh recording of the same
+build before acceptance.
+
+If a Live decision returns without a confirmed outcome, the browser holds both
+actions for that sign-in and move, including after a reload in the same tab.
+Choose **Refresh original decision evidence** to read history again. A still-held
+move does not resolve the previous decision. Keep the original move reference
+and inspect its signed outcome before acting from another tab or the CLI. When
+Web Crypto or session storage is unavailable, open the owner's local Hub in a
+browser context that supports both, then review any outstanding decision.
 
 Loki records each intended push against one move. It checks authority again
 after preparing the files and before a retry on a new branch tip. The read and
@@ -1940,6 +1959,12 @@ review, retry the same revision or request an authorized rollback. A retry witho
 schema changes retains the first attempt's unresolved migration. Confirm the earlier revision
 is serving traffic and verify the customer outcome before accepting that rollback. Acceptance
 can reverse the migration. Check recent writes and backups first.
+
+If acceptance was interrupted during reversal, preserve the original acceptance
+and database records. Loki holds later changes until a matching signed terminal
+outcome is present. Compare the database and the original journal before
+requesting any new effect. An unanswered request or a held environment cannot
+establish that reversal had no effect.
 
 A preview on the Hub shows the revision its local launcher reported. The link is
 available only while the report is fresh and matches the Hub's latest recorded

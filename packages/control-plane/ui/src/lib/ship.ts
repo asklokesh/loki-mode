@@ -25,7 +25,7 @@ export function deliveryLine(c: DeliveryChangeView): string {
   return c.say;
 }
 
-export interface DecideBody { repo: string; target: string; environment: string; reason: string; /** production rollback only: the environment's name, typed */ confirm?: string; gitops_move?: string }
+export interface DecideBody { repo: string; target: string; environment: string; reason: string; /** production rollback only: the environment's name, typed */ confirm?: string; gitops_move?: string; expected_deploy?: string }
 export interface UndoPlanOf { files: number | null; lines: string[]; can_apply: boolean; why_not: string | null; command: string }
 
 export const acceptDeploy = (b: DecideBody): Promise<{ ok: true; say: string }> => sendJson("POST", "/v1/ship/accept", b);
