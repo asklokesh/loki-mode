@@ -4123,8 +4123,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             posted = route.request().postDataJSON();
             submissions++;
             await route.fulfill({ status: 409, json: submissions === 1 ?
-              { error: "Refresh the original GitOps move.", code: "move_changed" } :
-              { error: "The signed result could not be confirmed.", code: "outcome_unknown" } });
+              { error: "Refresh the original GitOps move.", code: "move_changed" } : submissions === 2 ?
+              { error: "The reversal stopped before writing.", code: "migration_not_attempted" } :
+              { error: "The migration reversal is unconfirmed.", code: "migration_unconfirmed" } });
           });
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
           const place = p.getByTestId("place").filter({ has: p.getByRole("heading", { name: "Staging", exact: true }) });
@@ -4176,8 +4177,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(posted, { repo, target, environment, expected_deploy: final,
             reason: `Checked applied configuration ${confirmed} and the serving image`, gitops_move: final }, "the owner action carries the exact original move");
           await submit.press("Enter");
+          await place.getByText("The reversal stopped before writing.", { exact: true }).waitFor();
+          await submit.press("Enter");
           const hold = place.getByText("The previous decision is unconfirmed.", { exact: false });
           await hold.waitFor();
+          await place.getByText("Ask the database operator to review the original database", { exact: false }).waitFor();
           eq(await hold.evaluate(el => el === document.activeElement), true, "the uncertain result receives keyboard focus");
           const refreshEvidence = place.getByRole("button", { name: "Refresh original decision evidence" });
           await refreshEvidence.press("Enter");
@@ -4185,7 +4189,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.reload();
           await hold.waitFor();
           eq([await accept.count(), await place.getByRole("button", { name: "Take back", exact: true }).count(), submissions],
-            [0, 0, 2], "readback and reload keep the original hold without replay or another action");
+            [0, 0, 3], "readback and reload keep the original hold without replay or another action");
           const fields = await p.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith("loki.deploy-decision.v1.")));
           eq(fields.length, 1, "exactly one pending decision is retained");
           eq([/^loki\.deploy-decision\.v1\.[a-f0-9]{64}$/.test(fields[0]![0]), fields[0]![1]], [true, "pending"],
@@ -4204,7 +4208,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             await place.getByText("Controller state is unconfirmed.", { exact: false }).first().waitFor();
             eq([await place.getByTestId("deploy-mark").getAttribute("data-mark"), await accept.count(),
               await place.getByText("had a VERIFIED receipt", { exact: false }).count(), submissions],
-              ["Unknown", 0, 0, 2], "operator report stays distinct from controller observation and cannot resend a request");
+              ["Unknown", 0, 0, 3], "operator report stays distinct from controller observation and cannot resend a request");
             await link.press("Enter");
             await p.getByRole("region", { name: "Selected history record" }).getByText("Operator report", { exact: true }).waitFor();
             await p.goBack();
@@ -4222,7 +4226,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.clock.fastForward(301_000);
           await place.getByText("Controller state is unconfirmed.", { exact: false }).first().waitFor();
           eq([await place.getByTestId("deploy-mark").getAttribute("data-mark"), await accept.count(), submissions],
-            ["Unknown", 0, 2], "the open panel drops expired evidence without sending a decision");
+            ["Unknown", 0, 3], "the open panel drops expired evidence without sending a decision");
           await hold.waitFor();
           report = null;
           replaced = true;
@@ -4233,7 +4237,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           for (const link of [reviewUrl(final), reviewUrl(replacement) + "&expected_deploy=" + replacement]) {
             await p.goto(link);
             await p.getByText("Deployment review unavailable", { exact: true }).waitFor();
-            eq([await door.count(), await accept.count(), submissions], [0, 0, 2], "a stale or ambiguous link cannot act on the replacement");
+            eq([await door.count(), await accept.count(), submissions], [0, 0, 3], "a stale or ambiguous link cannot act on the replacement");
           }
           await p.goto(reviewUrl(replacement));
           await door.getByRole("button", { name: "Take back staging" }).press("Enter");
@@ -4272,6 +4276,44 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await uncertain.waitFor();
           eq([incomplete, await door.getByRole("button", { name: "Take back staging" }).count()], [1, 0],
             "an incomplete success reply preserves the scoped hold without a second dispatch");
+        } finally { await p.close(); }
+      });
+      await leg("Live exposes only the current migration reversal and holds deployment controls", async () => {
+        const p = await b.newPage();
+        const repo = "github.com/acme/migrations", target = "web", environment = "staging";
+        const deployment = "ship-20261221T090001Z-aaaabb", acceptance = "ship-20261221T090002Z-aaaacc";
+        const migration = "ship-20261221T090000Z-aaaaaa", at = "2026-12-21T09:00:00.000Z", commit = "a".repeat(40);
+        let unchanged = false, safe = false, direct = false;
+        try {
+          await p.route("**/v1/ship/history", route => route.fulfill({ json: { can_decide: true, repos: [{
+            repo, history: [{ id: deployment, target, environment, commit, at, kind: "rollback", trusted: true, data: { end: "held" } }],
+            environments: [{ target, environment, deploy: deployment, state: "held", commit, at, rehearsal: direct,
+              ...(safe ? { reversal_blocked_before_write: true } :
+                { pending_reversal: { deployment: unchanged ? migration : deployment, acceptance: direct ? null : acceptance, migration } }) }],
+          }] } }));
+          await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
+          const warning = p.getByRole("region", { name: "Unconfirmed migration reversal" });
+          await warning.getByRole("status").waitFor();
+          await warning.getByText(acceptance, { exact: true }).waitFor();
+          await warning.getByText(migration, { exact: true }).waitFor();
+          eq(await p.getByRole("button", { name: /Accept this build|Take back/ }).count(), 0, "the original uncertain reversal has no generic decision controls");
+          unchanged = true;
+          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await warning.getByRole("status").waitFor();
+          eq(await warning.getByText(acceptance, { exact: true }).count(), 0, "a mismatched move cannot expose another acceptance");
+          unchanged = false;
+          direct = true;
+          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await warning.getByText("loki deploy reconcile-data", { exact: true }).waitFor();
+          await warning.getByText(migration, { exact: true }).waitFor();
+          eq([await warning.getByText(acceptance, { exact: true }).count(),
+            await p.getByRole("button", { name: /Accept this build|Take back/ }).count()], [0, 0],
+            "a direct SQLite rehearsal names the two original IDs and offers no write");
+          direct = false;
+          safe = true;
+          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await p.getByText("The pending reversal stopped before that step wrote data.", { exact: false }).waitFor();
+          eq(await warning.count(), 0, "a confirmed pre-write refusal stays distinct from an uncertain reversal");
         } finally { await p.close(); }
       });
       await leg("A pinned rollback acknowledgment survives refreshed deployment history", async () => {

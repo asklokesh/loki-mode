@@ -240,6 +240,7 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
   const [kind, setKind] = useState<"accept" | "rollback" | null>(null);
   const [reason, setReason] = useState("");
   const [typed, setTyped] = useState("");
+  const [migrationIssue, setMigrationIssue] = useState<string | null>(null);
   const heldHeading = useRef<HTMLParagraphElement>(null), submitted = useRef(false);
   const { busy, said, act } = useAct(onDone), phone = usePhone();
   useEffect(() => {
@@ -285,9 +286,15 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
         release();
         return receipt.say;
       } catch (e) {
-        if (e instanceof HttpError && ((e.status === 409 && ["gitops_changed", "move_changed", "repo_ambiguous"].includes(e.code ?? "")) ||
+        const migrationHeld = e instanceof HttpError && e.status === 409 && e.code === "migration_unconfirmed";
+        const beforeWrite = e instanceof HttpError && e.status === 409 && e.code === "migration_not_attempted";
+        if (e instanceof HttpError && (beforeWrite || (e.status === 409 && ["gitops_changed", "move_changed", "repo_ambiguous"].includes(e.code ?? "")) ||
             [400, 401, 403, 404].includes(e.status))) release();
         else { setKind(null); setReason(""); setTyped(""); }
+        if ((migrationHeld || beforeWrite) && sameScope() && mountedIdentity.current === identity) {
+          if (migrationHeld) setMigrationIssue("Ask the database operator to review the original database and signed reversal records before taking another action.");
+          onDone();
+        }
         throw e;
       }
     }).then((ok) => { if (ok) { setKind(null); setReason(""); setTyped(""); } });
@@ -296,7 +303,7 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
   if (fence.state === "held") return <div className="lk-sect">
     <p role="status" ref={heldHeading} tabIndex={-1}>The previous decision is unconfirmed. A held deployment record alone cannot tell whether the action changed the environment or its data.</p>
     <Button small onClick={onDone}>Refresh original decision evidence</Button>
-    <p>Review the original move and any recorded data changes before taking another action.</p>
+    <p>{migrationIssue ?? "Review the original move and any recorded data changes before taking another action."}</p>
   </div>;
   if (fence.state !== "ready") return <p role="status">{fence.state === "reading"
     ? "Checking for a previous decision."
@@ -486,6 +493,10 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
   const isGitOps = c.now?.gitops || moves.some(l => l.gitops !== undefined || l.data.provider === "gitops");
   const report = c.report;
   const observation = c.now && controllerFresh(c.now) ? c.now : undefined;
+  const reversal = c.now?.pending_reversal;
+  const pinnedReversal = reversal && c.now?.state === "held" && reversal.deployment === c.now.deploy &&
+    [reversal.deployment, reversal.migration].every(id => typeof id === "string" && deploymentId.test(id)) &&
+    (reversal.acceptance === null || (typeof reversal.acceptance === "string" && deploymentId.test(reversal.acceptance)));
   const requiresController = c.now?.controller_required === true && isGitOps;
   const interrupted = lines.some(l => l.kind === "accept" && l.data.accepts === c.now?.deploy && l.data.end === "started");
   const decision = gitops?.state === "confirmed" && !gitops.reported && !interrupted && original?.data.end === "held" && configOid(gitops.build) && gitops.build === c.now?.commit
@@ -503,6 +514,20 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
       {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
         <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
+      {reversal ? <section className="lk-field" aria-label="Unconfirmed migration reversal">
+        <p role="status">The migration reversal is unconfirmed. Ask the database operator to review the original database and signed records before another decision.</p>
+        {pinnedReversal ? <dl className="lk-long">
+          <dt>Held rollback</dt><dd><code>{reversal.deployment}</code> <CopyButton small text={reversal.deployment} what="held rollback ID" /></dd>
+          {reversal.acceptance !== null ? <><dt>Acceptance</dt><dd><code>{reversal.acceptance}</code> <CopyButton small text={reversal.acceptance} what="acceptance ID" /></dd></> : null}
+          <dt>Migration deployment</dt><dd><code>{reversal.migration}</code> <CopyButton small text={reversal.migration} what="migration deployment ID" /></dd>
+        </dl> : null}
+        {pinnedReversal && reversal.acceptance === null && c.now?.rehearsal ? <p>
+          The database operator can review a local SQLite rehearsal with its original pinned proof using <code>loki deploy reconcile-data</code>.
+          Other providers stay held for operator reconciliation.
+        </p> : null}
+        {!historical ? <Button small onClick={onDecided}>Refresh reversal evidence</Button> : null}
+      </section> : c.now?.reversal_blocked_before_write === true ?
+        <p role="status">The pending reversal stopped before that step wrote data. Review the original deployment and current authority before deciding again.</p> : null}
       {isGitOps ? <>
         <GitOpsFacts fact={gitops?.state === "confirmed" && !report
           ? { state: "confirmed", commit: gitops.commit } : gitops ?? { state: "unconfirmed" }} observation={observation} />
@@ -522,7 +547,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
         {original?.data.data?.note ? <p className="lk-f2">Data: {ended(original.data.data.note)}</p> : null}
       </> : c.now && <Recovery now={c.now} lines={lines} />}
       {current && paymentScope(a.repo.repo, current) ? <p><a className="lk-link" href={paymentHistoryHref(a.repo.repo, current)}>Payment incidents for this deployment</a></p> : null}
-      {c.mark === "Held" || (canDecide && c.mark !== "Live" && fence.state === "held") ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision, fence.key])} repo={a.repo.repo}
+      {!reversal && (c.mark === "Held" || (canDecide && c.mark !== "Live" && fence.state === "held")) ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision, fence.key])} repo={a.repo.repo}
         target={a.name} environment={env} move={c.now?.deploy} onDone={onDecided} onReceipt={onReceipt} gitops={decision} fence={fence}
         controller={requiresController ? c.now : undefined} />
         : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm">Ask the Hub owner to review the original deployment in Live.</p></details>) : null}
@@ -686,6 +711,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
     if (!env) return !at && act.id !== "take_back";
     const move = a.cells[env].now?.deploy;
     if (at && env !== at) return false;
+    if (a.cells[env].now?.pending_reversal) return false;
     if (act.id === "take_back") {
       const review = deploymentReview(act);
       return !!review && review.repo === a.repo.repo && review.target === a.name && review.environment === env &&

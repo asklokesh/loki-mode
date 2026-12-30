@@ -1132,7 +1132,7 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
 });
 
 await leg("Ship decisions pin the displayed move and confirm the action-specific signed link", async () => {
-  const { appendShip } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { appendShip, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
   const dir = join(T, "ship-decision-pins"), shim = join(dir, "loki"), marker = join(dir, "invoked");
   const repo = "github.com/ship-pin/app", journal = RR.recordDir(repo), policy = join(dir, ".loki", "policies.json");
   mkdirSync(join(dir, ".loki"), { recursive: true });
@@ -1157,9 +1157,15 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
     const target_sha256 = "c".repeat(64);
     const seed = (id: string, environment: "preview" | "staging") => appendShip(journal, { id, kind: "deploy",
       at: ts(), target: "web", environment, commit, by: null, data: { end: "held",
-        provider: "rehearsal", rehearsal: true, target_sha256, now: { state: "held", commit, healthy: true, url: null } } });
+        provider: "rehearsal", rehearsal: true, target_sha256, statement: `deploys/${id}.json`,
+        now: { state: "held", commit, healthy: true, url: null } } });
     seed(earlier, "staging");
-    seed(current, "staging");
+    const original = seed(current, "staging");
+    writeStatement(journal, original.id, {
+      id: original.id, kind: original.kind, target: original.target, destination: original.environment,
+      head_sha: original.commit, provider: "rehearsal", rehearsal: true, target_sha256,
+      recorded_at: original.at, started_at: original.at, finished_at: original.at, exit_code: 1,
+    });
     const other = "ship-20261221T090002Z-cccccc";
     seed(other, "preview");
     setProvider("gitops");
@@ -1184,24 +1190,30 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
     const child = join(dir, "ship-result.ts");
     writeFileSync(shim, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(child)} "$@"\n`, { mode: 0o700 });
     const destinationCommit = "b".repeat(40);
-    for (const [n, variant, status] of [[3, "journal-link", 409], [4, "missing-statement", 409],
-      [5, "statement-link", 409], [6, "exact", 200]] as const) {
+    for (const [n, variant, code] of [[3, "journal-link", "outcome_unknown"], [4, "missing-statement", "outcome_unknown"],
+      [5, "statement-link", "outcome_unknown"], [6, "exact", undefined],
+      [7, "held-reversal", "migration_unconfirmed"], [8, "before-write", "migration_not_attempted"],
+      [9, "mismatched-hold", "outcome_unknown"]] as const) {
+      const status = code ? 409 : 200;
       const result = `ship-20261221T09000${n}Z-dddddd`;
       const link = variant === "journal-link" ? "accepts" : "rolled_back_deploy";
       const statementLink = variant === "statement-link" ? earlier : current;
+      const held = n >= 7;
       writeFileSync(child, `
 import { writeFileSync } from "node:fs";
 import { appendShip, writeStatement } from ${JSON.stringify(join(ROOT, "loki-ts/src/ship/ledger.ts"))};
 const args = process.argv.slice(2);
+const held = ${held};
+const rollbackData = { ok: false, ...(${variant === "before-write"} ? { blocked_before_write: true } : {}) };
 if (args[0] !== "deploy" || args[1] !== "rollback" || args[args.indexOf("--expected-deploy") + 1] !== ${JSON.stringify(current)}) process.exit(7);
 writeFileSync(${JSON.stringify(marker)}, "rollback");
 const row = appendShip(${JSON.stringify(journal)}, {
   id: ${JSON.stringify(result)}, kind: "rollback", at: new Date().toISOString(), target: "web",
   environment: "staging", commit: ${JSON.stringify(commit)}, by: args[args.indexOf("--by") + 1],
-  data: { end: "rolled back", reason: ${JSON.stringify(reason)}, statement: "deploys/${result}.json",
+  data: { end: held ? "held" : "rolled back", reason: ${JSON.stringify(reason)}, statement: "deploys/${result}.json",
     provider: "rehearsal", rehearsal: true, target_sha256: ${JSON.stringify(target_sha256)},
-    now: { commit: ${JSON.stringify(destinationCommit)}, state: "live", healthy: true, url: null },
-    rolled_back: { ok: true, to: ${JSON.stringify(destinationCommit)} },
+    now: { commit: ${JSON.stringify(destinationCommit)}, state: held ? "held" : "live", healthy: true, url: null },
+    rolled_back: { ok: !held, to: ${JSON.stringify(destinationCommit)}, ...(held ? { data: rollbackData } : {}) },
     ${link}: ${JSON.stringify(current)} },
 });
 const statement = ${JSON.stringify(variant)} === "missing-statement"
@@ -1210,14 +1222,17 @@ const statement = ${JSON.stringify(variant)} === "missing-statement"
   id: row.id, kind: row.kind, target: row.target, destination: row.environment, head_sha: row.commit,
   asked_by: row.by, reason: row.data.reason, provider: row.data.provider, rehearsal: row.data.rehearsal,
   target_sha256: row.data.target_sha256, recorded_at: row.at, started_at: row.at, finished_at: row.at,
-  exit_code: 0, rollback_exit: 0, rollback: { ok: true, commit: ${JSON.stringify(destinationCommit)}, code: { ok: true } },
+  exit_code: 0, rollback_exit: held ? 1 : 0,
+  rollback: { ok: !held, commit: ${JSON.stringify(destinationCommit)}, code: { ok: true },
+    ...(held ? { data: ${variant === "mismatched-hold"} ? { ok: false, blocked_before_write: true } : rollbackData } : {}) },
   rolled_back_deploy: ${JSON.stringify(statementLink)},
 });
 console.log("statement: " + statement);
+if (held) process.exitCode = 1;
 `);
       const response = await callMove("rollback", { expected_deploy: current });
       eq([response.status, response.json.code, readFileSync(marker, "utf8")],
-        [status, status === 200 ? undefined : "outcome_unknown", "rollback"], `require the original rollback link in both signed records: ${variant}`);
+        [status, code, "rollback"], `require the original rollback link in both signed records: ${variant}`);
       eq([response.json.expected_deploy, response.json.result_deploy],
         status === 200 ? [current, result] : [undefined, undefined], "only the confirmed decision returns the exact receipt pair");
       writeFileSync(join(journal, "ship.jsonl"), before);

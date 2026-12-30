@@ -37,10 +37,11 @@ import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
-import { alive, decisionStatement, moveStatement, SHIP_ID, ENVIRONMENTS as PLACES, gitopsReadback, gitopsSource, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { alive, decisionStatement, effectBytes, heldMigrationDecision, moveStatement, SHIP_ID, ENVIRONMENTS as PLACES, gitopsReadback, gitopsSource, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { REPO_RE } from "../../../../../loki-ts/src/workspace/select.ts";
-import { atSetup, completed, controllerObservation, goesBackTo, moveJournal } from "../../../../../loki-ts/src/ship/environments.ts";
+import { atSetup, completed, controllerObservation, goesBackTo, moveJournal, pendingReversal } from "../../../../../loki-ts/src/ship/environments.ts";
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
@@ -1434,15 +1435,28 @@ export function mount(ctx: RouteCtx): void {
       const journal = kind !== "yes" && path && sourceCurrent ? moveJournal(dir, target, !!expectedDeploy) : null;
       const readback = expectedSource && journal ? gitopsReadback(journal, expectedSource) : undefined;
       const expectedReason = expectedDeploy ? redactSecrets(reason).slice(0, 300) : undefined;
-      const line = journal?.findLast(l => l.trusted && l.kind === (kind === "to" ? "deploy" : kind) &&
+      const candidate = journal?.findLast(l => l.trusted && l.kind === (kind === "to" ? "deploy" : kind) &&
         l.at >= since && l.target === target && l.environment === environment && l.data.statement === `deploys/${l.id}.json` &&
         path === join(dir, "deploys", `${l.id}.json`) && completed(journal, l.id) === l &&
         (!expectedDeploy || (l.data[kind === "rollback" ? "rolled_back_deploy" : "accepts"] === expectedDeploy &&
-          l.data.reason === expectedReason && reviewed && isDeepStrictEqual(completed(journal, expectedDeploy), reviewed) &&
-          decisionStatement(dir, l, reviewed))) &&
-        (!expectedSource || (l.data.provider === "gitops" && readback?.matches(l) &&
-          (kind === "rollback" || (expectedConfiguration && readback.confirmation(l) === expectedConfiguration)))) &&
+          l.data.reason === expectedReason && reviewed && isDeepStrictEqual(completed(journal, expectedDeploy), reviewed))) &&
+        (!expectedSource || (l.data.provider === "gitops" && readback?.matches(l))) &&
         (kind === "to" ? l.commit === build && l.data["asked_by"] === who : l.by === who));
+      if (candidate && reviewed && !said.ok && candidate.data.end === "held" &&
+          (kind === "rollback" || (kind === "accept" && (!expectedSource ||
+            (expectedConfiguration && candidate.data.operator_reported_configuration === expectedConfiguration))))) {
+        const hold = heldMigrationDecision(dir, candidate, reviewed);
+        if (hold) {
+          const code = hold === "before_write" ? "migration_not_attempted" : "migration_unconfirmed";
+          const error = hold === "before_write"
+            ? "The pending migration reversal stopped before writing. Refresh Live and review the original deployment and authority."
+            : "The migration reversal is unconfirmed. Ask the database operator to review the original database and signed records. Do not retry the decision.";
+          return refuse(409, { code, error }, code, name);
+        }
+      }
+      const line = candidate && (!expectedDeploy || (reviewed && decisionStatement(dir, candidate, reviewed))) &&
+        (!expectedSource || kind === "rollback" || (expectedConfiguration && readback?.confirmation(candidate) === expectedConfiguration))
+        ? candidate : undefined;
       const now = line && nowOf(line);
       if (said.ok && kind !== "yes" && (!line || (kind === "rollback" ? line.data["end"] !== "rolled back" :
           line.data["end"] !== "accepted" || now?.state !== "live" || !now.commit || now.commit !== line.commit))) {
@@ -1537,23 +1551,57 @@ export function mount(ctx: RouteCtx): void {
         const effects_required = l.trusted && data.rehearsal === true && Array.isArray(observations);
         return { ...l, data, phase_health: recordedHealth(l), monitoring: monitoringOf(l, monitoring.get(l)), effects_required: effects_required || undefined, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key.startsWith("local/") ? dir : key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: programNow(l) } : {}) };
       });
-      let gitopsSpecs: ReturnType<typeof productionPolicy>["targets"][number][] = [];
-      try { gitopsSpecs = productionPolicy(dir).targets.filter(t => t.provider === "gitops"); }
+      let specs: ReturnType<typeof productionPolicy>["targets"] = [];
+      try { specs = productionPolicy(dir).targets; }
       catch { /* Signed history can still identify GitOps when current policy is unavailable. */ }
+      const gitopsSpecs = specs.filter(t => t.provider === "gitops");
       const gitopsTargets = gitopsSpecs.map(t => t.name);
       const observed = new Map<string, NonNullable<ReturnType<typeof controllerObservation>>>();
       const gitopsHistory = all.filter(l => l.trusted && l.data["provider"] === "gitops" && (l.kind === "deploy" || l.kind === "rollback"));
       const source = (gitopsTargets.length || gitopsHistory.length) && read.get(recordDir(key))?.wellFormed ? gitopsSource(dir) : null;
       const gitopsRecords = gitopsReadback(lines, source);
       const unknownSource = new Set<string>();
+      const reversals = new Map<string, NonNullable<ReturnType<typeof pendingReversal>>>();
+      const beforeWrite = new Set<string>();
       const placeKey = (target: string, environment: Environment) => JSON.stringify([target, environment]);
       const here = standings(lines).map(s => {
+        const scope = placeKey(s.target, s.environment), root = recordDir(key);
+        if (s.rehearsal && s.state === "held" && s.commit && read.get(root)?.complete) {
+          const target = specs.find(t => t.name === s.target && t.provider === "rehearsal" && t.database?.provider === "rehearsal");
+          const move = completed(lines, s.deploy);
+          const pending = pendingReversal(lines, s.target, s.environment);
+          if (target && move?.kind === "rollback" && move.data.provider === "rehearsal" && move.data.rehearsal === true &&
+              pending?.acceptance === null && pending.deployment === s.deploy && SHIP_ID.test(s.deploy) &&
+              SHIP_ID.test(pending.migration) && atSetup(lines, target, s)) {
+            try {
+              const site = parseOnce(effectBytes(root, `rehearsal/${s.target}.${s.environment}.json`).toString("utf8"), "rehearsal site");
+              const originalId = move.data.rolled_back_deploy;
+              const original = typeof originalId === "string" ? completed(lines, originalId) : null;
+              if (isDeepStrictEqual(site, { commit: s.commit, id: s.deploy }) && original &&
+                  heldMigrationDecision(root, move, original) === "unconfirmed") reversals.set(scope, pending);
+            } catch { /* A missing or changed local pointer cannot identify the original review. */ }
+          }
+        }
         const current = gitopsHistory.filter(l => l.id === s.deploy && l.target === s.target && l.environment === s.environment);
         const actual = current.length === 1 ? current[0] : undefined;
         const isGitOps = current.length > 0 || gitopsTargets.includes(s.target);
         if (!isGitOps || s.rehearsal || !s.commit) return s;
         const target = gitopsSpecs.find(t => t.name === s.target);
         if (actual && target && atSetup(lines, target, s) && gitopsRecords.current(s)) {
+          if (s.state === "held" && read.get(recordDir(key))?.complete) {
+            const pending = pendingReversal(lines, s.target, s.environment);
+            const pendingDecision = pending?.acceptance ? completed(lines, pending.acceptance) : undefined;
+            if (pending?.deployment === s.deploy && pending.acceptance !== null &&
+                [pending.deployment, pending.acceptance, pending.migration].every(id => SHIP_ID.test(id)) &&
+                pendingDecision && heldMigrationDecision(root, pendingDecision, actual) === "unconfirmed")
+              reversals.set(placeKey(s.target, s.environment), pending);
+            const decision = all.findLast(l => l.trusted && l.kind === "accept" && l.target === s.target &&
+              l.environment === s.environment && l.data.accepts === s.deploy);
+            if (!pending && decision?.data.end === "held" && completed(lines, decision.id) === decision &&
+                decision.data.gitops_source_sha256 === source && decision.data.target_sha256 === actual.data.target_sha256 &&
+                heldMigrationDecision(root, decision, actual) === "before_write")
+              beforeWrite.add(placeKey(s.target, s.environment));
+          }
           const observation = controllerObservation({ repoDir: dir, recordDir: recordDir(key), lines }, target, s);
           if (observation) observed.set(s.deploy, observation);
           if (s.state === "held" || (s.state === "live" && observation)) return s;
@@ -1562,7 +1610,10 @@ export function mount(ctx: RouteCtx): void {
         return { ...s, state: "unknown" as const, commit: null, healthy: false, url: null, verified: false };
       });
       const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir), gitops: gitopsTargets })
-        .map(d => ({ ...d, actions: d.actions.filter(a => !unknownSource.has(placeKey(d.target, a.body?.["environment"] as Environment))) }));
+        .map(d => ({ ...d, actions: d.actions.filter(a => {
+          const environment = a.body?.["environment"] as Environment;
+          return !unknownSource.has(placeKey(d.target, environment)) && !reversals.has(placeKey(d.target, environment));
+        }) }));
       // a repository with no code host is known by a hash, so a person is told the name of its folder
       const publicOrigin = key.startsWith("github.com/") && publicShipOrigin(dir, key.slice("github.com/".length));
       const history = all.filter(l => l.kind !== "program" && (publicOrigin || l.kind !== "incident")).map(l => {
@@ -1587,7 +1638,9 @@ export function mount(ctx: RouteCtx): void {
         unknownSource.has(placeKey(m.target, cell.environment)) ? { ...cell, state: "unknown" as const, commit: null,
           healthy: false, url: null, taken_off: null, acts: [], say: "Check the GitOps checkout, applied configuration and serving image. Live requires a fresh signed controller report." } : cell) }));
       return { repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}),
-        environments: here.map(s => ({ ...s, ...(gitopsTargets.includes(s.target) ||
+        environments: here.map(s => ({ ...s, ...(reversals.has(placeKey(s.target, s.environment))
+          ? { pending_reversal: reversals.get(placeKey(s.target, s.environment)) } : {}),
+          ...(beforeWrite.has(placeKey(s.target, s.environment)) ? { reversal_blocked_before_write: true } : {}), ...(gitopsTargets.includes(s.target) ||
           gitopsHistory.some(l => l.id === s.deploy) ? { gitops: true,
             controller_required: gitopsSpecs.some(t => t.name === s.target && !!t.gitops?.controller_signer),
             ...(observed.get(s.deploy) ?? { controller_verified: false }) } : {}) })),
