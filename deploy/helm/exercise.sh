@@ -230,8 +230,8 @@ def read(name, limit, private=False):
 def number(data):
     return int(data) if re.fullmatch(rb"[0-9]{1,20}", data.strip()) else None
 
-def timestamp(name):
-    parts = read(name, 96).split()
+def timestamp(raw):
+    parts = raw.split()
     return number(parts[0]) if len(parts) == 2 else None
 
 sealing = phase.startswith("seal-")
@@ -239,6 +239,7 @@ done = phase.isdecimal() or sealing
 rc = int(phase.split("-")[-1]) if done else None
 interrupted = rc in (130, 143)
 legs = {}
+reopened = {}
 decision_markers = {}
 original_writer, original_paired = {}, {}
 original_single, original_postgres = {}, {}
@@ -255,13 +256,19 @@ marker_fields = {
     # booleans, never an arbitrary field supplied by a fixture.
     **{"ENTERPRISE_" + name: ("complete", *fields) for name, fields in assessor["REGISTER_CASES"].items()},
 }
-for name in ("rebuild", "release-gates", "installation", "merge", "worker-readback", "cancellation", "outcome", "learning", "writer-recovery"):
-    start, finish = (timestamp(name + suffix) for suffix in (".started", ".finished"))
-    status = number(read(name + ".status", 12))
+for name in ("rebuild", *assessor["sequence"]):
+    started, finished = (read(name + suffix, 96) for suffix in (".started", ".finished"))
+    start, finish = timestamp(started), timestamp(finished)
     log = read(name + ".log", 16_000_000)
-    fail_count = len(re.findall(rb"(?m)^\s*(?:\|\s*)?FAIL(?:\s|:)", log)) if log else None
-    skip_count = len(re.findall(rb"(?m)^\s*(?:\|\s*)?SKIP(?:\s|:)", log)) if log else None
+    result = assessor["leg_result"](log, read(name + ".status", 12), started, finished)
+    reopened[name] = result
+    if name == "release-gates":
+        gate_log = log
+    status = result["exit"]
+    fail_count = result["fail_lines"] if log else None
+    skip_count = result["skip_lines"] if log else None
     legs[name] = dict(started_utc_ns=start, finished_utc_ns=finish, exit=status, fail_count=fail_count, skip_count=skip_count,
+                      sha256=result["sha256"] if log else None, controls_sha256=result["controls_sha256"],
                       state="interrupted" if status in (130, 143) else
                       "finished" if status is not None else "not_started" if start is None else
                       "interrupted" if interrupted else "incomplete" if done else "running")
@@ -475,7 +482,8 @@ if raw:
             original_single if single_ok else None, original_paired, scratch) if build_reopened else None
         paired_ok = (repository_coverage is not None and row["checks"].get("paired_rehearsal") is True and
                      repository_coverage["paths"].get("paired_rehearsal") is not None)
-        collector_ok = (build_reopened and coverage is not None and repository_coverage is not None and row.get("passed") is True and row.get("fixtures_passed") is True and
+        results_ok = assessor["retained_results"](row, reopened, gate_log)
+        collector_ok = (results_ok and build_reopened and coverage is not None and repository_coverage is not None and row.get("passed") is True and row.get("fixtures_passed") is True and
                   suite is not None and regional_ok and controls_ok and group_ok and single_ok and paired_ok and postgres_ok and all(row["checks"].get(k.removeprefix("ENTERPRISE_").lower()) is True
                       for k in marker_fields if k != "ENTERPRISE_WRITER_REHEARSAL") and
                   row["checks"].get("supplemental_roster") is True and
@@ -512,6 +520,8 @@ if raw:
                     if isinstance(k,str) and re.fullmatch("[a-z_][a-z0-9_-]{0,63}", k)]
         if sealing and row["checks"].get("candidate_bound") is True and not build_reopened:
             blockers.append("candidate_build_changed")
+        if row.get("passed") is True and not results_ok:
+            blockers.append("retained_results_unconfirmed")
         if archive["requested"] and lifecycle.get("post_release_evidence") is True and not archive["matched"]:
             blockers.append("distribution_unconfirmed")
         if row["checks"].get("scoped_writer_rehearsal") is True and not writer_evidence_ok:

@@ -104,11 +104,6 @@ def digest(value, size=64):
     return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{%d}" % size, value)) and value != "0" * size
 
 
-def status(path):
-    value = content(path).strip()
-    return int(value) if re.fullmatch(rb"[0-9]{1,3}", value) else None
-
-
 def app_runtime_proof(root, app, before, rebuilt, after):
     """Bind both loopback starts to the checked bundle and local tools."""
     try:
@@ -169,7 +164,7 @@ REGISTER_CASES = {
     "SCHEMA_WRITE_AUTHORITY": ("prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held", "direct_reversal_readback", "automatic_reversal_readback"),
     "SCHEMA_RETIREMENT": ("sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"),
     "ROLLOUT_OWNERSHIP": ("t6", "t8", "replica_scale", "sidecar_no_patch"),
-    "GITOPS_MOVE": ("operator_confirmation", "late_authority", "unknown_push", "controller_observation"),
+    "GITOPS_MOVE": ("operator_confirmation", "late_authority", "interrupted_acceptance", "unknown_push", "controller_observation"),
     "GITOPS_RETRY": ("lost_reply", "branch_change", "reauthorized", "same_destination"),
     "HOSTED_PAYMENTS": ("p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"),
     "FEEDBACK": ("redacted_example", "approved_followup", "duplicate_redacted", "rejected_no_run", "approved_incident"),
@@ -848,17 +843,15 @@ def single_rehearsal_report(row):
 
 
 def hub_postgres_report(row):
-    """Preserve child completion and named SQLite-only omissions from the fixture."""
-    allowed = {"ingest","migration-991","on-disk-tenancy-status","dropped-tenancy-tables","migration-order","dropped-queue-table"}
+    """Both stores must prove the scoped refusal and the fresh owner-only start."""
+    coverage = dict(children=8, scoped_ingest_sqlite=True, scoped_ingest_postgres=True, missing_tenancy_scoped_refusal=True,
+                    missing_tenancy_owner_start=True, sqlite_only_omissions=["migration-991", "migration-order"])
     try:
-        omitted = row["sqlite_only_omissions"]
-        if (not isinstance(omitted,list) or len(omitted) > len(allowed) or
-                not all(isinstance(v,str) and v in allowed for v in omitted) or len(set(omitted)) != len(omitted) or
-                not exact(row,dict(rc=0,fail_count=0,interrupted=False,complete=True,children=8,sqlite_only_omissions=omitted))):
-            return None
-        return dict(scope="offline_fixture", evidence="fixture_reported", children=8, sqlite_only_omissions=omitted)
-    except (KeyError, TypeError):
+        if exact(row, dict(rc=0, fail_count=0, interrupted=False, complete=True, **coverage)):
+            return dict(scope="offline_fixture", evidence="fixture_reported", **coverage)
+    except (TypeError, ValueError):
         return None
+    return None
 
 
 def enterprise_mapping():
@@ -1194,7 +1187,9 @@ def paired_rehearsal_report(marker, folder):
             return None
         site, order = pins
         claims = paired_order_history(row,data,primary,site,order,sql,db_file)
-        if (not claims or len(claims) != 2 or not writer_rehearsal_signatures(data,composite,[primary,peer],claims) or
+        withdrawal = paired_withdrawal(row,data,composite)
+        if (not claims or len(claims) != 2 or not withdrawal or
+                not writer_rehearsal_signatures(data,composite,[primary,peer],[*claims,withdrawal]) or
                 recovery_instant(data["recorded_at"]) < recovery_instant(data["example"]["recorded_at"]) or
                 retained(db_file.name,1024*1024) != sql or retained("paired-receiver.json",512*1024) != raw):
             return None
@@ -1205,7 +1200,8 @@ def paired_rehearsal_report(marker, folder):
                     evidence_sha256=row["evidence_sha256"], order_file_sha256=data["order_file_sha256"],
                     repositories=[dict(host=m["host"],repo=m["repo"],role="writer" if i==0 else "read_only_receiver",
                                        head=m["head"]) for i,m in enumerate(approved)],
-                    outcome="missed_repaired_and_observed", access_denial="fixture_reported")
+                    outcome="missed_repaired_and_observed", receiver_authority="withdrawal_reopened",
+                    access_denial="fixture_reported")
     except (KeyError,TypeError,IndexError,ValueError,AttributeError,OverflowError,OSError,sqlite3.Error,
             subprocess.SubprocessError,RuntimeError):
         return None
@@ -1679,7 +1675,7 @@ def writer_ledger_files(pins, scope, adjusted, services):
 
 def writer_intake_history(row, evidence, intake, org, receiver=None):
     """Cross-check the bounded original Hub request, actor decisions and settlement."""
-    if not exact(sorted(intake), ["actions","operator_receipt","owner_receipt","queue"]):
+    if set(intake) != {"actions","operator_receipt","owner_receipt","queue"} | ({"lease"} if receiver is not None else set()):
         return None
     queue, actions = intake["queue"], intake["actions"]
     item, out, repo = row["item_id"], row["output"], "writer-demo/api" if receiver is None else "acme/api"
@@ -1689,7 +1685,7 @@ def writer_intake_history(row, evidence, intake, org, receiver=None):
     site = dict(id=item, org_id=org, repo=repo, kind="goal", ref="brief:"+sha((repo+"\n"+brief).encode())[:16],
                 trace_id=row["trace_id"], state="done", lease_owner="first", lease_epoch=1, attempts=0,
                 result=evidence["output_text"])
-    extra = set() if receiver is None else {"lease_actor"}
+    extra = set() if receiver is None else {"lease_actor","dedupe_key"}
     if (set(queue) != {*site,"change_id","request","created_at","leased_at","finished_at",*extra} or
             (receiver is not None and not re.fullmatch(r"worker:[a-f0-9]{64}", queue["lease_actor"])) or
             any(not exact(queue[k], v) for k,v in site.items()) or
@@ -1702,10 +1698,10 @@ def writer_intake_history(row, evidence, intake, org, receiver=None):
     if not exact(request, dict(via="start",brief=brief,provider="claude",model="sonnet",by=requester,local_goal=dict(
             project="orders",invocation=invocation,agreement=expected,**scoped))):
         return None
-    assignment = dict(org=org,repo=repo,project="orders",item=item,requester=requester,invocation=invocation,change=queue["ref"],
+    core = dict(org=org,repo=repo,project="orders",item=item,requester=requester,invocation=invocation,change=queue["ref"],
         trace_id=row["trace_id"],request_sha256=sha(queue["request"].encode()),goal_sha256=row["goal_sha256"],
-        expectation_sha256=row["expectation_sha256"],lease_epoch=1,worker_claim_sha256=out["claim_sha256"],
-        **scoped)
+        expectation_sha256=row["expectation_sha256"],lease_epoch=1)
+    assignment = dict(core,worker_claim_sha256=out["claim_sha256"],**scoped)
     if sha(encoded(assignment)) != row["assignment_sha256"]:
         return None
     def saved(principal, name):
@@ -1754,6 +1750,35 @@ def writer_intake_history(row, evidence, intake, org, receiver=None):
     plan = dict(decision=decision,operator=requester,checkout_sha256=checkout,item=item,goal_sha256=row["goal_sha256"])
     handoff = lambda action, w: dict(accepted_action=action["id"],watch_id=w,assignment_sha256=row["assignment_sha256"])
     worker = f"service:first@{org}"
+    if receiver is not None:
+        # Reconstruct the Hub's lease and physical checkout binding before trusting the worker claim.
+        lease = intake["lease"]
+        issued, stage = lease["issued"], lease["stage"]
+        operation = sha(encoded(["loki.local-goal/1","lease",repo,item]))
+        lease_key = sha(encoded([queue["lease_actor"],operation]))
+        if (set(lease) != {"issued","stage","checkout"} or not re.fullmatch(r"local-goal:[a-f0-9]{64}",queue["dedupe_key"]) or
+                type(issued["id"]) is not int or type(stage["id"]) is not int or
+                not details["scope_revision"] < issued["id"] < stage["id"] < claim["id"] or
+                not leased <= recovery_instant(stage["ts"]) <= recovery_instant(claim["ts"]) or
+                not exact(issued,dict(id=issued["id"],ts=queue["leased_at"],actor=worker,org_id=org,kind="queue.lease_receipt",
+                    target=lease_key,result="leased",detail=encoded(dict(item_id=item,lease_epoch=1)).decode()))):
+            return None
+        # The claim hashes this projection in SELECT order, not the full audit row.
+        heartbeat = dict(id=stage["id"],actor=worker,ts=stage["ts"],
+            detail=encoded(dict(owner="first",stage="local goal claim",lease_epoch=1)).decode())
+        if not exact(stage,dict(heartbeat,org_id=org,kind="queue.stage",target=item,result="local goal claim")):
+            return None
+        workspace = report(evidence["composite_text"])["goal_context"]["workspace_approval"]
+        physical = checkout_pins["checkout_identity_sha256"]
+        pins = [[m["alias"],m["host"],m["repo"],logical,identity_pin] for m,(logical,identity_pin) in zip(
+            workspace["members"],[(checkout,physical),(checkout_pins["receiver_checkout_sha256"],checkout_pins["receiver_checkout_identity_sha256"])])]
+        binding = dict(lease_receipt=lease_key,item_id=item,lease_epoch=1,checkout_sha256=checkout,
+            checkout_identity_sha256=physical,workspace_checkout_sha256=sha(encoded(["loki.goal.writer-checkouts/1",workspace["revision"],pins])))
+        admission = sha(encoded([core,intake["operator_receipt"]["start_receipt"],queue["dedupe_key"],checkout,physical,"claude","sonnet"]))
+        if (not exact(lease["checkout"],dict(digest=sha(encoded(["loki.goal.lease.checkout/1",lease_key])),
+                start_receipt=encoded(binding).decode())) or admission != details["admission_sha256"] or
+                sha(encoded(["local_goal_worker",admission,heartbeat,queue["lease_actor"],queue["leased_at"]])) != out["claim_sha256"]):
+            return None
     records = [
         ("goal.worker_claim",worker,"bound",claim_detail),
         ("goal.start","owner","ok",dict(identity,watch_id=watch,**checkout_pins)),
@@ -1911,13 +1936,86 @@ def paired_order_history(row, evidence, primary, site, order, sql_bytes, path):
     return claims
 
 
+def paired_withdrawal(row, evidence, composite):
+    """Reopen the scoped Hub grants. The fixture observer attests only to the HTTP readback."""
+    sql = evidence["owner_sql"]
+    controls, intake = sql["controls"], sql["intake"]
+    proof = controls["withdrawal"]
+    if (set(controls) != {"withdrawal","signature"} or
+            set(proof) != {"original","withdrawn","memberships","rights","grant","intake_sha256","lookup_sha256","status","code"} or
+            not exact([proof["status"],proof["code"]],[404,"goal_request_unavailable"])):
+        return
+    org, item, user = sql["org"], row["item_id"], evidence["operator"]
+    queue = intake["queue"]
+    project = report(queue["request"])["local_goal"]["project"]
+    members = composite["goal_context"]["workspace_approval"]["members"]
+    repos = [m["repo"] for m in members]
+    path = "/v1/work/assigned-requests?item="+item+"&request="+row["request_ref"]
+    if (proof["lookup_sha256"] != sha(encoded(["GET",path,org,user,row["assignment_sha256"],evidence["receipt"]])) or
+            len(proof["rights"]) != 2 or len(proof["memberships"]) != 2):
+        return
+    for person, name, role in zip(proof["memberships"],(user,"bea"),("operator","admin")):
+        if not exact(person,dict(org_id=org,user_id=name,role=role,created_at=person["created_at"])):
+            return
+    effective = max(recovery_instant(person["created_at"]) for person in proof["memberships"])
+    authority = "user:bea@"+org
+    original, withdrawn = proof["original"], proof["withdrawn"]
+    grant, revoked = original["grant"], withdrawn["grant"]
+    for snapshot, names in ((original,repos),(withdrawn,repos[:1])):
+        action = snapshot["grant"]
+        if (set(snapshot) != {"grant","limits"} or type(action["id"]) is not int or
+                not exact(action,dict(id=action["id"],ts=action["ts"],actor=authority,org_id=org,kind="member.scope",
+                    target=user,result="ok",detail=None)) or len(snapshot["limits"]) != len(names)):
+            return
+        for limit, name in zip(snapshot["limits"],names):
+            if (not exact(limit,dict(scope="repository",subject=name,set_by=authority,set_at=limit["set_at"])) or
+                    not effective <= recovery_instant(limit["set_at"]) <= recovery_instant(action["ts"])):
+                return
+    claim = report(intake["actions"][0]["detail"])
+    learned = sql["actions"][-1]
+    if (grant["id"] != claim["scope_revision"] or not learned["id"] < revoked["id"] < 2**53 or
+            recovery_instant(grant["ts"]) > recovery_instant(queue["created_at"]) or
+            not recovery_instant(learned["ts"]) <= recovery_instant(withdrawn["limits"][0]["set_at"]) <=
+                recovery_instant(revoked["ts"]) <= recovery_instant(evidence["recorded_at"])):
+        return
+    rights = []
+    for right, name in zip(proof["rights"],repos):
+        if (type(right["id"]) is not int or not 0 < right["id"] < grant["id"] or
+                right["id"] in [v[1] for v in rights] or recovery_instant(right["ts"]) > recovery_instant(grant["ts"]) or
+                not exact(right,dict(repo=name,org_id=org,project_id=project,id=right["id"],actor="service:tenancy",ts=right["ts"]))):
+            return
+        rights.append([name,right["id"]])
+    observer = report(intake["owner_receipt"]["start_receipt"])["goal_expectation"]["observer"]
+    access = sha(encoded(["loki.goal.receiver-access/1",org,project,user,grant["id"],rights,None,[],observer]))
+    workspace = sha(encoded(["loki.goal.writers/1",[[m[k] for k in ("alias","host","repo","base_ref","base_sha","start_sha")]
+                                                  for m in members]]))
+    checkout = report(intake["lease"]["checkout"]["start_receipt"])["workspace_checkout_sha256"]
+    receiver = row["receiver_sha256"]
+    roster = report(proof["grant"]["start_receipt"])
+    if (proof["grant"]["digest"] != sha(encoded(["loki.goal.receiver-grant/1",item])) or
+            set(proof["grant"]) != {"digest","start_receipt"} or
+            not exact(roster,dict(workspace_sha256=workspace,workspace_checkout_sha256=checkout,
+                                  access_sha256=access,members=members,receiver_sha256=receiver)) or
+            proof["intake_sha256"] != sha(encoded(["loki.goal.receiver-intake/1",receiver,workspace,checkout,access]))):
+        return
+    # Recompute the intake seal using the original ordered fields of the Hub's saved grant.
+    scope = dict(teams=[],named=repos,repos=repos,waiting=[])
+    member = dict(role="operator",created_at=proof["memberships"][0]["created_at"])
+    issued = dict(id=grant["id"],actor=authority,ts=grant["ts"])
+    limits = [dict(scope="repository",subject=l["subject"],set_by=authority,set_at=l["set_at"]) for l in original["limits"]]
+    if queue["dedupe_key"] != "local-goal:"+sha(encoded([org,members[0]["host"],repos[0],queue["request"],
+                                                          issued,scope,member,limits,roster])):
+        return
+    return (encoded(["loki.fixture.paired-withdrawal/1",proof,row["boundary_sha256"],row["recovery"],
+                     row["example_sha256"]]).decode(),controls["signature"])
+
+
 def paired_owner_history(row, evidence, primary, composite):
     """Match the bounded Hub export to this exact signed paired preview."""
     try:
         sql = evidence["owner_sql"]
-        if (set(sql) != {"org", "intake", "reservation", "review", "actions", "learning", "fence", "windows", "controls"} or
-                len(encoded(sql)) > 65536 or sql["org"] != "acme" or
-                not exact(sql["controls"], {"lost_receiver_404": 404})):
+        if (set(sql) != {"org", "intake", "reservation", "review", "actions", "learning", "fence", "head", "windows", "controls"} or
+                len(encoded(sql)) > 65536 or sql["org"] != "acme"):
             return False
         org, item, assignment, target = sql["org"], row["item_id"], row["assignment_sha256"], row["target"]
         intake = writer_intake_history(row, evidence, sql["intake"], org, row["receiver_sha256"])
@@ -1977,8 +2075,8 @@ def paired_owner_history(row, evidence, primary, composite):
                 not exact(sql["reservation"], reservation(operation, dict(binding=binding, review_sha256=review, move_id=move)))):
             return False
         actions = sql["actions"]
-        kinds = ["goal.rehearsal_reserved", "goal.rehearsal", "goal.observation", "goal.observation_repair",
-                 "goal.observation", "learning.rehearsal_example"]
+        kinds = ["goal.rehearsal_reserved", "goal.rehearsal", "goal.observation_reserved", "goal.observation",
+                 "goal.observation_repair", "goal.observation_reserved", "goal.observation", "learning.rehearsal_example"]
         if len(actions) != len(kinds):
             return False
         prev, at = intake
@@ -2010,42 +2108,59 @@ def paired_owner_history(row, evidence, primary, composite):
             return False
         if len(sql["windows"]) != 2 or len(evidence["windows"]) != 2:
             return False
-        for n, (window, record, action, sample) in enumerate(zip(sql["windows"], (miss, restored),
-                (actions[2], actions[4]), evidence["windows"]), 1):
-            key = sha(encoded(["loki.request.observation/1", org, item, assignment, n]))
-            saved = report(window["start_receipt"])
-            subject = saved["boundary"]
-            if (not exact(window, reservation(key, saved)) or action["result"] != key or action["detail"] != sha(encoded(saved)) or
-                    recovery_instant(action["ts"]) < recovery_instant(record["at"]) or saved["record"] != record["id"] or saved["admitted_at"] != record["at"] or
-                    saved["org"] != org or saved["item"] != item or saved["assignment_sha256"] != assignment or
-                    saved["result_sha256"] != row["terminal_result_sha256"] or not exact(saved["receipt"], receipt) or
-                    saved["operation"] != operation or saved["move_sha256"] != sha(encoded(sql["reservation"]["start_receipt"])) or
-                    not exact(saved["report"], sample["report"]) or not exact(saved["report"], record["data"]["report"]) or
-                    not exact(saved["report"]["generation"], n) or subject["boundary_sha256"] != row["boundary_sha256"] or
-                    subject["expectation_sha256"] != row["expectation_sha256"] or subject["move"] != move or
-                    subject["release_sha256"] != row["protected_sha256"] or subject["composite_sha256"] != row["composite_sha256"]):
-                return False
-        repair_action = actions[3]
+        _, _, reserve_miss, admit_miss, repair_action, reserve_recovery, admit_recovery, learned = actions
         repair_key = sha(encoded(["loki.request.repair/1", item, assignment, row["boundary_sha256"], miss["id"]]))
         repair_info = dict(record=repair["id"], reported_at=repair["at"], reference=repair["data"]["reference"], by=repair["by"])
         repair_sha = sha(encoded(["loki.request.repair-reference/1", row["boundary_sha256"], miss["id"], miss["data"]["sha256"], repair_info]))
-        if (repair_action["result"] != repair_key or recovery_instant(repair_action["ts"]) < recovery_instant(repair["at"]) or repair["by"] != "owner" or
+        if (repair_action["result"] != repair_key or repair["by"] != "owner" or
+                not recovery_instant(repair["at"]) <= recovery_instant(repair_action["ts"]) <= recovery_instant(evidence["after"]["applied_at"]) or
                 not exact(report(repair_action["detail"]), dict(generation=1, miss_sha256=miss["data"]["sha256"],
                     missed_at=miss["at"], reported_at=repair["at"], repair_sha256=repair_sha))):
             return False
+        # Reconstruct each receipt from the signed installation, approved agreement and original reports.
+        agreement = report(sql["intake"]["owner_receipt"]["start_receipt"])["goal_expectation"]
+        subject = dict(miss["data"]["site"], expectation=agreement, boundary_sha256=row["boundary_sha256"])
+        context = dict(org=org, item=item, assignment_sha256=assignment, result_sha256=row["terminal_result_sha256"],
+                       receipt=receipt, operation=operation, move_sha256=sha(encoded(sql["reservation"]["start_receipt"])))
+        def window_key(generation):
+            return sha(encoded(["loki.request.observation/1", org, item, assignment, generation]))
+        for n, (window, record, reserve, admit, sample) in enumerate(zip(sql["windows"], (miss, restored),
+                (reserve_miss, reserve_recovery), (admit_miss, admit_recovery), evidence["windows"]), 1):
+            key = window_key(n)
+            pin = dict(generation=n, boundary_sha256=row["boundary_sha256"], sha256=record["data"]["sha256"],
+                       record=record["id"], admitted_at=record["at"])
+            saved = dict(context, boundary=subject, report=sample["report"], record=record["id"],
+                         admitted_at=record["at"], prior_misses=n-1)
+            if n == 2:
+                # Generation zero stores the latest reservation, including its exact recovery record.
+                if not exact(sql["head"], reservation(window_key(0), pin)):
+                    return False
+                saved["restored"] = dict(record=record["id"], sha256=pin["sha256"], admitted_at=record["at"],
+                    generation=n, started_at=sample["report"]["started_at"], miss=miss["id"], repair_sha256=repair_sha)
+            if (reserve["result"] != key or reserve["detail"] != sha(encoded(pin)) or
+                    recovery_instant(reserve["ts"]) < recovery_instant(record["at"]) or
+                    admit["result"] != key or admit["detail"] != sha(encoded(saved)) or
+                    not exact(window, reservation(key, saved)) or not exact(sample["report"]["generation"], n) or
+                    not exact(sample["report"], record["data"]["report"]) or not exact(record["data"]["site"], miss["data"]["site"])):
+                return False
         example = evidence["example"]
         example_key = sha(encoded(["loki.rehearsal.example/1", org, item, scope, review, move]))
         learning = report(sql["learning"]["start_receipt"])
         if (example_key != row["example_sha256"] or not exact(sql["learning"], reservation(example_key, learning)) or
-                actions[5]["result"] != example_key or actions[5]["detail"] != sha(encoded(sql["learning"]["start_receipt"])) or
-                not exact(learning, dict(evidence_sha256=restored["data"]["sha256"], recorded_at=actions[5]["ts"],
+                learned["result"] != example_key or learned["detail"] != sha(encoded(sql["learning"]["start_receipt"])) or
+                not exact(learning, dict(evidence_sha256=restored["data"]["sha256"], recorded_at=learned["ts"],
                     miss_sha256=miss["data"]["sha256"], repair_sha256=repair_sha, restored_sha256=restored["data"]["sha256"],
                     result_sha256=row["terminal_result_sha256"], expectation_sha256=row["expectation_sha256"],
                     boundary_sha256=row["boundary_sha256"])) or
                 not exact(example, dict(scope="rehearsal", state="retained", evidence_sha256=restored["data"]["sha256"],
-                    example_sha256=example_key, recorded_at=actions[5]["ts"]))):
+                    example_sha256=example_key, recorded_at=learned["ts"]))):
             return False
         requester = evidence["requester"]
+        recovered = restored["data"]["report"]
+        expires = recovery_instant(recovered["ended_at"]) + datetime.timedelta(seconds=subject["max_age_s"])
+        incident = dict(state="target_restored", miss_sha256=miss["data"]["sha256"], missed_at=miss["at"],
+                        repair_sha256=repair_sha, reported_at=repair["at"], restored_sha256=restored["data"]["sha256"],
+                        restored_at=restored["at"])
         return (requester["item_id"] == item and requester["request_ref"] == row["request_ref"] and requester["phase"] == "committed" and
                 requester["observer_configured"] is True and requester["agreement_sha256"] == row["expectation_sha256"] and
                 requester["repo"] == members[0]["repo"] and requester["repo_key"] == f"{host}/{members[0]['repo']}" and
@@ -2053,10 +2168,13 @@ def paired_owner_history(row, evidence, primary, composite):
                 exact(requester["rehearsal_delivery"], dict(scope="rehearsal", item_id=item, request_ref=row["request_ref"],
                     agreement_sha256=row["expectation_sha256"], stages=[dict(environment=env, recorded_at=end["at"],
                         receipt_sha256=sha(encoded(receipt)))])) and
-                requester["outcome_history"]["state"] == "met" and requester["outcome_history"]["environment"] == env and
-                requester["outcome_history"]["evidence_sha256"] == restored["data"]["sha256"] and
-                requester["rehearsal_evidence"]["incident"]["miss_sha256"] == miss["data"]["sha256"] and
-                requester["rehearsal_evidence"]["incident"]["repair_sha256"] == repair_sha)
+                exact(requester["outcome_history"], dict(scope="rehearsal", environment=env, state="met", value=recovered["value"],
+                    samples=recovered["samples"], generation=2, observed_at=recovered["observed_at"], prior_misses=1,
+                    expires_at=expires.isoformat(timespec="milliseconds").replace("+00:00","Z"),
+                    evidence_sha256=restored["data"]["sha256"], agreement_sha256=row["expectation_sha256"])) and
+                exact(requester["rehearsal_evidence"], dict(agreement_sha256=row["expectation_sha256"],
+                    evidence_sha256=restored["data"]["sha256"], installation_sha256=subject["installation_sha256"],
+                    release_sha256=subject["release_sha256"], deployed_at=subject["deployed_at"], incident=incident)))
     except (KeyError, TypeError, ValueError, AttributeError, IndexError, RuntimeError):
         return False
 
@@ -4191,9 +4309,11 @@ def screen_proof(link, learning, check):
     return ui["checks"]
 
 
-def elapsed(name):
+def leg_timing(started, finished):
+    if any(not re.fullmatch(rb"[0-9]{1,20}", word) for raw in (started, finished) for word in raw.split()):
+        return None
     try:
-        start, stop = (tuple(map(int, artifact(name + suffix).split())) for suffix in (".started", ".finished"))
+        start, stop = (tuple(map(int, raw.split())) for raw in (started, finished))
         if len(start) == len(stop) == 2 and 0 < start[0] <= stop[0] and 0 < start[1] < stop[1]:
             return dict(start_utc_ns=str(start[0]), finish_utc_ns=str(stop[0]),
                         elapsed_ms=(stop[1] - start[1]) // 1000000, begin=start[1], end=stop[1])
@@ -4202,10 +4322,81 @@ def elapsed(name):
     return None
 
 
+def elapsed(name):
+    try:
+        return leg_timing(artifact(name + ".started"), artifact(name + ".finished"))
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def leg_result(data, status, started, finished):
+    code = int(status) if re.fullmatch(rb"[0-9]{1,3}", status.strip()) else None
+    state = ("interrupted" if code in (130, 143) else "finished" if code is not None else
+             "incomplete" if started else "not_started")
+    return dict(timing=leg_timing(started, finished), exit=code, state=state, log_present=bool(data.strip()),
+                fail_lines=len(re.findall(rb"(?m)^[ \t]*(?:\|[ \t]*)?FAIL(?:\s|:|$)", data)),
+                skip_lines=len(re.findall(rb"(?m)^[ \t]*(?:\|[ \t]*)?SKIP", data)),
+                controls_sha256=sha(b"\0".join((status, started, finished))),
+                sha256=sha(data))
+
+
 # This measures the run, including overhead. No cost or claim about live
 # customer delivery is inferred from the duration of a synthetic operation.
 sequence = ("release-gates", "installation", "merge", "worker-readback", "cancellation", "outcome", "learning", "writer-recovery")
 base_legs = ("release-gates", "cancellation", "writer-recovery")
+
+
+def gate_omissions(gate_log):
+    skips = [line.strip() for line in gate_log.splitlines() if re.match(r"^[ \t]*(?:\|[ \t]*)?SKIP", line)]
+    # Host-specific profiles are disclosed separately. An unknown, repeated
+    # or misattributed skip is never excused by another successful suite.
+    optional_ids = {
+        "runtime": {"runtime-store-postgres", "runtime-box-isolation", "runtime-kube-isolation", "runtime-charts"},
+        "docker-and-zip-sources": {"helm-install-profiles", "helm-hub-chart", "helm-default-install", "compose-override", "linux-tmpfs-store"},
+        "h2h-harness": {"upstream-oracle-noop"},
+        "context-pack": {"real-changesets-cli", "real-towncrier-cli", "zoekt-conformance"},
+        "run-safety": {"macos-sandbox-env-overlay", "python-venv-host"},
+        # Only these registry-backed runs cannot operate inside the offline gate.
+        # Local profile detection, execution and missing-tool checks stay mandatory.
+        "stacks": {"maven-real-tool", "gradle-real-tool", "dotnet-real-tool"},
+    }
+    optional_skips, mandatory_skips = {}, []
+    for line in skips:
+        match = re.fullmatch(r"SKIP  ([a-z0-9-]+): ([a-z0-9-]+): (.+)", line)
+        if match and match[2] in optional_ids.get(match[1], ()) and match[2] not in optional_skips:
+            optional_skips[match[2]] = dict(suite=match[1], reason=match[3])
+        else:
+            mandatory_skips.append(line)
+    return skips, optional_skips, mandatory_skips, not mandatory_skips and optional_ids["runtime"].issubset(optional_skips)
+
+
+def retained_results(row, reopened, gate_log):
+    """Require the same complete attempt, including the build, before cleanup."""
+    if (set(reopened) != {"rebuild", *sequence} or not exact(row.get("rebuild_result"), reopened["rebuild"]) or
+            not exact(row.get("rebuild_timing"), reopened["rebuild"]["timing"]) or
+            not exact(row.get("results"), {name: reopened[name] for name in sequence})):
+        return False
+    skips, optional, mandatory, covered = gate_omissions(gate_log.decode(errors="replace"))
+    if (not covered or sha(gate_log) != reopened["release-gates"]["sha256"] or
+            not isinstance(row.get("lifecycle"), dict) or row["lifecycle"].get("optional_host_checks_outstanding") != sorted(optional) or
+            not exact(row.get("optional_skips"), optional) or not exact(row.get("skipped_checks"), skips) or
+            row.get("mandatory_skips") != mandatory or not isinstance(row.get("checks"), dict) or
+            row["checks"].get("mandatory_coverage") is not True):
+        return False
+    previous = None
+    for name in ("rebuild", *sequence):
+        result = reopened[name]
+        timing = result["timing"]
+        if (not timing or result["state"] != "finished" or result["exit"] != 0 or
+                not result["log_present"] or result["fail_lines"] or
+                result["skip_lines"] != (len(optional) if name == "release-gates" else 0) or
+                (previous and (previous["end"] > timing["begin"] or
+                               int(previous["finish_utc_ns"]) > int(timing["start_utc_ns"])))):
+            return False
+        previous = timing
+    return True
+
+
 def simulation_intervals(link, observed, merge, finished, journal):
     """Measure ordered intervals in one verified offline rehearsal."""
     expect(type(journal) is list and len(journal) == 6, "incomplete simulation timing evidence")
@@ -4411,20 +4602,13 @@ if __name__ == "__main__":
             sys.exit("The distribution receipt, stamped archive, revision, digest or executable files differ.")
         sys.exit(0)
     root, jobs, budget = pathlib.Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
-    results = {}
-    for name in sequence:
-        data = content(root / (name + ".log"))
-        code = status(root / (name + ".status"))
-        state = ("interrupted" if code in (130, 143) else "finished" if code is not None else
-                 "incomplete" if (root / (name + ".started")).exists() else "not_started")
-        results[name] = dict(timing=elapsed(name), exit=code, state=state, log_present=bool(data.strip()),
-                             fail_lines=len(re.findall(rb"(?m)^\s*(?:\|\s*)?FAIL(?:\s|:)", data)),
-                             skip_lines=len(re.findall(rb"(?m)^\s*SKIP(?:\s|:)", data)),
-                             sha256=hashlib.sha256(data).hexdigest())
+    results = {name: leg_result(*(content(root / (name + suffix)) for suffix in (".log", ".status", ".started", ".finished")))
+               for name in ("rebuild", *sequence)}
+    rebuild_result = results.pop("rebuild")
     before, after, rebuilt = [lines(root / key) for key in ("before", "after", "rebuilt")]
     revision = before[0] if before else None
     empty = hashlib.sha256(b"").hexdigest()
-    source_ok = before == after == rebuilt and len(before) == 9 and status(root / "rebuild.status") == 0 and \
+    source_ok = before == after == rebuilt and len(before) == 9 and rebuild_result["exit"] == 0 and \
         digest(revision, 40) and before[1].split() == [empty, "-"] and before[-1] == empty and \
         all(line.startswith(key + "=") and digest(line.split("=", 1)[1])
             for line, key in zip(before[2:8], ("cli", "hub", "ui", "app", "app_bundle", "toolchain")))
@@ -4542,26 +4726,7 @@ if __name__ == "__main__":
         receipt.get("tests") == str(len(expected)) and receipt.get("suites", "").split() == expected
     recovery = report((lines(root / "writer-recovery.log") or [""])[-1])
     recovered = writer_recovered(recovery, content(root / "writer-audit.json"), jobs, budget)
-    skips = [line.strip() for line in gate_log.splitlines() if line.lstrip().startswith("SKIP")]
-    # Host-specific profiles are disclosed separately. An unknown, repeated
-    # or misattributed skip is never excused by another successful suite.
-    optional_ids = {
-        "runtime": {"runtime-store-postgres", "runtime-box-isolation", "runtime-kube-isolation", "runtime-charts"},
-        "docker-and-zip-sources": {"helm-install-profiles", "helm-hub-chart", "helm-default-install", "compose-override", "linux-tmpfs-store"},
-        "h2h-harness": {"upstream-oracle-noop"},
-        "context-pack": {"real-changesets-cli", "real-towncrier-cli", "zoekt-conformance"},
-        "run-safety": {"macos-sandbox-env-overlay", "python-venv-host"},
-        # Only these registry-backed runs cannot operate inside the offline gate.
-        # Local profile detection, execution and missing-tool checks stay mandatory.
-        "stacks": {"maven-real-tool", "gradle-real-tool", "dotnet-real-tool"},
-    }
-    optional_skips, mandatory_skips = {}, []
-    for line in skips:
-        match = re.fullmatch(r"SKIP  ([a-z0-9-]+): ([a-z0-9-]+): (.+)", line)
-        if match and match[2] in optional_ids.get(match[1], ()) and match[2] not in optional_skips:
-            optional_skips[match[2]] = dict(suite=match[1], reason=match[3])
-        else:
-            mandatory_skips.append(line)
+    skips, optional_skips, mandatory_skips, covered = gate_omissions(gate_log)
 
 
     def decision_matches(row, outcome, basis):
@@ -4596,7 +4761,8 @@ if __name__ == "__main__":
                   hub_postgres=hub_postgres_report(hub_postgres) is not None,
                   group=group_proof(group, inventory[0], app_expected["host"]), cancellation=order_proof(cancellation),
                   payment_repair=repair_continuity, delivery=delivery_ok, writer=recovered,
-                  mandatory_coverage=not mandatory_skips and optional_ids["runtime"].issubset(optional_skips)
+                  mandatory_coverage=covered
+                      and results["release-gates"]["skip_lines"] == len(optional_skips)
                       and all(results[name]["skip_lines"] == 0 for name in ("cancellation", "writer-recovery")),
                   statuses=all(r["exit"] == 0 and r["log_present"] and r["fail_lines"] == 0 for name, r in results.items() if name in base_legs))
     if not standalone:
@@ -4618,7 +4784,9 @@ if __name__ == "__main__":
                                for a, b in zip(times, times[1:]))
     if not timed:
         blockers.append("missing_or_unordered_timing")
-    rebuild_time = elapsed("rebuild")
+    rebuild_time = rebuild_result["timing"]
+    if not rebuild_result["log_present"] or rebuild_result["fail_lines"] or rebuild_result["skip_lines"]:
+        blockers.append("rebuild_log_unconfirmed")
     if (not rebuild_time or not gate_time or rebuild_time["end"] > gate_time["begin"] or
             int(rebuild_time["finish_utc_ns"]) > int(gate_time["start_utc_ns"])):
         blockers.append("missing_or_unordered_rebuild")
@@ -4637,7 +4805,7 @@ if __name__ == "__main__":
                      optional_host_checks_outstanding=sorted(optional_skips))
     print(json.dumps(dict(scope="offline_rehearsal", revision=revision, review=review, checks=checks, rebuilt=rebuilt, rebuild_timing=rebuild_time, source_before=before, source_after=after,
                           suites="full", completed_suites=len(finished), missing_suites=sorted(set(expected) - set(finished)),
-                          results=results, hub_runtime=runtime, app_runtime=app_runtime, tenancy=tenancy, tenancy_expected=coverage, github_app=app, github_app_expected=app_expected,
+                          results=results, rebuild_result=rebuild_result, hub_runtime=runtime, app_runtime=app_runtime, tenancy=tenancy, tenancy_expected=coverage, github_app=app, github_app_expected=app_expected,
                           repository_coverage=path_coverage, onboarding_to_verification=handoff, negative_case_confirmed=negative,
                           control_decisions=control, goal_path=goal_path, ship_program=dispatch, register_cases=registered, group=group, cancellation=cancellation, delivery=delivery,
                           standalone_group_sha256=sha(group_raw) if checks["group"] else None,

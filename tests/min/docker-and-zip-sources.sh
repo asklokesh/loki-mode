@@ -238,6 +238,7 @@ receipt = f"commit={rev}\ntime=1970-01-01T00:00:00Z\ndirty=no\nexit=0\ntests={le
 save("release-evidence/suite/result.txt", receipt)
 for name in ("rebuild", "release-gates", "cancellation", "writer-recovery"):
     save(name + ".status", "0")
+save("rebuild.log", "built fixture")
 save("cancellation.log", "PASS cancellation")
 def recovery_item(n, repo):
     region = "west" if repo in ("long", "order", "west") else "east"
@@ -306,7 +307,9 @@ single_fixture = dict(rc=0,fail_count=0,interrupted=False,schema="loki.fixture.s
             for i,e in enumerate(("preview","staging"),1)],recovery="operator_correction",history_reopened=True,scope_withdrawn=True,
     **dict(zip(("assignment_sha256","expectation_sha256","terminal_result_sha256","protected_sha256","installation_sha256",
                   "boundary_sha256","missed_sha256","recovered_sha256"),(ch*64 for ch in "456789ab"))))
-postgres_fixture = dict(rc=0,fail_count=0,interrupted=False,complete=True,children=8,sqlite_only_omissions=["migration-991"])
+postgres_fixture = dict(rc=0,fail_count=0,interrupted=False,complete=True,children=8,
+                        scoped_ingest_sqlite=True,scoped_ingest_postgres=True,missing_tenancy_scoped_refusal=True,
+                        missing_tenancy_owner_start=True,sqlite_only_omissions=["migration-991","migration-order"])
 register_cases = {
     "RUNNER_MATRIX": ["roster", "finished", "unsupported_go", "unsupported_maven", "unsupported_gradle", "unsupported_dotnet"] +
         [f"{tool}_{case}" for tool in ["bun", "jest", "pytest", "vitest"]
@@ -319,7 +322,7 @@ register_cases = {
     "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held", "direct_reversal_readback", "automatic_reversal_readback"],
     "SCHEMA_RETIREMENT": ["sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"],
     "ROLLOUT_OWNERSHIP": ["t6", "t8", "replica_scale", "sidecar_no_patch"],
-    "GITOPS_MOVE": ["operator_confirmation", "late_authority", "unknown_push", "controller_observation"],
+    "GITOPS_MOVE": ["operator_confirmation", "late_authority", "interrupted_acceptance", "unknown_push", "controller_observation"],
     "GITOPS_RETRY": ["lost_reply", "branch_change", "reauthorized", "same_destination"],
     "HOSTED_PAYMENTS": ["p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"],
     "FEEDBACK": ["redacted_example", "approved_followup", "duplicate_redacted", "rejected_no_run", "approved_incident"],
@@ -416,12 +419,22 @@ for label, nominal, changes in (
         ("SINGLE_REHEARSAL",single_fixture,({"scope":"customer_qualified"},{"stages":single_fixture["stages"][:1]},
                                           {"recovered_sha256":single_fixture["missed_sha256"]})),
         ("HUB_POSTGRES",postgres_fixture,({"children":7},{"sqlite_only_omissions":["network"]},
+                                         {"sqlite_only_omissions":["migration-991","missing-tenancy-owner-ingest","migration-order"]},
+                                         {"sqlite_only_omissions":["migration-991","dropped-tenancy-tables","migration-order"]},
+                                         {"sqlite_only_omissions":["ingest"]},{"fail_count":1},{"interrupted":True},
+                                         {"missing_tenancy_scoped_refusal":False},{"missing_tenancy_owner_start":False},
+                                         {"scoped_ingest_sqlite":False},{"scoped_ingest_postgres":1},
                                          {"sqlite_only_omissions":["migration-991","migration-991"]},{"rc":False}))):
     prefix = "ENTERPRISE_" + label + " "
     witness = prefix + json.dumps(nominal)
     for altered in ("", witness + "\n" + witness, *(prefix + json.dumps(dict(nominal,**c)) for c in changes)):
         save("release-gates.log", log.replace(witness, altered))
         run("incomplete or overstated offline " + label, blocked=label.lower(), **{label.lower():False})
+    if label == "HUB_POSTGRES":
+        for missing in ("scoped_ingest_sqlite","scoped_ingest_postgres","missing_tenancy_scoped_refusal","missing_tenancy_owner_start"):
+            omitted = {k:v for k,v in nominal.items() if k != missing}
+            save("release-gates.log", log.replace(witness, prefix + json.dumps(omitted)))
+            run("missing " + missing, blocked="hub_postgres", hub_postgres=False)
 save("release-gates.log", log)
 for path in app_bundles:
     path.write_bytes(b"different App executable")
@@ -503,6 +516,12 @@ save("rebuild.finished", "99 101")
 run("rebuild overlaps suite in monotonic time", blocked="missing_or_unordered_rebuild", suite_attempt=True)
 save("rebuild.finished", "99 99")
 run("rebuild ends before suite", clear="missing_or_unordered_rebuild", suite_attempt=True)
+save("rebuild.log", "    | FAIL: build")
+run("rebuild failure despite zero exit", blocked="rebuild_log_unconfirmed")
+save("rebuild.log", "built fixture")
+save("release-gates.log", log + "\n    | SKIP: mandatory fixture")
+run("indented skip is still an omission", blocked="mandatory_coverage", mandatory_coverage=False)
+save("release-gates.log", log)
 save("release-evidence/suite/result.txt", receipt.replace("00:00:00Z", "00:00:01Z"))
 run("same-revision receipt outside current suite attempt", blocked="suite_attempt", suite_attempt=False)
 save("release-evidence/suite/result.txt", receipt + "\nevidence without a field name")
@@ -634,6 +653,40 @@ def retain_suite():
     raw = "".join(f"{k}={v}\n" for k,v in changed.items()).encode()
     assert assessor.retained_suite(dict(row,suite_receipt=changed,suite_receipt_sha256=assessor.sha(raw)),raw,rev) is None
 retain_suite()
+
+def retain_results():
+    names = ("rebuild", *legs)
+    assert assessor.sequence == legs
+    logs = {name: log.encode() if name == "release-gates" else ("PASS " + name).encode() for name in names}
+    def read(name, data=None, code=b"0", start=None, end=None):
+        tick = 100 + 3 * names.index(name)
+        return assessor.leg_result(logs[name] if data is None else data, code,
+            f"{tick} {tick}".encode() if start is None else start,
+            f"{tick+2} {tick+2}".encode() if end is None else end)
+    opened = {name:read(name) for name in names}
+    skips, optional, mandatory, covered = assessor.gate_omissions(log)
+    assert covered and len(optional) == len(runtime_omissions)
+    def claim(results):
+        return dict(results={k:results[k] for k in legs}, rebuild_result=results["rebuild"],
+                    rebuild_timing=results["rebuild"]["timing"], checks=dict(mandatory_coverage=True),
+                    lifecycle=dict(optional_host_checks_outstanding=sorted(optional)),
+                    skipped_checks=skips, optional_skips=optional, mandatory_skips=mandatory)
+    def retained(row, results):
+        return assessor.retained_results(row, results, logs["release-gates"])
+    original = claim(opened)
+    assert retained(original, opened)
+    assert not retained(dict(original, optional_skips={key:{} for key in optional}), opened)
+    assert not retained(dict(original, lifecycle=dict(optional_host_checks_outstanding=[])), opened)
+    for name in names:
+        assert not retained(original, {k:v for k,v in opened.items() if k != name})
+        for alteration in (dict(data=b"PASS changed"), dict(code=b"00"), dict(start=b"1 1"), dict(end=b"999 999")):
+            assert not retained(original, {**opened, name:read(name, **alteration)})
+        for failure in (dict(data=b""), dict(code=b""), dict(code=b"143"), dict(code=b"1"), dict(end=b""),
+                        dict(data=logs[name]+b"\n    | FAIL: failed"), dict(data=logs[name]+b"\n    | SKIP: missed")):
+            changed = {**opened, name:read(name, **failure)}
+            assert not retained(original, changed)
+            assert not retained(claim(changed), changed)
+retain_results()
 
 def retain_publication():
     package, receipt_pin = "e"*64, "f"*64
