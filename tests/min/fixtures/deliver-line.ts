@@ -106,16 +106,74 @@ function row(name: string, expected: unknown, got: unknown): void {
   r.queue_request = { repo: r.repo, change: r.change, head: r.head!, base: r.base, request: "q",
     github: { pull: "original", tip: "a".repeat(40), authority: "signed", requested_at: r.opened_at } };
   w.on = false;
-  w.deps.withdrawStatus = async (head: string) => { w.acts.push("withdraw:" + head); return ok(undefined); };
-  w.deps.queueTerminal = async () => null;
+  r.done.push("queue_status_withdrawn:q", "queue_status_withdrawn:q:group");
+  let reads = 0;
+  w.deps.queueTerminal = async () => { reads++; return null; };
   const waiting = await line.step(r, w.deps);
   const retry = await line.step(structuredClone(waiting), w.deps);
-  row("off withdraws queue status once and waits through missing entry and restart",
-    [true, true, false, ["withdraw:aaa"]], [line.needsCancellation(retry), retry.withdraw_status, line.ended(retry), w.acts]);
-  w.deps.queueTerminal = async () => "closed";
-  const stopped = await line.step(retry, w.deps);
-  row("terminal confirmation stops queued work without a direct disarm or deployment",
-    ["stopped", false, ["withdraw:aaa"]], [stopped.state, line.needsCancellation(stopped), w.acts]);
+  row("cached withdrawals cannot skip fresh host confirmation after restart",
+    [true, true, false, 2], [line.needsCancellation(retry), retry.withdraw_status, line.ended(retry), reads]);
+  for (const state of ["closed", "merged", "removed"]) {
+    w.deps.queueTerminal = async () => state;
+    const stopped = await line.step(retry, w.deps);
+    row("confirmed " + state + " stops queued work without direct merge or deployment",
+      ["stopped", false, []], [stopped.state, line.needsCancellation(stopped), w.acts]);
+  }
+}
+
+{
+  const { withdrawPolicyPair, removalEvidence, queueWait } = await import(join(ROOT, "loki-ts/src/ship/deliver_local.ts"));
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { writeFileSync } = await import("node:fs");
+  const request = "a".repeat(32), head = "b".repeat(40), group = "c".repeat(40), tip = "d".repeat(40);
+  const heldAt = new Date(Date.now() - 1000).toISOString(), observed_at = new Date().toISOString();
+  const q = { repo: "o/r", change: "1", base: "main", request, head, group, entry: "entry",
+    github: { pull: "pull", tip, policy_source: "worker", authority: "signed", requested_at: heldAt } };
+  const green = { state: "success", description: "Combined checks passed for the approved base, single member and source tree." };
+  const statuses = new Map([[head, { state: "success", description: "docs: VERIFIED, no reviewer needed" }], [group, green]]);
+  const writes: string[] = [];
+  const original = { pullRequestId: q.github.pull, head, base: q.base, entry: null as string | null, state: "closed" };
+  const recover = async (lost = false, seen = original, blocked = "") => !!await withdrawPolicyPair(q, "docs", (sha: string) => sha !== blocked,
+    async (sha: string) => ok(statuses.get(sha)), async (sha: string, description: string) => {
+      writes.push(sha);
+      statuses.set(sha, { state: "failure", description });
+      return lost ? unsure : ok(undefined);
+    }, async () => ok(seen));
+  row("lost failure response waits even with matching readback", false, await recover(true));
+  statuses.set(group, green);
+  row("late combined success needs another failure after restart", [true, [head, group, group]], [await recover(), [...writes]]);
+  statuses.set(group, { ...green, description: "another approval" });
+  row("an unrelated green is neither overwritten nor counted", [false, 3], [await recover(), writes.length]);
+  const reset = () => {
+    writes.length = 0;
+    statuses.set(head, { state: "success", description: "docs: VERIFIED, no reviewer needed" });
+    statuses.set(group, { ...green, description: `Combined checks passed for queue request ${request}.` });
+  };
+  for (const seen of [{ ...original, head: tip }, { ...original, state: "open", entry: "replacement" }]) {
+    reset();
+    row("a changed head or replacement entry cannot hide the old approvals or confirm cancellation",
+      [false, [head, group]], [await recover(false, seen), [...writes]]);
+  }
+  reset();
+  row("a competing head approval protects that commit while the original group still turns red",
+    [false, [group]], [await recover(false, original, head), [...writes]]);
+  reset();
+  statuses.set(group, { ...green, description: `Combined checks passed for queue request ${"b".repeat(32)}.` });
+  row("a replacement grant on the group is never overwritten", [false, [head]], [await recover(), [...writes]]);
+  for (const reason of ["entry missing", "status unreadable", "submission reply lost"]) {
+    row(reason + " revalidates before waiting and revokes when approval changes", [false, true, true], [
+      (await queueWait(reason, async () => true)).revoke, (await queueWait(reason, async () => false)).revoke,
+      (await queueWait(reason, async () => { throw new Error("unknown"); })).revoke]);
+  }
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const key = Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  const env = { LOKI_MERGE_QUEUE_EVIDENCE_DIR: process.argv[3]! };
+  const message = JSON.stringify(["loki.github.queue.removed.v1", q.repo, q.change, q.github.pull, q.base, tip, head, request, q.entry, group, "removed", observed_at]);
+  const signature = sign(null, Buffer.from(message), privateKey).toString("hex");
+  writeFileSync(join(process.argv[3]!, request + ".removed.json"), JSON.stringify({ entry: q.entry, observed_at, signature }), { mode: 0o600 });
+  row("only the exact signed removal after withdrawal can resolve an open request", [true, null, null, null], [
+    !!removalEvidence(q, key, heldAt, env), removalEvidence({ ...q, group: tip }, key, heldAt, env),
+    removalEvidence({ ...q, entry: "another" }, key, heldAt, env), removalEvidence(q, key, new Date(Date.now() + 1000).toISOString(), env)]);
 }
 
 {

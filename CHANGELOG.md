@@ -5,6 +5,22 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.118.0 - Recover interrupted work without repeating it
+
+### Payments
+
+- Let the local Hub check signed payment receipts after a restart and every minute. Set `LOKI_QUEUE_AUTO_RECONCILE=1` only after configuring the private export directory, account and independent signing source. The switch is off by default.
+- A matching settlement or permanent void can close the hold without another payment request. Missing or mismatched evidence stays in review. Receipt files must have a single hard link.
+
+### Merge queues
+
+- Recheck GitHub policy statuses when withdrawing a queued change. A delayed approval can require another withdrawal. An uncertain response keeps delivery on hold.
+- Remove the original entry on GitHub. For an open pull request, supply signed removal evidence so Loki can confirm the entry is gone. See the merge queue guide before upgrading active queues.
+
+### Multiple repositories
+
+- Rehearse a Redis interruption between an order refund and acknowledgment of the message. The optional local exercise checks recovery of the pending message across worker and broker restarts.
+
 ## v13.117.0 - Check what will merge and what a team can remove
 
 ### Getting started and reviewing work

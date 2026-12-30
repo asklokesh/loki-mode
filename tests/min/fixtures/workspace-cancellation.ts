@@ -5,7 +5,7 @@
 // The real program seal binds measured local test records, not receipts for model runs. All files and the signing key are temporary.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkEnv, runWorkspaceCheck, verifyWorkspace, workspacePolicyHold, type RunCheck } from "../../../loki-ts/src/plan/integrate.ts";
 import { workspaceOf } from "../../../loki-ts/src/plan/orders.ts";
@@ -50,10 +50,11 @@ console.log("PASS ${rule}");
 // and uses a private, relative socket even when the temporary path is long.
 const broker = redis ? `
 const command = (...args) => {
-  const p = Bun.spawnSync(["redis-cli", "-2", "-s", "queue.sock", "--json", ...args],
+  const raw = args[0] === "INFO";
+  const p = Bun.spawnSync(["redis-cli", "-2", "-s", "queue.sock", raw ? "--raw" : "--json", ...args],
     { cwd: file + ".broker", timeout: 1500 });
   if (p.exitCode !== 0) throw Error("redis-cli failed: " + p.stderr);
-  return JSON.parse(p.stdout.toString());
+  return raw ? p.stdout.toString() : JSON.parse(p.stdout.toString());
 };
 const publish = e => command("XADD", "jobs", "*", "event", JSON.stringify(e));
 const take = () => {
@@ -176,8 +177,38 @@ const refunded = ["A","cancelled","Lee",0,1], shipped = ["B","shipped",null,1,0]
 const first = String(publish(stopped.events[1]));
 run(0, "A");
 assert.deepEqual(effects(), [refunded,["B","ready",null,0,0]]);
+${redis ? `
+const pendingMessage = () => {
+  const pending = command("XPENDING", "jobs", "delivery", "-", "+", "10");
+  if (pending.length !== 1 || pending[0][0] !== first || pending[0][1] !== "worker-0" || pending[0][3] !== 1)
+    throw Error("original delivery missing from pending list");
+  const stream = command("XRANGE", "jobs", "-", "+");
+  if (JSON.stringify(stream) !== JSON.stringify([[first, ["event", JSON.stringify(stopped.events[1])]]]))
+    throw Error("original cancellation missing or changed");
+  const persistence = command("INFO", "persistence");
+  if (!persistence.includes("aof_enabled:1") || !persistence.includes("aof_last_write_status:ok"))
+    throw Error("append-only persistence unavailable");
+  const id = command("INFO", "server").match(/run_id:([0-9a-f]{40})/)?.[1];
+  if (!id) throw Error("missing Redis instance ID");
+  return id;
+};
+// The refund is durable, the worker has exited and no second message exists.
+const beforeRestart = pendingMessage();
+await Bun.write(file + ".interrupt", first);
+const { existsSync } = await import("node:fs");
+const restarted = file + ".restarted";
+for (let i = 0; i < 300 && !existsSync(restarted); i++) await Bun.sleep(20);
+if (!existsSync(restarted)) throw Error("timed out waiting for broker restart");
+if (pendingMessage() === beforeRestart) throw Error("Redis instance ID unchanged");
+run(1);
+assert.deepEqual(db.query("select * from deliveries order by rowid").values(), [
+  [first,"A","cancelled",1], [first,"A","cancelled",2],
+]);
+assert.equal(command("XPENDING", "jobs", "delivery")[0], 0);
+assert.deepEqual(effects(), [refunded,["B","ready",null,0,0]]);
+` : ""}
 const second = String(publish(normal.events[0]));
-run(1, "B");
+run(${redis ? 2 : 1}, "B");
 assert.deepEqual(effects(), [refunded,shipped]);
 // Publish the older ready event last, followed by separate copies of both
 // original messages. Their delivery IDs differ from the crash redeliveries.
@@ -185,8 +216,8 @@ const late = String(publish(stopped.events[0]));
 const duplicate = String(publish(stopped.events[1]));
 const ordinary = String(publish(normal.events[0]));
 assert.equal(new Set([first, second, late, duplicate, ordinary]).size, 5);
-run(2);
-run(3); // An empty restart must do nothing.
+run(${redis ? 3 : 2});
+run(${redis ? 4 : 3}); // An empty restart must do nothing.
 assert.deepEqual(db.query("select * from deliveries order by rowid").values(), [
   [first,"A","cancelled",1], [first,"A","cancelled",2],
   [second,"B","ready",1], [second,"B","ready",2],
@@ -324,25 +355,68 @@ const run: RunCheck = async (cwd, cmd) => {
   const dir = trace + ".broker";
   const useBroker = redis && cmd.includes("cancel.sh");
   if (useBroker) mkdirSync(dir, { mode: 0o700 });
-  const server = useBroker ? Bun.spawn(["redis-server", "--port", "0", "--unixsocket", "queue.sock",
+  const startBroker = () => Bun.spawn(["redis-server", "--port", "0", "--unixsocket", "queue.sock",
     "--unixsocketperm", "600", "--dir", ".", "--save", "", "--appendonly", "yes", "--appendfsync", "always",
     "--daemonize", "no", "--pidfile", "redis.pid", "--logfile", "redis.log"],
-    { cwd: dir, env, stdin: "ignore", stdout: "ignore", stderr: "ignore" }) : null;
-  let proc: ReturnType<typeof Bun.spawnSync>;
-  try {
-    if (server) {
-      for (let i = 0; i < 100 && server.exitCode === null && !existsSync(join(dir, "queue.sock")); i++) await Bun.sleep(20);
-      if (server.exitCode !== null || !existsSync(join(dir, "queue.sock"))) throw Error("isolated Redis unavailable");
+    { cwd: dir, env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  const socket = join(dir, "queue.sock");
+  const ready = async (server: ReturnType<typeof startBroker>) => {
+    for (let i = 0; i < 100 && server.exitCode === null && server.signalCode === null; i++) {
+      if (existsSync(socket)) {
+        const ping = Bun.spawnSync(["redis-cli", "-s", "queue.sock", "--raw", "PING"], { cwd: dir, env, timeout: 1000 });
+        if (ping.exitCode === 0 && ping.stdout.toString().trim() === "PONG") return;
+      }
+      await Bun.sleep(20);
     }
-    proc = Bun.spawnSync(["sh", "-c", cmd], { cwd, env, timeout: useBroker ? 30000 : 10000 });
-  } finally {
-    if (server) {
-      if (server.exitCode === null) server.kill("SIGTERM");
+    throw Error("isolated Redis unavailable");
+  };
+  const runProof = () => Bun.spawn(["sh", "-c", cmd], {
+    cwd, env, timeout: useBroker ? 30000 : 10000, stdout: "pipe", stderr: "pipe",
+  });
+  let server = useBroker ? startBroker() : null;
+  let proof: ReturnType<typeof runProof> | undefined;
+  let restarted = false;
+  let proc: { exitCode: number; stdout: string; stderr: string };
+  try {
+    if (server) await ready(server);
+    proof = runProof();
+    const output = Promise.all([proof.exited, new Response(proof.stdout).text(), new Response(proof.stderr).text()]);
+    while (server && proof.exitCode === null && proof.signalCode === null) {
+      if (!existsSync(trace + ".interrupt")) {
+        await Bun.sleep(10);
+        continue;
+      }
+      if (server.exitCode !== null || server.signalCode !== null) throw Error("broker exited before interruption");
+      server.kill("SIGKILL");
       await server.exited;
+      if (server.signalCode !== "SIGKILL") throw Error("broker was not interrupted");
+      if (existsSync(socket)) {
+        if (!lstatSync(socket).isSocket()) throw Error("unexpected broker socket");
+        unlinkSync(socket);
+      }
+      // Keep the same private directory and AOF. Only the socket can be stale.
+      server = startBroker();
+      await ready(server);
+      writeFileSync(trace + ".restarted", "ready", { flag: "wx", mode: 0o600 });
+      restarted = true;
+      break;
+    }
+    const [exitCode, stdout, stderr] = await output;
+    if (useBroker && exitCode === 0 && !restarted) throw Error("proof skipped broker interruption");
+    if (useBroker && exitCode !== 0 && !existsSync(trace)) throw Error("broker proof failed: " + stderr);
+    proc = { exitCode, stdout, stderr };
+  } catch (error) {
+    if (useBroker) console.error(error);
+    throw error;
+  } finally {
+    for (const child of [proof, server]) {
+      if (!child) continue;
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      await child.exited;
     }
   }
   if (proc.exitCode === 1) failure = JSON.parse(readFileSync(trace, "utf8"));
-  return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+  return proc;
 };
 
 const original = Object.fromEntries([orders, ui, fulfillment].map(repo => [repo.id, repo.dir]));

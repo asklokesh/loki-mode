@@ -42,7 +42,7 @@ export interface DeliverDeps {
   /** A signed queue grant is a separate path. It must never fall back to armMerge. */
   githubQueue?(r: DeliveryRecord, maySubmit: boolean): Promise<null | { wait: string; revoke?: boolean } | { final: string }>;
   /** A missing queue entry alone is not cancellation evidence. */
-  queueTerminal?(r: DeliveryRecord): Promise<"closed" | "merged" | null>;
+  queueTerminal?(r: DeliveryRecord): Promise<"closed" | "merged" | "removed" | null>;
   /** A host observation can veto the ordinary path, never authorize it. */
   queueGuard?(r: DeliveryRecord): Promise<string | null>;
   now(): Date;
@@ -403,8 +403,10 @@ function recordsFrom(recordDir: string, journal: ReturnType<typeof deliveryJourn
         const terminal = terminals.get(r.change);
         const confirmed = terminal && terminal.commit === q.head && terminal.data.repo === q.repo &&
           terminal.data.request === q.request && terminal.data.pull === q.github.pull &&
-          (terminal.data.state === "closed" || terminal.data.state === "merged");
-        if (confirmed && !ended(r)) r.withdraw_status = true;
+          (terminal.data.state === "closed" || terminal.data.state === "merged" ||
+            (terminal.data.state === "removed" && !!q.entry && terminal.data.entry === q.entry &&
+             terminal.data.base === q.base && terminal.data.tip === q.github.tip && terminal.data.group === (q.group ?? null)));
+        if (!ended(r) && (confirmed || queueHold(journal.lines, r.change))) r.withdraw_status = true;
         if (ended(r) && !q.final && !confirmed) {
           r.state = "waiting_for_merge";
           r.ended_at = null;
@@ -1222,42 +1224,21 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
   return hold(r, deps, before, null);
 }
 
-/** A failed status can take back our approval. It cannot remove a queue
- * entry. Keep cancellation pending until the host confirms a terminal PR. */
+/** Local progress flags cannot confirm a remote status. The host adapter
+ * rechecks both revisions and the original request on every recovery. */
 export async function withdrawQueue(r: DeliveryRecord, deps: DeliverDeps, why: string): Promise<DeliveryRecord> {
-  const q = r.queue_request!;
-  const key = `queue_status_withdrawn:${q.request}`;
   r.withdraw_status = true;
   r.withdraw_reason ??= why;
   delete r.recheck_host;
   r.done = r.done.filter(k => k !== mayKey(r));
-  r.waits = `${r.withdraw_reason} Check the original GitHub queue request and remove it on the host if still present. A missing entry alone cannot confirm removal.`;
+  r.waits = `${r.withdraw_reason} Check the original GitHub queue entry and remove it on the host if present. Confirm both policy statuses. An open PR needs signed removal evidence.`;
   deps.save(r);
-  if (!r.done.includes(key)) {
-    const status = deps.withdrawStatus ? await hostRead(() => deps.withdrawStatus!(q.head)) : null;
-    if (!status?.ok) {
-      r.waits += " Withdrawal of the original status is unconfirmed.";
-      deps.save(r);
-      return r;
-    }
-    r.done.push(key);
-    deps.save(r);
-  }
-  if (q.github?.policy_source === "worker" && q.group && !r.done.includes(key + ":group")) {
-    const group = deps.withdrawStatus ? await hostRead(() => deps.withdrawStatus!(q.group!)) : null;
-    if (!group?.ok) {
-      r.waits += " Withdrawal of the combined status is unconfirmed.";
-      deps.save(r);
-      return r;
-    }
-    r.done.push(key + ":group");
-    deps.save(r);
-  }
   const terminal = await deps.queueTerminal?.(r).catch(() => null);
-  if (terminal !== "closed" && terminal !== "merged") return r;
+  if (terminal !== "closed" && terminal !== "merged" && terminal !== "removed") return r;
   delete r.withdraw_status;
   delete r.withdraw_reason;
-  return move(r, deps, stateSay(r), "stopped", { waits: `GitHub reports the pull request ${terminal}. Review the outcome before any separate delivery.` });
+  const result = terminal === "removed" ? "The original queue entry was removed." : `GitHub reports the pull request ${terminal}.`;
+  return move(r, deps, stateSay(r), "stopped", { waits: `${result} Review the outcome before any separate delivery.` });
 }
 
 /** The host may have accepted a success even when the reply was lost. Keep the original head

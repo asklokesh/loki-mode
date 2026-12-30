@@ -153,6 +153,22 @@ export function queueGrant(repoDir: string, category: string | null, env: NodeJS
   if (!grant || !validGrant(grant)) throw new Error("Invalid signed queue permission.");
   return grant;
 }
+/** Revocation can consult the signer of the original queue request even
+ * after a policy change. Never substitute a newer key or use this to grant. */
+export function originalQueueGrant(lines: readonly ReadLine[], r: DeliveryRecord): QueueGrant | null {
+  const q = r.queue_request, binding = q?.github;
+  if (!q || !binding || !r.category || !r.status_app_id) return null;
+  let ids: unknown;
+  try { ids = JSON.parse(binding.authority); } catch { return null; }
+  if (!Array.isArray(ids) || ids.length !== 2 || typeof ids[1] !== "string") return null;
+  const permitId = ids[1];
+  const permit = aloneLines(lines, r.category).filter(line => line.id === permitId);
+  const line = permit[0], grant = line?.data.queue as QueueGrant | undefined;
+  return permit.length === 1 && line && line.data.act === "allow" && line.data.rule === 3 &&
+    appOf(line, q.repo) === r.status_app_id && grant && validGrant(grant) && grant.branch === q.base &&
+    grant.policy_source === binding.policy_source ? grant : null;
+}
+
 function validGrant(grant: QueueGrant): boolean {
   return (grant.policy_source === "external" || grant.policy_source === "worker") && !!githubAppId(grant.check_app_id) && typeof grant.branch === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/.test(grant.branch) &&
     !grant.branch.includes("..") && grant.branch.split("/").every(p => p && !p.startsWith(".") && !p.endsWith(".lock") && !p.endsWith(".")) &&

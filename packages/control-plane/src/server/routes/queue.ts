@@ -574,7 +574,7 @@ async function localReceipt(repo: string, operation: string): Promise<ProviderRe
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const file = fstatSync(fd);
-    if (!file.isFile() || file.uid !== dir.uid || (file.mode & 0o077) || file.size < 1 || file.size > 4096) return null;
+    if (!file.isFile() || file.nlink !== 1 || file.uid !== dir.uid || (file.mode & 0o077) || file.size < 1 || file.size > 4096) return null;
     const data = Buffer.alloc(file.size);
     if (readSync(fd, data, 0, data.length, 0) !== data.length) return null;
     const row = JSON.parse(data.toString("utf8"));
@@ -589,16 +589,19 @@ async function localReceipt(repo: string, operation: string): Promise<ProviderRe
 /** Local provider boundary. Only a trusted lookup can close the review. No HTTP
  * caller or worker can declare its own payment successful or authorize replay. */
 export async function reconcileOperation(sqlite: Database, id: string,
-    lookup: (repo: string, operation: string) => Promise<ProviderReceipt | null>): Promise<QueueResult> {
+    lookup: (repo: string, operation: string) => Promise<ProviderReceipt | null>, automaticPin?: string): Promise<QueueResult> {
+  const pending: QueueResult = { status: 409, body: { code: "reconciliation_required", error: "A matching provider receipt is required." } };
+  const approved = (row: Row) => automaticPin === undefined ||
+    (process.env.LOKI_QUEUE_AUTO_RECONCILE === "1" && settlementSource()?.pin === automaticPin &&
+      (parseJson(row.request) as { settlement_pin?: unknown } | null)?.settlement_pin === automaticPin);
   sqlite.transaction(() => {
     const expired = sqlite.query("select * from queue_items where id = ? and state = 'leased' and lease_expires_at <= ?")
       .get(id, new Date().toISOString()) as Row | null;
-    if (expired && isOperation(expired)) reviewOperation(sqlite, id, expired.lease_expires_at!);
+    if (expired && isOperation(expired) && approved(expired)) reviewOperation(sqlite, id, expired.lease_expires_at!);
   }).immediate();
   const review = (): Row | null => sqlite.query("select * from queue_items where id = ? and state = 'queued' and held_cause = 'unknown_act'").get(id) as Row | null;
   const r = review();
-  const pending: QueueResult = { status: 409, body: { code: "reconciliation_required", error: "A matching provider receipt is required." } };
-  if (!r?.repo || !isOperation(r)) return pending;
+  if (!r?.repo || !isOperation(r) || !approved(r)) return pending;
   const operation = r.dedupe_key!.slice("provider-op:".length);
   if ((parseJson(r.request) as { provider_operation_id?: unknown } | null)?.provider_operation_id !== operation ||
       r.max_attempts !== 1 || r.attempts !== 1) return pending;
@@ -608,7 +611,7 @@ export async function reconcileOperation(sqlite: Database, id: string,
       !/^[a-zA-Z0-9_-]{1,96}$/.test(found.receipt) || redactSecrets(found.receipt) !== found.receipt) return pending;
   return sqlite.transaction((): QueueResult => {
     const current = review();
-    if (!current || current.dedupe_key !== r.dedupe_key || current.repo !== r.repo || current.held_at !== r.held_at ||
+    if (!current || !approved(current) || current.dedupe_key !== r.dedupe_key || current.repo !== r.repo || current.held_at !== r.held_at ||
         current.request !== r.request || current.attempts !== 1 || current.max_attempts !== 1) return pending;
     const now = new Date().toISOString();
     const request = JSON.parse(current.request);
@@ -625,9 +628,38 @@ export async function reconcileOperation(sqlite: Database, id: string,
     sqlite.query(`update queue_items set state = ?, finished_at = ?, updated_at = ?, result = ?,
       held_reason = null, held_at = null, held_cause = null where id = ?`).run(voided ? "cancelled" : "done", now, now, JSON.stringify(result), id);
     record(sqlite, now, "reconcile", id, voided ? "permanently_voided" : "done",
-      { operation, ...(evidence ? { outcome: evidence.outcome, sha256: evidence.sha256 } : {}) });
+      { operation, ...(automaticPin ? { automatic: true } : {}), ...(evidence ? { outcome: evidence.outcome, sha256: evidence.sha256 } : {}) });
     return { status: 200, body: { item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
   }).immediate();
+}
+
+/** Owner-enabled, read-only provider lookup. Keep scanning past missing exports.
+ * The cursor is disposable. Every decision is made against the durable hold
+ * and a fresh signature in reconcileOperation, even after a Hub restart. */
+export function paymentReconciler(sqlite: Database, stopped: () => boolean = () => false) {
+  let cursor = "", running = false;
+  return async (): Promise<void> => {
+    if (running || stopped() || process.env.LOKI_QUEUE_AUTO_RECONCILE !== "1") return;
+    const source = settlementSource();
+    if (!source || !privateReceiptDirectory() || !hasEndings(sqlite) || !hasTable(sqlite, "queue_operation_keys")) return;
+    running = true;
+    try {
+      const batch = sqlite.query(`select id from queue_items where id > ? and kind = 'start' and max_attempts = 1
+        and substr(dedupe_key,1,12) = 'provider-op:' and
+        ((state = 'queued' and held_cause = 'unknown_act') or (state = 'leased' and lease_expires_at <= ?))
+        and json_extract(case when json_valid(request) then request end, '$.settlement_pin') = ?
+        order by id limit 1024`).all(cursor, new Date().toISOString(), source.pin) as { id: string }[];
+      // One bounded snapshot. Yield between groups so missing receipts do
+      // not consume the entire freshness window or stall interactive use.
+      for (const [index, { id }] of batch.entries()) {
+        if (index && index % 16 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+        if (stopped() || process.env.LOKI_QUEUE_AUTO_RECONCILE !== "1" || settlementSource()?.pin !== source.pin) return;
+        cursor = id;
+        await reconcileOperation(sqlite, id, localReceipt, source.pin);
+      }
+      if (batch.length < 1024) cursor = "";
+    } finally { running = false; }
+  };
 }
 
 /** Returns expired leases to queued with one more loss, and holds an item at its third (a store from before 13.5.0 counts an attempt and fails it at max_attempts). Called inside the lease transaction only. */

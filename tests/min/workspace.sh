@@ -40,7 +40,11 @@ if env -i HOME="$HOME" TMPDIR="$T" PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_
     GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t \
     GIT_AUTHOR_DATE=2001-01-01T00:00:00Z GIT_COMMITTER_DATE=2001-01-01T00:00:00Z \
     bun --no-install --no-env-file "$ROOT/tests/min/fixtures/workspace-cancellation.ts" "$T" "$broker"; then
-    ok "cancellation: one refund, no cancelled shipment, one ordinary shipment after worker restarts"
+    if [ "$broker" = "--broker" ]; then
+        ok "cancellation: recovered the pending message after a Redis crash, one refund, no cancelled shipment, one ordinary shipment"
+    else
+        ok "cancellation: one refund, no cancelled shipment, one ordinary shipment after worker restarts"
+    fi
 else
     bad "cancellation across three repositories"
 fi

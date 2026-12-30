@@ -1661,6 +1661,74 @@ await leg("SCIM upgrade fences an unattributed lease and preserves known actors"
   } finally { db.close(); }
 });
 
+await leg("Q84 automatic review skips missing exports, binds the signed order and closes a permanent void only once", async () => {
+  const { createHash, generateKeyPairSync, sign } = await import("node:crypto");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const dir = join(T, "exported");
+  mkdirSync(dir, { mode: 0o700 });
+  const account = "orders", repo = "acme/api", amount_minor = 375, currency = "USD";
+  const key = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  const settings = { LOKI_QUEUE_SETTLEMENT_ACCOUNT: account, LOKI_QUEUE_SETTLEMENT_PUBLIC_KEY: key,
+    LOKI_QUEUE_RECEIPTS_DIR: dir, LOKI_QUEUE_AUTO_RECONCILE: "1" };
+  const saved = Object.keys(settings).map(k => [k, process.env[k]] as const);
+  const a = mk({ queue: true, token: "own" }), db = a.db.$client;
+  const sha = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).digest("hex");
+  const pin = sha([account, key]);
+  try {
+    Object.assign(process.env, settings);
+    const orders = Array.from({ length: 33 }, (_, i) => {
+      const operation = "order-void-" + i;
+      const item = Q.enqueue(db, { kind: "start", repo, ref: repo + "#" + (i + 1),
+        request: { provider_operation_id: operation, provider_payment: { amount_minor, currency } } }).body.item.id;
+      const lease = Q.lease(db, { owner: "adapter", kinds: ["payment"], can: ["provider_operation", "provider_payment_v1"],
+        repo, payment: { item, operation, amount_minor, currency, pin } }).body;
+      eq(lease.item?.id, item, "payment lease");
+      const release = Q.release(db, item, { lease_token: lease.lease_token, lease_epoch: lease.lease_epoch, payment_pin: pin });
+      eq(release.body.dispatch_reserved, true, "reserved once before submission");
+      return { account, item, repo, operation, amount_minor, currency };
+    }).sort((a,b) => a.item < b.item ? -1 : 1);
+    const state = (n: number) => db.query("select state from queue_items where id = ?").get(orders[n]!.item).state;
+    const write = (n: number, value: unknown) => writeFileSync(join(dir, sha([repo, orders[n]!.operation]) + ".json"),
+      JSON.stringify(value), { mode: 0o600 });
+    const proof = (n: number, receipt: string, amount = amount_minor) => {
+      const order = orders[n]!, time = new Date().toISOString();
+      const message = JSON.stringify(["loki.queue.permanent_void.v1", account, order.item, repo, order.operation, amount,
+        currency, "permanently_voided", receipt, time, time, "never_settled", true, "delayed_execution_blocked", true]);
+      return { ...order, amount_minor: amount, receipt, status: "permanently_voided", never_settled: true,
+        delayed_execution_blocked: true, observed_at: time, voided_at: time, signature: sign(null, Buffer.from(message), privateKey).toString("hex") };
+    };
+    write(0, { repo, operation: orders[0]!.operation, status: "settled", receipt: "unsigned" });
+    write(1, proof(1, "other-order", 376));
+    write(2, { ...proof(2, "temporary"), delayed_execution_blocked: false });
+    write(3, { ...proof(3, "altered"), receipt: "modified" });
+    write(32, proof(32, "void-id"));
+    const tick = Q.paymentReconciler(db);
+    process.env.LOKI_QUEUE_SETTLEMENT_ACCOUNT = "rotated";
+    await tick();
+    eq(state(32), "queued", "account rotation blocks recovery");
+    process.env.LOKI_QUEUE_SETTLEMENT_ACCOUNT = account;
+    const interrupted = tick();
+    process.env.LOKI_QUEUE_AUTO_RECONCILE = "0";
+    await interrupted;
+    eq(actions(db).filter(x => x.kind === "queue.reconcile").length, 0, "revoking the switch stops the pass");
+    process.env.LOKI_QUEUE_AUTO_RECONCILE = "1";
+    await Promise.all([tick(), tick()]);
+    eq(state(32), "cancelled", "valid void past 32 missing or invalid proofs");
+    write(0, proof(0, "void-id"));
+    write(1, proof(1, "another-void"));
+    await Promise.all([Q.paymentReconciler(db)(), Q.paymentReconciler(db)()]);
+    eq([state(0), state(1), state(2), state(3)], ["queued", "cancelled", "queued", "queued"], "receipt reservation survives other passes");
+    eq(actions(db).filter(x => x.kind === "queue.reconcile").length, 2, "one close per proof across readers");
+    eq(Q.unhold(db, orders[0]!.item).status, 409, "unconfirmed order cannot be resubmitted");
+  } finally {
+    a.close();
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
 await leg("Q83 owner reconciliation reads a private provider export and never accepts a submitted receipt", async () => {
   const a = mk({ queue: true, token: "own" });
   const dir = join(T, "receipts"), old = process.env.LOKI_QUEUE_RECEIPTS_DIR;
@@ -1687,6 +1755,96 @@ await leg("Q83 owner reconciliation reads a private provider export and never ac
     if (old === undefined) delete process.env.LOKI_QUEUE_RECEIPTS_DIR;
     else process.env.LOKI_QUEUE_RECEIPTS_DIR = old;
     a.close();
+  }
+});
+
+await leg("Q83 payment socket loses its reply after one durable charge, restart cannot replay", async () => {
+  const { createHash, generateKeyPairSync, sign } = await import("node:crypto");
+  const { createServer } = await import("node:http");
+  const { chmodSync, fsyncSync, closeSync, openSync, realpathSync } = await import("node:fs");
+  const dir = join(realpathSync(T), "pay");
+  mkdirSync(dir, { mode: 0o700 });
+  const socket = join(dir, "s"), ledger = join(dir, "ledger"), approval = join(dir, "approval.json");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const public_key = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  const account = "fixture", repo = "acme/api", operation = "order-socket";
+  const payment = { amount_minor: 125, currency: "USD" };
+  const settings = { LOKI_QUEUE_SETTLEMENT_ACCOUNT: account, LOKI_QUEUE_SETTLEMENT_PUBLIC_KEY: public_key,
+    LOKI_QUEUE_RECEIPTS_DIR: dir, LOKI_QUEUE_AUTO_RECONCILE: "0" };
+  const saved = Object.entries(settings).map(([key]) => [key, process.env[key]] as const);
+  const open = () => createApp({ dbPath: join(dir, "control.db"), repoDir: dir, answerDir: join(dir, "answers"),
+    loopbackOnly: true, queue: true, token: "own" });
+  let app: ReturnType<typeof open> | undefined;
+  const adapter = createServer((req) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      const fd = openSync(ledger, "a", 0o600);
+      try {
+        writeFileSync(fd, JSON.stringify({ method: req.method, path: req.url, key: req.headers["idempotency-key"],
+          order: JSON.parse(body), settled_at: new Date().toISOString() }) + "\n");
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+      req.socket.destroy();
+    });
+  });
+  try {
+    Object.assign(process.env, settings);
+    app = open();
+    const item = Q.enqueue(app.db.$client, { kind: "start", repo, ref: repo + "#81",
+      request: { provider_operation_id: operation, provider_payment: payment } }).body.item.id;
+    const order = { account, item, repo, operation, ...payment };
+    await new Promise<void>((resolve, reject) => {
+      adapter.once("error", reject);
+      adapter.listen(socket, resolve);
+    });
+    chmodSync(socket, 0o600);
+    writeFileSync(approval, JSON.stringify({ ...order, public_key, socket, hub: "http://127.0.0.1:9",
+      expires_at: new Date(Date.now() + 60_000).toISOString() }), { mode: 0o600 });
+    const run = () => {
+      const worker = cli(app!, dir, { LOKI_CONTROL_TOKEN: "own" });
+      return worker.run(["work", "--once", "--payment", approval]).then(rc => ({ rc, error: worker.errs.join("") }));
+    };
+    const first = await run();
+    ok(first.rc === 1 && first.error.includes("submission unconfirmed"), first.error);
+    app.close();
+    app = undefined;
+    app = open();
+    const replay = await run();
+    ok(replay.rc === 1 && replay.error.includes("No eligible payment lease"), replay.error);
+    const entries = readFileSync(ledger, "utf8").trim().split("\n");
+    eq(entries.length, 1, "one durable provider charge");
+    const charge = JSON.parse(entries[0]!);
+    eq([charge.method, charge.path, charge.key, charge.order], ["POST", "/v1/payments", operation, order], "exact order");
+    const reconcile = () => call(app!, "POST", "/v1/queue/items/" + item + "/unhold", { tok: "own", body: { reconcile: true } });
+    eq((await reconcile()).status, 409, "no independent proof yet");
+    const receipt = "socket-receipt", observed_at = new Date().toISOString();
+    const message = JSON.stringify(["loki.queue.settlement.v1", account, item, repo, operation,
+      payment.amount_minor, payment.currency, "settled", receipt, charge.settled_at, observed_at]);
+    const signature = sign(null, Buffer.from(message), privateKey).toString("hex");
+    const name = createHash("sha256").update(JSON.stringify([repo, operation])).digest("hex");
+    writeFileSync(join(dir, name + ".json"), JSON.stringify({ ...charge.order, status: "settled", receipt,
+      settled_at: charge.settled_at, observed_at, signature }), { mode: 0o600 });
+    const status = () => app!.db.$client.query("select state, attempts from queue_items where id = ?").get(item);
+    await Q.paymentReconciler(app.db.$client)();
+    eq(status(), { state: "queued", attempts: 1 }, "automatic settlement disabled by default");
+    app.close();
+    process.env.LOKI_QUEUE_AUTO_RECONCILE = "1";
+    app = open();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    eq(status(), { state: "done", attempts: 1 }, "startup closes from signed evidence without another worker");
+    const audit = app.db.$client.query("select detail from actions where target = ? and kind = 'queue.reconcile'").all(item);
+    eq(audit.map((row: any) => JSON.parse(row.detail).automatic), [true], "one automatic close recorded");
+    eq((await reconcile()).status, 409, "no second close");
+    eq(readFileSync(ledger, "utf8").trim().split("\n"), entries, "recovery never contacts the adapter");
+  } finally {
+    if (adapter.listening) await new Promise<void>(resolve => adapter.close(() => resolve()));
+    app?.close();
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });
 

@@ -549,6 +549,28 @@ A signed receipt can close only its matching item. The Hub reserves the
 account and receipt digest in the same transaction. The exporter must report
 actual settled funds. This check cannot detect omissions by that trusted source.
 
+**Automatic recovery after a lost reply**
+
+If the adapter records a charge but the worker never gets the reply, do not
+submit the order again. The independent exporter can close the hold by
+writing the signed receipt described above. Write a single-link private file
+and rename it into place atomically. Keep signing authority outside the Hub.
+
+To let the Hub check these files automatically, set
+`LOKI_QUEUE_AUTO_RECONCILE=1` on the token-protected loopback Hub with
+`LOKI_QUEUE=control`, the private receipt directory, account and public key
+configured before startup. This is off by default. The Hub checks up to 1,024
+signed holds or expired leases on startup and each minute. Each pass moves
+past missing files. Large backlogs may need several passes. Keep exporting
+fresh observations until the Hub records the result.
+
+Only a matching signed settlement or permanent void closes an item. Missing,
+expired or mismatched evidence leaves it in review. The audit record for an
+automatic close includes `automatic: true`, the outcome and the evidence
+digest. This process never contacts the adapter, retries a charge or closes
+unsigned operations. Remove the switch and restart to return to owner-only
+review. The provider must still enforce idempotency across Hubs.
+
 **Permanent void of a signed payment**
 
 Only use this outcome when the provider has permanently blocked the exact

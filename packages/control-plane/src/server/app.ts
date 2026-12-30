@@ -37,7 +37,7 @@ import { registerRoutes, type ServiceCtl } from "./routes/index.ts";
 import { numbersTick } from "./routes/numbers.ts";
 import { awayDoor, awayKeeps, awaySecure, cameAway, farHosts, type DoorSeams } from "./routes/door.ts";
 import { continueHere } from "./routes/control.ts";
-import { hubWorkQueue, stopOf } from "./routes/queue.ts";
+import { hubWorkQueue, paymentReconciler, stopOf } from "./routes/queue.ts";
 
 const MAX_BODY = 1_000_000;
 
@@ -117,6 +117,10 @@ export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string;
     if (now === folders) return;
     try { if (readReceiptsAgain(db) > 0) forgetFacts(db); folders = now; } catch (err) { background("reading stored receipts", err); }
   };
+  let closed = false;
+  const paymentTick = !far && opts.loopbackOnly && opts.token && opts.queue && process.env.LOKI_QUEUE_AUTO_RECONCILE === "1"
+    ? paymentReconciler(sqlite, () => closed) : null;
+  const payments = () => { void paymentTick?.().catch((err: unknown) => background("reading signed payment receipts", err)); };
   const reconciler = setInterval(() => {
     keep();
     try { receipts(); } catch (err) { background("reading stored receipts", err); }
@@ -125,6 +129,7 @@ export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string;
     try { reconcileDeadRuns(db, { cut: (r) => { void goOnCut(db, r).catch((err) => background("going on after a restart", err)); } }); } catch (err) { background("reconciling dead runs", err); }
     void accTick().catch((err: unknown) => background("reading pull request outcomes", err));
     void settleHere(sqlite).catch((err: unknown) => background("closing work started here", err));
+    payments();
     try { holesTick(sqlite); } catch (err) { background("checking known holes", err); }
     try { estateTick(sqlite); } catch (err) { background("reading versions", err); }
     void numbersTick(sqlite).catch((err: unknown) => background("reading watched numbers", err));
@@ -425,10 +430,12 @@ export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string;
     return page(join(root, "index.html"));
   });
 
-  let closed = false;
+  // Defer until the Hub has opened successfully. A failed start must not settle work.
+  const firstPayments = paymentTick ? setImmediate(payments) : null;
   return { app, db, accuracyTick: accTick, close: () => {
     if (closed) return;
     closed = true;
+    if (firstPayments) clearImmediate(firstPayments);
     clearInterval(reconciler);
     clearInterval(streams);
     for (const stop of stops) try { stop(); } catch (err) { background("stopping a Hub route", err); }

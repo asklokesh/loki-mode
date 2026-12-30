@@ -438,7 +438,7 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   const input = { ...bound, pullRequestId, branchTip: baseTip, request, recheck: async () => true, authorized: () => true };
   const pull = { id: pullRequestId, number: 7, state: "OPEN", headRefOid: head, baseRefName: "main",
     isDraft: false, isCrossRepository: false, reviewDecision: null, baseRef: { name: "main", target: { oid: baseTip } },
-    mergeCommit: null, mergeQueue: { id: "MQ_1" }, isInMergeQueue: false, mergeQueueEntry: null };
+    mergeCommit: null, autoMergeRequest: null, mergeQueue: { id: "MQ_1" }, isInMergeQueue: false, mergeQueueEntry: null };
   const entry = { id: "MQE_1", state: "AWAITING_CHECKS", pullRequest: { id: pullRequestId },
     baseCommit: { oid: baseTip }, headCommit: { oid: "d".repeat(40) } };
   const reply = { data: { enqueuePullRequest: { clientMutationId: request, mergeQueueEntry: {
@@ -473,6 +473,16 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   }
   say(!(await readProof([])).ok && !(await readProof([check, check])).ok && !(await readProof([check], head, 2)).ok &&
     !(await readProof([check], baseTip)).ok, "github: missing, ambiguous, partial or changed group proof blocks promotion");
+  const context = "Loki merge policy", failure = { context, state: "failure", description: "withdrawn" };
+  const readPolicy = (statuses: unknown[], sha = head, total_count = statuses.length) => githubAdapter({ gh: async argv => {
+    if (argv.at(-1) !== `repos/o/r/commits/${head}/status?per_page=100` || argv.includes("POST")) throw new Error("wrong status request");
+    return { code: 0, stderr: "", stdout: JSON.stringify({ sha, total_count, statuses }) };
+  } }).queuePolicyStatus!({ ...bound, revision: head, context });
+  const policy = await readPolicy([{ ...failure, context: "ci", state: "success" }, failure]);
+  say(policy.ok && policy.value?.state === "failure" && policy.value.description === "withdrawn", "github: read the exact policy context");
+  say(!(await readPolicy([failure], baseTip)).ok && !(await readPolicy([failure], head, 2)).ok &&
+    !(await readPolicy([failure, { ...failure, context: context.toLowerCase() }])).ok,
+    "github: unrelated commit, incomplete status list and conflicting policy contexts cannot confirm withdrawal");
   const revoked = await fakeQueue(pull).enqueuePullRequest!({ ...input, authorized: () => false });
   say(!revoked.ok && queueCallCount() === 1, "github: changed local permission stops submission after the host lookup");
   queueCalls.length = 0;

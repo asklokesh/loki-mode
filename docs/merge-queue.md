@@ -182,6 +182,41 @@ local permission, withdrawing a status or turning off delivery cannot confirm
 dequeue. Check the PR and target tip for a merge that raced cancellation.
 If it already merged, review that revision before any further deployment.
 
+Loki records a signed hold and uses the original journal to withdraw approval
+on the pinned head and any combined commit it approved itself. A new PR head
+or replacement entry cannot redirect those writes. A competing local approval
+or a conflicting status leaves the affected commit for review. Externally
+managed combined statuses stay with their owner. Missing entries and unreadable
+statuses still require current permission and checks while a request is open.
+
+Loki rechecks the PR identity and statuses before confirming withdrawal. A
+lost reply or changed identity keeps the hold open. The local worker serializes
+its writes, but GitHub can still process a timed-out request late. Recheck both
+statuses on GitHub and repeat withdrawal if either turns green again. A confirmed
+closed or merged PR stops this delivery without authorizing a rollout.
+
+For a PR that stays open, a missing entry alone cannot confirm removal. Have
+the original independent signer verify that the exact recorded entry was
+removed. Never sign from absence alone. Keep the approval and withdrawal
+journal. Use the same `q` as above and sign the UTF-8 bytes of this array.
+
+```js
+JSON.stringify(["loki.github.queue.removed.v1", q.repo, q.change, q.github.pull,
+  q.base, q.github.tip, q.head, q.request, q.entry, q.group ?? null, "removed", observed_at])
+```
+
+Write `<q.request>.removed.json` in the same evidence directory. Supply only
+`entry`, `observed_at` and `signature`. Use a private regular file owned by the
+delivery user, mode 0600, one link and at most 8192 bytes. Use the same ISO UTC
+and hex formats as above. Observe removal after the withdrawal hold, within
+15 minutes of the next check. Loki also checks for the original branch tip,
+no queue entry and no auto-merge request. A lost enqueue reply with no recorded
+entry cannot use this path. Review it with the repository maintainer.
+
+A later delivery pass rechecks the hold. `loki deliver step` can also advance
+other changes while delivery is enabled. Check the stopped change and the
+current host state before taking further action.
+
 ## Review queue
 
     loki review queue [--repo owner/repo] [--pubkey FILE] [--limit N] [--json] [--mark]

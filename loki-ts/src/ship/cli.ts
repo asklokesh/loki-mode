@@ -92,6 +92,7 @@ const MERGE_HELP = `loki merge policy: which VERIFIED changes may merge without 
   loki merge policy take-back KIND --by NAME [--json]  That kind needs a reviewer again
   loki merge policy none --by NAME [--json]            Every kind needs a reviewer again
     ok reports the policy change. reach_complete reports whether all known requests were reached. Either failure exits 1.
+    For GitHub queues, remove the exact entry on GitHub. An open PR needs signed removal evidence. Check again with loki deliver step.
   loki merge policy log [--json]              Who allowed or took back what, and why
   loki merge policy check [--base B] [--head H | --pr N] [--post]    Exit 0: may merge without a reviewer; 1: needs one, and why. --post reports it on the commit
   loki merge policy rule [--branch main] [--github-app-id N]       Preview the GitHub ruleset
@@ -893,7 +894,7 @@ const DELIVER_HELP = `loki deliver: take the pull requests Loki opened to merged
       Change local rehearsals for future eligible changes on an existing delivery switch.
       Never turns delivery on or changes merge permission, spending or live production approval.
   loki deliver on --by NAME --merge-only              Require that this repository has no deployment targets
-  loki deliver off --by NAME [--why TEXT]             Turns it off and disarms every armed merge
+  loki deliver off --by NAME [--why TEXT]             Turn off delivery and request cancellation. Confirm queue removal on GitHub.
   loki deliver status [--json]
   loki deliver observe BRANCH [--json]                 Read GitHub queue rules without requesting a merge
   loki deliver step [--json]                          One pass: at most one act per change

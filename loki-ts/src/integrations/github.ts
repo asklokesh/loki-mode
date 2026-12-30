@@ -48,7 +48,7 @@ const QUEUE_READ = `query($owner:String!,$name:String!,$number:Int!) {
       id number state headRefOid baseRefName isDraft isCrossRepository reviewDecision
       baseRef { name target { oid } }
       mergeCommit { oid }
-      isInMergeQueue mergeQueue { id }
+      autoMergeRequest { enabledAt } isInMergeQueue mergeQueue { id }
       mergeQueueEntry { id state pullRequest { id } headCommit { oid } baseCommit { oid } }
     }
   }
@@ -65,7 +65,7 @@ type QueuePull = {
   id?: unknown; number?: unknown; state?: unknown; headRefOid?: unknown; baseRefName?: unknown;
   isDraft?: unknown; isCrossRepository?: unknown; reviewDecision?: unknown;
   baseRef?: { name?: unknown; target?: QueueCommit }; mergeCommit?: QueueCommit;
-  isInMergeQueue?: unknown; mergeQueue?: { id?: unknown } | null;
+  autoMergeRequest?: unknown; isInMergeQueue?: unknown; mergeQueue?: { id?: unknown } | null;
   mergeQueueEntry?: { id?: unknown; state?: unknown; pullRequest?: { id?: unknown }; headCommit?: QueueCommit; baseCommit?: QueueCommit } | null;
 };
 
@@ -146,6 +146,7 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
           (pr.state === "OPEN" && !queueId(pr.mergeQueue?.id)) || (pr.state !== "OPEN" && entry !== null) ||
           (pr.state === "MERGED" ? !queueOid(pr.mergeCommit?.oid) : pr.mergeCommit !== null)) return unknown();
       const value: GitHubQueueState = {
+        autoMerge: pr.autoMergeRequest === null ? false : pr.autoMergeRequest ? true : null,
         pullRequestId: pr.id, state: pr.state === "OPEN" ? "open" : pr.state === "MERGED" ? "merged" : "closed",
         head: a.head, base: a.base, branchTip: pr.baseRef.target.oid, draft: pr.isDraft, reviewDecision: pr.reviewDecision,
         entry: null, entryHead: null, entryBase: null, entryState: null,
@@ -366,6 +367,26 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], strict_statuses: [...strict], status_sources: sources, pull_request: pull, required_reviews: reviews, auto_merge: allow, merge_queue: queue, review_gate: gate, unexamined_rules: other } };
     },
     queueState,
+    async queuePolicyStatus(a) {
+      const t = target(a);
+      if ("err" in t) return fail(t.err);
+      const unknown = () => fail("GitHub did not confirm the current queue policy status.");
+      if (ghHost(t.env) !== "github.com" || !queueOid(a.revision) || !CONTEXT.test(a.context)) return unknown();
+      try {
+        const page = await run(["api", "--hostname", "github.com",
+          `repos/${t.slug}/commits/${a.revision}/status?per_page=100`], t.env, "reading the queue policy status", 15_000);
+        if (!page.ok) return unknown();
+        const data = page.json as { sha?: unknown; total_count?: unknown; statuses?: unknown };
+        if (data?.sha !== a.revision || !Array.isArray(data.statuses) || data.statuses.length !== data.total_count ||
+            data.statuses.length >= 100 || data.statuses.some(s => typeof s?.context !== "string")) return unknown();
+        const matches = data.statuses.filter(s => s.context.toLowerCase() === a.context.toLowerCase());
+        if (!matches.length) return { ok: true, value: null };
+        const [status] = matches;
+        if (matches.length !== 1 || status.context !== a.context || typeof status.description !== "string" ||
+            !["success", "failure", "error", "pending"].includes(status.state)) return unknown();
+        return { ok: true, value: { state: status.state as string, description: status.description as string } };
+      } catch { return unknown(); }
+    },
     async queueVerified(a) {
       const t = target(a);
       if ("err" in t) return fail(t.err);

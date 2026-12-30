@@ -102,6 +102,8 @@ This is not complete secret-file protection: `Read` denies do not stop `Bash(cat
 |----------|---------|-------------|
 | `LOKI_ENTERPRISE_AUTH` | `false` | Enable token authentication |
 | `LOKI_AUDIT_VERIFIER` | the installed `loki` | Command the `verify.sh` in a `loki receipt bundle --audit` archive runs |
+| `LOKI_QUEUE_AUTO_RECONCILE` | off | Set to 1 on the loopback Hub to reconcile signed payment exports without resubmitting orders |
+| `LOKI_QUEUE_RECEIPTS_DIR` | unset | Absolute directory of private provider receipt exports |
 | `LOKI_QUEUE_SETTLEMENT_ACCOUNT` | unset | Provider account alias required for signed settlement |
 | `LOKI_QUEUE_SETTLEMENT_PUBLIC_KEY` | unset | Settlement exporter public key in lowercase hexadecimal |
 | `LOKI_AUDIT_OUTBOUND` | off | Include reported container proxy decisions in the run log at session end |

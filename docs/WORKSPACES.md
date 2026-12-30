@@ -12,6 +12,14 @@ bash tests/min/workspace.sh --cancellation
 
 Three repositories represent orders, the store and a worker. All their individual tests can pass while a delayed retry ships a cancelled order. Watch the joint check stop that version, accept the fix and fail again when each essential change is removed. The example also exercises an older worker during migration and rejects contradictory signed records. It uses disposable repositories, a temporary signing key and example jobs. It makes no provider call, opens no pull request and deploys nothing.
 
+With Redis 7 or newer installed locally, run the same example with a private Redis Streams broker.
+
+```bash
+bash tests/min/workspace.sh --cancellation --broker
+```
+
+The worker commits a refund to SQLite and exits before acknowledging the cancellation. The fixture checks the pending message, kills its own Redis process and starts a new one from the same append-only log. It uses a temporary Unix socket with TCP disabled. The next worker must reclaim the original message without republishing it. The check requires one refund, no shipment for the cancelled order, one shipment for the ordinary order and an empty pending list.
+
 For a rehearsal that includes merging two pull requests, staging and recovery, use the [local cart exercise](DEPLOYMENT.md#try-the-whole-flow-locally). It uses real Git repositories with a scripted coding session and a simulated host. This tests the handoff between services. It does not turn on multi-repository delivery for a real host.
 
 ## Choose the projects

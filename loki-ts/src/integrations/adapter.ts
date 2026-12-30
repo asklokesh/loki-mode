@@ -89,6 +89,7 @@ export interface BranchRules {
 /** GitHub's current PR and queue entry. The entry commits are observations,
  * not proof of a combined group, a successful check or the final branch tip. */
 export interface GitHubQueueState {
+  autoMerge: boolean | null;
   pullRequestId: string;
   state: "open" | "merged" | "closed";
   head: string;
@@ -140,6 +141,8 @@ export interface SourceControlAdapter {
   /** Opt-in GitHub.com operations for signed policy callers only. A mutation
    * correlation ID is not an idempotency key. Never retry an uncertain reply. */
   queueState?(a: HostAsk & { change: string; head: string; base: string }): Promise<AdapterResult<GitHubQueueState>>;
+  /** Current commit status for one policy context, never a check run or aggregate conclusion. */
+  queuePolicyStatus?(a: HostAsk & { revision: string; context: string }): Promise<AdapterResult<{ state: string; description: string } | null>>;
   /** Confirm the exact check producer and revision. For a group, also bind the resulting tree. */
   queueVerified?(a: HostAsk & { revision: string; app: number; final?: string; member?: { head: string; base: string } }): Promise<AdapterResult<true>>;
   enqueuePullRequest?(a: HostAsk & { change: string; head: string; base: string; branchTip: string; pullRequestId: string; request: string; recheck: () => Promise<boolean>; authorized: () => boolean }): Promise<AdapterResult<{ entry: string; request: string }>>;
