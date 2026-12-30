@@ -1253,6 +1253,43 @@ row("an answered change says only what Loki read: a review that only comments is
     [r.intent?.act, r.done.includes("deploy_production:web:ccc"), w.acts]);
 }
 // delivery turned off after an act was cut off: the end is read and told, nothing is done
+for (const mode of ["direct", "reused", "restart", "restart-off", "unknown"] as const) {
+  const w = world(), commit = "a".repeat(40), deploy = "ship-20261222T100000Z-000001";
+  let r = await armed(w);
+  merge(w);
+  w.look.merge_commit = commit;
+  r = await walk(w, r, "waiting_for_yes");
+  w.yes = "Ana";
+  let attempt: string | undefined;
+  const original = w.deps.deploy;
+  w.deps.deploy = async (environment: string, _target?: string, _commit?: string, record?: typeof r) => {
+    if (environment === "production") attempt = record?.intent?.attempt;
+    const result = await original(environment);
+    return mode === "reused" ? result : ok({ end: "accepted", say: "", deploy });
+  };
+  w.deps.installed = async (environment?: string, target?: string, head?: string, pin?: string) =>
+    mode !== "unknown" && environment === "production" && target === "web" && head === commit && pin === attempt ?
+      { by: "Ana", deploy } : null;
+  const interrupted = mode !== "direct" && mode !== "reused";
+  if (interrupted) {
+    w.die = "deploy_production";
+    try { await line.step(r, w.deps); } catch (e) { if ((e as Error).message !== "killed") throw e; }
+    w.die = false;
+    w.on = mode !== "restart-off";
+    r = w.saved;
+  }
+  r = await line.step(r, w.deps);
+  const pinned = mode !== "unknown" && mode !== "reused";
+  const at = r.live_at;
+  row(`${mode} production retains only an exact original attempt`, [
+    mode !== "unknown", pinned ? [{ target: "web", attempt, deploy, commit }] : [], 1,
+  ], [at !== null, r.production_attempts, w.acts.filter(a => a === "deploy_production").length]);
+  w.now += 30_000;
+  const after = await line.step(structuredClone(w.saved), w.deps);
+  row(`${mode} production readback never replaces first live time or dispatches again`,
+    [at, r.production_attempts, 1], [after.live_at, after.production_attempts, w.acts.filter(a => a === "deploy_production").length]);
+}
+
 for (const there of [true, null]) {
   const w = world();
   let r = await armed(w);

@@ -47,7 +47,7 @@ import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { approvedSlugOnHost, cleanHost, currentIncidentProvider } from "../../../../../loki-ts/src/util/code_host.ts";
 import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
-import { readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
+import { projectDeliveryFacts, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
 import { deliverState, rehearsalControl } from "../../../../../loki-ts/src/ship/merge_policy.ts";
@@ -247,8 +247,8 @@ export function shipRecords(): ShipRecord[] {
       hosts.get(repo)?.size !== 1) || journal.lines.some(l => l.data.incident_scope !== undefined) || history.some(r => r.repo !== key);
     const state = holdsScope ? "repository_scope" : !journal.complete || history.unreadable ? "journal_unconfirmed" : local ? "local" : "public";
     if (state === "repository_scope" || state === "journal_unconfirmed") return { key, repo, state, observed, ends: [], delivered: [] };
-    const { ends, ambiguousEnds, localActs, delivered } = observedDeployEnds(journal.lines, history);
-    return { key, repo, state, observed, ends, ambiguousEnds, localActs, delivered };
+    const { ends, ambiguousEnds, localActs } = observedDeployEnds(journal.lines);
+    return { key, repo, state, observed, ends, ambiguousEnds, localActs, delivered: projectDeliveryFacts(key, history, journal.lines) };
   });
 }
 
@@ -1409,7 +1409,7 @@ export function mount(ctx: RouteCtx): void {
         : kind === "yes" ? [...base, "yes", "--target", target, "--environment", environment, "--by", who, "--via", via, ...(commit ? ["--commit", commit] : [])]
         : [...base, kind, "--target", target, "--environment", environment, "--by", who, "--reason", reason,
           ...(expectedDeploy ? ["--expected-deploy", expectedDeploy] : [])];
-      const shown = kind === "to" ? `loki deploy to ${environment} --target ${target} --commit ${build}` : kind === "yes" ? `loki deploy yes --target ${target} --environment ${environment} --by "${who}" --via "${via}"` : kind === "program" ? `loki deploy program ${program} --require-workspace-digest${composite ? ` --sha256 ${composite}` : ""} --target ${target} --environment ${environment} --by "${who}"${rollback ? ' --rollback --reason "<why>"' : ""}` : `loki deploy ${kind} --target ${target} --environment ${environment} --by "${who}" --reason "<why>"`;
+      const shown = kind === "to" ? `loki deploy to ${environment} --target ${target} --commit ${build}` : kind === "yes" ? `loki deploy yes --target ${target} --environment ${environment} --by "${who}" --via "${via}"` : kind === "program" ? `loki deploy program ${program} --require-workspace-digest${composite ? ` --sha256 ${composite}` : ""} --target ${target} --environment ${environment} --by "${who}"${rollback ? ' --rollback --reason "<why>"' : ""}` : `loki deploy ${kind} --target ${target} --environment ${environment} --by "${who}" --reason "<why>"${expectedDeploy ? ` --expected-deploy ${expectedDeploy}` : ""}`;
       if (kind === "program") {
         const r = requests.open({ kind: "ship.program", target: name, cwd: folder });
         intents.set(r, { dir: recordDir(found.key), since: r.created_ms, program, digest: composite, target, environment, by: who, reverse: rollback });

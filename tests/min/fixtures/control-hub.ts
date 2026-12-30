@@ -1218,6 +1218,8 @@ console.log("statement: " + statement);
       const response = await callMove("rollback", { expected_deploy: current });
       eq([response.status, response.json.code, readFileSync(marker, "utf8")],
         [status, status === 200 ? undefined : "outcome_unknown", "rollback"], `require the original rollback link in both signed records: ${variant}`);
+      eq([response.json.expected_deploy, response.json.result_deploy],
+        status === 200 ? [current, result] : [undefined, undefined], "only the confirmed decision returns the exact receipt pair");
       writeFileSync(join(journal, "ship.jsonl"), before);
     }
     rmSync(marker);

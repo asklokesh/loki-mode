@@ -1781,7 +1781,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
           ...(local && delivery ? { autoRehearsal: { record: delivery, observed } } : {}) });
         if (m.refused.length || !m.end) return no(m.refused.join("; ") || "the deploy did not start");
         if (m.unsure) return no(m.say.join("; "), true);
-        return yes({ end: m.end, say: m.say.join("; ") });
+        return yes({ end: m.end, say: m.say.join("; "), ...(m.id && m.end === "accepted" ? { deploy: m.id } : {}) });
       } catch (e) {
         return no(said(e), true);
       }
@@ -1855,7 +1855,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         if (!spec || yesTo(spec).setup !== setup || !readShipJournal(record).complete ||
             thereIn(fresh, spec, environment)?.deploy !== current.deploy) return null;
       }
-      return { by: rows.at(-1)!.by };
+      return { by: rows.at(-1)!.by, deploy: current.deploy };
     },
     there: (environment, target, commit) => {
       const p = placeOf(repoDir, env);

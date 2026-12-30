@@ -6,7 +6,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AdapterResult } from "../integrations/adapter.ts";
-import { queueHold, queueJournal, readShipJournal, type QueueRequest, type ActIds, type Environment, type ReadLine } from "./ledger.ts";
+import { nowOf, queueHold, queueJournal, readShipJournal, SHIP_ID, type QueueRequest, type ActIds, type Environment, type ReadLine } from "./ledger.ts";
 import { STAY_DAYS } from "../measures/kept.ts";
 import { askGrant, type Act, type GrantAnswer } from "../util/grants.ts";
 import { createExclusive, withGate, writeAtomic } from "../util/repo_record.ts";
@@ -19,7 +19,9 @@ export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
 /** press: a person's own undo of step n, and the process that does it. Loki finishes it when that process died. */
 export interface DeliverIntent { attempt?: string; key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
-export interface DeliveryRecord { v: 1; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
+export const DELIVERY_ATTEMPT = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+export interface ProductionAttempt { target: string; attempt: string; deploy: string; commit: string }
+export interface DeliveryRecord { v: 1; production_attempts?: ProductionAttempt[]; queue_request?: QueueRequest; queue_approval?: string; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
@@ -78,9 +80,9 @@ export interface DeliverDeps {
   withdrawStatus?(head: string): Promise<R>;
   arm(r: DeliveryRecord, head: string): Promise<R>;
   disarm(r: DeliveryRecord): Promise<R>;
-  deploy(environment: Environment, target: string, commit: string, record?: DeliveryRecord, live?: JourneysAsked["deployments"]): Promise<R<{ end: "accepted" | "held" | "rolled back" | "failed"; say: string }>>;
+  deploy(environment: Environment, target: string, commit: string, record?: DeliveryRecord, live?: JourneysAsked["deployments"]): Promise<R<{ end: "accepted" | "held" | "rolled back" | "failed"; say: string; deploy?: string }>>;
   /** Only the signed installation for this attempt can finish an interrupted deployment. */
-  installed?(environment: Environment, target: string, commit: string, attempt: string): Promise<{ by: string | null } | null>;
+  installed?(environment: Environment, target: string, commit: string, attempt: string): Promise<{ by: string | null; deploy?: string } | null>;
   /** Read a completed move from the ledger, including after an interrupted deploy. */
   rehearsed?(environment: Environment, target: string, commit: string): boolean;
   /** A named person's signed yes for this target and build, or null. ok false with unsupported: the target has no production place. */
@@ -179,9 +181,80 @@ export function deliveredFact(r: DeliveryRecord): { id: string; repo: string; ch
   return { id: `${r.repo}#${r.change}`, repo: r.repo, change: r.change, title: r.title, run_id: r.run_id, opened_at: r.opened_at, live_at: r.live_at, acts: actsByPerson(r), taken_back: r.state === "taken_back" };
 }
 
+/** The original placement of every production target at first live. A later
+ * deployment or a current controller observation cannot attest an earlier one.
+ * Both readers supply the complete signed journal of this repository. */
+export function projectDeliveryFacts(repo: string, records: readonly DeliveryRecord[], lines: readonly ReadLine[]) {
+  const byId = new Map<string, ReadLine[]>(), byAttempt = new Map<string, ReadLine[]>();
+  const claimed = new Map<string, number>();
+  for (const l of lines) {
+    const id = byId.get(l.id) ?? [];
+    id.push(l); byId.set(l.id, id);
+    const attempt = l.data.delivery_attempt;
+    if (typeof attempt !== "string") continue;
+    const rows = byAttempt.get(attempt) ?? [];
+    rows.push(l); byAttempt.set(attempt, rows);
+  }
+  for (const r of records) if (Array.isArray(r.production_attempts)) for (const p of r.production_attempts) {
+    if (!p) continue;
+    for (const key of [p.deploy, p.attempt]) claimed.set(key, (claimed.get(key) ?? 0) + 1);
+  }
+  const supported = (l: ReadLine) => l.trusted && l.data.scope !== "offline_simulation" &&
+    l.data.scope !== "rehearsal" && l.data.rehearsal !== true && l.data.provider !== "rehearsal" &&
+    l.data.provider !== "gitops" && l.data.gitops_source_sha256 === undefined &&
+    l.data.operator_reported_configuration === undefined;
+  const proved = (r: DeliveryRecord): boolean => {
+    if (!r.live_at || r.repo !== repo || !r.merge_commit || !/^[a-f0-9]{40}$/.test(r.merge_commit)) return false;
+    // Ship stamps have whole-second precision. Delivery timestamps include milliseconds.
+    const from = Math.floor(Date.parse(r.merged_at ?? r.opened_at) / 1000) * 1000, until = Date.parse(r.live_at);
+    if (!(from <= until)) return false;
+    const targets = placedOn(r, "production").filter(t => !r.done.includes(`rehearsal:production:${t}:${r.merge_commit}`));
+    const pins = r.production_attempts;
+    if (!targets.length || new Set(targets).size !== targets.length ||
+        (pins !== undefined && (!Array.isArray(pins) || pins.length !== targets.length))) return false;
+    const scoped = (l: ReadLine, target: string) => {
+      const ids = l.data.ids as Partial<ActIds> | undefined;
+      return l.kind === "deploy" && l.environment === "production" && l.target === target && l.commit === r.merge_commit &&
+        Date.parse(l.at) >= from && Date.parse(l.at) <= until &&
+        (!r.run_id || ids?.run === r.run_id) && (!r.ids?.run || ids?.run === r.ids.run) &&
+        (!r.ids?.work || ids?.work === r.ids.work) &&
+        (!r.trace_id || l.data.trace_id === r.trace_id);
+    };
+    return targets.every(target => {
+      let rows: ReadLine[];
+      if (pins === undefined) {
+        // Old records may use only one independently attributable direct
+        // placement. Missing pins on a modern attempt never use this route.
+        const history = lines.filter(l => scoped(l, target));
+        if (history.some(l => l.data.delivery_attempt !== undefined)) return false;
+        const ends = history.filter(l => l.data.end !== "started");
+        if (ends.length !== 1 || claimed.has(ends[0]!.id)) return false;
+        rows = byId.get(ends[0]!.id)!;
+        if (rows.length !== history.length) return false;
+      } else {
+        const pin = pins.find(p => p?.target === target);
+        if (!pin || pin.commit !== r.merge_commit || typeof pin.attempt !== "string" || !DELIVERY_ATTEMPT.test(pin.attempt) ||
+            typeof pin.deploy !== "string" || !SHIP_ID.test(pin.deploy) || claimed.get(pin.attempt) !== 1 || claimed.get(pin.deploy) !== 1) return false;
+        rows = byAttempt.get(pin.attempt) ?? [];
+        if (rows.length < 2 || byId.get(pin.deploy)?.length !== rows.length || rows.some(l => l.id !== pin.deploy)) return false;
+      }
+      const last = rows.at(-1)!, now = nowOf(last);
+      if (now?.state !== "live" || now.commit !== r.merge_commit || now.healthy !== true ||
+          (pins !== undefined && (typeof last.data.provider !== "string" || !last.data.provider ||
+            typeof last.data.target_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(last.data.target_sha256)))) return false;
+      return rows.every((l, i) => scoped(l, target) && supported(l) && l.data.provider === last.data.provider &&
+        (pins === undefined || l.data.rehearsal === false) &&
+        isDeepStrictEqual(l.data.ids, last.data.ids) && l.data.trace_id === last.data.trace_id &&
+        l.data.target_sha256 === last.data.target_sha256 && (!i || Date.parse(l.at) >= Date.parse(rows[i - 1]!.at)) &&
+        l.data.end === (i === rows.length - 1 ? "accepted" : "started"));
+    });
+  };
+  return records.map(r => ({ ...deliveredFact(r), trace_id: r.trace_id, live_at: proved(r) ? r.live_at : null }));
+}
+
 export function newRecord(a: { repo: string; change: string; pr_url: string; branch: string; base: string; title: string; head: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; targets: string[]; now: Date }): DeliveryRecord {
   return {
-    v: 1, repo: a.repo, change: a.change, pr_url: a.pr_url, branch: a.branch, base: a.base, title: a.title, category: null, run_id: a.run_id, ids: a.ids, trace_id: a.trace_id,
+    v: 1, production_attempts: [], repo: a.repo, change: a.change, pr_url: a.pr_url, branch: a.branch, base: a.base, title: a.title, category: null, run_id: a.run_id, ids: a.ids, trace_id: a.trace_id,
     state: "opened", head: a.head, armed_head: null, merge_commit: null, merged_by: null, opened_at: a.now.toISOString(), merged_at: null, live_at: null, watch_until: null,
     ended_at: null, targets: [...a.targets], waits: null, intent: null, done: [], spent_usd: 0, answers: 0, steps: [],
   };
@@ -496,18 +569,18 @@ async function move(r: DeliveryRecord, deps: DeliverDeps, before: string, to: De
 }
 
 /** The one way an outside act is done. null: delivery reads as off, nothing was done. An unsure result keeps the intent, so the act is never repeated. */
-async function outside<T>(r: DeliveryRecord, deps: DeliverDeps, act: DeliverAct, key: string, run: () => Promise<R<T>> | R<T>, evenOff = false): Promise<R<T> | null> {
+async function outside<T>(r: DeliveryRecord, deps: DeliverDeps, act: DeliverAct, key: string, run: (intent: DeliverIntent) => Promise<R<T>> | R<T>, evenOff = false): Promise<R<T> | null> {
   if (!evenOff && !deps.state().on) return null;
   r.intent = { key, act, at: deps.now().toISOString(), ...(act.startsWith("deploy_") ? { attempt: randomUUID() } : {}) };
   deps.save(r);
-  const res = await run();
+  const res = await run(r.intent);
   if (res.ok) r.done.push(key);
   if (res.ok || !res.unsure) r.intent = null;
   return res;
 }
 
 type Place = { environment: Environment; target: string };
-type End = { end: "done"; place?: Place; by?: string | null } | { end: "not" } | { end: "unknown"; why: string };
+type End = { end: "done"; place?: Place; by?: string | null; deploy?: string } | { end: "not" } | { end: "unknown"; why: string };
 /** How an act that was cut off ended, read with no outside act: only the signed record says where a build is, and only the host whether a revert is open. */
 async function readEnd(r: DeliveryRecord, deps: DeliverDeps, intent: DeliverIntent, unknown: string): Promise<End> {
   if (intent.act === "revert") {
@@ -534,7 +607,7 @@ async function readEnd(r: DeliveryRecord, deps: DeliverDeps, intent: DeliverInte
   const installation = put && commit && intent.act === `deploy_${put.environment}` && intent.attempt &&
     await deps.installed?.(put.environment, put.target, commit, intent.attempt);
   if (!installation) return { end: "unknown", why: unknown };
-  return { end: "done", place: put, by: installation.by };
+  return { end: "done", place: put, by: installation.by, deploy: installation.deploy };
 }
 
 /** An act was cut off and delivery is off: what happened is read and written down, and nothing is done. Returns what the stop says after OFF.
@@ -561,7 +634,8 @@ async function toldWhenOff(r: DeliveryRecord, deps: DeliverDeps, before: string,
       tail = ` ${say}`;
       if (place!.environment === "production") {
         by = seen.by ?? null;
-        if (!rehearsalOnly(r)) r.live_at ??= deps.now().toISOString();
+        retainProductionAttempt(r, place!.target, intent.attempt, seen.deploy);
+        markFirstLive(r, deps);
       }
     }
     await move(r, deps, before, r.state, { act: intent.act, by, undo, say });
@@ -679,6 +753,7 @@ async function afterMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, 
   r.done.push(intent.key);
   markRehearsal(r, deps, put);
   if (put.environment !== "production") return placed(r, deps, before, put.environment, intent.act);
+  retainProductionAttempt(r, put.target, intent.attempt, seen.deploy);
   return productionArrived(r, deps, before, seen.by ?? null);
 }
 
@@ -1030,6 +1105,24 @@ function markStagingOnly(r: DeliveryRecord, deps: DeliverDeps): void {
   }
 }
 
+/** First live_at fixes the preceding placements. A reused deployment can be
+ * current without establishing who placed it or when. */
+function retainProductionAttempt(r: DeliveryRecord, target: string, attempt?: string, deploy?: string): void {
+  const commit = r.merge_commit;
+  if (r.live_at !== null || !commit || !/^[a-f0-9]{40}$/.test(commit) ||
+      !attempt || !DELIVERY_ATTEMPT.test(attempt) ||
+      !deploy || !SHIP_ID.test(deploy) || !placedOn(r, "production").includes(target) ||
+      r.done.includes(`rehearsal:production:${target}:${commit}`) ||
+      r.production_attempts?.some(p => p.target === target || p.attempt === attempt || p.deploy === deploy)) return;
+  (r.production_attempts ??= []).push({ target, attempt, deploy, commit });
+}
+
+function markFirstLive(r: DeliveryRecord, deps: DeliverDeps): void {
+  if (r.live_at !== null || rehearsalOnly(r)) return;
+  r.production_attempts ??= [];
+  r.live_at = deps.now().toISOString();
+}
+
 /** The signed installation can be observed either on return or after a worker restart.
  * Record the deploy once. Finishing a previously recorded move adds no second undo. */
 function productionArrived(r: DeliveryRecord, deps: DeliverDeps, before: string, by?: string | null) {
@@ -1038,7 +1131,7 @@ function productionArrived(r: DeliveryRecord, deps: DeliverDeps, before: string,
   if (!r.targets.every(t => settled(r, t)))
     return move(r, deps, before, r.state, { ...act, undo: "take_back_production" });
   if (placedOn(r, "production").length) {
-    if (!rehearsalOnly(r)) r.live_at ??= deps.now().toISOString();
+    markFirstLive(r, deps);
     return move(r, deps, before, "live", { ...act, undo: by === undefined ? null : "take_back_production" });
   }
   watch(r, deps);
@@ -1079,7 +1172,11 @@ async function promote(r: DeliveryRecord, deps: DeliverDeps, before: string, che
     if (!yes.ok) return hold(r, deps, before, yes.reason);
     const by = yes.value?.by.trim() || null;
     if (!by && !deps.autoRehearse?.(r, target)) return hold(r, deps, before, null);
-    const res = await outside(r, deps, "deploy_production", `deploy_production:${target}:${commit}`, () => deps.deploy("production", target, commit, r, checked.deployments));
+    let attempt: string | undefined;
+    const res = await outside(r, deps, "deploy_production", `deploy_production:${target}:${commit}`, (intent) => {
+      attempt = intent.attempt;
+      return deps.deploy("production", target, commit, r, checked.deployments);
+    });
     if (!res) return r;
     if (!res.ok) return hold(r, deps, before, res.reason);
     if (res.value.end !== "accepted") {
@@ -1090,6 +1187,7 @@ async function promote(r: DeliveryRecord, deps: DeliverDeps, before: string, che
       return move(r, deps, before, partial ? "watching" : "stopped", { act: "deploy_production", by, ok: false, waits });
     }
     markRehearsal(r, deps, { target, environment: "production" });
+    retainProductionAttempt(r, target, attempt, res.value.deploy);
     return productionArrived(r, deps, before, by);
   }
   return productionArrived(r, deps, before);

@@ -234,8 +234,8 @@ await leg("even an unchanged plan cannot move the wrong build or a production bu
 });
 await leg("a move that waits for a person to look is no refusal: the page gets a yes that says what waits, and only a line of this move says so", async () => {
   const ledger = join(ROOT, "loki-ts/src/ship/ledger.ts");
-  const { appendShip, gitopsSource, shipFile } = await import(ledger);
-  const { yesTo } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
+  const { appendShip, gitopsSource, readShip, shipFile } = await import(ledger);
+  const { completed, yesTo } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
   const { productionPolicy } = await import(join(ROOT, "loki-ts/src/ship/targets.ts"));
   const { recordDir } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
   const repoKey = repositories(repo, null)[0]!.key, root = recordDir(repoKey), journal = shipFile(root);
@@ -262,11 +262,13 @@ appendShip(root, { id, at, kind: "rollback", target: "web", environment: "stagin
   ...pins, statement: "deploys/" + id + ".json", end: "held", reason, configuration_commit, rolled_back_deploy: flag("--expected-deploy"),
   now: { commit: to, state: "held", healthy: false, url: null }, rolled_back: { ok: false, to, unseen } } });
 console.log("  statement: " + statement);\n`);
-  const take = async (fields: object = { expected_deploy }): Promise<[number, unknown, unknown]> => {
+  const take = async (fields: object = { expected_deploy }): Promise<[number, unknown, unknown, unknown?]> => {
     const r = await at("/v1/ship/rollback", { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ repo: repoKey, target: "web", environment: "staging", reason, ...fields }) });
     const j = await r.json() as Record<string, unknown>;
-    return [r.status, j["waits"] ?? false, j["code"] ?? j["say"] ?? j["error"]];
+    const result: [number, unknown, unknown, unknown?] = [r.status, j["waits"] ?? false, j["code"] ?? j["say"] ?? j["error"]];
+    if (r.status === 200) result.push([j["expected_deploy"], j["result_deploy"]]);
+    return result;
   };
   try {
     mkdirSync(join(repo, ".loki"), { recursive: true });
@@ -283,10 +285,11 @@ console.log("  statement: " + statement);\n`);
       eq(await take(pin), [409, false, "move_changed"], "the selected GitOps target still needs its exact original move");
       eq([readFileSync(join(T, "asked"), "utf8"), readFileSync(journal).equals(original)], [calls, true], "refusal is before dispatch");
     }
-    eq(await take(), [200, true, "Rollback of staging: the repository was asked. Merge the change there."], "waits for a merge");
-    const { completed, readShip } = await import(ledger);
+    const acknowledgment = await take();
     const reversal = readShip(root).findLast((line: { kind: string }) => line.kind === "rollback");
     if (!reversal || !completed(readShip(root), reversal.id)) throw new Error("Expected a signed rollback for the displayed move.");
+    eq(acknowledgment, [200, true, "Rollback of staging: the repository was asked. Merge the change there.",
+      [expected_deploy, reversal.id]], "the held rollback returns the original and exact signed result IDs");
     const operator = "Dana", reportAt = new Date().toISOString();
     appendShip(root, { id: "ship-20261222T110000Z-aabbcc", at: reportAt, kind: "accept", target: "web", environment: "staging",
       commit: to, by: operator, data: { ...pins, end: "accepted", accepts: reversal.id,

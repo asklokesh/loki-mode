@@ -8,7 +8,8 @@ import { personOfRun } from "../e10ext/runner_report.ts";
 import { reconciledTotalS } from "../contrib/receipt_time.ts";
 import { readEvents } from "../engine10/events.ts";
 import { receiptSha256 } from "../engine10/stages/seal.ts";
-import { deployEnds, isMove, readShip, type ReadLine } from "../ship/ledger.ts";
+import { projectDeliveryFacts, readRecords } from "../ship/deliver.ts";
+import { deployEnds, isMove, readShipJournal, type ReadLine } from "../ship/ledger.ts";
 import { readOutcomes, recordDir, repoId, repoRuns, type RunOutcome } from "../util/repo_record.ts";
 import { projectRun, titleOf } from "../../../packages/control-plane/src/server/runs.ts"; import { runJsonState } from "../../../packages/control-plane/src/server/diffstat.ts";
 import { readResult } from "../../../packages/control-plane/src/server/integrity.ts";
@@ -64,13 +65,14 @@ function localSnapshot(repoDir: string, now: number) {
   }
   // a Loki command line that was recorded as a task is not work, unless the piece has other tries
   for (const id of commands) if (groups.get(id)!.tries.length === 1) groups.delete(id);
-  const lines = readShip(recordDir(id)), pieceOf = new Map([...groups.values()].flatMap((p) => p.tries.map((t) => [t.run_id, p.id] as const)));
+  const dir = recordDir(id), journal = readShipJournal(dir), { lines } = journal;
+  const pieceOf = new Map([...groups.values()].flatMap((p) => p.tries.map((t) => [t.run_id, p.id] as const)));
   const real = lines.filter(l => l.data.rehearsal !== true && l.data.scope !== "offline_simulation" && l.data.scope !== "rehearsal" && l.data.provider !== "rehearsal");
   const ends = deployEnds(real);
   const deploys: Deploy[] = ends.map((d) => ({ id: d.id, piece_id: (d.run && pieceOf.get(d.run)) ?? null, org: null, repo: id.local ? null : id.segments.join("/"), env: d.environment, at: d.at, status: d.status, run: d.run && pieceOf.has(d.run) ? { source_id: "local", run_id: d.run } : null, trace_id: d.trace_id }));
   const iso = new Date(now).toISOString();
   const facts: Facts = { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: [...outcomes.values()].map((o) => o.read_at).sort().pop() ?? null }, late: [], removed_runs: 0 };
-  return { facts, real, ends };
+  return { facts, real, ends, dir, journal, repo: id.key };
 }
 
 /** The dollars and tokens of one run, one entry per cost event, per judge call that cost something and per read of the second reader (readerReads), as the Hub counts them (routes/montrics.ts). A session that asked for its own agents says so on its session.started. */
@@ -117,7 +119,10 @@ export const trySeconds = (t: { started_at: string | null; ended_at: string | nu
 /** Where the time, dollars and tokens of the pieces delivered in the last `days` went, from this checkout's run logs. Nothing here records when work was asked for, so that
  *  moment stays null and the wait before a start is not measured. Live is the first deploy of the piece at or after the merge that the ship record calls live. */
 export function localStages(repoDir: string, days = 30, now: number = Date.now()): StagesAnswer {
-  const { facts, real, ends } = localSnapshot(repoDir, now);
+  const { facts, real, ends, dir: record, journal, repo } = localSnapshot(repoDir, now);
+  const history = readRecords(record);
+  const complete = journal.complete && !history.unreadable && history.every(r => r.repo === repo);
+  const deliveries = complete ? projectDeliveryFacts(repo, history, journal.lines) : [];
   const moves = new Map<string, ReadLine | null>();
   for (const l of real) if (isMove(l) && l.kind === "deploy" && l.data.end !== "started")
     moves.set(l.id, moves.has(l.id) ? null : l);
@@ -125,7 +130,8 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
   const firstAccepted = new Map<string, string>();
   for (const d of ends) {
     const move = moves.get(d.id);
-    if (!move || d.status === "unconfirmed" || d.acts.length === 1 && move.data.end !== "accepted") continue;
+    if (!move || move.data.delivery_attempt !== undefined || d.status === "unconfirmed" ||
+        d.acts.length === 1 && move.data.end !== "accepted") continue;
     // A later rollback does not erase the original acceptance. A failed
     // automatic rollout with no acceptance supplies no first-live time.
     const accepted = move.data.end === "accepted" ? move : accepts.find(a =>
@@ -144,7 +150,15 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
   const steps: RunStep[] = [], runTimes = new Map<string, RunTime>();
   for (const p of facts.pieces.filter((x) => delivered.has(x.id))) {
     const merged = p.pr?.merged_at ?? null;
-    const traces = new Map(p.tries.map(t => [t.run_id, t.trace_id]));
+    const traces = new Map(p.tries.map(t => [t.run_id, t.trace_id] as const));
+    // An automated delivery must stand on its own original proof. A later
+    // manual move cannot supply an absent or conflicting delivery outcome.
+    const linked = history.flatMap((r, i) => (r.pr_url === p.pr?.url || r.run_id && traces.has(r.run_id)) ? [i] : []);
+    const index = linked.length === 1 ? linked[0] : undefined;
+    const delivery = index !== undefined ? history[index] : undefined;
+    const recorded = delivery?.run_id && traces.has(delivery.run_id) && delivery.pr_url === p.pr?.url &&
+      (!delivery.trace_id || traces.get(delivery.run_id) === delivery.trace_id) && index !== undefined
+      ? deliveries[index]?.live_at ?? null : null;
     const afterMerge = merged === null ? [] : ends.filter(d => d.run && traces.has(d.run) &&
       (!d.trace_id || !traces.get(d.run) || traces.get(d.run) === d.trace_id) && Date.parse(d.at) >= Date.parse(merged));
     const first = afterMerge.flatMap(d => {
@@ -154,14 +168,16 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
     const firstLive = first?.at ?? null;
     const source = first && moves.get(first.d.id);
     const unresolved = first && afterMerge.some(d => {
-      if (d.status !== "unconfirmed" || d.environment !== first.d.environment || Date.parse(d.at) > Date.parse(first.at) ||
+      const earlier = moves.get(d.id);
+      if ((d.status !== "unconfirmed" && earlier?.data.delivery_attempt === undefined) ||
+          d.environment !== first.d.environment || Date.parse(d.at) > Date.parse(first.at) ||
           d.run !== first.d.run || (d.work && first.d.work && d.work !== first.d.work) ||
           (d.trace_id && first.d.trace_id && d.trace_id !== first.d.trace_id)) return false;
-      const earlier = moves.get(d.id);
       return !earlier || (earlier.target === source?.target && earlier.commit === source?.commit);
     });
     const runs = p.tries.map((t) => `${t.source_id}/${t.run_id}`);
-    pieces.push({ id: p.id, asked_at: null, started_at: p.tries[0]?.started_at ?? null, ended_at: p.tries[p.tries.length - 1]?.ended_at ?? null, merged_at: merged, live_at: unresolved ? null : firstLive, runs });
+    const live_at = !complete ? null : linked.length ? recorded : unresolved ? null : firstLive;
+    pieces.push({ id: p.id, asked_at: null, started_at: p.tries[0]?.started_at ?? null, ended_at: p.tries[p.tries.length - 1]?.ended_at ?? null, merged_at: merged, live_at, runs });
     for (const t of p.tries) {
       const dir = dirs.get(t.run_id);
       if (!dir) continue;

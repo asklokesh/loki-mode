@@ -489,7 +489,7 @@ for (const [who, token] of askers) {
     csv.status === 200 && typeof csv.body === "string" && csv.body.includes(`unclassified_change_activity,Unclassified Change reports,3,Excluded from deployment and recovery counts,${at(6)},${at(1)},`) &&
       csv.body.includes("deploys,Deploys,5,5 recorded,"), csv.body);
 
-  // Read one delayed acceptance and its subsequent rollback through both projections.
+  // Read the same production record and its subsequent rollback through both projections.
   const { newRecord, writeRecord } = await import(`${root}/loki-ts/src/ship/deliver.ts`);
   const { shipRecords } = await import(`${cp}/server/routes/ship.ts`);
   const repo = "release/clock", clock = here(repo), run = "clock-run", commit = C[0]!;
@@ -505,8 +505,8 @@ for (const [who, token] of askers) {
   const ids = { goal: null, work: "clock-work", run, session: null }, pins = { ids, trace_id: tid };
   const delivery = newRecord({ repo: "github.com/" + repo, change: url.split("/").pop(), pr_url: url, branch: "feature", base: "main",
     title: "Clock", head: commit, run_id: run, ...pins, targets: ["web", "api"], now: new Date(at(5)) });
-  writeRecord(clock.rec, { ...delivery, state: "taken_back", merged_at: at(4), merge_commit: commit, live_at: at(4, 20),
-    ended_at: at(4, 25), done: [`deploy_production:web:${commit}`] });
+  const liveRecord = { ...delivery, state: "taken_back", merged_at: at(4), merge_commit: commit, live_at: at(4, 20),
+    ended_at: at(4, 25), done: [`deploy_production:web:${commit}`] };
   const uncertain = (minutes: number, target = "web", environment = "production", build = commit, link = pins) =>
     ledger.appendShip(clock.rec, { id: "gitops-clock-" + minutes, kind: "deploy", at: at(4, minutes), target, environment,
       commit: build, by: null, data: { ...link, provider: "gitops", end: "held", checks: {}, now: held(build) } });
@@ -516,14 +516,17 @@ for (const [who, token] of askers) {
   uncertain(3, "web", "production", C[1]!);
   uncertain(4, "web", "production", commit, { ...pins, trace_id: "77".repeat(16) });
   uncertain(6, "web", "production", commit, { ...pins, ids: { ...ids, work: "other-work" } });
-  put(clock.rec, "deploy", commit, at(4, 10), "production", "held", held(commit), pins, "clock-original");
-  put(clock.rec, "accept", commit, at(4, 20), "production", "accepted", live(commit), { ...pins, accepts: "clock-original" });
+  put(clock.rec, "deploy", commit, at(4, 20), "production", "accepted", live(commit), pins, "clock-original");
   put(clock.rec, "rollback", commit, at(4, 25), "production", "rolled back", live(C[1]!), { ...pins, rolled_back_deploy: "clock-original" });
   uncertain(30);
   const observe = () => ({
     fact: shipRecords().find((s: { repo: string | null }) => s.repo === repo)?.delivered[0],
     stage: local.localStages(clock.dir, 30, NOW).rows.find((s: { key: string }) => s.key === "merged_to_live"),
   });
+  const manual = observe();
+  say("M9 a manual acceptance retains its first-live time after rollback without a delivery record",
+    !manual.fact && manual.stage?.median_ms === 20 * 60_000, manual);
+  writeRecord(clock.rec, { ...liveRecord, production_attempts: undefined });
   const prior = observe();
   say("M9 unrelated GitOps attempts preserve production acceptance time and rollback in the same run",
     prior.fact?.live_at === at(4, 20) && prior.fact.taken_back && prior.stage?.median_ms === 20 * 60_000, prior);
@@ -533,6 +536,45 @@ for (const [who, token] of askers) {
   say("M9 a matching earlier GitOps attempt withholds first-live timing without erasing the known rollback",
     uncertainFirst.fact?.live_at === null && uncertainFirst.fact.taken_back && uncertainFirst.stage?.n === 0 &&
     uncertainFirst.stage.median_ms === null, uncertainFirst);
+
+  // A frozen attempt selects one journal chain, even among same-build attempts.
+  const pin = (n: number, minute: number, target = "web") => ({ target, commit,
+    attempt: `12345678-1234-4abc-abcd-${String(n).padStart(12, "0")}`, deploy: ledger.newShipId(new Date(at(4, minute))) });
+  type Pin = ReturnType<typeof pin>;
+  const append = (p: Pin, minute: number, end: "started" | "accepted", provider = "command", extra: Record<string, unknown> = {}) =>
+    ledger.appendShip(clock.rec, { id: p.deploy, kind: "deploy", at: at(4, minute), target: p.target,
+      environment: "production", commit, by: "operator", data: { ...pins, provider, rehearsal: false,
+        target_sha256: "e".repeat(64), delivery_attempt: p.attempt, end, ...extra,
+        now: { commit, state: end === "accepted" ? "live" : "unknown", healthy: end === "accepted", url: null } } });
+  const check = (name: string, attempts: Pin[], expectLive = false, both = false) => {
+    writeRecord(clock.rec, { ...liveRecord, production_attempts: attempts,
+      done: both ? [...liveRecord.done, `deploy_production:api:${commit}`] : liveRecord.done });
+    const seen = observe();
+    say("M9 production attempt " + name, seen.fact?.taken_back === true &&
+      seen.fact.live_at === (expectLive ? liveRecord.live_at : null) &&
+      seen.stage?.median_ms === (expectLive ? 20 * 60_000 : null), seen);
+  };
+  const original = pin(1, 10), reported = pin(2, 12), newer = pin(3, 31), peer = pin(4, 13, "api");
+  append(original, 10, "started");
+  append(reported, 12, "started", "gitops"); append(reported, 14, "accepted", "gitops");
+  append(newer, 31, "started"); append(newer, 32, "accepted");
+  check("missing terminal cannot borrow another deployment", [original]);
+  check("an accepted GitOps label alone is unconfirmed", [reported]);
+  check("a later verified deployment cannot move first-live backwards", [newer]);
+  append(original, 15, "started"); append(original, 18, "accepted");
+  check("exact signed placement survives independent attempts and rollback", [original], true);
+  check("empty pins cannot fall back to ordinary history", []);
+  check("a swapped deployment cannot inherit an accepted attempt", [{ ...original, deploy: newer.deploy }]);
+  check("a changed merge cannot inherit the original proof", [{ ...original, commit: C[1]! }]);
+  const changed = pin(5, 11);
+  append(changed, 11, "started"); append(changed, 18, "accepted", "command", { target_sha256: "1".repeat(64) });
+  check("changed target policy cannot corroborate the start", [changed]);
+  check("all production targets need proof", [original], false, true);
+  append(peer, 13, "started"); append(peer, 19, "accepted");
+  check("a different target cannot reuse the web placement", [{ ...original, target: "api" }, { ...peer, target: "web" }], false, true);
+  check("both original production placements corroborate first-live", [original, peer], true, true);
+  append(original, 19, "accepted");
+  check("duplicate signed terminal leaves the outcome unknown", [original]);
 }
 
 // Two isolated team histories. Use the existing signed ship fixture and seed
