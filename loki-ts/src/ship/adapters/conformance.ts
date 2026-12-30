@@ -96,6 +96,20 @@ export async function databaseConformance(p: DatabaseProvider, place: DatabasePl
   try {
     await step("run", () => p.run(place, id, "create table loki_conformance (id integer); insert into loki_conformance (id) values (1)"));
     if ((await rowsOf(id)) !== 1) out.push("the table did not hold the one row that was written");
+    const guard = p.drain;
+    if (guard && p.rehearsal) await step("queue drain veto", async () => {
+      const drain = { schema: "v1", partitions: ["only"], table: "loki_conformance", column: "legacy" };
+      const probe = { ...place, target: { ...place.target, database: { provider: p.name, drain } } };
+      await p.run(probe, id, "alter table loki_conformance add column legacy integer default 1;" +
+        "create table loki_queue_partitions (partition text, generation integer, schema_version text, sealed integer);" +
+        "insert into loki_queue_partitions values ('only',1,'v1',1); create table loki_queue_jobs (partition text, schema_version text)");
+      let consulted = false;
+      const changed = await guard.retire(probe, id, "alter table loki_conformance drop column legacy", () => {
+        consulted = true;
+        return false;
+      });
+      if (!consulted || changed !== false || !await guard.read(probe, id)) out.push("the queue guard did not respect a veto");
+    });
     const snap = await step("snapshot", () => p.snapshot(place, id));
     if (snap) dropped.push(snap);
     await step("run", () => p.run(place, id, "insert into loki_conformance (id) values (2)"));

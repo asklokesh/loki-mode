@@ -5,7 +5,7 @@
 // GitHub API on a branch of its own (never loki/, which is the run index), so the local checkout is not touched.
 // Plain `loki onboard` inspects the current folder before any host or provider setup.
 import { IMAGE_PROVIDERS, protocolKeyName, PROVIDERS } from "../runner/types.ts";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { githubRepoOf } from "../util/receipt_record.ts";
 import { hostname } from "node:os";
 import { hubHeaders, namedHub } from "../util/credential_env.ts";
@@ -13,7 +13,7 @@ import { recipeFile, scanOwner, type OrgRow } from "../runner/org_scan.ts";
 
 const HELP = "Usage: loki onboard [--json] [--preflight]\n  --preflight checks local verify-pr tools and Docker without checking logins or pulling images.\n  Read stack and test hints from the current folder without installing dependencies or running project code.\n  loki onboard org <owner>  Scan repositories using the code host and a container.\n  loki onboard pr           Open a setup pull request.\n";
 
-async function localPreflight(git: boolean) {
+export async function localPreflight(git: boolean) {
   const { dockerBin } = await import("./verify_pr.ts");
   const docker = Bun.which(dockerBin(process.env));
   const missing_tools = [...(git ? [] : ["git"]), ...(Bun.which("gh") ? [] : ["gh"]), ...(docker ? [] : ["docker"])];
@@ -23,11 +23,13 @@ async function localPreflight(git: boolean) {
     const host = process.env.DOCKER_HOST || "unix:///var/run/docker.sock";
     if ((process.env.DOCKER_CONTEXT || "default") !== "default" || !host.startsWith("unix:///")) daemon = "unsupported_context";
     else {
-      const r = spawnSync(docker, ["info", "--format", "{{.ServerVersion}}"], {
-        env: { PATH: process.env.PATH, DOCKER_HOST: host }, cwd: "/", timeout: 5000, killSignal: "SIGKILL",
-        stdio: ["ignore", "pipe", "ignore"], encoding: "utf8", maxBuffer: 4096,
+      // A stopped Docker daemon must not block unrelated Hub requests.
+      daemon = await new Promise<string>(resolve => {
+        execFile(docker, ["info", "--format", "{{.ServerVersion}}"], {
+          env: { PATH: process.env.PATH, DOCKER_HOST: host }, cwd: "/", timeout: 5000, killSignal: "SIGKILL",
+          encoding: "utf8", maxBuffer: 4096,
+        }, (err, stdout) => resolve(!err && /^\d+\.\d+\.\d+\S*$/.test(stdout.trim()) ? "running" : "unreachable"));
       });
-      daemon = !r.error && r.status === 0 && /^\d+\.\d+\.\d+\S*$/.test(r.stdout?.trim() ?? "") ? "running" : "unreachable";
     }
   }
   const modelHint = PROVIDERS.some(p => Bun.which(p)) || IMAGE_PROVIDERS.some(p => protocolKeyName(p, process.env));

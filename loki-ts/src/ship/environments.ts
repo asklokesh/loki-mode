@@ -19,7 +19,7 @@ import { safeGit } from "../util/safe_git.ts";
 import { checkAfter, checkPreviewWrites, decideAfter, healthUrl, judgeDir, linesDir, liveUrl, probeHealth, proofAtCommit, watchErrors, type AfterDecision, type AfterDeploy } from "./after_deploy.ts";
 import { OWNER_CHANGED, stagingProofCurrent, checkPromotionExamples, journeyRequest, readJourneyReport, type JourneyMonitor } from "./journeys.ts";
 import { changeOf, type Change } from "./change.ts";
-import { databaseProvider } from "./database.ts";
+import { databaseProvider, migrationReady, targetCurrent } from "./database.ts";
 import type { DeployOpts } from "./deploy.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { runsDir } from "./gate.ts";
@@ -27,7 +27,7 @@ import { holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./ho
 import { actOf, alive, appendShip, isMove, newShipId, nowOf, readShip, readShipJournal, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type ActIds, type Now, type ReadLine, type Standing } from "./ledger.ts";
 import { sendShip } from "../trace/send.ts";
 import { ROLLBACK_LIMITS } from "../cli/registry.ts";
-import { NO_MIGRATION, applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
+import { DRAIN_HOLD, NO_MIGRATION, applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import { refusedBeforeWrite, rehearsalDigest, rehearsedCommit, type DatabasePlace, type DeployProvider, type DeployResult } from "./providers.ts";
 import { secretsFor, stepSecrets } from "./secrets.ts";
 import { inspectDeployPolicy, policyRefusal, preflightPolicy, windowOpen, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
@@ -741,6 +741,8 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
   else if (got.plan.migrations.length && !databaseProvider(target)) no(adapterRefusal("database", target.database!.provider, p.env)!);
   else if (got.plan.migrations.length && adapterRefusal("database", target.database!.provider, p.env)) no(adapterRefusal("database", target.database!.provider, p.env)!);
   else if (got.plan.migrations.length && !databaseLine(lines, target.name, a.environment)) no(`this build changes the database schema and ${a.environment} has no database yet: loki deploy database create --target ${target.name} --environment ${a.environment}`);
+  if (!got.refused.length && target.database?.drain && got.plan.migrations.length &&
+      !await migrationReady(p, target, a.environment, got.plan.migrations)) no(DRAIN_HOLD);
   if (target.provider === "rehearsal" && !got.refused.length &&
       (!moveJournal(p.recordDir, a.target, true) || !rehearsalReady({ ...p, lines }, a))) no(REHEARSAL_CHANGED);
   if (a.environment === "production" || target.approvers) got.yes = yesLine(p.lines, target, a.environment, a.commit);
@@ -789,7 +791,9 @@ const refusedMove = (refused: string[]): MoveResult => ({ ok: false, refused, id
 type KeptStep = Omit<DataStep, "migrations">;
 const kept = ({ migrations: _sql, ...s }: DataStep): KeptStep => s;
 
-const dbPlace = (p: Place, target: TargetSpec, environment: Environment): DatabasePlace => ({ recordDir: p.recordDir, target, environment, secrets: stepSecrets({ recordDir: p.recordDir, target: target.name, environment }, target, "migrations", p.env, p.now()) });
+const dbPlace = (p: Place, target: TargetSpec, environment: Environment): DatabasePlace => ({
+  ...(target.database?.drain ? { targetCurrent: targetCurrent(p.repoDir, target) } : {}),
+  recordDir: p.recordDir, target, environment, secrets: stepSecrets({ recordDir: p.recordDir, target: target.name, environment }, target, "migrations", p.env, p.now()) });
 const stamp = (d: Date): string => d.toISOString().replace(/\.\d+Z$/, "Z");
 
 export interface TakenBack { provider_id?: string; ok: boolean; commit: string | null; code: DeployResult; data: DataBack; health: AfterDeploy["health"] | null }

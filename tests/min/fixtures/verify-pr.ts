@@ -148,6 +148,53 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
   const go = (args: string[]) => h.runHistory(args, join(TMP!, "hist-cwd"), "github.com", { list: () => merged, start: (d: string) => { started.push(d); return process.pid; } }, say, say);
   const r1 = go(["--history", "3", "o/r"]), text1 = said.join(""), r2 = go(["--history", "3", "o/r"]), r3 = go(["--history", "0", "o/r"]), r4 = go(["--history", "status", "x/none"]);
   expect("HIST6 the expected time is printed before the start; a second start while one runs starts nothing; bad input exits 2, no replay 1", [r1, r2, r3, r4].join() === "0,0,2,1" && started.length === 1 && text1.indexOf("Expected time: about 33 minutes (11 minutes each on average: the mean of") > 0 && text1.includes("from under two minutes to over an hour") && text1.indexOf("Expected time") < text1.indexOf("It runs in the background") && h.defaultN(h.SECONDS_PER_PR.seconds) === 5, `${[r1, r2, r3, r4]} ${text1}`);
+
+  const scoreInput = {
+    schema: "loki.verify-pr-cases/1", source: "public_synthetic",
+    label_definition_version: JSON.parse(readFileSync(join(dir, "pr-11.json"), "utf8")).label_definition_version,
+    cases: [
+      { id: "one", risk: "high", expected: "hold", outcome: "verified", seconds: 1, cost_usd: 0.25 },
+      { id: "two", risk: "high", expected: "hold", outcome: "failed", seconds: 2, cost_usd: null },
+      { id: "three", risk: "high", expected: "approve", outcome: "failed", seconds: 3, cost_usd: 0 },
+      { id: "four", risk: "low", expected: "approve", outcome: "verified", seconds: 4, cost_usd: 0 },
+      { id: "five", risk: "low", expected: null, outcome: "failed", seconds: 5, cost_usd: 0 },
+      { id: "six", risk: "medium", outcome: "verified", seconds: 6 },
+      ...["blocked", "stale", "stalled", "unproven"].map((outcome) => ({ id: outcome, risk: "high", expected: "hold", outcome, seconds: 1, cost_usd: 0.125 })),
+    ],
+  };
+  const offline = () => { throw new Error("scoring must never request a replay"); };
+  const score = (input: unknown) => {
+    writeFileSync(join(dir, "synthetic.json"), JSON.stringify(input));
+    let json = "", error = "";
+    const code = h.runHistory(["--history", "score", "synthetic.json"], dir, "github.com", { list: offline, start: offline },
+      (x: string) => { json += x; }, (x: string) => { error += x; });
+    return { code, json, error };
+  };
+  const scored = score(scoreInput), report = JSON.parse(scored.json), all = report.overall, [low, medium, high] = report.by_risk;
+  expect("HIST8 only labeled decisions count for either error, using the expected class as denominator",
+    scored.code === 0 && !scored.error && report.schema === "loki.verify-pr-score/1" && report.source === "public_synthetic" &&
+    report.label_definition_version === scoreInput.label_definition_version && all.attempted === 10 && all.approvals === 3 && all.holds === 3 &&
+    all.undecided === 4 && all.unlabeled === 2 && all.labeled_decided === 4 && all.labeled_undecided === 4 &&
+    all.wrong_approvals.count === 1 && all.wrong_approvals.of === 2 && all.wrong_holds.count === 1 && all.wrong_holds.of === 2 &&
+    all.expected_approvals.of === 2 && all.expected_approvals.not_approved === 1 && all.expected_approvals.undecided === 0 &&
+    high.risk === "high" && high.wrong_approvals.of === 2 && high.wrong_holds.of === 1 && low.wrong_holds.count === 0 &&
+    medium.labeled_decided === 0 && medium.wrong_approvals.of === 0 && medium.wrong_holds.of === 0, scored.json);
+  expect("HIST9 runtime and measured cost include every attempt per risk, unknown price differs from zero",
+    high.seconds === 10 && high.cost_usd.measured === 0.75 && high.cost_usd.missing === 1 && high.cost_usd.total === null &&
+    low.seconds === 9 && low.cost_usd.total === 0 && medium.cost_usd.total === null && all.seconds === 25 &&
+    all.cost_usd.measured === 0.75 && all.cost_usd.missing === 2 && all.cost_usd.total === null, scored.json);
+  const missed = JSON.parse(score({ ...scoreInput, cases: Array.from({ length: 8 }, (_, i) =>
+    ({ id: String(i), risk: "high", expected: "approve", outcome: "unproven", seconds: 1 })) }).json);
+  expect("HIST9b eight good fixes all undecided show eight missed approvals and no decisions for the wrong hold rate",
+    [missed.overall, missed.by_risk[0]].every((g) => g.expected_approvals.of === 8 && g.expected_approvals.not_approved === 8 &&
+      g.expected_approvals.undecided === 8 && g.wrong_holds.count === 0 && g.wrong_holds.of === 0 && g.labeled_decided === 0),
+    JSON.stringify(missed));
+  const bad = [job, { ...scoreInput, source: "history" }, { ...scoreInput, label_definition_version: -1 },
+    { ...scoreInput, cases: [scoreInput.cases[0], scoreInput.cases[0]] },
+    ...[{ seconds: -1 }, { cost_usd: "0" }, { risk: "other" }, { expected: "merged" }, { outcome: "TESTED" }]
+      .map((change) => ({ ...scoreInput, cases: [{ ...scoreInput.cases[0], ...change }] }))];
+  expect("HIST10 reject historical, duplicate, incompatible and malformed observations without a partial report",
+    bad.every((input) => { const result = score(input); return result.code === 2 && !result.json && result.error.includes("loki.verify-pr-cases/1"); }), "");
 }
 // T2: a base failure that only says a function the PR adds is missing does not count (same idea as #840).
 {
@@ -963,6 +1010,42 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const shown = ["VERIFIED", "TESTED"].map((v) => c({ verdict: v }).output.summary.split(vp.NOT_SHOWN_TEXT).length - 1), hidden = [c({}), c({ failed: true }), c({ noProof: true }), c({ blocked: true })].map((x) => x.output.summary.includes("What this does not show") ? 1 : 0);
   expect("C5 the 'what this does not show' block is in VERIFIED and TESTED once and in no other result", shown.join() === "1,1" && hidden.join() === "0,0,0,0" && vp.NOT_SHOWN_TEXT.startsWith("Only the tests listed above ran, on these two commits, in a container with no network."), JSON.stringify([shown, hidden]));
   const good = JSON.stringify({ ...base, verdict: "TESTED" });
+  const preview = async (result: object, flags: string[], proposed: string, conclusion: string, exit = 0) => {
+    const dir = join(TMP!, `preview-${n++}`), file = join(dir, "result.json");
+    mkdirSync(dir);
+    writeFileSync(file, JSON.stringify(result));
+    const reseal = async (extra: string[]) => {
+      let stdout = "";
+      const code = await vp.runVerifyPr(["reseal", "--from", file, "--out", dir, ...flags, ...extra],
+        { env: {}, out: (text: string) => { stdout += text; }, err: () => {} });
+      const read = (name: string) => readFileSync(join(dir, name), "utf8");
+      return { code, stdout, check: read("loki-verify-check.json"), receipt: read("loki-receipt-status.json"), summary: read("loki-verify-summary.md") };
+    };
+    const actual = await reseal([]), shadow = await reseal(["--preview-policy"]);
+    const line = `Current check ${conclusion}. Independent proof (VERIFIED on the default branch) ${proposed}.`;
+    return actual.code === exit && shadow.code === exit && JSON.parse(shadow.check).conclusion === conclusion &&
+      shadow.check === actual.check && shadow.receipt === actual.receipt && shadow.summary === actual.summary &&
+      !actual.stdout.includes("Policy preview") && shadow.stdout.includes(line);
+  };
+  const tested = { ...base, verdict: "TESTED", source: "pr-tests" };
+  expect("C6 preview reports a would-hold for TESTED and leaves the neutral check and receipt intact",
+    await preview(tested, [], "would-hold", "neutral"), "TESTED");
+  expect("C6b a regression stays failed and explicit enforcement still exits 1",
+    await preview({ ...base, verdict: "NOT PROVEN", failed: true }, [], "failure (already failing)", "failure") &&
+    await preview(tested, ["--require-verified"], "failure (already failing)", "failure", 1), "failure");
+  const independentlyChecked = async (sideBase?: string) => (await run(trees(BASE, srcOnly), (side, cmd) => isSuite(cmd) ? suitePass() :
+    side === "head" ? done(0, junit([{ name: "doubles" }])) : done(1, junit([{ name: "doubles", fail: "expected 3 to be 4" }])),
+    { ...check("tests/calc.test.ts"), sideBase })).res;
+  const verified = await independentlyChecked();
+  expect("C6c only independent proof on the current default-branch target clears the preview",
+    await preview(verified, [], "success", "success") && await preview(await independentlyChecked("feature"), [], "would-hold", "neutral") &&
+    await preview(verified, ["--head", "c".repeat(40)], "would-hold", "neutral"), "revision and target");
+  const workflow = readFileSync(join(ROOT!, ".github/workflows/loki-verify-pr.yml"), "utf8");
+  expect("C6d the report job opts in separately from enforcement, with a false default",
+    /preview-policy:[^]*?type: boolean\s+required: false\s+default: false\s+require-verified:/.test(workflow) &&
+    workflow.includes("PREVIEW_POLICY: ${{ inputs.preview-policy }}") &&
+    workflow.includes('[ "$PREVIEW_POLICY" != "true" ] || FLAGS+=(--preview-policy)') &&
+    workflow.includes("grep '^Policy preview '"), "workflow input");
   const bad = [JSON.stringify({ ...base, verdict: "PASS" }), JSON.stringify({ ...base, verdict: "TESTED", head: "zz" }), JSON.stringify({ ...base, verdict: "TESTED", pr: { repo: "o/r; rm", number: 3 } }), "not json"];
   expect("C3 a result file is read as data: a good one parses, a bad verdict, head or repo is refused", vp.readResultFile(good)?.verdict === "TESTED" && bad.every((b) => vp.readResultFile(b) === null), bad.map((b) => String(vp.readResultFile(b) === null)).join(","));
   const w = vp.initWorkflow("1.2.3");

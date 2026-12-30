@@ -361,10 +361,11 @@ if (b) try {
       await page.route("**/v1/verify-pr/preview**", (r: any) => {
         const q = new URL(r.request().url()).searchParams;
         const valid = q.get("pr") === "27" && q.get("repo") === "acme/api" &&
-          (reads % 2 === 0 ? !q.has("head") && !q.has("base") : q.get("head") === head && q.get("base") === base);
+          (reads % 2 === 0 ? !q.has("head") && !q.has("base") : q.get("head") === head && q.get("base") === base && q.get("preflight") === "1");
         reads++;
         return r.fulfill({ contentType: "application/json", body: JSON.stringify({ repo: "acme/api", number: 27, files: 2, branch: "main", base,
-          head: valid && reads !== 2 ? head : "d".repeat(40) }) });
+          head: valid && reads !== 2 ? head : "d".repeat(40),
+          preflight: reads % 2 === 0 ? { ready: true, missing_tools: [], docker_daemon: "running" } : undefined }) });
       });
       for (const attempt of [1, 2]) {
         await page.getByRole("button", { name: "Preview pull request" }).click();
@@ -380,6 +381,43 @@ if (b) try {
         }
       }
       ok(reads === 4, "a preview needs an explicit user action and a separate recheck");
+    } finally { await page.context().close(); }
+  });
+  await leg("U3retry setup can recover exactly once per preview, and a stale or missing answer cannot produce a command", async () => {
+    const { page } = await open("?p=repo&repo=acme%2Fapi#repo/acme%2Fapi/checks?pr=27");
+    const head = "a".repeat(40), base = "b".repeat(40);
+    const preview = page.getByRole("button", { name: "Preview pull request" });
+    const retry = page.getByRole("button", { name: "Retry local setup and recheck revisions" });
+    let result = "", calls = 0, invalid = false;
+    try {
+      await page.route("**/v1/verify-pr/preview**", (r: any) => {
+        const q = new URL(r.request().url()).searchParams;
+        const pinned = calls++ % 3 !== 0, ready = result !== "blocked";
+        if (r.request().method() !== "GET" || q.get("repo") !== "acme/api" || q.get("pr") !== "27" ||
+            (pinned ? q.get("head") !== head || q.get("base") !== base || q.get("preflight") !== "1" :
+              q.has("head") || q.has("base") || q.has("preflight"))) invalid = true;
+        return r.fulfill({ contentType: "application/json", body: JSON.stringify({ repo: "acme/api", number: 27,
+          files: 2, branch: "main", head, base: result === "moved" ? "c".repeat(40) : base,
+          preflight: !pinned || result === "missing" ? undefined :
+            { ready, missing_tools: [], docker_daemon: ready ? "running" : "unreachable" } }) });
+      });
+      for (const outcome of ["blocked", "moved", "missing", "running"]) {
+        result = "blocked";
+        await preview.click();
+        await page.getByRole("button", { name: "Recheck revisions for local verification" }).click();
+        await retry.waitFor({ timeout: 3000 });
+        ok((await text(page)).includes(head) && (await text(page)).includes(base) && !(await text(page)).includes("--expect-head"), "retain both pins while blocked");
+        result = outcome;
+        await retry.click();
+        if (outcome === "running") {
+          await page.getByText(/loki verify-pr .*--expect-head/).waitFor({ timeout: 3000 });
+          ok((await text(page)).includes("--expect-head " + head + " --expect-base " + base), "pinned command after recovery");
+        } else {
+          await page.locator('[data-testid="verify-setup"] form [role="alert"]').waitFor({ timeout: 3000 });
+          ok(await retry.count() === 0 && !(await text(page)).includes("--expect-head"), "fresh preview required for " + outcome);
+        }
+      }
+      ok(calls === 12 && !invalid, "only explicit reads of the selected revisions");
     } finally { await page.context().close(); }
   });
   await leg("U3c in the browser: after the GitHub link was opened, coming back to the page reads again until the file is there; before that, and after, it does not", async () => {

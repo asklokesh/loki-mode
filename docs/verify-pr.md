@@ -112,6 +112,26 @@ The summary shows the two things history can show:
 It gives no number for the opposite error, a wrong change that gets VERIFIED. Merged history holds no planted faults, so it cannot show
 that. The replay needs Docker and `gh`, makes no model call, and posts nothing.
 
+### Count mistakes on labeled examples
+
+Use `loki verify-pr --history score cases.json` for a local synthetic case file. Run the command without a filename to see the current schema and label definition version. The file must be a regular file of at most 4 MiB.
+
+```json
+{
+  "schema": "loki.verify-pr-cases/1",
+  "source": "public_synthetic",
+  "label_definition_version": 1,
+  "cases": [
+    {"id":"good","risk":"low","expected":"approve","outcome":"unproven","seconds":2},
+    {"id":"bad","risk":"high","expected":"hold","outcome":"verified","seconds":3,"cost_usd":0}
+  ]
+}
+```
+
+Use a unique ID and a low, medium or high risk for each case. Only `verified` and `failed` are decisions. The first example is an undecided good fix. It counts under `expected_approvals.not_approved`. The second is a wrong approval. Each error denominator includes only decided cases with the corresponding expected label. Set `expected` to null for unlabeled observations. They contribute to time and cost but never accuracy. Missing cost makes total cost unknown.
+
+This command summarizes supplied labels and measurements by risk. It cannot establish independent accuracy or authorize a merge.
+
 ## Make a pull request VERIFIED
 
 Name a test the base commit already has in the issue the pull request fixes (link it with `Fixes #N` in the pull request
@@ -154,7 +174,15 @@ file wins over a file at the same path in the pull request.
 
 ### Preview an open pull request
 
-In the local Hub, paste a GitHub.com pull request URL or `owner/repo#123` in the repository field. On the checks page, preview the request, then recheck the head and base. The Hub only reads GitHub. Copy the resulting command to run verification locally with Git, Docker and an authenticated GitHub CLI. It includes both expected revisions. Refresh the preview if either revision changes. The preview covers open pull requests against the default branch. It never installs a workflow or grants access.
+In the local Hub, paste a GitHub.com pull request URL or `owner/repo#123` in the repository field. On the checks page, preview the request, then recheck the head and base. Copy the resulting command to run verification locally with Git, Docker and an authenticated GitHub CLI. It includes both expected revisions. Refresh the preview if either revision changes. The preview covers open pull requests against the default branch. It never installs a workflow or grants access.
+
+Only the local owner can check setup. A recheck reads the two GitHub revisions, looks for Git, gh and Docker, and asks the local Docker daemon for its version. It does not check the GitHub login or start a container. If setup fails, restore the missing tool or start Docker. Retry once with the original selection. If either revision changes, preview the new pair before copying the command. Running it remains a separate step.
+
+In the Hub's Checks view, open a result to compare revisions. With a configured local proof source, the owner can inspect anonymous example IDs and their base, head and merge results for an issue check. Missing examples remain unchecked. If a revision changes, refresh the result before relying on it.
+
+### Preview a stricter check
+
+Set `preview-policy: true` in the calling workflow's `with` block to see how requiring independent proof would affect the current result. A passing TESTED result can show a proposed hold. A real regression stays failed. The preview leaves required checks, permissions, receipt status and merge rules unchanged. To inspect a saved result locally, add `--preview-policy` to `loki verify-pr reseal --from FILE`.
 
 ### Runner capabilities
 
@@ -349,7 +377,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.114.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.115.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -360,7 +388,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.114.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.115.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:
@@ -424,8 +452,8 @@ writes one longer file that calls no action and no reusable workflow: the same t
 Both files run on `pull_request` and `merge_group`, never `pull_request_target` (only the signed form below does), and also when a pull request is edited, because that is how its
 target branch changes. A check belongs to a commit, not to a target branch, so a result against another branch than the
 default one is never a success: the pull request could be pointed at the default branch afterwards. A file written by an
-older version has no `types:` line: run `loki verify-pr init --force` to get it. That replaces the file and keeps two things
-from it: `require-verified: true` and, in a file that calls no action, the runner labels. If you changed anything else, add the `types:`
+older version has no `types:` line: run `loki verify-pr init --force` to get it. The replacement keeps `require-verified: true`,
+`preview-policy: true` in reusable workflow callers, and runner labels in a file that calls no action. If you changed anything else, add the `types:`
 line and the new version tag by hand instead.
 
 Both files have three jobs. Two keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
@@ -572,5 +600,5 @@ writes a file the tests load, nothing from those runs counts: every check runs a
 | `loki verify-pr init [--force] [--host HOST] [--runs-on LABELS]` | Write `.github/workflows/loki-verify.yml`: the short caller, or with `--runs-on` or `--host` the longer file that calls no action. |
 | `loki verify-pr explain <pr>` | Print the result as at most 60 lines. |
 | `loki verify-pr reseal <pr>` | Run again and write `loki-receipt-status.json` (the `loki/receipt` commit status). |
-| `loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified]` | Turn a saved result into the check without running anything; `--post` posts it. |
+| `loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified] [--preview-policy]` | Turn a saved result into the check without running anything; `--post` posts it. |
 | `loki verify-pr respond <pr>` | Same as `loki address`: answer review comments on a pull request Loki opened. |

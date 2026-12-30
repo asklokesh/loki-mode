@@ -116,6 +116,32 @@ export function show(name: string, workspaces: Workspaces, out: (s: string) => v
   return 0;
 }
 
+/** Read-only snapshot shared with the Hub. Include unaffected heads in the
+ * review pin because a new dependency can appear outside the proposed scope. */
+export function workspaceImpact(name: string, seed: string, ws: Workspaces[string]) {
+  const entries = ws.repos ?? [];
+  if (!entries.some(e => e.repo === seed)) throw new Error("The starting repository is outside this workspace.");
+  orderRepos(ws);
+  const roots = localRoots(entries);
+  const heads = new Map(entries.map(({ repo }) => [repo, roots[repo] ? cleanHead(roots[repo]!) : null]));
+  const { proposed, evidence, review } = inferEdges(entries, roots);
+  const ordered = orderRepos({ repos: entries.map(e => ({ ...e, after: proposed[e.repo]! })) });
+  const layers = new Map<string, number>();
+  const affected = [];
+  for (const { repo } of ordered) {
+    const via = [...new Set(proposed[repo])].filter(d => layers.has(d));
+    if (repo !== seed && !via.length) continue;
+    const step = via.reduce((n, d) => Math.max(n, layers.get(d)! + 1), 1);
+    layers.set(repo, step);
+    affected.push({ repo, step, head: heads.get(repo), owners: roots[repo] ? ownersOf(roots[repo]!) : [],
+      reasons: via.map(d => ({ repo: d, basis: evidence[repo + "\0" + d] ?? "configured order" })) });
+  }
+  const { leads, events } = reviewSources(roots, proposed, new Set(layers.keys()));
+  const unconfirmed = entries.filter(({ repo }) => !heads.get(repo) || cleanHead(roots[repo]!) !== heads.get(repo)).map(e => e.repo);
+  const preview = { workspace: name, seed, affected, unconfirmed, review: [...review, ...leads, ...events], advisory: true };
+  return { preview, revisions: [...heads] };
+}
+
 /** A local planning preview. A declared order is a reason to check a consumer, never proof of a runtime call. */
 function impact(name: string, seed: string, workspaces: Workspaces, json: boolean): number {
   const fail = (error: string, code: number) => { say(json ? JSON.stringify({ error }) : "workspace: " + error); return code; };
@@ -124,24 +150,8 @@ function impact(name: string, seed: string, workspaces: Workspaces, json: boolea
   const entries = ws.repos ?? [];
   if (!entries.some(e => e.repo === seed)) return fail("the starting repository must be a member of this workspace", 2);
   try {
-    orderRepos(ws);
-    const roots = localRoots(entries);
-    const heads = new Map(entries.map(({ repo }) => [repo, roots[repo] ? cleanHead(roots[repo]!) : null]));
-    const { proposed, evidence, review } = inferEdges(entries, roots);
-    const ordered = orderRepos({ repos: entries.map(e => ({ ...e, after: proposed[e.repo]! })) });
-    const layers = new Map<string, number>();
-    const affected = [];
-    for (const { repo } of ordered) {
-      const via = [...new Set(proposed[repo])].filter(d => layers.has(d));
-      if (repo !== seed && !via.length) continue;
-      const step = via.reduce((n, d) => Math.max(n, layers.get(d)! + 1), 1);
-      layers.set(repo, step);
-      affected.push({ repo, step, head: heads.get(repo), owners: roots[repo] ? ownersOf(roots[repo]!) : [],
-        reasons: via.map(d => ({ repo: d, basis: evidence[repo + "\0" + d] ?? "configured order" })) });
-    }
-    const { leads, events } = reviewSources(roots, proposed, new Set(layers.keys()));
-    const unconfirmed = entries.filter(({ repo }) => !heads.get(repo) || cleanHead(roots[repo]!) !== heads.get(repo)).map(e => e.repo);
-    const preview = { workspace: name, seed, affected, unconfirmed, review: [...review, ...leads, ...events], advisory: true };
+    const { preview } = workspaceImpact(name, seed, ws);
+    const { affected, unconfirmed } = preview;
     if (json) say(JSON.stringify(preview));
     else {
       say("Suggested checks in dependency order. No changes or approvals.");
@@ -329,6 +339,33 @@ export function status(baseDir: string, runId: string | null, say: (s: string) =
 export async function runWorkspaceCli(argv: readonly string[], given?: Workspaces): Promise<number> {
   if (!workspaceEnabled()) { say("loki workspace is disabled (LOKI_WORKSPACES=0). Unset it to use workspaces."); return 2; }
   if (!argv.length || ["-h", "--help", "help"].includes(argv[0]!)) { say(USAGE); return argv.length ? 0 : 2; }
+  // The Hub runs the scan in a bounded child. Never consult a user's
+  // fallback configuration for a workspace selected in the local checkout.
+  if (argv[0] === "impact" && argv.length === 4 && argv[3] === "--snapshot-json") {
+    const [name, seed] = [argv[1]!, argv[2]!];
+    const config = loadWorkspaces(undefined, process.cwd(), null);
+    if (config.errors.length || !config.source || !Object.hasOwn(config.workspaces, name)) return 2;
+    const ws = config.workspaces[name]!;
+    if (!ws.repos?.length || ws.repos.length > 20) return 2;
+    const offline = { GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" };
+    const previous = Object.entries(offline).map(([k, v]) => {
+      const old = process.env[k];
+      process.env[k] = v;
+      return [k, old] as const;
+    });
+    try {
+      const snapshot = workspaceImpact(name, seed, ws);
+      if (loadWorkspaces(undefined, process.cwd(), null).source?.sha256 !== config.source.sha256) return 1;
+      say(JSON.stringify({ ...snapshot, config: config.source.sha256 }));
+      return 0;
+    } catch { return 1; }
+    finally {
+      for (const [k, value] of previous) {
+        if (value === undefined) delete process.env[k];
+        else process.env[k] = value;
+      }
+    }
+  }
   let workspaces = given;
   if (!workspaces) {
     const l = loadWorkspaces();

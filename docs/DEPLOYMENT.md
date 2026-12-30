@@ -1482,6 +1482,51 @@ If the call loses its reply or the process stops, the database may already exist
 for an unconfirmed request and compare it with the provider's records. Creation and deployment stay blocked. An operator must reconcile the
 provider's state before recovery. There is no automatic retry or command to clear an unknown result.
 
+#### Rehearse retiring a column after old jobs drain
+
+For a disposable SQLite rehearsal, put this database block on a target with provider
+`rehearsal` and only preview or staging environments. Review it before creating the
+database. The target approval binds the old reader and complete partition list.
+Changing an existing target requires a new approval and database identity review.
+
+```json
+{
+  "database": {
+    "provider": "rehearsal",
+    "drain": {
+      "schema": "v1",
+      "partitions": ["east", "west"],
+      "table": "orders",
+      "column": "legacy"
+    }
+  }
+}
+```
+
+Prepare representative local rows and two tables in the same database before
+rehearsing the change. The queue owner must maintain these tables.
+
+* `loki_queue_partitions(partition TEXT, generation INTEGER, schema_version TEXT, sealed INTEGER)`
+  must have exactly one row per listed partition for the prior schema. Increment
+  generation whenever work or ownership changes. Set sealed to 1 only after
+  stopping producers of that schema.
+* `loki_queue_jobs(partition TEXT, schema_version TEXT)` must retain all outstanding
+  jobs through delays, retries and leases until acknowledged. Every prior-schema
+  job blocks retirement. Missing inventory and unknown partitions also block it.
+
+This opt-in accepts one forward statement, `ALTER TABLE orders DROP COLUMN legacy`
+for this example, with a separate reversal that restores the original data and
+catalog. Use the exact unquoted names in the approved target. Loki reads the old
+column on populated rows and compares its values after reversal on the copy.
+It rechecks the target, queue generation, inventory and database under the SQLite
+write lock before the drop. A rollback holds if the data changed after retirement.
+After reversal Loki reads the old column again.
+
+This exercises the previous SQL projection only. It does not run the earlier
+application or check external workers. Keep old producers stopped. Loki cannot
+attest to an external queue, Postgres or Neon, and refuses this option in production.
+Targets without `database.drain` keep the ordinary migration checks.
+
 #### Recover an existing database
 
 A target change or an older database record stops reuse and duplicate creation. Where possible, restore the original reviewed configuration.

@@ -5,14 +5,33 @@ import { appendShip, newShipId, readShip, sessionProblem, shipFile, standings, t
 import { actAt, changedSince, databaseLine, moveJournal, rehearsalMatches, running, unconfirmedDatabase, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
 import { digest, rehearsalDigest, type DatabaseProvider } from "./providers.ts";
 import { approversOf } from "./holds.ts";
-import type { DataStep } from "./migrations.ts";
+import { drainReadiness, type DataStep, type Migration } from "./migrations.ts";
 import { withGate } from "../util/repo_record.ts";
 import { sendShip } from "../trace/send.ts";
 import { putSecret, stepSecrets, type Step } from "./secrets.ts";
-import { policyRefusal, type TargetSpec } from "./targets.ts";
+import { policyRefusal, productionPolicy, type TargetSpec } from "./targets.ts";
 
 export const DATABASE_PROVIDERS = Object.keys(DATABASE_ADAPTERS);
 export const databaseProvider = (t: TargetSpec): DatabaseProvider | null => (t.database && Object.hasOwn(DATABASE_ADAPTERS, t.database.provider) ? DATABASE_ADAPTERS[t.database.provider]! : null);
+
+/** Resolve the approved target again at the write boundary, including the exact old reader. */
+export function targetCurrent(repoDir: string, target: TargetSpec): () => boolean {
+  const setup = yesTo(target).setup;
+  return () => {
+    try {
+      const current = productionPolicy(repoDir).targets.find(t => t.name === target.name);
+      return !!current && yesTo(current).setup === setup && yesTo(target).setup === setup;
+    } catch { return false; }
+  };
+}
+
+/** Program and standalone preflight read only the local queue. Execution repeats this check under the write lock. */
+export async function migrationReady(p: Place, target: TargetSpec, environment: Environment, migrations: readonly Migration[]): Promise<boolean> {
+  const provider = databaseProvider(target);
+  const id = databaseLine(p.lines, target.name, environment)?.data["id"];
+  return !!provider && typeof id === "string" &&
+    !!await drainReadiness(provider, { recordDir: p.recordDir, target, environment, secrets: {}, targetCurrent: targetCurrent(p.repoDir, target) }, id, migrations);
+}
 
 const APP_SECRET_S = 86_400;
 /** `loki deploy database create`: refused without the allow list and a yes for the target; the address goes to the broker and is never returned. */

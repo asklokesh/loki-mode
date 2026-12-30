@@ -239,6 +239,75 @@ await leg("roles: a bad value, an unknown role or a non-object is a 400 and spaw
   eq((await post({ target: "acme/api#1", repo: ROOT, roles: "opus" })).status, 400, "string");
   eq(calls.length, n, "spawn count");
 });
+await leg("workspace review previews cancellation dependencies without queuing work and invalidates changed revisions", async () => {
+  const { mkdtempSync, realpathSync, mkdirSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { execFileSync } = await import("node:child_process");
+  const { renderToStaticMarkup } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react-dom/server.js"));
+  const { createElement } = await import(join(ROOT, "packages/control-plane/ui/node_modules/react/index.js"));
+  const { ImpactReview } = await import(join(ui, "components/Goals.tsx"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "impact-")));
+  const git = (name: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Review", "-c", "user.email=review@example.test",
+    "-c", "commit.gpgsign=false", ...args], { cwd: join(dir, name), encoding: "utf8" }).trim();
+  for (const name of ["orders", "store", "fulfillment", "other"]) {
+    mkdirSync(join(dir, name));
+    git(name, "init", "-q");
+    writeFileSync(join(dir, name, "CODEOWNERS"), "* @acme/" + name + "\n");
+    if (name === "orders") writeFileSync(join(dir, name, "openapi.json"), JSON.stringify({
+      openapi: "3.0.0", info: { title: "Orders", version: "1" }, servers: [{ url: "https://orders.example.test" }],
+      paths: { "/cancel": { post: { responses: { 200: { description: "OK" } } } } },
+    }));
+    if (name === "other") writeFileSync(join(dir, name, "cancel.ts"), 'fetch("https://orders.example.test/cancel", { method: "POST" });');
+    git(name, "add", ".");
+    git(name, "commit", "-qm", "initial");
+  }
+  const config = `workspaces:
+  shop:
+    repos:
+      - {repo: acme/orders, path: ./orders}
+      - {repo: acme/store, path: ./store, after: [acme/orders]}
+      - {repo: acme/fulfillment, path: ./fulfillment, after: [acme/orders]}
+      - {repo: acme/other, path: ./other}
+`;
+  const repo = join(dir, "orders"), goal = "1a2b3c4d5e6f7a8b";
+  writeFileSync(join(repo, "loki.yaml"), config.replaceAll("path: ./", "path: ../"));
+  mkdirSync(join(repo, ".loki", "milestones"), { recursive: true });
+  writeFileSync(join(repo, ".loki", "milestones", goal + ".json"), JSON.stringify({ waves: [], acceptance: [], goal: "Cancel an order" }));
+  // The Hub serves a different checkout. The selected goal owns the workspace.
+  writeFileSync(join(dir, "loki.yaml"), config.replace("shop:", "different:"));
+  const bin = join(ROOT, "bin/loki");
+  const hub = createApp({ dbPath: join(dir, "control.db"), repoDir: dir, loopbackOnly: true, queue: true, token: "own", startBin: bin });
+  hub.db.$client.query("insert into local_repos (source_id, realpath, name, discovered_at) values (?, ?, ?, ?)").run("review-orders", repo, "orders", new Date().toISOString());
+  const read = (suffix: string, extra: Record<string, string> = {}) => hub.app.fetch(new Request("http://127.0.0.1/v1/workspace?impact=1" + suffix,
+    { headers: { host: "127.0.0.1", authorization: "Bearer own", ...extra } }), { requestIP: () => ({ address: "127.0.0.1" }) });
+  try {
+    const scope = "&goal=" + goal + "&repo=orders";
+    const query = scope + "&workspace=shop&seed=acme/orders";
+    eq((await (await read(scope)).json()).workspaces.map((w: { name: string }) => w.name), ["shop"], "goal checkout");
+    eq((await read(scope.replace("repo=orders", "repo=other"))).status, 409, "wrong checkout");
+    eq((await read(scope.replace(goal, "0".repeat(16)))).status, 409, "unknown goal");
+    eq((await read(scope.replace("repo=orders", "repo=" + encodeURIComponent(repo)))).status, 409, "no client paths");
+    eq((await read(query, { origin: "http://127.0.0.1:9999" })).status, 403, "another origin");
+    eq((await read(query, { authorization: "Bearer wrong" })).status, 401, "missing access");
+    const response = await read(query);
+    eq(response.status, 200, "preview");
+    const preview = await response.json();
+    const html = renderToStaticMarkup(createElement(ImpactReview, { preview, checked: false }));
+    for (const text of ["acme/store", "acme/fulfillment", "configured order", "@acme/orders", git("orders", "rev-parse", "HEAD"), "Review only"])
+      ok0(html.includes(text), text);
+    ok0(!preview.affected.some((a: { repo: string }) => a.repo === "acme/other") && !JSON.stringify(preview).includes(dir), "scope and paths");
+    ok0(html.includes("acme/other") && html.includes("Possible HTTP POST consumer") && html.includes("cancel.ts:1") &&
+      !html.includes("orders.example.test"), "HTTP callers are advisory and omit URLs");
+    const pinned = query + "&pin=" + preview.pin;
+    eq((await read(pinned)).status, 200, "same revisions");
+    git("other", "commit", "--allow-empty", "-qm", "changed");
+    eq((await read(pinned)).status, 409, "changed member invalidates the entire review");
+    writeFileSync(join(dir, "orders", "CODEOWNERS"), "* @acme/changed\n");
+    eq((await (await read(query)).json()).pin, null, "dirty checkout");
+    eq(hub.db.$client.query("select count(*) n from queue_items").get(), { n: 0 }, "no queue writes");
+  } finally { hub.close(); }
+});
+
 await leg("roles: a workspace run refuses role models", async () => {
   const n = calls.length;
   eq((await post({ target: "acme/api#1", repo: ROOT, workspace: "main", roles: { plan: "opus" } })).status, 400, "workspace + roles");

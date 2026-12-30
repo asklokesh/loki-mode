@@ -147,6 +147,12 @@ Run `loki workspace impact shop acme/pricing` before changing a service. Each nu
 
 This preview reads local checkouts only. It never clones a repository, starts a model, edits the workspace or authorizes a merge. Check any missing or changed checkout, review uncertain imports and confirm callers outside this workspace separately. A clean tracked revision does not cover untracked files. Cycles stop the preview.
 
+### Review impact in the Hub
+
+While a goal is waiting for a plan decision, the local owner can open **Review workspace impact** and choose **Find local workspaces**. Select a configured workspace and the repository where the change starts. **Preview impact** shows affected repositories, known owners, dependency clues and missing checkouts. **Recheck revisions** compares the configuration and all member revisions with the preview. Preview again if a revision moves.
+
+This read-only view supports up to 20 local members and has a 30-second limit. It neither fetches repositories nor queues work. Inspect links the scan cannot confirm and test the customer outcome across services before delivery.
+
 ### Check callers before retiring an interface
 
 A Go checkout can import a pricing package through go.work without listing it in its own go.mod. If a committed source file imports `shop.example/pricing/quote` and one clean workspace member publishes the module `shop.example/pricing`, Loki can suggest migrating checkout after pricing adds its replacement interface. The service map and change planner use the same import. A removal must wait for checkout to migrate.

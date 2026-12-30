@@ -60,6 +60,122 @@ const said = async (f: () => Promise<number>): Promise<{ code: number; out: stri
   }
 };
 
+await leg("schema retirement requires every sealed partition and a successful previous reader on reversal", async () => {
+  const { rehearsalDatabase: db } = await import(src("ship/providers.ts"));
+  const { applyMigrations, reverseData, drainReadiness } = await import(src("ship/migrations.ts"));
+  const { productionPolicy } = await import(src("ship/targets.ts"));
+  const root = join(T, "drain-" + process.pid);
+  mkdirSync(join(root, ".loki"), { recursive: true });
+  const drain = { schema: "v1", partitions: ["west", "east"], table: "orders", column: "legacy" };
+  const policy = (d: unknown, provider = "rehearsal") => {
+    const target = { name: "drain", provider, environments: ["preview"], database: { provider, drain: d } };
+    writeFileSync(join(root, ".loki/policies.json"), JSON.stringify({ production: { targets: [target] } }));
+    return productionPolicy(root).targets[0];
+  };
+  for (const bad of [{ ...drain, partitions: [] }, { ...drain, partitions: ["east", "east"] }, { ...drain, column: "legacy; select" }, null]) {
+    let refused = false;
+    try { policy(bad); } catch { refused = true; }
+    yes(refused, "invalid drain policy accepted");
+  }
+  let live = false;
+  try { policy(drain, "postgres"); } catch { live = true; }
+  yes(live, "live queue lacks an adapter");
+  const { targetCurrent, migrationReady } = await import(src("ship/database.ts"));
+  const target = policy(drain);
+  const place = { recordDir: root, target, environment: "preview", secrets: {}, targetCurrent: targetCurrent(root, target) };
+  const { databaseConformance } = await import(src("ship/adapters/conformance.ts"));
+  eq(await databaseConformance(db, place), [], "provider conformance");
+  const { id } = await db.create(place);
+  const run = (sql: string) => db.run(place, id, sql);
+  await run("create table orders (id integer, backup text, legacy text); insert into orders values (1, 'old', 'old');" +
+    "create table loki_queue_partitions (partition text, generation integer, schema_version text, sealed integer);" +
+    "create table loki_queue_jobs (partition text, schema_version text, state text, due integer);" +
+    "insert into loki_queue_partitions values ('east',1,'v1',1), ('west',3,'v1',1)");
+  const migrations = [{ name: "retire", up: "alter table orders drop column legacy",
+    down: "alter table orders add column legacy text; update orders set legacy = backup" }];
+  const before = (await db.facts(place, id)).orders;
+  const held = async (why: string, provider = db, p = place) => {
+    const step = await applyMigrations(provider, p, id, migrations);
+    yes(!step.applied, why);
+    eq((await db.facts(place, id)).orders, before, why);
+  };
+  await held("no adapter", { ...db, drain: undefined });
+  await held("missing guard", { ...db, drain: { read: db.drain.read } });
+  await held("incomplete evidence", { ...db, drain: { ...db.drain, read: async () => ({}) } });
+  await held("production", db, { ...place, environment: "production" });
+  await run("insert into loki_queue_jobs values ('west','v1','delayed',4102444800)");
+  const preflight = () => migrationReady({ recordDir: root, repoDir: root,
+    lines: [{ trusted: true, kind: "database", target: "drain", environment: "preview", data: { id } }] }, target, "preview", migrations);
+  yes(!await preflight(), "preflight catches a delayed job");
+  await held("delayed job");
+  await run("update loki_queue_jobs set state = 'leased'");
+  await held("leased job");
+  await run("delete from loki_queue_jobs; delete from loki_queue_partitions where partition = 'east'");
+  await held("missing partition");
+  await run("insert into loki_queue_partitions values ('west',4,'v1',1)");
+  await held("duplicate coverage");
+  await run("update loki_queue_partitions set partition = 'east', sealed = 0 where generation = 4");
+  await held("old producers still active");
+  await run("update loki_queue_partitions set sealed = 1");
+  yes(await preflight() && await drainReadiness(db, place, id, migrations), "drained and sealed");
+  await held("reader changed on disk during copy", { ...db, copyOf: async (...args: unknown[]) => {
+    const copy = await db.copyOf(...args);
+    policy({ ...drain, column: "backup" });
+    return copy;
+  } });
+  policy(drain);
+  const race = (change: () => Promise<void>) => ({ ...db, drain: { ...db.drain,
+    retire: async (...args: unknown[]) => { await change(); return db.drain.retire(...args); } } });
+  await held("generation changed during proof", race(() => run("update loki_queue_partitions set generation = generation + 1")));
+  await held("leased during proof", race(() => run("insert into loki_queue_jobs values ('east','v1','leased',0)")));
+  await run("delete from loki_queue_jobs");
+  await held("reader changed during proof", race(async () => { place.target.database.drain.column = "backup"; }));
+  place.target.database.drain.column = "legacy";
+  const veto = await db.drain.retire(place, id, migrations[0]!.up, () => false);
+  yes(!veto, "provider honors the final veto");
+  const { copyFileSync, existsSync, linkSync, renameSync, symlinkSync, unlinkSync } = await import("node:fs");
+  const file = join(root, "rehearsal", id + ".sqlite");
+  for (const swap of [symlinkSync, linkSync, copyFileSync]) {
+    const saved = file + ".saved";
+    try {
+      const swapped = await applyMigrations(race(async () => {
+        renameSync(file, saved);
+        swap(saved, file);
+      }), place, id, migrations);
+      yes(!swapped.applied, "a replacement file cannot inherit the drain proof");
+      eq((await db.facts(place, id)).orders, before, "replacement file untouched");
+    } finally {
+      if (existsSync(saved)) {
+        if (existsSync(file)) unlinkSync(file);
+        renameSync(saved, file);
+      }
+    }
+  }
+  const step = await applyMigrations(db, place, id, migrations);
+  yes(step.applied && step.proof.drain?.reader, step.note);
+  const concurrent = { ...db, drain: { ...db.drain, reverse: async (...args: unknown[]) => {
+    await run("update orders set backup = 'later'");
+    return db.drain.reverse(...args);
+  } } };
+  yes(!(await reverseData(concurrent, place, step)).ok, "changed data blocks reversal under the write lock");
+  const { Database } = await import("bun:sqlite");
+  const check = new Database(file, { readonly: true });
+  try { eq(check.query("select * from orders").get(), { id: 1, backup: "later" }, "later write preserved"); }
+  finally { check.close(); }
+  await run("update orders set backup = 'old'");
+  yes((await reverseData(db, place, step)).ok, "rollback");
+  eq((await db.facts(place, id)).orders, before, "previous reader data restored");
+  const unguarded = { ...place, target: { ...target, database: { provider: "rehearsal" } } };
+  const ordinary = await applyMigrations(db, unguarded, id, [{ name: "ordinary", up: "create table extra (id integer)", down: "drop table extra" }]);
+  yes(ordinary.applied && !ordinary.proof.drain && (await reverseData(db, unguarded, ordinary)).ok, "ordinary migration and reversal");
+  await run("delete from orders");
+  yes(!(await applyMigrations(db, place, id, migrations)).applied, "empty old reader cannot prove rollback");
+});
+if (process.argv[4] === "--drain-only") {
+  for (const line of lines) console.log(line);
+  process.exit(lines.some(line => line.startsWith("FAIL")) ? 1 : 0);
+}
+
 const good = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => new Response(new URL(req.url).pathname === "/health" ? "ok" : "page") });
 let recovering = false;
 const bad = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response(recovering ? "ok" : "down", { status: recovering ? 200 : 500 }) });

@@ -19,19 +19,20 @@ import { ownerName, VerifySetup } from "./VerifySetup";
 
 // ---- the route's answer ----
 export interface VerifyCheck { kind: string | null; conclusion: string | null; title: string; summary: string; url: string | null; completed_at: string | null }
-export interface CheckedPr { number: number; title: string; url: string; author: string | null; head_sha: string; base_sha?: string; updated_at: string | null; check: VerifyCheck | null }
+export interface CheckedPr { number: number; title: string; url: string; author: string | null; head_sha: string; base_sha?: string; stale?: true; proof_source?: true; updated_at: string | null; check: VerifyCheck | null }
 export interface ChecksAnswer { repo: string; read_at: string; truncated: boolean; prs: CheckedPr[] }
 /** One repository's last read. answer stays while a newer read runs or fails, so rows never vanish under the reader. */
 export interface RepoRead { answer: ChecksAnswer | null; error: string | null; status: number; loading: boolean; at: number }
 export type Reads = Readonly<Record<string, RepoRead>>;
 
 // ---- what a result is called ----
-export type CheckState = "FAILED" | "BLOCKED" | "NOT_PROVEN" | "OLDER" | "NO_PROOF" | "NONE" | "TESTED" | "OTHER_BRANCH" | "VERIFIED";
+export type CheckState = "FAILED" | "BLOCKED" | "STALE" | "NOT_PROVEN" | "OLDER" | "NO_PROOF" | "NONE" | "TESTED" | "OTHER_BRANCH" | "VERIFIED";
 export type Show = "needs" | "verified" | "tested" | "unproven" | "none" | "branch" | "all";
 /** In the order a person should look at them. `means` is the line under How to read this. */
 export const STATES: Record<CheckState, { word: string; show: Show; means: string }> = {
   FAILED: { word: "A test fails", show: "needs", means: "A test that passed before the change fails with it, or the pull request removed the tests." },
   BLOCKED: { word: "Blocked", show: "needs", means: "Loki could not run the checks. This says nothing about the code." },
+  STALE: { word: "Stale result", show: "needs", means: "The previous result no longer confirms the current revisions." },
   NOT_PROVEN: { word: "Not proven", show: "unproven", means: "Tests ran, but they do not show that the change works. It may still be right." },
   OLDER: { word: "Older result", show: "all", means: "An earlier version of Loki wrote this result. The sentence beside it says what it found." },
   NO_PROOF: { word: "Nothing to run", show: "unproven", means: "Loki found no test it could use to check this change." },
@@ -44,7 +45,7 @@ const ORDER = Object.keys(STATES) as CheckState[];
 const SHOWS: [Show, string][] = [["needs", "Needs a look"], ["verified", "Verified"], ["tested", "Tested"], ["unproven", "Not proven"], ["none", "No check yet"], ["branch", "Verified, other branch"], ["all", "All"]];
 
 /** States that are named in the filters and under How to read this only when a pull request has them. */
-const RARE: readonly CheckState[] = ["OLDER", "OTHER_BRANCH"];
+const RARE: readonly CheckState[] = ["OLDER", "OTHER_BRANCH", "STALE"];
 /** How the titles of checks without a kind begin (Loki 11.247 to 11.249). Their conclusion alone misleads: 11.247 and 11.248 wrote "failure" for every Not proven. */
 const BY_TITLE: [RegExp, CheckState][] = [[/^Not proven: a test fails/, "FAILED"], [/^Not proven:/, "NOT_PROVEN"], [/^Blocked:/, "BLOCKED"], [/^No proof:/, "NO_PROOF"], [/^Tested:/, "TESTED"],
   [/^Verified, but not against the default branch/, "OTHER_BRANCH"], [/^(No result for this commit|Checked on the pull request before it entered the queue)/, "NONE"]];
@@ -70,9 +71,18 @@ export function sentenceOf(c: VerifyCheck | null): string {
 
 export interface CheckRow { key: string; repo: string; pr: CheckedPr; state: CheckState }
 const when = (pr: CheckedPr): string => pr.check?.completed_at ?? pr.updated_at ?? "";
+// Older checks have only short hashes in the summary. A difference disproves a match.
+function staleCheck(pr: CheckedPr): boolean {
+  if (pr.stale) return true;
+  const recorded = /^Base `([a-f0-9]{7,64})` against head `([a-f0-9]{7,64})`/.exec(splitCheck(pr.check?.summary ?? "").commits ?? "");
+  return !!recorded && (!!pr.base_sha && !pr.base_sha.startsWith(recorded[1]!) ||
+    !!pr.head_sha && !pr.head_sha.startsWith(recorded[2]!));
+}
+const rowSentence = (r: CheckRow) => r.state === "STALE" ? STATES.STALE.means : sentenceOf(r.pr.check);
+
 /** Every pull request read, the ones that need a person first, the newest first among equals. */
 export function checkRows(reads: Reads, repos: readonly string[]): CheckRow[] {
-  return repos.flatMap((repo) => (reads[repo]?.answer?.prs ?? []).map((pr) => ({ key: `${repo}#${pr.number}`, repo, pr, state: stateOf(pr.check) })))
+  return repos.flatMap((repo) => (reads[repo]?.answer?.prs ?? []).map((pr) => ({ key: `${repo}#${pr.number}`, repo, pr, state: staleCheck(pr) ? "STALE" as const : stateOf(pr.check) })))
     .sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state) || when(b.pr).localeCompare(when(a.pr)) || a.key.localeCompare(b.key));
 }
 
@@ -145,7 +155,7 @@ const Blocks = ({ lines, copy }: { lines: readonly string[]; copy?: string }): R
 
 // ---- one pull request ----
 const web = (u: string | null | undefined): string | null => (u && /^https:\/\//.test(u) ? u : null);
-const WEIGHT: Record<CheckState, Weight> = { FAILED: "look", BLOCKED: "look", NOT_PROVEN: undefined, OLDER: "quiet", NO_PROOF: "quiet", NONE: "quiet", TESTED: undefined, OTHER_BRANCH: undefined, VERIFIED: undefined };
+const WEIGHT: Record<CheckState, Weight> = { FAILED: "look", BLOCKED: "look", STALE: "look", NOT_PROVEN: undefined, OLDER: "quiet", NO_PROOF: "quiet", NONE: "quiet", TESTED: undefined, OTHER_BRANCH: undefined, VERIFIED: undefined };
 /** The result of a check. The three words that are Loki's own labels are written as every label is; the others are plain words. */
 const Result = ({ state }: { state: CheckState }) => <span data-testid="check-result" data-result={state}>{state === "VERIFIED" || state === "TESTED" || state === "NOT_PROVEN" ? <LabelWord label={state} /> : <StateWord word={STATES[state].word} weight={WEIGHT[state]} />}</span>;
 /** The check's reasons, one per entry. */
@@ -172,8 +182,74 @@ function nextLine(r: CheckRow, t: CheckText, checked: boolean): ReactNode {
 }
 
 export function proofPath(repo: string, pr: CheckedPr): string | null {
-  if (!pr.base_sha || !pr.head_sha || !pr.check?.url) return null;
+  if (!pr.proof_source || staleCheck(pr) || !pr.base_sha || !pr.head_sha || !pr.check?.url) return null;
   return `/v1/verify-pr/proof?${new URLSearchParams({ repo, pr: String(pr.number), head: pr.head_sha, base: pr.base_sha, check: pr.check.url })}`;
+}
+
+type Review = {
+  decision: { version: number; outcome: string; head: string | null; base: string | null; target: string | null; follow_up: string };
+  examples?: { rows: { check: number; example: string; base: string; head: string; merge: string }[]; truncated: boolean };
+};
+
+const nextCheck = new Map([
+  ["restore_repository_access", "Restore repository access and repeat verification."],
+  ["refresh_revisions", "Refresh both revisions and run the check again."],
+  ["confirm_default_branch", "Confirm the default branch and check the target."],
+  ["repair_and_recheck", "Repair the regression and rerun the checks."],
+  ["resolve_review_findings", "Resolve the open review findings and recheck."],
+  ["restore_review_access", "Restore access to the review and recheck."],
+  ["inspect_timeout", "Inspect the timeout before repeating the check."],
+  ["check_runner", "Check the runner setup and rerun the test."],
+  ["check_container_image", "Check the container image and retry verification."],
+  ["check_dependency_setup", "Check dependency installation on both revisions."],
+  ["check_environment", "Check the verification environment."],
+  ["resolve_conflicts", "Resolve the merge conflict and rerun verification."],
+  ["check_merge_environment", "Check the merge environment and repeat the comparison."],
+  ["review_test_configuration", "Review changes to the test configuration."],
+  ["check_suite", "Check which tests the suite ran on each revision."],
+  ["check_delivery_policy", "Review the delivery policy before merging."],
+  ["seek_independent_check", "Find an independent check that fails on base and passes on head."],
+  ["inspect_check_results", "Inspect the check results for missing evidence."],
+]);
+
+const caseLabel = (state: string) => ({
+  pass: "Passed", fail: "Failed", missing: "Unchecked (missing)", skipped: "Unchecked (skipped)",
+  incomplete: "Incomplete", unknown: "Unavailable", load_error: "Load error", not_run: "Unchecked",
+  same_as_head: "Same as head",
+} as Record<string, string>)[state] ?? "Unavailable";
+
+export function ReviewComparison({ pr, review, stale }: { pr: CheckedPr; review?: Review; stale: boolean }) {
+  const d = review?.decision;
+  const outdated = stale || d?.outcome === "stale" || !!d && (d.head !== pr.head_sha || d.base !== pr.base_sha ||
+    (d.target !== null && d.target !== pr.base_sha));
+  const examples = outdated ? undefined : review?.examples;
+  return <section className="lk-field">
+    <h3 className="lk-label">Revision comparison</h3>
+    <p className="lk-text lk-long">Head <code>{pr.head_sha || "Unavailable"}</code><br />
+      Target <code>{pr.base_sha || "Unavailable"}</code></p>
+    {outdated ? <p role="alert">Stale result. Refresh both revisions and run the check again.</p> : <>
+      {examples?.rows.length ? <>
+        {examples.rows.map((row, i) => <p className="lk-text lk-long" key={i}>
+          Check {row.check}, example <code>{row.example}</code><br />
+          Base {caseLabel(row.base)}. Head {caseLabel(row.head)}. Merge {caseLabel(row.merge)}.
+        </p>)}
+        {examples.truncated && <p>Partial comparison. Further examples are unchecked here.</p>}
+      </> : <p className="lk-text">Example coverage unavailable. Unreported examples are unchecked.</p>}
+      {d && <p className="lk-text">{nextCheck.get(d.follow_up) ?? "Next check unavailable."}</p>}
+    </>}
+  </section>;
+}
+
+function ReviewDetails({ path, pr }: { path: string; pr: CheckedPr }) {
+  const [review, setReview] = useState<Review>();
+  useEffect(() => {
+    let live = true;
+    hubGet<Review>(path + "&decision=1").then(r => {
+      if (live && r.decision?.version === 1) setReview(r);
+    }).catch(() => {});
+    return () => { live = false; };
+  }, [path]);
+  return <ReviewComparison pr={pr} review={review} stale={false} />;
 }
 
 function SignedProof({ path }: { path: string }) {
@@ -190,17 +266,19 @@ function SignedProof({ path }: { path: string }) {
 
 /** The open pull request, in the side panel: the result and its sentence first, what to do next, then the check's own text behind Details. */
 function Detail({ r, fresh, checked, now, onClose }: { r: CheckRow; fresh: boolean; checked: boolean; now: number; onClose: () => void }) {
-  const { pr, state } = r, t = splitCheck(pr.check?.summary ?? ""), line = nextLine(r, t, checked), github = web(pr.url), aside = state === "FAILED" || state === "BLOCKED";
-  const proof = fresh && proofPath(r.repo, pr);
+  const { pr, state } = r, stale = state === "STALE";
+  const t = splitCheck(stale ? "" : pr.check?.summary ?? ""), line = nextLine(r, t, checked), github = web(pr.url), aside = state === "FAILED" || state === "BLOCKED";
+  const proof = fresh && !stale && proofPath(r.repo, pr);
   // A Tested result whose package suite could not be judged says so in view, not only under Details: other tests were not checked.
   const unchecked = state === "TESTED" ? reasonsOf(t).filter((x) => /^other tests were not checked/.test(x)) : [];
   const why = state === "FAILED" || state === "NOT_PROVEN" || state === "NO_PROOF" ? reasonsOf(t) : []; // Blocked says its reason under What to do next
   return (
     <SidePanel held label="The pull request" title={<span className="lk-cut">{pr.title}</span>} onClose={onClose} foot={github ? <Button icon="ext" href={github} target="_blank" rel="noreferrer">Open on GitHub</Button> : undefined}>
       <div>
-        <h3 className="lk-say">{sentenceOf(pr.check)}</h3>
+        <h3 className="lk-say">{rowSentence(r)}</h3>
         <p className="lk-facts"><Result state={state} /></p>
       </div>
+      {proof ? <ReviewDetails key={proof} path={proof} pr={pr} /> : <ReviewComparison pr={pr} stale={stale} />}
       {proof && <SignedProof key={proof} path={proof} />}
       {t.lead.map((l, i) => (l.trim() ? <p key={i} className="lk-text"><Text s={why.length ? l.replace(/ The reason is under Why\.$/, "") : l} /></p> : null))}
       {unchecked.map((x, i) => <p key={`u${i}`} className="lk-text"><Text s={withoutCommand(`O${x.slice(1)}`, t)} /></p>)}
@@ -214,7 +292,7 @@ function Detail({ r, fresh, checked, now, onClose }: { r: CheckRow; fresh: boole
           {t.errorSays[1] ? <p className="lk-text"><Text s={t.errorSays[1]} /></p> : null}
         </section>
       ) : null}
-      {line || t.next.length ? (
+      {!stale && (line || t.next.length) ? (
         <section className="lk-field">
           <h3 className="lk-label">What to do next</h3>
           {line ? <p className="lk-text">{line}</p> : null}
@@ -276,7 +354,7 @@ const columns = (now: number, at: string, query: Readonly<Record<string, string>
   { key: "pr", label: "Pull request", cell: (r) => <><a className="lk-name lk-cut" href={withQuery(at, { ...query, pr: r.key })}>{r.pr.title}</a><span className="lk-f3 lk-xs lk-line">#{r.pr.number}{r.pr.author ? ` by ${r.pr.author}` : ""}</span></> },
   { key: "repo", label: "Repository", w: 200, from: 1280, cell: (r) => r.repo },
   { key: "result", label: "Result", w: 188, cell: (r) => <Result state={r.state} /> },
-  { key: "why", label: "Why", w: 360, from: 1400, cell: (r) => <span className="lk-cut">{sentenceOf(r.pr.check)}</span> },
+  { key: "why", label: "Why", w: 360, from: 1400, cell: (r) => <span className="lk-cut">{rowSentence(r)}</span> },
   { key: "updated", label: "Updated", w: 112, cell: (r) => (when(r.pr) ? <Time at={when(r.pr)} now={now} /> : <Tip text="Not known"><span className="lk-f3">-</span></Tip>) },
 ];
 

@@ -5,6 +5,20 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.115.0 - Recover a check and review changes before they run
+
+### Pull request verification
+
+- Keep both revisions visible while restoring Docker or a missing tool. One manual retry checks setup and both revisions before showing the local command.
+- Review example results for the base, proposed change and merge in a configured local Hub. Missing observations stay unchecked. A changed revision requires fresh evidence.
+- Preview a stricter verification rule before enforcing it. The report shows which changes would be held without changing the published check or receipt.
+- Count wrong decisions and undecided good fixes separately on labeled synthetic examples. A missing price keeps the total cost unknown.
+
+### Workspace and delivery
+
+- Inspect downstream repositories, owners and dependency clues from a waiting plan. Recheck the workspace before proceeding. The preview queues no work.
+- In a local database rehearsal, require every declared queue partition to drain and the previous reader to work before changing a schema. Unsupported providers hold a guarded migration.
+
 ## v13.114.0 - Check the intended change and stop unsafe retries
 
 ### Onboarding and verification

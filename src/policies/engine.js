@@ -852,7 +852,21 @@ function targetErrors(t, at) {
   if (t.url !== undefined) textMapErrors(t.url, ENVIRONMENTS, [], at + '.url').forEach(function (e) { errors.push(e); });
   if (isMap(t.url)) ENVIRONMENTS.forEach(function (e) { if (t.url[e] !== undefined && !/^https?:\/\/[^\s/@]+(\/[^\s]*)?$/.test(t.url[e])) errors.push(at + '.url.' + e + ' must be an http or https address with no user name in it'); });
   if (t.health_path !== undefined && !(isText(t.health_path) && t.health_path[0] === '/')) errors.push(at + '.health_path must start with /');
-  if (t.database !== undefined) textMapErrors(t.database, ['provider', 'project', 'database', 'role'], [], at + '.database').forEach(function (e) { errors.push(e); });
+  if (t.database !== undefined) {
+    const db = isMap(t.database) ? { ...t.database } : t.database;
+    if (isMap(db) && db.drain !== undefined) {
+      const d = db.drain, key = at + '.database.drain';
+      delete db.drain;
+      const identifier = v => isText(v) && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(v);
+      if (t.provider !== 'rehearsal' || !Array.isArray(t.environments) || t.environments.includes('production'))
+        errors.push(key + ' requires a local preview or staging rehearsal');
+      if (!isMap(d) || Object.keys(d).length !== 4 || !identifier(d.table) || !identifier(d.column) ||
+          /^(sqlite_|loki_queue_)/i.test(d.table) || !isText(d.schema) || !isTextList(d.partitions) ||
+          !d.partitions.length || new Set(d.partitions).size !== d.partitions.length)
+        errors.push(key + ' requires schema, unique partitions and the previous reader table and column');
+    }
+    textMapErrors(db, ['provider', 'project', 'database', 'role'], [], at + '.database').forEach(function (e) { errors.push(e); });
+  }
   if (isMap(t.database) && t.database.provider !== undefined && !(typeof t.database.provider === 'string' && PROVIDER_NAME.test(t.database.provider))) errors.push(at + '.database.provider must be the name of a database provider: lowercase letters, digits and -');
   if (isMap(t.database) && t.database.provider !== undefined && (t.database.provider === 'rehearsal') !== (t.provider === 'rehearsal')) errors.push(at + '.database.provider: a rehearsal goes with a rehearsal, and a real provider with a real one');
   if (t.read_only_checks !== undefined && !isTextList(t.read_only_checks)) errors.push(at + '.read_only_checks must be a list of script paths');

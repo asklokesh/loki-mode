@@ -6,6 +6,13 @@
 // and a save writes the file as before and the store too. Off: the file only, unchanged. Also mounted only then: GET /v1/whoami, /v1/org/members
 // and /v1/org/tokens, which answer for the API token's own organisation.
 // (New file: repos.ts lists repository names, memory.ts serves the focused project's run memory; neither owns grouping or repository instructions.)
+import { createHash } from "node:crypto";
+import type { workspaceImpact } from "../../../../../loki-ts/src/workspace/index.ts";
+import { runCollect } from "../spawn.ts";
+import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
+import { sameOrigin } from "./session_control.ts";
+import { goalCheckouts } from "./programs.ts";
+import { loadWorkspaces, workspaceEnabled } from "../../../../../loki-ts/src/workspace/config.ts";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -14,7 +21,7 @@ import type { Context } from "hono";
 import { localRepos, runs } from "../../db/schema.ts";
 import type { Db } from "../../db/migrate.ts";
 import { audit } from "../audit.ts";
-import { actorLabel, currentActor, requiredScope } from "../auth.ts";
+import { actorLabel, currentActor, isLoopbackHost, requiredScope } from "../auth.ts";
 import { listMembers, listTokens, ownerOrg, repoAccessLost, repoConflicts, tokenExpired, saveWorkspaceOrgs, storeWorkspaceOrgs } from "../../db/tenancy.ts";
 import { managedWorktree, repoNames, startFolder } from "../repos.ts";
 import { originOk } from "./start.ts";
@@ -150,6 +157,60 @@ export function writeInstructions(dir: string, content: string): void {
   const tmp = `${target}.${process.pid}.tmp`; writeFileSync(tmp, content); renameSync(tmp, target);
 }
 
+/** Recompute the entire local snapshot on every request. The pin is a freshness
+ * check, never approval to start a goal or change the configured workspace. */
+async function reviewImpact(ctx: RouteCtx, c: Context) {
+  const actor = currentActor();
+  if (!ctx.peerIsLoopback(c) || !isLoopbackHost(c.req.header("host")) || !sameOrigin(c) ||
+      (actor && actor.kind !== "owner") || (ctx.tenancy && !actor))
+    return c.json({ error: "Local owner access required." }, 403);
+  c.header("Cache-Control", "no-store");
+  const { workspace, seed, pin, goal, repo } = c.req.query();
+  const unavailable = () => c.json({ error: "Workspace review unavailable. Check the local configuration and checkouts." }, 409);
+  try {
+    if (!workspaceEnabled()) return unavailable();
+    // A goal lives in one of the Hub's known checkouts. Match the displayed name exactly.
+    const checkout = () => {
+      if (goal === undefined && repo === undefined) return ctx.repoDir;
+      if (!goal || !/^[a-f0-9]{16}$/.test(goal) || !repo) return null;
+      const matches = goalCheckouts(ctx.db, ctx.repoDir).filter(c => c.name === repo);
+      const dir = matches.length === 1 ? matches[0]!.dir : null;
+      if (!dir) return null;
+      const record = join(dir, ".loki", "milestones", goal + ".json");
+      return lstatSync(record).isFile() ? dir : null;
+    };
+    const repoDir = checkout();
+    if (!repoDir) return unavailable();
+    const config = loadWorkspaces(undefined, repoDir, null);
+    if (config.errors.length || !config.source) return unavailable();
+    if (!workspace && !seed && !pin) return c.json({ workspaces: Object.entries(config.workspaces).map(([name, ws]) =>
+      ({ name, repos: (ws.repos ?? []).map(entry => entry.repo) })) });
+    if (!workspace || !seed || !Object.hasOwn(config.workspaces, workspace) || (pin !== undefined && !/^[a-f0-9]{64}$/.test(pin)))
+      return c.json({ error: "Choose a configured workspace and starting repository." }, 400);
+    const ws = config.workspaces[workspace]!;
+    if (!ws.repos?.some(entry => entry.repo === seed)) return c.json({ error: "Choose a repository in this workspace." }, 400);
+    if (ws.repos.length > 20 || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(workspace) ||
+        !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(seed) || seed.startsWith("-")) return unavailable();
+    const ran = await runCollect([ctx.startBin ?? "loki", "workspace", "impact", workspace, seed, "--snapshot-json"], repoDir, 30_000);
+    if (ran.exit !== 0 || ran.stdout.length >= 65_536) return unavailable();
+    const { preview, revisions, config: source } = JSON.parse(ran.stdout) as ReturnType<typeof workspaceImpact> & { config: string };
+    if (source !== config.source.sha256 || preview.workspace !== workspace || preview.seed !== seed ||
+        preview.advisory !== true || revisions.length !== ws.repos.length ||
+        revisions.some(([name, head], i) => name !== ws.repos![i]!.repo || (head !== null && !/^[a-f0-9]{40,64}$/.test(head))))
+      return unavailable();
+    if (checkout() !== repoDir || loadWorkspaces(undefined, repoDir, null).source?.sha256 !== config.source.sha256) return unavailable();
+    const payload = JSON.stringify(preview);
+    if (redactSecrets(payload) !== payload || payload.includes(ctx.repoDir) || payload.includes(repoDir) ||
+        ws.repos.some(entry => entry.path && payload.includes(entry.path))) return unavailable();
+    const digest = createHash("sha256").update(JSON.stringify([goal, repo, repoDir, config.source.sha256, revisions, preview])).digest("hex");
+    if (pin !== undefined && (pin !== digest || preview.unconfirmed.length))
+      return c.json({ error: "Review is stale or a checkout is unconfirmed. Preview again." }, 409);
+    const unresolved = preview.unconfirmed.length > 0 || revisions.some(([, head]) => !head);
+    if (pin !== undefined && unresolved) return unavailable();
+    return c.json({ ...preview, pin: unresolved ? null : digest });
+  } catch { return unavailable(); }
+}
+
 export function mount(ctx: RouteCtx): void {
   const { app, act, db, local } = ctx, deny = { error: "loopback only without a token" };
   const body = async (c: Context): Promise<{ ok: true; json: unknown } | { ok: false; res: Response }> => {
@@ -162,7 +223,12 @@ export function mount(ctx: RouteCtx): void {
   // A store that cannot be read falls back to the file (and says why on stderr), never a failed page.
   const fromStore = () => { try { return storeWorkspaceOrgs(db); } catch (e) { console.error(`loki-control: workspace from the store failed, using workspace.json: ${(e as Error).message}`); return null; } };
   const current = (active: string[]): Workspace => { const ws = loadWorkspace(active), so = ctx.tenancy ? fromStore() : null; return so ? { account: ws.account, orgs: so } : ws; };
-  app.get("/v1/workspace", (c) => { if (!probeAllowed(ctx, c)) return c.json(deny, 403); const active = reposWithRuns(db), ws = current(active); return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active), folders: unnamedFolders(db), recorded: recordedRepos() }); });
+  app.get("/v1/workspace", (c) => {
+    if (!probeAllowed(ctx, c)) return c.json(deny, 403);
+    if (c.req.query("impact") === "1") return reviewImpact(ctx, c);
+    const active = reposWithRuns(db), ws = current(active);
+    return c.json({ ...ws, repos: knownRepos(db), unassigned: unassigned(ws, active), folders: unnamedFolders(db), recorded: recordedRepos() });
+  });
   act.put("/v1/workspace", async (c) => {
     const b = await body(c); if (!b.ok) return b.res;
     const p = parseWorkspace(b.json); if (!p.ok) { audit(db, { kind: "workspace.save", result: "refused", detail: p.error }); return c.json({ error: p.error }, 400); }

@@ -156,7 +156,10 @@ export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, on
   );
 }
 
-interface PullPreview { repo: string; number: number; head: string; base: string; branch: string; files: number }
+interface PullPreview {
+  repo: string; number: number; head: string; base: string; branch: string; files: number;
+  preflight?: { ready: boolean; missing_tools: string[]; docker_daemon: string };
+}
 
 export function previewCommand({ repo, number, head, base }: PullPreview): string {
   return `loki verify-pr 'https://github.com/${repo}/pull/${number}' --json --expect-head ${head} --expect-base ${base}`;
@@ -166,21 +169,35 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
   const [pr, setPr] = useState(selectedPr ?? ""), [preview, setPreview] = useState<PullPreview | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<ReactNode>(null);
   const [command, setCommand] = useState("");
+  const [retried, setRetried] = useState(false);
+  const blocked = preview?.preflight?.ready === false;
   const read = async (pins?: PullPreview) => {
+    if (busy || (pins && blocked && retried)) return;
+    setRetried(!!pins && blocked);
     setBusy(true);
     setError(null);
     setCommand("");
     setPreview(null);
     const query = new URLSearchParams({ repo, pr });
-    if (pins) { query.set("head", pins.head); query.set("base", pins.base); }
+    if (pins) {
+      query.set("head", pins.head);
+      query.set("base", pins.base);
+      query.set("preflight", "1");
+    }
     try {
       const p = await hubGet<PullPreview>(`/v1/verify-pr/preview?${query}`, { fresh: true });
       if (p.repo !== repo || String(p.number) !== pr || ![p.head, p.base].every(s => /^[0-9a-f]{40}$/.test(s)) ||
           (pins && (pins.head !== p.head || pins.base !== p.base || pins.branch !== p.branch))) {
         throw new Error("Could not confirm the selected pull request. Preview it again.");
       }
+      const setup = p.preflight;
+      if (pins && (!setup || typeof setup.ready !== "boolean" || !Array.isArray(setup.missing_tools) ||
+          !setup.missing_tools.every(t => ["git", "gh", "docker"].includes(t)) ||
+          (setup.ready && (setup.missing_tools.length > 0 || setup.docker_daemon !== "running")))) {
+        throw new Error("The Hub could not confirm local setup. Check the Hub version and preview again.");
+      }
       setPreview(p);
-      if (pins) setCommand(previewCommand(p));
+      if (pins && setup?.ready) setCommand(previewCommand(p));
     } catch (e) { setError(setupError(e, location.hostname)); }
     finally { setBusy(false); }
   };
@@ -195,7 +212,14 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
         <p className="lk-long">Base <code>{preview.base}</code><br />Head <code>{preview.head}</code></p>
         <p className="lk-text">Run the command locally with Git, a running Docker engine and <code>gh</code> signed in to GitHub.com. Private repositories require Git 2.31 or later.</p>
         <p className="lk-text">Each test run times out after 15 minutes by default. Setup and multiple runs can take longer. The command may download container images and dependencies.</p>
-        <Button type="button" onClick={() => void read(preview)}>Recheck revisions for local verification</Button>
+        {blocked && <p role="alert">
+          {preview.preflight?.missing_tools.length ? `Install or restore ${preview.preflight.missing_tools.join(", ")} on this machine.`
+            : preview.preflight?.docker_daemon === "unsupported_context" ? "Select the default local Docker context with a Unix socket."
+            : "Start Docker on this machine."} {retried ? "Preview the pull request again after setup." : "Your selection is saved. Retry after setup."}
+        </p>}
+        {!blocked || !retried ? <Button type="button" disabled={busy} onClick={() => void read(preview)}>
+          {blocked ? "Retry local setup and recheck revisions" : "Recheck revisions for local verification"}
+        </Button> : null}
         {command && <><pre className="lk-code lk-long">{command}</pre><CopyButton text={command} /></>}
       </>}
     </form>

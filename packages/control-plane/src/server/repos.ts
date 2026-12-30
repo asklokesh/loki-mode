@@ -2,6 +2,7 @@
 // the path never leaves the server. The API exposes display names only.
 import { createHash } from "node:crypto";
 import { currentActor } from "./actor.ts";
+import { localPreflight } from "../../../../loki-ts/src/commands/onboard.ts";
 import { ownerOrg, tenantOf } from "../db/tenancy.ts";
 import { PR_STATEMENT_FILE, verifyPrStatement } from "../../../../loki-ts/src/features/pr_statement.ts";
 import { execFile, execFileSync } from "node:child_process";
@@ -732,20 +733,31 @@ export function liveLease(dir: string | null, n: number): { run_id: string; host
 // Read from GitHub with this machine's gh login; nothing is stored or written. Loopback only, like /v1/pr-state (gh can be spawned). ----
 export const CHECKS_PRS = 50, CHECKS_TTL_MS = 60_000, CHECK_SUMMARY_MAX = 20_000;
 export const CHECK_KINDS = ["VERIFIED", "TESTED", "FAILED", "NOT_PROVEN", "NO_PROOF", "BLOCKED", "QUEUE", "OTHER_COMMIT"] as const;
-const checksQuery = (proof: boolean) => `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$n,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{number title url isDraft updatedAt author{login} ${proof ? "baseRefOid " : ""}headRefOid commits(last:1){nodes{commit{checkSuites(first:5,filterBy:{checkName:"Loki verify"}){nodes{checkRuns(first:10,filterBy:{checkName:"Loki verify"}){nodes{name externalId title summary conclusion status completedAt permalink}}}}}}}}}}}`;
+const checksQuery = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:$n,orderBy:{field:UPDATED_AT,direction:DESC}){totalCount nodes{number title url isDraft updatedAt author{login} baseRef{target{oid}} headRefOid commits(last:1){nodes{commit{checkSuites(first:5,filterBy:{checkName:"Loki verify"}){nodes{checkRuns(first:10,filterBy:{checkName:"Loki verify"}){nodes{name externalId title summary text conclusion status completedAt permalink}}}}}}}}}}}`;
 export interface VerifyCheck { kind: (typeof CHECK_KINDS)[number] | null; conclusion: string | null; title: string; summary: string; url: string | null; completed_at: string | null }
 /** receipt: what Loki's own run said about this pull request, from this Hub's store (null when no run of Loki's opened it). current: the receipt covers the pull request's head commit now
  *  (false: someone pushed since; null: the receipt's head is not readable here). */
 export interface VerifyReceipt { source_id: string; run_id: string; label: string; verdict: string | null; signed: boolean; at: string | null; head_sha: string | null; current: boolean | null }
-export interface VerifyPr { number: number; title: string; url: string; draft: boolean | null; author: string | null; head_sha: string; base_sha?: string; updated_at: string | null; check: VerifyCheck | null; receipt?: VerifyReceipt | null }
+export interface VerifyPr { number: number; title: string; url: string; draft: boolean | null; author: string | null; head_sha: string; base_sha?: string; stale?: true; proof_source?: true; updated_at: string | null; check: VerifyCheck | null; receipt?: VerifyReceipt | null }
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
 /** The kind a check run carries in its external_id (`loki-verify/1 <KIND>`), or null for a run from before that form or one this code does not know. */
 export const kindOfExternalId = (x: unknown): VerifyCheck["kind"] => {
   const m = typeof x === "string" ? /^loki-verify\/1 ([A-Z_]+)$/.exec(x) : null;
   return m && (CHECK_KINDS as readonly string[]).includes(m[1]!) ? (m[1] as VerifyCheck["kind"]) : null;
 };
+/** A mismatch marks a check stale. Never forward the raw decision or use it to grant proof access. */
+function changedRevisions(text: unknown, head: string, base: string | null): boolean {
+  if (typeof text !== "string" || text.length > 4096) return false;
+  try {
+    const d = JSON.parse(text);
+    const differs = (value: unknown, pin: string | null) =>
+      typeof value === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value) && value !== pin;
+    return d?.version === 1 && (d.outcome === "stale" || differs(d.head, head) || differs(d.base, base) || differs(d.target, base));
+  } catch { return false; }
+}
+
 /** The rows of one repository from gh's GraphQL answer; the newest "Loki verify" run of each head commit (a rerun adds one). Null when the answer is not the expected shape. */
-export function parseChecks(stdout: string): { prs: VerifyPr[]; truncated: boolean } | null {
+export function parseChecks(stdout: string, proofSource = false): { prs: VerifyPr[]; truncated: boolean } | null {
   let j: any;
   try { j = JSON.parse(stdout); } catch { return null; }
   const conn = j?.data?.repository?.pullRequests;
@@ -757,10 +769,12 @@ export function parseChecks(stdout: string): { prs: VerifyPr[]; truncated: boole
     for (const s of n.commits?.nodes?.[0]?.commit?.checkSuites?.nodes ?? []) for (const r of s?.checkRuns?.nodes ?? []) if (r && r.name === "Loki verify") runs.push(r);
     // newest first: a run still going (no completedAt) is the newest of all
     runs.sort((a, b) => (str(b.completedAt) ?? "9").localeCompare(str(a.completedAt) ?? "9"));
-    const r = runs[0];
+    const r = runs[0], head = str(n.headRefOid) ?? "", base = str(n.baseRef?.target?.oid);
+    const stale = r && (changedRevisions(r.text, head, base) || ("baseRef" in n && !base && !!r.conclusion));
     prs.push({
-      number: n.number, title: n.title, url: n.url, draft: typeof n.isDraft === "boolean" ? n.isDraft : null, author: str(n.author?.login), head_sha: str(n.headRefOid) ?? "", updated_at: str(n.updatedAt),
-      ...(str(n.baseRefOid) ? { base_sha: n.baseRefOid } : {}),
+      number: n.number, title: n.title, url: n.url, draft: typeof n.isDraft === "boolean" ? n.isDraft : null, author: str(n.author?.login), head_sha: head, updated_at: str(n.updatedAt),
+      ...(base ? { base_sha: base } : {}), ...(stale ? { stale: true as const } : {}),
+      ...(proofSource && !stale ? { proof_source: true as const } : {}),
       check: r ? { kind: kindOfExternalId(r.externalId), conclusion: str(r.conclusion)?.toLowerCase() ?? null, title: str(r.title) ?? "", summary: (str(r.summary) ?? "").slice(0, CHECK_SUMMARY_MAX), url: str(r.permalink), completed_at: str(r.completedAt) } : null,
     });
   }
@@ -893,6 +907,22 @@ export function localPrProofSource(dir: string, gh: GhRunner = defaultGh): PrPro
   } catch { return; }
 }
 
+/** Only the bounded, anonymous observations from the exact result. Never
+ * forward runner names, raw reports or arbitrary properties from the file. */
+export function reviewExamples(value: unknown) {
+  const data = value as { rows?: unknown; truncated?: unknown } | null;
+  if (!Array.isArray(data?.rows) || !data.rows.length || data.rows.length > 64 || typeof data.truncated !== "boolean") return;
+  const states = ["pass", "fail", "missing", "skipped", "incomplete", "unknown", "load_error"];
+  const rows = [];
+  for (const row of data.rows) {
+    if (!row || !Number.isSafeInteger(row.check) || row.check < 1 || typeof row.example !== "string" ||
+        !/^[a-f0-9]{24}$/.test(row.example) || !states.includes(row.base) || !states.includes(row.head) ||
+        !states.includes(row.merge) && row.merge !== "same_as_head" && row.merge !== "not_run") return;
+    rows.push({ check: row.check, example: row.example, base: row.base, head: row.head, merge: row.merge });
+  }
+  return { rows, truncated: data.truncated };
+}
+
 export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) => boolean, ghRaw: GhRunner = defaultGh, now: () => number = Date.now, proofs?: PrProofSource): void {
   const memo = new Map<string, { at: number; res: VerifyRes }>(), flying = new Map<string, Promise<VerifyRes>>(), fitMemo = new Map<string, { at: number; lines: string[] | null }>();
   // at most GH_AT_ONCE gh processes at a time, however many pages ask; --hostname pins every call to the github.com the link and the file name
@@ -931,9 +961,10 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
   act.get("/v1/verify-pr/preview", async (c) => {
     const no = refuse(c); if (no) return no;
     c.header("Cache-Control", "no-store");
-    const repo = repoArg(c), { pr, head, base } = c.req.query();
+    const repo = repoArg(c), { pr, head, base, preflight } = c.req.query();
     const sha = (s: unknown): s is string => typeof s === "string" && /^[0-9a-f]{40}$/.test(s) && !/^0+$/.test(s);
     if (!repo || !pr || !/^[1-9]\d{0,15}$/.test(pr) || !Number.isSafeInteger(Number(pr)) ||
+        (preflight !== undefined && (preflight !== "1" || !sha(head) || !sha(base))) ||
         ((head !== undefined || base !== undefined) && (!sha(head) || !sha(base)))) {
       return c.json({ error: "Give one pull request number and, when rechecking, both full revisions." }, 400);
     }
@@ -941,6 +972,7 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
     if (actor && actor.kind !== "owner" && actor.repos && !actor.repos.includes(repo.toLowerCase())) {
       return c.json({ error: "Repository access denied." }, 403);
     }
+    if (preflight && actor?.kind !== "owner") return c.json({ error: "A local owner must check this machine." }, 403);
     const unavailable = () => c.json({ error: "Could not confirm an open pull request against the default branch. Check repository access and refresh." }, 502);
     const readGitHub = (path: string, filter: string) => gh(["api", "--hostname", "github.com", "--method", "GET", path, "--jq", filter]);
     try {
@@ -958,7 +990,12 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
       if (head !== undefined && (head !== p.head || base !== target)) {
         return c.json({ error: "The head or base changed. Preview the pull request again." }, 409);
       }
-      return c.json({ repo, number: p.number, head: p.head, base: target, branch: p.branch, files: p.files });
+      const preview = { repo, number: p.number, head: p.head, base: target, branch: p.branch, files: p.files };
+      if (!preflight) return c.json(preview);
+      // Only the owner's explicit recheck probes the local tools. It never
+      // starts verification, fetches an image or reads a remote Docker context.
+      const { ready, missing_tools, docker_daemon } = await localPreflight(!!Bun.which("git"));
+      return c.json({ ...preview, preflight: { ready, missing_tools, docker_daemon } });
     } catch { return unavailable(); }
   });
   if (proofs) act.get("/v1/verify-pr/proof", async (c) => {
@@ -976,9 +1013,10 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
       if (!ref || ref.orgId !== proofs.orgId || ref.check !== check || ref.head !== head || ref.base !== base) return missing();
       const { bundle, resultSha256 } = ref;
       // The configured source supplies the exact current CLI result. Only its
-      // validated routing fields leave the Hub. A positive result also needs
+      // validated routing fields and local owner example states leave the Hub. A positive result also needs
       // the same signed statement as the proof viewer.
       let decision: ReturnType<typeof prDecision> | undefined;
+      let examples: ReturnType<typeof reviewExamples>;
       if (c.req.query("decision") === "1") {
         const text = ref.result;
         if (!text || Buffer.byteLength(text) > (4 << 20) || createHash("sha256").update(text).digest("hex") !== resultSha256) return missing();
@@ -994,7 +1032,9 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
           return c.json({ decision, requested: { head, base } });
         }
         if (result.head !== head || result.base !== base || (result.merge && result.merge.target !== base)) return missing();
-        if (decision.outcome !== "verified") return c.json({ decision });
+        if (proofs.local && actor.kind === "owner" && decision.outcome !== "stale" && result.source === "issue")
+          examples = reviewExamples(raw.issue_examples);
+        if (decision.outcome !== "verified") return c.json({ decision, examples });
         if (decision.target !== base) return missing();
       }
       if (Buffer.byteLength(bundle) > (4 << 20) || createHash("sha256").update(bundle).digest("hex") !== ref.sha256) return missing();
@@ -1003,7 +1043,7 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
       const statement = JSON.parse(Buffer.from(JSON.parse(bundle).dsseEnvelope.payload, "base64").toString("utf8"));
       const p = statement.predicate;
       if (p.pull_request.number !== Number(pr) || p.base !== base || !/^[a-f0-9]{64}$/.test(resultSha256) || p.result_sha256 !== resultSha256) return missing();
-      return c.json(decision ? { decision } : { statement });
+      return c.json(decision ? { decision, examples } : { statement });
     } catch { return missing(); }
   });
   act.get("/v1/verify-pr/checks", async (c) => {
@@ -1013,9 +1053,9 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
     const res = await read(`checks:${repo.toLowerCase()}`, c, async () => {
       const [owner, name] = repo.split("/") as [string, string];
       // -f for owner and name: -F would turn a repository named 2048 into a number
-      const r = await gh(["api", "graphql", "--hostname", "github.com", "-f", `query=${checksQuery(proofs?.repo === repo)}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `n=${CHECKS_PRS}`]);
+      const r = await gh(["api", "graphql", "--hostname", "github.com", "-f", `query=${checksQuery}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `n=${CHECKS_PRS}`]);
       if (r.code !== 0) return { status: 502 as const, body: { error: ghTrouble(r.stderr, r.code, "the pull requests") } };
-      const got = parseChecks(r.stdout);
+      const got = parseChecks(r.stdout, proofs?.repo === repo);
       if (!got) return { status: 502 as const, body: { error: "GitHub did not find this repository, or this sign-in cannot see it. Check gh auth status, then refresh." } };
       const receipts = receiptsFor(db, got.prs);
       return { status: 200 as const, body: { repo, read_at: new Date(now()).toISOString(), truncated: got.truncated, prs: got.prs.map((p) => ({ ...p, receipt: receipts.get(p.url.toLowerCase()) ?? null })) } };
@@ -1035,13 +1075,15 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
       if (!branch) return { status: 502 as const, body: { error: "GitHub gave no default branch for this repository. It may be empty." } };
       if (!isBranchName(branch)) return { status: 502 as const, body: { error: "This repository's default branch has a name Loki cannot put in a link. Run loki verify-pr init in a checkout instead." } };
       const f = await gh(["api", "--hostname", "github.com", `repos/${repo}/contents/${CALLER_PATH}?ref=${encodeURIComponent(branch)}`, "--jq", ".content"]);
+      let previewPolicy = false;
       let installed: { version: string | null; no_action: boolean; runs_on: string | null; require_verified: boolean; attest: boolean } | null = null;
       if (f.code === 0 && f.stdout.trim()) {
         const old = Buffer.from(f.stdout.replace(/\s/g, ""), "base64").toString("utf8"), kept = keptSettings(old);
+        previewPolicy = kept.previewPolicy === true;
         installed = { version: pinnedVersion(old), no_action: !/loki-verify-pr\.yml@/.test(old), runs_on: kept.runsOn ?? null, require_verified: kept.requireVerified, attest: kept.attest };
       }
       else if (f.code !== 0 && !/HTTP 404|Not Found/i.test(f.stderr)) return { status: 502 as const, body: { error: ghTrouble(f.stderr, f.code, "the workflow file") } };
-      const version = hubVersion(), requireVerified = installed?.require_verified ?? false, file = initWorkflow(version, { requireVerified, attest: installed?.attest === true }), noAction = initWorkflow(version, { runsOn: installed?.runs_on ?? "ubuntu-latest", requireVerified });
+      const version = hubVersion(), requireVerified = installed?.require_verified ?? false, file = initWorkflow(version, { requireVerified, previewPolicy, attest: installed?.attest === true }), noAction = initWorkflow(version, { runsOn: installed?.runs_on ?? "ubuntu-latest", requireVerified });
       let fit: string[] | null = null;
       const dir = await checkoutOf(db, repo);
       if (dir) {

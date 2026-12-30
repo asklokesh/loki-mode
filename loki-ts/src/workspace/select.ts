@@ -98,7 +98,7 @@ function importEvidence(roots: Record<string, string | null>) {
   const sources = new Map<string, Declared>();
   for (const { name, dir } of repos) {
     const d = declaredBy(dir);
-    sources.set(name, { provides: d.provides, imports: d.imports, incomplete: d.incomplete, unavailable: d.unavailable,
+    sources.set(name, { provides: d.provides, imports: d.imports, http: d.http, incomplete: d.incomplete, unavailable: d.unavailable,
       uses: [], services: [], catalogueOwner: null });
   }
   return dependencyEvidence(repos, [], sources, repos.length !== Object.keys(roots).length || [...sources.values()].some(d => d.unavailable));
@@ -265,7 +265,7 @@ export function inferEdges(entries: RepoEntry[], roots: Record<string, string | 
     }
     proposed[repo] = deps;
   }
-  for (const row of imports) if (row.kind === "unresolved" && !proposed[row.from]?.includes(row.to)) {
+  for (const row of imports) if (row.kind === "unresolved" && (row.http || !proposed[row.from]?.includes(row.to))) {
     const where = row.line ? ` (${row.path}:${row.line})` : "";
     review.push(`${row.from}${row.to && row.to !== row.from ? " -> " + row.to : ""}: ${row.name}${where}`);
   }

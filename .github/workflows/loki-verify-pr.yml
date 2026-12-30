@@ -9,7 +9,7 @@
 #   jobs:
 #     loki:
 #       permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-#       uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.114.0
+#       uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.115.0
 # It may be called on pull_request, or on pull_request_target from the file `loki verify-pr init --attest` writes. On
 # pull_request a pull request can change the calling file on its own branch; on pull_request_target GitHub runs the file of the
 # default branch, which it cannot. The usual danger of pull_request_target, pull request code running next to a write token, is
@@ -43,7 +43,12 @@ on:
         description: 'loki-mode npm version to install: an exact x.y.z release (never latest). Keep it equal to the tag this workflow is called at.'
         type: string
         required: false
-        default: '13.114.0'
+        default: '13.115.0'
+      preview-policy:
+        description: 'Show whether independent proof would be required in the report job summary. The check and job use the current policy.'
+        type: boolean
+        required: false
+        default: false
       require-verified:
         description: 'Fail the report job and the "Loki verify" check unless the result is VERIFIED on the default branch (a TESTED result then blocks a merge that requires the check).'
         type: boolean
@@ -157,6 +162,7 @@ jobs:
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           REQUIRE_VERIFIED: ${{ inputs.require-verified }}
+          PREVIEW_POLICY: ${{ inputs.preview-policy }}
           LOKI_CONTROL: '0'
           # The check's summary points at the files below: this run's artifacts.
           LOKI_PROOF_FILES_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -171,8 +177,13 @@ jobs:
           fi
           FLAGS=(--post --head "$HEAD_SHA")
           [ "$REQUIRE_VERIFIED" != "true" ] || FLAGS+=(--require-verified)
+          [ "$PREVIEW_POLICY" != "true" ] || FLAGS+=(--preview-policy)
           RC=0
-          loki verify-pr reseal --from "$RES" --out "$OUT" "${FLAGS[@]}" || RC=$?
+          loki verify-pr reseal --from "$RES" --out "$OUT" "${FLAGS[@]}" > "$OUT/report.log" || RC=$?
+          cat "$OUT/report.log"
+          if [ "$PREVIEW_POLICY" = "true" ]; then
+            grep '^Policy preview ' "$OUT/report.log" >> "$GITHUB_STEP_SUMMARY" || true
+          fi
           [ ! -f "$OUT/loki-verify-summary.md" ] || cat "$OUT/loki-verify-summary.md" >> "$GITHUB_STEP_SUMMARY"
           exit "$RC"
 

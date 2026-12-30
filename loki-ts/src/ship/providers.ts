@@ -119,8 +119,16 @@ export interface DeployProvider {
 /** One table as it is now: its columns in one fixed order, its row count and a digest of its rows, so two states compare without printing a value. */
 export interface TableFacts { schema: string; rows: number; data: string }
 export type DatabaseFacts = Record<string, TableFacts>;
-export interface DatabasePlace { recordDir: string; target: TargetSpec; environment: Environment; secrets: Record<string, string> }
+export interface DatabasePlace { targetCurrent?: () => boolean; recordDir: string; target: TargetSpec; environment: Environment; secrets: Record<string, string> }
+export interface DrainEvidence { file?: string; generation: string; reader: string; data: string; catalog: string }
 export interface DatabaseProvider {
+  /** Return null for incomplete inventory, open writers or outstanding work. Retire
+   * must re-read under the queue writer lock and honor the veto through commit. */
+  drain?: {
+    read(p: DatabasePlace, id: string): Promise<DrainEvidence | null>;
+    retire(p: DatabasePlace, id: string, sql: string, accept: (fresh: DrainEvidence) => boolean): Promise<boolean>;
+    reverse(p: DatabasePlace, id: string, sql: string, before: DrainEvidence, after: { data: string; catalog: string }): Promise<boolean>;
+  };
   name: string;
   rehearsal: boolean;
   /** Creates the database of one environment. `secrets` are the values the broker must keep (the app's connection address). */
@@ -229,7 +237,12 @@ function sqliteFacts(db: Sqlite): DatabaseFacts {
     const quoted = `"${name.replace(/"/g, '""')}"`;
     const columns = (db.query(`PRAGMA table_info(${quoted})`).all() as Record<string, unknown>[]).map(({ cid: _cid, ...c }) => canonicalJson(c)).sort();
     const indexes = (db.query("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL ORDER BY name").all(name) as Record<string, unknown>[]);
-    const rows = (db.query(`SELECT * FROM ${quoted}`).all() as unknown[]).map((r) => digest(r)).sort();
+    // A reversal reads the same table twice on one connection. Prepare a new
+    // statement so Bun does not reuse the pre-reversal column names.
+    const statement = db.prepare(`SELECT * FROM ${quoted}`);
+    let rows: string[];
+    try { rows = statement.all().map((r) => digest(r)).sort(); }
+    finally { statement.finalize(); }
     out[name] = { schema: digest({ columns, indexes }), rows: rows.length, data: digest(rows) };
   }
   return out;
@@ -288,7 +301,92 @@ const rehearsalDatabaseCalls: DatabaseProvider = {
   },
 };
 
+// Local queue contract: one sealed generation per approved partition for the retiring
+// schema. Jobs remain in the table through delay, retry and lease until acknowledged.
+// Only this co-located rehearsal can fence queue writes in the same SQLite transaction.
+function drainEvidence(db: Sqlite, p: DatabasePlace): DrainEvidence | null {
+  const d = p.target.database?.drain;
+  if (!d || !d.partitions.length || !d.schema || ![d.table, d.column].every(v => /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(v)) ||
+      /^(sqlite_|loki_queue_)/i.test(d.table)) return null;
+  for (const name of ["loki_queue_partitions", "loki_queue_jobs", d.table]) {
+    if (!db.query("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name)) return null;
+  }
+  const rows = db.query("SELECT partition, generation, schema_version, sealed FROM loki_queue_partitions ORDER BY partition").all() as
+    { partition: string; generation: number; schema_version: string; sealed: number }[];
+  const missing = new Set(d.partitions);
+  if (missing.size !== d.partitions.length || rows.length !== missing.size ||
+      rows.some(r => !missing.delete(r.partition) || r.schema_version !== d.schema || r.sealed !== 1 ||
+        !Number.isSafeInteger(r.generation) || r.generation < 0)) return null;
+  // No time or status predicate. A future delivery and an expired lease both count.
+  if (db.query(`SELECT 1 FROM loki_queue_jobs j WHERE typeof(j.schema_version) <> 'text' OR trim(j.schema_version) = ''
+      OR j.schema_version = ? OR NOT EXISTS (SELECT 1 FROM loki_queue_partitions p WHERE p.partition = j.partition) LIMIT 1`).get(d.schema)) return null;
+  // Qualify the column so SQLite cannot interpret a missing double-quoted name as a string literal.
+  const values = db.query(`SELECT prior."${d.column}" FROM "${d.table}" AS prior`).all();
+  if (!values.length) return null;
+  return { generation: digest([p.target, p.environment, rows]), reader: digest(values.map(digest).sort()),
+    data: digest(sqliteFacts(db)), catalog: sqliteCatalog(db) };
+}
+
+/** One statement only. Migration text cannot end the transaction or edit queue evidence. */
+export function retirementMatches(p: DatabasePlace, sql: string): boolean {
+  const d = p.target.database?.drain;
+  const drop = /^\s*ALTER\s+TABLE\s+(\w+)\s+DROP\s+COLUMN\s+(\w+)\s*;?\s*$/i.exec(sql);
+  return !!d && !!drop && drop[1] === d.table && drop[2] === d.column;
+}
+
+/** Pin the live file across the copy, the final write and reversal. Copies
+ * deliberately have different identities and compare only their contents. */
+function drainFile(p: DatabasePlace, id: string) {
+  const dir = join(p.recordDir, "rehearsal"), path = join(dir, `${id}.sqlite`);
+  const stat = lstatSync(path, { bigint: true });
+  if (!lstatSync(dir).isDirectory() || !stat.isFile() || stat.nlink !== 1n) throw new Error("Invalid rehearsal file");
+  return { path, identity: digest([String(stat.dev), String(stat.ino)]) };
+}
+
+function lockedDrain(p: DatabasePlace, id: string, write: (db: Sqlite, identity: string) => boolean): boolean {
+  const { path, identity } = drainFile(p, id);
+  const db = new Sqlite(path, { readwrite: true, create: false });
+  try {
+    return db.transaction(() => {
+      if (drainFile(p, id).identity !== identity || !write(db, identity) || drainFile(p, id).identity !== identity)
+        throw new Error("Rehearsal identity or migration evidence changed");
+      return true;
+    }).immediate();
+  } catch { return false; }
+  finally { db.close(); }
+}
+
+const rehearsalDrain: NonNullable<DatabaseProvider["drain"]> = {
+  read: async (p, id) => {
+    const { path, identity } = drainFile(p, id);
+    const db = new Sqlite(path, { readonly: true });
+    try {
+      return db.transaction(() => {
+        const evidence = drainEvidence(db, p);
+        if (!evidence || drainFile(p, id).identity !== identity) return null;
+        return id === `${p.target.name}-${p.environment}` ? { ...evidence, file: identity } : evidence;
+      })();
+    } finally { db.close(); }
+  },
+  retire: async (p, id, sql, accept) => lockedDrain(p, id, (db, identity) => {
+    if (!retirementMatches(p, sql)) return false;
+    const fresh = drainEvidence(db, p);
+    if (!fresh || !accept({ ...fresh, file: identity }) || drainFile(p, id).identity !== identity) return false;
+    db.run(sql);
+    return true;
+  }),
+  reverse: async (p, id, sql, before, after) => lockedDrain(p, id, (db, identity) => {
+    if (identity !== before.file || !p.targetCurrent?.() || digest(sqliteFacts(db)) !== after.data ||
+        sqliteCatalog(db) !== after.catalog || /\b(?:commit|rollback|begin|end|savepoint|release|attach|detach|pragma|vacuum)\b/i.test(sql))
+      return false;
+    db.run(sql);
+    const restored = drainEvidence(db, p);
+    return !!restored && digest({ ...restored, file: identity }) === digest(before) && p.targetCurrent?.() === true;
+  }),
+};
+
 export const rehearsalDatabase: DatabaseProvider = {
+  drain: rehearsalDrain,
   name: "rehearsal",
   rehearsal: true,
   create: (p) => drawn(p, `${p.target.name}-${p.environment}`, () => rehearsalDatabaseCalls.create(p)),

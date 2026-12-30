@@ -67,15 +67,55 @@ const words = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&
 const rowsOf = (html: string): { key: string; chip: string; text: string; mark: string }[] => [...html.matchAll(/<tr data-row="([^"]+)"[\s\S]*?<\/tr>/g)].map((m) => ({ key: m[1]!, chip: words(/data-testid="check-result"[^>]*>([\s\S]*?)<\/span><\/span>/.exec(m[0])?.[1] ?? ""), mark: /data-testid="check-result"[^>]*>\s*<svg[^>]*>/.exec(m[0])?.[0] ?? "", text: words(m[0]) }));
 const PANEL = 'class="lk-panel', panel = (html: string): string => { const i = html.indexOf(PANEL); return i < 0 ? "" : html.slice(html.lastIndexOf("<", i)); };
 
+await leg("K0 review explains unchecked examples and stale targets without exposing runner text", async () => {
+  const { reviewExamples } = await import(join(CP, "src/server/repos.ts"));
+  const pr = { number: 1, head_sha: HEAD, base_sha: base.base };
+  const row = { check: 1, example: "e".repeat(24), base: "fail", head: "missing", merge: "not_run" };
+  const examples = reviewExamples({ rows: [{ ...row, name: "<img src=x>" }], truncated: true });
+  eq(examples, { rows: [row], truncated: true }, "only anonymous observations");
+  eq(reviewExamples({ rows: [{ ...row, example: "<script>" }], truncated: false }), undefined, "reject malformed IDs");
+  const decision = { version: 1, head: HEAD, base: base.base, target: base.base, follow_up: "check_suite", outcome: "unproven" };
+  const show = (review: unknown) => words(renderToStaticMarkup(createElement(ck.ReviewComparison, { pr, review, stale: false })));
+  const detail = show({ decision, examples });
+  for (const text of [HEAD, base.base, "Unchecked (missing)", "Merge Unchecked", "Partial comparison", "Check which tests"])
+    ok(detail.includes(text), text);
+  ok(show(undefined).includes("Example coverage unavailable"), "unavailable data");
+  const stale = show({ decision: { ...decision, target: "c".repeat(40) }, examples });
+  ok(stale.includes("Stale result") && !stale.includes(row.example), "changed target hides old observations");
+  const moved = { ...WEB[1], base_sha: "c".repeat(40), proof_source: true };
+  const changed = (query: object, pull = moved) => draw({ known: ["acme/web"], query,
+    reads: { "acme/web": read(answer("acme/web", [pull])) } });
+  const opened = panel(changed({ pr: "acme/web#12" }));
+  ok(words(opened).includes("Stale result") && !opened.includes('data-result="VERIFIED"') &&
+    !words(opened).includes("Verified:") && !words(opened).includes("nothing more from you"), "prior result is stale after a target move");
+  const list = changed({});
+  eq(rowsOf(list).map(r => r.chip), ["Stale result"], "the default list surfaces the moved target");
+  ok(!rowsOf(list)[0]!.text.includes("Verified:") && !words(list).includes("Nothing needs a look"), "no positive stale sentence");
+  eq(rowsOf(changed({ show: "verified" })), [], "stale results leave the verified filter");
+  eq(rowsOf(changed({ show: "all" })).map(r => r.chip), ["Stale result"], "all results show a stale label");
+  eq(ck.proofPath("acme/web", moved), null, "a stale row cannot request a proof");
+  eq(rowsOf(changed({}, { ...moved, base_sha: base.base, stale: true })).map(r => r.chip), ["Stale result"], "a full revision mismatch overrides short hashes");
+  eq(rowsOf(changed({ show: "verified" }, { ...moved, base_sha: base.base })).map(r => r.chip), ["Verified"], "a fresh result is visible");
+  const label = "<img src=x onerror=alert(1)>";
+  const markup = draw({ query: { pr: "acme/api#12" }, reads: { ...READS, "acme/api": {
+    ...READS["acme/api"], answer: { ...READS["acme/api"].answer, prs: [{
+      number: 12, title: "Test", head_sha: HEAD, check: { kind: "FAILED", title: "Failed", summary: "**Why**\n- " + label },
+    }] },
+  } } });
+  ok(markup.includes("&lt;img src=x") && !markup.includes(label), "markup stays text");
+});
+
 await leg("K0 only the current check in this tenant opens its signed statement", async () => {
   const { Hono } = await import(join(CP, "node_modules/hono/dist/index.js"));
   const { mountVerifyPr, parseChecks } = await import(join(CP, "src/server/repos.ts"));
   const { actorStore } = await import(join(CP, "src/server/actor.ts"));
   const file = (name: string) => readFileSync(join(ROOT, "schemas/statement-conformance/pull-request", name + ".json"), "utf8");
   const repo = "acme/shop", check = "https://github.com/acme/shop/runs/1", head = "a".repeat(40), base = "c".repeat(40);
-  const node = { number: 7, title: "Add", url: "https://github.com/acme/shop/pull/7", headRefOid: head, baseRefOid: base,
+  const node = { number: 7, title: "Add", url: "https://github.com/acme/shop/pull/7", headRefOid: head, baseRef: { target: { oid: base } },
     commits: { nodes: [{ commit: { checkSuites: { nodes: [{ checkRuns: { nodes: [{ name: "Loki verify", permalink: check }] } }] } } }] } };
-  const row = parseChecks(JSON.stringify({ data: { repository: { pullRequests: { nodes: [node] } } } })).prs[0];
+  const raw = JSON.stringify({ data: { repository: { pullRequests: { nodes: [node] } } } });
+  eq(ck.proofPath(repo, parseChecks(raw).prs[0]), null, "reading a target never enables a proof source");
+  const row = parseChecks(raw, true).prs[0];
   const path = ck.proofPath(repo, row);
   eq(ck.proofPath(repo, { ...row, base_sha: undefined }), null, "legacy check");
   const evidence = (bundle: string) => ({ bundle, sha256: createHash("sha256").update(bundle).digest("hex") });
@@ -269,6 +309,8 @@ try {
       if (u.pathname === "/v1/runs") return json({ runs: [], next_cursor: null });
       if (u.pathname === "/health") return json({ version: "0.0.0", installed_version: "0.0.0" });
       if (u.pathname.startsWith("/v1/")) return json({ error: "not served by the stand-in" }, 404);
+      if (/^\/fonts\/(inter|jetbrains-mono)-latin-wght-normal\.woff2$/.test(u.pathname))
+        return new Response(Bun.file(join(UI, "public", u.pathname)));
       const f = Bun.file(join(dir, u.pathname === "/" ? "index.html" : u.pathname.slice(1))); return new Response(f);
     } });
     const url = `http://127.0.0.1:${server.port}/`, axeSrc = readFileSync(join(CP, "node_modules/axe-core/axe.min.js"), "utf8");
@@ -330,6 +372,19 @@ try {
       await see(async () => { await held; return Response.json(live(answer("acme/web", WEB))); }, "Reading GitHub", async (p) => { go(); await p.waitForSelector('.lk-panel h2:has-text("Retry a failed login once")'); });
       await see(() => Response.json({ error: "loopback only" }, { status: 403 }), "only when you open the Hub on that machine");
       await see(() => Response.json({ error: "GitHub took too long to answer. Try again in a moment." }, { status: 502 }), "Could not read acme/web. GitHub took too long", async (p) => { delete says["acme/web"]; await p.click('.lk-panel button:text-is("Try again")'); await p.waitForSelector('.lk-panel h2:has-text("Retry a failed login once")'); });
+    });
+    await leg("K7c a moved target needs attention in the list and panel and disappears from Verified", async () => {
+      says["acme/web"] = () => Response.json(live(answer("acme/web", [{ ...WEB[1], base_sha: "c".repeat(40) }])));
+      const { page, close } = await open("desktop", "light", "checks");
+      try {
+        await page.click('tr[data-row="acme/web#12"] [data-result="STALE"]');
+        await page.waitForSelector('.lk-panel [data-result="STALE"]');
+        ok(!(await page.innerText(".lk-panel")).includes("Verified:"), "stale panel omits the old verdict");
+        await page.keyboard.press("Escape");
+        await page.evaluate("location.hash = '#checks?show=verified'");
+        await page.waitForSelector('main:has-text("No pull request here has this result")');
+        eq(await page.locator('tr[data-row="acme/web#12"]').count(), 0, "verified filter");
+      } finally { await close(); delete says["acme/web"]; }
     });
     await leg("K8 one click copies the text for the issue; a filter is in the address; Refresh asks GitHub again; a repository added here is read, kept and can be removed", async () => {
       const { page, close } = await open("desktop", "light", "checks?show=tested&pr=acme%2Fweb%2311");

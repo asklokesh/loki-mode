@@ -13,7 +13,7 @@
 //   P11 drop the gh limiter: V11 red. P12 checkoutOf compares the folder name, not the origin: S4 red. P13 branch rule back to the old regexp: S5 red.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
@@ -58,6 +58,24 @@ await leg("V1 the answer's shape: one row per open pull request, the newest Loki
   eq([r.json.prs[1].check.kind, r.json.prs[1].check.title], ["TESTED", "a rerun"], "a rerun: the newest run wins, a differently named check is ignored");
   ok(calls.length === 1 && calls[0]![0] === "api" && calls[0]![1] === "graphql", "one gh call for the repository");
   ok(!Number.isNaN(Date.parse(r.json.read_at)), "read_at is a time");
+  t.close();
+});
+
+await leg("V1b every checks list reads the target tip without enabling proof access or passing through check text", async () => {
+  const tip = "b".repeat(40), old = "b".repeat(39) + "a";
+  const row = (number: number, base: string, oid: string | null) => node(number, [[{
+    ...run({ ext: "loki-verify/1 VERIFIED", title: "Verified", conclusion: "SUCCESS" }),
+    text: JSON.stringify({ version: 1, head: "a".repeat(40), base, target: base, private: "local-only detail" }),
+  }]], { baseRef: oid ? { target: { oid } } : null, baseRefOid: old });
+  const t = mk(async argv => {
+    const q = argv.find(v => v.startsWith("query=")) ?? "";
+    ok(q.includes("baseRef{target{oid}}") && q.includes("summary text"), "resolve the branch and read the full check revision");
+    return { code: 0, stdout: answer([row(1, old, tip), row(2, tip, tip), row(3, old, null)]), stderr: "" };
+  });
+  const r = await call(t, "/v1/verify-pr/checks?repo=acme/api");
+  eq(r.json.prs.map((p: any) => [p.base_sha ?? null, !!p.stale, !!p.proof_source]),
+    [[tip, true, false], [tip, false, false], [null, true, false]], "live target and exact decision pins");
+  ok(!r.text.includes("local-only detail"), "raw check data stays out of the answer");
   t.close();
 });
 
@@ -136,6 +154,49 @@ await leg("V5b preview one open PR and recheck both revisions with fresh GETs", 
   eq((await call(t, path)).status, 502, "closed");
   eq((await call(t, path + "&head=" + HEAD)).status, 400, "partial pins");
   t.close();
+});
+
+await leg("V5c a stopped Docker keeps the selection and one explicit recheck recovers it", async () => {
+  const head = "a".repeat(40), base = "b".repeat(40), repo = "acme/api";
+  const pull = { repo, number: 7, state: "open", merged: false, head, source: "fix", branch: "main", defaultBranch: "main", files: 1 };
+  let tip = base;
+  const t = mk(async args => ({ code: 0, stdout: args[5]!.includes("/pulls/") ? JSON.stringify(pull) : tip, stderr: "" }));
+  const path = `/v1/verify-pr/preview?repo=${repo}&pr=7`, pinned = `${path}&head=${head}&base=${base}&preflight=1`;
+  const docker = join(T, "docker"), calls = join(T, "docker.calls"), ready = join(T, "docker.ready");
+  writeFileSync(docker, `#!/bin/sh
+printf '%s\n' "$*" >> "${calls}"
+[ "$*" = 'info --format {{.ServerVersion}}' ] && [ -f "${ready}" ] || exit 1
+echo 27.1.0
+`, { mode: 0o700 });
+  const saved = { ...process.env };
+  process.env.LOKI_VPR_DOCKER = docker;
+  delete process.env.DOCKER_HOST;
+  delete process.env.DOCKER_CONTEXT;
+  try {
+    eq((await call(t, path + "&preflight=1")).status, 400, "both pins are required");
+    eq((await call(t, pinned, "10.0.0.9")).status, 403, "remote machine cannot probe");
+    const first = await call(t, pinned);
+    eq([first.status, first.json.head, first.json.base, first.json.preflight?.ready, first.json.preflight?.docker_daemon],
+      [200, head, base, false, "unreachable"], "keep pins during setup");
+    writeFileSync(ready, "");
+    const retry = await call(t, pinned);
+    eq([retry.json.head, retry.json.base, retry.json.preflight?.ready], [head, base, true], "manual retry");
+    tip = "c".repeat(40);
+    eq((await call(t, pinned)).status, 409, "changed target requires a fresh preview");
+    tip = base;
+    pull.head = "d".repeat(40);
+    eq((await call(t, pinned)).status, 409, "changed head requires a fresh preview");
+    pull.head = head;
+    process.env.DOCKER_HOST = "tcp://example.invalid:2375";
+    eq((await call(t, pinned)).json.preflight?.docker_daemon, "unsupported_context", "no remote probe");
+    eq(readFileSync(calls, "utf8").trim().split("\n"), Array(2).fill("info --format {{.ServerVersion}}"), "only two local read probes");
+  } finally {
+    for (const name of ["LOKI_VPR_DOCKER", "DOCKER_HOST", "DOCKER_CONTEXT"]) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+    t.close();
+  }
 });
 
 await leg("V6 a repository name that is not owner/name is 400 and gh is never run", async () => {
@@ -252,6 +313,11 @@ await leg("S2 installed: the pinned version of the file on the default branch; n
   const own = (await call(t2, "/v1/verify-pr/setup?repo=acme/api")).json;
   eq(own.installed, { version: "11.249.0", no_action: true, runs_on: "self-hosted", require_verified: true, attest: false }, "file with no action");
   eq([own.file, own.file_no_action], [vp.initWorkflow("9.8.7", { requireVerified: true }), vp.initWorkflow("9.8.7", { runsOn: "self-hosted", requireVerified: true })], "a newer file keeps the settings of the one there");
+  const preview = mk(setupGh(vp.initWorkflow("11.249.0", { previewPolicy: true })));
+  const updated = (await call(preview, "/v1/verify-pr/setup?repo=acme/api")).json.file;
+  preview.close();
+  eq(updated.includes("with: { preview-policy: true }"), true, "updated file keeps preview without enforcement");
+  eq(vp.keptSettings("# preview-policy: true").previewPolicy, undefined, "comment cannot enable preview");
   const t7 = mk(setupGh(vp.initWorkflow("11.249.0", { attest: true }))), signed = (await call(t7, "/v1/verify-pr/setup?repo=acme/api")).json;
   t7.close();
   eq([signed.installed.attest, signed.file], [true, vp.initWorkflow("9.8.7", { attest: true })], "a newer file keeps the signed statement of the one there");

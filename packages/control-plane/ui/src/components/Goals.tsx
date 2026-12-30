@@ -47,6 +47,7 @@ type WorkspaceChecks = { checked: false; held: string } | {
 };
 export interface Goal {
   workspace_checks?: WorkspaceChecks;
+  origin?: string | null;
   /** present only for a goal that changes several repositories */ repos?: { name: string; parts_done: number; parts: number; pull_request: string | null; draft: boolean | null }[]; merge_order?: string[];
   /** the folders the Hub knows for the repository a held goal asks about */ repo_folders?: { name: string; folders: string[] } | null;
   /** absent from an older Loki, which keeps no ledger: the page then draws the promised lines */ ledger?: Ledger | null;
@@ -177,6 +178,82 @@ const Told = ({ t, bad, hold }: { t: string; bad: boolean; hold?: RefObject<HTML
 /** One section of the goal's page. */
 function Sect({ title, count, id, children }: { title: string; count?: string; id: string; children: ReactNode }) {
   return <section className="lk-sect" aria-label={title} data-testid={id}><h2>{title}{count ? <> <span className="lk-f3">{count}</span></> : null}</h2>{children}</section>;
+}
+
+type Impact = {
+  workspace: string; seed: string; pin: string | null;
+  affected: { repo: string; head: string | null; owners: { owner: string }[]; reasons: { repo: string; basis: string }[] }[];
+  review: string[]; unconfirmed: string[];
+};
+
+export function ImpactReview({ preview, checked }: { preview: Impact; checked: boolean }) {
+  return <div className="lk-field">
+    <h3>Suggested scope for {preview.seed}</h3>
+    <p>Review only. This preview adds no work to the plan.</p>
+    {checked && <p role="status">The workspace still matches this preview.</p>}
+    <ol>
+      {preview.affected.map(item => <li key={item.repo} className="lk-long">
+        <b>{item.repo}</b> <code>{item.head ?? "Revision unavailable"}</code>
+        <p>Owners {item.owners.map(o => o.owner).join(", ") || "Unknown"}</p>
+        {item.reasons.map(r => <p key={r.repo}>After {r.repo}. {r.basis}</p>)}
+      </li>)}
+    </ol>
+    {preview.unconfirmed.length > 0 && <Note tone="warn">Unconfirmed checkouts. {preview.unconfirmed.join(", ")}. Check these before relying on the preview.</Note>}
+    {preview.review.length > 0 && <><h3>Links and dependencies to review</h3>
+      <ul>{preview.review.map((line, i) => <li className="lk-long" key={i}>{line}</li>)}</ul></>}
+  </div>;
+}
+
+function WorkspaceReview({ goal }: { goal: Goal }) {
+  const [options, setOptions] = useState<{ name: string; repos: string[] }[]>();
+  const [preview, setPreview] = useState<Impact>();
+  const [checked, setChecked] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const clear = () => { setPreview(undefined); setChecked(false); setError(""); };
+  const load = async (selection?: string, pin?: string) => {
+    clear();
+    setBusy(true);
+    try {
+      const path = "/v1/workspace?" + new URLSearchParams({ impact: "1", goal: goal.program_id, repo: goal.repo });
+      if (!selection) {
+        const result = await hubGet<{ workspaces: { name: string; repos: string[] }[] }>(path);
+        setOptions(result.workspaces);
+      } else {
+        const [workspace, seed] = JSON.parse(selection) as [string, string];
+        const query = new URLSearchParams({ workspace, seed, ...(pin ? { pin } : {}) });
+        const result = await hubGet<Impact>(path + "&" + query, { fresh: true, timeoutMs: 32_000 });
+        if (result.workspace !== workspace || result.seed !== seed || (pin && result.pin !== pin)) throw new Error();
+        setPreview(result);
+        setChecked(!!pin);
+      }
+    } catch {
+      setError(pin ? "The review could not be confirmed. Preview the workspace again." : "Workspace review unavailable. Check the local configuration and access.");
+    } finally { setBusy(false); }
+  };
+  return <details>
+    <summary className="lk-tap">Review workspace impact</summary>
+    {!options ? <Button disabled={busy} onClick={() => void load()}>Find local workspaces</Button> :
+      <form onSubmit={e => {
+        e.preventDefault();
+        const selection = new FormData(e.currentTarget).get("selection");
+        if (typeof selection === "string" && selection) void load(selection);
+      }}>
+        <label>Workspace and starting repository
+          <select name="selection" required disabled={busy} onChange={clear}>
+            <option value="">Choose a repository</option>
+            {options.flatMap(ws => ws.repos.map(seed => {
+              const value = JSON.stringify([ws.name, seed]);
+              return <option key={value} value={value}>{ws.name} / {seed}{seed === goal.origin ? " (goal repository)" : ""}</option>;
+            }))}
+          </select>
+        </label>
+        <Button type="submit" disabled={busy}>Preview impact</Button>
+      </form>}
+    {error && <p role="alert">{error}</p>}
+    {preview && <ImpactReview preview={preview} checked={checked} />}
+    {preview?.pin && <Button disabled={busy} onClick={() => void load(JSON.stringify([preview.workspace, preview.seed]), preview.pin!)}>Recheck revisions</Button>}
+  </details>;
 }
 
 type WorkspaceReading = Extract<WorkspaceChecks, { checked: true }>["observations"][number];
@@ -597,6 +674,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, ...acts }: { g: Goal; pr
         {!rest ? null : rest.length > 700 ? <details><summary className="lk-tap">The whole goal</summary><p className="lk-text">{whole}</p></details> : <Sect title="The goal" id="goal-text"><p className="lk-text">{rest}</p></Sect>}
         <Sect title="Result" id="goal-result"><p role="status">{sentenceOf(g)}</p></Sect>
         <Sect title="What to do now" id="goal-next">{next}</Sect>
+        {g.plan_waits && showsPlan(g) ? <WorkspaceReview goal={g} /> : null}
         {showsPlan(g) ? <PlanStep id={g.program_id} repo={g.repo} held={heldPlan} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} onSent={() => acts.onPlanSent?.(g)} /> : null}
         {g.ledger ? <Needed g={g} ledger={g.ledger} /> : null}
         <Waiting g={g} lead={lead} onActed={acts.onActed} onAnswered={acts.onAnswered} />

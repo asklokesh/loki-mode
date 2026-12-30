@@ -2170,11 +2170,12 @@ function runnerLabels(v: string): string[] | null {
   return l.length <= 10 && l.every((x) => /^[A-Za-z0-9][\w.-]{0,99}$/.test(x)) ? l : null;
 }
 /** Only PR events use the reusable workflow, whose legacy queue job answers neutral. */
-export function initWorkflow(version: string, o: { host?: string; runsOn?: string; requireVerified?: boolean; attest?: boolean } = {}): string {
+export function initWorkflow(version: string, o: { host?: string; runsOn?: string; requireVerified?: boolean; previewPolicy?: boolean; attest?: boolean } = {}): string {
   if (o.attest === true) return attestedWorkflow(version, BUN_VERSION, o.requireVerified === true);
   const host = o.host === undefined ? GITHUB : cleanHost(o.host);
   if (host === null) throw new Error("initWorkflow: not a host name");
   if (host !== GITHUB || o.runsOn !== undefined) return serverWorkflow(version, host, o.runsOn ?? "self-hosted", o.requireVerified === true);
+  const inputs = [o.requireVerified && "require-verified: true", o.previewPolicy && "preview-policy: true"].filter(Boolean);
   return `# Loki verify: runs this pull request's checks in a container and posts the "Loki verify" check.
 # Written by \`loki verify-pr init\`. How it works: https://github.com/asklokesh/loki-mode/blob/main/docs/verify-pr.md
 name: Loki verify
@@ -2187,14 +2188,15 @@ jobs:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
     uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v${version}
-${o.requireVerified ? "    with: { require-verified: true }\n" : ""}${queueJob(version, BUN_VERSION)}`;
+${inputs.length ? "    with: { " + inputs.join(", ") + " }\n" : ""}${queueJob(version, BUN_VERSION)}`;
 }
 /** A branch name that can stand in a link (init --link, and the Hub's setup card). */
 export const isBranchName = (b: string): boolean => b !== "" && b !== "HEAD" && b.length <= 255 && !/[\s~^:?*[\\\x00-\x1f\x7f]|\.\.|\/\/|^[-/]|\/$/.test(b);
-/** The two settings of an earlier workflow file that `init --force` carries into the new one: require-verified (true, in either file's spelling) and the runner labels of a server file. A commented line does not count. */
-export function keptSettings(old: string): { requireVerified: boolean; attest: boolean; runsOn?: string } {
+/** Preserve enabled checks, previews, attestation and runner settings where the replacement supports them. A commented line does not count. */
+export function keptSettings(old: string): { previewPolicy?: boolean; requireVerified: boolean; attest: boolean; runsOn?: string } {
   const on = /^    runs-on:[ \t]*([^#\n]+)/m.exec(old.split("\n  queue:")[0]!)?.[1]?.replace(/[[\]'"\s]/g, "");
-  return { requireVerified: /^[^#\n]*\brequire[-_]verified['"]?[ \t]*:[ \t]*['"]?true\b/im.test(old), attest: /^  pull_request_target:/m.test(old), ...(on && !/^  pull_request_target:/m.test(old) && runnerLabels(on) ? { runsOn: on } : {}) };
+  const preview = /^[^#\n]*\bpreview-policy['"]?[ \t]*:[ \t]*['"]?true\b/im.test(old);
+  return { ...(preview ? { previewPolicy: true } : {}), requireVerified: /^[^#\n]*\brequire[-_]verified['"]?[ \t]*:[ \t]*['"]?true\b/im.test(old), attest: /^  pull_request_target:/m.test(old), ...(on && !/^  pull_request_target:/m.test(old) && runnerLabels(on) ? { runsOn: on } : {}) };
 }
 /** The self-contained workflow. Its steps mirror .github/workflows/loki-verify-pr.yml; keep the two in step. Every script first leaves the workspace: on a runner that is reused, another job's checkout can still lie there, and Bun and npm read config from the current folder. */
 function serverWorkflow(version: string, host: string, runsOn: string, requireVerified: boolean): string {
@@ -2413,9 +2415,10 @@ export function runInit(args: readonly string[], cwd: string, out: (s: string) =
   if (existsSync(file) && !o.force) { out(`${rel} is already there; nothing changed (use --force to replace it).\n${fit}`); warn(); return 0; }
   mkdirSync(dirname(file), { recursive: true });
   const old = existsSync(file) ? readFileSync(file, "utf8") : null, kept = old === null ? null : keptSettings(old), runsOn = o.runsOn ?? kept?.runsOn, attest = o.attest || (kept?.attest === true && o.runsOn === undefined && host === GITHUB);
-  const text = kept ? initWorkflow(version, { host, runsOn, requireVerified: kept.requireVerified, attest }) : content;
+  const previewPolicy = !!kept?.previewPolicy && host === GITHUB && runsOn === undefined && !attest;
+  const text = kept ? initWorkflow(version, { host, runsOn, requireVerified: kept.requireVerified, previewPolicy, attest }) : content;
   writeFileSync(file, text);
-  const carried = [...(kept?.requireVerified ? ["require-verified: true"] : []), ...(attest && !o.attest ? ["the signed statement (--attest)"] : []), ...(o.runsOn === undefined && runsOn ? [`runner labels ${runsOn}`] : [])];
+  const carried = [...(previewPolicy ? ["preview-policy: true"] : []), ...(kept?.requireVerified ? ["require-verified: true"] : []), ...(attest && !o.attest ? ["the signed statement (--attest)"] : []), ...(o.runsOn === undefined && runsOn ? [`runner labels ${runsOn}`] : [])];
   if (old !== null && old !== text) out(`Replaced the earlier ${rel}. Kept from it: ${carried.join(", ") || "nothing (no require-verified: true in it)"}. Any other change you made to that file is gone: compare with git diff ${rel} before you commit.\n`);
   out(`Wrote ${rel} (Loki verify, pinned to loki-mode ${version}). Nothing was committed.\n${host !== GITHUB ? `It is for the GitHub Enterprise Server ${host} and has not yet been run on a real one. What its runner needs: docs/verify-pr.md\n` : runsOn ? "This file calls no action and no reusable workflow, so an organization that allows only its own actions can run it.\n" : attest ? "It signs each result, and it does nothing until it is on the default branch: GitHub runs this file only from there.\nNo pull request on a real repository has been signed by it yet. How to check a statement: docs/verify-pr.md\n" : ""}\n${fit}\nNext:\n  1. git add ${rel} && git commit -m "Add Loki verify" && git push\n     Get it onto the default branch${def !== null ? ` (${def})` : ""}: ${attest ? "GitHub reads it only from there" : "the check runs only on pull requests that have this file"}.\n  2. To see a result now, close and reopen a pull request that is already open and has no merge conflict.\n     New pull requests get the check by themselves.\n  3. For VERIFIED, have an owner, member or collaborator outside the change name a test already on the base commit.\n     They must write the Check line in the linked issue before the first commit. Link it with Fixes #N.\n       Check: \`npx vitest run tests/the.test.ts\`\n     The unchanged test must fail before, pass after, try values absent from the issue and exercise all changed branches.\n     A \`\`\`loki-test path=tests/the.test.ts fence also runs, but its values are in the issue. A fence alone cannot give VERIFIED.\n     Tests added or edited by the pull request give TESTED at best.\n`);
   warn();
@@ -2450,16 +2453,18 @@ commits uses it. GH_HOST names a GitHub Enterprise Server (its token: GH_ENTERPR
                                        each result with the workflow's own identity (checked with loki verify FILE --repo ...).
        loki verify-pr init --link [owner/repo] [--branch NAME]
                                        write nothing; print a link to GitHub's new-file page with that file filled in.
+       loki verify-pr --history score FILE  summarize public synthetic cases by risk offline
        loki verify-pr --history [N] [o/r]   what the check would have said about the last N merged pull requests, in the background:
                                        the wrong-hold rate and the NOT PROVEN rate, one result per pull request. --history status shows it.
        loki verify-pr respond <o/r#N>  the same as loki address <o/r#N> [--post]: answer review comments on a Loki PR (loki address --help).
        loki verify-pr explain <o/r#N>  print the clause matrix (verdict, criteria, checks, reasons) in at most 60 lines.
        loki verify-pr reseal <o/r#N>   re-run the proof and write loki-receipt-status.json (the loki/receipt commit status for the PR head).
-       loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified]
+       loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified] [--preview-policy]
                                        turn a saved result into the "Loki verify" check without running anything: writes
                                        loki-verify-check.json and loki-verify-summary.md; --post posts it on the head commit
                                        (a refused post is a warning); --require-verified exits 1 and makes the check a failure
                                        unless the result is VERIFIED and the pull request targets the default branch.
+                                       --preview-policy prints what that rule would hold without enforcing it.
 Docs: docs/verify-pr.md
 `;
 
@@ -2787,7 +2792,8 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   if (o) outDir = o;
   if (verb === "reseal" && rest.includes("--from")) {
     const from = take("--from"), head = take("--head"), post = rest.includes("--post"), need = rest.includes("--require-verified");
-    const extra = rest.filter((a) => a !== "--post" && a !== "--require-verified");
+    const preview = rest.includes("--preview-policy");
+    const extra = rest.filter((a) => a !== "--post" && a !== "--require-verified" && a !== "--preview-policy");
     if (!from || head === null || extra.length > 0 || (head && !/^[0-9a-f]{40,64}$/.test(head))) return (err(USAGE), 2);
     let text: string;
     try { text = readFileSync(from, "utf8"); } catch { return (err(`loki verify-pr: cannot read ${from}\n`), 2); }
@@ -2803,6 +2809,11 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
     writeFileSync(join(outDir, "loki-verify-summary.md"), `## Loki verify: ${run.output.title}\n\n${run.output.summary}\n`);
     writeFileSync(join(outDir, "loki-receipt-status.json"), `${JSON.stringify(status)}\n`);
     out(`Loki verify: ${run.conclusion} (${run.output.title})\n`);
+    // The proof comment uses the summary file, so only stdout carries the preview.
+    if (preview) {
+      const proposed = run.conclusion === "failure" ? "failure (already failing)" : run.conclusion === "success" && res.head ? "success" : "would-hold";
+      out(`Policy preview for ${run.head_sha || "unknown head"}. Current check ${run.conclusion}. Independent proof (VERIFIED on the default branch) ${proposed}.\n`);
+    }
     if (post) { if (run.head_sha) postCheckRun(res.pr, run, env, err); else err("loki verify-pr: warning: the result names no head commit, so no check was posted\n"); }
     if (post && run.head_sha && proofOnPrOn(env)) {
       const p = await publishProof({ repoDir: process.cwd(), prUrl: `https://${res.pr.host ?? GITHUB}/${res.pr.repo}/pull/${res.pr.number}`, headSha: run.head_sha, folder: { dir: outDir, files: ["loki-verify-summary.md"], pictures: 0, left: [] }, runId: "", env });

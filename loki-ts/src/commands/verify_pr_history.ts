@@ -6,7 +6,7 @@
 // else reviewed is judged: one the check would have failed is then a wrong hold, unless a later pull request reverted it. A merge without such a review
 // is counted and not judged. History cannot show the other error, a wrong change labelled VERIFIED: nobody planted one. So no number for that is ever printed.
 
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
@@ -162,9 +162,76 @@ export function secondsPerPr(dir: string): { seconds: number; basis: string } {
 
 export const defaultN = (perPr: number): number => Math.min(HISTORY_MAX, Math.max(1, Math.floor(DEFAULT_BUDGET_S / perPr)));
 
+// This export scores supplied synthetic observations only. Never infer ground truth from a merge or authorize delivery.
+const risks = ["low", "medium", "high"] as const;
+interface SyntheticCase {
+  id: string; risk: typeof risks[number]; expected?: "approve" | "hold" | null;
+  outcome: ReturnType<typeof prRoute>["outcome"]; seconds: number; cost_usd?: number | null;
+}
+interface SyntheticSet { schema: string; source: string; label_definition_version: number; cases: SyntheticCase[] }
+
+function scores(rows: SyntheticCase[]) {
+  const wrong_approvals = { count: 0, of: 0 }, wrong_holds = { count: 0, of: 0 };
+  const expected_approvals = { of: 0, not_approved: 0, undecided: 0 };
+  let approvals = 0, holds = 0, unlabeled = 0, labeled_undecided = 0, seconds = 0, measured = 0, missing = 0;
+  for (const r of rows) {
+    seconds += r.seconds;
+    if (r.cost_usd == null) missing++;
+    else measured += r.cost_usd;
+    const approve = r.outcome === "verified", hold = r.outcome === "failed";
+    if (approve) approvals++;
+    if (hold) holds++;
+    if (r.expected == null) { unlabeled++; continue; }
+    if (r.expected === "approve") {
+      expected_approvals.of++;
+      if (!approve) expected_approvals.not_approved++;
+      if (!approve && !hold) expected_approvals.undecided++;
+    }
+    if (!approve && !hold) { labeled_undecided++; continue; }
+    // Denominators are decided cases in each truth class, not all attempts or all predicted approvals.
+    const error = r.expected === "hold" ? wrong_approvals : wrong_holds;
+    error.of++;
+    if (approve !== (r.expected === "approve")) error.count++;
+  }
+  return {
+    attempted: rows.length, approvals, holds, undecided: rows.length - approvals - holds,
+    unlabeled, labeled_undecided, labeled_decided: wrong_approvals.of + wrong_holds.of, wrong_approvals, wrong_holds, expected_approvals,
+    seconds, cost_usd: { measured, missing, total: missing ? null : measured },
+  };
+}
+
+function scoreFile(file: string) {
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.size > 4 * 1024 * 1024) return null;
+  const data = readJson<SyntheticSet>(file);
+  if (data?.schema !== "loki.verify-pr-cases/1" || data.source !== "public_synthetic" ||
+      data.label_definition_version !== LABEL_DEFINITION_VERSION || !Array.isArray(data.cases) || !data.cases.length) return null;
+  const ids = new Set<string>();
+  for (const r of data.cases) {
+    if (typeof r?.id !== "string" || !r.id.trim() || ids.has(r.id.trim()) || !risks.includes(r.risk) ||
+        (r.expected != null && r.expected !== "approve" && r.expected !== "hold") ||
+        !["verified", "failed", "unproven", "stalled", "stale", "blocked"].includes(r.outcome) ||
+        !Number.isFinite(r.seconds) || r.seconds < 0 || (r.cost_usd != null && (!Number.isFinite(r.cost_usd) || r.cost_usd < 0))) return null;
+    ids.add(r.id.trim());
+  }
+  const overall = scores(data.cases);
+  if (!Number.isFinite(overall.seconds) || !Number.isFinite(overall.cost_usd.measured)) return null;
+  return { schema: "loki.verify-pr-score/1", source: data.source, label_definition_version: data.label_definition_version,
+    overall, by_risk: risks.map((risk) => ({ risk, ...scores(data.cases.filter((r) => r.risk === risk)) })).filter((g) => g.attempted) };
+}
+
+const SCORE_USAGE = `Usage: loki verify-pr --history score FILE   score a local public synthetic JSON file offline (up to 4 MiB)
+{"schema":"loki.verify-pr-cases/1","source":"public_synthetic","label_definition_version":${LABEL_DEFINITION_VERSION},"cases":[{"id":"a","risk":"high","expected":"hold","outcome":"verified","seconds":1,"cost_usd":null}]}
+Use unique case IDs and low, medium or high risk. Expected is approve, hold or null for unlabeled.
+Only verified and failed decide. Unproven, blocked, stalled and stale (lowercase) stay undecided.
+Error denominators count labeled decisions by expected outcome. Missing cost leaves the total unknown.
+For expected approvals, not_approved includes both incorrect holds and undecided cases.
+`;
+
 const USAGE = `Usage: loki verify-pr --history [N] [owner/repo]     start the replay in the background
        loki verify-pr --history status [owner/repo]   how far it is, and the summary so far
-Judges the last N merged pull requests of the repository (this folder's origin when none is named) as the check would have when they were merged, and
+       loki verify-pr --history score FILE            score synthetic JSON offline (omit FILE for the format)
+Replay judges the last N merged pull requests of the repository (this folder's origin when none is named) as the check would have when they were merged, and
 writes one result for each. With no N, as many as fit in an hour. Needs Docker and gh, makes no model call, and posts nothing.
 `;
 
@@ -206,6 +273,14 @@ export function productionHistoryDeps(env: NodeJS.ProcessEnv, host: string): His
 
 export function runHistory(args: readonly string[], cwd: string, host: string, deps: HistoryDeps, out: (s: string) => void, err: (s: string) => void): number {
   const rest = args.filter((a) => a !== "--history");
+  if (rest[0] === "score") {
+    if (rest.length !== 2) return (err(SCORE_USAGE), 2);
+    let report;
+    try { report = scoreFile(resolve(cwd, rest[1]!)); } catch { report = null; }
+    if (!report) return (err(`loki verify-pr: unreadable or invalid synthetic cases\n${SCORE_USAGE}`), 2);
+    out(`${JSON.stringify(report)}\n`);
+    return 0;
+  }
   const status = rest[0] === "status";
   if (status) rest.shift();
   const asked = !status && /^\d+$/.test(rest[0] ?? "") ? Number(rest.shift()) : null;

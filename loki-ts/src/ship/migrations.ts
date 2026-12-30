@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { safeGit } from "../util/safe_git.ts";
 import { MIGRATION_FILE, type Change } from "./change.ts";
-import { digest, type DatabaseFacts, type DatabasePlace, type DatabaseProvider } from "./providers.ts";
+import { digest, retirementMatches, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type DrainEvidence } from "./providers.ts";
 import { productionPolicy } from "./targets.ts";
 
 export interface Migration { name: string; up: string; down: string }
@@ -100,6 +100,7 @@ export interface MigrationProof {
   after_reversal: string | null;
   after?: string; // the copy with the migrations on it: the real database is the same only while nobody has written to it since the snapshot
   catalog?: { before: string; after: string };
+  drain?: DrainEvidence;
 }
 const rowsIn = (f: DatabaseFacts): number => Object.values(f).reduce((n, t) => n + t.rows, 0);
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e)).split("\n")[0]!.slice(0, 200);
@@ -118,9 +119,25 @@ async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: 
 const forward = (m: readonly Migration[]): { name: string; sql: string }[] => m.map((x) => ({ name: x.name, sql: x.up }));
 const backward = (m: readonly Migration[]): { name: string; sql: string }[] => [...m].reverse().map((x) => ({ name: x.name, sql: x.down }));
 
+export const DRAIN_HOLD = "Migration held. Confirm the sealed queue generation, all partitions, no outstanding prior jobs and the previous reader in a local rehearsal.";
+
+/** The approved target pins the complete partition inventory and previous reader.
+ * Rehearse just one column retirement. Other providers need their own atomic fence. */
+export async function drainReadiness(db: DatabaseProvider, p: DatabasePlace, id: string, m: readonly Migration[]): Promise<DrainEvidence | null> {
+  const d = p.target.database?.drain;
+  if (!d || typeof db.drain?.retire !== "function" || typeof db.drain?.reverse !== "function" || db.rehearsal !== true || db.name !== "rehearsal" || p.target.provider !== "rehearsal" || p.target.database?.provider !== "rehearsal" ||
+      !["preview", "staging"].includes(p.environment) || id !== `${p.target.name}-${p.environment}` || m.length !== 1) return null;
+  if (!retirementMatches(p, m[0]!.up) || !p.targetCurrent?.()) return null;
+  try {
+    const evidence = await db.drain.read(p, id);
+    return evidence && [evidence.generation, evidence.reader, evidence.data, evidence.catalog, evidence.file].every(
+      v => typeof v === "string" && /^[a-f0-9]{64}$/.test(v)) ? evidence : null;
+  } catch { return null; }
+}
+
 /** Runs the migrations, their reversal and the migrations again on a copy of a snapshot. Proven only when the reversal brings every table back exactly
  *  and the migrations run a second time. The copy is dropped whatever happens; the environment's own database is not touched. */
-export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapshot: string, m: readonly Migration[]): Promise<MigrationProof> {
+export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapshot: string, m: readonly Migration[], drain?: DrainEvidence): Promise<MigrationProof> {
   const copy = await db.copyOf(p, snapshot);
   try {
     const start = await db.facts(p, copy);
@@ -135,6 +152,12 @@ export async function proveOnCopy(db: DatabaseProvider, p: DatabasePlace, snapsh
     const diff = factsDiff(start, back);
     if (catalog && catalog !== await db.catalog?.(p, copy)) diff.push("the database catalog changed");
     if (diff.length) return { ...proof, after_reversal: digest(back), reversal: { ok: false, note: `it does not bring the data back: ${diff.slice(0, 5).join("; ")}` } };
+    if (drain) {
+      const restored = await db.drain?.read(p, copy).catch(() => null);
+      if (!restored || digest({ ...restored, file: drain.file }) !== digest(drain) || drain.data !== proof.before || drain.catalog !== catalog)
+        return { ...proof, reversal: { ok: false, note: DRAIN_HOLD } };
+      proof.drain = drain;
+    }
     const again = await runAll(db, p, copy, forward(m));
     if (again === null && catalog && db.catalog) proof.catalog = { before: catalog, after: await db.catalog(p, copy) };
     const reversal = again ? { ok: false, note: `after it the migration does not run again: ${again}` } : { ok: true, note: `brought back ${proof.tables} tables and ${proof.rows} rows as they were` };
@@ -149,10 +172,20 @@ export interface DataStep { database: string; snapshot: string; proof: Migration
 
 /** Snapshot, proof on a copy of that snapshot, then the environment's own database. Not applied unless proven. */
 export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id: string, m: readonly Migration[]): Promise<DataStep> {
+  const guarded = p.target.database?.drain !== undefined;
+  const drain = guarded ? await drainReadiness(db, p, id, m) : null;
+  if (guarded && !drain) return { database: id, snapshot: "", applied: false, note: DRAIN_HOLD, migrations: [...m],
+    proof: { proven: false, sha256: migrationsSha(m), names: m.map(x => x.name), tables: 0, rows: 0, before: "", after_reversal: null,
+      forward: { ok: false, note: DRAIN_HOLD }, reversal: { ok: false, note: "not run" } } };
   const snapshot = await db.snapshot(p, id);
-  const proof = await proveOnCopy(db, p, snapshot, m);
+  const proof = await proveOnCopy(db, p, snapshot, m, drain ?? undefined);
   const step: DataStep = { database: id, snapshot, proof, applied: false, note: "", migrations: [...m] };
   if (!proof.proven) return { ...step, note: `not applied: ${proof.forward.ok ? `the reversal is not proven (${proof.reversal.note})` : `the migration fails on the copy (${proof.forward.note})`}` };
+  if (drain) {
+    const applied = await db.drain!.retire(p, id, m[0]!.up,
+      fresh => digest(fresh) === digest(drain) && migrationsSha(m) === proof.sha256 && p.targetCurrent?.() === true).catch(() => false) === true;
+    return { ...step, applied, note: applied ? "Retired the column after the local queue drained and the previous reader succeeded on reversal." : DRAIN_HOLD };
+  }
   let ran = 0;
   const failed = await runAll(db, p, id, forward(m), (n) => {
     ran = n;
@@ -178,6 +211,19 @@ const goneRows = (had: DatabaseFacts, now: DatabaseFacts): string[] => Object.ke
 /** A snapshot fallback requires a current match against recorded facts. Concurrent writers must be paused separately. */
 export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: DataStep): Promise<DataBack> {
   if (!step.applied) return { ok: true, how: "none", note: NO_MIGRATION };
+  const drain = step.proof.drain;
+  if ((!!drain !== !!p.target.database?.drain) || (drain && (!db.drain || !p.targetCurrent?.())))
+    return { ok: false, how: "none", note: DRAIN_HOLD };
+  if (drain) {
+    // Never fall back to replacing a guarded database with an older snapshot.
+    // The writer lock covers both comparisons and the entire reversal.
+    const after = step.proof.after, catalog = step.proof.catalog?.after;
+    const ok = !!after && !!catalog && step.proof.proven && step.migrations.length === 1 &&
+      migrationsSha(step.migrations) === step.proof.sha256 && retirementMatches(p, step.migrations[0]!.up) &&
+      await db.drain!.reverse(p, step.database, step.migrations[0]!.down, drain, { data: after, catalog }).catch(() => false);
+    return ok ? { ok: true, how: "reversal", note: "The previous reader and database matched under the rehearsal write lock." }
+      : { ok: false, how: "none", note: "The rehearsal file, data or reader could not be confirmed. Review before reversal." };
+  }
   const before = await db.facts(p, step.snapshot);
   if (digest(before) !== step.proof.before || (db.catalog && await db.catalog(p, step.snapshot) !== step.proof.catalog?.before))
     return { ok: false, how: "none", note: "The snapshot differs from the signed proof or lacks its catalog. No data reversal ran." };
