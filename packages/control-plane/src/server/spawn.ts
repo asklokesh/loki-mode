@@ -48,7 +48,7 @@ export function briefFileArgvOnce(argv: string[]): { argv: string[]; cleanup: ()
 /** Child env: the server's own secrets and bind config never reach a spawned run. */
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   const e: NodeJS.ProcessEnv = { ...env, LOKI_NO_BROWSER: "1" };
-  for (const k of ["LOKI_CONTROL_TOKEN", "LOKI_CONTROL_DB", "LOKI_CONTROL_HOST", "LOKI_INCIDENT_DIR", "LOKI_INCIDENT_KEY_SHA256", "LOKI_HUB_REHEARSAL_CATALOG_SHA256", "LOKI_HUB_GOAL_REQUEST", "LOKI_HUB_GOAL_RESUME", "PORT"]) delete e[k];
+  for (const k of ["LOKI_CONTROL_TOKEN", "LOKI_CONTROL_DB", "LOKI_CONTROL_HOST", "LOKI_INCIDENT_DIR", "LOKI_INCIDENT_KEY_SHA256", "LOKI_HUB_REHEARSAL_CATALOG_SHA256", "LOKI_HUB_RECEIVER_ATTESTATION_SHA256", "LOKI_HUB_GOAL_RECEIVER", "LOKI_HUB_GOAL_OBSERVER", "LOKI_HUB_GOAL_REQUEST", "LOKI_HUB_GOAL_RESUME", "PORT"]) delete e[k];
   return e;
 }
 

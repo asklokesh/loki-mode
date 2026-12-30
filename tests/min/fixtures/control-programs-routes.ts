@@ -405,11 +405,83 @@ await leg("P7w local writer observation never accepts an unbound receipt, extern
   } finally { t.close(); }
 });
 
+await leg("P7r a separately enrolled receiver attests only the exact completed output, with fresh signed evidence", async () => {
+  const { configuredReceiverAttestation } = await import(join(CP, "server/receiver_attestation.ts"));
+  const { signDeployRecord } = await import(join(LK, "util/receipt_signer.ts"));
+  const { generateKeyPairSync } = await import("node:crypto");
+  const owner = generateKeyPairSync("ed25519"), other = generateKeyPairSync("ed25519");
+  const key = Buffer.from(owner.publicKey.export({ format: "jwk" }).x!, "base64url");
+  const hash = (b: string | Buffer) => createHash("sha256").update(b).digest("hex");
+  const setting = "LOKI_HUB_RECEIVER_ATTESTATION_SHA256", env = process.env;
+  const previous = ["HOME", setting].map(k => [k, env[k]] as const);
+  try {
+    env.HOME = join(T, "attestation-home");
+    const dir = join(env.HOME, ".loki", "receiver-attestation");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const put = (name: string, bytes: string) => {
+      writeFileSync(join(dir, name), bytes, { mode: 0o600 });
+      return hash(bytes);
+    };
+    const spec = { schema: "loki.receiver-enrollment/1", org: "acme", project: "catalog", host: "git.acme.example:9443",
+      repo: "acme/catalog", requester: "ada", scope_action: 11, reader: "bea", reader_scope_action: 12,
+      receiver: "acme/reader", head: "c".repeat(40), base_ref: "refs/heads/main",
+      installation_sha256: hash("reader installation"), public_key: key.toString("hex"), observer_sha256: hash("observer") };
+    const enroll = (doc: object) => env[setting] = put("enrollment.json", JSON.stringify(doc));
+    for (const change of [{ reader: spec.requester }, { receiver: spec.repo }, { reader_scope_action: 11 },
+      { host: "git.acme.example:443" }, { checkout: "/untrusted" }]) {
+      enroll({ ...spec, ...change });
+      eq(configuredReceiverAttestation(), undefined, "ambiguous enrollment, path or identity");
+    }
+    const enrollment_sha256 = enroll(spec);
+    const reader = configuredReceiverAttestation();
+    const receiver_sha256 = rg.receiverDigest(spec.host, spec.receiver, spec.base_ref, spec.head);
+    eq([reader.reader_key_sha256, reader.receiver_sha256, reader.peer(), reader.public_key],
+      [hash(key), receiver_sha256, undefined, undefined], "only identity pins, no implicit report or exposed key");
+    const now = Date.now(), at = (s: number) => new Date(now + s * 1000).toISOString();
+    const base = { schema: "loki.receiver-attestation/1", phase: "peer", enrollment_sha256, receiver_sha256,
+      installation_sha256: spec.installation_sha256, reader_scope_action: 12, observed_at: at(-5), expires_at: at(295), passed: true };
+    const output = { item: "q-" + randomUUID(), program: "a".repeat(16), assignment_sha256: hash("job"),
+      integrated_head: "d".repeat(40), result_sha256: hash("output"), composite_sha256: hash("signed result"), finished_at: at(-10) };
+    const joint = { ...base, ...output, phase: "joint" }, file = "joint-" + output.assignment_sha256 + ".json";
+    const signed = (data: object, key = owner.privateKey) => JSON.stringify(signDeployRecord(data, key)) + "\n";
+    const peer = put("peer.json", signed(base));
+    eq([reader.peer()?.report_sha256, reader.joint(output)], [peer, undefined], "a fresh peer sighting never establishes joint success");
+    for (const change of [{ passed: false }, { observed_at: at(30) }, { expires_at: at(296) },
+      { observed_at: at(-30), expires_at: at(-1) }, { installation_sha256: hash("replacement") },
+      { reader_scope_action: 13 }, { receiver_sha256: hash("new head") }, { path: "other" }]) {
+      put("peer.json", signed({ ...base, ...change }));
+      eq(reader.peer(), undefined, "refuse false, stale, extended or changed peer proof");
+    }
+    put("peer.json", signed(base));
+    for (const invalid of [signed(joint, other.privateKey), signed(joint).replace("true", "false"),
+      signed(joint).replace('{"schema"', '{"phase":"joint","schema"'),
+      signed({ ...joint, observed_at: output.finished_at, expires_at: at(60) }), signed({ ...joint, phase: "peer" })]) {
+      put(file, invalid);
+      eq(reader.joint(output), undefined, "refuse another signer, edited, duplicate, premature or wrong phase");
+    }
+    const first = put(file, signed(joint));
+    eq(reader.joint(output)?.report_sha256, first, "the original output has its own report");
+    for (const change of [{ item: "q-" + randomUUID() }, { program: "b".repeat(16) }, { result_sha256: hash("different") },
+      { integrated_head: "e".repeat(40) }, { composite_sha256: hash("other") }, { finished_at: at(-11) },
+      { assignment_sha256: hash("other assignment") }, { assignment_sha256: "../peer" }])
+      eq(reader.joint({ ...output, ...change }), undefined, "never stitch outputs or take a path");
+    const next = put(file, signed({ ...joint, observed_at: at(-1) }));
+    ok(next !== first && configuredReceiverAttestation()?.joint(output)?.report_sha256 === next,
+      "a refreshed observation of the same output survives reopening");
+    chmodSync(join(dir, file), 0o644);
+    eq(reader.joint(output), undefined, "nonprivate evidence is withheld");
+    chmodSync(join(dir, file), 0o600);
+    put("enrollment.json", JSON.stringify({ ...spec, reader_scope_action: 13 }));
+    eq([reader.current(), reader.peer(), reader.joint(output), configuredReceiverAttestation()],
+      [false, undefined, undefined, undefined], "withdrawn enrollment invalidates both reports without a restart");
+  } finally { for (const [k, v] of previous) { if (v === undefined) delete env[k]; else env[k] = v; } }
+});
+
 await leg("P7c the enrolled local catalog creates only the missing rehearsal manifest and reopens a lost reply", async () => {
   // Exercise the stock service with an in-process stand-in for the already verified Hub source.
   const { rehearsalCatalog } = await import(join(CP, "server/rehearsal_catalog.ts"));
   const { actorStore, awayStore } = await import(join(CP, "server/actor.ts"));
-  const { renameSync, statSync } = await import("node:fs");
+  const { linkSync, renameSync, statSync } = await import("node:fs");
   const env = process.env, setting = "LOKI_HUB_REHEARSAL_CATALOG_SHA256";
   const previous = [setting, "HOME", "LOKI_TENANCY", "LOKI_QUEUE", "LOKI_HUB_GOALS", "LOKI_E10_STAGE"]
     .map(k => [k, env[k]] as const);
@@ -476,6 +548,30 @@ await leg("P7c the enrolled local catalog creates only the missing rehearsal man
       const again = rehearsalCatalog(pin)(scope, after).open({ ...grant, mode: "reconcile" });
       eq([again.read(action, link), again.read(hash("other"), link), denied(() => again.applyOnce(action, link))],
         ["applied", "conflict", true], "a stale signed miss can corroborate only its exact prior effect without another write");
+      // Reproduce the two names left by an interruption after atomic publication.
+      const staged = join(dir, ".release-" + hash(bytes)), unrelated = join(dir, ".release-" + hash("unrelated"));
+      const reopen = () => rehearsalCatalog(pin)(scope, after);
+      linkSync(path, unrelated);
+      eq(reopen(), undefined, "an unrelated second link cannot attest a service effect");
+      renameSync(unrelated, staged);
+      const lost = reopen().open({ ...grant, mode: "reconcile" });
+      eq([lost.read(action, link), lost.read(action, { ...link, hold: ship("e") }),
+        denied(() => lost.applyOnce(action, link)), statSync(staged).nlink, readFileSync(path, "utf8")],
+        ["applied", "conflict", true, 2, bytes], "reopening the exact publication is read-only even before staging cleanup");
+      linkSync(path, unrelated);
+      eq(reopen(), undefined, "a third link is never the interrupted publication");
+      rmSync(unrelated);
+      rmSync(path);
+      eq([reopen(), existsSync(path), readFileSync(staged, "utf8")], [undefined, false, bytes],
+        "staging alone cannot establish publication and is never installed at readback");
+      renameSync(staged, path);
+      const alternate = hash("another installation");
+      const foreign = { ...after, boundary: { ...boundary, installation_sha256: alternate },
+        measurement: { ...after.measurement, installation_sha256: alternate } };
+      eq(rehearsalCatalog(pin)(scope, foreign), undefined, "another installation cannot borrow a matching signed correction");
+      writeFileSync(path, JSON.stringify({ ...expected, installation_sha256: alternate }) + "\n");
+      eq([reopen(), again.read(action, link)], [undefined, "conflict"], "foreign manifest rejected on restart and existing reader");
+      writeFileSync(path, bytes);
       env[setting] = hash("changed");
       eq([again.read(action, link), rehearsalCatalog(pin)], ["conflict", undefined], "the boot pin cannot be switched");
       env[setting] = pin;

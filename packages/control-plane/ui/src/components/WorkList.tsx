@@ -162,6 +162,9 @@ function RequestedGoals({ item, request, valid, learning }: { item?: string; req
           row.agreement && typeof row.agreement.metric === "string" && ["increase", "decrease"].includes(row.agreement.direction) &&
           [row.agreement.baseline, row.agreement.target, row.agreement.window_seconds].every(Number.isFinite) &&
           typeof row.observer_configured === "boolean" &&
+          (row.dependency === undefined || (!learning && row.receiver === undefined && row.observer_configured &&
+            !!row.dependency && Object.keys(row.dependency).sort().join() === "read_only,state" &&
+            row.dependency.read_only === true && ["required", "confirmed", "unconfirmed"].includes(row.dependency.state))) &&
           (row.receiver === undefined || (!!item && (!learning || (!!row.receiver && row.observer_configured &&
               row.outcome_history !== undefined && row.rehearsal_evidence !== undefined)) &&
             (row.receiver === null ? row.phase === "reconcile" && row.rehearsal_delivery === undefined &&
@@ -215,6 +218,12 @@ function RequestedGoals({ item, request, valid, learning }: { item?: string; req
         <p>Accepted {when(row.created_at)}. Status recorded {when(row.updated_at)}.</p>
         <p><strong>Outcome agreement.</strong> {agreement.direction === "increase" ? "Increase" : "Decrease"}{" "}
           <code className="lk-long">{agreement.metric}</code> from {agreement.baseline} to {agreement.target}. Observation window {agreement.window_seconds} seconds.</p>
+        {row.dependency ? <section className="lk-read" aria-label="Independent read-only check">
+          <h3>Independent read-only check</h3>
+          <p>{row.dependency.state === "confirmed" ? "The current independent report was confirmed. This check is separate from the overall outcome."
+            : row.dependency.state === "required" ? "Awaiting a report from a separate read-only service."
+            : "The current independent report could not be confirmed. Ask the Hub owner to review the original request."}</p>
+        </section> : null}
         {row.receiver ? <section aria-label="Original repository scope" className="lk-read">
           <h3>Repositories in the original request</h3>
           <p>Only the first repository can receive changes. The integration check reads the second at its pinned commit.</p>
@@ -226,7 +235,7 @@ function RequestedGoals({ item, request, valid, learning }: { item?: string; req
         </section> : row.receiver === null
           ? <Note tone="warn">The Hub could not confirm both original checkouts and their evidence. Ask the owner to review this request.</Note>
           : <>{item ? <RequestDelivery row={row} /> : null}<RequestOutcome row={row} detail={!!item} /></>}
-        {item ? <RequestedLearningLink row={row} /> : null}
+        {item && !row.dependency ? <RequestedLearningLink row={row} /> : null}
         <div className="lk-line lk-long"><code>{row.request_ref}</code><CopyButton small text={row.request_ref} what="request reference" /></div>
         <div className="lk-line lk-long"><code>{row.item_id}</code><CopyButton small text={row.item_id} what="queue item" /></div>
         <details><summary className="lk-tap">Agreement reference</summary><div className="lk-line lk-long">

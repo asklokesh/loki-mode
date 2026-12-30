@@ -549,6 +549,12 @@ await leg("G8single the owner can review one protected archive behind its exact 
   const learning = await import(join(UI, "src/components/Learning.tsx"));
   has(one(goal, { assignmentOwner: true }), "Review local targets");
   hasNot(one(goal, { assignmentOwner: false }), "Review local targets");
+  const missingReceipt = one({ ...goal, assignment_work: { ...goal.assignment_work,
+    progress: { ...goal.assignment_work.progress, terminal: undefined } } }, { assignmentOwner: true });
+  has(missingReceipt, "The current local rehearsal approval could not be confirmed.");
+  has(missingReceipt, "Review original assignment evidence");
+  has(missingReceipt, "item=" + goal.assignment_work.item_id);
+  hasNot(missingReceipt, "Review local targets");
   hasNot(one(goal, { assignmentOwner: true, one: read({ ...goal, fresh: false }) }), "Review local targets");
   for (const changed of [
     { ...goal.assignment_work, state: "held" },
@@ -1265,6 +1271,7 @@ try {
     // (ended()); an answer is stored at once, but a status that began before it still lists the question (lag); a start opens the goal a moment later (opening).
     let programs: O[] = [], denied = false, lag = false, opening = 0, localGoalConsent: boolean | undefined;
     let operatorIntake = false, operatorReceipt = "remote", singleGoalObserver: O | null | undefined, singleCheckoutReady = true;
+    let dependencyGoalOffer: O | null | undefined;
     let pairedGoalOffer: O | undefined;
     let writerRole: "owner" | "operator" | undefined, rehearsalRead: ((query: URLSearchParams) => unknown) | undefined;
     let assignedWorkRead: ((path: string) => unknown) | undefined;
@@ -1313,7 +1320,8 @@ try {
         return writerRole === "owner" ? json(approvalPlan) : json({ error: "owner only" }, 403);
       if (operatorIntake && p === "/v1/goal-options") return json({ operator: assignedOperator, providers: ["claude"],
         destinations: [{ project: "checkout", repo: "acme/payments", ...(pairedGoalOffer ? { receiver: pairedGoalOffer } :
-          singleCheckoutReady ? { checkout_ready: true, workspace: fixtureWorkspace, ...(singleGoalObserver === undefined ? {} : { observer: singleGoalObserver }) }
+          singleCheckoutReady ? { checkout_ready: true, ...(dependencyGoalOffer === undefined ? { workspace: fixtureWorkspace } : { dependency: dependencyGoalOffer }),
+            ...(singleGoalObserver === undefined ? {} : { observer: singleGoalObserver }) }
             : { checkout_ready: false }) }] });
       if (operatorIntake && p.startsWith("/v1/start-receipts/")) {
         const original = posts.find(entry => entry.path === "/v1/start" && entry.body.local_goal);
@@ -1675,6 +1683,58 @@ try {
           [["agreement", "intake_sha256", "project", "receiver_sha256"], receiver_sha256, "8".repeat(64)],
           "only the exact read-only intake pins accompany the agreement");
       } finally { operatorIntake = false; operatorReceipt = "remote"; pairedGoalOffer = undefined; await close(); }
+    });
+    await leg("G17dependency requires an explicit primary-only review and never falls back to an ordinary goal", async () => {
+      const observer = { observer_sha256: "7".repeat(64), target: "refunds", environment: "preview", max_age_s: 120, min_samples: 4 };
+      const pin = "8".repeat(64), start = posts.length;
+      operatorIntake = true; operatorReceipt = "queued"; programs = []; singleGoalObserver = observer;
+      dependencyGoalOffer = { read_only: true, intake_sha256: pin };
+      const { page, close } = await open("phone", "light", "all", 'button[aria-label="New work"]');
+      try {
+        await page.getByRole("button", { name: "New work" }).click();
+        const dialog = page.locator("dialog[open]");
+        await dialog.getByRole("button", { name: "More options" }).click();
+        await dialog.getByLabel("Assign a measurable goal to a local worker").check();
+        const confirm = dialog.getByLabel("Confirm primary-only work and the independent read-only check");
+        await confirm.waitFor();
+        eq(await dialog.getByText(pin, { exact: true }).count(), 0, "the dependency pin is opaque");
+        eq(await dialog.getByLabel("Request changes across the declared workspace").count(), 0, "the dependency is not a workspace");
+        const submit = dialog.getByRole("button", { name: "Request owner review" });
+        const refresh = dialog.getByRole("button", { name: "Refresh projects" });
+        const provider = async () => {
+          await dialog.locator('[data-testid=select][aria-label="Provider"]').click();
+          await page.locator('.lk-menu [role^=menuitem]:text-is("claude")').click();
+        };
+        await provider();
+        await dialog.locator("textarea").fill("Verify that refunds match the contract");
+        await dialog.getByLabel("Metric ID").fill("refund_errors");
+        await dialog.locator('[data-testid=select][aria-label="Direction"]').click();
+        await page.locator('.lk-menu [role^=menuitem]:text-is("Decrease")').click();
+        await dialog.getByLabel("Baseline").fill("2");
+        await dialog.getByLabel("Target").fill("0");
+        await dialog.getByLabel("Observation window (seconds)").fill("60");
+        ok(await submit.isDisabled(), "primary-only intent requires explicit consent");
+        await confirm.check();
+        dependencyGoalOffer = undefined;
+        await submit.press("Enter");
+        await dialog.getByText("The independent read-only check changed before submission.", { exact: false }).waitFor();
+        eq(posts.length, start, "removing the dependency before submit sends no request");
+        await refresh.press("Enter");
+        await dialog.getByText("The Hub could not confirm the independent read-only check.", { exact: false }).waitFor();
+        ok(await submit.isDisabled(), "refresh cannot silently strip a reviewed dependency");
+        dependencyGoalOffer = { read_only: true, intake_sha256: pin };
+        await refresh.press("Enter");
+        await confirm.waitFor();
+        ok(!(await confirm.isChecked()), "new readback needs fresh consent");
+        await confirm.check(); await provider();
+        const receipt = page.waitForResponse(response => response.url().includes("/v1/start-receipts/"));
+        await submit.press("Enter");
+        await receipt;
+        const sent = posts[start]!.body.local_goal as O;
+        eq([posts.length - start, Object.keys(sent).sort(), sent.dependency_sha256, sent.observer_sha256],
+          [1, ["agreement", "dependency_sha256", "observer_sha256", "project"], pin, observer.observer_sha256],
+          "only the primary agreement and opaque dependency and observer pins are sent");
+      } finally { dependencyGoalOffer = undefined; singleGoalObserver = undefined; operatorIntake = false; operatorReceipt = "remote"; await close(); }
     });
     await leg("G18approval the owner deep link reopens only the original historical approval", async () => {
       const { goal, work } = writerFixture;
@@ -2051,6 +2111,32 @@ try {
         eq([await scope.count(), posts.length], [0, start], "a mismatched receiver cannot reopen, authorize or replay work");
       } finally { requestedRead = undefined; operatorIntake = false; await view.close(); }
     });
+    await leg("G18dependency a requester can refresh an opaque check without seeing peer details or implied recovery", async () => {
+      const { outcome_history: _outcome, rehearsal_evidence: _evidence, ...original } = requesterHistoryFixture(Date.now());
+      let dependency: O = { read_only: true, state: "required" };
+      operatorIntake = true;
+      requestedRead = () => Response.json({ requests: [{ ...original, dependency }], limited: false });
+      const address = "work?" + new URLSearchParams({ requests: "1", item: original.item_id, request: original.request_ref });
+      const { page, close } = await open("phone", "light", address, 'h1:text-is("Original goal request")');
+      try {
+        const check = page.getByRole("region", { name: "Independent read-only check" });
+        const refresh = page.getByRole("button", { name: "Refresh requests" });
+        await check.getByText("Awaiting a report from a separate read-only service.").waitFor();
+        dependency = { read_only: true, state: "confirmed" };
+        await refresh.press("Enter");
+        await check.getByText("The current independent report was confirmed.", { exact: false }).waitFor();
+        eq([await check.getByRole("link").count(), await page.getByRole("link", { name: "Open request evidence in Learning" }).count(),
+          await page.getByText("Local rehearsal timeline", { exact: true }).count()], [0, 0, 0], "a reader report neither reveals the dependency nor proves recovery");
+        dependency = { read_only: true, state: "unconfirmed" };
+        await refresh.press("Enter");
+        await check.getByText("The current independent report could not be confirmed.", { exact: false }).waitFor();
+        dependency = { read_only: true, state: "confirmed", repo: "peer-secret/private" };
+        await refresh.press("Enter");
+        await page.getByText("The Hub could not confirm this request with your current access.", { exact: false }).waitFor();
+        eq([await check.count(), await page.getByText("peer-secret/private", { exact: false }).count()], [0, 0],
+          "reject extra identity fields without retaining the earlier check result");
+      } finally { operatorIntake = false; requestedRead = undefined; await close(); }
+    });
     await leg("G18requests an operator can seek past an empty slice and renew an expired cursor", async () => {
       const latest = requesterHistoryFixture(Date.now());
       const olderId = "2aeadacc-648f-470a-b3aa-5c92da67259d";
@@ -2278,6 +2364,70 @@ try {
         eq([await learning.count(), ownerReads, unrelatedReads], [0, readCount, 0], "ambiguous owner pin holds before any evidence read");
         eq(posts.length, start, "review, cancel and reopen issue no preview, stage or observer write");
       } finally { writerRole = undefined; programs = []; rehearsalRead = undefined; await view.close(); }
+    });
+    await leg("G18reader-request owner can hand off the exact single worker result while rehearsal is held", async () => {
+      const { goal, preview } = singleRehearsalFixture(Date.now());
+      const work = goal.assignment_work, route = `goal/${idOf(goal)}?repo=acme%2Fpayments`, start = posts.length;
+      const request = { schema: "loki.receiver-request/1", enrollment_sha256: "2".repeat(64), receiver_sha256: "3".repeat(64),
+        installation_sha256: "4".repeat(64), reader_scope_action: 5, item: work.item_id, program: preview.program,
+        assignment_sha256: work.assignment_sha256, integrated_head: work.program_head, result_sha256: work.progress.result_sha256,
+        composite_sha256: work.composite_sha256, finished_at: new Date(Date.now() - 60_000).toISOString() };
+      const dependency = { read_only: true, confirmed: false, request };
+      const held = { ...preview, approval: undefined, protected_members: undefined, ready: false, steps: [],
+        held: "Waiting for signed independent evidence.", dependency };
+      let read: O = held;
+      programs = [goal]; writerRole = "owner";
+      rehearsalRead = query => {
+        eq(query.get("assignment"), work.assignment_sha256, "the reader handoff reopens the original assignment");
+        return read;
+      };
+      const { page, close } = await open("phone", "light", route, 'button:text-is("Review local targets")');
+      try {
+        await page.getByRole("button", { name: "Review local targets" }).press("Enter");
+        const report = page.getByRole("region", { name: "Independent read-only report" });
+        const download = report.getByRole("button", { name: "Download report request" });
+        await report.getByText("Rehearsal is held until", { exact: false }).waitFor();
+        const saving = page.waitForEvent("download");
+        await download.press("Enter");
+        const file = await saving, chunks: Buffer[] = [];
+        for await (const chunk of await file.createReadStream()) chunks.push(Buffer.from(chunk));
+        eq([file.suggestedFilename(), JSON.parse(Buffer.concat(chunks).toString("utf8"))], ["loki-receiver-request.json", request],
+          "the handoff contains only the exact portable request pins");
+        eq([await report.getByRole("button", { name: "Copy report request" }).count(),
+          await page.getByRole("button", { name: "Rehearse local preview" }).count()], [1, 0], "a held request has no rehearsal approval");
+        const refresh = page.getByRole("button", { name: "Refresh evidence" });
+        const unavailable = page.getByRole("alert").filter({ hasText: "could not match" });
+        for (const invalid of [
+          { ...held, dependency: { ...dependency, request: { ...request, integrated_head: "f".repeat(40) } } },
+          { ...held, dependency: { ...dependency, request: { ...request, repo: "peer/private" } } },
+          { ...preview, dependency },
+          preview,
+        ]) {
+          read = invalid;
+          await refresh.press("Enter");
+          await unavailable.waitFor();
+          eq(await refresh.evaluate(node => document.activeElement === node), true, "the same keyboard control retains focus through a failed read");
+          eq([await download.count(), await page.getByRole("button", { name: "Rehearse local preview" }).count()], [0, 0],
+            "changed, extra, contradictory or missing evidence cannot reopen this review");
+        }
+        read = { ...preview, dependency: { ...dependency, confirmed: true } };
+        await refresh.press("Enter");
+        await report.getByText("The signed report matched this worker result.", { exact: false }).waitFor();
+        const rehearse = page.getByRole("button", { name: "Rehearse local preview" });
+        await rehearse.waitFor();
+        eq(posts.length, start, "handoff and readback make no changes");
+        const path = `/v1/programs/${preview.program}/rehearse`;
+        says[path] = () => { read = held; return Response.json({ error: "Lost rehearsal reply" }, { status: 503 }); };
+        await rehearse.press("Enter");
+        await page.getByRole("dialog", { name: "Rehearse using the approved local archive?" }).getByRole("button", { name: "Rehearse local preview" }).press("Enter");
+        const check = page.getByRole("button", { name: "Check original receipt" });
+        await check.waitFor();
+        await page.getByRole("alert").filter({ hasText: "This check cannot start a rehearsal." }).waitFor();
+        eq(await rehearse.count(), 0, "an ambiguous rehearsal response removes the write action");
+        await check.press("Enter");
+        await page.getByRole("alert").filter({ hasText: "This check cannot start a rehearsal." }).waitFor();
+        eq(posts.slice(start), [{ path, body: preview.approval }], "checking the original receipt never repeats the rehearsal");
+      } finally { delete says[`/v1/programs/${preview.program}/rehearse`]; programs = []; writerRole = undefined; rehearsalRead = undefined; await close(); }
     });
     await leg("G18writers the owner reopens two-writer rehearsal and settlement evidence without sending a write", async () => {
       const { goal, ready, terminal, recovery } = writerFixture;

@@ -34,7 +34,7 @@ import { recordProgramAnswer } from "../../../../../loki-ts/src/features/blocked
 import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.ts";
 import { captureWorkspaceApproval, delegatedWorkspaceMatches, hubGoalMatches, hubGoalRequest, hubPlanConsent, outcomeId, outcomeInput, planOutcomeState, programKey, programOutcomePresent, programRecordPath, programRunIds, readGoalResume, recordPlanAnswer, type PlanOutcomeState, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import type { HubGoalRequest } from "../../../../../loki-ts/src/plan/record.ts";
-import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
+import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, reviewedDependency, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
 import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedDeliveryAuthority, writerReviewCurrent } from "./start.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { actIds, readShipJournal, shipFile } from "../../../../../loki-ts/src/ship/ledger.ts";
@@ -1565,8 +1565,20 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   const { workspace_approval: roster, workspace_heads: heads } = rec as unknown as ProgramRecord;
   if (single && !paired ? !!(roster || heads) :
       !roster || !heads || roster.revision !== ws!.revision || roster.members.length !== services.length) return;
+  const required = single && !paired ? reviewedDependency(sqlite, item, org, {
+    program, assignment_sha256: pin.assignment_sha256, result_sha256,
+    integrated_head: single.head, composite_sha256: canonical,
+  }) : undefined;
+  if (required === null) return;
+  const dependency = required && { read_only: true, confirmed: required.current(), request: required.request };
   const summary = { program, target, targets, environment, rehearsal: true, ...singleScope,
+    ...(dependency ? { dependency } : {}),
     ...(paired ? { receiver: { receiver_sha256: pin.receiver_sha256, members: roster!.members } } : {}) };
+  if (dependency && !dependency.confirmed) {
+    if (selected !== undefined && !targets.includes(target)) return;
+    return { plan: { ...summary, ready: false, steps: [],
+      held: "Send this request to the independent reader. Refresh after the Hub receives a signed report for this exact output." } };
+  }
   if (!targets.includes(target)) {
     if (selected !== undefined || prior) return;
     return { plan: { ...summary, ready: false, steps: [], held: paired ? "Set up the same local target for both services. The receiver owner must install the unchanged revision separately." :
@@ -1597,7 +1609,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   const grant = { ...pin, composite_sha256: canonical, writer_terminal_sha256, approval_sha256, members };
   let receiver: PairedReceiverRead | undefined;
   const eligible = () => hash(setups(policies())) === configuration &&
-    recordDir(repoId(root), env) === home && !!authority(pin) && (!receiver || receiver.current());
+    recordDir(repoId(root), env) === home && !!authority(pin) && (!receiver || receiver.current()) &&
+    (!required || required.current());
   const inspected = protectedWriterGroup(groups, grant, "inspect", eligible);
   if (!inspected) return;
   const { receipt_sha256: protected_sha256, receipt: { members: protected_members } } = inspected;
@@ -1640,7 +1653,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   let authorized = ownership;
   const current: WriterTerminalAuthority = expected => {
     try {
-      if (!isDeepStrictEqual(expected, pin) || !authorized() ||
+      if (!isDeepStrictEqual(expected, pin) || !authorized() || (required && !required.current()) ||
           (previewSaved && reviewed(preview, previewSaved.start_receipt) !== reviews.preview) ||
           (environment === "staging" && saved && reviewed(operation, saved.start_receipt) !== reviews.staging) ||
           (merged ? merged.receipt_sha256 !== protected_sha256 || !merged.current() : !eligible())) return null;

@@ -1224,6 +1224,170 @@ await leg("Local goal claim binds one accepted operator brief to its worker, gra
     local.close(); a.close();
   }
 });
+type DependencyRequest = import("../../../packages/control-plane/ui/src/api.ts").GoalDependencyRequest;
+async function fixtureReader(dir: string, scope: {
+  org: string; project: string; host: string; repo: string; requester: string; scope_action: number;
+  reader: string; reader_scope_action: number; receiver: string; observer_sha256: string;
+}) {
+  const { createHash, generateKeyPairSync } = await import("node:crypto");
+  const { receiverDigest } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  const { signDeployRecord } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const signing = generateKeyPairSync("ed25519");
+  const public_key = Buffer.from(signing.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  const head = "c".repeat(40), base_ref = "refs/heads/main", installation_sha256 = hash("independent installation");
+  const enrollment = JSON.stringify({ schema: "loki.receiver-enrollment/1", ...scope, head, base_ref, installation_sha256, public_key });
+  const enrollment_sha256 = process.env.LOKI_HUB_RECEIVER_ATTESTATION_SHA256 = hash(enrollment);
+  const receiver_sha256 = receiverDigest(scope.host, scope.receiver, base_ref, head);
+  const pins = { enrollment_sha256, receiver_sha256, installation_sha256, reader_scope_action: scope.reader_scope_action };
+  const proof = (expires: number, request?: DependencyRequest) => {
+    const now = Date.now(), at = (offset: number) => new Date(now + offset).toISOString();
+    const { schema: _, ...subject } = request ?? { schema: undefined, ...pins };
+    const signed = signDeployRecord({ schema: "loki.receiver-attestation/1", phase: request ? "joint" : "peer",
+      ...subject, observed_at: at(request ? 0 : -5000), expires_at: at(expires * 1000), passed: true }, signing.privateKey);
+    if (!signed) throw new Error("Cannot sign the fixture reader report");
+    writeFileSync(join(dir, request ? "joint-" + request.assignment_sha256 + ".json" : "peer.json"),
+      JSON.stringify(signed), { mode: 0o600 });
+  };
+  const privateFields = [scope.receiver, scope.reader, head, public_key, dir];
+  return { enrollment, proof, pins, privateFields };
+}
+await leg("Local goal dependency requires a separate reader and keeps its enrollment private", async () => {
+  const { createHash, generateKeyPairSync } = await import("node:crypto");
+  const { programKey } = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const org = "acme", project = "orders", host = "github.enterprise.test", repo = "acme/api", receiver = "acme/private-stockroom";
+  const requester = "ada", reader = "separate-reader", setting = "LOKI_HUB_RECEIVER_ATTESTATION_SHA256";
+  const env = process.env, saved = ["HOME", "GH_HOST", "LOKI_WORKSPACES", "LOKI_HUB_GOALS", "LOKI_HUB_GOAL_WRITERS",
+    "LOKI_HUB_GOAL_RECEIVER", "LOKI_HUB_GOAL_OBSERVER", setting].map(k => [k, env[k]] as const);
+  const home = join(realpathSync(T), "dependency-home"), dir = join(home, ".loki", "receiver-attestation");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const opts = { dbPath: join(home, "hub.db"), answerDir: join(home, "answers"), token: "own", queue: true,
+    tenancy: true, repoDir: realpathSync(checkout("dependency-primary", "https://" + host + "/" + repo + ".git")) };
+  const a = createApp({ ...opts, loopbackOnly: false }), hub = createApp({ ...opts, loopbackOnly: true }), db = a.db.$client;
+  try {
+    Object.assign(env, { HOME: home, GH_HOST: host, LOKI_WORKSPACES: "0", LOKI_HUB_GOALS: "1", LOKI_HUB_GOAL_WRITERS: "1" });
+    delete env.LOKI_HUB_GOAL_RECEIVER;
+    git(opts.repoDir, "symbolic-ref", "HEAD", "refs/heads/main");
+    git(opts.repoDir, "-c", "user.name=Goal Fixture", "-c", "user.email=goal@example.invalid", "-c", "commit.gpgSign=false",
+      "commit", "-q", "--allow-empty", "-m", "primary only");
+    ten.createOrg(a.db, { id: org });
+    ten.addProjectRepos(a.db, { orgId: org, projectId: project, repos: [repo, receiver, "acme/archive"] });
+    const token = (userId: string, role: string) => {
+      ten.createUser(a.db, { id: userId });
+      ten.setMembership(a.db, { orgId: org, userId, role });
+      return ten.createToken(a.db, { orgId: org, name: userId, userId }).token;
+    };
+    const person = token(requester, "operator"), viewer = token(reader, "viewer"), admin = token("bea", "admin");
+    const worker = ten.createToken(a.db, { orgId: org, name: "first", role: "worker" }).token;
+    const scope = async (user: string, slug: string) => {
+      const grant = await call(a, "PUT", "/v1/org/members/" + user + "/scope", { tok: admin, body: { repos: [slug], teams: [] } });
+      eq(grant.status, 200, "one explicit scoped grant");
+      return db.query("select id from actions where org_id=? and target=? and kind='member.scope' and result='ok' order by id desc limit 1").get(org, user).id;
+    };
+    const scope_action = await scope(requester, repo), reader_scope_action = await scope(reader, receiver);
+    const measuring = generateKeyPairSync("ed25519");
+    const public_key = Buffer.from(measuring.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+    const observer = { public_key, max_age_s: 120, min_samples: 2, target: "orders", environment: "preview" };
+    const observer_sha256 = hash(JSON.stringify(observer));
+    env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo], observer });
+    const { enrollment, proof, pins, privateFields } = await fixtureReader(dir, { org, project, host, repo, requester,
+      scope_action, reader, reader_scope_action, receiver, observer_sha256 });
+    const opaque = (value: unknown) => {
+      const text = JSON.stringify(value);
+      ok([home, opts.repoDir, ...privateFields, observer.public_key, pins.installation_sha256, pins.receiver_sha256,
+        pins.enrollment_sha256].every(privateValue => !text.includes(privateValue)), "no reader coordinates, private evidence or key in replies");
+    };
+    const option = async () => {
+      const r = await call(a, "GET", "/v1/goal-options", { tok: person });
+      eq(r.status, 200, "primary operator can inspect assigned destinations");
+      opaque(r.body);
+      const rows = r.body.destinations as { repo: string; dependency?: { read_only: boolean; intake_sha256: string }; receiver?: unknown; workspace?: unknown }[];
+      ok(rows.every(row => row.repo === repo && !row.receiver && !row.workspace), "no accessible peer or writer roster");
+      const dependency = rows.find(row => row.repo === repo)?.dependency;
+      eq(rows.length, dependency ? 1 : 0, "an unavailable dependency cannot fall back to an ordinary destination");
+      if (dependency) ok(dependency.read_only === true && Object.keys(dependency).length === 2, "the dependency offers only an opaque read-only choice");
+      return dependency?.intake_sha256;
+    };
+    eq(await option(), undefined, "missing configured enrollment cannot offer a dependency");
+    writeFileSync(join(dir, "enrollment.json"), enrollment, { mode: 0o600 });
+    proof(-1);
+    eq(await option(), undefined, "expired peer evidence cannot authorize intake");
+    proof(240);
+    const pin = await option();
+    if (!pin || !/^[a-f0-9]{64}$/.test(pin)) throw new Error("Missing opaque dependency option");
+    const submit = async (suffix: string, dependency_sha256: string | undefined, tok = person) => {
+      const request_id = "ca6520ba-9c23-434a-a4dc-738b4b0ea3a" + suffix, target = "Restore the pending order " + suffix;
+      const agreement = { goal_sha256: programKey(target), request_ref: "req-" + request_id, owner: requester, metric: "order_errors",
+        baseline: 1, direction: "decrease", target: 0, window_seconds: 60 };
+      const r = await call(a, "POST", "/v1/start", { tok, body: { target, repo, provider: "claude", program: true, request_id,
+        local_goal: { project, agreement, observer_sha256, dependency_sha256 } } });
+      opaque(r.body);
+      return r;
+    };
+    eq((await submit("1", pin, viewer)).status, 403, "viewer cannot submit the primary request");
+    for (const invalid of [undefined, hash("stale intake")]) {
+      const r = await submit("1", invalid);
+      eq([r.status, r.body.code], [409, "dependency_changed"], "omitted or stale dependency cannot silently become a single goal");
+    }
+    env.LOKI_HUB_GOAL_RECEIVER = JSON.stringify({ org, project, repo, receiver, base_ref, head });
+    eq(await option(), undefined, "the assigned worker cannot also access a local receiver");
+    delete env.LOKI_HUB_GOAL_RECEIVER;
+    env.LOKI_WORKSPACES = "1";
+    eq(await option(), undefined, "workspace discovery conflicts with an independent receiver");
+    env.LOKI_WORKSPACES = "0";
+    const admit = async (suffix: string) => {
+      const r = await submit(suffix, pin);
+      eq(r.status, 200, "current attestation admits a primary-only request");
+      return r.body.item_id as string;
+    };
+    const first = await admit("1");
+    const operation = (item: string, verb: "lease" | "finish") => hash(JSON.stringify(["loki.local-goal/1", verb, repo, item]));
+    const firstStatus = async (state: "reconcile" | "ready") => {
+      const r = await call(hub, "POST", "/v1/queue/items/" + first + "/goal/status", { tok: worker,
+        body: { repo, lease_operation_id: operation(first, "lease"), finish_operation_id: operation(first, "finish") } });
+      opaque(r.body);
+      eq([r.status, r.body.item_id, r.body.state, r.body.lease_epoch, r.body.lease_token], [200, first, state, 0, undefined],
+        "the worker sees current dependency readiness without claiming the item");
+    };
+    const lease = async (item: string) => {
+      const r = await call(hub, "POST", "/v1/queue/lease", { tok: worker, body: { owner: "local-goal-worker", repo,
+        kinds: ["goal"], goal: { item }, lease_seconds: 120, operation_id: operation(item, "lease") } });
+      opaque(r.body);
+      return r;
+    };
+    proof(-1);
+    await firstStatus("reconcile");
+    const expired = await lease(first);
+    eq([expired.status, expired.body.code, expired.body.lease_token], [409, "goal_stale", undefined],
+      "an expired peer check cannot consume the original lease operation");
+    proof(240);
+    await firstStatus("ready");
+    const active = await lease(first);
+    eq([active.status, (active.body.item as { id: string })?.id, active.body.lease_epoch], [200, first, 1], "primary worker lease");
+    const job = active.body.item as { request: { local_goal: object } };
+    eq(Object.keys(job.request.local_goal).sort(), ["agreement", "invocation", "project"], "work-goal receives a single ordinary assignment");
+    const listed = await call(a, "GET", "/v1/queue/items/" + first, { tok: person });
+    eq(listed.status, 200, "the operator can read primary progress");
+    opaque(listed.body);
+    eq((await call(a, "GET", "/v1/queue/items/" + first, { tok: viewer })).status, 404, "viewer cannot read primary work");
+    const returned = await call(hub, "POST", "/v1/queue/items/" + first + "/release", { tok: worker,
+      body: { lease_token: active.body.lease_token, lease_epoch: 1 } });
+    eq(returned.body.held, true, "end the original lease without a worker dispatch");
+    const next = await admit("2");
+    await scope(reader, "acme/archive");
+    eq(await option(), undefined, "withdrawn reader hides the option");
+    const stale = await lease(next);
+    eq([stale.status, stale.body.code, stale.body.lease_token], [409, "goal_stale", undefined], "revocation fences the next lease");
+    eq(db.query("select state,lease_epoch from queue_items where id=?").get(next), { state: "queued", lease_epoch: 0 },
+      "revocation leaves the original unclaimed request untouched");
+    await scope(reader, receiver);
+    eq(await option(), undefined, "a replacement scope action cannot inherit the original enrollment");
+  } finally {
+    hub.close(); a.close();
+    for (const [k, value] of saved) if (value === undefined) delete env[k]; else env[k] = value;
+  }
+});
 const cli = (a: ReturnType<typeof mk>, dir: string, env: Record<string, string | undefined> = {}) => {
   const outs: string[] = [], errs: string[] = [], calls: string[] = [];
   const fetchImpl = (async (u: string, init: RequestInit) => { calls.push(`${init?.method ?? "GET"} ${new URL(u).pathname}`); return a.app.fetch(new Request(u, { ...init, headers: { ...(init?.headers as Record<string, string>), host: "127.0.0.1" } }), LOOP); }) as unknown as typeof fetch;
@@ -1234,12 +1398,15 @@ const cli = (a: ReturnType<typeof mk>, dir: string, env: Record<string, string |
   });
   return { run, outs, errs, calls };
 };
-for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCase, pairedObserver = false] of [
+for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCase, pairedObserver = false, independent = false] of [
   [false, false, false, false, false], [true, false, false, false, false], [true, true, false, true, false],
   [true, true, false, false, false], [true, true, true, false, false],
   [true, false, false, true, true], [true, false, false, false, true], [false, false, false, false, true],
   [false, false, false, false, true, true],
-] as const) await leg(pairedObserver
+  [false, false, false, false, false, false, true],
+] as const) await leg(independent
+  ? "Local single writer requires an independent signed dependency report through rehearsal and recovery"
+  : pairedObserver
   ? "Local read-only receiver preview retains a signed miss, owner repair and fresh recovery without another dispatch"
   : receiverCase
   ? closePlanning
@@ -1264,7 +1431,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   const { computeReceiptHash, verifyReceipt } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
   const { signReceipt } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-  const invocation = pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
+  const invocation = independent ? "cb3db205-878f-4a80-a797-cce1752b106a" : pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
       ownerSettlement ? "cb3db205-878f-4a80-a797-cce1752b102a" : "cb3db205-878f-4a80-a797-cce1752b103a")
     : rehearsal ? "cb3db205-878f-4a80-a797-cce1752b101a" : writerRoster ? "cb3db205-878f-4a80-a797-cce1752b100a"
     : ownerSettlement ? "945fa304-f971-4ef2-968e-b0ae635ed711" : "b24e4666-6cbc-44cb-b351-43031e9f8d84";
@@ -1284,7 +1451,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
     max_age_s: 120, min_samples: 2, target: "orders", environment: pairedObserver ? "preview" as const : "staging" as const,
   } : undefined;
   const key = programKey(goal), goalPath = "/v1/programs/" + key.slice(0, 16) + "/plan";
-  const fixture = pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
+  const fixture = independent ? "goal-independent-reader" : pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
     : closePlanning ? "goal-close-planning" : rehearsal ? "goal-writer-rehearsal" : writerRoster ? "goal-writer-roster" : ownerSettlement ? "goal-owner-settlement" : "goal-cli-restart";
   const goalHost = singleRehearsal ? "github.enterprise.test:8443" : "github.com";
   const goalOrigin = "https://" + goalHost + "/" + repo + ".git";
@@ -1469,17 +1636,19 @@ fi
   const keyFile = join(T, fixture + "-ed25519.pem");
   writeFileSync(keyFile, signingKey.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
   const saved = { HOME: process.env.HOME, LOKI_HUB_GOALS: process.env.LOKI_HUB_GOALS, LOKI_HUB_GOAL_WRITERS: process.env.LOKI_HUB_GOAL_WRITERS, GH_HOST: process.env.GH_HOST,
+    LOKI_WORKSPACES: process.env.LOKI_WORKSPACES, LOKI_HUB_RECEIVER_ATTESTATION_SHA256: process.env.LOKI_HUB_RECEIVER_ATTESTATION_SHA256,
     LOKI_HUB_GOAL_OBSERVER: process.env.LOKI_HUB_GOAL_OBSERVER, LOKI_HUB_GOAL_RECEIVER: process.env.LOKI_HUB_GOAL_RECEIVER,
     LOKI_RECORD_LOOKUP: process.env.LOKI_RECORD_LOOKUP, LOKI_TRACE_ENDPOINT: process.env.LOKI_TRACE_ENDPOINT,
     LOKI_OTEL_ENDPOINT: process.env.LOKI_OTEL_ENDPOINT, LOKI_TRACE_FILE: process.env.LOKI_TRACE_FILE,
     LOKI_RECEIPT_SIGNING_KEY_FILE: process.env.LOKI_RECEIPT_SIGNING_KEY_FILE,
     LOKI_RECEIPT_SIGNING_KEY: process.env.LOKI_RECEIPT_SIGNING_KEY };
   // Both receiver legs use the same remote identities. Each needs its own signed installation history.
-  if (receiverCase && !closePlanning) {
-    const home = join(T, fixture + "-home");
+  if (independent || (receiverCase && !closePlanning)) {
+    const home = join(realpathSync(T), fixture + "-home");
     mkdirSync(home, { mode: 0o700 });
     process.env.HOME = home;
   }
+  if (independent) process.env.LOKI_WORKSPACES = "0";
   process.env.LOKI_HUB_GOALS = "1";
   delete process.env.LOKI_HUB_GOAL_RECEIVER;
   if (writerRoster || singleRehearsal || receiverCase) {
@@ -1506,7 +1675,7 @@ fi
   let hub = openOwner();
   try {
     ten.createOrg(operatorApp.db, { id: org });
-    ten.addProjectRepos(operatorApp.db, { orgId: org, projectId: project, repos: peerPath ? [repo, peerRepo] : [repo] });
+    ten.addProjectRepos(operatorApp.db, { orgId: org, projectId: project, repos: peerPath || independent ? [repo, peerRepo] : [repo] });
     for (const [userId, role] of [["ada", "operator"], ["bea", "admin"]]) {
       ten.createUser(operatorApp.db, { id: userId });
       ten.setMembership(operatorApp.db, { orgId: org, userId, role });
@@ -1529,6 +1698,24 @@ fi
     const intake = { target: goal, repo, provider: "claude", model: "sonnet", request_id: invocation, program: true, local_goal: local };
     const submit = (body = intake, tok = person) => call(operatorApp, "POST", "/v1/start", { tok, body });
     await scope([repo]);
+    const reader = "separate-reader";
+    let attestor: Awaited<ReturnType<typeof fixtureReader>> | undefined;
+    if (independent) {
+      if (!singleObserverPin || peerPath) throw new Error("Expected only the primary checkout and its observer");
+      ten.createUser(operatorApp.db, { id: reader });
+      ten.setMembership(operatorApp.db, { orgId: org, userId: reader, role: "viewer" });
+      const granted = await call(operatorApp, "PUT", "/v1/org/members/" + reader + "/scope",
+        { tok: admin, body: { repos: [peerRepo], teams: [] } });
+      eq(granted.status, 200, "the independent viewer sees only the peer");
+      const grant = (user: string) => operatorApp.db.$client.query(
+        "select id from actions where org_id=? and target=? and kind='member.scope' and result='ok' order by id desc limit 1").get(org, user).id;
+      const dir = join(process.env.HOME!, ".loki", "receiver-attestation");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      attestor = await fixtureReader(dir, { org, project, host: goalHost, repo, requester: "ada", scope_action: grant("ada"),
+        reader, reader_scope_action: grant(reader), receiver: peerRepo, observer_sha256: singleObserverPin });
+      writeFileSync(join(dir, "enrollment.json"), attestor.enrollment, { mode: 0o600 });
+      attestor.proof(240);
+    }
     const options = async () => {
       const read = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
       eq(read.status, 200, "operator reads own intake choices");
@@ -1654,7 +1841,13 @@ fi
     if (singleRehearsal) {
       ok(singleObserverPin && observer && observerPublic, "single destination has its own configured observer");
       const read = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
-      eq([read.status, read.body.operator, read.body.destinations], [200, "ada", [{ project, repo, checkout_ready: true, observer: observerPublic }]],
+      const dependency = independent ? read.body.destinations[0]?.dependency : undefined;
+      if (independent) {
+        if (!dependency?.read_only || !/^[0-9a-f]{64}$/.test(dependency.intake_sha256)) throw new Error("Missing independent check");
+        Object.assign(local, { dependency_sha256: dependency.intake_sha256 });
+      }
+      eq([read.status, read.body.operator, read.body.destinations], [200, "ada", [{ project, repo, checkout_ready: true, observer: observerPublic,
+        ...(independent ? { dependency: { read_only: true, intake_sha256: dependency.intake_sha256 } } : {}) }]],
         "one exact repository is offered without workspace expansion");
       ok(!JSON.stringify(read.body).includes(observer!.public_key), "requester cannot read the configured observer key");
       eq((await submit(intake, "own")).status, 403, "owner cannot originate the operator request");
@@ -1668,9 +1861,9 @@ fi
       process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo, peerRepo], observer });
       try {
         const changed = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
-        eq(changed.body.destinations, [{ repo, project, checkout_ready: true, observer: null }],
+        eq(changed.body.destinations, independent ? [] : [{ repo, project, checkout_ready: true, observer: null }],
           "a multi-repository policy withholds the single-repository measurement offer");
-        eq((await submit()).body.code, "observer_changed", "cannot take one member of a multi-repository policy");
+        eq((await submit()).body.code, independent ? "dependency_changed" : "observer_changed", "cannot take one member of a multi-repository policy");
       } finally { process.env.LOKI_HUB_GOAL_OBSERVER = fixedObserver; }
       eq(operatorApp.db.$client.query("select id from queue_items where kind='goal'").all(), [],
         "denied single requests reserved no queue items");
@@ -4011,7 +4204,7 @@ fi
     const pin = JSON.parse(kept.start_receipt);
     ok(/^[a-f0-9]{64}$/.test(pin.checkout_identity_sha256) && !kept.start_receipt.includes(d),
       "physical identity is retained only as a digest in the private lease lookup");
-    const alternate = createApp({ ...opts, repoDir: realpathSync(checkout("terminal-same-origin", goalOrigin)), loopbackOnly: true });
+    const alternate = createApp({ ...opts, repoDir: realpathSync(checkout(fixture + "-terminal-same-origin", goalOrigin)), loopbackOnly: true });
     try {
       const changed = await call(alternate, "POST", status, { tok: worker, body: operations });
       eq([changed.body.state, changed.body.output], ["reconcile", undefined], "another checkout cannot confirm committed output");
@@ -4019,7 +4212,7 @@ fi
         "the original completion request cannot be replayed on another checkout");
       eq(snapshot(), terminal, "alternate checkout readback and finish do not change terminal receipt");
     } finally { alternate.close(); }
-    await withCheckoutReplacement(d, "goal-replacement-terminal", async () => {
+    await withCheckoutReplacement(d, fixture + "-replacement-terminal", async () => {
       eq((await readHistory()).status, 404, "a replacement checkout cannot inherit owner approval history");
       eq(await exactFinish(), undefined, "another physical checkout cannot inherit the completed assignment");
       const changed = await call(hub, "POST", status, { tok: worker, body: operations });
@@ -4221,6 +4414,41 @@ fi
           environments: environmentNames, health_path: "/health",
           url: Object.fromEntries(environmentNames.map(environment => [environment, `${origin}/${environment}`])),
         }] } }));
+        let joint: DependencyRequest | undefined;
+        const checkReader = async (confirmed: boolean, environment: Stage) => {
+          if (!attestor || !joint) throw new Error("Independent reader approval missing");
+          const owner = await plan(environment);
+          eq([owner.status, owner.body.dependency], [200, { read_only: true, confirmed, request: joint }],
+            "owner reopens the exact request against the current independent check");
+          if (!confirmed) eq([owner.body.ready, owner.body.steps, owner.body.approval, owner.body.receipt],
+            [false, [], undefined, undefined], "unconfirmed dependency withholds the stage and its authority");
+          const requested = await readRequest();
+          eq([requested.status, publicRow(requested)?.dependency],
+            [200, { read_only: true, state: confirmed ? "confirmed" : "unconfirmed" }],
+            "requester can see confirmation without the independent enrollment");
+          const privateValues = [...attestor.privateFields, observer.public_key, d];
+          ok(privateValues.every(s => !JSON.stringify(owner.body).includes(s)), "owner request omits reader names, paths and keys");
+          ok([...privateValues, ...Object.values(attestor.pins).filter((v): v is string => typeof v === "string"),
+            "reader_scope_action", assignment_sha256].every(s => !JSON.stringify(requested.body).includes(s)),
+            "operator status omits owner and reader pins");
+        };
+        if (attestor) {
+          const statement = readFileSync(join(d, ".loki", "milestones", program + ".composite", "composite.json"), "utf8");
+          eq(digest(statement), output.composite_sha256, "reader request derives from the same original signed worker file");
+          joint = { schema: "loki.receiver-request/1", ...attestor.pins, item, program, assignment_sha256,
+            integrated_head: output.integrated_head, result_sha256: digest(row.result),
+            composite_sha256: JSON.parse(statement).composite_sha256, finished_at: row.finished_at };
+          eq(held.body.dependency, { read_only: true, confirmed: false, request: joint },
+            "the completed primary releases only an exact independent check request");
+          await checkReader(false, "preview");
+          const pause = Date.parse(row.finished_at) - Date.now() + 1;
+          if (pause > 0) await Bun.sleep(pause);
+          attestor.proof(240, { ...joint, integrated_head: primaryHead });
+          await checkReader(false, "preview");
+          eq([snapshot(), dispatches, finishCalls], [terminal, 1, 1], "missing and wrong-head reports do not replay or authorize work");
+          attestor.proof(240, joint);
+          await checkReader(true, "preview");
+        }
         const early = await plan("staging");
         eq([early.status, early.body.ready, early.body.approval], [200, false, undefined], "staging cannot bypass the original preview");
         eq((await plan("preview", person)).status, 403, "requester cannot review owner targets");
@@ -4253,6 +4481,17 @@ fi
           eq((await plan(environment)).body.approval, approval, "a restarted owner reopens exactly the same stage approval");
           eq((await effect("/rehearse", { ...approval, single_sha256: digest("different single scope") })).status, 409,
             "changed single scope cannot act on the original stage");
+          if (attestor && joint) {
+            const before = snapshot();
+            attestor.proof(240, { ...joint, result_sha256: digest("another finish") });
+            await checkReader(false, environment);
+            eq((await effect("/rehearse", approval)).status, 409, "withdrawn evidence invalidates even a reviewed stage approval");
+            eq([snapshot(), !!readInstalledWriterArchive(recordDir, target, environment), dispatches, finishCalls],
+              [before, false, 1, 1], "unconfirmed approval installs nothing and creates no worker or delivery action");
+            attestor.proof(240, joint);
+            await checkReader(true, environment);
+            eq((await plan(environment)).body.approval, approval, "fresh proof restores only the originally reviewed approval");
+          }
           const moved = await effect("/rehearse", approval);
           eq(moved.status, 200, "owner rehearse " + environment);
           ok(moved.body.rehearsed === true && moved.body.program === program && typeof moved.body.move_id === "string", "stage returns its own receipt");
@@ -4500,6 +4739,19 @@ fi
             writeFileSync(correction, "302\n");
           }
           eq((await plan("staging")).body.regression_example, kept, "the isolated history control restores the original example");
+          if (attestor) {
+            await checkReader(true, "staging");
+            const undoReader = queueProbe(db);
+            try {
+              eq(db.query("delete from member_scopes where org_id=? and user_id=? and subject=?")
+                .run(org, reader, peerRepo).changes, 1, "withdraw only the original reader grant in the synthetic store");
+              const revoked = await plan("staging");
+              eq([revoked.status, revoked.body.receipt, revoked.body.observation, revoked.body.dependency,
+                (await call(hub, "GET", original, { tok: person })).status, (await effect(pathForExample, consent)).status],
+                [409, undefined, undefined, undefined, 404, 409], "a current signature cannot override reader revocation");
+            } finally { undoReader(); }
+            eq([dispatches, finishCalls], [1, 1], "reader checks never redispatch the worker");
+          }
           ten.revokeToken(hub.db, { ref: enrollment.id, orgId: org });
           const deniedWorker = await call(hub, "GET", path, { tok: worker });
           eq([deniedWorker.status, deniedWorker.body.goal_assignment_progress], [401, undefined], "retired credential cannot read the owner receipt");
@@ -4512,8 +4764,11 @@ fi
         } finally { reopenedOperator.close(); }
         eq([headOf(d), readGit(d, "rev-parse", "refs/heads/loki/prog-" + program)], [primaryHead, output.integrated_head],
           "rehearsal leaves the original base unchanged and the approved commit on its private program branch");
-        if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") out.push("SINGLE_REHEARSAL " + JSON.stringify({
-          schema: "loki.fixture.single-rehearsal/1", scope: "offline_fixture", item_id: item, request_ref: requestRef,
+        if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") out.push((independent ? "DEPENDENCY_REHEARSAL " : "SINGLE_REHEARSAL ") + JSON.stringify({
+          schema: independent ? "loki.fixture.dependency-rehearsal/1" : "loki.fixture.single-rehearsal/1",
+          ...(independent ? { dependency: { request_sha256: digest(JSON.stringify(joint)), missing_held: true,
+            wrong_head_held: true, renewed_stages: stages.length, revoked_held: true } } : {}),
+          scope: "offline_fixture", item_id: item, request_ref: requestRef,
           repo, host: goalHost, program, base: primaryHead, head: output.integrated_head, assignment_sha256, expectation_sha256: outcome_id,
           terminal_result_sha256: digest(row.result), protected_sha256: protectedDigest, stages,
           installation_sha256: due.installation_sha256, boundary_sha256: due.boundary_sha256,

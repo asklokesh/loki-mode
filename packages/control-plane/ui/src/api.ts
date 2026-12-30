@@ -872,6 +872,7 @@ export interface RequestedGoal {
   item_id: string; request_ref: string; repo: string; project: string; title: string;
   repo_key?: string;
   receiver?: GoalReceiverOffer | null;
+  dependency?: { read_only: true; state: "required" | "confirmed" | "unconfirmed" };
   created_at: string; updated_at: string;
   phase: "queued" | "claimed" | "accepted" | "planning" | "approved" | "resuming" | "executing" | "committed" | "settled" | "reconcile" | "cancelled";
   agreement: { metric: string; baseline: number; direction: "increase" | "decrease"; target: number; window_seconds: number };
@@ -1503,6 +1504,12 @@ export type GoalLocalCorrection = {
 };
 export type GoalCorrectionEffect = { hold: string; action_sha256: string } &
   ({ state: "awaiting_effect" } | { state: "applied"; record: string; observed_at: string });
+export interface GoalDependencyRequest {
+  schema: "loki.receiver-request/1";
+  enrollment_sha256: string; receiver_sha256: string; installation_sha256: string; reader_scope_action: number;
+  item: string; program: string; assignment_sha256: string; integrated_head: string;
+  result_sha256: string; composite_sha256: string; finished_at: string;
+}
 export interface GoalRehearsalPlan {
   program: string; target: string; targets: string[]; environment: GoalRehearsalStage;
   rehearsal: true; ready: boolean; held: string | null;
@@ -1514,6 +1521,7 @@ export interface GoalRehearsalPlan {
     start_sha: string; head: string; tree: string; archive_sha256: string }[];
   writer_evidence?: { repo: string; item_id: string; result_sha256: string; scope_kind?: "single_repository" | "paired_receiver"; single_sha256?: string; receiver_sha256?: string };
   regression_example?: GoalRegressionExample;
+  dependency?: { read_only: true; confirmed: boolean; request: GoalDependencyRequest };
   observation?: {
     boundary_sha256: string; goal_sha256: string; expectation_sha256: string; observer_sha256: string;
     release_sha256: string; installation_sha256: string; deployed_at: string; next_generation: number;

@@ -5,6 +5,20 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.121.0 - Recover interrupted work and review the exact deployment
+
+### Hub and assigned work
+
+- Follow an issue to its original run. Review who owns a request and which evidence is missing before deciding how to resume.
+- Review the serving checkout at intake. For an independently checked dependency, the owner can enroll a separate reader and download a request for the exact completed output. The worker changes only the primary repository.
+- Use the optional local rehearsal catalog to restore a missing release manifest. The Hub distinguishes a recorded correction from a fresh measurement of the business outcome.
+
+### Delivery and recovery
+
+- Supply `--expected-deploy` with the reviewed deployment ID when accepting or rolling back a deployment. GitOps now distinguishes a pushed configuration from a controller observation of the running image.
+- Inspect interrupted local SQLite reversals with `loki deploy reconcile-data`. Unconfirmed changes remain held for review. Reconciliation does not repeat the write.
+- Back up the Hub database before upgrading. The new local options require explicit configuration. Full regression and enterprise qualification remain pending. This release does not enable production automation.
+
 ## v13.120.0 - Follow an assigned goal from request to recovery
 
 ### Hub and onboarding

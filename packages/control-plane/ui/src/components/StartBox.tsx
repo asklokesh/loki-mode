@@ -75,8 +75,10 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
 type GoalObserver = { observer_sha256: string; target: string; environment: "preview" | "staging"; max_age_s: number; min_samples: number };
 type GoalIntake = GoalWorkspaceOffer & { intake_sha256: string; observer?: GoalObserver };
 type ReceiverIntake = GoalReceiverOffer & { intake_sha256: string; observer?: GoalObserver };
+type DependencyIntake = { read_only: true; intake_sha256: string };
 type GoalOptions = { operator: string; providers: string[];
-  destinations: { repo: string; project: string; checkout_ready?: boolean; workspace?: GoalIntake; receiver?: ReceiverIntake; observer?: GoalObserver | null }[] };
+  destinations: { repo: string; project: string; checkout_ready?: boolean; workspace?: GoalIntake; receiver?: ReceiverIntake;
+    observer?: GoalObserver | null; dependency?: DependencyIntake | null }[] };
 const goalDigest = (value: unknown): value is string => typeof value === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(value);
 function intakeObserver(o: GoalObserver | null | undefined): GoalObserver | null | undefined {
   if (o === undefined) return;
@@ -99,7 +101,7 @@ function intakeCurrent(w: GoalIntake | undefined, repo: string): w is GoalIntake
   return !!w && writerWorkspace(w, repo) && goalDigest(w.intake_sha256) && intakeObserver(w.observer) !== null;
 }
 function receiverIntake(destination: GoalOptions["destinations"][number] | undefined): ReceiverIntake | undefined {
-  if (!destination || destination.checkout_ready === false) return;
+  if (!destination || destination.checkout_ready === false || destination.dependency !== undefined) return;
   const receiver = destination.receiver;
   return receiver && destination.workspace === undefined && destination.observer === undefined &&
     Object.keys(receiver).length === (receiver.observer === undefined ? 3 : 4) &&
@@ -109,6 +111,13 @@ function receiverIntake(destination: GoalOptions["destinations"][number] | undef
 const receiverReview = (r: ReceiverIntake) => JSON.stringify([r.receiver_sha256, r.intake_sha256, observerReview(r.observer),
   r.members.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha])]);
 const destinationKey = (value: GoalOptions["destinations"][number]) => JSON.stringify([value.project,value.repo]);
+function dependencyIntake(destination: GoalOptions["destinations"][number] | undefined) {
+  const check = destination?.dependency, observer = intakeObserver(destination?.observer);
+  if (!check || !observer || Object.keys(check).sort().join() !== "intake_sha256,read_only" || check.read_only !== true ||
+      !goalDigest(check.intake_sha256) || destination?.checkout_ready !== true ||
+      destination.receiver !== undefined || destination.workspace !== undefined) return;
+  return { check, observer, review: JSON.stringify([destinationKey(destination), check.intake_sha256, observerReview(observer)]) };
+}
 const readStartCaps = async (): Promise<WorkCaps | null> => {
   const { caps } = await get<{ caps?: WorkCaps }>("/v1/work?state=running&limit=1", { fresh: true });
   return caps && typeof caps.act === "boolean" && typeof caps.queue === "boolean" &&
@@ -272,6 +281,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [destination, setDestination] = useState(""), [agent, setAgent] = useState("");
   const [workspacePick, setWorkspacePick] = useState<string>();
   const [receiverPick, setReceiverPick] = useState<string>();
+  const [dependencyPick, setDependencyPick] = useState<string>();
+  const seenDependencies = useRef<{ scope: string; destinations: Set<string> } | undefined>(undefined);
   const [metric, setMetric] = useState(blankSuccess);
   const [goal, setGoal] = useState(false); // --program: a long goal, worked on in parts
   const [onRunners, setOnRunners] = useState(false); // --hub: each part of a long goal runs on a runner
@@ -296,7 +307,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const capTurn = useRef(0);
   const canAssign = !chips && capRead === "ready" && caps?.assigned_goals === true;
   useEffect(() => {
-    setGoalOptions(null); setGoalFailed(false); setDestination(""); setAgent(""); setWorkspacePick(undefined); setReceiverPick(undefined);
+    setGoalOptions(null); setGoalFailed(false); setDestination(""); setAgent(""); setWorkspacePick(undefined); setReceiverPick(undefined); setDependencyPick(undefined);
     if (!assigned || !canAssign || !scope) return;
     let active = true;
     const token = authToken(), hub = base();
@@ -305,6 +316,9 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       if (!current()) return;
       if (!options?.operator || !Array.isArray(options.destinations) || !Array.isArray(options.providers))
         throw new Error("Incomplete project list");
+      const key = JSON.stringify([scope, options.operator]);
+      if (seenDependencies.current?.scope !== key) seenDependencies.current = { scope: key, destinations: new Set() };
+      for (const entry of options.destinations) if (entry.dependency !== undefined) seenDependencies.current.destinations.add(destinationKey(entry));
       setGoalOptions(options);
       const matching = options.destinations.filter(d => d.repo === defaultRepo);
       const initial = matching.length === 1 ? matching[0] : options.destinations.length === 1 ? options.destinations[0] : null;
@@ -314,16 +328,20 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   }, [assigned,canAssign,scope,goalRetry,defaultRepo]);
   const destinations = goalOptions?.destinations.filter(d => destinationKey(d) === destination);
   const selected = destinations?.length === 1 ? destinations[0] : undefined;
-  const receiver = receiverIntake(selected);
+  const dependency = dependencyIntake(selected);
+  const hadDependency = selected && (selected.dependency !== undefined || (seenDependencies.current?.scope === JSON.stringify([scope, goalOptions?.operator]) &&
+    seenDependencies.current.destinations.has(destination)));
+  const receiver = !hadDependency ? receiverIntake(selected) : undefined;
   const receiverChoice = receiver && receiverReview(receiver) === receiverPick ? receiver : undefined;
-  const workspace = selected?.checkout_ready === true && selected.receiver === undefined &&
+  const dependencyChoice = dependency && dependency.review === dependencyPick ? dependency : undefined;
+  const workspace = !hadDependency && selected?.checkout_ready === true && selected.receiver === undefined &&
     intakeCurrent(selected.workspace, selected.repo) ? selected.workspace : undefined;
   const writerChoice = workspacePick && workspace?.intake_sha256 === workspacePick ? workspace : undefined;
   const singleObserver = intakeObserver(selected?.observer);
   const checkoutHeld = selected && (selected.checkout_ready === false ||
     (selected.receiver === undefined && selected.checkout_ready !== true));
   const assignmentDraft = JSON.stringify([assigned, canAssign, scope, goalOptions?.operator, destination, agent, text.trim(), metric,
-    selected?.checkout_ready, receiverChoice ? receiverReview(receiverChoice) : null,
+    selected?.checkout_ready, !!hadDependency, dependency?.review, dependencyChoice?.review, receiverChoice ? receiverReview(receiverChoice) : null,
     writerChoice ? [writerChoice.workspace_sha256, writerChoice.intake_sha256, observerReview(writerChoice.observer)] : observerReview(singleObserver), goalFailed]);
   const latestAssignment = useRef(assignmentDraft);
   useLayoutEffect(() => { latestAssignment.current = assignmentDraft; }, [assignmentDraft]);
@@ -424,6 +442,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     : checkoutHeld ? selected.checkout_ready === false
       ? "This Hub is not serving the matching checkout. Ask the Hub owner to open this repository, then refresh projects."
       : "This Hub did not confirm checkout readiness. Ask the Hub owner to check the checkout and Hub version, then refresh projects."
+    : hadDependency && !dependency ? "The Hub could not confirm the independent read-only check. Ask the owner to review it, then refresh projects."
+    : dependency && !dependencyChoice ? "Confirm that this request changes only the primary repository and requires the independent read-only check."
     : selected.receiver !== undefined && !receiver ? "The Hub could not confirm the read-only peer. Refresh projects before assigning this goal."
     : receiver && !receiverChoice ? "Review and confirm the writable repository and read-only peer before submitting."
     : workspacePick && !writerChoice ? "The declared workspace changed. Refresh the project list and review it again."
@@ -603,7 +623,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
           target: text.trim(), repo: selected.repo, provider: agent, request_id: id, program: true,
           local_goal: { project: selected.project, agreement, ...(receiverChoice ?
             { receiver_sha256: receiverChoice.receiver_sha256, intake_sha256: receiverChoice.intake_sha256 } : writerChoice ?
-            { workspace_sha256: writerChoice.workspace_sha256, intake_sha256: writerChoice.intake_sha256 } :
+            { workspace_sha256: writerChoice.workspace_sha256, intake_sha256: writerChoice.intake_sha256 } : dependencyChoice ?
+            { dependency_sha256: dependencyChoice.check.intake_sha256, observer_sha256: dependencyChoice.observer.observer_sha256 } :
             singleObserver ? { observer_sha256: singleObserver.observer_sha256 } : {}) },
         }, AbortSignal.timeout(60_000));
         if (!mounted.current || token !== authToken() || hub !== base()) return;
@@ -639,7 +660,13 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       const next = matches.length === 1 ? matches[0] : undefined;
       const nextWorkspace = next?.workspace;
       const nextReceiver = receiverIntake(next);
-      const unchanged = receiverChoice ? !!nextReceiver && receiverReview(nextReceiver) === receiverReview(receiverChoice) :
+      const nextDependency = dependencyIntake(next);
+      if (next?.dependency !== undefined && mounted.current && token === authToken() && hub === base() &&
+          seenDependencies.current?.scope === JSON.stringify([scope, fresh.operator]))
+        seenDependencies.current.destinations.add(destinationKey(next));
+      const unchanged = dependencyChoice ? nextDependency?.review === dependencyChoice.review :
+        next?.dependency !== undefined || hadDependency ? false :
+        receiverChoice ? !!nextReceiver && receiverReview(nextReceiver) === receiverReview(receiverChoice) :
         next?.receiver !== undefined || next?.checkout_ready !== true ? false : writerChoice ? !!next && intakeCurrent(nextWorkspace, next.repo) &&
         nextWorkspace.workspace_sha256 === writerChoice.workspace_sha256 && nextWorkspace.intake_sha256 === writerChoice.intake_sha256 &&
         observerReview(nextWorkspace.observer) === observerReview(writerChoice.observer) :
@@ -647,7 +674,9 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       if (!next || fresh?.operator !== goalOptions?.operator || !Array.isArray(fresh?.providers) || !fresh.providers.includes(agent) ||
           !unchanged || latestAssignment.current !== assignmentDraft) {
         if (mounted.current && token === authToken() && hub === base()) setGoalFailed(true);
-        throw new Error(next?.checkout_ready === false && !receiverChoice
+        throw new Error((dependencyChoice || next?.dependency !== undefined) && !unchanged
+          ? "The independent read-only check changed before submission. Refresh projects and review the request again."
+          : next?.checkout_ready === false && !receiverChoice
           ? "The Hub checkout changed before submission. Ask the Hub owner to open the matching checkout, then refresh projects."
           : "The operator, project, workspace or observer changed. Refresh projects and review the request again.");
       }
@@ -756,10 +785,17 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         <legend>Success agreement</legend>
         {goalOptions && canAssign ? <>
           <Field label="Project and repository">{f => <Select id={f.id} label="Project and repository" value={destination || null}
-            onChange={value => { setDestination(value); setWorkspacePick(undefined); setReceiverPick(undefined); }} options={goalOptions.destinations.map(d => ({
+            onChange={value => { setDestination(value); setWorkspacePick(undefined); setReceiverPick(undefined); setDependencyPick(undefined); }} options={goalOptions.destinations.map(d => ({
               value: destinationKey(d), label: d.project + " / " + d.repo + (d.checkout_ready === false ? " (checkout unavailable)" :
                 d.receiver !== undefined || d.checkout_ready === true ? "" : " (checkout unconfirmed)"),
             }))} />}</Field>
+          {dependency ? <section className="lk-sect" aria-label="Independent read-only check">
+            <h3>Independent read-only check</h3>
+            <p>Only the primary repository can change. A separate service supplies its own read-only report. This request does not confirm that report or the overall result.</p>
+            <Checkbox label="Confirm primary-only work and the independent read-only check" checked={!!dependencyChoice}
+              onChange={value => setDependencyPick(value ? dependency.review : undefined)} />
+          </section> : null}
+          {dependency && !goalFailed ? <GoalObserverFacts observer={dependency.observer} /> : null}
           {receiver ? <>
             <p className="lk-help">Only the writable repository can change. The peer stays at its reviewed commit. The owner reviews each local rehearsal separately.</p>
             <ReceiverRepositories members={receiver.members} />
@@ -783,7 +819,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
                 : <p className="lk-help">No observer is configured. Local delivery can be rehearsed. The business result will remain unmeasured.</p>}
             </> : null}
           </div> : selected?.workspace !== undefined ? <p className="lk-help">The Hub could not confirm the declared workspace.</p> : null}
-          {selected && !checkoutHeld && selected.receiver === undefined && !writerChoice && !workspacePick && !goalFailed ? singleObserver ?
+          {selected && !checkoutHeld && !hadDependency && selected.receiver === undefined && !writerChoice && !workspacePick && !goalFailed ? singleObserver ?
             <GoalObserverFacts observer={singleObserver} /> : singleObserver === undefined ?
               <p className="lk-help">Only local rehearsal is available for this repository. The business outcome will remain unmeasured.</p> : null : null}
           <Field label="Provider" help="The worker checks availability and policy before building.">{f => <Select id={f.id} label="Provider" value={agent || null}
@@ -792,7 +828,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
           <GoalMetricFields draft={metric} put={(key,value) => setMetric(d => ({ ...d,[key]: value }))} />
         </> : null}
         {requirement ? <p role="status" className="lk-note">{requirement}</p> : null}
-        {goalFailed || checkoutHeld || goalOptions?.destinations.length === 0 || (selected && (selected.receiver !== undefined ? !receiver : !writerChoice && singleObserver === null)) ?
+        {goalFailed || checkoutHeld || (hadDependency && !dependency) || goalOptions?.destinations.length === 0 ||
+          (selected && (selected.receiver !== undefined ? !receiver : !writerChoice && singleObserver === null)) ?
           <Button small onClick={() => setGoalRetry(v => v+1)}>Refresh projects</Button> : null}
       </fieldset> : <>
       <div className="lk-sect">

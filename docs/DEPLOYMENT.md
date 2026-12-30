@@ -912,9 +912,14 @@ manifest after the Hub confirms the correction.
 After the owner confirms the local correction in Goals, the Hub can create
 the missing `release.json` from the protected writer heads, trees and
 archive digests. The manifest binds the correction action to the original
-move. Use **Check
-correction status** if the result is uncertain. Reopen the same enrollment
-and retain its catalog and receipt data. Give the observer a separate copy of
+move. Use **Check correction status** if the result is uncertain. Restart
+with the same enrollment and the original catalog and installation
+directories. If the Hub stopped immediately after publishing, the final
+file may still share its inode with the private staging name derived from
+its exact bytes. The Hub can confirm that pair without writing or removing
+anything. A staging file alone, an unrelated link or a copied manifest from
+another installation cannot establish the effect. Leave conflicting files
+in place for owner review. Give the observer a separate copy of
 the observer request and policy-approved read access to the local artifact.
 Ask them to check the exact manifest and start a fresh signed window after
 the confirmed effect. The catalog records a local rehearsal. It grants no
@@ -922,6 +927,82 @@ authority to publish an artifact, activate another installation or change an
 application service.
 
 These are local rehearsal controls. A healthy preview, successful staging receipt or signed local observation is evidence for that fixture or local installation only. It establishes no production result. This workflow can advance isolated local refs. It cannot create a remote pull request, merge a protected branch on a host or deploy to production.
+
+#### Verify a read-only receiver without a peer checkout
+
+Use this optional mode for a single primary checkout on a trusted private
+Hub. The receiver's reader checks its own installation independently. The
+Hub reads two kinds of signed evidence. It runs no receiver command and
+does not change the receiver. Files owned by the Hub user provide no
+isolation from code running as that same operating system user. Keep the
+reader's signing key off the Hub.
+
+1. Confirm that the existing operator is scoped only to the primary
+   repository and a different viewer is scoped only to the receiver. Use
+   the same organization, project, host and eligible worker region. Have
+   the Hub owner check the current successful `member.scope` audit IDs for
+   those two grants. This setup grants no additional access.
+2. Use the existing single-repository `LOKI_HUB_GOAL_OBSERVER` policy with
+   `repositories` set to the primary alone. Keep its public key distinct
+   from the reader's. On the private loopback Hub, enable tenancy and the
+   control queue, set `LOKI_HUB_GOALS=1`, `LOKI_HUB_GOAL_WRITERS=1` and
+   `LOKI_WORKSPACES=0`, and leave `LOKI_HUB_GOAL_RECEIVER` unset.
+   The writer setting enables local delivery review of the primary.
+   The receiver remains outside the checkout and writer roster.
+3. On the Hub host, the owner supplies the existing canonical directory
+   `~/.loki/receiver-attestation/` with mode `0700`. All three kinds of
+   files below must be regular, unlinked to other names, owned by the Hub
+   user, mode `0600`, UTF-8 JSON, at most 8192 bytes each. Use no symlinks,
+   duplicate keys or extra fields. Set `LOKI_HUB_RECEIVER_ATTESTATION_SHA256`
+   in the Hub launch configuration to the lowercase SHA-256 of the exact
+   `enrollment.json` bytes, including any final newline.
+
+The owner prepares `enrollment.json` with these exact fields.
+
+| Field | Value |
+| --- | --- |
+| `schema` | `loki.receiver-enrollment/1` |
+| `org`, `project`, `host` | Original organization and project IDs and lowercase HTTPS authority, including any nondefault port |
+| `repo`, `receiver` | Distinct lowercase `owner/name` slugs for the primary and receiver |
+| `requester`, `scope_action` | Operator user ID and its numeric scope audit ID |
+| `reader`, `reader_scope_action` | Viewer user ID and its own numeric scope audit ID |
+| `base_ref`, `head`, `installation_sha256` | Full receiver branch such as `refs/heads/main`, its 40-character commit and the reader's original installation digest |
+| `public_key`, `observer_sha256` | Reader's raw Ed25519 public key in 64 lowercase hex characters and the Hub's digest of the agreed observer policy |
+
+The independent reader signs both reports using the existing
+[`signDeployRecord` format](../loki-ts/src/util/receipt_signer.ts). The
+Ed25519 signature covers the canonical JSON body. Add the resulting
+`signature` object with `alg`, `kid` and `sig`. Deliver the complete files
+through an existing trusted local handoff. The Hub has no upload path for
+these reports.
+
+* Before intake, publish `peer.json` only after checking the pinned
+  receiver revision and installation. The body contains
+  `schema: "loki.receiver-attestation/1"`, `phase: "peer"`,
+  `enrollment_sha256`, `receiver_sha256`, `installation_sha256`,
+  `reader_scope_action`, `observed_at`, `expires_at` and `passed: true`.
+  The enrollment digest is the launch pin. The receiver digest is the
+  SHA-256 of the UTF-8 bytes of
+  `JSON.stringify(["loki.goal.receiver/1", host, receiver, base_ref, head])`.
+* After the primary finishes, download the `loki.receiver-request/1` JSON
+  from the owner-only delivery review. This request identifies the exact
+  output for the reader to check. It carries no signed proof. After a
+  successful independent check against the same receiver, publish
+  `joint-<assignment_sha256>.json`. Sign the `loki.receiver-attestation/1`
+  body described above with `phase: "joint"`, fresh times and the additional
+  top-level fields `item`, `program`, `assignment_sha256`, `integrated_head`,
+  `result_sha256`, `composite_sha256` and `finished_at` from the request.
+  Use the canonical composite digest in the request. The observation must
+  be strictly later than `finished_at`. A different assignment needs its
+  own report.
+
+Use UTC timestamps with milliseconds and a final `Z`. The observation
+cannot be in the future. Expiry must be later than the current time and
+at most 300 seconds after observation. Refresh each report with a new
+independent check of the original scope. If a grant, key or installation
+changes, stop and review the enrollment and authority again. A completed
+primary remains a historical result when current receiver evidence
+expires. Neither report establishes a deployment or a business outcome.
 
 ### Open this computer's Hub to the network
 

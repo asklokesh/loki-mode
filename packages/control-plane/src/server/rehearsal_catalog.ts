@@ -1,6 +1,6 @@
 // No existing Hub module owns the isolated release catalog or its create-only file effect.
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -25,10 +25,32 @@ const identity = (path: string, dir: boolean) => {
   return String(s.dev) + ":" + String(s.ino);
 };
 
-// A same-directory hard link publishes complete bytes without replacing an
-// existing file. An incomplete operation is left for explicit review.
+const staging = (dir: string, body: Buffer) =>
+  join(dir, ".release-" + createHash("sha256").update(body).digest("hex"));
+
+// A crash between link and unlink can leave both names. Only the exact
+// reserved manifest and its own staging name can corroborate that effect.
+// Never follow, clean up or adopt another link during readback.
+function linkedManifest(dir: string, dest: string, body: Buffer) {
+  if (body.length > 16384 || !constants.O_NONBLOCK) return false;
+  const tmp = staging(dir, body);
+  const fd = openSync(dest, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const first = fstatSync(fd, { bigint: true });
+    const same = (s: typeof first) => s.isFile() && s.dev === first.dev && s.ino === first.ino && s.nlink === 2n &&
+      s.uid === BigInt(process.getuid!()) && (s.mode & 0o7777n) === 0o600n && s.size === BigInt(body.length) &&
+      s.ctimeNs === first.ctimeNs && s.mtimeNs === first.mtimeNs;
+    const pair = () => same(fstatSync(fd, { bigint: true })) && same(lstatSync(tmp, { bigint: true })) &&
+      same(lstatSync(dest, { bigint: true })) && realpathSync(tmp) === tmp && realpathSync(dest) === dest;
+    if (!pair()) return false;
+    const bytes = Buffer.alloc(body.length + 1);
+    return readSync(fd, bytes, 0, bytes.length, 0) === body.length && pair() && bytes.subarray(0, body.length).equals(body);
+  } finally { closeSync(fd); }
+}
+
+// A same-directory hard link publishes complete bytes without replacing an existing file.
 function publish(dir: string, dest: string, body: Buffer, authorized: () => boolean) {
-  const tmp = join(dir, ".release-" + randomUUID());
+  const tmp = staging(dir, body);
   if (!authorized()) refuse();
   const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
   try {
@@ -74,11 +96,14 @@ export function rehearsalCatalog(pin: string): LocalOutcomeCorrection | undefine
       enrolled();
       return identity(dir, true) === dirId;
     };
-    const read = () => {
+    const read = (expected?: Buffer) => {
       if (!same()) refuse();
-      if (!lstatSync(dest, { throwIfNoEntry: false })) return null;
+      const entry = lstatSync(dest, { throwIfNoEntry: false });
+      if (!entry) return "pending";
+      if (!expected || !entry.isFile()) return "conflict";
+      if (entry.nlink === 2) return linkedManifest(dir, dest, expected) && same() ? "applied" : "conflict";
       identity(dest, false);
-      return privateReport(dest, 16384);
+      return privateReport(dest, 16384).equals(expected) && same() ? "applied" : "conflict";
     };
     return (scope, source) => {
       try {
@@ -114,24 +139,25 @@ export function rehearsalCatalog(pin: string): LocalOutcomeCorrection | undefine
           schema: "loki.rehearsal-manifest/1", ...fields, enrollment_sha256: pin, members, action_sha256, hold, repair, reference,
         }) + "\n");
         const { effect, repair } = m.incident;
-        const present = read();
-        if (present ? !effect || !repair || repair.by !== "owner" || repair.reference !== reference ||
-            !present.equals(manifest(effect.action_sha256, effect.hold, repair.record)) :
-            effect?.state === "applied" || !(Date.parse(m.expires_at) > Date.now())) return;
+        if ((repair || effect) && (!effect || !repair || repair.by !== "owner" || repair.reference !== reference ||
+            !digest(effect.action_sha256) || !SHIP_ID.test(effect.hold) || !SHIP_ID.test(repair.record))) return;
+        const status = read(effect && repair ? manifest(effect.action_sha256, effect.hold, repair.record) : undefined);
+        if (status === "conflict" || (status === "pending" &&
+            (effect?.state === "applied" || !(Date.parse(m.expires_at) > Date.now())))) return;
         return { enrollment_sha256: pin, description: "Create the missing local release manifest for this rehearsal installation",
           reference, adjustment, open(grant) {
             const valid = (action: string, link: LocalOutcomeBinding) => action === grant.action_sha256 &&
               digest(action) && link.action_sha256 === action && link.miss === miss && link.reference === reference &&
               link.repair === grant.repair && SHIP_ID.test(link.repair) && SHIP_ID.test(link.hold) &&
+              (!effect || (action === effect.action_sha256 && link.hold === effect.hold && link.repair === repair?.record)) &&
               grant.current() && source.current() && same();
             return { adjustment_sha256: adjustment.adjustment_sha256,
               read(action, link) {
                 if (!valid(action, link)) return "conflict";
-                const bytes = read();
-                return !bytes ? "pending" : bytes.equals(manifest(action, link.hold, link.repair)) ? "applied" : "conflict";
+                return read(manifest(action, link.hold, link.repair));
               },
               applyOnce(action, link) {
-                if (grant.mode !== "apply") refuse();
+                if (grant.mode !== "apply" || status !== "pending") refuse();
                 publish(dir, dest, manifest(action, link.hold, link.repair),
                   () => valid(action, link) && link.current() && same() && Date.parse(m.expires_at) > Date.now());
               },

@@ -33,7 +33,7 @@ import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
-import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localGoalCheckoutReady, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
+import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localGoalCheckoutReady, localDependencyOption, requestedDependency, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { dirHeld, folderCount, heldFor, resultLines, shownOf, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
@@ -959,11 +959,14 @@ export function mount(ctx: RouteCtx): void {
       destinations: destinations.filter(({repo}) => scope.has(repo) && user.repos?.includes(repo)).map(destination => {
         // A receiver is never a standalone destination, including while
         // its principal checkout is unavailable.
+        const dependency = localDependencyOption(ctx.sqlite!, user.orgId, destination.project, destination.repo, user.userId!);
+        if (dependency === null) return null;
         const receiver = localReceiverOption(ctx.sqlite!, ctx.repoDir, user.orgId, destination.project, destination.repo, user.userId!);
         if (receiver === null) return null;
         if (destination.repo !== checkout) return { ...destination, checkout_ready: false };
         if (receiver) return { ...destination, receiver };
         const single = { ...destination, checkout_ready: true, ...localObserverOption(user.orgId, destination.project, destination.repo) };
+        if (dependency) return single.observer ? { ...single, dependency } : null;
         if (destination.repo !== home) return single;
         const workspace = localWriterOption(ctx.sqlite!, ctx.repoDir, user.orgId, destination.project, destination.repo, user.userId!);
         return workspace ? { ...single, workspace } : single;
@@ -1120,12 +1123,14 @@ export function mount(ctx: RouteCtx): void {
             const { metric, baseline, direction, target, window_seconds } = pin.agreement;
             const host = item === undefined ? null : ghHost();
             const progress = goalAssignmentProgress(sqlite, row.id);
+            const dependency = requestedDependency(sqlite, ctx.repoDir, row, pin, progress);
             const receiver = item !== undefined && pin.receiver ? requestedReceiver(sqlite, ctx.repoDir, row, pin, progress) : undefined;
             const phase = receiver === null ? "reconcile" : progress?.phase ?? (row.state === "queued" && !row.held_cause ? "queued"
               : row.state === "cancelled" && row.lease_epoch === 0 ? "cancelled" : "reconcile");
             return [{ item_id: row.id, request_ref: "req-" + pin.invocation, repo: row.repo, project: pin.project,
               ...(host ? { repo_key: `${host}/${pin.repo}` } : {}),
               ...(receiver !== undefined ? { receiver } : {}),
+              ...(dependency ? { dependency } : {}),
               title: pin.goal.slice(0, 180), created_at: row.created_at, updated_at: progress?.updated_at ?? row.updated_at, phase,
               agreement: { metric, baseline, direction, target, window_seconds }, agreement_sha256: outcomeId(pin.agreement),
               observer_configured: !!pin.agreement.observer,

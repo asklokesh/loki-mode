@@ -1233,6 +1233,24 @@ function rehearsalScope(g: Goal): RehearsalScope | null {
     heads_sha256: p.heads_sha256, composite_sha256: c.composite_sha256, members: c.members.map(({id, base, head}) => ({id, base, head})) };
 }
 
+function dependencyRequest(p: GoalRehearsalPlan, scope: RehearsalScope) {
+  const dependency = p.dependency, request = dependency?.request;
+  if (!dependency || Object.keys(dependency).sort().join() !== "confirmed,read_only,request" || dependency.read_only !== true ||
+      typeof dependency.confirmed !== "boolean" || !request || !scope.agreement?.observer ||
+      scope.scope_kind !== "single_repository" || scope.members.length !== 1 ||
+      Object.keys(request).sort().join() !==
+        "assignment_sha256,composite_sha256,enrollment_sha256,finished_at,installation_sha256,integrated_head,item,program,reader_scope_action,receiver_sha256,result_sha256,schema" ||
+      request.schema !== "loki.receiver-request/1" ||
+      ![request.enrollment_sha256, request.receiver_sha256, request.installation_sha256, request.assignment_sha256,
+        request.result_sha256, request.composite_sha256].every(writerDigest) ||
+      !Number.isSafeInteger(request.reader_scope_action) || request.reader_scope_action <= 0 ||
+      !isGoalItem(request.item) || request.item !== scope.item_id || request.program !== scope.program ||
+      request.assignment_sha256 !== scope.assignment_sha256 || request.result_sha256 !== scope.result_sha256 ||
+      request.composite_sha256 !== scope.composite_sha256 || request.integrated_head !== scope.members[0]?.head ||
+      !(outcomeTime(request.finished_at) <= Date.now())) return;
+  return request;
+}
+
 // Match the displayed services, exact ordered revisions and the original assignment before enabling a rehearsal.
 // The Hub independently reopens the signed record and checks current permissions before each effect.
 export function matchesRehearsal(p: GoalRehearsalPlan, scope: RehearsalScope, environment: GoalRehearsalStage, target?: string): boolean {
@@ -1251,6 +1269,10 @@ export function matchesRehearsal(p: GoalRehearsalPlan, scope: RehearsalScope, en
     scope.members.length < 2 || evidence?.scope_kind !== undefined || evidence?.single_sha256 !== undefined) return false;
   const held = p.ready === false && typeof p.held === "string" && !!p.held.trim() &&
     p.approval === undefined && p.receipt === undefined && p.review_only === undefined && p.observation === undefined;
+  if (p.dependency !== undefined && !dependencyRequest(p, scope)) return false;
+  if (p.dependency?.confirmed === false)
+    return held && !p.steps.length && p.protected_members === undefined &&
+      (p.targets.length ? p.targets.includes(p.target) : p.target === "");
   if (!p.targets.length) return held && !p.steps.length && p.target === "";
   if (!p.targets.includes(p.target) || p.steps.length !== scope.members.length ||
       new Set(p.steps.map(s => s?.service)).size !== p.steps.length ||
@@ -1276,7 +1298,7 @@ export function matchesRehearsal(p: GoalRehearsalPlan, scope: RehearsalScope, en
 }
 const rehearsalOrder = (p: GoalRehearsalPlan) => JSON.stringify([
   p.scope_kind, p.single_sha256, p.receiver_sha256, p.receiver, (p.approval ?? p.receipt ?? p.review_only)?.protected_sha256,
-  p.protected_members, p.steps.map(({service, commit}) => [service, commit]),
+  p.protected_members, p.steps.map(({service, commit}) => [service, commit]), p.dependency,
 ]);
 type ObservationView = NonNullable<GoalRehearsalPlan["observation"]> & { catalog_enrollment_org?: string };
 type Agreement = NonNullable<GoalAssignmentWork["agreement"]>;
@@ -1746,24 +1768,34 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
   const receiver = scope.scope_kind === "paired_receiver" ? scope.receiver : undefined;
   const [plan, setPlan] = useState<GoalRehearsalPlan>();
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [confirm, setConfirm] = useState(false);
+  const [dependencyNotice, setDependencyNotice] = useState("");
   const live = useRef(false), lock = useRef(false), pending = useRef<GoalRehearsalPlan | undefined>(undefined);
   const lastPlan = useRef<{ environment: GoalRehearsalStage; target: string } | undefined>(undefined);
   const singlePreview = useRef<{ target: string; protected: string } | undefined>(undefined);
+  const dependencySeen = useRef(false);
   const freshness = useRef(0);
+  const statusRef = useRef<HTMLParagraphElement>(null), focusResult = useRef(false);
   useLayoutEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   useLayoutEffect(() => {
     freshness.current++;
-    if (!current) { setConfirm(false); setPlan(undefined); singlePreview.current = undefined; }
+    if (!current) { focusResult.current = false; setConfirm(false); setPlan(undefined); singlePreview.current = undefined; }
   }, [current]);
+  useEffect(() => {
+    if (busy || !focusResult.current) return;
+    focusResult.current = false;
+    if (current && (!document.activeElement || document.activeElement === document.body)) statusRef.current?.focus();
+  }, [busy, current, plan, problem]);
   const review = async (environment: GoalRehearsalStage, target?: string, send?: GoalRehearsalPlan) => {
     if (!current || lock.current || (pending.current && send)) return;
+    if (send) focusResult.current = true;
     const from = location.hash, epoch = freshness.current, token = authToken(), hub = base();
     const here = () => live.current && epoch === freshness.current && location.hash === from && token === authToken() && hub === base();
-    lock.current = true; setBusy(true); setProblem(""); setConfirm(false);
+    lock.current = true; setBusy(true); setProblem(""); setConfirm(false); setDependencyNotice("");
     const read = async () => {
       const p = await getGoalRehearsal(scope.program, environment, target,
         single ? scope.assignment_sha256 : undefined);
-      if (!matchesRehearsal(p, scope, environment, target)) throw new Error();
+      if (!here() || !matchesRehearsal(p, scope, environment, target) || (dependencySeen.current && !p.dependency)) throw new Error();
+      if (p.dependency) dependencySeen.current = true;
       if (single && environment === "staging" && !p.held) {
         if (!singlePreview.current) {
           const preview = await getGoalRehearsal(scope.program, "preview", p.target, scope.assignment_sha256);
@@ -1785,7 +1817,7 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
       if (send && decision && !p.receipt && !p.held) {
         if ((p.approval ?? p.review_only)?.review_sha256 !== decision.review_sha256 ||
             p.review_only?.confirm_move !== send.review_only?.confirm_move || rehearsalOrder(p) !== rehearsalOrder(send)) {
-          setPlan(p); setProblem("The plan changed. Review the current revisions before continuing."); return;
+          setPlan(p); setProblem("The plan changed. No rehearsal was requested. Review the current revisions and confirm them before continuing."); return;
         }
         pending.current = send;
         try { await rehearseGoal(scope.program, decision); } catch { /* Only read back. Never repeat a write on lost acknowledgement. */ }
@@ -1795,7 +1827,7 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
       if (!here()) return;
       const expected = pending.current ?? send;
       if (pending.current && p.held) {
-        setPlan(undefined); setProblem(p.held + " Reopen the original receipt before continuing."); return;
+        setPlan(undefined); setProblem(p.held + " Check the original receipt before taking another action. This check cannot start a rehearsal."); return;
       }
       if (expected && ((p.receipt ?? p.review_only)?.review_sha256 !== (expected.approval ?? expected.review_only)?.review_sha256 ||
           (expected.review_only && (p.receipt?.move_id ?? p.review_only?.confirm_move) !== expected.review_only.confirm_move) ||
@@ -1804,7 +1836,7 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
         setProblem("The local plan changed. No new rehearsal was requested.");
       }
       if (pending.current?.review_only && p.review_only)
-        setProblem("The receipt is still pending. Refresh evidence to check whether the Hub recorded it.");
+        setProblem("The Hub receipt is still pending. Refresh to check it. Record existing move only if the original signed move is still shown.");
       if (single && p.environment === "preview" && p.receipt)
         singlePreview.current = { target: p.target, protected: p.receipt.protected_sha256 };
       lastPlan.current = { environment: p.environment, target: p.target };
@@ -1812,7 +1844,7 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
     } catch {
       if (here()) {
         setPlan(undefined);
-        setProblem(pending.current ? "The rehearsal may have run. Check the original receipt before doing anything else." :
+        setProblem(pending.current ? "The rehearsal may have run. Check the original receipt before taking another action. This check cannot start a rehearsal." :
           "Hub could not match the local target, current permissions and signed builds. Refresh the assignment before trying again.");
       }
     } finally {
@@ -1821,6 +1853,8 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
     }
   };
   const waiting = pending.current;
+  const dependency = current && !busy && plan ? dependencyRequest(plan, scope) : undefined;
+  const requestText = dependency ? JSON.stringify(dependency, null, 2) + "\n" : undefined;
   const previewVerb = single ? "Rehearse local preview" : "Merge locally and preview";
   return <Sect title="Local delivery rehearsal" id="goal-rehearsal">
     {receiver ? <>
@@ -1832,18 +1866,41 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
       Your branches, remote repositories and production stay untouched.</p>
     {single && !scope.agreement?.observer ? <p className="lk-f2">There is no observer for this request. Local rehearsal leaves the business outcome unmeasured.</p> : null}
     {problem ? <p role="alert">{problem}</p> : null}
-    {!plan ? <Button disabled={!current} busy={busy} onClick={() => void review(waiting?.environment ?? lastPlan.current?.environment ?? "preview",
-      waiting?.target || lastPlan.current?.target || undefined)}>
-      {waiting ? "Check original receipt" : lastPlan.current ? "Refresh evidence" : "Review local targets"}</Button> : <>
-      <div className="lk-line">
-        {plan.targets.length > 0 ? <Select label="Local rehearsal target" value={plan.target} disabled={busy || !current}
-          options={plan.targets.map(value => ({ value, label: value }))} onChange={value => void review("preview", value)} /> : null}
-        <Button disabled={!current} busy={busy} onClick={() => void review(plan.environment, plan.target || undefined)}>Refresh evidence</Button>
-      </div>
-      <p role="status"><strong>{plan.environment === "preview" ? "Local preview" : "Local staging"}.</strong>{" "}
-        {busy ? "Checking the original evidence." : !current ? "Refreshing this assignment." : plan.held ??
+    <div className="lk-line">
+      {plan && plan.targets.length > 0 ? <Select label="Local rehearsal target" value={plan.target} disabled={busy || !current}
+        options={plan.targets.map(value => ({ value, label: value }))} onChange={value => void review("preview", value)} /> : null}
+      <Button disabled={!current} busy={busy} onClick={() => void review(
+        waiting?.environment ?? plan?.environment ?? lastPlan.current?.environment ?? "preview",
+        waiting?.target || plan?.target || lastPlan.current?.target || undefined)}>
+        {waiting ? "Check original receipt" : plan || lastPlan.current ? "Refresh evidence" : "Review local targets"}</Button>
+    </div>
+    <p role="status" ref={statusRef} tabIndex={-1}>
+      {busy ? "Checking the original evidence." : !current ? "Refreshing this assignment." :
+        plan ? <><strong>{plan.environment === "preview" ? "Local preview" : "Local staging"}.</strong>{" "}
+        {plan.held ??
           (plan.review_only ? "The signed move finished locally. The Hub still needs its receipt." :
-           plan.receipt ? "Rehearsal recorded. Customer outcomes require a separate observation." : "Review the order and revisions before continuing.")}</p>
+           plan.receipt ? "Local rehearsal recorded. Production delivery is separate. Customer outcomes require a separate observation." : "Review the order and revisions before continuing.")}</> :
+        waiting ? "The exact rehearsal receipt is unconfirmed." :
+          problem ? "The current rehearsal evidence is unavailable." : null}
+    </p>
+    {plan ? <div hidden={busy || !current}>
+      {requestText && plan.dependency ? <section className="lk-field" aria-label="Independent read-only report">
+        <h3>Independent read-only report</h3>
+        <p>{plan.dependency.confirmed ? "The signed report matched this worker result. This check is separate from any rehearsal or outcome." :
+          "Rehearsal is held until the independent reader’s signed evidence matches this worker result."}</p>
+        <p>Share this request only with the authorized independent reader. It does not authorize access or run the check.</p>
+        <div className="lk-line">
+          <Button small onClick={() => {
+            if (lock.current || !live.current) return;
+            try {
+              saveBlob(new Blob([requestText], { type: "application/json" }), "loki-receiver-request.json");
+              setDependencyNotice("The request is ready to share with the authorized reader.");
+            } catch { setDependencyNotice("The browser could not download the request. Use Copy report request."); }
+          }}>Download report request</Button>
+          <CopyButton small text={requestText} label="Copy report request" />
+        </div>
+        {dependencyNotice ? <p role="status">{dependencyNotice}</p> : null}
+      </section> : null}
       {plan.steps.length ? <ol className="lk-left" aria-label="Rehearsal order">{plan.steps.map(step =>
         <li key={step.service} className="lk-long"><strong>{step.service}</strong> <code>{step.commit}</code></li>)}</ol> : null}
       {plan.protected_members && !plan.held ? <details>
@@ -1878,7 +1935,7 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
           "Install the " + plan.steps.length + " listed revisions on " + plan.target + " in order. This can replace the current local rehearsal."}
         verb={plan.environment === "preview" ? previewVerb : "Rehearse staging"} onClose={() => setConfirm(false)}
         onConfirm={() => void review(plan.environment, plan.target, plan)} /> : null}
-    </>}
+    </div> : null}
   </Sect>;
 }
 
@@ -2113,6 +2170,8 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
       (assignmentWork?.receiver === undefined || (assignmentWork.receiver.receiver_sha256 === assignedReceiver &&
         receiverWorkspace(assignmentWork.receiver, assignmentWork.repo))));
   const showAssignment = outcomeCurrent && receiverMatched && assignmentWork;
+  const rehearsalUnavailable = assignmentOwner && actionsCurrent && !going && !still && showAssignment && g.state === "finished" &&
+    !rehearsal && assignmentWork?.state === "done" && isGoalItem(assignmentWork.item_id);
   const history = assignmentOwner && showAssignment
     ? pastDecision(g.assignment_work, g.program_id, g.goal_sha256) : null;
   const pastOnly = !!g.assignment_work?.approval_history && (g.request_unavailable || !g.hub_request?.assignment);
@@ -2125,7 +2184,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
   if (showAssignment) sections.push("goal-assignment");
   sections.push(g.ledger ? "goal-ledger" : "goal-promises", "goal-parts");
   if (g.workspace_checks) sections.push("goal-workspace");
-  if (rehearsal && outcomeCurrent) sections.push("goal-rehearsal");
+  if ((rehearsal && outcomeCurrent) || rehearsalUnavailable) sections.push("goal-rehearsal");
   sections.push("goal-outcome");
   const next = <p ref={now} tabIndex={-1}>{refreshing ? "Refresh the goal to confirm the assignment and approval." : effect?.t && effect.ending === ending && (ending || still) ? effect.t : nextOf(g)}</p>;
   return (
@@ -2139,7 +2198,7 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
           if (actionHold && e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); }
         }}>
         {notes}
-        {g.state === "finished" ? <RepoDoor repo={g.repo} openOnly={needsReview || !outcomeCurrent} /> : null}
+        {g.state === "finished" ? <RepoDoor repo={g.repo} openOnly={delegatedGoal(g) || needsReview || !outcomeCurrent} /> : null}
         {!rest ? null : rest.length > 700 ? <details><summary className="lk-tap">The whole goal</summary><p className="lk-text">{whole}</p></details> : <Sect title="The goal" id="goal-text"><p className="lk-text">{rest}</p></Sect>}
         <Sect title="Result" id="goal-result"><p role="status">{refreshing ? "The current worker result is unconfirmed." : sentenceOf(g)}</p></Sect>
         <Sect title="What to do now" id="goal-next">{next}</Sect>
@@ -2172,6 +2231,10 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
         {assignmentOwner && outcomeCurrent && assignmentWork && !receiverMatched ?
           <Note tone="warn">The read-only receiver could not be matched to the original assignment. Refresh the owner inbox to review the current scope.</Note> : null}
         {rehearsal ? <LocalRehearsal key={JSON.stringify(rehearsal)} scope={rehearsal} current={outcomeCurrent} /> : null}
+        {rehearsalUnavailable && assignmentWork ? <Sect title="Local delivery rehearsal" id="goal-rehearsal">
+          <p role="status">The current local rehearsal approval could not be confirmed. Review the original assignment and signed worker result before opening local targets.</p>
+          <Button href={withQuery(href.goalAssignments(), { item: assignmentWork.item_id })}>Review original assignment evidence</Button>
+        </Sect> : null}
         <ActionHold.Provider value={actionHold}>
         {g.plan_waits && showsPlan(g) ? <WorkspaceReview goal={g} /> : null}
         {showsPlan(g) && activeControls ? <PlanStep id={g.program_id} repo={g.repo} request={g.hub_request} held={heldPlan || (!!g.hub_request && still)} stamp={`${g.wave} ${g.parts.length} ${g.state} ${g.wanted ?? ""}`} waits={g.plan_waits === true} onMoved={acts.onActed} onSent={() => acts.onPlanSent?.(g)} /> : null}

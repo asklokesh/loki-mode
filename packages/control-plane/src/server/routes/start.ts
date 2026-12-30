@@ -369,6 +369,16 @@ function retainedBytes(file: string, max: number) {
   return readFileSync(file);
 }
 
+// A worker signs the file digest. Delivery uses the canonical statement
+// inside those exact bytes. A requester's read must establish the same link.
+export function retainedCompositeDigest(checkout: string, program: string, expected: string) {
+  if (!/^[a-f0-9]{16}$/.test(program)) return;
+  const file = retainedBytes(join(checkout, ".loki", "milestones", program + ".composite", "composite.json"), 8_000_000);
+  if (createHash("sha256").update(file).digest("hex") !== expected) return;
+  const value = (parseOnce(file.toString("utf8"), "goal statement") as Record<string, unknown>).composite_sha256;
+  if (typeof value === "string" && /^[a-f0-9]{64}$/.test(value)) return value;
+}
+
 // Match steps by alias. Dependency order in the seal can differ from approval
 // order. Only the latter defines the digest of the complete final head set.
 function writerHeads(checkout: string, rec: ProgramRecord, composite: ProgramComposite, scope: string) {
@@ -685,10 +695,8 @@ export async function retainedWriterAuthority(sqlite: Database, checkout: string
             ? { item_id: a.item, result_sha256 } : null)();
       } catch { return null; }
     };
-    const file = retainedBytes(path.replace(/\.json$/, ".composite/composite.json"), 8_000_000);
-    const canonical = (parseOnce(file.toString("utf8"), "writer statement") as Record<string, unknown>).composite_sha256;
-    if (typeof canonical !== "string" || !/^[a-f0-9]{64}$/.test(canonical) ||
-        createHash("sha256").update(file).digest("hex") !== pin.composite_sha256 || !check(pin)) return null;
+    const canonical = retainedCompositeDigest(checkout, program, pin.composite_sha256);
+    if (!canonical || !check(pin)) return null;
     return Object.freeze(Object.assign(check, { pin, canonical, single, org: a.org, item: a.item, repo: a.repo, result_sha256 }));
   } catch { return null; }
 }
@@ -735,10 +743,8 @@ export async function retainedReceiverAuthority(sqlite: Database, checkout: stri
           ? { item_id: a.item, result_sha256 } : null;
       } catch { return null; }
     };
-    const file = retainedBytes(path.replace(/\.json$/, ".composite/composite.json"), 8_000_000);
-    const canonical = (parseOnce(file.toString("utf8"), "receiver statement") as Record<string, unknown>).composite_sha256;
-    if (typeof canonical !== "string" || !/^[a-f0-9]{64}$/.test(canonical) ||
-        createHash("sha256").update(file).digest("hex") !== pin.composite_sha256 || !check(pin)) return null;
+    const canonical = retainedCompositeDigest(checkout, program, pin.composite_sha256);
+    if (!canonical || !check(pin)) return null;
     return Object.freeze(Object.assign(check, { pin, canonical, single, org: a.org, item: a.item, repo: a.repo, result_sha256 }));
   } catch { return null; }
 }
@@ -1243,7 +1249,8 @@ function mountWorkerInbox(ctx: RouteCtx, submit: (c: Context, body: object, take
       // Only the host supplies the binary, checkout and execution environment.
       const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, HOME: process.env.HOME, USER: process.env.USER,
         LANG: process.env.LANG, TMPDIR: process.env.TMPDIR, GH_HOST: ghHost() ?? undefined,
-        ...(a.workspace_sha256 || a.receiver_sha256 ? { LOKI_WORKSPACES: process.env.LOKI_WORKSPACES, LOKI_KNOWLEDGE_HOME: "0" } : {}),
+        ...(a.workspace_sha256 || a.receiver_sha256 ? { LOKI_WORKSPACES: process.env.LOKI_WORKSPACES, LOKI_KNOWLEDGE_HOME: "0" }
+          : process.env.LOKI_WORKSPACES === "0" ? { LOKI_WORKSPACES: "0", LOKI_KNOWLEDGE_HOME: "0" } : {}),
         LOKI_NO_BROWSER: "1", LOKI_TRACE_ID: a.trace_id, LOKI_STARTED_BY: "queue:" + a.item,
         LOKI_PROVIDER: bound.provider, ...(bound.model ? { LOKI_MODEL_OVERRIDE: bound.model } : {}) };
       const worker = { checkout, bin: ctx.startBin ?? "loki", goal: bound.goal, provider: bound.provider, env, signal: cancel.signal,
