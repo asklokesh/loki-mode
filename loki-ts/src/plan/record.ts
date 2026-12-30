@@ -272,8 +272,15 @@ export function workspaceWriterDigest(members: readonly WorkspaceApprovalMember[
   return rows && sha256(JSON.stringify(["loki.goal.writers/1", rows]));
 }
 
-/** Local delivery of a single approved repository has no workspace grant.
- * Include the final commit and distinguish it from any writer roster. */
+/** Durable delivery scope. A read-only peer is bound to the one primary
+ * artifact but is never a second writer or an implicit single checkout. */
+export type WriterScope =
+  | { scope_kind: "single_repository"; single_sha256: string; receiver_sha256?: never; workspace_sha256?: never; heads_sha256?: never }
+  | { scope_kind: "paired_receiver"; single_sha256: string; receiver_sha256: string; workspace_sha256?: never; heads_sha256?: never }
+  | { scope_kind?: never; single_sha256?: never; receiver_sha256?: never; workspace_sha256: string; heads_sha256: string };
+
+/** Include the primary's final commit. The outer scope always distinguishes
+ * a single checkout from a primary with an authorized, unchanged receiver. */
 export function singleWriterDigest(member: WorkspaceApprovalMember & { head: string }): string | null {
   if (!member || Object.keys(member).length !== 7) return null;
   const { head, ...initial } = member;

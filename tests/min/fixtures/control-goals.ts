@@ -142,6 +142,31 @@ function singleRehearsalFixture(now: number) {
   return { goal: singleGoal, scope: { ...basis, ...single, members: scope.members.slice(0, 1), agreement }, preview, staged, agreement };
 }
 
+function pairedRehearsalFixture(now: number, observed = false) {
+  const s = singleRehearsalFixture(now);
+  const { observer: _observer, ...unmeasured } = s.agreement;
+  const agreement = observed ? s.agreement : unmeasured;
+  const members = writerFixture.recovery.settlement.workspace.members, peer = members[1]!;
+  const receiver_sha256 = createHash("sha256").update(JSON.stringify([
+    "loki.goal.receiver/1", peer.host, peer.repo, peer.base_ref, peer.start_sha])).digest("hex");
+  const receiver = { members: [members[0]!, peer] as [typeof peer, typeof peer], receiver_sha256 };
+  const pin = { scope_kind: "paired_receiver" as const, receiver_sha256 };
+  const work = { ...s.goal.assignment_work, ...pin, receiver, agreement };
+  const goal = { ...s.goal, assignment_work: work,
+    hub_request: { ...s.goal.hub_request, assignment: { ...s.goal.hub_request.assignment, receiver_sha256 } },
+    workspace_checks: { ...writerFixture.workspaceChecks, members: [s.scope.members[0]!, { id: peer.repo, base: peer.base_sha, head: peer.start_sha }] } };
+  const { terminal: _terminal, ...progress } = work.progress;
+  const settled = { ...goal, assignment_work: { ...work, progress: { ...progress, phase: "settled", review_sha256: "6".repeat(64) } } };
+  const scope = { ...s.scope, ...pin, receiver, agreement };
+  const writer_evidence = { ...s.preview.writer_evidence, ...pin };
+  const preview = { ...s.preview, ...pin, receiver, approval: { ...s.preview.approval, ...pin }, writer_evidence };
+  const { observation, ...stage } = s.staged;
+  const staged = { ...stage, ...pin, receiver, receipt: { ...stage.receipt, ...pin }, writer_evidence };
+  const { approval: _approval, writer_evidence: _output, protected_members: _archives, ...plan } = preview;
+  const held = { ...plan, ready: false, held: "Confirm the pinned receiver installation in this environment and any earlier stage. The Hub can change only the primary." };
+  return { goal, settled, scope, preview, held, staged, observation };
+}
+
 function requesterHistoryFixture(now: number) {
   const { recovery } = writerFixture, agreement_sha256 = "8".repeat(64);
   const time = (offset: number) => new Date(now + offset).toISOString();
@@ -544,6 +569,69 @@ await leg("G8single the owner can review one protected archive behind its exact 
   ok(!gp.currentObservation({ ...staged, observation: { ...staged.observation, observer_sha256: "f".repeat(64) } }, agreement, NOW),
     "a changed observer cannot admit single-repository evidence");
   ok(!learning.localEvidence(staged, scope.repo, scope.program, staged.target, "preview", NOW), "a staging receipt cannot answer a preview link");
+});
+
+await leg("G8paired only the approved primary can rehearse beside the original read-only receiver", () => {
+  const { goal, settled, scope, preview, held, staged, observation } = pairedRehearsalFixture(NOW);
+  const show = (row: O) => one(row, { assignmentOwner: true });
+  const work = goal.assignment_work, receiver = work.receiver, changed = "f".repeat(64);
+  has(show(goal), "Worker result recorded");
+  has(show(settled), "Owner recorded existing signed local output");
+  has(show(settled), "Settlement review digest");
+  for (const row of [goal, settled]) {
+    const html = show(row);
+    has(html, "Review local targets");
+    has(html, "The Hub only installs the primary repository archive.");
+    has(html, "Local rehearsal leaves the business outcome unmeasured.");
+    hasNot(one(row, { assignmentOwner: false }), "Review local targets");
+  }
+  for (const invalid of [
+    { ...work, scope_kind: "single_repository" }, { ...work, workspace_sha256: changed },
+    { ...work, receiver: { ...receiver, receiver_sha256: changed } },
+    { ...work, receiver: { ...receiver, members: [...receiver.members].reverse() } },
+    { ...work, agreement: { ...work.agreement, id: changed } },
+    { ...work, agreement: { ...work.agreement, observer: { observer_sha256: "invalid" } } },
+    { ...work, progress: { ...work.progress, terminal: undefined } },
+    { ...work, progress: { ...settled.assignment_work.progress, review_sha256: undefined } },
+  ]) hasNot(show({ ...goal, assignment_work: invalid }), "Review local targets");
+  const [home, peer] = goal.workspace_checks.members;
+  for (const members of [[home], [home, { ...peer, head: "f".repeat(40) }]])
+    hasNot(show({ ...goal, workspace_checks: { ...goal.workspace_checks, members } }), "Review local targets");
+  ok(gp.matchesRehearsal(held, scope, "preview"), "the receiver installation hold is readable");
+  ok(gp.matchesRehearsal(preview, scope, "preview") && gp.matchesRehearsal(staged, scope, "staging"), "the same approved pair reaches both stages");
+  for (const invalid of [
+    { ...preview, scope_kind: "single_repository" }, { ...preview, receiver_sha256: changed },
+    { ...preview, receiver: undefined }, { ...preview, receiver: { ...receiver, members: [...receiver.members].reverse() } },
+    { ...preview, receiver: { ...receiver, members: [receiver.members[0], { ...receiver.members[1], start_sha: "f".repeat(40) }] } },
+    { ...preview, approval: { ...preview.approval, workspace_sha256: changed } },
+    { ...preview, approval: { ...preview.approval, receiver_sha256: changed } },
+    { ...preview, writer_evidence: { ...preview.writer_evidence, receiver_sha256: changed } },
+    { ...preview, steps: writerFixture.ready.steps }, { ...held, approval: preview.approval },
+  ]) ok(!gp.matchesRehearsal(invalid, scope, "preview"), "a different scope, second writer or held approval must stay unavailable");
+  ok(!gp.matchesRehearsal({ ...staged, observation }, scope, "staging"), "an unobserved agreement cannot borrow another request's measurement");
+});
+
+await leg("G8paired-observation signed paired rehearsal evidence keeps the receiver and original receipt pinned", () => {
+  const { goal, scope, staged } = pairedRehearsalFixture(NOW, true);
+  const watches = writerObservation(NOW);
+  hasNot(one(goal, { assignmentOwner: true }), "Local rehearsal leaves the business outcome unmeasured.");
+  const missed = { ...staged, observation: { ...watches.missed.observation, request_history: { state: "confirmed" as const } } };
+  const waiting = { ...staged, observation: { ...watches.waiting.observation, request_history: { state: "confirmed" as const } } };
+  const recovered = { ...staged, observation: { ...watches.recovered.observation, request_history: { state: "confirmed" as const } } };
+  const read = (plan: O) => learning.localEvidence(plan, scope.repo, scope.program, staged.target, "staging", NOW);
+  for (const plan of [missed, waiting, recovered])
+    ok(gp.matchesRehearsal(plan, scope, "staging") && gp.currentObservation(plan, scope.agreement, NOW), "exact opted-in stage can reopen the signed report projection");
+  ok(read(missed)?.state === "missed" && !read(missed)?.recovered, "a signed miss remains visible");
+  ok(read(waiting)?.repair === "fix-42" && !read(waiting)?.recovered, "an operator reference supplies no recovery");
+  ok(read(recovered)?.state === "met" && read(recovered)?.recovered, "fresh signed recovery can be shown in Learning");
+  for (const plan of [
+    { ...recovered, receiver: undefined },
+    { ...recovered, receiver_sha256: "f".repeat(64) },
+    { ...recovered, writer_evidence: { ...recovered.writer_evidence, receiver_sha256: "f".repeat(64) } },
+    { ...recovered, observation: { ...recovered.observation, release_sha256: "e".repeat(64) } },
+    { ...recovered, observation: { ...recovered.observation, request_history: undefined } },
+    { ...recovered, observation: { ...recovered.observation, request_history: { state: "unavailable" } } },
+  ]) ok(!read(plan), "Learning never mixes receipt, worker, receiver or outcome evidence");
 });
 
 await leg("G8rehearsal only the current owner sees controls for the exact two terminal writers", () => {
@@ -1506,7 +1594,8 @@ try {
     await leg("G17b3 assigned read-only peer requires explicit review and the exact current intake", async () => {
       const peer = fixtureWriters[1]!;
       const receiver_sha256 = createHash("sha256").update(JSON.stringify(["loki.goal.receiver/1", peer.host, peer.repo, peer.base_ref, peer.start_sha])).digest("hex");
-      const offer = { receiver_sha256, members: fixtureWriters, intake_sha256: "7".repeat(64) };
+      const observer = { observer_sha256: "a".repeat(64), target: "orders", environment: "preview", min_samples: 2, max_age_s: 600 };
+      const offer = { receiver_sha256, members: fixtureWriters, intake_sha256: "7".repeat(64), observer };
       operatorIntake = true; operatorReceipt = "queued"; pairedGoalOffer = offer; programs = []; posts.length = 0;
       const { page, close } = await open("phone", "light", "all", 'button[aria-label="New work"]');
       try {
@@ -1533,13 +1622,16 @@ try {
         ok(await submit.isDisabled(), "initial destination selection is no peer consent");
         eq(await dialog.getByLabel("Request changes across the declared workspace").count(), 0, "no writer roster fallback");
         await verifyPeer.check();
-        pairedGoalOffer = { ...offer, intake_sha256: "8".repeat(64) };
+        pairedGoalOffer = { ...offer, intake_sha256: "8".repeat(64), observer: { ...observer, observer_sha256: "b".repeat(64), min_samples: 3 } };
         await submit.press("Enter");
         await dialog.getByText("operator, project, workspace or observer changed", { exact: false }).waitFor();
         eq(posts.length, 0, "regranted scope requires a fresh review");
         await dialog.getByRole("button", { name: "Refresh projects" }).press("Enter");
         await verifyPeer.waitFor();
         ok(!(await verifyPeer.isChecked()), "refresh resets explicit peer consent");
+        await dialog.getByText("Each measurement needs at least 3 samples", { exact: false }).waitFor();
+        await dialog.getByText("Observer digest", { exact: true }).press("Enter");
+        await dialog.getByText("b".repeat(64), { exact: true }).waitFor();
         await verifyPeer.check();
         await chooseProvider();
         const confirmed = page.waitForResponse(response => response.url().includes("/v1/start-receipts/"));
@@ -2000,6 +2092,73 @@ try {
         ok((await backward.getAttribute("href"))?.includes(`assignment=${work.assignment_sha256}`), "history reopens the original pinned goal");
         eq(await page.getByRole("link", { name: "Back to assigned work" }).count(), 0, "a missing current assignment receipt cannot present a confirmed return");
       } finally { assignedWorkRead = undefined; writerRole = undefined; programs = []; await view.close(); }
+    });
+    await leg("G18paired the owner sees a receiver hold and rejects a stale peer digest before fetching a new plan", async () => {
+      const { settled, held, preview } = pairedRehearsalFixture(Date.now());
+      const start = posts.length, reads: (string | null)[] = [];
+      writerRole = "owner"; programs = [settled];
+      rehearsalRead = query => { reads.push(query.get("assignment")); return reads.length === 1 ? held : preview; };
+      const view = await open("phone", "light", "goal/" + idOf(settled) + "?repo=acme%2Fpayments", 'button:text-is("Review local targets")');
+      const { page } = view;
+      try {
+        await page.getByRole("button", { name: "Review local targets" }).press("Enter");
+        await page.getByText(held.held, { exact: false }).first().waitFor();
+        const rehearse = page.getByRole("button", { name: "Rehearse local preview" });
+        eq(await rehearse.count(), 0, "the held receiver offers no effect");
+        await page.getByRole("button", { name: "Refresh evidence" }).press("Enter");
+        await rehearse.waitFor();
+        eq(await page.getByRole("list", { name: "Rehearsal order" }).getByRole("listitem").count(), 1,
+          "the read-only receiver never appears as a rehearsal step");
+        eq(await page.getByRole("link", { name: "Open this evidence in Learning" }).count(), 0, "unobserved scope has no Learning claim");
+        const work = settled.assignment_work, [home, peer] = work.receiver.members;
+        const changed = "9".repeat(40);
+        programs = [{ ...settled, assignment_work: { ...work, receiver: { ...work.receiver, members: [home, { ...peer, base_sha: changed, start_sha: changed }] } },
+          workspace_checks: { ...settled.workspace_checks, members: [settled.workspace_checks.members[0], { id: peer.repo, base: changed, head: changed }] } }];
+        await page.getByRole("button", { name: "Refresh goal evidence" }).press("Enter");
+        await rehearse.waitFor({ state: "detached" });
+        await page.getByRole("button", { name: /^(Refresh evidence|Review local targets)$/ }).press("Enter");
+        await page.getByRole("alert").filter({ hasText: "could not match" }).waitFor();
+        eq(reads, [work.assignment_sha256, work.assignment_sha256], "changing both displayed peer heads cannot reuse the original receiver digest");
+        eq(posts.length, start, "reviewing a receiver never writes");
+      } finally { writerRole = undefined; programs = []; rehearsalRead = undefined; await view.close(); }
+    });
+    await leg("G18paired-observation direct Learning reopens only the current paired recovery", async () => {
+      const now = Date.now(), { goal, preview, staged } = pairedRehearsalFixture(now, true);
+      const { recovered } = writerObservation(now);
+      const route = "goal/" + idOf(goal) + "?repo=acme%2Fpayments";
+      const start = posts.length;
+      const receipt = { ...preview.approval, rehearsed: true, program: preview.program, move_id: "ship-20261219T100000Z-abcd12" };
+      const previewRead = { ...preview, ready: false, approval: undefined, receipt };
+      const exact = { ...staged, observation: { ...recovered.observation, request_history: { state: "confirmed" as const } } };
+      let stage: O = exact;
+      writerRole = "owner"; programs = [goal]; rehearsalRead = query => {
+        eq(query.get("assignment"), goal.assignment_work.assignment_sha256, "paired review and direct Learning use the original assignment");
+        return query.get("environment") === "staging" ? stage : previewRead;
+      };
+      const { page, close } = await open("phone", "light", route, 'button:text-is("Review local targets")');
+      try {
+        await page.getByRole("button", { name: "Review local targets" }).press("Enter");
+        await page.getByRole("button", { name: "Review staging" }).press("Enter");
+        const link = page.getByRole("link", { name: "Open this evidence in Learning" });
+        await link.waitFor();
+        const href = await link.getAttribute("href");
+        ok(href && href.includes("scope_kind=paired_receiver"), "paired Learning uses its own exact scope");
+        await link.press("Enter");
+        const region = page.getByRole("region", { name: "Local rehearsal evidence" });
+        await region.getByText("Operator-reported repair", { exact: false }).waitFor();
+        await region.getByRole("list", { name: "Writer and read-only peer" }).waitFor();
+        stage = { ...exact, observation: { ...exact.observation, request_history: { state: "unavailable" as const } } };
+        await page.reload();
+        await page.getByText("This receipt could not be confirmed.", { exact: false }).waitFor();
+        eq(await region.getByText("Operator-reported repair", { exact: false }).count(), 0, "lost request evidence suppresses the unchanged signed recovery");
+        const [home, peer] = exact.receiver.members;
+        stage = { ...exact, receiver: { ...exact.receiver,
+          members: [home, { ...peer, base_sha: "f".repeat(40), start_sha: "f".repeat(40) }] } };
+        await page.reload();
+        await page.getByText("This receipt could not be confirmed.", { exact: false }).waitFor();
+        eq(await region.getByText("Operator-reported repair", { exact: false }).count(), 0, "changed receiver suppresses the previous result");
+        eq(posts.length, start, "historical readback sends no effect");
+      } finally { writerRole = undefined; programs = []; rehearsalRead = undefined; await close(); }
     });
     await leg("G18single a one-repository owner can review and reopen local stage evidence without sending an effect", async () => {
       const { goal, preview, staged } = singleRehearsalFixture(Date.now());

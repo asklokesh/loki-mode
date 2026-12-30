@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { readEvents } from "../engine10/events.ts";
 import { contractOf, contractStep, HOME_REPO } from "../knowledge/change_order.ts";
-import { delegatedWorkspaceMatches, delegatedWritersMatch, hubGoalRequest, matchesHubApproval, outcomeAgreementProblem, partLanded, receiverCurrent, singleWriterDigest, workspaceHeadLineage, type OutcomeExpectation, type ProgramOutcome, type ProgramRecord } from "../plan/record.ts";
+import { delegatedWorkspaceMatches, delegatedWritersMatch, hubGoalRequest, matchesHubApproval, outcomeAgreementProblem, partLanded, receiverCurrent, singleWriterDigest, workspaceHeadLineage, type WriterScope, type OutcomeExpectation, type ProgramOutcome, type ProgramRecord } from "../plan/record.ts";
 import { traceIdOfLog } from "../trace/ids.ts";
 import { sendShip } from "../trace/send.ts";
 import { writerArchiveMatches, writerArchivePin, type WriterArchive, type WriterArchivePin } from "./providers.ts";
@@ -56,10 +56,7 @@ interface Phases {
 interface Review { target: string; outcome?: string; inspected: Map<string, Prepared> }
 // Trusted in-process Hub reader. The composite pin is the hash of the exact
 // signed file bytes, while the public command pins its canonical signing hash.
-export type WriterTerminalPin = { assignment_sha256: string; composite_sha256: string } & (
-  { scope_kind: "single_repository"; single_sha256: string; workspace_sha256?: never; heads_sha256?: never } |
-  { scope_kind?: never; single_sha256?: never; workspace_sha256: string; heads_sha256: string }
-);
+export type WriterTerminalPin = { assignment_sha256: string; composite_sha256: string } & WriterScope;
 export interface ProtectedWriterGroup {
   receipt_sha256: string; state: "planned" | "merged";
   reviews?: Readonly<Partial<Record<"preview" | "staging", string>>>;
@@ -69,7 +66,9 @@ export type WriterTerminalAuthority = (pin: Readonly<WriterTerminalPin>) =>
   { item_id: string; result_sha256: string; protected?: ProtectedWriterGroup } | null;
 export function writerTerminalDigest(pin: Readonly<WriterTerminalPin>, item: string, result: string): string {
   const { assignment_sha256, composite_sha256 } = pin;
-  const scope = pin.scope_kind === "single_repository"
+  const scope = pin.scope_kind === "paired_receiver"
+    ? { assignment_sha256, scope_kind: pin.scope_kind, single_sha256: pin.single_sha256, receiver_sha256: pin.receiver_sha256, composite_sha256 }
+    : pin.scope_kind === "single_repository"
     ? { assignment_sha256, scope_kind: pin.scope_kind, single_sha256: pin.single_sha256, composite_sha256 }
     : { assignment_sha256, workspace_sha256: pin.workspace_sha256, heads_sha256: pin.heads_sha256, composite_sha256 };
   return sha256(JSON.stringify(["loki.goal.writer-terminal/1", scope, item, result]));
@@ -80,6 +79,8 @@ interface Walk {
   predecessor?: OutcomePredecessor;
   outcomeGate?: { boundary_sha256: string; record: string; sha256: string; move: string };
   assignedSingle?: true;
+  assignedReceiver?: true;
+  receiverScope?: import("./business_outcome.ts").WriterReceiverScope;
   writers?: { authority: WriterTerminalAuthority; receipt_sha256: string; current: () => string | null; protected?: {
     receipt_sha256: string; state: ProtectedWriterGroup["state"]; byStep: ReadonlyMap<string, WriterArchive>;
     reviews: NonNullable<ProtectedWriterGroup["reviews"]>;
@@ -114,10 +115,10 @@ function sameBase(dir: string, tip: string, base: string, head: string): boolean
 const programRecord = (dir: string, env: NodeJS.ProcessEnv, walk: Walk) =>
   walk.review ? recordDir(repoId(dir), env) : shipRecordDir(dir, env);
 
-function programPlace(dir: string, env: NodeJS.ProcessEnv, walk: Walk): Place {
-  if (!walk.review) return placeOf(dir, env);
-  const record = programRecord(dir, env, walk);
-  const lines = moveJournal(record, walk.review.target, true);
+function programPlace(dir: string, env: NodeJS.ProcessEnv, walk: Walk, readOnlyTarget?: string): Place {
+  if (!walk.review && readOnlyTarget === undefined) return placeOf(dir, env);
+  const record = recordDir(repoId(dir), env);
+  const lines = moveJournal(record, readOnlyTarget ?? walk.review!.target, true);
   if (!lines) walk.refused.push("A deployment journal is incomplete or untrusted. Review the local history first.");
   return { repoDir: dir, recordDir: record, lines: lines ?? [], policy: productionPolicy(dir), env, now: () => new Date(), tell: () => undefined };
 }
@@ -270,6 +271,27 @@ export async function readProgramBuilds(home: string, a: Pick<Ask, "program" | "
           !receiverCurrent(home, now, receiver, env) || statement.steps.length !== 1 || statement.steps[0]?.name !== "." ||
           w.members.some(m => m.key !== "." && (m.head !== m.base || m.expanded))))
         return no("the owner-approved receiver must be unchanged and only the primary repository may have a work order");
+      if (receiver) {
+        // A matching peer checkout is not an active Hub permission. Keep the
+        // grant, primary output and terminal settlement in the same callback
+        // used before each move, readback and restart. No CLI substitute.
+        walk.assignedReceiver = true;
+        const member = approval?.members[0], head = statement.steps[0]?.head;
+        const single_sha256 = member && head && singleWriterDigest({ ...member, head });
+        const hold = "Reopen this completed assignment in the local Hub. Delivery needs the exact signed primary output and current read-only receiver permission.";
+        if (!writerAuthority || !assignment || writers || !member || member.alias !== "." || !single_sha256 ||
+            !statement.expectation_sha256 || !approval || approval.members.length !== 2) return no(hold);
+        const peer = approval.members[1];
+        if (!peer || peer.alias === "." || peer.base_sha !== peer.start_sha) return no(hold);
+        walk.receiverScope = Object.freeze({ assignment_sha256: assignment.assignment_sha256,
+          single_sha256, receiver_sha256: receiver, alias: peer.alias, host: peer.host,
+          repo: peer.repo, base_ref: peer.base_ref, head: peer.start_sha });
+        const pin = Object.freeze({ assignment_sha256: assignment.assignment_sha256, scope_kind: "paired_receiver" as const,
+          single_sha256, receiver_sha256: receiver, composite_sha256: sha256(bytes) });
+        walk.writers = bindWriterAuthority(walk, pin, [member], roots, writerAuthority);
+        if (!walk.writers) return no(hold);
+        writerCurrent = walk.writers.current;
+      }
       if (statement.goal_context?.hub_plan_sha256 && (!approval ||
           approval.revision !== w.revision || approval.members.length !== roots.size ||
           !workspaceHeadLineage(rec as ProgramRecord)))
@@ -344,7 +366,7 @@ export async function readProgramBuilds(home: string, a: Pick<Ask, "program" | "
               !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(own.head_sha) || !partLanded(dir, own.head_sha, s.head)) return null;
           // The program integrates a worker with a merge commit. The sealed worker
           // must be an ancestor (above), and its entire tested tree must survive.
-          if ((w.compatibility || writers) && own.run_id && own.receipt_sha256 && /^[a-f0-9]{64}$/.test(own.receipt_sha256) && own.tree &&
+          if ((w.compatibility || writers || receiver) && own.run_id && own.receipt_sha256 && /^[a-f0-9]{64}$/.test(own.receipt_sha256) && own.tree &&
               own.tree === safeGit(dir, ["rev-parse", own.head_sha + "^{tree}"]).trim() &&
               own.tree === safeGit(dir, ["rev-parse", s.head + "^{tree}"]).trim())
             builds.set(s.name, { commit: s.head, run: own.run_id, receipt_sha256: own.receipt_sha256 });
@@ -380,7 +402,7 @@ export async function readProgramBuilds(home: string, a: Pick<Ask, "program" | "
             const { dir, base, s } = ref!;
             const tip = (name: string) => safeGit(dir, ["show-ref", "--verify", "--hash", "refs/heads/" + name]).trim();
             const liveBase = tip(s.base!);
-            if (tip(s.branch) !== s.head || (writers ? liveBase !== base : !sameBase(dir, liveBase, base, s.head)))
+            if (tip(s.branch) !== s.head || (writers || receiver ? liveBase !== base : !sameBase(dir, liveBase, base, s.head)))
               return `${s.name}: the workspace branch or base moved since verification`;
             for (const p of s.proofs) if (createHash("sha256").update(readFileSync(join(dirname(file), p.receipt))).digest("hex") !== p.receipt_sha256)
               return `${s.name}: a workspace proof changed since verification`;
@@ -752,6 +774,7 @@ function begin(home: string, a: Ask, walk: Walk, order: string[], reverse: boole
     const saved = appendShip(p.recordDir, { id, kind: "program", at: p.now().toISOString(), target: a.target, environment: a.environment, commit: null, by: a.by,
       data: { program: a.program,
         ...(receivers ? { receiver_pins: receivers } : {}),
+        ...(walk.receiverScope ? { writer_receiver_scope: walk.receiverScope } : {}),
         ...(walk.writers ? { writer_terminal_sha256: walk.writers.receipt_sha256 } : {}),
         ...(walk.writers?.protected ? { writer_protected_sha256: walk.writers.protected.receipt_sha256,
           writer_review_sha256: writerReview(walk, a.environment),
@@ -839,18 +862,27 @@ function writerModeHold(a: Ask, walk: Walk, env: NodeJS.ProcessEnv, requireMerge
       walk.places.size !== walk.statement.steps.length) return failure;
   const urls = new Set<string>();
   try {
+    const distinct = (target: TargetSpec | undefined) => {
+      if (!loopbackRehearsal(target)) return false;
+      for (const environment of target.environments) {
+        const raw = healthUrl(target, target.url![environment]!);
+        if (!raw) return false;
+        const url = new URL(raw);
+        if (url.port === "0" || urls.has(url.href)) return false;
+        urls.add(url.href);
+      }
+      return true;
+    };
     for (const place of walk.places.values()) {
       const expected = place.policy.targets.find(t => t.name === a.target);
       const target = productionPolicy(place.repoDir).targets.find(t => t.name === a.target);
-      if (!loopbackRehearsal(expected) || !loopbackRehearsal(target) ||
+      if (!loopbackRehearsal(expected) || !target || !distinct(target) ||
           yesTo(expected).setup !== yesTo(target).setup) return failure;
-      for (const environment of target.environments) {
-        const raw = healthUrl(target, target.url![environment]!);
-        if (!raw) return failure;
-        const url = new URL(raw);
-        if (url.port === "0" || urls.has(url.href)) return failure;
-        urls.add(url.href);
-      }
+    }
+    if (walk.assignedReceiver) {
+      // The peer must answer independently, but must never be a deployment destination.
+      const peer = walk.receiverScope && walk.workspace?.roots.get(walk.receiverScope.alias);
+      if (!peer || !distinct(productionPolicy(peer).targets.find(t => t.name === a.target))) return failure;
     }
     return null;
   } catch { return failure; }
@@ -1274,7 +1306,8 @@ function observations(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv):
  * preview_sha256. No other unsigned or unbound history establishes ownership. */
 function sameStatement(l: ReadLine, walk: Walk): boolean {
   if (!walk.digest || l.data["release_sha256"] !== walk.merged?.release) return false;
-  if (l.data["writer_terminal_sha256"] !== walk.writers?.receipt_sha256 ||
+  if (!isDeepStrictEqual(l.data["writer_receiver_scope"], walk.receiverScope) ||
+      l.data["writer_terminal_sha256"] !== walk.writers?.receipt_sha256 ||
       l.data["writer_review_sha256"] !== writerReview(walk, l.environment) ||
       (walk.writers && (!l.data["writer_review_sha256"] || l.by !== "owner"))) return false;
   if (l.data["writer_protected_sha256"] !== walk.writers?.protected?.receipt_sha256 ||
@@ -1365,6 +1398,7 @@ function signedHandoff(lines: readonly ReadLine[], expected: ReadLine, reverseHe
       isDeepStrictEqual(l.data["outcome_gate"], data["outcome_gate"]) &&
       isDeepStrictEqual(l.data["outcome_predecessor"], data["outcome_predecessor"]) &&
       isDeepStrictEqual(l.data["receiver_pins"], data["receiver_pins"]) &&
+      isDeepStrictEqual(l.data["writer_receiver_scope"], data["writer_receiver_scope"]) &&
       l.data["writer_terminal_sha256"] === data["writer_terminal_sha256"] &&
       l.data["writer_review_sha256"] === data["writer_review_sha256"] &&
       l.data["writer_protected_sha256"] === data["writer_protected_sha256"] &&
@@ -1757,7 +1791,9 @@ function receiverPins(a: Ask, walk: Walk, env: NodeJS.ProcessEnv): InstalledMemb
     if (writers.has(m.key)) continue;
     const dir = walk.workspace.roots.get(m.key);
     if (!dir || m.head !== m.base) throw new Error(changedOutcome);
-    const place = programPlace(dir, env, walk);
+    // Even an acting writer must not register, discover or repair the
+    // unchanged peer. Reopen the peer's existing local history read-only.
+    const place = programPlace(dir, env, walk, walk.assignedReceiver ? a.target : undefined);
     const target = place.policy.targets.find(t => t.name === a.target);
     const { now, matches } = heldAt(place, a);
     const initial = walk.phases?.initial.get(m.key);
@@ -1767,9 +1803,35 @@ function receiverPins(a: Ask, walk: Walk, env: NodeJS.ProcessEnv): InstalledMemb
         (walk.phases && (!initial || heldAt(initial, a).now?.deploy !== now.deploy)) ||
         (target.provider === "rehearsal") !== walk.rehearsal || !rehearsalMatches(place, a, now))
       throw new Error(changedOutcome);
+    if (walk.assignedReceiver && (!loopbackRehearsal(target) || !completeHandoff(place.lines, child) ||
+        !installedInRehearsal(place, a, child))) throw new Error(changedOutcome);
     receivers.push(installedMember(m.key, dir, m.head, child, target));
   }
   return receivers.length ? receivers : undefined;
+}
+
+// Bind the unchanged installation to the displayed approval and reopen it
+// before any private ref or rehearsal move. Staging retains preview as well.
+export type PairedReceiverRead = {
+  pins: Readonly<{ preview: string; staging?: string }>;
+  current(): boolean;
+};
+function pairedReceiverRead(a: Ask, walk: Walk, env: NodeJS.ProcessEnv): PairedReceiverRead | undefined {
+  const read = () => {
+    const pin = (environment: "preview" | "staging") => {
+      const rows = receiverPins({ ...a, environment }, walk, env);
+      if (rows?.length !== 1 || walk.refused.length) throw new Error(changedOutcome);
+      return sha256(JSON.stringify(["loki.goal.receiver-installation/1", a.target, environment, rows[0]]));
+    };
+    return Object.freeze({ preview: pin("preview"), ...(a.environment === "staging" ? { staging: pin("staging") } : {}) });
+  };
+  try {
+    if (!walk.assignedReceiver || !walk.workspace || !walk.rehearsal || a.environment === "production") return;
+    const pins = read();
+    return { pins, current() {
+      try { return isDeepStrictEqual(pins, read()); } catch { return false; }
+    } };
+  } catch { return; }
 }
 
 function installationPins(a: Ask, move: string, composite: string, cohort: InstalledMember[], merged?: string) {
@@ -1804,6 +1866,7 @@ function priorMiss(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv, agr
       parent.data.expectation_sha256 !== expected || parent.data.composite_sha256 !== pin.composite_sha256 ||
       parent.data["writer_terminal_sha256"] !== walk.writers?.receipt_sha256 ||
       parent.data["writer_review_sha256"] !== writerReview(walk, parent.environment) ||
+      !isDeepStrictEqual(parent.data["writer_receiver_scope"], walk.receiverScope) ||
       parent.data["writer_protected_sha256"] !== walk.writers?.protected?.receipt_sha256 ||
       (parent.data.release_sha256 !== undefined && parent.data.release_sha256 !== pin.release_sha256) ||
       parent.data.checkouts_sha256 !== walk.checkouts) throw new Error(changedOutcome);
@@ -1854,6 +1917,7 @@ function measurementInstallation(home: string, a: Ask & MeasurementAsk, walk: Wa
   if (!walk.filesCurrent?.() || walk.workspace?.hold() || walk.refused.length || !walk.review ||
       writerModeHold(a, walk, env, true) || parent.data["writer_terminal_sha256"] !== walk.writers?.receipt_sha256 ||
       parent.data["writer_review_sha256"] !== writerReview(walk, parent.environment) ||
+      !isDeepStrictEqual(parent.data["writer_receiver_scope"], walk.receiverScope) ||
       parent.data["writer_protected_sha256"] !== walk.writers?.protected?.receipt_sha256 ||
       !isDeepStrictEqual(parent.data["writer_protected_members"], writerProtectedMembers(walk)) ||
       walk.review.outcome !== "VERIFIED" || !walk.statement.steps.length ||
@@ -1891,11 +1955,15 @@ function measurementInstallation(home: string, a: Ask & MeasurementAsk, walk: Wa
          child.data["end"] !== "accepted" || child.data["verified"] !== true))) throw new Error(changedOutcome);
     const installed = installedMember(m.name, m.dir, m.head, child, target);
     const bound = place.writerArchive && writerArchivePin(place.writerArchive);
-    if (walk.writers && (!bound || !isDeepStrictEqual(child.data["writer_protected"], bound))) throw new Error(changedOutcome);
+    if (walk.writers && (m.changed ? !bound || !isDeepStrictEqual(child.data["writer_protected"], bound)
+        : !walk.assignedReceiver || bound || !completeHandoff(place.lines, child) || !installedInRehearsal(place, a, child)))
+      throw new Error(changedOutcome);
     return bound ? { ...installed, writer_protected: bound } : installed;
   });
   const receivers = cohort.slice(finalSteps.size);
-  if (walk.refused.length || !isDeepStrictEqual(parent.data["receiver_pins"], receivers.length ? receivers : undefined))
+  if (walk.refused.length || (walk.assignedReceiver && (finalSteps.size !== 1 || !finalSteps.has(".") ||
+      receivers.length !== 1 || !isDeepStrictEqual(receivers, receiverPins(a, walk, env)))) ||
+      !isDeepStrictEqual(parent.data["receiver_pins"], receivers.length ? receivers : undefined))
     throw new Error(changedOutcome);
   return cohort;
 }
@@ -2005,7 +2073,7 @@ export async function historicalProgramMeasurement(home: string, ask: Measuremen
     const { file, text, outcome, rec } = archive;
     const statement = JSON.parse(text) as ProgramComposite, dir = dirname(file);
     if (statement.schema !== PROGRAM_COMPOSITE_SCHEMA || statement.verdict !== "VERIFIED" || statement.goal_context?.workspace_sha256 ||
-        (rec.hub_request?.assignment && !rec.hub_request.assignment.receiver_sha256) ||
+        rec.hub_request?.assignment ||
         (statement.run_id !== ask.program && statement.run_id !== "prog-" + ask.program) ||
         !statement.steps.length || !lstatSync(join(dir, "receipts")).isDirectory()) throw unavailable;
     for (const step of statement.steps) for (const proof of step.proofs) {
@@ -2264,7 +2332,7 @@ const printable = (value: string) => redactSecrets(String(value).replace(UNSAFE_
 
 /** Read evidence up to the first reservation. No host observations or authority to move, even when every local check passes. */
 export async function planProgram(home: string, request: Omit<Ask, "by">, env: NodeJS.ProcessEnv, writerAuthority?: WriterTerminalAuthority,
-    retainInstallation?: (current: () => boolean) => void) {
+    retainInstallation?: (current: () => boolean) => void, retainReceiver?: (read: PairedReceiverRead) => void) {
   const a = { ...request, by: "local review" };
   const review: Review = { target: a.target, inspected: new Map() };
   const refused: string[] = [];
@@ -2286,7 +2354,8 @@ export async function planProgram(home: string, request: Omit<Ask, "by">, env: N
       if (!isDeepStrictEqual(c.rollback_order, c.steps.map(s => s.name).reverse()))
         refused.push("The signed rollback order does not reverse delivery.");
       if (walk.workspace) checked.push("Workspace configuration, joint evidence and local branch tips");
-      if (walk.writers) checked.push(walk.assignedSingle ? "The Hub terminal receipt for this repository and its signed output" :
+      if (walk.writers) checked.push(walk.assignedReceiver ? "Original worker output and current permission for the read-only receiver" :
+        walk.assignedSingle ? "The Hub terminal receipt for this repository and its signed output" :
         "The Hub terminal receipt for the exact writer roster and signed output");
       if (!walk.refused.length) {
         const journal = moveJournal(programRecord(home, env, walk), a.target, true);
@@ -2339,6 +2408,11 @@ export async function planProgram(home: string, request: Omit<Ask, "by">, env: N
       holds: got?.holds.map(h => ({ class: h.class, approvers: h.approvers.map(printable), approved_by: h.approved_by && printable(h.approved_by) })) ?? [],
       next: got?.next ?? null, refused: got?.refused.map(printable) ?? [] };
   });
+  if (walk?.assignedReceiver && walk.writers) {
+    const read = pairedReceiverRead(a, walk, env);
+    if (read) retainReceiver?.(read);
+    else refused.push("The read-only receiver must already serve the approved revision in this local environment. Its owner must confirm the installation.");
+  }
   const ok = refused.length === 0 && !!c && steps.length > 0;
   if (walk?.phases?.observations) {
     unchecked[unchecked.length - 1] = "The application report is operator controlled. Loki cannot independently confirm external effects.";
@@ -2452,7 +2526,7 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
   if (!walk.statement) return result(a, walk, { ok: false });
   const steps = programSteps(walk);
   checkMode(homeDir, a, walk, env);
-  if ((walk.statement.goal_context?.workspace_sha256 || walk.assignedSingle) && walk.refused.length) return result(a, walk, { ok: false });
+  if ((walk.statement.goal_context?.workspace_sha256 || walk.assignedSingle || walk.assignedReceiver) && walk.refused.length) return result(a, walk, { ok: false });
   const agreement = await forwardOutcome(homeDir, a, walk, env);
   const issue = agreement();
   if (issue) {
@@ -2531,7 +2605,7 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
       const build = { target: a.target, environment: a.environment, commit: s.head };
       const got = await (walk.review ? inspectBuild : prepare)(retryPlace(s, p), build);
       walk.review?.inspected.set(s.name, got);
-      if (walk.assignedSingle && got.plan.migrations.length)
+      if ((walk.assignedSingle || walk.assignedReceiver) && got.plan.migrations.length)
         walk.refused.push("The protected repository rehearsal cannot run schema migrations.");
       if (t.approvers && got.yes) owners.set(s.name, got.yes);
       for (const why of got.refused) walk.refused.push(`${words(s)}: ${why}`);
@@ -2744,7 +2818,7 @@ async function reverse(homeDir: string, a: Ask & { reason: string }, env: NodeJS
   const steps = programSteps(walk);
   checkMode(homeDir, a, walk, env);
   if (walk.writers) walk.refused.push("Protected writer rollback requires authority for the exact prior archives. Review the original assignment.");
-  if ((walk.statement.goal_context?.workspace_sha256 || walk.assignedSingle) && walk.refused.length) return result(a, walk, { ok: false });
+  if ((walk.statement.goal_context?.workspace_sha256 || walk.assignedSingle || walk.assignedReceiver) && walk.refused.length) return result(a, walk, { ok: false });
   const production = a.environment === "production" && !walk.rehearsal;
   const order = [...steps].reverse();
   if (JSON.stringify(order.map((s) => s.name)) !== JSON.stringify(walk.statement.rollback_order)) walk.refused.push("The rollback order does not reverse the signed deployment order.");

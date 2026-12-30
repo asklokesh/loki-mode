@@ -72,9 +72,25 @@ function GitOpsFacts({ fact, observation }: { fact: NonNullable<ShipLine["gitops
   </section>;
 }
 
+function reversalIds(rollback: unknown, migration: unknown, acceptance: unknown, automatic?: true): boolean {
+  if (automatic !== undefined) return automatic === true && acceptance === null && typeof rollback === "string" &&
+    deploymentId.test(rollback) && rollback === migration;
+  const ids = acceptance === null ? [rollback, migration] : [rollback, migration, acceptance];
+  return ids.every(id => typeof id === "string" && deploymentId.test(id)) && new Set(ids).size === ids.length;
+}
+
+function signedReview(l: ShipLine): boolean {
+  const d = l.data;
+  return l.kind === "migration_review" && l.trusted === true && typeof l.by === "string" && !!l.by.trim() &&
+    typeof l.id === "string" && deploymentId.test(l.id) &&
+    d.observation === "matches_before" && reversalIds(d.expected_deploy, d.migration_deploy, d.acceptance, d.automatic) &&
+    ![d.expected_deploy, d.migration_deploy, d.acceptance].includes(l.id);
+}
+
 /** The word of one line of the record, how heavy it is, and what its place is after it. */
 function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weight } {
   if (!l.trusted) return { word: "Unverified record", mark: null, weight: "look" };
+  if (l.kind === "migration_review") return { word: signedReview(l) ? "Database review" : "Database review unconfirmed", mark: null, weight: "look" };
   if (l.data.rehearsal) {
     if (l.data.end === "held") return { word: "Rehearsal held", mark: null, weight: "look" };
     if (l.data.end === "failed" || l.data.end === "started") return { word: "Rehearsal incomplete", mark: null, weight: "look" };
@@ -105,6 +121,11 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
 function sayOf(l: ShipLine): string {
   const d = l.data;
   const by = l.by ? ` by ${l.by}` : "";
+  if (l.kind === "migration_review") return signedReview(l)
+    ? d.automatic
+      ? `The database matched its pre-migration state at review time. Recorded${by} for automatic reversal of deployment ${d.expected_deploy}. The review left the deployment held.`
+      : `The database matched its pre-migration state at review time. Recorded${by} for rollback ${d.expected_deploy}, migration ${d.migration_deploy}${d.acceptance ? `, acceptance ${d.acceptance}` : ""}. The review left the rollback held.`
+    : "The original signed migration records could not be confirmed. Ask the database operator to review them.";
   if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
@@ -494,9 +515,24 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
   const report = c.report;
   const observation = c.now && controllerFresh(c.now) ? c.now : undefined;
   const reversal = c.now?.pending_reversal;
-  const pinnedReversal = reversal && c.now?.state === "held" && reversal.deployment === c.now.deploy &&
-    [reversal.deployment, reversal.migration].every(id => typeof id === "string" && deploymentId.test(id)) &&
-    (reversal.acceptance === null || (typeof reversal.acceptance === "string" && deploymentId.test(reversal.acceptance)));
+  const reviewId = c.now?.reversal_review_id;
+  const review = reviewId && onlyMatch(lines, l => l.id === reviewId);
+  const before = original?.data.rolled_back?.automatic_previous_deploy;
+  const automatic = original?.kind === "deploy" && c.now?.rehearsal === true && !isGitOps && original.data.rehearsal === true &&
+    original.data.provider === "rehearsal" && original.data.decision?.action === "roll_back" &&
+    typeof before === "string" && deploymentId.test(before) && before !== original.id &&
+    original.data.rolled_back?.data?.failed_migration_deploy === original.id;
+  const originalRollback = !!original && (original.kind === "rollback" || automatic) && original.trusted === true && original.data.end === "held" &&
+    c.now?.state === "held" && !!c.now.commit && original.data.rolled_back?.to === c.now.commit;
+  const reviewed = originalRollback && review && signedReview(review) && c.now?.rehearsal === true && !isGitOps &&
+    review.commit === c.now.commit && review.data.acceptance === null && review.data.expected_deploy === c.now.deploy &&
+    (automatic ? review.data.automatic === true : review.data.automatic === undefined &&
+      original.data.rolled_back_deploy === review.data.migration_deploy);
+  const unresolved = c.now?.reversal_unconfirmed || (reviewId !== undefined && !reviewed);
+  const pinnedReversal = !unresolved && !reviewId && reversal && originalRollback && reversal.deployment === original.id &&
+    reversal.automatic === (automatic ? true : undefined) &&
+    reversalIds(reversal.deployment, reversal.migration, reversal.acceptance, reversal.automatic) &&
+    (automatic || reversal.acceptance !== null || (c.now?.rehearsal === true && !isGitOps && original.data.rolled_back_deploy === reversal.migration));
   const requiresController = c.now?.controller_required === true && isGitOps;
   const interrupted = lines.some(l => l.kind === "accept" && l.data.accepts === c.now?.deploy && l.data.end === "started");
   const decision = gitops?.state === "confirmed" && !gitops.reported && !interrupted && original?.data.end === "held" && configOid(gitops.build) && gitops.build === c.now?.commit
@@ -514,17 +550,27 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
       {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
         <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
-      {reversal ? <section className="lk-field" aria-label="Unconfirmed migration reversal">
+      {reversal || unresolved ? <section className="lk-field" aria-label="Unconfirmed migration reversal">
         <p role="status">The migration reversal is unconfirmed. Ask the database operator to review the original database and signed records before another decision.</p>
         {pinnedReversal ? <dl className="lk-long">
-          <dt>Held rollback</dt><dd><code>{reversal.deployment}</code> <CopyButton small text={reversal.deployment} what="held rollback ID" /></dd>
+          <dt>{automatic ? "Held automatic reversal" : "Held rollback"}</dt><dd><code>{reversal.deployment}</code> <CopyButton small text={reversal.deployment} what={automatic ? "held deployment ID" : "held rollback ID"} /></dd>
           {reversal.acceptance !== null ? <><dt>Acceptance</dt><dd><code>{reversal.acceptance}</code> <CopyButton small text={reversal.acceptance} what="acceptance ID" /></dd></> : null}
-          <dt>Migration deployment</dt><dd><code>{reversal.migration}</code> <CopyButton small text={reversal.migration} what="migration deployment ID" /></dd>
+          {!automatic ? <><dt>Migration deployment</dt><dd><code>{reversal.migration}</code> <CopyButton small text={reversal.migration} what="migration deployment ID" /></dd></> : null}
         </dl> : null}
-        {pinnedReversal && reversal.acceptance === null && c.now?.rehearsal ? <p>
-          The database operator can review a local SQLite rehearsal with its original pinned proof using <code>loki deploy reconcile-data</code>.
+        {pinnedReversal && reversal.acceptance === null && c.now?.rehearsal && canDecide && !historical ? <p>
+          The database operator can review a local SQLite rehearsal with its original pinned proof using <code>{automatic ? "loki deploy reconcile-data --automatic" : "loki deploy reconcile-data"}</code>.
+          {automatic ? " Use the held deployment ID for --expected-deploy. This only records a database observation. Application acceptance is separate." : ""}
           Other providers stay held for operator reconciliation.
         </p> : null}
+        {!historical ? <Button small onClick={onDecided}>Refresh reversal evidence</Button> : null}
+      </section> : reviewed ? <section className="lk-field" aria-label="Reviewed migration reversal">
+        <p role="status">The signed database review recorded a match at review time. {automatic ? "The deployment remains held." : "The rollback remains held."}</p>
+        <a className="lk-link lk-long" href={withQuery("#live/history", { repo: a.repo.repo, open: `app:${a.repo.repo}|${reviewId}`, at: env })}>
+          Review database observation {reviewId}</a>
+        {canDecide && !historical && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(a.name) ? <p>
+          Verify the application, current database and reviewer permissions in the original checkout. Only if a separate acceptance is appropriate,
+          supply your name and reason to <code className="lk-long">{`loki deploy accept --target ${a.name} --environment ${env} --expected-deploy ${c.now?.deploy} --by NAME --reason TEXT`}</code>.
+        </p> : <p>Ask the local operator to check the application and database before any separate acceptance.</p>}
         {!historical ? <Button small onClick={onDecided}>Refresh reversal evidence</Button> : null}
       </section> : c.now?.reversal_blocked_before_write === true ?
         <p role="status">The pending reversal stopped before that step wrote data. Review the original deployment and current authority before deciding again.</p> : null}
@@ -547,7 +593,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
         {original?.data.data?.note ? <p className="lk-f2">Data: {ended(original.data.data.note)}</p> : null}
       </> : c.now && <Recovery now={c.now} lines={lines} />}
       {current && paymentScope(a.repo.repo, current) ? <p><a className="lk-link" href={paymentHistoryHref(a.repo.repo, current)}>Payment incidents for this deployment</a></p> : null}
-      {!reversal && (c.mark === "Held" || (canDecide && c.mark !== "Live" && fence.state === "held")) ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision, fence.key])} repo={a.repo.repo}
+      {!reversal && !unresolved && !reviewed && (c.mark === "Held" || (canDecide && c.mark !== "Live" && fence.state === "held")) ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision, fence.key])} repo={a.repo.repo}
         target={a.name} environment={env} move={c.now?.deploy} onDone={onDecided} onReceipt={onReceipt} gitops={decision} fence={fence}
         controller={requiresController ? c.now : undefined} />
         : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm">Ask the Hub owner to review the original deployment in Live.</p></details>) : null}
@@ -711,7 +757,8 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
     if (!env) return !at && act.id !== "take_back";
     const move = a.cells[env].now?.deploy;
     if (at && env !== at) return false;
-    if (a.cells[env].now?.pending_reversal) return false;
+    const now = a.cells[env].now;
+    if (now?.pending_reversal || now?.reversal_unconfirmed || now?.reversal_review_id !== undefined) return false;
     if (act.id === "take_back") {
       const review = deploymentReview(act);
       return !!review && review.repo === a.repo.repo && review.target === a.name && review.environment === env &&
@@ -739,7 +786,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
         {at && !historical ? <Button small onClick={onAllPlaces}>See every environment for this app</Button> : null}
         {record ? (
           <section className="lk-sect" aria-label="Selected history record">
-            <h2>Recorded {record.kind === "rollback" ? "rollback" : record.kind === "accept" ? "decision" : record.kind === "incident" ? "incident" : "deployment"} in {record.environment}</h2>
+            <h2>Recorded {record.kind === "migration_review" ? "database review" : record.kind === "rollback" ? "rollback" : record.kind === "accept" ? "decision" : record.kind === "incident" ? "incident" : "deployment"} in {record.environment}</h2>
             <div role="list"><Line l={record} /></div>
             {record.trusted && record.kind === "deploy" ? <>
               {a.repo.history.filter(l => l.kind === "incident" && l.trusted && l.target === record.target && l.environment === record.environment && l.commit === record.commit && l.data.deploy === record.id).map(l => <Line key={l.id} l={l} />)}
@@ -784,7 +831,7 @@ function pastOf(repos: readonly ShipRepo[]): Past[] {
   const rows: Past[] = [];
   for (const r of repos) {
     for (const l of r.history) {
-      if (!l.target || !l.environment || !["deploy", "rollback", "accept", "incident"].includes(l.kind)) continue;
+      if (!l.target || !l.environment || !["deploy", "rollback", "accept", "incident", "migration_review"].includes(l.kind)) continue;
       rows.push({ id: `app:${r.repo}|${l.id}`, line: l, app: l.target, appId: appId(r.repo, l.target), env: l.environment, ...wordOf(l), repo: nameOf(r), repoKey: r.repo });
     }
     for (const p of r.programs ?? []) {

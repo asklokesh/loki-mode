@@ -11,7 +11,7 @@ import { duration, finishedGoalOutcome, goalWait, safeHttpsHref, type GoalRow } 
 import { hubGet, labelText, usd } from "../lib/pages";
 import { withWorkReturn } from "../lib/nav";
 import { href, useHash, useRoute, withQuery } from "../lib/router";
-import { LocalLearningLink, protectedLearningPin } from "./Learning";
+import { LocalLearningLink, protectedLearningPin, receiverLearningPin } from "./Learning";
 import { GitHubCard } from "./GitHubCard";
 import { RepoDoor } from "./AppDoor";
 import { ActionHold, Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, PageHead, Radio, Select, TextArea, TextField } from "./Controls";
@@ -1158,7 +1158,7 @@ export function assignmentRunMatches(work: Pick<GoalAssignmentWork, "change_id" 
     run.started_by === `queue:${work.item_id}`;
 }
 type RehearsalScope = import("../api").GoalRehearsalScopePin & Pick<GoalRehearsalApproval, "assignment_sha256" | "composite_sha256"> &
-  { program: string; repo: string; item_id: string; result_sha256: string; members: { id: string; base: string; head: string }[]; agreement?: Agreement };
+  { program: string; repo: string; item_id: string; result_sha256: string; members: { id: string; base: string; head: string }[]; agreement?: Agreement; receiver?: GoalAssignmentWork["receiver"] };
 const writerDigest = (v: unknown): v is string => assignmentDigest(v) && !/^0+$/.test(v);
 /** A retained approval is historical evidence only, never a worker lease. */
 function pastDecision(work: GoalAssignmentWork | undefined, program: string, goal: string | undefined) {
@@ -1172,12 +1172,29 @@ function pastDecision(work: GoalAssignmentWork | undefined, program: string, goa
 }
 function rehearsalScope(g: Goal): RehearsalScope | null {
   const w = g.assignment_work, c = g.workspace_checks, a = g.hub_request?.assignment;
-  if (w?.scope_kind === "single_repository") {
+  if (w?.scope_kind === "single_repository" || w?.scope_kind === "paired_receiver") {
+    const paired = w.scope_kind === "paired_receiver";
+    const receiver = paired && receiverWorkspace(w.receiver, w.repo) ? w.receiver : undefined;
     const p = assignmentProgressOf(w), agreement = w.agreement, observer = agreement?.observer;
+    const settled = paired && p?.phase === "settled" && p.lease_epoch === 1 && writerDigest(p.review_sha256) &&
+      writerDigest(p.plan_revision) && writerDigest(p.hub_plan_sha256) && assignmentWatch(p.start_watch) &&
+      assignmentWatch(p.resume_watch) && p.start_watch !== p.resume_watch &&
+      (!w.approval_history || (w.approval_history.revision === p.plan_revision && w.approval_history.outcome_id === agreement?.id));
+    const members = c?.checked && Array.isArray(c.members) ? c.members : [];
+    const primaryCheck = members.find(m => m?.id === w.repo);
+    const peer = receiver?.members[1];
+    const peerCheck = peer && members.find(m => m?.id === peer.repo);
     const commit = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)[a-f0-9]{40}$/.test(v);
     if (g.state !== "finished" || !a || !validHubRequest(g.hub_request) || g.request_unavailable ||
-        w.receiver_sha256 !== undefined || w.workspace_sha256 !== undefined || a.workspace_sha256 !== undefined || a.receiver_sha256 !== undefined || c !== undefined ||
-        (g.repos?.length ?? 0) !== 0 || w.program_id !== g.program_id || !writerDigest(g.goal_sha256) || g.goal_sha256!.slice(0, 16) !== g.program_id ||
+        w.workspace_sha256 !== undefined || a.workspace_sha256 !== undefined ||
+        (paired ? !receiver || w.state !== "done" || !writerDigest(receiver.receiver_sha256) ||
+          receiver.receiver_sha256 !== w.receiver_sha256 || a.receiver_sha256 !== w.receiver_sha256 ||
+          !c?.checked || c.held !== null || c.composite_sha256 !== w.composite_sha256 || c.expectation_sha256 !== a.expectation_sha256 ||
+          members.length !== 2 || !primaryCheck || primaryCheck.base !== w.base_sha || primaryCheck.head !== w.program_head ||
+          receiver.members[0]?.start_sha !== w.base_sha || !peer || !peerCheck ||
+          peerCheck.base !== peer.base_sha || peerCheck.head !== peer.start_sha :
+          w.receiver !== undefined || w.receiver_sha256 !== undefined || a.receiver_sha256 !== undefined ||
+          c !== undefined || (g.repos?.length ?? 0) !== 0) || w.program_id !== g.program_id || !writerDigest(g.goal_sha256) || g.goal_sha256!.slice(0, 16) !== g.program_id ||
         a.assignment_sha256 !== w.assignment_sha256 || w.operator !== a.owner || w.request_ref !== a.request_ref ||
         !agreement || agreement.id !== a.expectation_sha256 || agreement.goal_sha256 !== g.goal_sha256 ||
         agreement.owner !== a.owner || agreement.request_ref !== a.request_ref ||
@@ -1188,8 +1205,11 @@ function rehearsalScope(g: Goal): RehearsalScope | null {
         !/^[\w.-]+\/[\w.-]+$/.test(w.repo) || !/^q-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(w.item_id) ||
         !writerDigest(w.single_sha256) || !writerDigest(w.composite_sha256) ||
         !commit(w.base_sha) || !commit(w.program_head) || w.base_sha === w.program_head ||
-        p?.phase !== "committed" || p.heads_sha256 !== undefined || !writerDigest(p.result_sha256) || !assignmentTerminalOf(w, p, true)) return null;
-    return { scope_kind: "single_repository", single_sha256: w.single_sha256, composite_sha256: w.composite_sha256,
+        !p || p.heads_sha256 !== undefined || !writerDigest(p.result_sha256) || (!settled && !assignmentTerminalOf(w, p, true))) return null;
+    const pin = receiver ?
+      { scope_kind: "paired_receiver" as const, receiver_sha256: receiver.receiver_sha256 } :
+      { scope_kind: "single_repository" as const };
+    return { ...pin, receiver, single_sha256: w.single_sha256, composite_sha256: w.composite_sha256,
       program: g.program_id, repo: w.repo, item_id: w.item_id, assignment_sha256: w.assignment_sha256, result_sha256: p.result_sha256,
       members: [{ id: w.repo, base: w.base_sha, head: w.program_head }], agreement };
   }
@@ -1216,10 +1236,15 @@ function rehearsalScope(g: Goal): RehearsalScope | null {
 // The Hub independently reopens the signed record and checks current permissions before each effect.
 export function matchesRehearsal(p: GoalRehearsalPlan, scope: RehearsalScope, environment: GoalRehearsalStage, target?: string): boolean {
   const name = (s: unknown) => typeof s === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(s);
-  const single = scope.scope_kind === "single_repository", evidence = p?.writer_evidence;
+  const single = scope.scope_kind !== undefined, paired = scope.scope_kind === "paired_receiver", evidence = p?.writer_evidence;
   if (!p || p.rehearsal !== true || p.program !== scope.program || p.environment !== environment ||
       (environment !== "preview" && environment !== "staging") || (target !== undefined && target !== p.target) ||
-      p.scope_kind !== scope.scope_kind || p.single_sha256 !== scope.single_sha256 ||
+      p.scope_kind !== scope.scope_kind || p.single_sha256 !== scope.single_sha256 || p.receiver_sha256 !== scope.receiver_sha256 ||
+      (paired && (!writerDigest(scope.receiver_sha256) || !p.receiver ||
+        !receiverLearningPin(p.receiver, scope.repo) ||
+        JSON.stringify(receiverLearningPin(p.receiver, scope.repo)) !== JSON.stringify(receiverLearningPin(scope.receiver, scope.repo)) ||
+        (!scope.agreement?.observer && (p.observation !== undefined || p.regression_example !== undefined)))) ||
+      (!paired && p.receiver !== undefined) ||
       !Array.isArray(p.targets) || !p.targets.every(name) || new Set(p.targets).size !== p.targets.length || !Array.isArray(p.steps)) return false;
   if (single ? !writerDigest(p.single_sha256) || scope.members.length !== 1 :
     scope.members.length < 2 || evidence?.scope_kind !== undefined || evidence?.single_sha256 !== undefined) return false;
@@ -1235,21 +1260,21 @@ export function matchesRehearsal(p: GoalRehearsalPlan, scope: RehearsalScope, en
       members.some(m => !scope.members.some(s => s.id === m.repo && s.base === m.base_sha && s.head === m.head)) ||
       p.held !== null || pin.target !== p.target || pin.environment !== environment ||
       pin.assignment_sha256 !== scope.assignment_sha256 || pin.composite_sha256 !== scope.composite_sha256 ||
-      pin.scope_kind !== scope.scope_kind || pin.single_sha256 !== scope.single_sha256 ||
+      pin.scope_kind !== scope.scope_kind || pin.single_sha256 !== scope.single_sha256 || pin.receiver_sha256 !== scope.receiver_sha256 ||
       pin.workspace_sha256 !== scope.workspace_sha256 || pin.heads_sha256 !== scope.heads_sha256 || !writerDigest(pin.review_sha256)) return false;
   const exactEvidence = evidence?.item_id === scope.item_id && evidence?.result_sha256 === scope.result_sha256 && evidence?.repo === scope.repo &&
-    evidence.scope_kind === scope.scope_kind && evidence.single_sha256 === scope.single_sha256;
+    evidence.scope_kind === scope.scope_kind && evidence.single_sha256 === scope.single_sha256 && evidence.receiver_sha256 === scope.receiver_sha256;
   if (single && !exactEvidence) return false;
   if (p.ready === true) return p.receipt === undefined && p.review_only === undefined &&
-    !!p.approval && Object.keys(p.approval).length === 8 && p.observation === undefined;
+    !!p.approval && Object.keys(p.approval).length === (8 + Number(paired)) && p.observation === undefined;
   if (p.ready !== false || p.approval !== undefined || !exactEvidence) return false;
   const move = p.review_only?.confirm_move ?? p.receipt?.move_id;
   if (typeof move !== "string" || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(move)) return false;
-  if (p.review_only !== undefined) return !!p.review_only && p.receipt === undefined && p.observation === undefined && Object.keys(p.review_only).length === 9;
-  return p.receipt?.rehearsed === true && Object.keys(p.receipt).length === 11 && p.receipt.program === scope.program;
+  if (p.review_only !== undefined) return !!p.review_only && p.receipt === undefined && p.observation === undefined && Object.keys(p.review_only).length === (9 + Number(paired));
+  return p.receipt?.rehearsed === true && Object.keys(p.receipt).length === (11 + Number(paired)) && p.receipt.program === scope.program;
 }
 const rehearsalOrder = (p: GoalRehearsalPlan) => JSON.stringify([
-  p.scope_kind, p.single_sha256, (p.approval ?? p.receipt ?? p.review_only)?.protected_sha256,
+  p.scope_kind, p.single_sha256, p.receiver_sha256, p.receiver, (p.approval ?? p.receipt ?? p.review_only)?.protected_sha256,
   p.protected_members, p.steps.map(({service, commit}) => [service, commit]),
 ]);
 type ObservationView = NonNullable<GoalRehearsalPlan["observation"]>;
@@ -1259,8 +1284,9 @@ function observerMatches(a: Agreement, p: GoalRehearsalPlan) {
 }
 export function currentObservation(p: GoalRehearsalPlan, a: Agreement, now: number) {
   const v = p.observation, pin = p.receipt;
-  if (!v || !pin || p.scope_kind !== pin.scope_kind || p.single_sha256 !== pin.single_sha256 ||
-      (p.scope_kind === "single_repository" && !writerDigest(p.single_sha256)) || (v.promotion_hold !== undefined &&
+  if (!v || !pin || p.scope_kind !== pin.scope_kind || p.single_sha256 !== pin.single_sha256 || p.receiver_sha256 !== pin.receiver_sha256 ||
+      (p.scope_kind !== undefined && !writerDigest(p.single_sha256)) ||
+      (p.scope_kind === "paired_receiver" && !writerDigest(p.receiver_sha256)) || (v.promotion_hold !== undefined &&
       !((v.promotion_hold === "missed" && v.observation === "missed") ||
         (v.promotion_hold === "missing" && v.observation === "pending") ||
         (v.promotion_hold === "stale" && v.observation === "stale"))) ||
@@ -1402,7 +1428,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
     try {
       const read = async () => {
         const next = await getGoalRehearsal(scope.program, plan.environment, plan.target,
-          scope.scope_kind === "single_repository" ? scope.assignment_sha256 : undefined);
+          scope.scope_kind !== undefined ? scope.assignment_sha256 : undefined);
         if (!active() || !matchesRehearsal(next, scope, plan.environment, plan.target) || !next.observation ||
             next.writer_evidence?.repo !== writer.repo || next.writer_evidence.item_id !== writer.item_id ||
             next.writer_evidence.result_sha256 !== writer.result_sha256 ||
@@ -1463,7 +1489,8 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
     <h3>Independent observation</h3>
     <p>These signed windows measure this local rehearsal.</p>
     {enabled && !reload && shared ? <LocalLearningLink repo={writer.repo} plan={plan} /> : null}
-    <p role="status"><strong>{history.state === "awaiting_window" ? "A later report is incomplete. The values below are historical." : outcome.observation === "stale" ? "Last observation expired." : outcome.observation === "pending" ? "Waiting for the first signed window."
+    <p role="status"><strong>{history.state === "awaiting_window" ? "A later report is incomplete. The values below are historical." :
+      scope.scope_kind === "paired_receiver" && m && !shared ? "Local window recorded. Request evidence is unconfirmed." : outcome.observation === "stale" ? "Last observation expired." : outcome.observation === "pending" ? "Waiting for the first signed window."
       : outcome.observation === "missed" ? "The last window missed the target." : "The last window met the local target."}</strong>
       {m ? <> {agreement.metric} measured {outcomeNumber(m.value)} across {m.samples.toLocaleString()} samples. Window ended {timeOfOutcome(m.ended_at)}.</> : null}</p>
     <FactList items={[
@@ -1475,7 +1502,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       ["Next report", v.next_generation.toString()],
       ["Observation boundary", <span className="lk-line lk-long"><code>{v.boundary_sha256}</code><CopyButton small text={v.boundary_sha256} what="observation boundary" /></span>],
     ]} />
-    {history.state !== "awaiting_window" ? <RehearsalRecoverySummary outcome={outcome} canAct={enabled && !reload && shared} /> : null}
+    {history.state !== "awaiting_window" && (scope.scope_kind !== "paired_receiver" || shared) ? <RehearsalRecoverySummary outcome={outcome} canAct={enabled && !reload && shared} /> : null}
     {history.state === "awaiting_window" ? <Note tone="warn">The next window was reserved but never recorded. Import the same signed report to finish. Prior results cannot authorize promotion.</Note>
       : history.state === "unavailable" ? <Note tone="warn">Request history is unavailable. Refresh evidence before continuing.</Note>
       : history.state === "pending" ? <>
@@ -1502,7 +1529,8 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
 }
 
 function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: boolean }) {
-  const single = scope.scope_kind === "single_repository";
+  const single = scope.scope_kind !== undefined;
+  const receiver = scope.scope_kind === "paired_receiver" ? scope.receiver : undefined;
   const [plan, setPlan] = useState<GoalRehearsalPlan>();
   const [busy, setBusy] = useState(false), [problem, setProblem] = useState(""), [confirm, setConfirm] = useState(false);
   const live = useRef(false), lock = useRef(false), pending = useRef<GoalRehearsalPlan | undefined>(undefined);
@@ -1536,6 +1564,8 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
       return p;
     };
     try {
+      if (receiver) await matchReceiverWorkspace(receiver, scope.repo);
+      if (!here()) return;
       let p = await read();
       if (!here()) return;
       const decision = send?.approval ?? send?.review_only;
@@ -1580,6 +1610,10 @@ function LocalRehearsal({ scope, current }: { scope: RehearsalScope; current: bo
   const waiting = pending.current;
   const previewVerb = single ? "Rehearse local preview" : "Merge locally and preview";
   return <Sect title="Local delivery rehearsal" id="goal-rehearsal">
+    {receiver ? <>
+      <ReceiverRepositories members={receiver.members} />
+      <p>The read-only receiver must already be serving its pinned revision in the same local environment. The Hub only installs the primary repository archive.</p>
+    </> : null}
     <p>{single ? "Preview uses the approved repository archive in an isolated local copy." :
       "Preview merges the approved changes together in an isolated local copy."} Staging reuses the same files.
       Your branches, remote repositories and production stay untouched.</p>
@@ -1848,7 +1882,8 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
     if ((did.current === "stop" || (did.current === "go" && !still)) && (!document.activeElement || document.activeElement === document.body)) now.current?.focus();
     if (going) did.current = "go"; else if (!still || did.current === "stop") did.current = null;
   }, [effect, still, going]);
-  const rehearsal = assignmentOwner && actionsCurrent && !going && !still ? rehearsalScope(g) : null;
+  const assignedScope = assignmentOwner && outcomeCurrent ? rehearsalScope(g) : null;
+  const rehearsal = actionsCurrent && !going && !still ? assignedScope : null;
   const actionHold = outcomeCurrent ? null : "Confirming the latest goal and permissions";
   const heldPlan = planHeld(g), lead: Lead = g.plan_waits && showsPlan(g) ? "plan" : still ? "continue" : goalWait(g)?.kind === "question" ? "answer" : null;
   const [more, setMore] = useState(false);
@@ -1859,7 +1894,9 @@ function Detail({ g, prs, going, back, notes, codeOnly, outcomeCurrent, actionsC
   const assignmentWork = g.assignment_work, assignedReceiver = g.hub_request?.assignment?.receiver_sha256;
   const receiverMatched = assignmentWork?.receiver_sha256 === assignedReceiver &&
     (assignedReceiver === undefined ? assignmentWork?.receiver === undefined :
-      writerDigest(assignedReceiver) && !assignmentWork?.workspace_sha256 && assignmentWork?.scope_kind === undefined &&
+      writerDigest(assignedReceiver) && !assignmentWork?.workspace_sha256 &&
+      (assignmentWork?.scope_kind === undefined || (assignedScope?.scope_kind === "paired_receiver" &&
+        assignedScope.receiver_sha256 === assignedReceiver)) &&
       (assignmentWork?.receiver === undefined || (assignmentWork.receiver.receiver_sha256 === assignedReceiver &&
         receiverWorkspace(assignmentWork.receiver, assignmentWork.repo))));
   const showAssignment = outcomeCurrent && receiverMatched && assignmentWork;

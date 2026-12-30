@@ -313,10 +313,10 @@ register_cases = {
          for case in ["blocked", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"]],
     "MERGE_WITHDRAWAL": ["j20", "reviews", "permission", "head", "target", "lost_reply"],
     "QUEUE_ADVICE": ["retired_revision"],
-    "PAIRED_GOAL_PATH": ["worker_reopened", "owner_settled", "planning_closed", "cli_replay_guards", "operator_review", "requester_scope"],
+    "PAIRED_GOAL_PATH": ["worker_reopened", "owner_settled", "planning_closed", "cli_replay_guards", "operator_review", "requester_scope", "primary_review", "signed_recovery"],
     "RECEIVER_CLI_PLAN": ["receiver_sealed"],
     "QUEUE_RECOVERY": ["lost_enqueue", "signed_entry", "two_restarts", "unconfirmed_final", "withdrawn_both", "late_success", "signed_removal"],
-    "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held", "direct_reversal_readback"],
+    "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held", "direct_reversal_readback", "automatic_reversal_readback"],
     "SCHEMA_RETIREMENT": ["sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"],
     "ROLLOUT_OWNERSHIP": ["t6", "t8", "replica_scale", "sidecar_no_patch"],
     "GITOPS_MOVE": ["operator_confirmation", "late_authority", "unknown_push", "controller_observation"],
@@ -379,7 +379,7 @@ def gate_log(handoff=hand, roster=suites):
     ])
 
 baseline = dict(source=True, roster=True, statuses=True, negative_control=True, inventory=True, bundle_and_runtime=True, app_runtime=True,
-                control_decisions=True, goal_path=True, ship_program=True, single_rehearsal=True, hub_postgres=True,
+                control_decisions=True, goal_path=True, ship_program=True, single_rehearsal=True, paired_rehearsal=False, hub_postgres=True,
                 group=False, cancellation=False, delivery=False, writer=True, mandatory_coverage=True, candidate_bound=False)
 baseline.update({label.lower(): True for label in register_cases})
 
@@ -406,6 +406,12 @@ log = gate_log()
 save("handoff.json", json.dumps(hand))
 save("release-gates.log", log)
 run("matching untrusted manifests lack candidate provenance", blocked="candidate_bound")
+for count in (1,2):
+    paired_line = 'ENTERPRISE_PAIRED_REHEARSAL ' + json.dumps(dict(rc=0,fail_count=0,interrupted=False,
+        schema="loki.fixture.paired-rehearsal/1",scope="offline_fixture",evidence_sha256="a"*64))
+    save("release-gates.log", log + ("\n" + paired_line)*count)
+    run("a paired marker needs its signed evidence exactly once",blocked="paired_rehearsal")
+save("release-gates.log", log)
 for label, nominal, changes in (
         ("SINGLE_REHEARSAL",single_fixture,({"scope":"customer_qualified"},{"stages":single_fixture["stages"][:1]},
                                           {"recovered_sha256":single_fixture["missed_sha256"]})),
@@ -1541,9 +1547,10 @@ def check_writer_rehearsal():
                      baseline=1,direction="decrease",target=0,window_seconds=1)
     agreed = dict(requested,observer=observer)
     expectation = h(agreed)
+    joint = b"synthetic integration assertion\n"
     workspace = dict(revision="2"*64,goal_verdict="VERIFIED",pull_requests=False,
         members=[dict(id=r,key=a,base=m["base_sha"],head=c) for (a,r),m,c in zip(repos,members,heads)],
-        proof=dict(assertion="order and fulfillment ready",script_sha256="3"*64,essential=[r for _,r in repos]),observations=[])
+        proof=dict(assertion="order and fulfillment ready",script_sha256=assessor.sha(joint),essential=[r for _,r in repos]),observations=[])
     for phase,without in [("base",None),("final",None),*(("without",r) for _,r in repos)]:
         red = phase != "final"
         body = dict(phase=phase,exit=1 if red else 0,result="assertion" if red else "pass",
@@ -1593,8 +1600,15 @@ def check_writer_rehearsal():
             body = (rules["payment" if name == "order.txt" else "fulfillment"]+"\n").encode()
             file.size = len(body)
             archive.addfile(file,io.BytesIO(body))
+            if name == "order.txt":
+                proof = tarfile.TarInfo("joint.sh")
+                proof.size = len(joint)
+                archive.addfile(proof,io.BytesIO(joint))
         return data.getvalue()
     archive_payloads = [fixture_archive(head,name) for head,name in zip(heads,("order.txt","fulfillment.txt"))]
+    for script_sha in (None, assessor.sha(b"another integration assertion")):
+        assert not assessor.served_archive(base64.b64encode(archive_payloads[0]).decode(),
+            assessor.sha(archive_payloads[0]),heads[0],"order.txt",(rules["payment"]+"\n").encode(),script_sha)
     approved = [dict(m,head=head,tree=str(6+i)*40,archive_sha256=assessor.sha(archive_payloads[i]))
                 for i,(m,head) in enumerate(zip(members,heads))]
     protected = assessor.encoded(dict(schema="loki.protected-writers/1",
@@ -2843,6 +2857,21 @@ def retained_portfolio(db):
     assert portable_single(dict(single_fixture,missed_sha256="f"*64)) is None
     assert portable_single(dict(single_fixture,host="github.enterprise.test:9443")) is None
     assert portable_single(None) is None
+    # Both views and even the supplied digest table may repeat the same
+    # attractive claim. The independent reader still needs the original files.
+    claimed = dict(scope="offline_fixture", item=link["queue_item_id"], outcome="missed_repaired_and_observed",
+                   evidence_sha256=hashed("JSON"), order_file_sha256=hashed("SQLite"))
+    apparent = dict(row["checks"],paired_rehearsal=True)
+    alleged = dict(row, checks=apparent, paired_rehearsal=claimed, repository_coverage=assessor.repository_coverage(
+        started, apparent, {}, {}, {}, True, 300, None, claimed))
+    pins = {**retained_evidence, "paired-receiver.json":claimed["evidence_sha256"],
+            "paired-receiver.json.sqlite":claimed["order_file_sha256"]}
+    for supplied in (None, claimed, dict(claimed, evidence_sha256=hashed("other"))):
+        assert assessor.retained_repository_coverage(alleged,candidate,{},link,merge,{},{},{},pins,
+            dict(boundary_sha256=started["boundary_sha256"]),dict(credit_sha256=started["credit_sha256"]),
+            None,supplied,assessor.root) is None
+    assert alleged["repository_coverage"]["paths"]["paired_issue"] == assessment["paths"]["paired_issue"]
+    assert alleged["repository_coverage"]["readiness"] == assessment["readiness"]
     assert portable(evidence={}) is None
     assert portable(source=dict(link, receiver=dict(receiver, repository_id=101))) is None
     assert portable(merged=dict(merge, merge_commit="b"*40)) is None

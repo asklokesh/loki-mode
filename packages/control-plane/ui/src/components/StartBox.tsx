@@ -74,7 +74,7 @@ export function ContractCard({ c, busy, onStart, onChange, startOff = null, queu
 
 type GoalObserver = { observer_sha256: string; target: string; environment: "preview" | "staging"; max_age_s: number; min_samples: number };
 type GoalIntake = GoalWorkspaceOffer & { intake_sha256: string; observer?: GoalObserver };
-type ReceiverIntake = GoalReceiverOffer & { intake_sha256: string };
+type ReceiverIntake = GoalReceiverOffer & { intake_sha256: string; observer?: GoalObserver };
 type GoalOptions = { operator: string; providers: string[];
   destinations: { repo: string; project: string; workspace?: GoalIntake; receiver?: ReceiverIntake; observer?: GoalObserver | null }[] };
 const goalDigest = (value: unknown): value is string => typeof value === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(value);
@@ -102,10 +102,11 @@ function receiverIntake(destination: GoalOptions["destinations"][number] | undef
   if (!destination) return;
   const receiver = destination.receiver;
   return receiver && destination.workspace === undefined && destination.observer === undefined &&
-    Object.keys(receiver).length === 3 && goalDigest(receiver.intake_sha256) &&
+    Object.keys(receiver).length === (receiver.observer === undefined ? 3 : 4) &&
+    intakeObserver(receiver.observer) !== null && goalDigest(receiver.intake_sha256) &&
     receiverWorkspace(receiver, destination.repo) ? receiver : undefined;
 }
-const receiverReview = (r: ReceiverIntake) => JSON.stringify([r.receiver_sha256, r.intake_sha256,
+const receiverReview = (r: ReceiverIntake) => JSON.stringify([r.receiver_sha256, r.intake_sha256, observerReview(r.observer),
   r.members.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha])]);
 const destinationKey = (value: GoalOptions["destinations"][number]) => JSON.stringify([value.project,value.repo]);
 const readStartCaps = async (): Promise<WorkCaps | null> => {
@@ -749,8 +750,15 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
           <Field label="Project and repository">{f => <Select id={f.id} label="Project and repository" value={destination || null}
             onChange={value => { setDestination(value); setWorkspacePick(undefined); setReceiverPick(undefined); }} options={goalOptions.destinations.map(d => ({ value: destinationKey(d), label: d.project + " / " + d.repo }))} />}</Field>
           {receiver ? <>
-            <p className="lk-help">Only the writable repository can change. The peer stays at its reviewed commit and is used for integration proof. This request does not deploy or measure the business outcome.</p>
+            <p className="lk-help">Only the writable repository can change. The peer stays at its reviewed commit. The owner reviews each local rehearsal separately.</p>
             <ReceiverRepositories members={receiver.members} />
+            <details className="lk-help">
+              <summary>Read-only peer fingerprint</summary>
+              <p>Use this value for <code>receiver_sha256</code> when configuring the outcome observer. It changes when the reviewed peer changes.</p>
+              <code style={{ overflowWrap: "anywhere" }}>{receiver.receiver_sha256}</code>
+            </details>
+            {receiver.observer ? <GoalObserverFacts observer={receiver.observer} /> :
+              <p className="lk-help">No observer is configured. The business result will remain unmeasured.</p>}
             <Checkbox label="Confirm the writable repository and read-only peer" checked={!!receiverChoice}
               onChange={value => setReceiverPick(value ? receiverReview(receiver) : undefined)} />
           </> : null}

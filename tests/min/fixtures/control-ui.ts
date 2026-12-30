@@ -4283,13 +4283,22 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const repo = "github.com/acme/migrations", target = "web", environment = "staging";
         const deployment = "ship-20261221T090001Z-aaaabb", acceptance = "ship-20261221T090002Z-aaaacc";
         const migration = "ship-20261221T090000Z-aaaaaa", at = "2026-12-21T09:00:00.000Z", commit = "a".repeat(40);
-        let unchanged = false, safe = false, direct = false;
+        const reviewId = "ship-20261221T090003Z-aaaadd";
+        let unchanged = false, safe = false, direct = false, reviewed = false, missing = false, owner = true, automatic = false;
         try {
-          await p.route("**/v1/ship/history", route => route.fulfill({ json: { can_decide: true, repos: [{
-            repo, history: [{ id: deployment, target, environment, commit, at, kind: "rollback", trusted: true, data: { end: "held" } }],
+          await p.route("**/v1/ship/history", route => route.fulfill({ json: { can_decide: owner, repos: [{
+            repo, history: [{ id: deployment, target, environment, commit: automatic ? "b".repeat(40) : commit, at,
+              kind: automatic ? "deploy" : "rollback", trusted: true,
+              data: automatic ? { end: "held", rehearsal: true, provider: "rehearsal", decision: { action: "roll_back" },
+                rolled_back: { to: commit, automatic_previous_deploy: migration, data: { failed_migration_deploy: deployment } } } :
+                { end: "held", rolled_back_deploy: migration, rolled_back: { to: commit }, rehearsal: direct } },
+              ...(reviewed ? [{ id: reviewId, target, environment, commit, at, by: "Lee", kind: "migration_review", trusted: true,
+                data: { observation: "matches_before", expected_deploy: deployment, migration_deploy: automatic ? deployment : migration,
+                  ...(automatic ? { automatic: true } : {}), acceptance: null } }] : [])],
             environments: [{ target, environment, deploy: deployment, state: "held", commit, at, rehearsal: direct,
-              ...(safe ? { reversal_blocked_before_write: true } :
-                { pending_reversal: { deployment: unchanged ? migration : deployment, acceptance: direct ? null : acceptance, migration } }) }],
+              ...(missing ? { reversal_unconfirmed: true } : reviewed ? { reversal_review_id: reviewId } : safe ? { reversal_blocked_before_write: true } :
+                { pending_reversal: { deployment: unchanged ? migration : deployment, acceptance: direct ? null : acceptance,
+                  migration: automatic ? deployment : migration, ...(automatic ? { automatic: true } : {}) } }) }],
           }] } }));
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
           const warning = p.getByRole("region", { name: "Unconfirmed migration reversal" });
@@ -4309,11 +4318,46 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq([await warning.getByText(acceptance, { exact: true }).count(),
             await p.getByRole("button", { name: /Accept this build|Take back/ }).count()], [0, 0],
             "a direct SQLite rehearsal names the two original IDs and offers no write");
+          reviewed = true;
+          const observation = p.getByRole("region", { name: "Reviewed migration reversal" });
+          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await observation.getByText(`loki deploy accept --target web --environment staging --expected-deploy ${deployment} --by NAME --reason TEXT`, { exact: true }).waitFor();
+          eq(await p.getByRole("button", { name: /Accept this build|Take back/ }).count(), 0, "the review remains read-only");
+          owner = false;
+          await observation.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await observation.getByText("Ask the local operator", { exact: false }).waitFor();
+          eq(await observation.getByText("loki deploy accept", { exact: false }).count(), 0, "a viewer has no operator instruction");
+          await observation.getByRole("link", { name: "Review database observation " + reviewId }).click();
+          const selected = p.getByRole("region", { name: "Selected history record" });
+          await selected.getByRole("heading", { name: "Recorded database review in staging" }).waitFor();
+          await selected.getByText(`Recorded by Lee for rollback ${deployment}, migration ${migration}`, { exact: false }).waitFor();
           direct = false;
+          owner = true;
+          missing = true;
+          await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
+          await p.reload();
+          await warning.getByRole("status").waitFor();
+          eq([await warning.getByText(migration, { exact: true }).count(), await observation.count(),
+            await p.getByRole("button", { name: /Accept this build|Take back/ }).count()], [0, 0, 0],
+            "missing current evidence withholds actionable pins despite historical review");
+          reviewed = false;
+          missing = false;
           safe = true;
           await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
           await p.getByText("The pending reversal stopped before that step wrote data.", { exact: false }).waitFor();
           eq(await warning.count(), 0, "a confirmed pre-write refusal stays distinct from an uncertain reversal");
+          safe = false;
+          direct = automatic = true;
+          await p.reload();
+          await warning.getByText("loki deploy reconcile-data --automatic", { exact: true }).waitFor();
+          eq([await warning.getByText(deployment, { exact: true }).count(), await warning.getByText(migration, { exact: true }).count()],
+            [1, 0], "automatic compensation has a single reviewed ID");
+          reviewed = true;
+          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await observation.getByRole("link", { name: "Review database observation " + reviewId }).waitFor();
+          await observation.getByText("The deployment remains held.", { exact: false }).waitFor();
+          eq(await p.getByRole("button", { name: /Accept this build|Take back/ }).count(), 0,
+            "the automatic database readback leaves application decisions separate");
         } finally { await p.close(); }
       });
       await leg("A pinned rollback acknowledgment survives refreshed deployment history", async () => {

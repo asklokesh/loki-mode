@@ -35,7 +35,7 @@ import { readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts"
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { RouteCtx } from "./index.ts";
 import { displayedGoalPlan, goalFolder, goalOutcomeView, retainedGoalDecision } from "./programs.ts";
-import { acceptedGoalStart, acceptedLeasedGoal, closeGoalPlanning, continueLocalGoal, enqueueHubBrief, goalAssignmentProgress, goalCheckoutPin, goalRecoveryInbox, offerLocalItem, reopenWorkerOutput, hasStartReceipts, hubStart, hubStartIssues, issueBatchScope, keepIssueStartIntent, keepStartReceipt, liveGoalAssignment, localFeedbackProof, localGoalClaimCurrent, localGoalOfferMatches, localGoalStatus, normRepo, queueSettings, reserveStartReceipt, retainedOwnerGoal, savedReceiver, savedWriters, settleGoal, terminalWriterResult, type GoalAssignment, type QueueResult } from "./queue.ts";
+import { acceptedGoalStart, acceptedLeasedGoal, closeGoalPlanning, continueLocalGoal, enqueueHubBrief, goalAssignmentProgress, goalCheckoutPin, goalRecoveryInbox, offerLocalItem, reopenWorkerOutput, hasStartReceipts, hubStart, hubStartIssues, issueBatchScope, keepIssueStartIntent, keepStartReceipt, liveGoalAssignment, localFeedbackProof, localGoalClaimCurrent, localGoalOfferMatches, localGoalStatus, normRepo, queueSettings, reserveStartReceipt, retainedOwnerGoal, savedReceiver, savedWriters, settleGoal, terminalReceiverResult, terminalWriterResult, type GoalAssignment, type QueueResult } from "./queue.ts";
 
 const ISSUE_TARGET = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
 
@@ -690,6 +690,73 @@ export async function retainedWriterAuthority(sqlite: Database, checkout: string
     if (typeof canonical !== "string" || !/^[a-f0-9]{64}$/.test(canonical) ||
         createHash("sha256").update(file).digest("hex") !== pin.composite_sha256 || !check(pin)) return null;
     return Object.freeze(Object.assign(check, { pin, canonical, single, org: a.org, item: a.item, repo: a.repo, result_sha256 }));
+  } catch { return null; }
+}
+
+/** Only the primary can be deployed. The original receiver grant, checkout
+ * and signed joint observation remain necessary at every delivery boundary. */
+export async function retainedReceiverAuthority(sqlite: Database, checkout: string, program: string) {
+  if (currentActor()?.kind !== "owner" || !/^[a-f0-9]{16}$/.test(program) ||
+      process.env.LOKI_HUB_GOALS !== "1" || process.env.LOKI_HUB_GOAL_RECEIVER === undefined) return null;
+  try {
+    const path = join(checkout, ".loki", "milestones", program + ".json");
+    const bytes = retainedBytes(path, 16_777_216);
+    const rec = parseOnce(bytes.toString("utf8"), "paired goal") as ProgramRecord;
+    if (rec.complete !== true || typeof rec.goal !== "string" || rec.spec_sha256?.slice(0, 16) !== program ||
+        !delegatedWorkspaceMatches(rec)) return null;
+    const request = hubGoalRequest(rec.hub_request, checkout, rec.goal);
+    const primary = rec.workspace_approval?.members[0];
+    if (!request?.assignment?.receiver_sha256 || request.assignment.workspace_sha256 !== undefined ||
+        !primary || primary.alias !== "." || primary.host !== ghHost() || primary.base_sha !== rec.label_on?.base ||
+        primary.base_ref !== "refs/heads/" + rec.base_branch) return null;
+    const a = retainedOwnerGoal(sqlite, request.request_ref)?.goal_assignment;
+    if (!a || a.repo !== primary.repo || a.requester !== request.assignment.owner ||
+        a.goal_sha256 !== rec.spec_sha256 || a.receiver_sha256 !== request.assignment.receiver_sha256) return null;
+    const terminal = terminalReceiverResult(sqlite, checkout, a, request);
+    if (!terminal) return null;
+    const { result } = terminal;
+    const candidate = parseOnce(result, "terminal receiver output") as WorkerOutput;
+    const refs = { resume_watch: candidate.watch_id, plan_revision: candidate.plan_revision, hub_plan_sha256: candidate.hub_plan_sha256 };
+    const output = await inspectRetainedGoalOutput(sqlite, checkout, a, rec.goal, request, refs);
+    if (!output || output.receiver_sha256 !== request.assignment.receiver_sha256 || JSON.stringify(output) !== result) return null;
+    const single = Object.freeze({ ...primary, alias: "." as const, head: output.integrated_head });
+    const single_sha256 = singleWriterDigest(single);
+    if (!single_sha256) return null;
+    const pin = Object.freeze({ scope_kind: "paired_receiver" as const, single_sha256, receiver_sha256: output.receiver_sha256,
+      assignment_sha256: output.assignment_sha256, composite_sha256: output.composite_sha256 });
+    const result_sha256 = createHash("sha256").update(result).digest("hex");
+    const check: WriterTerminalAuthority = expected => {
+      if (currentActor()?.kind !== "owner" || !isDeepStrictEqual(expected, pin)) return null;
+      try {
+        // Both terminal readers reopen the original signed output and all
+        // participating checkouts. A local file alone cannot grant authority.
+        return retainedBytes(path, 16_777_216).equals(bytes) &&
+          isDeepStrictEqual(terminalReceiverResult(sqlite, checkout, a, request), terminal)
+          ? { item_id: a.item, result_sha256 } : null;
+      } catch { return null; }
+    };
+    const file = retainedBytes(path.replace(/\.json$/, ".composite/composite.json"), 8_000_000);
+    const canonical = (parseOnce(file.toString("utf8"), "receiver statement") as Record<string, unknown>).composite_sha256;
+    if (typeof canonical !== "string" || !/^[a-f0-9]{64}$/.test(canonical) ||
+        createHash("sha256").update(file).digest("hex") !== pin.composite_sha256 || !check(pin)) return null;
+    return Object.freeze(Object.assign(check, { pin, canonical, single, org: a.org, item: a.item, repo: a.repo, result_sha256 }));
+  } catch { return null; }
+}
+
+/** Select the original assignment mode once. Never retry a denied receiver
+ * as a single writer or infer the mode from caller-supplied scope. */
+export async function retainedDeliveryAuthority(sqlite: Database, checkout: string, program: string) {
+  if (currentActor()?.kind !== "owner" || !/^[a-f0-9]{16}$/.test(program)) return null;
+  try {
+    const path = join(checkout, ".loki", "milestones", program + ".json");
+    const bytes = retainedBytes(path, 16_777_216);
+    const rec = parseOnce(bytes.toString("utf8"), "delivery goal") as ProgramRecord;
+    const assignment = rec.hub_request?.assignment;
+    if (!assignment) return null;
+    const open = assignment.receiver_sha256 === undefined ? retainedWriterAuthority : retainedReceiverAuthority;
+    const authority = await open(sqlite, checkout, program);
+    return authority && authority.pin.assignment_sha256 === assignment.assignment_sha256 &&
+      retainedBytes(path, 16_777_216).equals(bytes) ? authority : null;
   } catch { return null; }
 }
 

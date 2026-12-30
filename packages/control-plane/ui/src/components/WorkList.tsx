@@ -8,7 +8,7 @@ import { authToken, base, getRequestedGoals, type RequestedGoal } from "../api";
 import { ageText, AsOf, Bar, countText, durText, Empty, Loading, Money, Note, NotAllowed, Person, proofSay, proofWord, Quiet, RepoName, STATE_WORD, StillReading, Tag, Time } from "./Status";
 import { LabelWord, StateWord } from "./LabelWord";
 import { Mark } from "./Mark";
-import { RequestDelivery, RequestOutcome, RequestedLearning, RequestedLearningLink } from "./Learning";
+import { RequestDelivery, RequestOutcome, RequestedLearning, RequestedLearningLink, requestedOutcomeHistory, requestedRehearsalDelivery, requestedRehearsalEvidence } from "./Learning";
 import { matchReceiverWorkspace, ReceiverRepositories } from "./PlanStep";
 export { requestedOutcomeHistory, requestedRehearsalEvidence } from "./Learning";
 import { StopRun } from "./WorkDetail";
@@ -107,6 +107,17 @@ const requesterStatus: Record<RequestedGoal["phase"], [string, string]> = {
   cancelled: ["Request cancelled", "Ask the Hub owner about retained work before submitting a replacement."],
 };
 
+function pairedRequestHistoryMatches(row: RequestedGoal): boolean {
+  const delivery = requestedRehearsalDelivery(row);
+  if (row.rehearsal_delivery !== undefined && !delivery) return false;
+  if (row.outcome_history === undefined) return row.rehearsal_evidence === undefined;
+  if (!row.observer_configured) return false;
+  const now = Date.now(), history = requestedOutcomeHistory(row, now);
+  return !!history && !!delivery?.stages.some(stage => stage.environment === history.environment &&
+    Date.parse(stage.recorded_at) <= Date.parse(history.observed_at)) &&
+    (row.rehearsal_evidence === undefined || !!requestedRehearsalEvidence(row, now));
+}
+
 function RequestedGoals({ item, request, valid, learning }: { item?: string; request?: string; valid: boolean; learning?: string }) {
   const [again, setAgain] = useState(0);
   const token = authToken(), hub = base();
@@ -151,11 +162,13 @@ function RequestedGoals({ item, request, valid, learning }: { item?: string; req
           row.agreement && typeof row.agreement.metric === "string" && ["increase", "decrease"].includes(row.agreement.direction) &&
           [row.agreement.baseline, row.agreement.target, row.agreement.window_seconds].every(Number.isFinite) &&
           typeof row.observer_configured === "boolean" &&
-          (row.receiver === undefined || (!!item && !learning && !row.observer_configured &&
-            row.outcome_history === undefined && row.rehearsal_evidence === undefined && row.rehearsal_delivery === undefined &&
-            (row.receiver === null ? row.phase === "reconcile" :
+          (row.receiver === undefined || (!!item && (!learning || (!!row.receiver && row.observer_configured &&
+              row.outcome_history !== undefined && row.rehearsal_evidence !== undefined)) &&
+            (row.receiver === null ? row.phase === "reconcile" && row.rehearsal_delivery === undefined &&
+              row.outcome_history === undefined && row.rehearsal_evidence === undefined :
               !!row.receiver && Object.keys(row.receiver).sort().join() === "members,receiver_sha256" &&
-              row.repo_key === row.receiver.members?.[0]?.host + "/" + row.repo)))) &&
+              row.repo_key === row.receiver.members?.[0]?.host + "/" + row.repo &&
+              pairedRequestHistoryMatches(row))))) &&
         typeof value.limited === "boolean" &&
         (value.next_cursor === undefined || value.next_cursor === null ||
           (!item && value.limited && typeof value.next_cursor === "string" && /^[a-zA-Z0-9_-]{40,384}$/.test(value.next_cursor) &&
@@ -198,7 +211,7 @@ function RequestedGoals({ item, request, valid, learning }: { item?: string; req
         <h2 className="lk-long">{item ? row.title : <a href={requestedGoalHref({ item: row.item_id, request: row.request_ref })}>{row.title}</a>}</h2>
         <p><code className="lk-long">{row.repo}</code> in {row.project}</p>
         <p><strong>{phase}.</strong> {row.receiver && (row.phase === "committed" || row.phase === "settled")
-          ? "The Hub recorded local work. Delivery and the customer outcome remain unconfirmed." : next}</p>
+          ? "The Hub recorded the local work. Review the rehearsal receipts and outcome evidence separately." : next}</p>
         <p>Accepted {when(row.created_at)}. Status recorded {when(row.updated_at)}.</p>
         <p><strong>Outcome agreement.</strong> {agreement.direction === "increase" ? "Increase" : "Decrease"}{" "}
           <code className="lk-long">{agreement.metric}</code> from {agreement.baseline} to {agreement.target}. Observation window {agreement.window_seconds} seconds.</p>
@@ -207,7 +220,9 @@ function RequestedGoals({ item, request, valid, learning }: { item?: string; req
           <p>Only the first repository can receive changes. The integration check reads the second at its pinned commit.</p>
           <ReceiverRepositories members={row.receiver.members} />
           <details><summary className="lk-tap">Receiver reference</summary><code className="lk-long">{row.receiver.receiver_sha256}</code></details>
-          <p>This request has no independent outcome observer.</p>
+          {item && row.rehearsal_delivery ? <RequestDelivery row={row} /> : null}
+          {row.observer_configured ? <RequestOutcome row={row} detail /> :
+            !row.rehearsal_delivery ? <p>This request has no independent outcome observer.</p> : null}
         </section> : row.receiver === null
           ? <Note tone="warn">The Hub could not confirm both original checkouts and their evidence. Ask the owner to review this request.</Note>
           : <>{item ? <RequestDelivery row={row} /> : null}<RequestOutcome row={row} detail={!!item} /></>}

@@ -2212,20 +2212,21 @@ function receiverPolicy(org: string, project: string, repo: string) {
         typeof p.head !== "string" || !/^(?!0+$)[0-9a-f]{40}$/.test(p.head)) return null;
     if (repo !== p.repo && repo !== p.receiver) return;
     if (p.org !== org || p.project !== project || p.repo !== repo || process.env.LOKI_HUB_GOALS !== "1" ||
-        process.env.LOKI_HUB_GOAL_WRITERS === "1" || process.env.LOKI_HUB_GOAL_OBSERVER !== undefined) return null;
+        process.env.LOKI_HUB_GOAL_WRITERS === "1") return null;
     return { receiver: p.receiver, base_ref: p.base_ref, head: p.head };
   } catch { return null; }
 }
 
 // Only the Hub supplies the trusted observer. Missing policy leaves the
 // result unmeasured. A broken policy or a partial roster must hold intake.
-function configuredObserver(org: string, project: string, repositories: string[]) {
+function configuredObserver(org: string, project: string, repositories: string[], receiver?: string) {
   const policy = process.env.LOKI_HUB_GOAL_OBSERVER;
   if (policy === undefined) return null;
   if (!policy || policy.length > 8192) return;
   try {
     const p = parseOnce(policy, "goal observer") as Record<string, unknown>;
-    if (!p || typeof p !== "object" || Object.keys(p).length !== 4 ||
+    if (!p || typeof p !== "object" || Object.keys(p).length !== (receiver === undefined ? 4 : 5) ||
+        p.receiver_sha256 !== receiver ||
         typeof p.org !== "string" || !p.org || typeof p.project !== "string" || !p.project ||
         !Array.isArray(p.repositories) || !p.repositories.length || new Set(p.repositories).size !== p.repositories.length ||
         !p.repositories.every(r => typeof r === "string" && REPO_RE.test(r) && normRepo(r) === r)) return;
@@ -2239,8 +2240,10 @@ function configuredObserver(org: string, project: string, repositories: string[]
   } catch { return; }
 }
 
-function writerObserver(org: string, project: string, members: WorkspaceApprovalMember[]) {
-  return configuredObserver(org, project, members.map(m => m.repo));
+// A paired policy must explicitly identify the unchanged peer. An observer
+// for two writers cannot be reused for a receiver, even in the same project.
+function rosterObserver(org: string, project: string, members: WorkspaceApprovalMember[], receiver?: string) {
+  return configuredObserver(org, project, members.map(m => m.repo), receiver);
 }
 
 function observerSummary(observer: NonNullable<OutcomeExpectation["observer"]>) {
@@ -2297,7 +2300,9 @@ function workspaceAccess(sqlite: Database, org: string, project: string, repo: s
       .get(slug) as { id: number } | null;
     rights.push([slug, change?.id ?? 0]);
   }
-  const observer = writerObserver(org, project, members);
+  const peer = members[1];
+  const observer = rosterObserver(org, project, members, mode === "receiver" && peer ?
+    receiverDigest(peer.host, peer.repo, peer.base_ref, peer.start_sha) : undefined);
   const grant = sqlite.query("select id from actions where org_id=? and target=? and kind='member.scope' and result='ok' order by id desc limit 1")
     .get(org, requester) as { id: number } | null;
   if (observer === undefined || !grant || !Number.isSafeInteger(grant.id) || grant.id < 1) return;
@@ -2324,7 +2329,7 @@ function workspaceGrant(sqlite: Database, checkout: string, org: string, project
 export function localWriterOption(sqlite: Database, checkout: string, org: string, project: string, repo: string, requester: string) {
   const grant = workspaceGrant(sqlite, checkout, org, project, repo, requester, "writers");
   if (!grant) return;
-  const o = writerObserver(org, project, grant.members);
+  const o = rosterObserver(org, project, grant.members);
   if (o === undefined) return;
   return { workspace_sha256: grant.workspace_sha256, members: grant.members, intake_sha256: writerIntake(grant),
     ...(o ? { observer: observerSummary(o) } : {}) };
@@ -2342,7 +2347,10 @@ function receiverGrant(sqlite: Database, checkout: string, org: string, project:
 export function localReceiverOption(sqlite: Database, checkout: string, org: string, project: string, repo: string, requester: string) {
   const grant = receiverGrant(sqlite, checkout, org, project, repo, requester);
   if (!grant) return grant;
-  return { receiver_sha256: grant.receiver_sha256, intake_sha256: receiverIntake(grant), members: grant.members };
+  const o = rosterObserver(org, project, grant.members, grant.receiver_sha256);
+  if (o === undefined) return null;
+  return { receiver_sha256: grant.receiver_sha256, intake_sha256: receiverIntake(grant), members: grant.members,
+    ...(o ? { observer: observerSummary(o) } : {}) };
 }
 
 export function savedReceiver(sqlite: Database, id: string): ReceiverGrant | null | undefined {
@@ -2410,7 +2418,8 @@ export function requestedReceiver(sqlite: Database, checkout: string, row: Row,
     pin: NonNullable<ReturnType<typeof localItemPin>>, progress: ReturnType<typeof goalAssignmentProgress>) {
   const actor = currentActor(), grant = pin.receiver;
   if (!grant || actor?.kind !== "user" || actor.orgId !== pin.org || actor.userId !== pin.requester ||
-      row.kind !== "goal" || row.repo !== pin.repo || row.org_id !== pin.org || pin.agreement.observer ||
+      row.kind !== "goal" || row.repo !== pin.repo || row.org_id !== pin.org ||
+      !isDeepStrictEqual(rosterObserver(pin.org, pin.project, grant.members, grant.receiver_sha256), pin.agreement.observer ?? null) ||
       !grant.members.every(m => actor.repos?.includes(m.repo))) return null;
   try {
     const view = { receiver_sha256: grant.receiver_sha256, members: grant.members };
@@ -2479,10 +2488,11 @@ function localIntakePin(sqlite: Database, org: string, repo: string, text: strin
     const peer = receiver.members[1]!;
     if (receiver.receiver_sha256 !== receiverDigest(host, peer.repo, peer.base_ref, peer.start_sha)) return;
   }
-  const observer = writers ? writerObserver(org, project, writers.members) : configuredObserver(org, project, [repo]);
+  const observer = roster ? rosterObserver(org, project, roster.members, receiver?.receiver_sha256) :
+    configuredObserver(org, project, [repo]);
   if (observer === undefined) return;
   if (observer) agreement.observer = observer;
-  // Writer access already commits to its observer. Bind single requests here
+  // Roster access already commits to its observer. Bind single requests here
   // so a rotation, removal, or newly applied observer cannot change the terms
   // after submission. No trusted key or caller-supplied policy in the job.
   const policy = roster ? [roster] : observer ? [outcomeId(agreement)] : [];
@@ -3180,6 +3190,36 @@ function recentOwnerDecisions(sqlite: Database, checkout?: string) {
     });
     return { recent_decisions, recent_more: candidates.size > limit };
   } catch { return { recent_unavailable: true }; }
+}
+
+/** A receiver is never a second writer. Reopen the original local worker
+ * finish or its exact owner settlement, including both current permissions. */
+export function terminalReceiverResult(sqlite: Database, checkout: string, a: GoalAssignment, request: LocalGoal) {
+  const assignment = request.assignment;
+  if (currentActor()?.kind !== "owner" || process.env.LOKI_HUB_GOALS !== "1" || !a.receiver_sha256 ||
+      !assignment || assignment.receiver_sha256 !== a.receiver_sha256 || assignment.workspace_sha256 !== undefined ||
+      a.workspace_sha256 !== undefined || request.request_ref !== a.invocation || a.lease_epoch !== 1) return null;
+  try {
+    return sqlite.transaction(() => {
+      const row = sqlite.query("select * from queue_items where id=? and org_id=? and kind='goal' and state='done'")
+        .get(a.item, a.org) as Row | null;
+      if (!row?.result || row.repo !== a.repo || row.trace_id !== a.trace_id || queueSettings(sqlite).halted ||
+          queueSettings(sqlite, a.org).halted || !authorizedGoalWorker(sqlite, a.org, a.item, row) ||
+          !matchesLocalGoal(retainedOwnerGoal(sqlite, a.invocation), request) || !localGoalClaimCurrent(sqlite, a)) return null;
+      const pin = localItemPin(sqlite, row);
+      if (!pin?.receiver || pin.receiver.receiver_sha256 !== a.receiver_sha256 ||
+          !writerBudget(sqlite, pin.receiver.members, a.requester)) return null;
+      const progress = goalAssignmentProgress(sqlite, a.item);
+      if (!progress || progress.worker_claim_sha256 !== a.worker_claim_sha256 || progress.result_sha256 !== sha(row.result)) return null;
+      const receipt = progress.phase === "committed" ? retainedWorkerCompletion(sqlite, checkout, row, pin, progress) :
+        progress.phase === "settled" ? retainedOwnerDecision(sqlite, a.item, "settlement", checkout) : undefined;
+      if (!receipt || receipt.assignment_sha256 !== assignment.assignment_sha256 ||
+          receipt.result_sha256 !== progress.result_sha256) return null;
+      // Preserve the distinction between a worker receipt and owner review
+      // even when both would name the same output bytes.
+      return { result: row.result, progress };
+    })();
+  } catch { return null; }
 }
 
 /** Local rehearsal can consume an existing writer result only while the

@@ -1132,7 +1132,9 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
 });
 
 await leg("Ship decisions pin the displayed move and confirm the action-specific signed link", async () => {
-  const { appendShip, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { appendShip, readShip, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { productionPolicy } = await import(join(ROOT, "loki-ts/src/ship/targets.ts"));
+  const { yesTo } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
   const dir = join(T, "ship-decision-pins"), shim = join(dir, "loki"), marker = join(dir, "invoked");
   const repo = "github.com/ship-pin/app", journal = RR.recordDir(repo), policy = join(dir, ".loki", "policies.json");
   mkdirSync(join(dir, ".loki"), { recursive: true });
@@ -1147,6 +1149,7 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
     { body: { repo, target: "web", environment: "staging", reason, ...fields } });
   const setProvider = (provider: string) => writeFileSync(policy, JSON.stringify({ production: {
     targets: [{ name: "web", provider, environments: ["staging"], url: { staging: "http://127.0.0.1:4300" }, health_path: "/health",
+      ...(provider === "rehearsal" ? { database: { provider } } : {}),
       ...(provider === "gitops" ? { gitops: { repo: join(dir, "unused.git"), path: "web/{environment}",
         image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}" } } : {}) }],
   } }));
@@ -1154,18 +1157,31 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
     mkdirSync(journal, { recursive: true });
     const quote = (s: string) => "'" + s.replaceAll("'", "'\"'\"'") + "'";
     writeFileSync(shim, `#!/bin/sh\nprintf invoked > ${quote(marker)}\nexit 42\n`, { mode: 0o700 });
-    const target_sha256 = "c".repeat(64);
-    const seed = (id: string, environment: "preview" | "staging") => appendShip(journal, { id, kind: "deploy",
-      at: ts(), target: "web", environment, commit, by: null, data: { end: "held",
+    setProvider("rehearsal");
+    const target_sha256 = yesTo(productionPolicy(dir).targets[0]).setup;
+    const preimage = { database_sha256: "c".repeat(64), data_sha256: "d".repeat(64), catalog_sha256: "e".repeat(64) };
+    const seed = (id: string, environment: "preview" | "staging", accepted = false) => appendShip(journal, { id, kind: "deploy",
+      at: ts(), target: "web", environment, commit, by: null, data: { end: accepted ? "accepted" : "held",
         provider: "rehearsal", rehearsal: true, target_sha256, statement: `deploys/${id}.json`,
-        now: { state: "held", commit, healthy: true, url: null } } });
+        data: { applied: true, database: "web-staging", snapshot: "web-staging-copy",
+          proof: { proven: true, names: ["migrations/001_users.up.sql"], reversal_preimage: preimage,
+            sha256: "f".repeat(64), before: "a".repeat(64), after_reversal: "a".repeat(64),
+            catalog: { before: preimage.catalog_sha256, after: "b".repeat(64) } } },
+        now: { state: accepted ? "live" : "held", commit, healthy: true, url: null } } });
+    const journalPath = join(journal, "ship.jsonl");
+    appendShip(journal, { id: "ship-20261221T085959Z-ffffff", kind: "database", target: "web", at: ts(),
+      environment: "staging", by: "Lee", commit: null,
+      data: { id: "web-staging", provider: "rehearsal", rehearsal: true, target_sha256, secrets: [] } });
     seed(earlier, "staging");
-    const original = seed(current, "staging");
-    writeStatement(journal, original.id, {
+    const prefix = readFileSync(journalPath);
+    const heldOriginal = seed(current, "staging");
+    const statementFor = (original: typeof heldOriginal) => writeStatement(journal, original.id, {
       id: original.id, kind: original.kind, target: original.target, destination: original.environment,
-      head_sha: original.commit, provider: "rehearsal", rehearsal: true, target_sha256,
-      recorded_at: original.at, started_at: original.at, finished_at: original.at, exit_code: 1,
+      head_sha: original.commit, provider: "rehearsal", rehearsal: true, target_sha256, data: original.data.data,
+      recorded_at: original.at, started_at: original.at, finished_at: original.at,
+      end: original.data.end, exit_code: original.data.end === "accepted" ? 0 : 1,
     });
+    statementFor(heldOriginal);
     const other = "ship-20261221T090002Z-cccccc";
     seed(other, "preview");
     setProvider("gitops");
@@ -1186,7 +1202,12 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
       const refused = await callMove(kind, {});
       eq([refused.status, refused.json.code, existsSync(marker)], [409, "move_changed", false], "a local decision needs the displayed deployment before invoking the CLI");
     }
-    const before = readFileSync(join(journal, "ship.jsonl"));
+    const heldPrefix = readFileSync(journalPath);
+    writeFileSync(journalPath, prefix);
+    const original = seed(current, "staging", true);
+    statementFor(original);
+    seed(other, "preview");
+    const before = readFileSync(journalPath);
     const child = join(dir, "ship-result.ts");
     writeFileSync(shim, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(child)} "$@"\n`, { mode: 0o700 });
     const destinationCommit = "b".repeat(40);
@@ -1204,9 +1225,18 @@ import { writeFileSync } from "node:fs";
 import { appendShip, writeStatement } from ${JSON.stringify(join(ROOT, "loki-ts/src/ship/ledger.ts"))};
 const args = process.argv.slice(2);
 const held = ${held};
-const rollbackData = { ok: false, ...(${variant === "before-write"} ? { blocked_before_write: true } : {}) };
+const rollbackData = { ok: false, ...(${variant === "before-write"} ? { blocked_before_write: true, waits: [${JSON.stringify(current)}] } :
+  { failed_migration_deploy: ${JSON.stringify(current)} }) };
 if (args[0] !== "deploy" || args[1] !== "rollback" || args[args.indexOf("--expected-deploy") + 1] !== ${JSON.stringify(current)}) process.exit(7);
 writeFileSync(${JSON.stringify(marker)}, "rollback");
+const started = new Date().toISOString();
+if (held) appendShip(${JSON.stringify(journal)}, {
+  id: ${JSON.stringify(result)}, kind: "rollback", at: started, target: "web",
+  environment: "staging", commit: ${JSON.stringify(commit)}, by: args[args.indexOf("--by") + 1],
+  data: { end: "started", pid: process.pid, reason: ${JSON.stringify(reason)}, rolled_back_deploy: ${JSON.stringify(current)},
+    provider: "rehearsal", rehearsal: true, target_sha256: ${JSON.stringify(target_sha256)},
+    now: { commit: ${JSON.stringify(commit)}, state: "unknown", healthy: false, url: null } },
+});
 const row = appendShip(${JSON.stringify(journal)}, {
   id: ${JSON.stringify(result)}, kind: "rollback", at: new Date().toISOString(), target: "web",
   environment: "staging", commit: ${JSON.stringify(commit)}, by: args[args.indexOf("--by") + 1],
@@ -1221,7 +1251,7 @@ const statement = ${JSON.stringify(variant)} === "missing-statement"
   : writeStatement(${JSON.stringify(journal)}, row.id, {
   id: row.id, kind: row.kind, target: row.target, destination: row.environment, head_sha: row.commit,
   asked_by: row.by, reason: row.data.reason, provider: row.data.provider, rehearsal: row.data.rehearsal,
-  target_sha256: row.data.target_sha256, recorded_at: row.at, started_at: row.at, finished_at: row.at,
+  target_sha256: row.data.target_sha256, recorded_at: row.at, started_at: started, finished_at: row.at,
   exit_code: 0, rollback_exit: held ? 1 : 0,
   rollback: { ok: !held, commit: ${JSON.stringify(destinationCommit)}, code: { ok: true },
     ...(held ? { data: ${variant === "mismatched-hold"} ? { ok: false, blocked_before_write: true } : rollbackData } : {}) },
@@ -1235,6 +1265,70 @@ if (held) process.exitCode = 1;
         [status, code, "rollback"], `require the original rollback link in both signed records: ${variant}`);
       eq([response.json.expected_deploy, response.json.result_deploy],
         status === 200 ? [current, result] : [undefined, undefined], "only the confirmed decision returns the exact receipt pair");
+      if (held) {
+        const history = async () => {
+          const answer = await call(t, "/v1/ship/history?repo=" + encodeURIComponent(repo));
+          const app = answer.json.repos.find((r: { repo: string }) => r.repo === repo);
+          const state = app.environments.find((e: { environment: string }) => e.environment === "staging");
+          return { state, review: app.history.find((l: { kind: string }) => l.kind === "migration_review") };
+        };
+        const pointer = join(journal, "rehearsal", "web.staging.json");
+        mkdirSync(join(journal, "rehearsal"), { recursive: true });
+        writeFileSync(pointer, JSON.stringify({ commit: destinationCommit, id: result }), { mode: 0o600 });
+        const { state } = await history();
+        if (variant === "before-write") {
+          eq([state.reversal_blocked_before_write, state.reversal_unconfirmed, state.pending_reversal],
+            [true, undefined, undefined], "an exact pre-write refusal stays separate");
+        } else if (variant === "mismatched-hold") {
+          eq([state.reversal_unconfirmed, state.pending_reversal], [true, undefined], "discordant signed evidence exposes no review pins");
+        } else {
+          eq(state.pending_reversal, { deployment: result, acceptance: null, migration: current }, "exact held rollback and original migration");
+          const intact = readFileSync(journalPath), operation = intact.subarray(before.length);
+          const withoutStart = operation.subarray(operation.indexOf(10) + 1);
+          try {
+            writeFileSync(journalPath, Buffer.concat([heldPrefix, operation]));
+            statementFor(heldOriginal);
+            const incomplete = (await history()).state;
+            eq([incomplete.reversal_unconfirmed, incomplete.pending_reversal], [true, undefined],
+              "a signed but never accepted original migration has no direct recovery instructions");
+            statementFor(original);
+            writeFileSync(journalPath, Buffer.concat([before, withoutStart]));
+            const missingStart = (await history()).state;
+            eq([missingStart.reversal_unconfirmed, missingStart.pending_reversal], [true, undefined],
+              "a rollback finish alone cannot identify a reviewable reversal");
+          } finally { statementFor(original); writeFileSync(journalPath, intact); }
+          const lines = readShip(journal), deploy = lines.find((l: { id: string }) => l.id === current), rollback = lines.at(-1);
+          const inputs_sha256 = createHash("sha256").update(JSON.stringify([deploy, rollback, rollback])).digest("hex");
+          const id = "ship-20261221T090009Z-abcdef";
+          const pins = { observation: "matches_before", acceptance: null, expected_deploy: result, migration_deploy: current };
+          appendShip(journal, { id, kind: "migration_review", target: "web", environment: "staging", at: new Date().toISOString(), by: "Lee",
+            commit: destinationCommit, data: { ...pins, target_sha256, preimage, inputs_sha256, reason: "Local database check" } });
+          const reviewed = await history();
+          eq([reviewed.state.reversal_review_id, reviewed.state.pending_reversal, reviewed.review.data],
+            [id, undefined, pins], "only linked public review fields are returned");
+          const complete = readFileSync(journalPath);
+          try {
+            appendShip(journal, { id: "ship-20261221T090010Z-eeeeee", kind: "database", target: "web", at: ts(),
+              environment: "staging", by: "Lee", commit: null,
+              data: { id: "web-staging", provider: "rehearsal", rehearsal: true, target_sha256, secrets: [] } });
+            const rebound = await history();
+            eq([rebound.state.reversal_unconfirmed, rebound.state.reversal_review_id, rebound.review.data],
+              [true, undefined, pins], "a later binding under the same database name preserves only historical evidence");
+            writeFileSync(journalPath, Buffer.concat([before, withoutStart, complete.subarray(intact.length)]));
+            const incomplete = await history();
+            eq([incomplete.state.reversal_unconfirmed, incomplete.state.reversal_review_id, incomplete.review.data],
+              [true, undefined, {}], "a signed review cannot replace its missing original reservation");
+          } finally { writeFileSync(journalPath, complete); }
+          writeFileSync(pointer, JSON.stringify({ commit: destinationCommit, id: earlier }));
+          const stale = await history();
+          eq([stale.state.reversal_unconfirmed, stale.state.reversal_review_id, stale.review.data],
+            [true, undefined, pins], "a replaced serving pointer preserves only the historical observation");
+          rmSync(join(journal, "deploys", result + ".json"));
+          const missing = await history();
+          eq([missing.state.reversal_unconfirmed, missing.state.pending_reversal, missing.review.data],
+            [true, undefined, {}], "missing signed evidence cannot authorize a review handoff");
+        }
+      }
       writeFileSync(join(journal, "ship.jsonl"), before);
     }
     rmSync(marker);

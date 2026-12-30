@@ -2,10 +2,10 @@
 // which neither a point-in-time health probe nor a per-order payment report can establish.
 import { createHash, createPublicKey, verify } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { outcomeId, outcomeInput, type OutcomeExpectation } from "../plan/record.ts";
+import { outcomeId, outcomeInput, receiverDigest, type OutcomeExpectation } from "../plan/record.ts";
 import { isRecord } from "../util/atomic.ts";
 import { kidOf, pubFor } from "../util/receipt_signer.ts";
-import { withGate } from "../util/repo_record.ts";
+import { parseRemote, withGate } from "../util/repo_record.ts";
 import { appendShip, isEnvironment, newShipId, personOf, readShipJournal, sessionProblem, shipFile, type Environment, type ReadLine } from "./ledger.ts";
 
 export interface OutcomePredecessor {
@@ -128,6 +128,10 @@ export interface OutcomeRepair {
 interface RepairNote extends OutcomeRepair {
   record: string; reported_at: string;
 }
+export interface WriterReceiverScope {
+  assignment_sha256: string; single_sha256: string; receiver_sha256: string;
+  alias: string; host: string; repo: string; base_ref: string; head: string;
+}
 export interface RehearsalAdjustment {
   subject_sha256: string; service_evidence_sha256: string; adjustment_sha256: string;
 }
@@ -223,25 +227,73 @@ function holdData(boundary: OutcomeBoundary, last: OutcomeSample, hold: string, 
 const writerRequest = (b: OutcomeBoundary) =>
   hash(JSON.stringify(["loki.writer.request/1", b.expectation.request_ref, b.goal_sha256, b.expectation_sha256]));
 
+function pairedRepairMatches(lines: ReadLine[], move: ReadLine, local: ReadLine, boundary: OutcomeBoundary): boolean {
+  const d = move.data, scope = d.writer_receiver_scope;
+  const peer = Array.isArray(d.receiver_pins) && d.receiver_pins.length === 1 ? d.receiver_pins[0] : undefined;
+  const archive = Array.isArray(d.writer_protected_members) && d.writer_protected_members.length === 1 ? d.writer_protected_members[0] : undefined;
+  const primary = local.data.writer_protected, installs = d.moved;
+  const observer = boundary.expectation.observer;
+  const started = lines.find(l => l.id === move.id && l.kind === "program" && l.data.end === "started");
+  if (!started?.trusted || started.by !== move.by || started.target !== move.target || started.environment !== move.environment ||
+      lines.indexOf(started) >= lines.indexOf(local) || lines.indexOf(local) >= lines.indexOf(move) ||
+      !isDeepStrictEqual(started.data.writer_receiver_scope, scope) || !isDeepStrictEqual(started.data.receiver_pins, d.receiver_pins) ||
+      started.data.writer_terminal_sha256 !== d.writer_terminal_sha256 ||
+      started.data.writer_protected_sha256 !== d.writer_protected_sha256 ||
+      d.program !== boundary.goal_sha256.slice(0, 16) || !observer || observer.public_key !== boundary.observer || observer.target !== boundary.target ||
+      observer.environment !== boundary.environment ||
+      !isRecord(scope) || Object.keys(scope).length !== 8 ||
+      ![scope.assignment_sha256, scope.single_sha256, scope.receiver_sha256].every(digest) ||
+      typeof scope.alias !== "string" || scope.alias === "." || !id(scope.alias) ||
+      typeof scope.host !== "string" || !/^[a-z0-9][a-z0-9.-]*(?::[1-9][0-9]{0,4})?$/.test(scope.host) ||
+      typeof scope.repo !== "string" || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(scope.repo) ||
+      typeof scope.base_ref !== "string" || !scope.base_ref.startsWith("refs/heads/") ||
+      typeof scope.head !== "string" || !/^(?!0+$)[a-f0-9]{40}$/.test(scope.head) ||
+      !isRecord(peer) || Object.keys(peer).length !== 6 || peer.name !== scope.alias || peer.commit !== scope.head ||
+      !id(peer.deployment) || peer.deployment === local.id || !digest(peer.target_sha256) ||
+      !isRecord(archive) || archive.step !== "." || !isRecord(primary) || Object.keys(primary).length !== 3 ||
+      typeof archive.tree !== "string" || !/^(?!0+$)[a-f0-9]{40}$/.test(archive.tree) || !digest(archive.archive_sha256) ||
+      primary.tree !== archive.tree || primary.archive_sha256 !== archive.archive_sha256 || primary.receipt_sha256 !== boundary.release_sha256 ||
+      !isDeepStrictEqual(d.order, ["."]) || !isDeepStrictEqual(d.rolled_back, []) ||
+      !isDeepStrictEqual(installs, [{ step: ".", ship: local.id, end: "accepted" }]) ||
+      !digest(local.data.target_sha256) || local.data.provider !== "rehearsal" || local.data.rehearsal !== true ||
+      !isDeepStrictEqual(local.data.program_expectation, { goal_sha256: boundary.goal_sha256,
+        expectation_sha256: boundary.expectation_sha256, composite_sha256: boundary.composite_sha256 })) return false;
+  const repo = parseRemote(`https://${scope.host}/${scope.repo}.git`);
+  if (!repo || new URL(`https://${scope.host}`).host !== scope.host || repo.key !== peer.repository ||
+      repo.key === boundary.repository || !boundary.repository.startsWith(repo.host + "/") ||
+      receiverDigest(scope.host, scope.repo, scope.base_ref, scope.head) !== scope.receiver_sha256 ||
+      typeof peer.installed_at !== "string" || !(Date.parse(peer.installed_at) <= instant(started.at))) return false;
+  const installed = { name: ".", repository: boundary.repository, commit: local.commit, deployment: local.id,
+    installed_at: local.at, target_sha256: local.data.target_sha256,
+    writer_protected: { receipt_sha256: primary.receipt_sha256, tree: primary.tree, archive_sha256: primary.archive_sha256 } };
+  const preinstalled = { name: peer.name, repository: peer.repository, commit: peer.commit, deployment: peer.deployment,
+    installed_at: peer.installed_at, target_sha256: peer.target_sha256 };
+  return hash(JSON.stringify(["loki.installed-program/1", boundary.move, boundary.target, boundary.environment, [installed, preinstalled]])) ===
+    boundary.installation_sha256;
+}
+
 function requireActivation(lines: ReadLine[], boundary: OutcomeBoundary, subject: RecoverySubject) {
-  // Protected staging has a signed final parent and a matching primary deployment.
-  // The paired simulation keeps its own, separately authorized activation below.
+  // Protected local rehearsal has a signed parent and a matching primary deployment.
+  // The independent offline simulation has its own activation below.
   if (boundary.scope === "rehearsal") {
     const moves = lines.filter(l => l.id === boundary.move && l.kind === "program" && l.data.end !== "started");
     const move = moves[0], d = move?.data;
     const local = lines.filter(l => l.kind === "deploy" && l.data.program_move === boundary.move &&
-      l.target === boundary.target && l.environment === "staging" && l.data.end === "accepted");
-    if (boundary.environment !== "staging" || boundary.predecessor || subject.activation !== boundary.move ||
+      l.target === boundary.target && l.environment === boundary.environment && l.data.end === "accepted");
+    const paired = d?.writer_receiver_scope !== undefined;
+    if ((paired ? !["preview", "staging"].includes(boundary.environment) : boundary.environment !== "staging") ||
+        boundary.predecessor || subject.activation !== boundary.move ||
         subject.request_sha256 !== writerRequest(boundary) || subject.serving_sha256 !== boundary.installation_sha256 ||
-        moves.length !== 1 || !move?.trusted || move.by !== "owner" || move.environment !== "staging" ||
+        moves.length !== 1 || !move?.trusted || move.by !== "owner" || move.environment !== boundary.environment ||
         move.target !== boundary.target || instant(move.at) > instant(boundary.deployed_at) || !d ||
         d.rehearsal !== true || d.ok !== true || d.reverse !== false ||
         d.writer_protected_sha256 !== boundary.release_sha256 || !digest(d.writer_terminal_sha256) ||
         !digest(d.writer_review_sha256) || d.goal_sha256 !== boundary.goal_sha256 ||
         d.expectation_sha256 !== boundary.expectation_sha256 || d.composite_sha256 !== boundary.composite_sha256 ||
-        !Array.isArray(d.writer_protected_members) || d.writer_protected_members.length < 2 ||
+        !Array.isArray(d.writer_protected_members) || (!paired && d.writer_protected_members.length < 2) ||
         local.length !== 1 || !local[0]?.trusted || local[0].commit !== subject.commit ||
-        local[0].data.verified !== true || !isRecord(local[0].data.writer_protected))
+        local[0].data.verified !== true || !isRecord(local[0].data.writer_protected) ||
+        (paired && !pairedRepairMatches(lines, move, local[0], boundary)))
       throw new Error("The protected writer installation does not cover this correction.");
     return move;
   }
@@ -289,13 +341,15 @@ export function recordOutcomeHold(root: string, boundary: OutcomeBoundary, subje
 // The ordinary reference flow never confers permission to apply an effect.
 export function authorizeWriterAdjustment(root: string, boundary: OutcomeBoundary, commit: string,
     claim: OutcomeRepair, adjustment: RehearsalAdjustment, current: () => boolean): RecoveryAuthority {
-  if (sessionProblem() || boundary.scope !== "rehearsal" || boundary.environment !== "staging" ||
+  if (sessionProblem() || boundary.scope !== "rehearsal" || !["preview", "staging"].includes(boundary.environment) ||
       boundary.predecessor || !validRepair(claim) || claim.from_move !== undefined ||
       claim.by !== "owner" || claim.by === boundary.expectation.owner || !current())
-    throw new Error("Only the current owner may acknowledge a protected staging adjustment.");
+    throw new Error("Only the current owner may acknowledge this protected local rehearsal adjustment.");
   const subject = { activation: boundary.move, request_sha256: writerRequest(boundary), commit,
     subject_sha256: adjustment.subject_sha256, serving_sha256: boundary.installation_sha256,
     service_evidence_sha256: adjustment.service_evidence_sha256, adjustment_sha256: adjustment.adjustment_sha256 };
+  const lines = historyLines(root);
+  requireActivation(lines, boundary, subject);
   const snap = () => timeline(root, boundary);
   const issue = snap();
   if (issue.rows.at(-1)?.record !== claim.miss || issue.rows.at(-1)?.state !== "missed")
@@ -304,7 +358,7 @@ export function authorizeWriterAdjustment(root: string, boundary: OutcomeBoundar
   const { hold, rows } = snap();
   if (!hold || rows.at(-1)?.record !== claim.miss || !isDeepStrictEqual(hold.data.subject, subject) ||
       typeof hold.data.action_sha256 !== "string" || !current())
-    throw new Error("The recorded staging refusal does not cover this adjustment.");
+    throw new Error("The recorded rehearsal refusal does not cover this adjustment.");
   return { hold: hold.id, actor: claim.by, at: hold.at, id: claim.reference,
     action_sha256: hold.data.action_sha256, current };
 }
@@ -536,7 +590,8 @@ export function applyLocalOutcomeRepair(root: string, boundary: OutcomeBoundary,
       applyOnce(action: string): void;
     }) {
   if (sessionProblem() || (boundary.scope !== "offline_simulation" && boundary.scope !== "rehearsal") ||
-      boundary.environment !== "staging") throw new Error("A local staging simulation is required.");
+      (boundary.environment !== "staging" && !(boundary.scope === "rehearsal" && boundary.environment === "preview")))
+    throw new Error("A protected local rehearsal or staging simulation is required.");
   return withGate(shipFile(root) + ".gate", () => {
     const lines = historyLines(root);
     const { rows, repair, hold, effect } = timeline(root, boundary, lines);
@@ -547,6 +602,7 @@ export function applyLocalOutcomeRepair(root: string, boundary: OutcomeBoundary,
         repair.reference !== authority.id || repair.by !== authority.actor ||
         lines.find(l => l.id === repair.record)?.data.authority_at !== authority.at || !canAct())
       throw new Error("The intervention does not have current authority.");
+    requireActivation(lines, boundary, hold.data.subject as RecoverySubject);
     const state = adapter.read(action);
     if (effect) {
       if (state !== "applied") throw new Error("The previous recovery effect no longer matches.");

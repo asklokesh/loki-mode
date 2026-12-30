@@ -929,6 +929,16 @@ of the two services. The observer runs under a separate fixture key in the
 same environment. Independent customer assessment, host enforcement and
 live settlement remain separate requirements.
 
+A separate paired preview uses the ordinary Hub goal workflow with one
+writable repository and one read-only receiver. The owner must install
+the receiver independently. The assessor reopens the signed terminal
+result, protected archive, both installation histories, the two observation
+windows and the SQLite order after a simulated lost reply. The same request
+must show a miss, one authorized adjustment and a fresh recovery. Only the
+primary may change. The two fixture keys represent separate roles within
+one simulation. The access denial remains a fixture report. This control
+cannot stand in for issue 8, the two-writer case or a customer pilot.
+
 Separate mandatory controls cover a lost finish response across Hub and
 worker restarts, the exact workspace reviewed by the owner, and delivery
 from that roster. The control suite records separate results for a stale

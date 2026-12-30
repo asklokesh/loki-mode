@@ -377,10 +377,19 @@ if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     paired_worker=false
     paired_owner=false
     paired_closure=false
+    paired_observation=false
     if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ]; then
+        [ "$(grep -Fxc 'PASS Local read-only receiver preview retains a signed miss, owner repair and fresh recovery without another dispatch' <<< "$res" || true)" = 1 ] && paired_observation=true
         [ "$(grep -Fxc 'PASS Local read-only receiver worker reopens the committed output after a lost finish reply' <<< "$res" || true)" = 1 ] && paired_worker=true
         [ "$(grep -Fxc 'PASS Local read-only receiver owner settles the original held output once after a lost reply' <<< "$res" || true)" = 1 ] && paired_owner=true
         [ "$(grep -Fxc 'PASS Local read-only receiver releases expired planning only with untouched original checkouts' <<< "$res" || true)" = 1 ] && paired_closure=true
+    fi
+    if [ "$paired_observation" = true ] &&
+        [ "$(grep -Ec '^PAIRED_REHEARSAL \{' <<< "$res" || true)" = 1 ] &&
+        [ "$(grep -c '^PAIRED_REHEARSAL ' <<< "$res" || true)" = 1 ]; then
+        sed -n 's/^PAIRED_REHEARSAL {/ENTERPRISE_PAIRED_REHEARSAL {"rc":0,"fail_count":0,"interrupted":false,/p' <<< "$res"
+    else
+        bad "expected one retained primary and read-only receiver observation receipt"
     fi
     if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ] &&
         [ "$(grep -Fxc 'PASS Terminal scoped writer output binds a local two-service preview and staging rehearsal' <<< "$res" || true)" = 1 ] &&
@@ -535,7 +544,7 @@ else
     }
     # Re-run store coverage under the same offline environment. Enterprise
     # handoff writers ran on the primary path and own exclusive destinations.
-    pg_fixture_env=(env -u LOKI_ENTERPRISE_PORTFOLIO_DIR -u LOKI_ENTERPRISE_WRITER_EVIDENCE
+    pg_fixture_env=(env -u LOKI_ENTERPRISE_PORTFOLIO_DIR -u LOKI_ENTERPRISE_WRITER_EVIDENCE -u LOKI_ENTERPRISE_PAIRED_EVIDENCE
         LOKI_ENTERPRISE_SIMULATION=0 LOKI_TEST_PG="$PGU")
     "${pg_fixture_env[@]}" bun "$ROOT/tests/min/fixtures/control-store.ts" "$ROOT" "$T/pg/store" "$PGU" >"$T/pg/store.log" 2>&1 & pgpids=("$!")
     for fx in tenancy people audit decisions runners queue; do
@@ -792,6 +801,7 @@ paired_goals_rc=127
 paired_goals_fails=0
 paired_operator=false
 paired_requester=false
+paired_owner_ui=false
 for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics"; do
     tag="${spec%%:*}"; rest="${spec#*:}"; fx="${rest%%:*}"; dir="${rest#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
@@ -815,6 +825,10 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
         paired_goals_rc="$fixture_rc"
         paired_goals_fails="$(grep -c '^FAIL ' <<< "$res" || true)"
         if [ "$paired_goals_rc" = 0 ] && [ "$paired_goals_fails" = 0 ]; then
+            [ "$(grep -Fxc 'PASS G8paired-observation signed paired rehearsal evidence keeps the receiver and original receipt pinned' <<< "$res" || true)" = 1 ] &&
+            [ "$(grep -Fxc 'PASS G18paired-observation direct Learning reopens only the current paired recovery' <<< "$res" || true)" = 1 ] &&
+            [ "$(grep -Fxc 'PASS G8paired only the approved primary can rehearse beside the original read-only receiver' <<< "$res" || true)" = 1 ] &&
+            [ "$(grep -Fxc 'PASS G18paired the owner sees a receiver hold and rejects a stale peer digest before fetching a new plan' <<< "$res" || true)" = 1 ] && paired_owner_ui=true
             [ "$(grep -Fxc 'PASS G17b3 assigned read-only peer requires explicit review and the exact current intake' <<< "$res" || true)" = 1 ] && paired_operator=true
             [ "$(grep -Fxc 'PASS G18peer requester reopens only the exact read-only receiver and clears disputed evidence' <<< "$res" || true)" = 1 ] && paired_requester=true
         fi
@@ -840,12 +854,13 @@ if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     paired_complete=false
     if [ "$paired_rc" = 0 ] && [ "$paired_fails" = 0 ] && [ "$paired_interrupted" = false ] &&
         [ "$paired_worker" = true ] && [ "$paired_owner" = true ] && [ "$paired_closure" = true ] &&
+        [ "$paired_observation" = true ] && [ "$paired_owner_ui" = true ] &&
         [ "$paired_cli" = true ] && [ "$paired_operator" = true ] && [ "$paired_requester" = true ]; then
         paired_complete=true
     fi
-    printf 'ENTERPRISE_PAIRED_GOAL_PATH {"rc":%s,"fail_count":%s,"interrupted":%s,"complete":%s,"worker_reopened":%s,"owner_settled":%s,"planning_closed":%s,"cli_replay_guards":%s,"operator_review":%s,"requester_scope":%s}\n' \
+    printf 'ENTERPRISE_PAIRED_GOAL_PATH {"rc":%s,"fail_count":%s,"interrupted":%s,"complete":%s,"worker_reopened":%s,"owner_settled":%s,"planning_closed":%s,"cli_replay_guards":%s,"operator_review":%s,"requester_scope":%s,"primary_review":%s,"signed_recovery":%s}\n' \
         "$paired_rc" "$paired_fails" "$paired_interrupted" "$paired_complete" "$paired_worker" "$paired_owner" "$paired_closure" \
-        "$paired_cli" "$paired_operator" "$paired_requester"
+        "$paired_cli" "$paired_operator" "$paired_requester" "$paired_owner_ui" "$paired_observation"
     [ "$paired_complete" = true ] || bad "ordinary paired operator review, owner decisions and worker readback did not complete"
 fi
 

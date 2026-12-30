@@ -35,14 +35,14 @@ import { goalLines, lineChanges } from "../../../../../loki-ts/src/plan/ledger.t
 import { captureWorkspaceApproval, delegatedWorkspaceMatches, hubGoalMatches, hubGoalRequest, hubPlanConsent, outcomeId, outcomeInput, planOutcomeState, programKey, programOutcomePresent, programRecordPath, programRunIds, readGoalResume, recordPlanAnswer, type PlanOutcomeState, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import type { HubGoalRequest } from "../../../../../loki-ts/src/plan/record.ts";
 import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
-import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedWriterAuthority, writerReviewCurrent } from "./start.ts";
+import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedDeliveryAuthority, writerReviewCurrent } from "./start.ts";
 import { isLoopbackHost } from "../auth.ts";
 import { actIds, readShipJournal, shipFile } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { completed } from "../../../../../loki-ts/src/ship/environments.ts";
 import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { localItemPin } from "./queue.ts";
 import { historicalRehearsalWindow, measurementView, outcomeHistory, type OutcomeBoundary, type OutcomeMeasurement, type OutcomeSample } from "../../../../../loki-ts/src/ship/business_outcome.ts";
-import { writerTerminalDigest, type WriterTerminalAuthority } from "../../../../../loki-ts/src/ship/program_deploy.ts";
+import { writerTerminalDigest, type PairedReceiverRead, type WriterTerminalAuthority } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { contractOf } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { PROGRAM_COMPOSITE_SCHEMA, programHolds, workspaceHold, type WorkspaceEvidence } from "../../../../../loki-ts/src/util/composite_seal.ts";
 import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
@@ -167,7 +167,7 @@ async function confirmedReceiverResult(sqlite: Database, dir: string, rec: Progr
 
 // A committed worker has surrendered its lease. Resolve the original decision
 // for display and candidate selection only. Delivery must independently reopen
-// the signed bytes through retainedWriterAuthority. Go and resume stay live-only.
+// the signed bytes through retainedDeliveryAuthority. Go and resume stay live-only.
 function terminalOwnerRequest(sqlite: Database | null | undefined, dir: string, rec: ProgramRecord) {
   if (!sqlite || currentActor()?.kind !== "owner" || rec.complete !== true || typeof rec.goal !== "string") return null;
   try {
@@ -753,10 +753,11 @@ async function workspaceChecks(f: Found, id: string, target: string, ctx: RouteC
   try {
     if (realpathSync(file) !== file || statSync(file).size > MAX_OUT) return missing("The workspace record cannot be read safely.");
     const { readProgramBuilds } = await import("../../../../../loki-ts/src/ship/program_deploy.ts");
-    const writer = (f.rec as unknown as ProgramRecord).hub_request?.assignment?.workspace_sha256;
-    const authority = writer && ctx.sqlite && realpathSync(ctx.repoDir) === f.dir
-      ? await retainedWriterAuthority(ctx.sqlite, f.dir, id) : null;
-    if (writer && !authority) return missing("The original writer permissions, completed assignment or signed output could not be confirmed.");
+    const assigned = (f.rec as unknown as ProgramRecord).hub_request?.assignment;
+    const scope = assigned?.workspace_sha256 || assigned?.receiver_sha256;
+    const authority = scope && ctx.sqlite && realpathSync(ctx.repoDir) === f.dir
+      ? await retainedDeliveryAuthority(ctx.sqlite, f.dir, id) : null;
+    if (scope && !authority) return missing("The original permissions, completed assignment or signed output could not be confirmed.");
     const { statement: c, refused, currentButHeld, digest: composite_sha256 } = await readProgramBuilds(f.dir, { program: id }, process.env,
       { target, inspected: new Map() }, authority ?? undefined);
     if (!c) return missing("The signed workspace record or one of its receipts could not be confirmed.");
@@ -1094,9 +1095,10 @@ function retainedReview(sqlite: Database, operation: string, binding: unknown, r
 
 /** Historical requester readback. No checkout, serving probe or owner action. */
 export function requestedRehearsalStages(sqlite: Database, item: string,
-    pin: NonNullable<ReturnType<typeof localItemPin>>, progress: ReturnType<typeof goalAssignmentProgress>) {
+    pin: NonNullable<ReturnType<typeof localItemPin>>, progress: ReturnType<typeof goalAssignmentProgress>, receiver?: { receiver_sha256: string }) {
   const result_sha256 = progress?.result_sha256;
-  if (pin.receiver || !progress || (progress.phase !== "committed" && progress.phase !== "settled") ||
+  const peer = pin.receiver?.members[1];
+  if ((pin.receiver ? !receiver || !peer || receiver.receiver_sha256 !== pin.receiver.receiver_sha256 : receiver !== undefined) || !progress || (progress.phase !== "committed" && progress.phase !== "settled") ||
       !digest(result_sha256)) return;
   try {
     const { org, repo, requester, project, invocation, agreement } = pin;
@@ -1106,7 +1108,8 @@ export function requestedRehearsalStages(sqlite: Database, item: string,
         a.org !== org || a.repo !== repo || a.project !== project || a.requester !== requester || a.item !== item ||
         a.invocation !== invocation || a.worker_claim_sha256 !== progress.worker_claim_sha256 ||
         a.lease_epoch !== progress.lease_epoch || a.expectation_sha256 !== agreement_sha256 ||
-        a.goal_sha256 !== programKey(pin.goal) || a.receiver_sha256 || !digest(original.assignment_sha256)) return;
+        a.goal_sha256 !== programKey(pin.goal) || a.receiver_sha256 !== receiver?.receiver_sha256 ||
+        original.receiver_sha256 !== receiver?.receiver_sha256 || !digest(original.assignment_sha256)) return;
     const assignment = original.assignment_sha256, program = a.goal_sha256.slice(0, 16);
     const result = sqlite.query("select result from queue_items where org_id=? and id=? and repo=? and kind='goal' and state='done'")
       .get(org, item, repo) as { result: string | null } | null;
@@ -1143,12 +1146,35 @@ export function requestedRehearsalStages(sqlite: Database, item: string,
       const actions = rehearsalEvents(sqlite, org, item, key), detail = actions.at(-1)?.detail;
       if (!detail || repeatedName(detail) !== null) return;
       const receipt = object(JSON.parse(detail));
-      const terminalScope = a.workspace_sha256 !== undefined
+      const terminalScope = receiver
+        ? a.workspace_sha256 === undefined && output?.workspace_sha256 === undefined && heads === undefined &&
+          output?.receiver_sha256 === receiver.receiver_sha256 && digest(receipt?.single_sha256) &&
+          { scope_kind: "paired_receiver" as const, single_sha256: receipt.single_sha256, receiver_sha256: receiver.receiver_sha256 }
+        : a.workspace_sha256 !== undefined
         ? digest(a.workspace_sha256) && digest(heads) && output?.workspace_sha256 === a.workspace_sha256 &&
           receipt && { workspace_sha256: a.workspace_sha256, heads_sha256: heads }
         : progress.phase === "committed" && output?.workspace_sha256 === undefined && heads === undefined &&
           digest(receipt?.single_sha256) && { scope_kind: "single_repository" as const, single_sha256: receipt.single_sha256 };
       const signed = completed(journal.lines, saved.move_id), canonical = signed?.data.composite_sha256;
+      if (peer) {
+        const peerKey = parseRemote(`https://${peer.host}/${peer.repo}.git`)?.key;
+        const installed = signed?.data.receiver_pins, writers = signed?.data.writer_protected_members;
+        const child = signed?.data.moved, order = signed?.data.order;
+        const peerPin = Array.isArray(installed) && installed.length === 1 && object(installed[0]);
+        const writer = Array.isArray(writers) && writers.length === 1 && object(writers[0]);
+        const moved = Array.isArray(child) && child.length === 1 && object(child[0]);
+        if (host !== peer.host || !peerKey || !peerPin || Object.keys(peerPin).length !== 6 ||
+            !isDeepStrictEqual(signed?.data.writer_receiver_scope, { assignment_sha256: assignment,
+              single_sha256: receipt?.single_sha256, receiver_sha256: receiver?.receiver_sha256,
+              alias: peer.alias, host: peer.host, repo: peer.repo, base_ref: peer.base_ref, head: peer.start_sha }) ||
+            peerPin.name !== peer.alias || peerPin.repository !== peerKey || peerPin.commit !== peer.start_sha ||
+            !shipId(peerPin.deployment) || !digest(peerPin.target_sha256) ||
+            typeof peerPin.installed_at !== "string" || !signed || !(Date.parse(peerPin.installed_at) <= Date.parse(signed.at)) ||
+            !writer || Object.keys(writer).length !== 3 || writer.step !== "." ||
+            typeof writer.tree !== "string" || !/^[a-f0-9]{40}$/.test(writer.tree) || !digest(writer.archive_sha256) ||
+            !isDeepStrictEqual(order, ["."]) || !moved || moved.step !== "." || moved.end !== "accepted" ||
+            !shipId(moved.ship) || moved.ship === peerPin.deployment) return;
+      }
       if (!receipt || !terminalScope || !digest(canonical) || !signed || signed.kind !== "program" ||
           signed.target !== target || signed.environment !== environment || signed.by !== "owner" ||
           signed.data.program !== program || signed.data.goal_sha256 !== a.goal_sha256 ||
@@ -1176,9 +1202,11 @@ export function requestedRehearsalStages(sqlite: Database, item: string,
 // Called only after requester, repository and live grant checks in Work.
 // Corrupt newest evidence must never fall back to a nicer, older observation.
 export function requestedOutcomeHistory(sqlite: Database, item: string,
-    pin: NonNullable<ReturnType<typeof localItemPin>>, progress: ReturnType<typeof goalAssignmentProgress>) {
+    pin: NonNullable<ReturnType<typeof localItemPin>>, progress: ReturnType<typeof goalAssignmentProgress>,
+    receiver?: { receiver_sha256: string }) {
   const { org, invocation, requester, agreement } = pin;
-  if (!agreement.observer || !progress || !["committed", "settled"].includes(progress.phase) ||
+  if (pin.receiver?.receiver_sha256 !== receiver?.receiver_sha256 ||
+      !agreement.observer || !progress || !["committed", "settled"].includes(progress.phase) ||
       !digest(progress.result_sha256)) return;
   try {
     const latest = latestObservation(sqlite, org, item);
@@ -1211,7 +1239,7 @@ export function requestedOutcomeHistory(sqlite: Database, item: string,
     if (!retainedReview(sqlite, row.operation, held.binding, held.review_sha256) ||
         held.move_id !== receipt.move_id || held.review_sha256 !== receipt.review_sha256) return;
     if (!exactRehearsalEvents(rehearsalEvents(sqlite, org, item, row.operation, latest.id), receipt, held.reconciled === true)) return;
-    const delivery = requestedRehearsalStages(sqlite, item, pin, progress);
+    const delivery = requestedRehearsalStages(sqlite, item, pin, progress, receiver);
     if (!delivery?.stages.some(stage => stage.environment === boundary.environment &&
         stage.receipt_sha256 === historyHash(receipt))) return;
     const sample = historicalRehearsalWindow(boundary, agreement, report, row.admitted_at);
@@ -1242,7 +1270,8 @@ type WriterObservationInput = {
 function observationInput(body: Rec, program: string): WriterObservationInput | null {
   const { expectation_sha256, boundary_sha256 } = body, receipt = object(body.receipt);
   if (Object.keys(body).length !== 4 || !digest(expectation_sha256) || !digest(boundary_sha256) ||
-      !receipt || Object.keys(receipt).length !== 11 || receipt.rehearsed !== true || receipt.program !== program ||
+      !receipt || Object.keys(receipt).length !== (receipt.scope_kind === "paired_receiver" ? 12 : 11) ||
+      receipt.rehearsed !== true || receipt.program !== program ||
       !shipId(receipt.move_id)) return null;
   const pins = { receipt, expectation_sha256, boundary_sha256 };
   if (digest(body.reconcile_sha256)) return { ...pins, reconcile_sha256: body.reconcile_sha256 };
@@ -1337,15 +1366,16 @@ type WriterReview = {
   rehearse?: () => Promise<Rec | undefined>;
   observe?: (input?: WriterObservationInput) => Promise<WriterObservation | undefined>;
   currentObservation?: (expectedReceipt: unknown) => boolean;
+  currentAdjustment?: (expectedReceipt: unknown) => Promise<(() => boolean) | undefined>;
   regressionExample?: (view: WriterObservation, consent?: RegressionConsent) => RegressionExample | undefined;
 };
 
 // Both the owner review and the goal detail reopen the exact same completed
 // operation. No effect is performed unless a POST invokes a returned action.
 async function writerPlan(sqlite: Database, root: string, program: string, environment: "preview" | "staging", selected?: string,
-    reopened?: NonNullable<Awaited<ReturnType<typeof retainedWriterAuthority>>>): Promise<WriterReview | undefined> {
+    reopened?: NonNullable<Awaited<ReturnType<typeof retainedDeliveryAuthority>>>): Promise<WriterReview | undefined> {
   const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-  const authority = reopened ?? await retainedWriterAuthority(sqlite, root, program);
+  const authority = reopened ?? await retainedDeliveryAuthority(sqlite, root, program);
   if (!authority) return;
   const { pin, canonical, item, org, result_sha256 } = authority;
   const path = join(root, ".loki", "milestones", program + ".json");
@@ -1358,10 +1388,11 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   const { workspaceOf } = await import("../../../../../loki-ts/src/plan/orders.ts");
   const { distinctRehearsals, productionPolicy } = await import("../../../../../loki-ts/src/ship/targets.ts");
   const ws = workspaceOf(root, { ...process.env, LOKI_KNOWLEDGE_HOME: "0" });
-  const single = authority.single;
-  if (!authority(pin) || (single ? ws || pin.scope_kind !== "single_repository" :
+  const single = authority.single, paired = pin.scope_kind === "paired_receiver";
+  if (!authority(pin) || (paired ? !single || !ws || ws.repos.length !== 1 :
+      single ? !!ws || pin.scope_kind !== "single_repository" :
       !ws || !ws.repos.length || pin.scope_kind !== undefined)) return;
-  const services = single ? [{ name: ".", dir: root, id: single.repo }] :
+  const services = single && !paired ? [{ name: ".", dir: root, id: single.repo }] :
     [{ name: ".", dir: root, id: ws!.home }, ...ws!.repos];
   const policies = () => services.map(service => productionPolicy(service.dir).targets);
   const initial = policies();
@@ -1378,13 +1409,19 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     return entries.length === 1 && distinctRehearsals(entries[0]);
   })).sort();
   const target = selected ?? targets[0] ?? "";
-  const singleScope = pin.scope_kind === "single_repository"
-    ? { scope_kind: pin.scope_kind, single_sha256: pin.single_sha256 } : {};
+  const singleScope = pin.scope_kind === "paired_receiver"
+    ? { scope_kind: pin.scope_kind, single_sha256: pin.single_sha256, receiver_sha256: pin.receiver_sha256 }
+    : pin.scope_kind === "single_repository" ? { scope_kind: pin.scope_kind, single_sha256: pin.single_sha256 } : {};
   const worker = { repo: authority.repo, item_id: item, result_sha256, ...singleScope };
-  const summary = { program, target, targets, environment, rehearsal: true, ...singleScope };
+  const { workspace_approval: roster, workspace_heads: heads } = rec as unknown as ProgramRecord;
+  if (single && !paired ? !!(roster || heads) :
+      !roster || !heads || roster.revision !== ws!.revision || roster.members.length !== services.length) return;
+  const summary = { program, target, targets, environment, rehearsal: true, ...singleScope,
+    ...(paired ? { receiver: { receiver_sha256: pin.receiver_sha256, members: roster!.members } } : {}) };
   if (!targets.includes(target)) {
     if (selected !== undefined || prior) return;
-    return { plan: { ...summary, ready: false, steps: [], held: "Configure the same isolated loopback rehearsal target on every writer." } };
+    return { plan: { ...summary, ready: false, steps: [], held: paired ? "Set up the same local target for both services. The receiver owner must install the unchanged revision separately." :
+      "Configure the same isolated loopback rehearsal target on every writer." } };
   }
   // Pin the complete set of service setups across the plan-to-act gap,
   // including changes to paths or ports under the same target name.
@@ -1395,12 +1432,11 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   const { recordDir, repoId, ensureSub } = await import("../../../../../loki-ts/src/util/repo_record.ts");
   const ask = { program, target, environment, composite_sha256: canonical, require_workspace_digest: true } as const;
   const env = childEnv(), home = recordDir(repoId(root), env), groups = join(home, "writer-groups");
-  const { workspace_approval: roster, workspace_heads: heads } = rec as unknown as ProgramRecord;
-  if (single ? !!(roster || heads) : !roster || !heads || roster.revision !== ws!.revision || roster.members.length !== services.length) return;
   const writer_terminal_sha256 = writerTerminalDigest(pin, item, result_sha256);
-  const approval_sha256 = hash([single ? "loki.single-repository.local-approval/1" : "loki.writer.local-approval/1",
+  const approval_sha256 = hash([paired ? "loki.paired-receiver.local-approval/1" :
+    single ? "loki.single-repository.local-approval/1" : "loki.writer.local-approval/1",
     org, item, program, target, pin.assignment_sha256,
-    ...(single ? [pin.single_sha256] : [pin.workspace_sha256, pin.heads_sha256]),
+    ...(paired ? [pin.single_sha256, pin.receiver_sha256] : single ? [pin.single_sha256] : [pin.workspace_sha256, pin.heads_sha256]),
     canonical, writer_terminal_sha256, state.outcome.id, configuration]);
   // A single approval names the actual checkout and its sole protected ref.
   // Only a separately approved roster can authorize a multi-repository move.
@@ -1410,8 +1446,9 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   const host = members.find(m => m.alias === "." && m.repo === authority.repo)?.host;
   if (!host || host !== ghHost(env) || members.some(m => m.host !== host)) return;
   const grant = { ...pin, composite_sha256: canonical, writer_terminal_sha256, approval_sha256, members };
+  let receiver: PairedReceiverRead | undefined;
   const eligible = () => hash(setups(policies())) === configuration &&
-    recordDir(repoId(root), env) === home && !!authority(pin);
+    recordDir(repoId(root), env) === home && !!authority(pin) && (!receiver || receiver.current());
   const inspected = protectedWriterGroup(groups, grant, "inspect", eligible);
   if (!inspected) return;
   const { receipt_sha256: protected_sha256, receipt: { members: protected_members } } = inspected;
@@ -1467,18 +1504,25 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
   let installed: (() => boolean) | undefined;
   const review = () => {
     installed = undefined;
-    return planProgram(root, ask, env, current, recheck => { installed = recheck; });
+    return planProgram(root, ask, env, current, recheck => { installed = recheck; }, read => {
+      // A second review may corroborate the original installation, never
+      // replace the receiver approved before the private ref transaction.
+      receiver ??= read;
+    });
   };
   const plan = await review();
   if (!current(pin) || plan.composite_sha256 !== canonical) return;
   const steps = plan.steps.map(step => ({ service: step.service, commit: step.commit }));
-  if (steps.length !== services.length || protected_members.some(m =>
+  if (steps.length !== members.length || protected_members.some(m =>
     steps.filter(step => step.service === m.repo && step.commit === m.head).length !== 1)) return;
+  if (paired && (!receiver || !receiver.current())) return { plan: { ...summary, steps, ready: false,
+    held: "Confirm the pinned receiver installation in this environment and any earlier stage. The Hub can change only the primary." } };
   const scopeFor = (stage: "preview" | "staging") => ({ target, environment: stage, assignment_sha256: pin.assignment_sha256,
     ...(single ? singleScope : { workspace_sha256: pin.workspace_sha256, heads_sha256: pin.heads_sha256 }),
     composite_sha256: canonical, protected_sha256 });
   const bindingFor = (stage: "preview" | "staging") =>
-    hash([operationFor(stage), scopeFor(stage), pin.composite_sha256, result_sha256, configuration, steps]);
+    hash([operationFor(stage), scopeFor(stage), pin.composite_sha256, result_sha256, configuration, steps,
+      ...(paired ? [receiver!.pins[stage]] : [])]);
   const scope = scopeFor(environment), binding = bindingFor(environment);
   const hold = (held: string) => ({ plan: { ...summary, steps, ready: false, held } });
   const committedReview = (stage: "preview" | "staging", raw: string | null | undefined, actions: typeof recorded) => {
@@ -1543,6 +1587,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     const { approval, receipt } = completed;
     const exact: WriterTerminalAuthority = expected =>
       snapshot()?.start_receipt === saved.start_receipt && isDeepStrictEqual(events(), recorded) ? current(expected) : null;
+    const context = { org, item, assignment_sha256: pin.assignment_sha256, result_sha256, receipt, operation,
+      move_sha256: historyHash(saved.start_receipt) };
     let exampleBoundary: OutcomeBoundary | undefined;
     const observe = async (input?: WriterObservationInput) => {
       if (input && !isDeepStrictEqual(input.receipt, receipt)) return;
@@ -1567,8 +1613,6 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
           input.boundary_sha256 !== boundary_sha256 || (input.report && input.report.boundary_sha256 !== boundary_sha256)))) return;
       // The product journal serializes the exact generation or miss, including
       // an identical retry. A reference alone never clears a missed window.
-      const context = { org, item, assignment_sha256: pin.assignment_sha256, result_sha256, receipt, operation,
-        move_sha256: historyHash(saved.start_receipt) };
       const sync = (v: typeof before, entry?: WriterObservationInput) =>
         requestHistory(sqlite, home, context, v, () => currentObservation(receipt), entry);
       if (input?.reconcile_sha256 && !before.measurement) return;
@@ -1595,6 +1639,25 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
         observer.environment === environment && snapshot(preview)?.start_receipt === previewSaved?.start_receipt &&
         isDeepStrictEqual(events(preview), previewEvents) && !!exact(pin) && installed?.() === true; }
       catch { return false; }
+    };
+    const currentAdjustment: NonNullable<WriterReview["currentAdjustment"]> = async expectedReceipt => {
+      if (!currentObservation(expectedReceipt)) return;
+      try {
+        const opened = await programMeasurement(root, { program, target, environment, move: receipt.move_id,
+          composite_sha256: canonical }, env, undefined, undefined, exact);
+        const { boundary, measurement } = opened;
+        if (boundary.scope !== "rehearsal" || boundary.move !== receipt.move_id ||
+            measurement?.incident?.state !== "awaiting_observation" || measurement.incident.repair?.by !== "owner") return;
+        const currentRepair = () => {
+          try {
+            if (!currentObservation(expectedReceipt)) return false;
+            const view = measurementView(home, boundary, measurement.timing.goal_opened_at);
+            return isDeepStrictEqual(view.measurement, measurement) &&
+              requestHistory(sqlite, home, context, view, () => currentObservation(expectedReceipt))?.state === "confirmed";
+          } catch { return false; }
+        };
+        return currentRepair() ? currentRepair : undefined;
+      } catch { return; }
     };
     const regressionExample = (view: WriterObservation, consent?: RegressionConsent): RegressionExample | undefined => {
       const example_sha256 = hash(["loki.rehearsal.example/1", org, item, scope, approval.review_sha256, receipt.move_id]);
@@ -1637,7 +1700,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       return consent ? access.immediate() : access();
     };
     return { plan: { ...summary, steps, protected_members, ready: false, held: null, receipt,
-      writer_evidence: worker }, approval, observe, currentObservation, regressionExample };
+      writer_evidence: worker }, approval, observe, currentObservation, currentAdjustment, regressionExample };
   }
   if (plan.confirmed_move || recorded.length) return hold(uncertain);
   if (priorReview && previewSaved && observer?.environment === "preview") {
@@ -1699,11 +1762,14 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     ...(single ? { writer_evidence: worker } : {}) }, approval, rehearse };
 }
 
-/** Bind a local adapter to the currently authorized, completed staging receipt. */
+/** Bind a local adapter to the exact reviewed installation. A preview
+ * adjustment requires the separately authorized read-only receiver. */
 export async function retainedWriterObservationCurrent(sqlite: Database, root: string, program: string, target: string, receipt: unknown) {
-  const review = await writerPlan(sqlite, root, program, "staging", target);
-  const current = review?.currentObservation;
-  return current?.(receipt) ? () => current(receipt) : undefined;
+  const row = object(receipt);
+  if (!row || (row.environment !== "staging" &&
+      !(row.environment === "preview" && row.scope_kind === "paired_receiver" && digest(row.receiver_sha256)))) return;
+  const review = await writerPlan(sqlite, root, program, row.environment, target);
+  return review?.currentAdjustment?.(receipt);
 }
 
 function writerOwner(ctx: RouteCtx, c: Context) {
@@ -1750,10 +1816,16 @@ function mountWriterDelivery(ctx: RouteCtx) {
         input = observationInput(body, program);
         if (!input) return invalid();
         body = input.receipt;
-      } else if (Object.hasOwn(body, "confirm_move") ? !shipId(body.confirm_move) || Object.keys(body).length !== 9 : Object.keys(body).length !== 8) return invalid();
-      const approvedScope = body.scope_kind === "single_repository"
-        ? digest(body.single_sha256) && body.workspace_sha256 === undefined && body.heads_sha256 === undefined
-        : body.scope_kind === undefined && body.single_sha256 === undefined && digest(body.workspace_sha256) && digest(body.heads_sha256);
+      } else {
+        const count = body.scope_kind === "paired_receiver" ? 9 : 8;
+        if (Object.hasOwn(body, "confirm_move") ? !shipId(body.confirm_move) || Object.keys(body).length !== count + 1 :
+            Object.keys(body).length !== count) return invalid();
+      }
+      const approvedScope = body.scope_kind === "paired_receiver" || body.scope_kind === "single_repository"
+        ? digest(body.single_sha256) && body.workspace_sha256 === undefined && body.heads_sha256 === undefined &&
+          (body.scope_kind === "paired_receiver" ? digest(body.receiver_sha256) : body.receiver_sha256 === undefined)
+        : body.scope_kind === undefined && body.single_sha256 === undefined && body.receiver_sha256 === undefined &&
+          digest(body.workspace_sha256) && digest(body.heads_sha256);
       if (!consent && (!approvedScope || typeof body.target !== "string" ||
           ![body.review_sha256, body.assignment_sha256, body.composite_sha256, body.protected_sha256].every(digest))) return invalid();
     }
@@ -1775,7 +1847,7 @@ function mountWriterDelivery(ctx: RouteCtx) {
       });
       if ("error" in found || !found.complete) return stale();
       const root = realpathSync(found.dir);
-      const reopened = await retainedWriterAuthority(sqlite,root,program);
+      const reopened = await retainedDeliveryAuthority(sqlite,root,program);
       if (!reopened || (pin !== undefined && reopened.pin.assignment_sha256 !== pin) ||
           !isDeepStrictEqual(readRecord(found.path), found.rec)) return stale();
       const review = await writerPlan(sqlite, root, program, environment, selected, reopened);
@@ -1939,13 +2011,16 @@ export function registerPrograms(ctx: RouteCtx): void {
     // Reopen the original operator, committed worker, approval and output
     // before offering the owner a local rehearsal or a measured result.
     const single = !!assignment && assignment.workspace_sha256 === undefined && assignment.receiver_sha256 === undefined;
-    const authority = single && f.rec.complete === true && a.fresh !== false && ctx.sqlite && writerOwner(ctx,c) &&
+    const paired = !!assignment && digest(assignment.receiver_sha256) && assignment.workspace_sha256 === undefined;
+    const authority = (single || paired) && f.rec.complete === true && a.fresh !== false && ctx.sqlite && writerOwner(ctx,c) &&
       g.hub_consent === "approved"
-      ? await retainedWriterAuthority(ctx.sqlite, f.dir, id) : null;
-    const singleDelivery = authority?.single && authority.pin.scope_kind === "single_repository" &&
-      authority.pin.assignment_sha256 === assignment?.assignment_sha256 && !workspace_checks
-      ? authority : undefined;
-    if (ledger && assignment && (single || assignment.workspace_sha256)) {
+      ? await retainedDeliveryAuthority(ctx.sqlite, f.dir, id) : null;
+    const singleDelivery = authority?.single && authority.pin.assignment_sha256 === assignment?.assignment_sha256 &&
+      (single ? authority.pin.scope_kind === "single_repository" && !workspace_checks :
+        paired && authority.pin.scope_kind === "paired_receiver" && authority.pin.receiver_sha256 === assignment?.receiver_sha256 &&
+        workspace_checks?.checked && !workspace_checks.held && workspace_checks.expectation_sha256 === assignment?.expectation_sha256 &&
+        workspace_checks.composite_sha256 === authority.canonical) ? authority : undefined;
+    if (ledger && assignment) {
       let projected: Rec | null = null;
       try {
         const state = planOutcomeState({ path: f.path, rec: f.rec as unknown as ProgramRecord });
@@ -1953,14 +2028,15 @@ export function registerPrograms(ctx: RouteCtx): void {
             state.outcome.goal_sha256 === g.goal_sha256 && g.hub_consent === "approved") {
           const expected = state.outcome, observer = expected.observer;
           projected = goalOutcomeView({ ...expected, observation: observer ? "unavailable" : "pending" }, expected.goal_sha256);
-          const measuring = single ? !!singleDelivery : workspace_checks?.checked &&
+          const measuring = single || paired ? !!singleDelivery : !!assignment.workspace_sha256 && workspace_checks?.checked &&
             !workspace_checks.held && workspace_checks.expectation_sha256 === expected.id;
           if (measuring && observer && observer.environment !== "production" && a.fresh !== false && ctx.sqlite &&
               writerOwner(ctx, c)) {
             const review = await writerPlan(ctx.sqlite, f.dir, id, observer.environment, observer.target, singleDelivery);
             const receipt = review?.plan.receipt;
             if (receipt && receipt.assignment_sha256 === assignment.assignment_sha256 &&
-                (single ? receipt.scope_kind === "single_repository" && receipt.single_sha256 === singleDelivery?.pin.single_sha256 &&
+                (single || paired ? receipt.scope_kind === singleDelivery?.pin.scope_kind &&
+                  receipt.receiver_sha256 === assignment.receiver_sha256 && receipt.single_sha256 === singleDelivery?.pin.single_sha256 &&
                   receipt.composite_sha256 === singleDelivery?.canonical :
                   receipt.workspace_sha256 === assignment.workspace_sha256 && workspace_checks?.checked &&
                   receipt.composite_sha256 === workspace_checks.composite_sha256)) {
@@ -1983,22 +2059,24 @@ export function registerPrograms(ctx: RouteCtx): void {
       digest(workspace_checks.expectation_sha256) && digest(workspace_checks.composite_sha256));
     const expired = typeof measurement?.expires_at === "string" && Date.parse(measurement.expires_at) <= Date.now();
     const singleCurrent = singleDelivery?.(singleDelivery.pin);
-    const display = a.fresh === false || !matches || expired || (single && !singleCurrent) ? withoutCurrentOutcome(g) : g;
+    const display = a.fresh === false || !matches || expired || ((single || paired) && !singleCurrent) ? withoutCurrentOutcome(g) : g;
     const binding = object(g.hub_request);
     const resume = a.fresh !== false && g.request_unavailable !== true && !binding?.assignment && digest(g.goal_sha256)
       ? readGoalResume(f.dir, g.goal) : null;
     const resumeRevision = resume && resume.pin.program_id === id && resume.pin.request_ref === binding?.request_ref &&
       isDeepStrictEqual(f.rec, resume.program.rec) ? resume.pin.revision : undefined;
     const rec = f.rec as unknown as ProgramRecord;
-    const receiverResult = a.fresh !== false && ctx.sqlite && assignment?.receiver_sha256
-      ? await confirmedReceiverResult(ctx.sqlite, f.dir, rec) : undefined;
+    const receiverResult = a.fresh !== false && ctx.sqlite && paired
+      ? singleCurrent?.result_sha256 ?? await confirmedReceiverResult(ctx.sqlite, f.dir, rec) : undefined;
     const assigned = a.fresh !== false && digest(g.goal_sha256) && isDeepStrictEqual(readRecord(f.path), f.rec)
       ? assignmentWork(ctx.sqlite, db, f.dir, rec, receiverResult) : undefined;
     const assignment_work = assigned && singleDelivery?.single && singleCurrent && assigned.state === "done" &&
       assigned.item_id === singleCurrent.item_id && assigned.repo === singleDelivery.repo &&
-      assigned.assignment_sha256 === singleDelivery.pin.assignment_sha256 && assigned.progress?.phase === "committed" &&
+      assigned.assignment_sha256 === singleDelivery.pin.assignment_sha256 &&
+      (assigned.progress?.phase === "committed" || (paired && assigned.progress?.phase === "settled")) &&
+      (!paired || assigned.receiver?.receiver_sha256 === singleDelivery.pin.receiver_sha256) &&
       assigned.progress.result_sha256 === singleCurrent.result_sha256
-      ? { ...assigned, program_id: id, scope_kind: "single_repository", single_sha256: singleDelivery.pin.single_sha256,
+      ? { ...assigned, program_id: id, scope_kind: singleDelivery.pin.scope_kind, single_sha256: singleDelivery.pin.single_sha256,
           composite_sha256: singleDelivery.canonical, program_head: singleDelivery.single.head, base_sha: singleDelivery.single.base_sha }
       : assigned;
     const requiredAssignment = c.req.query("assignment");

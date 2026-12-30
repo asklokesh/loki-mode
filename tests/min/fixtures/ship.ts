@@ -1311,12 +1311,24 @@ await leg("a stock SQLite rollback with a lost reversal reply requires exact rea
     const reviewed = await observe();
     yes(reviewed.ok && reviewed.end === "held" && now(dir, environment)?.state === "held", "observation keeps the rollback held");
     eq([(await observe()).id, reviews().length, attempts], [reviewed.id, 1, 1], "exact review readback is idempotent");
+    const history = async () => (await said(() => runDeployCli(["history", "--dir", dir]))).out
+      .split("\n").find(line => line.includes("migration_review") && line.includes(reviewed.id!)) ?? "";
+    yes((await history()).includes("Recorded a match"), "direct history reopens the signed migration and rollback");
+    for (const statement of [migrated.statement!, rollback.statement!]) {
+      const missing = statement + ".withheld";
+      renameSync(statement, missing);
+      try {
+        yes((await history()).includes("Observation unconfirmed.") && !(await observe()).ok && (await accept()).refused.length,
+          "the original IDs alone cannot prove a direct reversal or release its hold");
+      } finally { renameSync(missing, statement); }
+    }
     await run(dbOf(dir, environment), "web-preview", "CREATE TABLE later (id INTEGER)");
     yes((await accept()).refused.length && now(dir, environment)?.state === "held",
       "a historical review cannot accept a changed database");
     await run(dbOf(dir, environment), "web-preview", "DROP TABLE later");
     eq([(await accept()).end, now(dir, environment)?.commit, attempts], ["accepted", base, 1],
       "fresh matching state permits a separate named acceptance with no replay");
+    yes((await history()).includes("Recorded a match"), "later acceptance preserves the original signed observation");
   } finally {
     database.run = run;
   }
@@ -1402,6 +1414,100 @@ await leg("R1 a planted bad deploy is rolled back with its data, and the rollbac
   eq([r.end, s.rollback_attempted, s.rollback_exit, s.rollback.data.how, s.post_rollback_health], ["rolled back", true, 0, "reversal", "healthy"], JSON.stringify(r.say));
   eq([await facts(dir, "production"), prov.rehearsedCommit(place(dir).recordDir, "web", "production"), now(dir, "production").commit], [before, good, good], "code and data are as before");
   eq(place(dir).lines.at(-1).data.rolled_back.data.how, "reversal", "the record");
+});
+await leg("R1a a lost automatic SQLite reversal reply needs readback and separate acceptance", async () => {
+  const path = "/automatic-reversal", environment = "preview" as const;
+  const dir = mkRepo({ ...withData, targets: [{ ...withData.targets[0], health_path: path }] });
+  await makeDb(dir, environment);
+  const root = place(dir).recordDir, pointer = join(root, "rehearsal/web.preview.json");
+  const before = head(dir), database = prov.rehearsalDatabase, run = database.run;
+  const previous = await move(dir, environment);
+  if (!previous.id || previous.end !== "accepted") throw new Error("Original preview did not install.");
+  const failed = put(dir, M1);
+  rehearsalRoutes.set(path, () => new Response("", { status: readFileSync(pointer, "utf8").includes(failed) ? 500 : 200 }));
+  const writes: string[] = [];
+  database.run = async (p: Parameters<typeof run>[0], id: string, sql: string) => {
+    if (id !== "web-preview") return run(p, id, sql);
+    writes.push(sql);
+    await run(p, id, sql);
+    if (sql === M1["migrations/001_users.down.sql"]) throw new Error("Automatic reversal committed, reply lost");
+  };
+  try {
+    const lost = await move(dir, environment);
+    if (!lost.id || lost.end !== "held") throw new Error("Expected held automatic reversal: " + JSON.stringify(lost.say));
+    const expectedDeploy = lost.id, operator = { target: "web", environment, expectedDeploy, by: "Lee", reason: "Inspect the original automatic reversal" };
+    const reviewArgs = ["reconcile-data", "--automatic", "--target", "web", "--environment", environment,
+      "--expected-deploy", expectedDeploy, "--by", operator.by, "--reason", operator.reason, "--dir", dir, "--json"];
+    const review = (...extra: string[]) => said(() => runDeployCli([...reviewArgs, ...extra]));
+    const accept = () => envs.acceptHeld(place(dir), operator);
+    const journal = () => ledger.readShipJournal(root).lines;
+    const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+    const hubHistory = async () => {
+      const hub = createApp({ dbPath: join(T, "automatic-reversal.db"), loopbackOnly: true, repoDir: dir });
+      try {
+        const repo = ledgerKey(dir);
+        const response = await hub.app.request("http://127.0.0.1/v1/ship/history?repo=" + encodeURIComponent(repo),
+          { headers: { host: "127.0.0.1" } }, { requestIP: () => ({ address: "127.0.0.1" }) });
+        const { repos } = await response.json();
+        eq([response.status, repos.length, repos[0].repo], [200, 1, repo], "reopen only this checkout");
+        return { state: repos[0].environments.find((e: { environment: string }) => e.environment === environment),
+          review: repos[0].history.find((l: { kind: string }) => l.kind === "migration_review") };
+      } finally { hub.close(); }
+    };
+    const rows = journal(), finish = envs.completed(rows, expectedDeploy);
+    eq([finish.kind, finish.data.rolled_back.automatic_previous_deploy, finish.data.rolled_back.data.failed_migration_deploy,
+      envs.signedAutomaticReversal(root, rows, finish), envs.pendingReversal(rows, "web", environment)],
+      ["deploy", previous.id, expectedDeploy, true, { deployment: expectedDeploy, acceptance: null, migration: expectedDeploy, automatic: true }],
+      "only the exact held deployment, its two reservations and previous live installation qualify");
+    eq((await hubHistory()).state.pending_reversal, envs.pendingReversal(rows, "web", environment),
+      "the owner sees the exact automatic operation before review");
+    const withoutApplied = rows.filter((l: { id: string; data: { end: string; data?: object } }) =>
+      l.id !== expectedDeploy || l.data.end !== "started" || !l.data.data);
+    yes(!envs.signedAutomaticReversal(root, withoutApplied, finish), "missing post-migration reservation is unconfirmed");
+    eq([await facts(dir, environment), now(dir, environment).state, now(dir, environment).commit], [{}, "held", before],
+      "the earlier app and data returned but acceptance is unknown");
+    yes((await accept()).refused.length && (await move(dir, environment)).refused.length &&
+      (await envs.rollBack(place(dir), operator)).refused.length, "no fresh action bypasses the hold");
+    eq([(await review("--acceptance", previous.id)).code, (await review("--migration-deploy", expectedDeploy)).code],
+      [2, 2], "automatic review cannot borrow manual reversal pins");
+    const site = readFileSync(pointer);
+    writeFileSync(pointer, JSON.stringify({ id: previous.id, commit: before }));
+    try {
+      const { state } = await hubHistory();
+      eq([(await review()).code, state.reversal_unconfirmed, state.pending_reversal], [1, true, undefined],
+        "even the same commit under another installation is held without actionable pins");
+    }
+    finally { writeFileSync(pointer, site); }
+    await run(dbOf(dir, environment), "web-preview", "create table later (id integer)");
+    eq([(await review()).code, journal().length], [1, rows.length], "a changed catalog cannot earn a database observation");
+    await run(dbOf(dir, environment), "web-preview", "drop table later");
+    const answer = await review();
+    eq(answer.code, 0, answer.out + answer.err);
+    const receipt = JSON.parse(answer.out), saved = journal(), reviewed = saved.at(-1);
+    eq([receipt.end, reviewed.kind, reviewed.id, reviewed.data.automatic, reviewed.data.acceptance, now(dir, environment).state],
+      ["held", "migration_review", receipt.id, true, null, "held"], "database readback cannot accept the application");
+    yes((await envs.acceptHeld(place(dir), { ...operator, expectedDeploy: undefined })).refused.length,
+      "a separate acceptance must pin the reviewed deployment");
+    yes((await said(() => runDeployCli(["history", "--dir", dir]))).out.includes("automatic reversal of deployment " + expectedDeploy),
+      "human history reopens the signed automatic inputs");
+    const visible = await hubHistory();
+    eq([visible.state.reversal_review_id, visible.state.pending_reversal, visible.review.data],
+      [receipt.id, undefined, { observation: "matches_before", acceptance: null, expected_deploy: expectedDeploy,
+        migration_deploy: expectedDeploy, automatic: true }], "the Hub corroborates the review without exposing private database facts");
+    const installation = statSync(pointer).ino;
+    const restart = spawnSync(process.execPath, ["--no-install", "--no-env-file", "--config=/dev/null", src("cli.ts"), "deploy", ...reviewArgs],
+      { cwd: dir, encoding: "utf8", timeout: 30000 });
+    eq(restart.status, 0, restart.stderr + restart.stdout);
+    eq([JSON.parse(restart.stdout).id, journal().length, readFileSync(pointer).equals(site), statSync(pointer).ino],
+      [receipt.id, saved.length, true, installation],
+      "a restarted command reads the original observation without another provider or journal effect");
+    await run(dbOf(dir, environment), "web-preview", "create table later (id integer)");
+    yes((await accept()).refused.length && (await review()).code === 1, "a review cannot authorize changed data");
+    await run(dbOf(dir, environment), "web-preview", "drop table later");
+    eq([(await accept()).end, now(dir, environment).commit, writes],
+      ["accepted", before, [M1["migrations/001_users.up.sql"], M1["migrations/001_users.down.sql"]]],
+      "only a fresh named acceptance admits the returned app and never repeats the migration");
+  } finally { database.run = run; rehearsalRoutes.delete(path); }
 });
 await leg("R2 a person can take the last deploy back; rows written since are kept by the reversal", async () => {
   const dir = await live();

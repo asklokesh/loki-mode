@@ -784,7 +784,7 @@ On the primary loopback Hub, the machine owner reviews every writer and revision
 
 #### Opt into a read-only peer
 
-This private Hub option is off when `LOKI_HUB_GOAL_RECEIVER` is unset. Set it to one JSON object on the Hub that owns the two checkouts. Enable `LOKI_HUB_GOALS=1`, leave `LOKI_HUB_GOAL_WRITERS` off and leave `LOKI_HUB_GOAL_OBSERVER` unset.
+This private Hub option is off when `LOKI_HUB_GOAL_RECEIVER` is unset. Set it to one JSON object on the Hub that owns the two checkouts. Enable `LOKI_HUB_GOALS=1` and leave `LOKI_HUB_GOAL_WRITERS` off. Start with `LOKI_HUB_GOAL_OBSERVER` unset so an eligible operator can inspect the pair before submitting a request.
 
 ```json
 {
@@ -799,17 +799,34 @@ This private Hub option is off when `LOKI_HUB_GOAL_RECEIVER` is unset. Set it to
 
 Use the registered organisation, project and lowercase repository names. Replace `head` with the read-only peer's exact 40-character lowercase Git commit at `base_ref`. Both repositories must use the same configured GitHub host (`GH_HOST`, default `github.com`) and have separate clean local checkouts. The home checkout must declare exactly one peer and a workspace integration proof. Both repositories must be in the same project, within the operator's current scope and the worker's permitted region, and pass the Hub's budget checks.
 
-In **New work**, the operator confirms the displayed writable repository and read-only peer at their exact branch and starting commit. The machine owner reviews those pins before accepting and approving the plan. Run the existing `loki queue work-goal --item q-<uuid> --repo owner/name` command for the original item and writable repository. The peer participates in integration proof at its pinned commit. This mode authorizes local verification only.
+In **New work**, select the primary repository and check both repositories, branches and starting commits. For a measured rehearsal, expand **Read-only peer fingerprint**, copy the displayed digest (`receiver_sha256`) and have the Hub owner [configure the observer](#configure-independent-observation-for-a-writer-workspace) **before submitting**. Refresh the choices and review the observer and both revisions again. Leaving the observer unset makes the request unmeasured. Adding an observer later cannot change the original agreement.
+
+Choose **Confirm the writable repository and read-only peer**. The machine owner reviews both revisions before accepting the assignment and approving the plan. Run the existing `loki queue work-goal --item q-<uuid> --repo owner/name` command for the original item and writable repository. The peer participates in integration proof at its pinned commit. A worker finish or an owner settlement records the existing output. Neither action starts delivery or grants permission to change the peer.
+
+**Rehearse the primary locally.** Configure a matching isolated loopback target for both repositories. The peer's owner must separately install the unchanged revision in preview and retain its signed, healthy local rehearsal record. On the original goal, the machine owner reviews the primary and peer revisions and approves preview. Staging requires both the original preview installation and a matching peer installation in staging. The Hub checks the peer's installation ID, signed history and current serving pointer. Reinstalling the same commit under a new ID invalidates the earlier evidence.
+
+The Hub prepares one private primary archive. It never advances a peer ref, installs the peer, runs schema migrations or promotes this assignment to production. Standalone CLI delivery cannot substitute for the owner review.
+
+If permission changes, either checkout changes or a receipt cannot be read, reopen the assignment. For a lost response, confirm only an existing signed move with the original scope. An uncertain move stays on hold. A rehearsal receipt describes local installation. A measured result requires a separate signed window for the original agreement and installation.
 
 #### Configure independent observation for a writer workspace
 
-Set `LOKI_HUB_GOAL_OBSERVER` in the Hub process configuration **before intake** for an independently measured local rehearsal. The setting accepts one JSON object scoped to the exact organisation, project and repository list. For a single-repository assignment with no declared workspace, use a one-entry list such as `["acme/api"]`. This uses the private local goals opt-in alone. For a declared writer workspace, enable the writer opt-in and list the whole roster in its displayed order, starting with the home repository. Replace the placeholder with the independently trusted observer's raw Ed25519 **public** key as 64 lowercase hex characters. Keep the private key only on the observer. Use the exact same target name as the local rehearsal policy.
+Set `LOKI_HUB_GOAL_OBSERVER` in the Hub process configuration **before intake** for an independently measured local rehearsal. The setting accepts one JSON object scoped to the exact organisation, project and ordered repository list.
+
+| Request | `repositories` in displayed order | `receiver_sha256` |
+|---|---|---|
+| Single repository | One entry such as `["acme/api"]` | Omit |
+| Declared writers | Home first, then every other writer | Omit |
+| One writable repository and one read-only peer | Primary first, then the peer | Required. Copy the receiver digest from **New work**. |
+
+The example below is for a read-only peer. Replace the receiver digest with the displayed value and the public key with the independently trusted observer's raw Ed25519 **public** key. Both values are 64 lowercase hexadecimal characters. Keep the private key only on the observer. Use the exact target name from the local rehearsal policy. The receiver digest identifies the peer's host, repository, branch and starting commit. A two-writer policy cannot authorize a paired observation.
 
 ```json
 {
   "org": "acme",
   "project": "orders",
   "repositories": ["acme/api", "acme/fulfillment"],
+  "receiver_sha256": "REPLACE_WITH_RECEIVER_DIGEST_FROM_NEW_WORK",
   "observer": {
     "public_key": "REPLACE_WITH_64_LOWERCASE_HEX_PUBLIC_KEY",
     "target": "orders",
@@ -824,18 +841,18 @@ The observer environment is `preview` or `staging`. Use a lower-case target name
 
 #### Review and rehearse delivery in Goals
 
-Give each writer the same target name in its local `.loki/policies.json` under `production.targets`, using the `rehearsal` provider, `health_path: "/health"` and distinct `http://127.0.0.1:PORT/PATH` URLs for each service and environment. The target schema requires entries for `preview`, `staging` and `production`. In this workflow the production entry is only a configuration field. This path permits preview and staging on loopback. Use an isolated local health endpoint that answers for the intended service. [Target and rollout checks](../loki-ts/src/ship/program_deploy.ts)
+Give each participating repository the same target name in its local `.loki/policies.json` under `production.targets`, using the `rehearsal` provider, `health_path: "/health"` and distinct `http://127.0.0.1:PORT/PATH` URLs for each service and environment. The target schema requires entries for `preview`, `staging` and `production`. In this workflow the production entry is only a configuration field. This path permits preview and staging on loopback. Use an isolated local health endpoint that answers for the intended service. [Target and rollout checks](../loki-ts/src/ship/program_deploy.ts)
 
-A single-repository request can start with `LOKI_HUB_GOALS=1` alone. To enable the separate local delivery actions, the machine owner must also set `LOKI_HUB_GOAL_WRITERS=1` for either scope. Keep the original worker authorization current. Open the original goal on the machine owner's loopback Hub and use **Local delivery rehearsal** once the Hub can verify the exact retained output. A single-repository rehearsal requires a committed worker result for a finished goal with a changed integrated head in its original registered checkout. A declared workspace also requires the approved member roster and matching composite evidence.
+A single-repository request can start with `LOKI_HUB_GOALS=1` alone. For local delivery of a single repository or declared writers, the machine owner must also set `LOKI_HUB_GOAL_WRITERS=1`. For a read-only peer, keep that switch off and retain the original receiver configuration. Keep the original worker authorization current. Open the original goal on the machine owner's loopback Hub and use **Local delivery rehearsal** once the Hub can verify the exact retained output. A single-repository rehearsal requires a committed worker result for a finished goal with a changed integrated head in its original registered checkout. A declared workspace also requires the approved member roster and matching composite evidence.
 
 1. Choose **Review local targets**. Check each service, base branch, final commit, tree and archive digest. The approval roster and the deployment sequence can have different orders.
-2. Choose **Rehearse local preview** for a single repository or **Merge locally and preview** for a declared writer workspace. Confirm the target. The Hub reopens the exact assigned checkout and signed worker output, advances the approved refs in private Git storage and stores the exact archives for preview. Your working branches and remotes stay untouched. The reservation binds one target to this assignment.
+2. Choose **Rehearse local preview** for one writable repository, including a primary with a read-only peer, or **Merge locally and preview** for a declared writer workspace. Confirm the target. The Hub reopens the exact assigned checkout and signed worker output, advances the approved writer refs in private Git storage and stores the exact writer archives for preview. Your working branches and remotes stay untouched. The reservation binds one target to this assignment.
 3. Reopen the receipt. If the Hub stopped after installation, choose **Record existing move** only when the signed move and installed files match the original decision. This records the receipt without deploying again. If no match is available, keep the request on hold. Retain the original assignment, checkouts, journals and archive files for review.
 4. Choose **Review staging** and inspect the current preview. Every writer needs a healthy matching preview. A preview measurement policy also requires a fresh signed window meeting the agreed target. Confirm **Rehearse staging** separately.
 
 Requesters can reopen the original item in **Work** to see the retained stages of a writer rehearsal. A recorded preview or staging date identifies that historical move. The outcome stays unmeasured until an authorized observer reports the agreed result. The owner manages the observer and recovery from **Goal assignments**.
 
-This local path supports one assigned repository or a declared workspace of two to eight writers in SHA-1 repositories. The current limits are 8 MiB per Git archive, 32 MiB of archives in total and 64 MiB of packed history per writer. The rehearsal provider stores the selected files and deployment pointer. A health endpoint alone cannot establish what a separate service is running or whether a customer outcome was achieved. A protected move without authority to restore the prior archives stays held for recovery.
+This local path supports one writer with or without a read-only peer, or a declared workspace of two to eight writers in SHA-1 repositories. The current limits are 8 MiB per Git archive, 32 MiB of archives in total and 64 MiB of packed history per writer. The rehearsal provider stores the selected files and deployment pointer. A health endpoint alone cannot establish what a separate service is running or whether a customer outcome was achieved. A protected move without authority to restore the prior archives stays held for recovery.
 
 #### Import a signed report and read back a repair
 
@@ -845,7 +862,7 @@ As machine owner, use **Import signed report** for that rehearsal and refresh it
 
 A signed window or repair reference can be saved locally before the original request reflects it. Return to **Local delivery rehearsal**, refresh **Independent observation** and choose **Update request history** if offered. This links the exact existing record without importing a second window, repeating the repair or sending another deployment. Wait for the requester’s record to catch up before proceeding. If evidence is unavailable, return to the original assignment and confirm the current owner, move and observer.
 
-In the [offline enterprise exercise](../deploy/helm/README.md#rehearse-a-company-installation-locally), an owner can bind a staged correction to a missed observation. The `local_adjustment` evidence names the order, service samples and intended change by digest. The signed hold and repair share the original installation, protected heads and exact missed record. The local adapter must reopen the effect after an interruption before a fresh window can count. The ordinary repair reference in the Hub records a report only. It cannot issue a refund or change a service.
+The ordinary Hub repair reference records a report only. It cannot issue a refund or change a service. In the [offline enterprise exercise](../deploy/helm/README.md#rehearse-a-company-installation-locally), the machine owner can separately authorize a local adjustment against the exact missed window. This applies to staging and to a paired preview with its original read-only peer. The `local_adjustment` evidence identifies the order, service samples and intended correction by digest. Only a local adapter can apply the authorized effect. It must check the original installation and authority, then reopen the recorded effect after any interruption. The peer remains unchanged. Recovery still requires a fresh independent observation.
 
 These are local rehearsal controls. A healthy preview, successful staging receipt or signed local observation is evidence for that fixture or local installation only. It establishes no production result. This workflow can advance isolated local refs. It cannot create a remote pull request, merge a protected branch on a host or deploy to production.
 
@@ -2028,8 +2045,8 @@ preview and reopen it for the current revision. Promotion has its own checks.
 
 #### Reconcile an uncertain SQLite reversal
 
-The built-in recovery path covers a **direct rollback of one SQLite rehearsal
-migration** that lost its reversal reply. It requires a deployment that recorded
+The built-in recovery path covers **one SQLite rehearsal migration** when a
+direct rollback or an automatic reversal lost its reply. It requires a deployment that recorded
 the database identity and pre-migration fingerprint, the original snapshot
 and a matching database state. Older records without that proof and drain
 operations stay held. This command cannot clear a PostgreSQL or GitOps hold
@@ -2052,8 +2069,26 @@ loki deploy environments --json
 loki deploy history --target web --json
 ```
 
-Find the current held `rollback` record in that environment. Check the signed
-history before setting these two distinct IDs.
+Choose the form that matches the signed record for the current held deployment.
+
+**Automatic reversal.** The failed `deploy` record includes the migration and
+its automatic reversal. Set `MOVE_ID` to that record's `id`. It must match
+both the environment's current `deploy` and
+`data.rolled_back.data.failed_migration_deploy`. The record must show
+`data.rolled_back.data.write_unconfirmed: true` and identify the previous
+accepted live deployment in `data.rolled_back.automatic_previous_deploy`.
+Loki checks the original signed records from before and after the migration
+and the restored application revision. Omit `--migration-deploy` and
+`--acceptance` with `--automatic`.
+
+```bash
+loki deploy reconcile-data --target web --environment staging \
+  --expected-deploy "$MOVE_ID" --automatic --by Dana \
+  --reason "Reviewed the SQLite snapshot after automatic reversal lost its reply" --json
+```
+
+**Direct rollback.** Find the held `rollback` record in that environment.
+Check the signed history before setting these two distinct IDs.
 
 | Variable | Source |
 |---|---|
@@ -2074,12 +2109,16 @@ that the original database identity, data and catalog matched the saved
 evidence at review time. The transaction's commit status remains unknown.
 Loki performs no database write, merge, deployment or acceptance. If the
 review reply is lost, reopen history and check the signed `migration_review`
-record's `data.expected_deploy` and `data.migration_deploy` against your two IDs.
-`data.acceptance` must be `null` for a direct rollback.
+record. For an automatic reversal, `data.automatic` must be `true` and
+`data.expected_deploy` and `data.migration_deploy` must both equal `MOVE_ID`.
+For a direct rollback, those fields must match `MOVE_ID` and `MIGRATION_ID`
+respectively. Both forms require `data.acceptance` to be `null`.
 Repeating this exact review with the same reviewer
 and reason returns the original ID only if the evidence and authority still
-match. Review the held deployment and any remaining work separately before
-making another decision.
+match. Review application health and the current database separately. If
+you decide to accept the restored application, use `loki deploy accept` with
+the same target, environment and `--expected-deploy "$MOVE_ID"`, your name
+and a reason. Changed evidence or reviewer authority keeps the hold in place.
 
 Exit 1 means the review could not be confirmed. Exit 2 means the arguments
 were invalid. Neither status permits retrying the reversal.

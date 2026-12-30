@@ -15,6 +15,7 @@ import { Said } from "./Shell";
 import { DataTable, type Column } from "./Table";
 import { Empty, ErrorNote, FactList, Loading, Money, NotAllowed, Note, Time } from "./Status";
 import { Mark, type MarkState } from "./Mark";
+import { matchReceiverWorkspace, ReceiverRepositories, receiverWorkspace } from "./PlanStep";
 
 const learningDigest = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(v);
 const learningRecord = (v: unknown): v is string => typeof v === "string" && /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(v);
@@ -25,10 +26,18 @@ const evidenceTime = (v: unknown): number => typeof v === "string" && /^\d{4}-\d
 const serviceName = (v: unknown): v is string => typeof v === "string" && /^[\w.-]+\/[\w.-]+$/.test(v);
 const gitObject = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
 
+export function receiverLearningPin(receiver: GoalRehearsalPlan["receiver"], repo: string) {
+  if (!receiverWorkspace(receiver, repo) || !learningDigest(receiver.receiver_sha256)) return;
+  return [receiver.receiver_sha256, receiver.members.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha])];
+}
+
 export function protectedLearningPin(plan: GoalRehearsalPlan, repo: string) {
   const members = plan.protected_members, pin = plan.receipt ?? plan.approval ?? plan.review_only, group = pin?.protected_sha256;
-  const single = plan.scope_kind === "single_repository";
-  if (single ? !learningDigest(plan.single_sha256) || pin?.scope_kind !== "single_repository" ||
+  const single = plan.scope_kind === "single_repository" || plan.scope_kind === "paired_receiver", paired = plan.scope_kind === "paired_receiver";
+  const receiver = paired && receiverLearningPin(plan.receiver, repo);
+  if (paired ? !receiver || plan.receiver_sha256 !== receiver[0] || pin?.receiver_sha256 !== plan.receiver_sha256 :
+      plan.receiver !== undefined || plan.receiver_sha256 !== undefined || pin?.receiver_sha256 !== undefined) return;
+  if (single ? !learningDigest(plan.single_sha256) || pin?.scope_kind !== plan.scope_kind ||
     pin.single_sha256 !== plan.single_sha256 || pin.workspace_sha256 !== undefined || pin.heads_sha256 !== undefined :
     plan.scope_kind !== undefined || plan.single_sha256 !== undefined || pin?.scope_kind !== undefined || pin?.single_sha256 !== undefined) return;
   if (!learningDigest(group) || !Array.isArray(members) || !Array.isArray(plan.steps) || (single ? members.length !== 1 : members.length < 2) ||
@@ -41,6 +50,12 @@ export function protectedLearningPin(plan: GoalRehearsalPlan, repo: string) {
         typeof m.base_ref !== "string" || !m.base_ref.startsWith("refs/heads/") ||
         ![m.base_sha, m.start_sha, m.head, m.tree].every(gitObject) || !learningDigest(m.archive_sha256) ||
         !plan.steps.some(s => s?.service === m.repo && s.commit === m.head))) return;
+  if (paired) {
+    const primary = plan.receiver?.members[0], protectedPrimary = members[0]!;
+    if (!primary || primary.host !== protectedPrimary.host || primary.repo !== protectedPrimary.repo ||
+        primary.base_ref !== protectedPrimary.base_ref || primary.base_sha !== protectedPrimary.base_sha ||
+        primary.start_sha !== protectedPrimary.start_sha) return;
+  }
   if (single) {
     const host = members[0]!.host;
     try {
@@ -48,20 +63,25 @@ export function protectedLearningPin(plan: GoalRehearsalPlan, repo: string) {
     } catch { return; }
   }
   const refs = members.map(m => [m.alias, m.host, m.repo, m.base_ref, m.base_sha, m.start_sha, m.head, m.tree, m.archive_sha256]);
-  return single ? ["single_repository", plan.single_sha256, group, refs] : [group, refs];
+  return paired ? ["paired_receiver", plan.single_sha256, group, refs, receiver] :
+    single ? ["single_repository", plan.single_sha256, group, refs] : [group, refs];
 }
 
 export function localEvidence(p: GoalRehearsalPlan, repo: string, program: string, target: string, stage: GoalRehearsalStage, now = Date.now()) {
   const r = p?.receipt, o = p?.observation, w = p?.writer_evidence;
-  const single = p?.scope_kind === "single_repository";
+  const single = p?.scope_kind === "single_repository" || p?.scope_kind === "paired_receiver", paired = p?.scope_kind === "paired_receiver";
   if (p?.rehearsal !== true || p.ready !== false || p.held !== null || p.approval !== undefined || p.review_only !== undefined ||
       p.program !== program || p.target !== target || p.environment !== stage ||
       w?.repo !== repo || !/^q-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(w.item_id) || !learningDigest(w.result_sha256) ||
       r?.rehearsed !== true || r.program !== program || r.target !== target || r.environment !== stage || !learningRecord(r.move_id) ||
       ![r.assignment_sha256, r.composite_sha256, r.review_sha256].every(learningDigest) ||
-      (single ? w.scope_kind !== "single_repository" || w.single_sha256 !== p.single_sha256 :
+      w.receiver_sha256 !== p.receiver_sha256 ||
+      (single ? w.scope_kind !== p.scope_kind || w.single_sha256 !== p.single_sha256 :
         w.scope_kind !== undefined || w.single_sha256 !== undefined || ![r.workspace_sha256, r.heads_sha256].every(learningDigest)) ||
       !o || o.release_sha256 !== r.protected_sha256 ||
+      (paired && (o.measurement !== undefined
+        ? o.request_history?.state !== "confirmed" || Object.keys(o.request_history).length !== 1
+        : o.request_history !== undefined)) ||
       ![o.goal_sha256, o.expectation_sha256, o.boundary_sha256, o.observer_sha256, o.release_sha256, o.installation_sha256].every(learningDigest) ||
       o.goal_sha256.slice(0, 16) !== program ||
       !(evidenceTime(o.deployed_at) <= now)) return;
@@ -110,7 +130,7 @@ export function localEvidence(p: GoalRehearsalPlan, repo: string, program: strin
   const replacedRestored = !incident && replacement?.state === "restored" && !!repair && first?.state === "met" &&
     evidenceTime(first.started_at) >= evidenceTime(repair.reported_at) && evidenceTime(first.admitted_at) <= now;
   const recovered = state === "met" && hold === undefined && (sameMoveRestored || replacedRestored);
-  const pin = [single ? "loki.single-repository.learning/1" : "loki.writer.learning/1", repo, w.item_id, w.result_sha256,
+  const pin = [paired ? "loki.paired-receiver.learning/1" : single ? "loki.single-repository.learning/1" : "loki.writer.learning/1", repo, w.item_id, w.result_sha256,
     program, target, stage, r.move_id, r.review_sha256, r.assignment_sha256,
     ...(single ? [p.single_sha256] : [r.workspace_sha256, r.heads_sha256]), r.composite_sha256,
     o.goal_sha256, o.expectation_sha256, o.observer_sha256, o.boundary_sha256, o.installation_sha256, o.release_sha256,
@@ -132,11 +152,14 @@ export function LocalLearningLink({ repo, plan }: { repo: string; plan: GoalRehe
     const input = localEvidence(plan, repo, plan.program, plan.target, plan.environment);
     if (!input) return;
     let live = true;
-    void learningPin(input.pin).then(pin => {
+    void (async () => {
+      if (plan.receiver) await matchReceiverWorkspace(plan.receiver, repo);
+      return learningPin(input.pin);
+    })().then(pin => {
       if (live) setLink({ repo, plan, url: withQuery(href.repo(repo, "knowledge"), {
         "learn-program": plan.program, "learn-target": plan.target, "learn-stage": plan.environment, "learn-pin": pin,
         "learn-assignment": input.assignment,
-        scope_kind: plan.scope_kind, single_sha256: plan.single_sha256,
+        scope_kind: plan.scope_kind, single_sha256: plan.single_sha256, receiver_sha256: plan.receiver_sha256,
       }) });
     }, () => undefined);
     return () => { live = false; };
@@ -144,9 +167,9 @@ export function LocalLearningLink({ repo, plan }: { repo: string; plan: GoalRehe
   return link?.repo === repo && link.plan === plan ? <p><a className="lk-link" href={link.url}>Open this evidence in Learning</a></p> : null;
 }
 
-type LearningPin = { program: string; target: string; stage: GoalRehearsalStage; pin: string; assignment?: string; scope_kind?: string; single_sha256?: string };
+type LearningPin = { program: string; target: string; stage: GoalRehearsalStage; pin: string; assignment?: string; scope_kind?: string; single_sha256?: string; receiver_sha256?: string };
 function LocalLearningRead({ repo, claim }: { repo: string; claim: LearningPin }) {
-  const { program, target, stage, pin, assignment, scope_kind, single_sha256 } = claim;
+  const { program, target, stage, pin, assignment, scope_kind, single_sha256, receiver_sha256 } = claim;
   const token = authToken(), hub = base();
   const address = globalThis.location?.hash ?? "";
   type Result = GoalRehearsalPlan | "refresh" | "held" | "denied" | "missing";
@@ -172,8 +195,9 @@ function LocalLearningRead({ repo, claim }: { repo: string; claim: LearningPin }
     void (async () => {
       try {
         const readback = await getGoalRehearsal(program, stage, target, assignment);
-        const view = readback.scope_kind === scope_kind && readback.single_sha256 === single_sha256
-          ? localEvidence(readback, repo, program, target, stage) : undefined;
+        if (readback.receiver) await matchReceiverWorkspace(readback.receiver, repo);
+        const view = readback.scope_kind === scope_kind && readback.single_sha256 === single_sha256 &&
+          readback.receiver_sha256 === receiver_sha256 ? localEvidence(readback, repo, program, target, stage) : undefined;
         const matched = view && (assignment === undefined || view.assignment === assignment) && await learningPin(view.pin) === pin;
         if (!current()) return;
         setNow(Date.now());
@@ -190,7 +214,7 @@ function LocalLearningRead({ repo, claim }: { repo: string; claim: LearningPin }
       window.removeEventListener("loki-hub-changed", clear);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [program, target, stage, repo, pin, assignment, scope_kind, single_sha256, again, token, hub, address]);
+  }, [program, target, stage, repo, pin, assignment, scope_kind, single_sha256, receiver_sha256, again, token, hub, address]);
   const status = read?.token === token && read.hub === hub && read.address === address && read.turn === again ? read.result : "loading";
   const evidence = typeof status === "object" ? localEvidence(status, repo, program, target, stage, now) : undefined;
   const expiry = evidence?.expiry;
@@ -207,6 +231,7 @@ function LocalLearningRead({ repo, claim }: { repo: string; claim: LearningPin }
         "This receipt could not be confirmed. Reopen Learning from the original goal to review current evidence."}</Note> :
       <div ref={content}>
         <LocalLearningSummary evidence={evidence} stage={stage} target={target} />
+        {typeof status === "object" && status.receiver ? <ReceiverRepositories members={status.receiver.members} /> : null}
         <details>
           <summary>Reviewed revisions</summary>
           <ol>{evidence.steps.map(step => <li key={step.service} className="lk-long">{step.service} <code>{step.commit}</code></li>)}</ol>
@@ -292,7 +317,7 @@ export function LocalLearningSummary({ evidence, stage, target }: {
   </>;
 }
 
-const LOCAL_LEARNING_FIELDS = ["learn-program", "learn-target", "learn-stage", "learn-pin", "learn-assignment", "scope_kind", "single_sha256"];
+const LOCAL_LEARNING_FIELDS = ["learn-program", "learn-target", "learn-stage", "learn-pin", "learn-assignment", "scope_kind", "single_sha256", "receiver_sha256"];
 const localLearningParams = () => new URLSearchParams((globalThis.location?.hash ?? "").split("?").slice(1).join("?"));
 export const hasLocalRehearsalLearning = () => {
   const raw = localLearningParams();
@@ -302,7 +327,7 @@ export const hasLocalRehearsalLearning = () => {
 export function LocalRehearsalLearning({ repo }: { repo: string }) {
   const { query } = useRoute();
   const program = query?.["learn-program"], target = query?.["learn-target"], stage = query?.["learn-stage"], pin = query?.["learn-pin"];
-  const scope_kind = query?.["scope_kind"], single_sha256 = query?.["single_sha256"];
+  const scope_kind = query?.["scope_kind"], single_sha256 = query?.["single_sha256"], receiver_sha256 = query?.["receiver_sha256"];
   const assignment = query?.["learn-assignment"];
   const raw = localLearningParams();
   if (!LOCAL_LEARNING_FIELDS.some(key => raw.has(key))) return null;
@@ -310,10 +335,12 @@ export function LocalRehearsalLearning({ repo }: { repo: string }) {
       ["item", "request", "requests", "learn-evidence"].some(key => raw.has(key)) ||
       !program || !/^[a-f0-9]{16}$/.test(program) || !target || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(target) ||
       (stage !== "preview" && stage !== "staging") || !learningDigest(pin) || (assignment !== undefined && !learningDigest(assignment)) ||
-      (scope_kind === "single_repository" ? !learningDigest(single_sha256) : scope_kind !== undefined || single_sha256 !== undefined))
+      (scope_kind === "paired_receiver" ? !learningDigest(single_sha256) || !learningDigest(receiver_sha256) || !learningDigest(assignment) :
+        receiver_sha256 !== undefined || (scope_kind === "single_repository" ? !learningDigest(single_sha256) :
+          scope_kind !== undefined || single_sha256 !== undefined)))
     return <Note tone="warn">This learning link is incomplete. Open Learning again from the original goal.</Note>;
-  return <LocalLearningRead key={JSON.stringify([repo, program, target, stage, pin, assignment, scope_kind, single_sha256])}
-    repo={repo} claim={{ program, target, stage, pin, assignment, scope_kind, single_sha256 }} />;
+  return <LocalLearningRead key={JSON.stringify([repo, program, target, stage, pin, assignment, scope_kind, single_sha256, receiver_sha256])}
+    repo={repo} claim={{ program, target, stage, pin, assignment, scope_kind, single_sha256, receiver_sha256 }} />;
 }
 
 const evidenceDate = (stamp: string) => <time dateTime={stamp}>{new Date(stamp).toLocaleString()}</time>;
@@ -424,13 +451,18 @@ function requestLearningPin(row: RequestedGoal) {
   const observation = requestedOutcomeHistory(row, now), evidence = requestedRehearsalEvidence(row, now);
   const agreement = row.agreement;
   if (!repo || !observation || !evidence || !agreement || !isGoalItem(row.item_id) || !requestReference(row.request_ref)) return;
-  return ["loki.request.learning/1", repo, row.item_id, row.request_ref,
+  const base = [repo, row.item_id, row.request_ref,
     [agreement.metric, agreement.baseline, agreement.direction, agreement.target, agreement.window_seconds], observation, evidence] as const;
+  if (row.receiver === undefined) return ["loki.request.learning/1", ...base] as const;
+  const receiver = receiverLearningPin(row.receiver ?? undefined, row.repo), delivery = requestedRehearsalDelivery(row, now);
+  const stage = delivery?.stages.find(s => s.environment === observation.environment);
+  if (!receiver || !stage || evidenceTime(stage.recorded_at) > evidenceTime(observation.observed_at)) return;
+  return ["loki.paired-request.learning/1", ...base, receiver, stage] as const;
 }
 
 export function requestedRehearsalDelivery(row: RequestedGoal, now = Date.now()) {
   const delivery = row.rehearsal_delivery;
-  if (!delivery || row.receiver !== undefined || (row.phase !== "committed" && row.phase !== "settled") ||
+  if (!delivery || (row.receiver !== undefined && !receiverLearningPin(row.receiver ?? undefined, row.repo)) || (row.phase !== "committed" && row.phase !== "settled") ||
       delivery.scope !== "rehearsal" || delivery.item_id !== row.item_id || delivery.request_ref !== row.request_ref ||
       delivery.agreement_sha256 !== row.agreement_sha256 || !/^(?!0+$)[a-f0-9]{64}$/.test(row.agreement_sha256) ||
       !Array.isArray(delivery.stages) || delivery.stages.length < 1 || delivery.stages.length > 2) return;
@@ -497,6 +529,7 @@ export function RequestedLearning({ row, evidence }: { row: RequestedGoal; evide
     {matched === undefined ? <p role="status">Checking the original request evidence.</p> : !matched ?
       <Note tone="warn">This link could not confirm the original request and evidence with your current access. Reopen the request in Work to check for a newer record.</Note> :
       <><p>Use the dated local observation to discuss what to reproduce or measure with the Hub owner. It carries no automatic policy or customer outcome credit.</p>
+        {row.receiver ? <ReceiverRepositories members={row.receiver.members} /> : null}
         <RequestOutcome row={row} detail />
       </>}
   </section>;

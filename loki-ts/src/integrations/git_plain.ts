@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { HOST_CALLS, HOST_CALL_WORDS, httpFailure, originRefusal, secureUrl, signedBy, unsupported } from "./adapter.ts";
 import type { AdapterResult, BranchRules, ClosedRow, FindingRow, HostAsk, HostCall, HostCan, Listed, OpenPrInput, PlacedFindings, SourceControlAdapter } from "./adapter.ts";
 import { remoteAddress } from "./host_names.ts";
-import { singleWriterDigest, workspaceWriterDigest, type WorkspaceApprovalMember } from "../plan/record.ts";
+import { singleWriterDigest, workspaceWriterDigest, type WriterScope, type WorkspaceApprovalMember } from "../plan/record.ts";
 import { approvedSlugOnHost } from "../util/code_host.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 
@@ -656,10 +656,7 @@ type ProtectedWriterPins = {
   writer_terminal_sha256: string;
   composite_sha256: string;
   approval_sha256: string;
-} & (
-  | { scope_kind: "single_repository"; single_sha256: string; workspace_sha256?: never; heads_sha256?: never }
-  | { scope_kind?: never; single_sha256?: never; workspace_sha256: string; heads_sha256: string }
-);
+} & WriterScope;
 export type ProtectedWriterGroup = ProtectedWriterPins & {
   members: readonly (WorkspaceApprovalMember & { dir: string; head: string })[];
 };
@@ -700,7 +697,9 @@ export function protectedWriterGroup(root: string, pin: ProtectedWriterGroup, mo
   try {
     if (!["inspect", "advance", "read"].includes(mode)) return null;
     const { assignment_sha256, writer_terminal_sha256, composite_sha256, approval_sha256 } = pin;
-    const scopePins = pin.scope_kind === "single_repository"
+    const scopePins: WriterScope = pin.scope_kind === "paired_receiver"
+      ? { scope_kind: pin.scope_kind, single_sha256: pin.single_sha256, receiver_sha256: pin.receiver_sha256 }
+      : pin.scope_kind === "single_repository"
       ? { scope_kind: "single_repository" as const, single_sha256: pin.single_sha256 }
       : { workspace_sha256: pin.workspace_sha256, heads_sha256: pin.heads_sha256 };
     // Keep the existing writer receipt byte order. A single checkout must
@@ -714,7 +713,7 @@ export function protectedWriterGroup(root: string, pin: ProtectedWriterGroup, mo
     const members: ProtectedWriterGroup["members"] = pin.members.map(({ alias, host, repo, base_ref, base_sha, start_sha, head, dir }) =>
       ({ alias, host, repo, base_ref, base_sha, start_sha, head, dir }));
     if (members.some((m, i) => !sameKeys(pin.members[i]!, m)) || new Set(members.map(m => m.dir)).size !== members.length) return null;
-    if (pins.scope_kind === "single_repository") {
+    if (pins.scope_kind === "single_repository" || pins.scope_kind === "paired_receiver") {
       if (members.length !== 1 || members[0]?.alias !== ".") return null;
       const { dir, ...single } = members[0];
       if (singleWriterDigest(single) !== pins.single_sha256) return null;

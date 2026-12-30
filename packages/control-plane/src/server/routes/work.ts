@@ -1120,8 +1120,8 @@ export function mount(ctx: RouteCtx): void {
               title: pin.goal.slice(0, 180), created_at: row.created_at, updated_at: progress?.updated_at ?? row.updated_at, phase,
               agreement: { metric, baseline, direction, target, window_seconds }, agreement_sha256: outcomeId(pin.agreement),
               observer_configured: !!pin.agreement.observer,
-              ...requestedOutcomeHistory(sqlite, row.id, pin, progress),
-              ...(item !== undefined ? { rehearsal_delivery: requestedRehearsalStages(sqlite, row.id, pin, progress) } : {}) }];
+              ...(!pin.receiver || receiver ? requestedOutcomeHistory(sqlite, row.id, pin, progress, receiver ?? undefined) : undefined),
+              ...(item !== undefined ? { rehearsal_delivery: requestedRehearsalStages(sqlite, row.id, pin, progress, receiver ?? undefined) } : {}) }];
           } catch { return []; }
         };
         const requests: ReturnType<typeof mapRow> = [];

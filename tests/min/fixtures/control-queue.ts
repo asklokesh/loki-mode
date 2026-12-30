@@ -1113,11 +1113,14 @@ const cli = (a: ReturnType<typeof mk>, dir: string, env: Record<string, string |
   });
   return { run, outs, errs, calls };
 };
-for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCase] of [
+for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCase, pairedObserver = false] of [
   [false, false, false, false, false], [true, false, false, false, false], [true, true, false, true, false],
   [true, true, false, false, false], [true, true, true, false, false],
   [true, false, false, true, true], [true, false, false, false, true], [false, false, false, false, true],
-] as const) await leg(receiverCase
+  [false, false, false, false, true, true],
+] as const) await leg(pairedObserver
+  ? "Local read-only receiver preview retains a signed miss, owner repair and fresh recovery without another dispatch"
+  : receiverCase
   ? closePlanning
     ? "Local read-only receiver releases expired planning only with untouched original checkouts"
     : ownerSettlement
@@ -1140,7 +1143,7 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   const { computeReceiptHash, verifyReceipt } = await import(join(ROOT, "loki-ts/src/engine10/verify_cmd.ts"));
   const { signReceipt } = await import(join(ROOT, "loki-ts/src/util/receipt_signer.ts"));
   const digest = (value: string) => createHash("sha256").update(value).digest("hex");
-  const invocation = receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
+  const invocation = pairedObserver ? "cb3db205-878f-4a80-a797-cce1752b105a" : receiverCase ? (closePlanning ? "cb3db205-878f-4a80-a797-cce1752b104a" :
       ownerSettlement ? "cb3db205-878f-4a80-a797-cce1752b102a" : "cb3db205-878f-4a80-a797-cce1752b103a")
     : rehearsal ? "cb3db205-878f-4a80-a797-cce1752b101a" : writerRoster ? "cb3db205-878f-4a80-a797-cce1752b100a"
     : ownerSettlement ? "945fa304-f971-4ef2-968e-b0ae635ed711" : "b24e4666-6cbc-44cb-b351-43031e9f8d84";
@@ -1154,13 +1157,13 @@ for (const [ownerSettlement, writerRoster, rehearsal, closePlanning, receiverCas
   const shippingRule = rehearsal ? writerContract("fulfillment") : "ready";
   const singleRehearsal = !ownerSettlement && !writerRoster && !closePlanning && !receiverCase;
   const signedOutput = rehearsal || singleRehearsal || receiverCase;
-  const observerKey = rehearsal || singleRehearsal ? generateKeyPairSync("ed25519") : undefined;
+  const observerKey = rehearsal || singleRehearsal || pairedObserver ? generateKeyPairSync("ed25519") : undefined;
   const observer = observerKey ? {
     public_key: Buffer.from(observerKey.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex"),
-    max_age_s: 120, min_samples: 2, target: "orders", environment: "staging" as const,
+    max_age_s: 120, min_samples: 2, target: "orders", environment: pairedObserver ? "preview" as const : "staging" as const,
   } : undefined;
   const key = programKey(goal), goalPath = "/v1/programs/" + key.slice(0, 16) + "/plan";
-  const fixture = receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
+  const fixture = pairedObserver ? "goal-receiver-observed" : receiverCase ? (closePlanning ? "goal-receiver-close" : ownerSettlement ? "goal-receiver-settlement" : "goal-receiver-restart")
     : closePlanning ? "goal-close-planning" : rehearsal ? "goal-writer-rehearsal" : writerRoster ? "goal-writer-roster" : ownerSettlement ? "goal-owner-settlement" : "goal-cli-restart";
   const goalHost = singleRehearsal ? "github.enterprise.test:8443" : "github.com";
   const goalOrigin = "https://" + goalHost + "/" + repo + ".git";
@@ -1344,12 +1347,18 @@ fi
   };
   const keyFile = join(T, fixture + "-ed25519.pem");
   writeFileSync(keyFile, signingKey.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600, flag: "wx" });
-  const saved = { LOKI_HUB_GOALS: process.env.LOKI_HUB_GOALS, LOKI_HUB_GOAL_WRITERS: process.env.LOKI_HUB_GOAL_WRITERS, GH_HOST: process.env.GH_HOST,
+  const saved = { HOME: process.env.HOME, LOKI_HUB_GOALS: process.env.LOKI_HUB_GOALS, LOKI_HUB_GOAL_WRITERS: process.env.LOKI_HUB_GOAL_WRITERS, GH_HOST: process.env.GH_HOST,
     LOKI_HUB_GOAL_OBSERVER: process.env.LOKI_HUB_GOAL_OBSERVER, LOKI_HUB_GOAL_RECEIVER: process.env.LOKI_HUB_GOAL_RECEIVER,
     LOKI_RECORD_LOOKUP: process.env.LOKI_RECORD_LOOKUP, LOKI_TRACE_ENDPOINT: process.env.LOKI_TRACE_ENDPOINT,
     LOKI_OTEL_ENDPOINT: process.env.LOKI_OTEL_ENDPOINT, LOKI_TRACE_FILE: process.env.LOKI_TRACE_FILE,
     LOKI_RECEIPT_SIGNING_KEY_FILE: process.env.LOKI_RECEIPT_SIGNING_KEY_FILE,
     LOKI_RECEIPT_SIGNING_KEY: process.env.LOKI_RECEIPT_SIGNING_KEY };
+  // Both receiver legs use the same remote identities. Each needs its own signed installation history.
+  if (receiverCase && !closePlanning) {
+    const home = join(T, fixture + "-home");
+    mkdirSync(home, { mode: 0o700 });
+    process.env.HOME = home;
+  }
   process.env.LOKI_HUB_GOALS = "1";
   delete process.env.LOKI_HUB_GOAL_RECEIVER;
   if (writerRoster || singleRehearsal || receiverCase) {
@@ -1360,7 +1369,7 @@ fi
     process.env.GH_HOST = goalHost; process.env.LOKI_RECORD_LOOKUP = "0";
     delete process.env.LOKI_TRACE_ENDPOINT; delete process.env.LOKI_OTEL_ENDPOINT; delete process.env.LOKI_TRACE_FILE;
     if (observer) process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project,
-      repositories: singleRehearsal ? [repo] : [repo, peerRepo], observer });
+      repositories: singleRehearsal ? [repo] : [repo, peerRepo], ...(pairedObserver ? { receiver_sha256: receiverPin } : {}), observer });
     else delete process.env.LOKI_HUB_GOAL_OBSERVER;
   }
   process.env.LOKI_RECEIPT_SIGNING_KEY_FILE = keyFile;
@@ -1423,8 +1432,21 @@ fi
       const pin = destinations[0]?.receiver?.intake_sha256;
       if (typeof pin !== "string" || !/^[0-9a-f]{64}$/.test(pin)) throw new Error("missing receiver intake pin");
       local.intake_sha256 = pin;
-      eq(destinations, [{ project, repo, receiver: { receiver_sha256: receiverPin, intake_sha256: pin, members } }],
+      eq(destinations, [{ project, repo, receiver: { receiver_sha256: receiverPin, intake_sha256: pin, members,
+        ...(observerPublic ? { observer: observerPublic } : {}) } }],
         "only one home with a read-only receiver, no alternate writer or peer offer");
+      if (pairedObserver) {
+        const original = process.env.LOKI_HUB_GOAL_OBSERVER!;
+        ok(!JSON.stringify(destinations).includes(observer!.public_key), "intake exposes no paired observer key");
+        try {
+          for (const changed of [undefined, { ...JSON.parse(original), receiver_sha256: digest("another pair") },
+            { ...JSON.parse(original), repositories: [peerRepo, repo] }]) {
+            if (changed) process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify(changed);
+            else delete process.env.LOKI_HUB_GOAL_OBSERVER;
+            eq((await submit()).status, 409, "reviewed observation cannot silently lose or change its ordered pair");
+          }
+        } finally { process.env.LOKI_HUB_GOAL_OBSERVER = original; }
+      }
       eq((await submit(intake, "own")).status, 403, "owner cannot originate the scoped receiver request");
       for (const local_goal of [{ project, agreement }, { ...local, receiver_sha256: digest("wrong receiver") },
           { ...local, intake_sha256: digest("earlier intake") }])
@@ -1646,7 +1668,7 @@ fi
       };
       const { status, detail } = await exact();
       eq([status, detail?.item_id, detail?.phase, detail?.repo_key, detail?.receiver, detail?.observer_configured],
-        [200, item, phase, "github.com/" + repo, receiverView, false], "scoped requester reopens the exact original pair");
+        [200, item, phase, "github.com/" + repo, receiverView, pairedObserver], "scoped requester reopens the exact original pair");
       ok(detail && ["worker","terminal","checkout","authority","approval_history","outcome_history","rehearsal_evidence"]
         .every(field => !Object.hasOwn(detail, field)), "requester receives no owner or delivery evidence");
       const list = await call(operatorApp, "GET", mine, { tok: person });
@@ -1664,6 +1686,479 @@ fi
         requesterDb.query("delete from member_scopes where org_id=? and user_id='ada' and subject=?").run(org, peerRepo);
         eq((await exact()).status, 404, "withdrawn peer access hides the entire request");
       } finally { undo_receiver_requester_visibility(); }
+    };
+    type Stage = "preview" | "staging";
+    type Plan = import("../../../packages/control-plane/ui/src/api.ts").GoalRehearsalPlan;
+    type Measurement = NonNullable<ReturnType<typeof import("../../../loki-ts/src/ship/business_outcome.ts").measurementView>["measurement"]>;
+    type Review = Omit<Plan, "observation"> & {
+      observation?: Omit<NonNullable<Plan["observation"]>, "measurement"> & { measurement?: Measurement };
+    };
+    const { outcomeMessage } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
+    const orderWindow = async (boundary_sha256: string, generation: number, notBefore: string, sample: () => Promise<number>) => {
+      if (!observer || !observerKey) throw new Error("No approved order observer");
+      const start = Date.now(), end = start + agreement.window_seconds * 1000;
+      ok(start >= Date.parse(notBefore), "the observer begins after the required boundary");
+      const samples: number[] = [];
+      for (let n = 0; n < observer.min_samples; n++) {
+        await Bun.sleep(Math.max(0, start + Math.floor((end - start) * n / observer.min_samples) - Date.now()));
+        samples.push(Number(await sample() !== 302));
+        ok(Date.now() < end, "sample is inside the observation window");
+      }
+      await Bun.sleep(Math.max(0, end - Date.now()));
+      const report = { schema: "loki.outcome-window/1" as const, boundary_sha256, generation,
+        started_at: new Date(start).toISOString(), ended_at: new Date(end).toISOString(), observed_at: new Date().toISOString(),
+        samples: samples.length, value: Math.max(...samples), complete: true as const };
+      const message = outcomeMessage(report);
+      return { sha256: digest(message), report: { ...report, signature: sign(null, Buffer.from(message), observerKey.privateKey).toString("hex") } };
+    };
+    const readOwnerReservation = (digest: string) => {
+      const rows = db.query("select digest,start_receipt from queue_operation_keys where digest=? limit 2").all(digest) as
+        { digest: string; start_receipt: string }[];
+      if (rows.length !== 1 || rows[0]!.digest !== digest || typeof rows[0]!.start_receipt !== "string")
+        throw new Error("Missing exact owner rehearsal reservation.");
+      return rows[0]!;
+    };
+    const ownerIntake = (program: string, bytes: string, committed: boolean) => {
+      const receiptKey = (principal: string[]) => {
+        const seat = "rq-ui-" + digest(JSON.stringify([principal, invocation]));
+        return digest("hub-retry:" + digest(JSON.stringify([null, seat])));
+      };
+      const queue = db.query(`select id,org_id,repo,kind,ref,change_id,trace_id,request,created_at,leased_at,finished_at,
+        lease_owner,lease_epoch,attempts,state,result${committed ? ",lease_actor" : ""} from queue_items where org_id=? and id=?`).get(org, item);
+      const operator_receipt = readOwnerReservation(receiptKey([org, "ada"]));
+      const owner_receipt = readOwnerReservation(receiptKey(["owner"]));
+      const actions = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions where org_id=?
+        and ((target=? and kind in ('goal.worker_claim','goal.start','goal.drive','goal.resume','goal.output',
+          'queue.hold','queue.goal_settled','queue.complete','queue.cancel')) or
+          (target=? and kind='goal.plan' and json_extract(detail,'$.item')=?) or kind='queue.finish_receipt')
+        order by id limit 12`).all(org, item, "program-" + program, item) as { kind: string; detail?: string }[];
+      eq(actions.map(a => a.kind), ["goal.worker_claim", "goal.start", "goal.drive", "goal.plan", "goal.resume",
+        "goal.drive", "goal.output", ...(committed ? ["queue.finish_receipt", "queue.complete"] : ["queue.hold", "queue.goal_settled"])],
+        "only the original request and exact terminal decision can back rehearsal");
+      eq(actions[6]?.detail, bytes, "retain the exact original worker output");
+      if (!queue) throw new Error("Missing original writer queue row.");
+      return { queue, operator_receipt, owner_receipt, actions };
+    };
+    const observationAuthority = async (program: string, target: string, receipt: unknown) => {
+      const { actorStore } = await import(join(CP, "server/actor.ts"));
+      const { retainedWriterObservationCurrent } = await import(join(CP, "server/routes/programs.ts"));
+      const asOwner = <T>(fn: () => T) => actorStore.run({ kind: "owner", label: "owner" }, fn) as T;
+      const current = await asOwner(() => retainedWriterObservationCurrent(db, d, program, target, receipt));
+      return current && (() => asOwner(current) === true);
+    };
+    const requireRepairAction = async (program: string, target: string, receipt: unknown, assignment: string,
+        boundary: string, miss: string, record: string, root: string, current: () => boolean) => {
+      const key = digest(JSON.stringify(["loki.request.repair/1", item, assignment, boundary, miss]));
+      const action = () => db.query(`select * from actions where org_id=? and target=? and actor='owner'
+        and kind='goal.observation_repair' and result=?`).get(org, item, key) as { id: number } | null;
+      const original = action();
+      const journal = () => readFileSync(join(root, "ship.jsonl"), "utf8");
+      const signed = journal();
+      if (!original || !current() || !signed.includes(record)) throw new Error("Missing original repair note or Hub decision");
+      const restore = queueProbe(db);
+      try {
+        eq(db.query("delete from actions where id=?").run(original.id).changes, 1, "withhold only the current owner repair action");
+        eq(current(), false, "the retained authority refuses an unconfirmed repair");
+        ok(await observationAuthority(program, target, receipt) === undefined, "the signed repair note alone cannot authorize a fresh adapter");
+        eq(digest(journal()), digest(signed), "a denied read leaves the signed repair intact");
+      } finally { restore(); }
+      eq(action(), original, "rollback restores the exact original owner action");
+      const reopened = await observationAuthority(program, target, receipt);
+      eq([current(), reopened?.()], [true, true], "the same owner decision restores both retained and fresh authority");
+    };
+    const receiverPreview = async (result: string) => {
+      if (!peer || !peerPath || !receiverPin || !!observer !== pairedObserver) throw new Error("Expected the reviewed receiver and observer scope");
+      const { moveTo, placeOf } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
+      const { rehearsedCommit, readInstalledWriterArchive } = await import(join(ROOT, "loki-ts/src/ship/providers.ts"));
+      const { deployProgram } = await import(join(ROOT, "loki-ts/src/ship/program_deploy.ts"));
+      const { execFileSync } = await import("node:child_process");
+      const program = key.slice(0, 16), route = "/v1/programs/" + program, target = "orders", environment = "preview";
+      const output = JSON.parse(result), assignment = output.assignment_sha256;
+      const plan = async (stage: Stage = environment) => {
+        const response = await call(hub, "GET", route + "/plan-delivery?" +
+          new URLSearchParams({ target, environment: stage, assignment }), { tok: "own" });
+        return { ...response, body: response.body as unknown as Review };
+      };
+      const act = (body: unknown) => call(hub, "POST", route + "/rehearse", { tok: "own", body });
+      const primary = placeOf(d).recordDir, receiver = placeOf(peerPath).recordDir;
+      const environments = ["preview", "staging", "production"];
+      const configure = (dir: string, port: number, service: string) => {
+        mkdirSync(join(dir, ".loki"), { recursive: true });
+        writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: { targets: [{
+          name: target, provider: "rehearsal", environments, health_path: "/health",
+          url: Object.fromEntries(environments.map(stage => [stage, `http://127.0.0.1:${port}/${service}/${stage}`])),
+        }] } }));
+      };
+      let protectedDigest = "";
+      const orderPath = join(primary, "fixture-paired-order.sqlite");
+      let orders: import("bun:sqlite").Database | undefined;
+      const state = () => {
+        const row = orders?.query("select order_sha256,amount,adjustments,action_sha256,repair,applied_at from orders").get() as
+          { order_sha256: string; amount: number; adjustments: number; action_sha256: string | null;
+            repair: string | null; applied_at: string | null } | undefined;
+        if (!row) throw new Error("Missing paired order");
+        return row;
+      };
+      const listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
+        const path = new URL(request.url).pathname;
+        if (request.method !== "GET") return new Response(null, { status: 405 });
+        const peerStage = path === "/peer/staging/health" ? "staging" : "preview";
+        if ((path === "/peer/" + peerStage + "/health" || path === "/peer/preview/orders") &&
+            rehearsedCommit(receiver, target, peerStage) === peer.start_sha &&
+            readFileSync(join(peerPath, peerFile), "utf8") === shippingRule + "\n")
+          return path.endsWith("/health") ? new Response("ready") :
+            Response.json(JSON.parse(readFileSync(join(receiver, "rehearsal", target + ".preview.json"), "utf8")));
+        if (path === "/primary/preview/health" || (pairedObserver && path === "/primary/preview/orders")) {
+          const installed = readInstalledWriterArchive(primary, target, environment);
+          if (installed && installed.receipt_sha256 === protectedDigest && installed.commit === output.integrated_head) {
+            const content = execFileSync("tar", ["-xOf", "-", file], { input: installed.archive,
+              env: { PATH: process.env.PATH }, timeout: 3000, maxBuffer: 4096 });
+            if (content.equals(Buffer.from(paymentRule + "\n"))) return path.endsWith("/health") ? new Response("ready") :
+              Response.json({ primary: { deployment: installed.deployment, head: installed.commit, archive_sha256: installed.archive_sha256 },
+                state: state() });
+          }
+        }
+        return new Response(null, { status: 503 });
+      } });
+      try {
+        configure(d, listener.port, "primary");
+        configure(peerPath, listener.port, "peer");
+        const absent = await plan();
+        eq([absent.status, absent.body.ready, absent.body.approval], [200, false, undefined],
+          "matching configuration cannot substitute for the receiver owner's existing installation");
+        const preparePeer = (stage: "preview" | "staging") => moveTo(placeOf(peerPath, { ...process.env, LOKI_JUDGE: "off" }),
+          { target, environment: stage, commit: peer.start_sha, by: "owner" });
+        const seed = await preparePeer("preview");
+        eq([seed.ok, seed.end, rehearsedCommit(receiver, target, environment)], [true, "accepted", peer.start_sha],
+          "the receiver owner independently rehearses the unchanged peer");
+        if (pairedObserver) eq((await preparePeer("staging")).ok, true, "the peer is already healthy at the next stage");
+        const journal = (dir: string) => digest(readFileSync(join(dir, "ship.jsonl"), "utf8"));
+        const unchanged = () => [dispatches, finishCalls, snapshot().row,
+          db.query("select id,kind from actions where kind in ('queue.lease_receipt','queue.finish_receipt','queue.complete','goal.plan') order by id").all(),
+          ...[d, peerPath].map(dir => [headOf(dir), readGit(dir, "show-ref"), readGit(dir, "status", "--porcelain")]),
+          journal(receiver), ...readdirSync(join(receiver, "rehearsal")).sort().map(name =>
+            [name, digest(readFileSync(join(receiver, "rehearsal", name), "base64"))])];
+        const before = unchanged();
+        const reviewed = await plan(), approval = reviewed.body.approval, protectedMembers = reviewed.body.protected_members;
+        eq([reviewed.status, reviewed.body.ready, protectedMembers?.length, reviewed.body.steps?.length],
+          [200, true, 1, 1], "the approved pair has exactly one protected writer");
+        if (!approval || !protectedMembers?.[0] || approval.scope_kind !== "paired_receiver" || !/^[a-f0-9]{64}$/.test(approval.single_sha256))
+          throw new Error("Missing paired primary approval");
+        protectedDigest = approval.protected_sha256;
+        eq([approval.assignment_sha256, approval.receiver_sha256, approval.workspace_sha256, approval.heads_sha256,
+          reviewed.body.writer_evidence, reviewed.body.steps[0], protectedMembers[0].repo, protectedMembers[0].base_sha, protectedMembers[0].head],
+          [assignment, receiverPin, undefined, undefined, { repo, item_id: item, result_sha256: digest(result),
+            scope_kind: "paired_receiver", single_sha256: approval.single_sha256, receiver_sha256: receiverPin },
+          { service: repo, commit: output.integrated_head }, repo, primaryHead, output.integrated_head],
+          "only the terminal primary head is writable under the exact receiver grant");
+        const cliMove = await deployProgram(d, { program, target, environment, by: "owner",
+          composite_sha256: approval.composite_sha256, require_workspace_digest: true });
+        eq([cliMove.ok, cliMove.moved, cliMove.move_id], [false, [], undefined], "the CLI cannot supply Hub authority");
+        if (pairedObserver) {
+          const policy = join(d, ".loki", "policies.json"), saved = readFileSync(policy);
+          const shared = JSON.parse(saved.toString());
+          shared.production.targets[0].url.preview = `http://127.0.0.1:${listener.port}/peer/preview/`;
+          try {
+            writeFileSync(policy, JSON.stringify(shared));
+            const overlap = await plan();
+            ok((overlap.status === 409 || (overlap.status === 200 && overlap.body.ready === false)) &&
+              !overlap.body.approval, "one normalized health endpoint cannot represent two installations");
+            eq((await act(approval)).status, 409, "a shared probe blocks the original approval before dispatch");
+          } finally { writeFileSync(policy, saved); }
+          eq((await plan()).body.approval, approval, "restoring distinct endpoints restores the exact preview review");
+        }
+        eq((await act({ ...approval, receiver_sha256: digest("another peer") })).status, 409, "a different peer cannot act");
+        eq((await act({ ...approval, single_sha256: digest("another primary") })).status, 409, "a different primary cannot act");
+        if (pairedObserver) {
+          const original = process.env.LOKI_HUB_GOAL_OBSERVER!;
+          delete process.env.LOKI_HUB_GOAL_OBSERVER;
+          try { eq((await act(approval)).status, 409, "withdrawn paired observer consent blocks a reviewed preview"); }
+          finally { process.env.LOKI_HUB_GOAL_OBSERVER = original; }
+        }
+        const restore = queueProbe(db);
+        try {
+          db.query("delete from member_scopes where org_id=? and user_id='ada' and subject=?").run(org, peerRepo);
+          eq((await act(approval)).status, 409, "withdrawal after review blocks the original pair before merge");
+        } finally { restore(); }
+        eq(unchanged(), before, "refused approvals never write a checkout, change the receiver or repeat work");
+        const bare = join(primary, "writer-groups", assignment + ".git");
+        eq([existsSync(bare), rehearsedCommit(primary, target, environment)],
+          [false, null], "no private merge or installation on refusal");
+        // Lose the successful response. Recover only through the exact restarted owner read.
+        eq((await act(approval)).status, 200, "the restored owner can rehearse the primary once");
+        const completed = journal(primary);
+        hub.close(); hub = openOwner(); db = hub.db.$client;
+        const reopened = await plan(), receipt = reopened.body.receipt;
+        if (reopened.status !== 200 || typeof receipt?.move_id !== "string") throw new Error("Missing restarted paired preview receipt");
+        eq(receipt, { ...approval, rehearsed: true, program, move_id: receipt.move_id }, "readback retains every paired approval pin");
+        eq((await plan()).body.receipt, receipt, "repeat read returns only the same move");
+        eq(readGit(bare, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"),
+          "refs/heads/rehearsal/writer-0 " + output.integrated_head, "the private merge contains only the protected primary");
+        const installed = readInstalledWriterArchive(primary, target, environment);
+        eq([installed?.commit, installed?.receipt_sha256, journal(primary)], [output.integrated_head, protectedDigest, completed],
+          "restart preserves the one protected primary installation");
+        const request = "req-" + invocation;
+        const path = "/v1/work/assigned-requests?" + new URLSearchParams({ item, request });
+        const requestDetail = async () => ((await call(operatorApp, "GET", path, { tok: person })).body.requests as
+          import("../../../packages/control-plane/ui/src/api.ts").RequestedGoal[] | undefined)?.[0];
+        const detail = await requestDetail();
+        const evidence = detail?.rehearsal_delivery;
+        eq([detail?.receiver, evidence?.scope, evidence?.item_id, evidence?.request_ref, evidence?.agreement_sha256,
+          evidence?.stages?.length, evidence?.stages?.[0]?.environment, evidence?.stages?.[0]?.receipt_sha256, detail?.outcome_history],
+          [receiverView, "rehearsal", item, request, expectedOutcome, 1, environment, digest(JSON.stringify(receipt)), undefined],
+          "requester sees the exact paired preview separately from a measured outcome");
+        const lostAccess = async () => {
+          const restoreAccess = queueProbe(operatorApp.db.$client);
+          try {
+            operatorApp.db.$client.query("delete from member_scopes where org_id=? and user_id='ada' and subject=?").run(org, peerRepo);
+            const lost = await call(operatorApp, "GET", path, { tok: person });
+            eq([lost.status, lost.body.requests], [404, undefined], "withdrawn receiver scope hides the preview and any outcome");
+            return lost.status;
+          } finally { restoreAccess(); }
+        };
+        if (!pairedObserver) {
+          eq([reopened.body.observation, reopened.body.regression_example], [undefined, undefined],
+            "an unobserved pair cannot claim measurement or learning");
+          await lostAccess();
+        } else {
+          const due = reopened.body.observation;
+          if (!due || !observerPublic || !observer || !installed) throw new Error("Missing paired preview observation boundary");
+          eq([due.observation, due.next_generation, due.expectation_sha256, due.release_sha256, due.observer_sha256],
+            ["pending", 1, expectedOutcome, protectedDigest, observerPublic.observer_sha256], "the paired preview awaits its own observer");
+          const pins = { receipt, expectation_sha256: expectedOutcome, boundary_sha256: due.boundary_sha256 };
+          const observe = (body: object, tok = "own") => call(hub, "POST", route + "/observation", { tok, body });
+          const read = (service: "primary" | "peer", path: "orders" | "health" = "orders") => fetch(`http://127.0.0.1:${listener.port}/${service}/preview/${path}`,
+            { redirect: "error", signal: AbortSignal.timeout(2_000) });
+          const { Database } = await import("bun:sqlite");
+          const { readShip } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+          const journalRows = () => readShip(primary) as import("../../../loki-ts/src/ship/ledger.ts").ReadLine[];
+          const moves = () => journalRows().filter(r => r.kind === "program" || r.kind === "deploy");
+          const deployments = moves();
+          eq(deployments.filter(row => row.kind === "deploy" && row.data.end === "accepted")
+            .map(row => row.id), [installed.deployment], "the paired preview has exactly one accepted deployment");
+          const parent = deployments.find(row => row.id === receipt.move_id && row.trusted && row.data.ok === true);
+          const peers = parent?.data.receiver_pins;
+          if (!Array.isArray(peers) || peers.length !== 1 || peers[0].deployment !== seed.id || peers[0].commit !== peer.start_sha)
+            throw new Error("The signed preview does not bind the original peer");
+          const order = { schema: "loki.fixture.paired-order/1", org, project, item_id: item, request_ref: request,
+            goal_sha256: key, expectation_sha256: expectedOutcome, assignment_sha256: assignment, receiver_sha256: receiverPin,
+            boundary_sha256: due.boundary_sha256, installation_sha256: due.installation_sha256,
+            primary: { deployment: installed.deployment, head: output.integrated_head, archive_sha256: protectedMembers[0].archive_sha256 },
+            peer_sha256: digest(JSON.stringify(peers[0])) };
+          const identity = JSON.stringify(order), order_sha256 = digest(identity);
+          if (existsSync(orderPath)) throw new Error("The paired order must start in its own primary record");
+          orders = new Database(orderPath, { create: true });
+          orders.exec(`create table orders(identity text not null,order_sha256 text primary key,amount integer not null,
+            adjustments integer not null,action_sha256 text unique,repair text,applied_at text,
+            check ((amount=301 and adjustments=0 and action_sha256 is null and repair is null and applied_at is null)
+              or (amount=302 and adjustments=1 and action_sha256 is not null and repair is not null and applied_at is not null))) strict;
+            create trigger immutable_identity before update of identity,order_sha256 on orders
+              begin select raise(abort,'immutable order identity'); end;`);
+          orders.query("insert into orders values (?,?,301,0,null,null,null)").run(identity, order_sha256);
+          const original = state();
+          const windows: { report: import("../../../packages/control-plane/ui/src/api.ts").SignedGoalWindow; samples: unknown[] }[] = [];
+          const measure = async (generation: number, after: string) => {
+            const samples: unknown[] = [];
+            const window = await orderWindow(due.boundary_sha256, generation, after, async () => {
+              const [writer, receiver, primaryHealth, peerHealth] = await Promise.all([
+                read("primary"), read("peer"), read("primary", "health"), read("peer", "health"),
+              ]);
+              const health = { primary: primaryHealth.status, peer: peerHealth.status };
+              eq([writer.status, receiver.status, health, await primaryHealth.text(), await peerHealth.text()],
+                [200, 200, { primary: 200, peer: 200 }, "ready", "ready"], "both health probes are green even for the wrong amount");
+              const reading = await writer.json() as { primary: typeof order.primary; state: ReturnType<typeof state> };
+              const upstream = await receiver.json() as { id: string; commit: string };
+              eq([reading.primary, reading.state.order_sha256, upstream.id, upstream.commit],
+                [order.primary, order_sha256, seed.id, peer.start_sha],
+                "every sample covers the protected primary and the pre-existing receiver");
+              samples.push({ at: new Date().toISOString(), primary: reading.primary, peer: upstream, health, state: reading.state });
+              return reading.state.amount;
+            });
+            windows.push({ report: window.report, samples });
+            return window;
+          };
+          const first = await measure(1, due.deployed_at);
+          eq(first.report.value, 1, "a healthy pair serves the wrong amount");
+          eq((await observe({ ...pins, boundary_sha256: digest("a different pair"), report: first.report })).status, 409,
+            "a signed miss cannot be transferred to a different installation");
+          eq((await observe({ ...pins, report: first.report })).status, 200, "admit the signed paired miss");
+          const missed = (await plan()).body.observation, miss = missed?.measurement?.incident?.miss;
+          if (!miss) throw new Error("No retained paired miss");
+          eq([missed?.observation, missed?.measurement?.sha256, (await requestDetail())?.outcome_history?.state],
+            ["missed", first.sha256, "missed"], "owner and requester see the same miss");
+          const blocked = await plan("staging");
+          eq([blocked.status, blocked.body.ready, blocked.body.approval], [200, false, undefined],
+            "the missed preview prevents staging despite both healthy installations");
+          const journalBeforeConsent = journal(primary);
+          const adjustment = { subject_sha256: order_sha256, service_evidence_sha256: digest(JSON.stringify(windows[0]!.samples)),
+            adjustment_sha256: digest(JSON.stringify(["loki.writer.adjustment/1", order_sha256, 301, 302])) };
+          const repair = { ...pins, repair: { miss, reference: "fixture-paired-order-amount", local_adjustment: adjustment } };
+          eq((await observe(repair, person)).status, 403, "a requester cannot authorize the repair");
+          const otherReceipt = { ...receipt, assignment_sha256: digest("another assignment") };
+          eq((await observe({ ...repair, receipt: otherReceipt })).status, 409, "another assignment cannot authorize the repair");
+          eq([journal(primary), state()], [journalBeforeConsent, original], "denied repair leaves the order and journal unchanged");
+          eq((await observe(repair)).status, 200, "the owner records the repair for the original miss");
+          const pending = (await plan()).body.observation?.measurement?.incident;
+          if (!pending?.repair) throw new Error("Missing paired repair reference");
+          const decision = pending.repair;
+          eq([pending.state, decision.by, state(), (await plan("staging")).body.ready],
+            ["awaiting_observation", "owner", original, false], "a reference cannot change the amount or authorize staging");
+          const { applyLocalOutcomeRepair, outcomeBoundary } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
+          const timeline = () => journalRows().filter(row => row.data.boundary_sha256 === due.boundary_sha256);
+          const [initial, hold, authorized] = timeline();
+          if (!initial || !hold || !authorized || typeof hold.data.action_sha256 !== "string")
+            throw new Error("Missing signed paired repair authorization");
+          eq([initial.id, hold.data.act, hold.data.miss_record, authorized.id, authorized.data.promotion],
+            [miss, "outcome_promotion", miss, decision.record, hold.id], "the original missed window binds the repair");
+          const boundary = outcomeBoundary(initial.data.site, expectedAgreement!);
+          const permission = { hold: hold.id, actor: decision.by, id: decision.reference, at: hold.at,
+            action_sha256: hold.data.action_sha256 };
+          const retained = async () => {
+            const current = await observationAuthority(program, target, receipt);
+            if (!current?.()) throw new Error("Missing current paired preview authority");
+            return () => current() && readInstalledWriterArchive(primary, target, environment)?.deployment === installed.deployment &&
+              rehearsedCommit(receiver, target, environment) === peer.start_sha &&
+              timeline().some(row => row.trusted && row.id === decision.record && row.data.miss === miss &&
+                row.data.miss_sha256 === first.sha256 && row.data.action_sha256 === permission.action_sha256);
+          };
+          const lost = new Error("paired adjustment reply lost");
+          let writes = 0;
+          const reconcile = (current: () => boolean, action = permission.action_sha256) =>
+            applyLocalOutcomeRepair(primary, boundary, { ...permission, current, action_sha256: action }, current, {
+              adjustment_sha256: adjustment.adjustment_sha256,
+              read(token: string) {
+                if (token !== permission.action_sha256 || !orders?.query("select 1 from orders where identity=? and order_sha256=?")
+                  .get(identity, order_sha256)) return "conflict";
+                const row = state();
+                if (row.amount === 301 && !row.adjustments) return "pending";
+                return row.amount === 302 && row.adjustments === 1 && row.action_sha256 === token && row.repair === decision.record
+                  ? "applied" : "conflict";
+              },
+              applyOnce(token: string) {
+                if (token !== permission.action_sha256 || !current() || orders?.query(`update orders
+                  set amount=302, adjustments=1, action_sha256=?, repair=?, applied_at=?
+                  where identity=? and order_sha256=? and amount=301 and adjustments=0 and action_sha256 is null`)
+                  .run(token, decision.record, new Date().toISOString(), identity, order_sha256).changes !== 1)
+                  throw new Error("Stale order or repair authorization");
+                writes++;
+                throw lost;
+              },
+            });
+          const noWrite = (current: () => boolean, why: string) => {
+            const previous = journal(primary);
+            let refused = false;
+            try { reconcile(current); } catch (error) {
+              if (error === lost) throw error;
+              refused = true;
+            }
+            eq([refused, state(), writes, journal(primary)], [true, original, 0, previous], why);
+          };
+          const granted = await retained();
+          await requireRepairAction(program, target, receipt, assignment, due.boundary_sha256, miss, decision.record, primary, granted);
+          noWrite(() => false, "absent authority cannot apply a pending adjustment");
+          // Advance only this synchronous gate past the signed window. No await may share the fixture clock.
+          const clock = Date.now;
+          try {
+            Date.now = () => Date.parse(first.report.ended_at) + observer.max_age_s * 1000;
+            noWrite(granted, "an expired miss cannot authorize a new correction");
+          } finally { Date.now = clock; }
+          const restoreConsent = queueProbe(db);
+          try {
+            eq(db.query("delete from actions where org_id=? and kind='goal.plan' and json_extract(detail,'$.item')=?")
+              .run(org, item).changes, 1, "withdraw only the exact original approval");
+            noWrite(granted, "a retained repair cannot substitute for the original plan consent");
+          } finally { restoreConsent(); }
+          const restoreScope = queueProbe(db);
+          try {
+            db.query("delete from member_scopes where org_id=? and user_id='ada' and subject=?").run(org, peerRepo);
+            noWrite(granted, "withdrawn peer permission fences the already reviewed action");
+          } finally { restoreScope(); }
+          const pointer = join(primary, "rehearsal", target + ".preview.json");
+          const savedPointer = readFileSync(pointer);
+          try {
+            writeFileSync(pointer, JSON.stringify({ ...JSON.parse(savedPointer.toString()), id: seed.id }));
+            noWrite(granted, "a changed installation cannot inherit repair consent");
+          } finally { writeFileSync(pointer, savedPointer); }
+          try { reconcile(await retained()); throw new Error("Expected a lost service reply"); }
+          catch (error) { if (error !== lost) throw error; }
+          const after = state();
+          eq([after.amount, after.action_sha256, after.repair, after.adjustments, writes],
+            [302, permission.action_sha256, decision.record, 1, 1], "the service committed once before losing the reply");
+          orders.close();
+          hub.close(); hub = openOwner(); db = hub.db.$client;
+          orders = new Database(orderPath, { readwrite: true });
+          const effect = reconcile(await retained()), reopenedOrder = state();
+          eq([reconcile(await retained()), writes, reopenedOrder, state()], [effect, 1, after, after],
+            "a restarted owner reconciles one durable correction with no repeated write");
+          const recordedEffect = timeline().find(row => row.trusted && row.id === effect && row.data.act === "outcome_repair_effect");
+          if (!recordedEffect) throw new Error("Missing signed paired adjustment effect");
+          const fresh = await measure(2, recordedEffect.at);
+          eq(fresh.report.value, 0, "a fresh signed window reads the correction on the same pair");
+          eq((await observe({ ...pins, report: fresh.report })).status, 200, "the owner admits the independent recovery");
+          hub.close(); hub = openOwner(); db = hub.db.$client;
+          const history = await plan(), recovered = history.body.observation, requester = await requestDetail();
+          eq([recovered?.observation, recovered?.measurement?.sha256, recovered?.measurement?.incident?.miss,
+            recovered?.measurement?.incident?.restored_by, recovered?.installation_sha256, requester?.rehearsal_delivery,
+            requester?.outcome_history?.evidence_sha256, requester?.rehearsal_evidence?.incident?.miss_sha256],
+            ["met", fresh.sha256, miss, recovered?.measurement?.record, due.installation_sha256, evidence, fresh.sha256, first.sha256],
+            "restart retains the same request, preview, miss and recovery");
+          eq((await plan("staging")).body.ready, true, "the recovered preview permits review of staging");
+          eq(history.body.regression_example, { scope: "rehearsal", state: "available", evidence_sha256: fresh.sha256 },
+            "a paired example requires owner consent");
+          const consent = { target, environment, assignment_sha256: assignment, review_sha256: receipt.review_sha256,
+            evidence_sha256: fresh.sha256 };
+          const retain = () => call(hub, "POST", route + "/regression-example", { tok: "own", body: consent });
+          const kept = await retain();
+          eq([kept.status, kept.body.state, (await retain()).body,
+            db.query("select count(*) n from actions where org_id=? and target=? and kind='learning.rehearsal_example'").get(org, item)],
+            [200, "retained", kept.body, { n: 1 }], "exact consent keeps one example after replay");
+          eq(moves(), deployments, "recovery and learning never repeat any deployment");
+          const lost_receiver_404 = await lostAccess();
+          if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
+            const file = process.env.LOKI_ENTERPRISE_PAIRED_EVIDENCE;
+            const example_sha256 = kept.body.example_sha256, recovery = recovered?.measurement?.record;
+            if (!file || !isAbsolute(file) || realpathSync(dirname(file)) !== dirname(file) ||
+                typeof example_sha256 !== "string" || !recovery || !requester) throw new Error("Missing scoped paired evidence destination or receipt");
+            const operation = digest(JSON.stringify(["loki.writer.rehearsal/1", org, item, assignment, target, environment]));
+            const owner_sql = db.transaction(() => {
+              const actions = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions where org_id=? and target=?
+                and kind in ('goal.rehearsal_reserved','goal.rehearsal','goal.observation','goal.observation_repair',
+                  'learning.rehearsal_example') order by id limit 7`).all(org, item) as { kind: string }[];
+              eq(actions.map(a => a.kind), ["goal.rehearsal_reserved","goal.rehearsal","goal.observation","goal.observation_repair",
+                "goal.observation","learning.rehearsal_example"], "paired receipt retains exactly the original owner decisions");
+              return { org, intake: ownerIntake(program, result, true), reservation: readOwnerReservation(operation),
+                review: readOwnerReservation(digest(JSON.stringify(["loki.writer.review/1", operation]))),
+                actions, learning: readOwnerReservation(example_sha256),
+                fence: readOwnerReservation(digest(JSON.stringify(["loki.writer.protected/1", org, item, assignment]))),
+                windows: [1, 2].map(n => readOwnerReservation(digest(JSON.stringify(["loki.request.observation/1", org, item, assignment, n])))),
+                controls: { lost_receiver_404 } };
+            })();
+            const ids = { scope: "offline_fixture", program, item_id: item, request_ref: request, assignment_sha256: assignment,
+              goal_sha256: key, expectation_sha256: expectedOutcome, receiver_sha256: receiverPin, boundary_sha256: due.boundary_sha256,
+              order_sha256, move_id: receipt.move_id, miss, repair: decision.record, effect, recovery, example_sha256 };
+            const orderData = orders.serialize();
+            const setups = [d, peerPath].map(dir => placeOf(dir).policy.targets.filter((t: { name: string }) => t.name === target));
+            const bytes = JSON.stringify({ schema: "loki.fixture.paired-evidence/1", ...ids,
+              writer_public_key: Buffer.from(signingKey.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex"),
+              observer_public_key: observer.public_key, order_file_sha256: createHash("sha256").update(orderData).digest("hex"),
+              journals: [primary, receiver].map((dir, i) => ({ repo: i ? peerRepo : repo, lines: readFileSync(join(dir, "ship.jsonl"), "utf8") })),
+              receipt, output_text: result, composite_text: readFileSync(join(d, ".loki", "milestones", program + ".composite", "composite.json"), "utf8"),
+              protected_text: readGit(bare, "cat-file", "blob", "refs/loki/rehearsal/merged"),
+              archive_base64: installed.archive.toString("base64"),
+              setups, configuration_sha256: digest(JSON.stringify(setups)), operator: agreement.owner,
+              expected_amount: 302, recorded_at: new Date().toISOString(),
+              order, before: original, after, reopened: reopenedOrder, windows, example: kept.body, requester, owner_sql }) + "\n";
+            if (!orderData.length || orderData.length > 1024 * 1024 || Buffer.byteLength(bytes) > 512 * 1024 ||
+                bytes.includes(T) || bytes.includes("PRIVATE KEY") || bytes.includes("lease_token"))
+              throw new Error("Unexpected private fields or size in paired rehearsal evidence");
+            writeFileSync(file + ".sqlite", orderData, { flag: "wx", mode: 0o600 });
+            writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
+            out.push("PAIRED_REHEARSAL " + JSON.stringify({ schema: "loki.fixture.paired-rehearsal/1", ...ids,
+              evidence_sha256: digest(bytes) }));
+          }
+        }
+        eq(unchanged(), before, "delivery never writes the peer, changes checkout refs or repeats lease, drive or finish");
+      } finally { listener.stop(true); orders?.close(); }
     };
     const calls: string[] = [];
     let peerItem: string | undefined;
@@ -2296,6 +2791,7 @@ fi
         eq(await run(), 0, "the original worker can reopen a current owner settlement");
         eq(calls.splice(0), [status], "settlement confirmation never re-enters work");
         eq(snapshot(), committed, "readback leaves the owner decision unchanged");
+        await receiverPreview(bytes);
       }
       if (writerPin) {
         const delivery = "/v1/programs/" + key.slice(0, 16) + "/plan-delivery";
@@ -2399,13 +2895,6 @@ fi
             return new Response(healthy ? "ready" : "not installed", { status: healthy ? 200 : 503 });
           } });
           const stages: Record<string, unknown>[] = [];
-          const readOwnerReservation = (digest: string) => {
-            const rows = db.query("select digest,start_receipt from queue_operation_keys where digest=? limit 2").all(digest) as
-              { digest: string; start_receipt: string }[];
-            if (rows.length !== 1 || rows[0]!.digest !== digest || typeof rows[0]!.start_receipt !== "string")
-              throw new Error("Missing exact owner rehearsal reservation.");
-            return rows[0]!;
-          };
           const readOwnerStage = (operation: string) => {
             const reservation = readOwnerReservation(operation);
             const review = readOwnerReservation(digest(JSON.stringify(["loki.writer.review/1", operation])));
@@ -2803,7 +3292,6 @@ fi
             eq((await call(operatorApp, "GET", requestPath, { tok: admin })).status, 404, "a different requester cannot open this order");
             const deployed = () => journals().map(rows => rows.filter(row => row.kind === "program" || row.kind === "deploy"));
             const originalDeployments = deployed();
-            const { outcomeMessage } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
             type ServiceLedger = ReturnType<typeof serviceLedger>;
             const orderErrors = ([payment, fulfillment]: ServiceLedger) => {
               const [a, b] = payment.rows, [fulfillA, fulfillB] = fulfillment.rows;
@@ -2923,17 +3411,14 @@ fi
             eq((await postObservation({ ...pins, repair: changedIntent })).status, 409, "a repair cannot be switched to the normal order");
             const approval = { hold: held!.id, actor: authority.by, id: authority.reference, at: held!.at,
               action_sha256: held!.data.action_sha256 as string };
-            const { actorStore } = await import(join(CP, "server/actor.ts"));
-            const { retainedWriterObservationCurrent } = await import(join(CP, "server/routes/programs.ts"));
-            const asOwner = <T>(fn: () => T) => actorStore.run({ kind: "owner", label: "owner" }, fn) as T;
             const retained = async () => {
               const readback = (await getPlan("staging")).body;
               eq([readback.receipt, readback.observation?.measurement?.incident], [receipt, recorded], "the original authority is still current");
               const groupProof = protectedWriterGroup(groupRoot, group, "read", () => true);
-              const stagedCurrent = await asOwner(() => retainedWriterObservationCurrent(db, d, program, target, receipt));
-              ok(stagedCurrent && asOwner(stagedCurrent), "the exact approved stage and current terminal writer grant can be reopened");
+              const stagedCurrent = await observationAuthority(program, target, receipt);
+              ok(stagedCurrent?.(), "the exact approved stage and current terminal writer grant can be reopened");
               return () => {
-                if (!stagedCurrent || !asOwner(stagedCurrent)) return false;
+                if (!stagedCurrent?.()) return false;
                 const rows = rowsForWindow(), last = rows.find(l => l.id === authority.record);
                 if (rows.length > 4 || (rows.length === 4 && rows[3]?.data.act !== "outcome_repair_effect")) return false;
                 return groupProof?.current() === true && last?.trusted === true && last.by === authority.by && last.id === authority.record &&
@@ -2968,6 +3453,8 @@ fi
             ok(rejected, "expired repair authority must refuse the local adjustment");
             eq([order.evidence(), writes], [beforeEffect, 0], "a refused repair leaves the durable order held");
             const beforeGrantChange = await retained();
+            await requireRepairAction(program, target, receipt, output.assignment_sha256, due.boundary_sha256,
+              issue.miss, authority.record, services[0]!.record, beforeGrantChange);
             const undo_repair_grant_change = queueProbe(db);
             try {
               const key = digest(JSON.stringify(["loki.goal.writer-grant/1", item]));
@@ -3089,25 +3576,7 @@ fi
                   "reopen the original assignment fence");
                 for (const stage of ownerStages)
                   eq(readOwnerStage(stage.committed.reservation.digest), stage.committed, "reopen the original committed stage after observation");
-                const intake = db.transaction(() => {
-                  const receiptKey = (principal: string[]) => {
-                    const seat = "rq-ui-" + digest(JSON.stringify([principal, invocation]));
-                    return digest("hub-retry:" + digest(JSON.stringify([null, seat])));
-                  };
-                  const queue = db.query(`select id,org_id,repo,kind,ref,change_id,trace_id,request,created_at,leased_at,finished_at,
-                    lease_owner,lease_epoch,attempts,state,result from queue_items where org_id=? and id=?`).get(org, item);
-                  const operator_receipt = readOwnerReservation(receiptKey([org, "ada"]));
-                  const owner_receipt = readOwnerReservation(receiptKey(["owner"]));
-                  const actions = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions where org_id=?
-                    and ((target=? and kind in ('goal.worker_claim','goal.start','goal.drive','goal.resume','goal.output',
-                      'queue.hold','queue.goal_settled','queue.complete','queue.cancel')) or (target=? and kind='goal.plan'))
-                    order by id limit 12`).all(org, item, "program-" + program) as { kind: string; detail?: string }[];
-                  eq(actions.map(a => a.kind), ["goal.worker_claim", "goal.start", "goal.drive", "goal.plan", "goal.resume",
-                    "goal.drive", "goal.output", "queue.hold", "queue.goal_settled"], "only the original request and owner settlement can back rehearsal");
-                  eq(actions[6]?.detail, bytes, "retain the exact original worker output");
-                  if (!queue) throw new Error("Missing original writer queue row.");
-                  return { queue, operator_receipt, owner_receipt, actions };
-                })();
+                const intake = db.transaction(() => ownerIntake(program, bytes, false))();
                 const owner_sql = { schema: "loki.fixture.writer-owner-sql/1", org, intake, fence, stages: ownerStages };
                 ok(Buffer.byteLength(JSON.stringify(owner_sql)) <= 24 * 1024, "bounded owner SQL evidence");
                 const evidence = JSON.stringify({ schema: "loki.fixture.writer-evidence/1", scope: "offline_fixture", service_ledger,
@@ -3226,6 +3695,7 @@ fi
       eq(await run(), 0, "restoring original receiver evidence reopens the committed result");
       eq((await replay()).body.replayed, true, "the original finish acknowledgement reopens only as a replay");
       eq([calls.splice(0),dispatches,finishCalls,snapshot()], [[status],1,1,terminal], "no replay across receiver holds");
+      await receiverPreview(row.result);
       return;
     }
     if (!retainedApproval) throw new Error("the original owner approval was not confirmed");
@@ -3433,7 +3903,6 @@ fi
       if (!observer || !observerKey || !observerPublic) throw new Error("The one-repository agreement requires its original observer.");
       const { placeOf } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
       const { readInstalledWriterArchive } = await import(join(ROOT, "loki-ts/src/ship/providers.ts"));
-      const { outcomeMessage } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
       const { execFileSync } = await import("node:child_process");
       const program = key.slice(0, 16), route = "/v1/programs/" + program;
       const delivery = route + "/plan-delivery", target = observer.target;
@@ -3442,12 +3911,6 @@ fi
       const correction = join(recordDir, "fixture-order-counter.txt");
       const policy = join(d, ".loki", "policies.json");
       const environmentNames = ["preview", "staging", "production"] as const;
-      type Stage = "preview" | "staging";
-      type Plan = import("../../../packages/control-plane/ui/src/api.ts").GoalRehearsalPlan;
-      type Measurement = NonNullable<ReturnType<typeof import("../../../loki-ts/src/ship/business_outcome.ts").measurementView>["measurement"]>;
-      type Review = Omit<Plan, "observation"> & {
-        observation?: Omit<NonNullable<Plan["observation"]>, "measurement"> & { measurement?: Measurement };
-      };
       let protectedDigest = "";
       const listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
         const path = new URL(request.url).pathname;
@@ -3573,27 +4036,15 @@ fi
         if (!due || !receipt) throw new Error("Missing staged observer boundary.");
         eq(publicRow(await readRequest())?.outcome_history, undefined, "successful installation alone adds no operator outcome history");
         const pins = { receipt, expectation_sha256: outcome_id, boundary_sha256: due.boundary_sha256 };
-        const measure = async (generation: number, notBefore: string) => {
-          const start = Date.now(), end = start + agreement.window_seconds * 1000;
-          ok(start >= Date.parse(notBefore), "the observer begins after the required boundary");
-          const samples: number[] = [];
-          for (let n = 0; n < observer.min_samples; n++) {
-            await Bun.sleep(Math.max(0, start + Math.floor((end - start) * n / observer.min_samples) - Date.now()));
+        const measure = (generation: number, notBefore: string) =>
+          orderWindow(due.boundary_sha256, generation, notBefore, async () => {
             const read = await fetch(origin + "/staging/orders", { redirect: "error", signal: AbortSignal.timeout(2_000) });
             eq(read.status, 200, "independent sample sees the exact staged order");
             const sample = await read.json() as { deployment: string; head: string; archive_sha256: string; amount: number };
             const installed = readInstalledWriterArchive(recordDir, target, "staging");
             eq([sample.deployment, sample.head, sample.archive_sha256], [installed?.deployment, output.integrated_head, archiveDigest], "the observer read the protected archive and current installation");
-            ok(Date.now() < end, "sample is inside the observation window");
-            samples.push(Number(sample.amount !== 302));
-          }
-          await Bun.sleep(Math.max(0, end - Date.now()));
-          const report = { schema: "loki.outcome-window/1" as const, boundary_sha256: due.boundary_sha256, generation,
-            started_at: new Date(start).toISOString(), ended_at: new Date(end).toISOString(), observed_at: new Date().toISOString(),
-            samples: samples.length, value: Math.max(...samples), complete: true as const };
-          const message = outcomeMessage(report);
-          return { sha256: digest(message), report: { ...report, signature: sign(null, Buffer.from(message), observerKey.privateKey).toString("hex") } };
-        };
+            return sample.amount;
+          });
         writeFileSync(correction, "301\n");
         const first = await measure(1, due.deployed_at);
         eq(first.report.value, 1, "the served amount misses despite a successful stage");
