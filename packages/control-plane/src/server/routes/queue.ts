@@ -112,8 +112,16 @@ type Row = {
 };
 const parseJson = (s: string | null): unknown => { if (s === null) return null; try { return JSON.parse(s); } catch { return null; } };
 /** The public shape of an item. Never the lease token or its hash. */
+function visibleRequest(row: Row) {
+  const request = parseJson(row.request);
+  if (row.kind === "goal") {
+    const local = (request as { local_goal?: Record<string, unknown> } | null)?.local_goal;
+    if (local && typeof local === "object") delete local.checkout_binding_sha256;
+  }
+  return request;
+}
 export const itemOut = (r: Row) => ({
-  id: r.id, kind: r.kind, repo: r.repo, ref: redactSecrets(r.ref), request: parseJson(r.request), change_id: r.change_id, dedupe_key: r.dedupe_key, state: r.state,
+  id: r.id, kind: r.kind, repo: r.repo, ref: redactSecrets(r.ref), request: visibleRequest(r), change_id: r.change_id, dedupe_key: r.dedupe_key, state: r.state,
   priority: r.priority, attempts: r.attempts, max_attempts: r.max_attempts, lease_owner: r.lease_owner, lease_expires_at: r.lease_expires_at,
   created_at: r.created_at, updated_at: r.updated_at, leased_at: r.leased_at, finished_at: r.finished_at, last_error: r.last_error === null ? null : redactSecrets(r.last_error), result: parseJson(r.result), trace_id: r.trace_id ?? null,
   ...(isOperation(r) ? { provider_reconciliation: true,
@@ -1207,7 +1215,7 @@ export function enqueue(sqlite: Database, b: EnqueueIn, o: { now?: Date; limits?
     if ((o.org && tenant !== o.org) || offboarded(sqlite, tenant, request.by)) { out = { status: 403, body: { error: "user deactivated" } }; return; }
     if (o.localGoal) {
       const pin = repo && tenant && localIntakePin(sqlite, tenant, repo, requestText, o.localGoal.writers, o.localGoal.receiver);
-      if (!pin || !briefItem || pin.requester !== request.by || pin.grant.ts > now ||
+      if (!pin || !o.localGoal.checkout_binding_sha256 || !briefItem || pin.requester !== request.by || pin.grant.ts > now ||
           (pin.writers && !writerBudget(sqlite, pin.writers.members, pin.requester)) ||
           (pin.receiver && !writerBudget(sqlite, pin.receiver.members, pin.requester))) {
         out = { status: 403, body: { code: "goal_scope", error: "A current operator grant for this project and goal is required." } };
@@ -1834,6 +1842,20 @@ function goalReceiptKey(row: Row, phase: "lease" | "finish") {
 
 /** Old or incomplete lease acknowledgements are never assigned to a different checkout. */
 type GoalCheckoutPin = { checkout_sha256: string; checkout_identity_sha256: string };
+const intakeCheckoutPin = (org: string, repo: string, invocation: string, pin: GoalCheckoutPin) =>
+  sha(JSON.stringify(["loki.goal.intake-checkout/1", org, repo, invocation, pin.checkout_sha256, pin.checkout_identity_sha256]));
+
+// Older, already-issued leases still carry their own checkout proof. A new
+// lease must never turn today's checkout into the missing original consent.
+function admittedCheckout(row: Row, checkout: GoalCheckoutPin, issued = false) {
+  const request = parseJson(row.request) as { local_goal?: LocalGoalIntake } | null;
+  const intake = request?.local_goal;
+  if (!intake || !row.org_id || !row.repo) return false;
+  if (issued && intake.checkout_binding_sha256 === undefined) return true;
+  return typeof intake.invocation === "string" &&
+    intake.checkout_binding_sha256 === intakeCheckoutPin(row.org_id, row.repo, intake.invocation, checkout);
+}
+
 const goalCheckoutKey = (leaseReceipt: string) => sha(JSON.stringify(["loki.goal.lease.checkout/1", leaseReceipt]));
 function goalLeaseReceipt(sqlite: Database, row: Row, checkout: string, physical?: string) {
   if (row.kind !== "goal" || row.lease_epoch !== 1 || !row.org_id || !row.lease_owner || !row.leased_at) return;
@@ -1849,13 +1871,16 @@ function goalLeaseReceipt(sqlite: Database, row: Row, checkout: string, physical
   const saved = sqlite.query("select start_receipt from queue_operation_keys where digest=?")
     .get(goalCheckoutKey(key)) as { start_receipt: string | null } | null;
   if (!saved?.start_receipt) return;
-  const parsed = parseOnce(saved.start_receipt, "goal lease checkout") as GoalCheckoutPin | null;
+  const parsed = parseOnce(saved.start_receipt, "goal lease checkout") as (GoalCheckoutPin & { request_sha256?: string }) | null;
   const identity = parsed?.checkout_identity_sha256;
   const grant = savedRoster(sqlite, row.id);
   if (grant === null) return;
   if (typeof identity !== "string" || !/^[a-f0-9]{64}$/.test(identity) || (physical !== undefined && identity !== physical) ||
+      !admittedCheckout(row, { checkout_sha256: checkout, checkout_identity_sha256: identity }, parsed?.request_sha256 === undefined) ||
       saved.start_receipt !== JSON.stringify({ lease_receipt: key, item_id: row.id, lease_epoch: row.lease_epoch, checkout_sha256: checkout,
-        checkout_identity_sha256: identity, ...(grant ? { workspace_checkout_sha256: grant.workspace_checkout_sha256 } : {}) })) return;
+        checkout_identity_sha256: identity, ...(grant ? { workspace_checkout_sha256: grant.workspace_checkout_sha256 } : {}),
+        ...((parseJson(row.request) as { local_goal?: LocalGoalIntake } | null)?.local_goal?.checkout_binding_sha256 !== undefined
+          ? { request_sha256: sha(row.request) } : {}) })) return;
   return { ...issued, identity };
 }
 
@@ -2059,7 +2084,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
     let pick = sqlite.query(`select * ${order} limit 1`).get(...args) as Row | null;
     const intake = pick && goal ? localItemPin(sqlite, pick) : undefined;
     const writers = intake?.writers ?? intake?.receiver;
-    if (pick && goal && (!intake || !untouchedLocalGoal(sqlite, pick))) {
+    if (pick && goal && (!intake || !checkout || !admittedCheckout(pick, checkout) || !untouchedLocalGoal(sqlite, pick))) {
       out = { status: 409, body: { error: "The original goal request or access changed.", code: "goal_stale" } };
       return;
     }
@@ -2136,7 +2161,7 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       if (pick.kind === "goal")
         sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)")
           .run(goalCheckoutKey(receipt), JSON.stringify({ lease_receipt: receipt, ...identity, ...checkout,
-            ...(writers ? { workspace_checkout_sha256: writers.workspace_checkout_sha256 } : {}) }));
+            ...(writers ? { workspace_checkout_sha256: writers.workspace_checkout_sha256 } : {}), request_sha256: sha(pick.request) }));
       recordAction(sqlite, { ts: now, kind: "queue.lease_receipt", target: receipt, result: "leased", org: pick.org_id,
         ...(pick.kind === "goal" ? { detail: JSON.stringify(identity) } : {}) });
     }
@@ -2446,7 +2471,7 @@ function matchesWriterPins(grant: WriterGrant, pin: ReturnType<typeof goalWorksp
 
 type LocalGoalJob = { checkout: string; goal: string; provider: string; model: string | null };
 type LocalGoalSpec = Pick<GoalAssignment, "org" | "repo" | "project" | "item" | "requester" | "invocation" | "lease_epoch">;
-type LocalGoalIntake = { project: string; agreement: OutcomeExpectation; invocation: string; writers?: WriterGrant; receiver?: ReceiverGrant };
+type LocalGoalIntake = { project: string; agreement: OutcomeExpectation; invocation: string; checkout_binding_sha256: string; writers?: WriterGrant; receiver?: ReceiverGrant };
 
 /** Pin the authenticated scope at intake. Removing and restoring the same
  * access never authorizes an earlier item, even before its first lease. */
@@ -2458,7 +2483,8 @@ function localIntakePin(sqlite: Database, org: string, repo: string, text: strin
   const local = input.local_goal as (Omit<LocalGoalIntake, "writers" | "receiver"> & { workspace_sha256?: string; receiver_sha256?: string }) | undefined;
   if (!local || writers === null || receiver === null || (writers && receiver) || local.workspace_sha256 !== writers?.workspace_sha256 ||
       local.receiver_sha256 !== receiver?.receiver_sha256 ||
-      Object.keys(local).length !== (writers || receiver ? 4 : 3) || typeof goal !== "string" || !briefTextOk(goal) || goal.trim() !== goal ||
+      (local.checkout_binding_sha256 !== undefined && (typeof local.checkout_binding_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(local.checkout_binding_sha256))) ||
+      Object.keys(local).length !== (writers || receiver ? 4 : 3) + Number(local.checkout_binding_sha256 !== undefined) || typeof goal !== "string" || !briefTextOk(goal) || goal.trim() !== goal ||
       typeof requester !== "string" || requester === "owner" || typeof provider !== "string" || !provider ||
       (model !== null && typeof model !== "string") || input.model === null || offboarded(sqlite, org, requester)) return;
   const { project, invocation } = local;
@@ -2596,6 +2622,16 @@ export function goalCheckoutPin(checkout: string, repo: string, env: NodeJS.Proc
   } catch { return null; }
 }
 
+/** Single-repository admission must be possible on the same checkout the
+ * local worker will pin. Readiness says nothing about worker capacity. */
+function servingCheckout(checkout: string, repo: string) {
+  try { return goalCheckoutPin(realpathSync(checkout), repo); }
+  catch { return null; }
+}
+export function localGoalCheckoutReady(checkout: string, repo: string): boolean {
+  return servingCheckout(checkout, repo) !== null;
+}
+
 /** Read-only worker restart. Never issue another lease or recreate a token.
  * Both process memories may have disappeared since the terminal transaction. */
 export function localGoalStatus(sqlite: Database, item: string, body: Record<string, unknown>, checkout: string) {
@@ -2620,7 +2656,8 @@ export function localGoalStatus(sqlite: Database, item: string, body: Record<str
       const identity = { item_id: item, repo, lease_epoch: row.lease_epoch, lease_operation_id, finish_operation_id,
         ...(intake.receiver ? { receiver_sha256: intake.receiver.receiver_sha256 } : {}) };
       const roster = intake.writers ?? intake.receiver;
-      if (roster && !sameWriterCheckouts(checkout, roster, row.lease_epoch === 0)) return { ...identity, state: "reconcile" };
+      if (!admittedCheckout(row, physical, row.lease_epoch === 1) ||
+          (roster && !sameWriterCheckouts(checkout, roster, row.lease_epoch === 0))) return { ...identity, state: "reconcile" };
       if (untouchedLocalGoal(sqlite, row) && !queueSettings(sqlite).halted &&
           !queueSettings(sqlite, org).halted) return { ...identity, state: "ready" };
       if (row.lease_owner !== worker || !currentLeaseScope(sqlite, row, now)) return;
@@ -4663,7 +4700,15 @@ export function hubStart(ctx: RouteCtx, body: unknown, loopback = true): QueueRe
       if (observer === undefined || expected !== local.observer_sha256)
         return { status: 409, body: { code: "observer_changed", error: "Review the current measurement source and approved repository scope before starting." } };
     }
-    const localGoal = { project: local.project, agreement, invocation, ...(writers ? { writers } : receiver ? { receiver } : {}) };
+    // Bind the serving checkout before reserving a receipt. Only an opaque,
+    // request-specific digest enters the queue. Lease admission recomputes
+    // it even when a replacement has the same origin and absolute path.
+    const primary = servingCheckout(ctx.repoDir, repo);
+    if (!primary) return { status: 409, body: { code: "goal_checkout_unavailable",
+      error: "The Hub owner must open this repository on the serving Hub before you can assign a goal." } };
+    const localGoal = { project: local.project, agreement, invocation,
+      checkout_binding_sha256: intakeCheckoutPin(actor.orgId, repo, invocation, primary),
+      ...(writers ? { writers } : receiver ? { receiver } : {}) };
     const claim = reserveStartReceipt(sqlite, invocation);
     if ("refused" in claim) return claim.refused;
     return queuedWithReceipt(sqlite, claim.id, repo, () => enqueueHubBrief(sqlite, {

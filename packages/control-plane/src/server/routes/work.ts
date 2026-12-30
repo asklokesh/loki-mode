@@ -11,7 +11,8 @@ import { basename, join, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { hubApproval, hubGoalRequest, outcomeId, programKey, readJson, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
-import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
+import { approvedSlugOnHost, ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
+import { readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
 import { VALID_PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import { events, localRepos, prOutcomes, prState, runs, runTrust, workAcks, workIndex, workRuns } from "../../db/schema.ts";
@@ -32,7 +33,7 @@ import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
-import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
+import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localGoalCheckoutReady, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { dirHeld, folderCount, heldFor, resultLines, shownOf, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
@@ -948,13 +949,21 @@ export function mount(ctx: RouteCtx): void {
     const scope = new Set(grant && grant.actor !== user.label ? heldTo(db,user.orgId,user.userId)?.repos : []);
     const destinations = ctx.sqlite.query("select project_id as project,repo from project_repos where org_id=? order by repo,project_id")
       .all(user.orgId) as { project:string; repo:string }[];
-    const home = writerHome(ctx.repoDir);
+    let checkout: string | undefined;
+    try {
+      const repo = approvedSlugOnHost(readOriginUrl(ctx.repoDir));
+      if (repo && localGoalCheckoutReady(ctx.repoDir, repo)) checkout = repo;
+    } catch { /* The owner can restore the checkout before an operator submits. */ }
+    const home = checkout && writerHome(ctx.repoDir);
     return c.json({ operator: user.userId, providers: [...VALID_PROVIDERS],
       destinations: destinations.filter(({repo}) => scope.has(repo) && user.repos?.includes(repo)).map(destination => {
+        // A receiver is never a standalone destination, including while
+        // its principal checkout is unavailable.
         const receiver = localReceiverOption(ctx.sqlite!, ctx.repoDir, user.orgId, destination.project, destination.repo, user.userId!);
         if (receiver === null) return null;
+        if (destination.repo !== checkout) return { ...destination, checkout_ready: false };
         if (receiver) return { ...destination, receiver };
-        const single = { ...destination, ...localObserverOption(user.orgId, destination.project, destination.repo) };
+        const single = { ...destination, checkout_ready: true, ...localObserverOption(user.orgId, destination.project, destination.repo) };
         if (destination.repo !== home) return single;
         const workspace = localWriterOption(ctx.sqlite!, ctx.repoDir, user.orgId, destination.project, destination.repo, user.userId!);
         return workspace ? { ...single, workspace } : single;

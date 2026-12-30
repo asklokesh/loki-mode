@@ -76,7 +76,7 @@ type GoalObserver = { observer_sha256: string; target: string; environment: "pre
 type GoalIntake = GoalWorkspaceOffer & { intake_sha256: string; observer?: GoalObserver };
 type ReceiverIntake = GoalReceiverOffer & { intake_sha256: string; observer?: GoalObserver };
 type GoalOptions = { operator: string; providers: string[];
-  destinations: { repo: string; project: string; workspace?: GoalIntake; receiver?: ReceiverIntake; observer?: GoalObserver | null }[] };
+  destinations: { repo: string; project: string; checkout_ready?: boolean; workspace?: GoalIntake; receiver?: ReceiverIntake; observer?: GoalObserver | null }[] };
 const goalDigest = (value: unknown): value is string => typeof value === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(value);
 function intakeObserver(o: GoalObserver | null | undefined): GoalObserver | null | undefined {
   if (o === undefined) return;
@@ -99,7 +99,7 @@ function intakeCurrent(w: GoalIntake | undefined, repo: string): w is GoalIntake
   return !!w && writerWorkspace(w, repo) && goalDigest(w.intake_sha256) && intakeObserver(w.observer) !== null;
 }
 function receiverIntake(destination: GoalOptions["destinations"][number] | undefined): ReceiverIntake | undefined {
-  if (!destination) return;
+  if (!destination || destination.checkout_ready === false) return;
   const receiver = destination.receiver;
   return receiver && destination.workspace === undefined && destination.observer === undefined &&
     Object.keys(receiver).length === (receiver.observer === undefined ? 3 : 4) &&
@@ -316,11 +316,14 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const selected = destinations?.length === 1 ? destinations[0] : undefined;
   const receiver = receiverIntake(selected);
   const receiverChoice = receiver && receiverReview(receiver) === receiverPick ? receiver : undefined;
-  const workspace = selected && selected.receiver === undefined && intakeCurrent(selected.workspace, selected.repo) ? selected.workspace : undefined;
+  const workspace = selected?.checkout_ready === true && selected.receiver === undefined &&
+    intakeCurrent(selected.workspace, selected.repo) ? selected.workspace : undefined;
   const writerChoice = workspacePick && workspace?.intake_sha256 === workspacePick ? workspace : undefined;
   const singleObserver = intakeObserver(selected?.observer);
+  const checkoutHeld = selected && (selected.checkout_ready === false ||
+    (selected.receiver === undefined && selected.checkout_ready !== true));
   const assignmentDraft = JSON.stringify([assigned, canAssign, scope, goalOptions?.operator, destination, agent, text.trim(), metric,
-    receiverChoice ? receiverReview(receiverChoice) : null,
+    selected?.checkout_ready, receiverChoice ? receiverReview(receiverChoice) : null,
     writerChoice ? [writerChoice.workspace_sha256, writerChoice.intake_sha256, observerReview(writerChoice.observer)] : observerReview(singleObserver), goalFailed]);
   const latestAssignment = useRef(assignmentDraft);
   useLayoutEffect(() => { latestAssignment.current = assignmentDraft; }, [assignmentDraft]);
@@ -418,6 +421,9 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     : !goalOptions ? "Loading your assigned projects."
     : !goalOptions.destinations.length ? "No project in your current scope can receive a goal."
     : !selected ? "Select the project and repository."
+    : checkoutHeld ? selected.checkout_ready === false
+      ? "This Hub is not serving the matching checkout. Ask the Hub owner to open this repository, then refresh projects."
+      : "This Hub did not confirm checkout readiness. Ask the Hub owner to check the checkout and Hub version, then refresh projects."
     : selected.receiver !== undefined && !receiver ? "The Hub could not confirm the read-only peer. Refresh projects before assigning this goal."
     : receiver && !receiverChoice ? "Review and confirm the writable repository and read-only peer before submitting."
     : workspacePick && !writerChoice ? "The declared workspace changed. Refresh the project list and review it again."
@@ -634,14 +640,16 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       const nextWorkspace = next?.workspace;
       const nextReceiver = receiverIntake(next);
       const unchanged = receiverChoice ? !!nextReceiver && receiverReview(nextReceiver) === receiverReview(receiverChoice) :
-        next?.receiver !== undefined ? false : writerChoice ? !!next && intakeCurrent(nextWorkspace, next.repo) &&
+        next?.receiver !== undefined || next?.checkout_ready !== true ? false : writerChoice ? !!next && intakeCurrent(nextWorkspace, next.repo) &&
         nextWorkspace.workspace_sha256 === writerChoice.workspace_sha256 && nextWorkspace.intake_sha256 === writerChoice.intake_sha256 &&
         observerReview(nextWorkspace.observer) === observerReview(writerChoice.observer) :
         observerReview(intakeObserver(next?.observer)) === observerReview(singleObserver);
       if (!next || fresh?.operator !== goalOptions?.operator || !Array.isArray(fresh?.providers) || !fresh.providers.includes(agent) ||
           !unchanged || latestAssignment.current !== assignmentDraft) {
         if (mounted.current && token === authToken() && hub === base()) setGoalFailed(true);
-        throw new Error("The operator, project, workspace or observer changed. Refresh projects and review the request again.");
+        throw new Error(next?.checkout_ready === false && !receiverChoice
+          ? "The Hub checkout changed before submission. Ask the Hub owner to open the matching checkout, then refresh projects."
+          : "The operator, project, workspace or observer changed. Refresh projects and review the request again.");
       }
       if (receiverChoice) await matchReceiverWorkspace(receiverChoice, selected?.repo);
       else if (writerChoice) await matchWriterWorkspace(writerChoice, selected?.repo);
@@ -748,7 +756,10 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         <legend>Success agreement</legend>
         {goalOptions && canAssign ? <>
           <Field label="Project and repository">{f => <Select id={f.id} label="Project and repository" value={destination || null}
-            onChange={value => { setDestination(value); setWorkspacePick(undefined); setReceiverPick(undefined); }} options={goalOptions.destinations.map(d => ({ value: destinationKey(d), label: d.project + " / " + d.repo }))} />}</Field>
+            onChange={value => { setDestination(value); setWorkspacePick(undefined); setReceiverPick(undefined); }} options={goalOptions.destinations.map(d => ({
+              value: destinationKey(d), label: d.project + " / " + d.repo + (d.checkout_ready === false ? " (checkout unavailable)" :
+                d.receiver !== undefined || d.checkout_ready === true ? "" : " (checkout unconfirmed)"),
+            }))} />}</Field>
           {receiver ? <>
             <p className="lk-help">Only the writable repository can change. The peer stays at its reviewed commit. The owner reviews each local rehearsal separately.</p>
             <ReceiverRepositories members={receiver.members} />
@@ -772,7 +783,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
                 : <p className="lk-help">No observer is configured. Local delivery can be rehearsed. The business result will remain unmeasured.</p>}
             </> : null}
           </div> : selected?.workspace !== undefined ? <p className="lk-help">The Hub could not confirm the declared workspace.</p> : null}
-          {selected && selected.receiver === undefined && !writerChoice && !workspacePick && !goalFailed ? singleObserver ?
+          {selected && !checkoutHeld && selected.receiver === undefined && !writerChoice && !workspacePick && !goalFailed ? singleObserver ?
             <GoalObserverFacts observer={singleObserver} /> : singleObserver === undefined ?
               <p className="lk-help">Only local rehearsal is available for this repository. The business outcome will remain unmeasured.</p> : null : null}
           <Field label="Provider" help="The worker checks availability and policy before building.">{f => <Select id={f.id} label="Provider" value={agent || null}
@@ -781,7 +792,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
           <GoalMetricFields draft={metric} put={(key,value) => setMetric(d => ({ ...d,[key]: value }))} />
         </> : null}
         {requirement ? <p role="status" className="lk-note">{requirement}</p> : null}
-        {goalFailed || goalOptions?.destinations.length === 0 || (selected && (selected.receiver !== undefined ? !receiver : !writerChoice && singleObserver === null)) ?
+        {goalFailed || checkoutHeld || goalOptions?.destinations.length === 0 || (selected && (selected.receiver !== undefined ? !receiver : !writerChoice && singleObserver === null)) ?
           <Button small onClick={() => setGoalRetry(v => v+1)}>Refresh projects</Button> : null}
       </fieldset> : <>
       <div className="lk-sect">

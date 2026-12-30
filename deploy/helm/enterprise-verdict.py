@@ -1675,7 +1675,7 @@ def writer_ledger_files(pins, scope, adjusted, services):
 
 def writer_intake_history(row, evidence, intake, org, receiver=None):
     """Cross-check the bounded original Hub request, actor decisions and settlement."""
-    if set(intake) != {"actions","operator_receipt","owner_receipt","queue"} | ({"lease"} if receiver is not None else set()):
+    if set(intake) != {"actions","operator_receipt","owner_receipt","queue","lease"}:
         return None
     queue, actions = intake["queue"], intake["actions"]
     item, out, repo = row["item_id"], row["output"], "writer-demo/api" if receiver is None else "acme/api"
@@ -1685,9 +1685,8 @@ def writer_intake_history(row, evidence, intake, org, receiver=None):
     site = dict(id=item, org_id=org, repo=repo, kind="goal", ref="brief:"+sha((repo+"\n"+brief).encode())[:16],
                 trace_id=row["trace_id"], state="done", lease_owner="first", lease_epoch=1, attempts=0,
                 result=evidence["output_text"])
-    extra = set() if receiver is None else {"lease_actor","dedupe_key"}
-    if (set(queue) != {*site,"change_id","request","created_at","leased_at","finished_at",*extra} or
-            (receiver is not None and not re.fullmatch(r"worker:[a-f0-9]{64}", queue["lease_actor"])) or
+    if (set(queue) != {*site,"change_id","request","created_at","leased_at","finished_at","lease_actor","dedupe_key"} or
+            not re.fullmatch(r"worker:[a-f0-9]{64}", queue["lease_actor"]) or
             any(not exact(queue[k], v) for k,v in site.items()) or
             not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", queue["change_id"])):
         return None
@@ -1695,8 +1694,9 @@ def writer_intake_history(row, evidence, intake, org, receiver=None):
     request = report(queue["request"])
     expected = dict(goal_sha256=row["goal_sha256"],request_ref=row["request_ref"],owner=requester,metric="order_errors",
                     baseline=1,direction="decrease",target=0,window_seconds=1)
+    intake_pin = request["local_goal"]["checkout_binding_sha256"]
     if not exact(request, dict(via="start",brief=brief,provider="claude",model="sonnet",by=requester,local_goal=dict(
-            project="orders",invocation=invocation,agreement=expected,**scoped))):
+            project="orders",invocation=invocation,agreement=expected,checkout_binding_sha256=intake_pin,**scoped))):
         return None
     core = dict(org=org,repo=repo,project="orders",item=item,requester=requester,invocation=invocation,change=queue["ref"],
         trace_id=row["trace_id"],request_sha256=sha(queue["request"].encode()),goal_sha256=row["goal_sha256"],
@@ -1750,35 +1750,42 @@ def writer_intake_history(row, evidence, intake, org, receiver=None):
     plan = dict(decision=decision,operator=requester,checkout_sha256=checkout,item=item,goal_sha256=row["goal_sha256"])
     handoff = lambda action, w: dict(accepted_action=action["id"],watch_id=w,assignment_sha256=row["assignment_sha256"])
     worker = f"service:first@{org}"
-    if receiver is not None:
-        # Reconstruct the Hub's lease and physical checkout binding before trusting the worker claim.
-        lease = intake["lease"]
-        issued, stage = lease["issued"], lease["stage"]
-        operation = sha(encoded(["loki.local-goal/1","lease",repo,item]))
-        lease_key = sha(encoded([queue["lease_actor"],operation]))
-        if (set(lease) != {"issued","stage","checkout"} or not re.fullmatch(r"local-goal:[a-f0-9]{64}",queue["dedupe_key"]) or
-                type(issued["id"]) is not int or type(stage["id"]) is not int or
-                not details["scope_revision"] < issued["id"] < stage["id"] < claim["id"] or
-                not leased <= recovery_instant(stage["ts"]) <= recovery_instant(claim["ts"]) or
-                not exact(issued,dict(id=issued["id"],ts=queue["leased_at"],actor=worker,org_id=org,kind="queue.lease_receipt",
-                    target=lease_key,result="leased",detail=encoded(dict(item_id=item,lease_epoch=1)).decode()))):
-            return None
-        # The claim hashes this projection in SELECT order, not the full audit row.
-        heartbeat = dict(id=stage["id"],actor=worker,ts=stage["ts"],
-            detail=encoded(dict(owner="first",stage="local goal claim",lease_epoch=1)).decode())
-        if not exact(stage,dict(heartbeat,org_id=org,kind="queue.stage",target=item,result="local goal claim")):
-            return None
+    # Reconstruct the Hub's lease and physical checkout binding before trusting the worker claim.
+    lease = intake["lease"]
+    issued, stage = lease["issued"], lease["stage"]
+    operation = sha(encoded(["loki.local-goal/1","lease",repo,item]))
+    lease_key = sha(encoded([queue["lease_actor"],operation]))
+    if (set(lease) != {"issued","stage","checkout"} or not re.fullmatch(r"local-goal:[a-f0-9]{64}",queue["dedupe_key"]) or
+            type(issued["id"]) is not int or type(stage["id"]) is not int or
+            not details["scope_revision"] < issued["id"] < stage["id"] < claim["id"] or
+            not leased <= recovery_instant(stage["ts"]) <= recovery_instant(claim["ts"]) or
+            not exact(issued,dict(id=issued["id"],ts=queue["leased_at"],actor=worker,org_id=org,kind="queue.lease_receipt",
+                target=lease_key,result="leased",detail=encoded(dict(item_id=item,lease_epoch=1)).decode()))):
+        return None
+    # The claim hashes this projection in SELECT order, not the full audit row.
+    heartbeat = dict(id=stage["id"],actor=worker,ts=stage["ts"],
+        detail=encoded(dict(owner="first",stage="local goal claim",lease_epoch=1)).decode())
+    if not exact(stage,dict(heartbeat,org_id=org,kind="queue.stage",target=item,result="local goal claim")):
+        return None
+    if receiver is None:
+        physical = report(lease["checkout"]["start_receipt"])["checkout_identity_sha256"]
+        workspace_pin = checkout_pins["workspace_checkout_sha256"]
+    else:
         workspace = report(evidence["composite_text"])["goal_context"]["workspace_approval"]
         physical = checkout_pins["checkout_identity_sha256"]
         pins = [[m["alias"],m["host"],m["repo"],logical,identity_pin] for m,(logical,identity_pin) in zip(
             workspace["members"],[(checkout,physical),(checkout_pins["receiver_checkout_sha256"],checkout_pins["receiver_checkout_identity_sha256"])])]
-        binding = dict(lease_receipt=lease_key,item_id=item,lease_epoch=1,checkout_sha256=checkout,
-            checkout_identity_sha256=physical,workspace_checkout_sha256=sha(encoded(["loki.goal.writer-checkouts/1",workspace["revision"],pins])))
-        admission = sha(encoded([core,intake["operator_receipt"]["start_receipt"],queue["dedupe_key"],checkout,physical,"claude","sonnet"]))
-        if (not exact(lease["checkout"],dict(digest=sha(encoded(["loki.goal.lease.checkout/1",lease_key])),
-                start_receipt=encoded(binding).decode())) or admission != details["admission_sha256"] or
-                sha(encoded(["local_goal_worker",admission,heartbeat,queue["lease_actor"],queue["leased_at"]])) != out["claim_sha256"]):
-            return None
+        workspace_pin = sha(encoded(["loki.goal.writer-checkouts/1",workspace["revision"],pins]))
+    if (not digest(physical) or physical == "0"*64 or
+            intake_pin != sha(encoded(["loki.goal.intake-checkout/1",org,repo,invocation,checkout,physical]))):
+        return None
+    binding = dict(lease_receipt=lease_key,item_id=item,lease_epoch=1,checkout_sha256=checkout,
+        checkout_identity_sha256=physical,workspace_checkout_sha256=workspace_pin,request_sha256=core["request_sha256"])
+    admission = sha(encoded([core,intake["operator_receipt"]["start_receipt"],queue["dedupe_key"],checkout,physical,"claude","sonnet"]))
+    if (not exact(lease["checkout"],dict(digest=sha(encoded(["loki.goal.lease.checkout/1",lease_key])),
+            start_receipt=encoded(binding).decode())) or admission != details["admission_sha256"] or
+            sha(encoded(["local_goal_worker",admission,heartbeat,queue["lease_actor"],queue["leased_at"]])) != out["claim_sha256"]):
+        return None
     records = [
         ("goal.worker_claim",worker,"bound",claim_detail),
         ("goal.start","owner","ok",dict(identity,watch_id=watch,**checkout_pins)),

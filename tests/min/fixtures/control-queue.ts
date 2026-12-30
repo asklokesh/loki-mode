@@ -828,9 +828,9 @@ await leg("Local goal claim binds one accepted operator brief to its worker, gra
     const admin = ten.createToken(a.db, { orgId: org, name: "bea", userId: "bea" }).token;
     const worker = ten.createToken(a.db, { orgId: org, name: "first", role: "worker" });
     const peer = ten.createToken(a.db, { orgId: org, name: "other", role: "worker" });
-    const scope = async (name: string) => eq((await call(a, "PUT", `/v1/org/members/${requester}/scope`,
-      { tok: admin, body: { repos: [name], teams: [] } })).status, 200, "admin scopes the operator");
-    await scope(repo);
+    const scope = async (...repos: string[]) => eq((await call(a, "PUT", `/v1/org/members/${requester}/scope`,
+      { tok: admin, body: { repos, teams: [] } })).status, 200, "admin scopes the operator");
+    await scope(repo, "acme/other");
     const agreement = { goal_sha256: programKey(goal), owner: requester, request_ref: "req-" + invocation,
       metric: "order_errors", baseline: 1, direction: "decrease", target: 0, window_seconds: 60 };
     const intake = { target: goal, repo, provider, request_id: invocation, program: true, local_goal: { project, agreement } };
@@ -839,6 +839,21 @@ await leg("Local goal claim binds one accepted operator brief to its worker, gra
     eq((await start()).status, 403, "feature disabled");
     process.env.LOKI_HUB_GOALS = "1";
     eq((await start({}, "own")).status, 403, "machine owner cannot impersonate the operator");
+    const options = await call(a, "GET", "/v1/goal-options", { tok: person });
+    const destinations = options.body.destinations as { repo: string; project: string; checkout_ready: boolean }[];
+    eq([options.status, destinations.map(d => [d.repo, d.project, d.checkout_ready])],
+      [200, [[repo, project, true], ["acme/other", project, false]]], "operator scope and serving checkout readiness are separate");
+    const receipt = () => call(a, "GET", "/v1/start-receipts/" + invocation, { tok: person });
+    const intakeRows = () => [db.query("select count(*) n from queue_items").get(),
+      db.query("select count(*) n from queue_operation_keys").get()];
+    const initialRows = intakeRows();
+    const unavailable = await start({ repo: "acme/other" });
+    eq([unavailable.status, unavailable.body.code, (await receipt()).status, intakeRows()],
+      [409, "goal_checkout_unavailable", 404, initialRows], "no item or reservation for an authorized but unavailable checkout");
+    const noCheckout = (body: unknown) => ok(!/checkout(_identity|_binding)?_sha256/.test(JSON.stringify(body)) &&
+      !JSON.stringify(body).includes(opts.repoDir), "checkout paths and pins stay private");
+    noCheckout([options.body, unavailable.body]);
+    await scope(repo);
     for (const change of [{ program: false }, { request_id: undefined }, { provider: undefined }, { tries: 2 },
       { local_goal: { project, agreement: { ...agreement, owner: "bea" } } }])
       eq((await start(change)).status, 400, "opt-in shape and identity are required");
@@ -873,6 +888,9 @@ await leg("Local goal claim binds one accepted operator brief to its worker, gra
     eq([request.status, request.body.queued], [200, true], "scoped operator goal queued");
     const item = request.body.item_id as string;
     ok(Q.acceptedStartFor(db, org, requester, invocation, item), "prior successful operator receipt");
+    const accepted = await receipt();
+    eq([accepted.status, accepted.body.state, accepted.body.item_id], [200, "accepted", item], "original queued receipt");
+    noCheckout([request.body, accepted.body]);
     eq((await start()).status, 409, "replayed operator request stays reserved");
     const specific = take(item);
     const statusIds = { repo, lease_operation_id: specific.operation_id, finish_operation_id: operation(item, "finish") };
@@ -911,10 +929,77 @@ await leg("Local goal claim binds one accepted operator brief to its worker, gra
     git(opts.repoDir, "remote", "set-url", "origin", "https://github.com/acme/other.git");
     eq((await poll(local, specific)).status, 403, "wrong Hub checkout cannot consume the first lease");
     git(opts.repoDir, "remote", "set-url", "origin", "https://github.com/acme/api.git");
+    const raw = db.query("select request from queue_items where id=?").get(item).request;
+    const replace = db.query("update queue_items set request=? where id=?");
+    const physical = Q.goalCheckoutPin(opts.repoDir, repo);
+    const binding = createHash("sha256").update(JSON.stringify(["loki.goal.intake-checkout/1", org, repo, invocation,
+      physical?.checkout_sha256, physical?.checkout_identity_sha256])).digest("hex");
+    const queued = JSON.parse(raw);
+    ok(physical && queued.local_goal.checkout_binding_sha256 === binding, "private intake pin binds this operation to the exact checkout");
+    const beforeLease = () => [db.query("select state,lease_epoch,updated_at from queue_items where id=?").get(item), intakeRows(),
+      db.query("select count(*) n from actions where kind='queue.lease_receipt'").get()];
+    const admitted = beforeLease();
+    const changedBindings = [undefined, "f".repeat(64)].map(checkout_binding_sha256 =>
+      JSON.stringify({ ...queued, local_goal: { ...queued.local_goal, checkout_binding_sha256 } }));
+    // Recreate the earlier single-goal request with its own valid dedupe key.
+    // A stale key alone would stop the request before checkout verification.
+    const { heldTo } = await import(join(CP, "db/company.ts"));
+    const grant = db.query("select id,actor,ts from actions where org_id=? and target=? and kind='member.scope' and result='ok' order by id desc limit 1").get(org, requester);
+    const membership = db.query("select role,created_at from memberships where org_id=? and user_id=?").get(org, requester);
+    const limits = db.query("select scope,subject,set_by,set_at from member_scopes where org_id=? and user_id=? order by scope,subject").all(org, requester);
+    const intakeKey = (text: string) => "local-goal:" + createHash("sha256").update(JSON.stringify(
+      [org, "github.com", repo, text, grant, heldTo(a.db, org, requester), membership, limits])).digest("hex");
+    const swapRequest = db.query("update queue_items set request=?,dedupe_key=? where id=?");
+    ok(db.query("select dedupe_key from queue_items where id=?").get(item).dedupe_key === intakeKey(raw), "reconstruct original intake authority");
+    for (const changed of changedBindings) {
+      swapRequest.run(changed, intakeKey(changed), item);
+      try {
+        const denied = await poll(local, specific);
+        eq([denied.status, denied.body.code, beforeLease()], [409, "goal_stale", admitted],
+          "missing or altered checkout authority cannot qualify for a first lease");
+      } finally { swapRequest.run(raw, intakeKey(raw), item); }
+    }
+    for (const part of ["root", "git"]) {
+      await withCheckoutReplacement(opts.repoDir, "goal-before-lease-" + part, async () => {
+        const read = await statusRead(), denied = await poll(local, specific);
+        ok((read.status === 200 && read.body.state === "reconcile") || [403,404,409].includes(read.status),
+          "a same-origin replacement cannot advertise readiness");
+        eq([denied.status, denied.body.code, denied.body.lease_token, beforeLease()],
+          [409, "goal_stale", undefined, admitted], "same-origin replacement cannot take the first lease or consume its operation");
+        eq((await receipt()).body, accepted.body, "historical acceptance remains readable during checkout loss");
+        noCheckout([read.body, denied.body]);
+      }, part === "git");
+      await inspectStatus("ready");
+    }
     const leased = await poll(local, specific);
     const picked = leased.body.item as { id: string; kind: string; lease_owner: string };
     eq([leased.status, picked?.id, picked?.kind, picked?.lease_owner, leased.body.lease_epoch], [200, item, "goal", "first", 1], "one exact lease with authenticated name");
     await inspectStatus("leased");
+    const legacy = changedBindings[0]!;
+    const issued = db.query("select target from actions where kind='queue.lease_receipt' and json_extract(detail,'$.item_id')=?")
+      .get(item) as { target: string };
+    const leaseKey = createHash("sha256").update(JSON.stringify(["loki.goal.lease.checkout/1", issued.target])).digest("hex");
+    const saved = db.query("select start_receipt from queue_operation_keys where digest=?").get(leaseKey) as { start_receipt: string };
+    const updateLease = db.query("update queue_operation_keys set start_receipt=? where digest=?");
+    const { request_sha256, ...oldReceipt } = JSON.parse(saved.start_receipt);
+    eq(request_sha256, createHash("sha256").update(raw).digest("hex"), "new leases pin the original intake bytes");
+    swapRequest.run(legacy, intakeKey(legacy), item);
+    try {
+      eq((await statusRead()).body.state, "reconcile", "a new lease cannot be downgraded by dropping the request binding");
+      updateLease.run(JSON.stringify(oldReceipt), leaseKey);
+      const prior = await statusRead();
+      eq([prior.status, prior.body.state, prior.body.phase, prior.body.lease_epoch], [200, "active", "leased", 1],
+        "an already issued legacy lease retains its original physical checkout proof");
+      noCheckout(prior.body);
+    } finally {
+      updateLease.run(saved.start_receipt, leaseKey);
+      swapRequest.run(raw, intakeKey(raw), item);
+    }
+    eq((await receipt()).body, accepted.body, "leasing preserves the original operator receipt");
+    const publicItem = await call(a, "GET", "/v1/queue/items/" + item, { tok: person });
+    eq(publicItem.status, 200, "operator can read the leased item");
+    noCheckout([leased.body, publicItem.body]);
+    ok(!JSON.stringify([leased.body, publicItem.body, accepted.body]).includes(binding), "no private checkout binding in worker or operator replies");
     eq((await poll(local, specific)).body.code, "lease_ack_lost", "no second lease after a lost reply");
     const spec = { org, repo, project, item, requester, invocation, goal, provider, model: null, checkout: opts.repoDir,
       workerCredential: worker.token, leaseToken: leased.body.lease_token as string, lease_epoch: 1, agreement };
@@ -976,11 +1061,11 @@ await leg("Local goal claim binds one accepted operator brief to its worker, gra
       { invocation: unrelated, agreement: { ...spec.agreement, request_ref: "req-" + unrelated } },
       { goal: "Other task", agreement: { ...spec.agreement, goal_sha256: programKey("Other task") } }])
       eq(bind(change), null, "a different offer cannot claim this receipt");
-    const raw = db.query("select request from queue_items where id=?").get(item).request;
-    const replace = db.query("update queue_items set request=? where id=?");
-    replace.run(JSON.stringify({ ...JSON.parse(raw), tries: 2 }), item);
-    eq(bind(), null, "multi-try work is outside this handoff");
-    replace.run(raw, item);
+    for (const changed of [...changedBindings, JSON.stringify({ ...queued, tries: 2 })]) {
+      replace.run(changed, item);
+      try { eq(bind(), null, "an altered checkout binding or multi-try work cannot claim an issued lease"); }
+      finally { replace.run(raw, item); }
+    }
     const postOffer = (tok = worker.token, change = {}, hub = local) =>
       call(hub, "POST", `/v1/queue/items/${item}/goal`, { tok, body: { lease_token: spec.leaseToken, lease_epoch: 1, ...change } });
     const inbox = (tok = "own", hub = local) => call(hub, "GET", "/v1/programs/assignments", { tok });
@@ -1415,7 +1500,7 @@ fi
   const operatorApp = createApp({ ...opts, loopbackOnly: false });
   type Enrollment = import("../../../packages/control-plane/src/server/routes/programs.ts").LocalOutcomeCorrection;
   let enrolled: Enrollment | undefined;
-  const localOutcomeCorrection: Enrollment = scope => enrolled?.(scope);
+  const localOutcomeCorrection: Enrollment = (scope, source) => enrolled?.(scope, source);
   const ownerLabel = pairedObserver ? "Fixture Named Owner" : "owner";
   const openOwner = () => createApp({ ...opts, owner: ownerLabel, loopbackOnly: true, localGoalInject, localOutcomeCorrection });
   let hub = openOwner();
@@ -1569,7 +1654,7 @@ fi
     if (singleRehearsal) {
       ok(singleObserverPin && observer && observerPublic, "single destination has its own configured observer");
       const read = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
-      eq([read.status, read.body.operator, read.body.destinations], [200, "ada", [{ project, repo, observer: observerPublic }]],
+      eq([read.status, read.body.operator, read.body.destinations], [200, "ada", [{ project, repo, checkout_ready: true, observer: observerPublic }]],
         "one exact repository is offered without workspace expansion");
       ok(!JSON.stringify(read.body).includes(observer!.public_key), "requester cannot read the configured observer key");
       eq((await submit(intake, "own")).status, 403, "owner cannot originate the operator request");
@@ -1583,7 +1668,7 @@ fi
       process.env.LOKI_HUB_GOAL_OBSERVER = JSON.stringify({ org, project, repositories: [repo, peerRepo], observer });
       try {
         const changed = await call(operatorApp, "GET", "/v1/goal-options", { tok: person });
-        eq(changed.body.destinations, [{ repo, project, observer: null }],
+        eq(changed.body.destinations, [{ repo, project, checkout_ready: true, observer: null }],
           "a multi-repository policy withholds the single-repository measurement offer");
         eq((await submit()).body.code, "observer_changed", "cannot take one member of a multi-repository policy");
       } finally { process.env.LOKI_HUB_GOAL_OBSERVER = fixedObserver; }
@@ -1888,7 +1973,7 @@ fi
         return digest("hub-retry:" + digest(JSON.stringify([null, seat])));
       };
       const queue = db.query(`select id,org_id,repo,kind,ref,change_id,trace_id,request,created_at,leased_at,finished_at,
-        lease_owner,lease_epoch,attempts,state,result${committed ? ",lease_actor,dedupe_key" : ""} from queue_items where org_id=? and id=?`).get(org, item) as
+        lease_owner,lease_epoch,attempts,state,result,lease_actor,dedupe_key from queue_items where org_id=? and id=?`).get(org, item) as
         { lease_actor?: string; dedupe_key?: string } | null;
       const operator_receipt = readOwnerReservation(receiptKey([org, "ada"]));
       const owner_receipt = readOwnerReservation(receiptKey(["owner"]));
@@ -1903,16 +1988,15 @@ fi
       eq(actions[6]?.detail, bytes, "retain the exact original worker output");
       if (!queue) throw new Error("Missing original writer queue row.");
       const intake = { queue, operator_receipt, owner_receipt, actions };
-      if (!committed) return intake;
-      // Retain the original paired lease and claim inputs without the credential or checkout paths.
+      // Both terminal decisions require the original lease, without the credential or checkout paths.
       if (!/^worker:[a-f0-9]{64}$/.test(queue.lease_actor ?? "") || !/^local-goal:[a-f0-9]{64}$/.test(queue.dedupe_key ?? ""))
-        throw new Error("Missing paired lease identity.");
+        throw new Error("Missing original worker lease identity.");
       const operation = digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item]));
       const key = digest(JSON.stringify([queue.lease_actor, operation]));
       const rows = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions where
         (kind='queue.lease_receipt' and target=?) or
         (kind='queue.stage' and org_id=? and target=? and result='local goal claim') order by id limit 3`).all(key, org, item);
-      if (rows.length !== 2) throw new Error("Expected one paired lease receipt and claim stage.");
+      if (rows.length !== 2) throw new Error("Expected one worker lease receipt and claim stage.");
       const checkout = readOwnerReservation(digest(JSON.stringify(["loki.goal.lease.checkout/1", key])));
       return { ...intake, lease: { issued: rows[0], stage: rows[1], checkout } };
     };
