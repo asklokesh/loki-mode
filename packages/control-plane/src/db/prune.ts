@@ -186,6 +186,17 @@ const OPEN_GOAL = `kind in ('goal.worker_claim','goal.start','goal.plan_wait','g
     (q.id = actions.target and (q.kind='goal' or actions.kind in ('goal.worker_claim','goal.drive')) or
      q.kind='goal' and actions.kind='goal.plan' and q.id=json_extract(case when json_valid(actions.detail) then actions.detail end,'$.item') or
      q.kind='goal' and actions.kind='queue.lease_receipt' and q.id=json_extract(case when json_valid(actions.detail) then actions.detail end,'$.item_id')))`;
+// Follow the exact named owner link only as long as its original receipt is
+// needed. Plan decisions target the program, so the item comes from the decision.
+// Completed work ages out normally. The separate immutable operation keys
+// continue to fence an unconfirmed correction even when its audit expires.
+const OPEN_OWNER = `kind='goal.owner_attribution' and exists (
+  select 1 from actions r join queue_items q on q.org_id=r.org_id and q.kind='goal'
+    and q.id=case when r.kind='goal.plan' then json_extract(case when json_valid(r.detail) then r.detail end,'$.item') else r.target end
+  where r.org_id=actions.org_id and r.ts=actions.ts and r.target=actions.target
+    and r.kind=actions.detail and r.kind in ('goal.start','goal.plan','goal.resume')
+    and r.actor='owner' and r.result='ok' and r.id<actions.id and cast(r.id as text)=actions.result
+    and q.state in ('queued','leased'))`;
 /** Rows that are settings or marks kept as audit rows, and the record of the retention itself: never pruned. */
 const KEPT_ACTIONS = "kind not in ('hub.queue_settings', 'switch.repair_by', 'run.publish_operation') and kind not like 'retention.%'", KEPT_AUDIT = "action not like 'fixture.cleanup%'";
 
@@ -430,7 +441,7 @@ export function applyRetention(sqlite: Database, now = new Date(), home: string 
       } else if (kind === "audit") {
         removed = {
           actions: drop(`delete from actions where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_ACTIONS}
-            and not (${LIVE_LEAVE}) and not (${LIVE_SCOPE}) and not (${OPEN_GOAL})`, org, before, now.toISOString()),
+            and not (${LIVE_LEAVE}) and not (${LIVE_SCOPE}) and not (${OPEN_GOAL}) and not (${OPEN_OWNER})`, org, before, now.toISOString()),
           audit: drop(`delete from audit where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_AUDIT}`, org, before),
         };
       } else if (hasTable(sqlite, "knowledge_items")) {

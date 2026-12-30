@@ -258,7 +258,9 @@ await leg("A project transfer fences only the original goal and audit retention 
 });
 
 await leg("Audit retention keeps only live scope revisions and never frees a reserved rehearsal", async () => {
-  const { recordAction } = await import(join(CP, "server/audit.ts"));
+  const { recordAction, recordGoalOwnerAction } = await import(join(CP, "server/audit.ts"));
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  const { createHash } = await import("node:crypto");
   const { applyRetention, setRetention } = await import(join(CP, "db/prune.ts"));
   const { holdTo } = await import(join(CP, "db/company.ts"));
   const db = store(), tx = dbOf(db), org = "acme", repo = "acme/api", userId = "operator", actor = "user:admin@acme";
@@ -288,7 +290,40 @@ await leg("Audit retention keeps only live scope revisions and never frees a res
   const operation = "a".repeat(64), pending = JSON.stringify({ binding: "b".repeat(64), review_sha256: "c".repeat(64) });
   db.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)").run(operation, pending);
   recordAction(db, { org, actor: "owner", target: "closed", kind: "goal.rehearsal_reserved", result: operation, ts: at(3).toISOString() });
+  const item = "q-00000000-0000-4000-8000-000000000001", program = "program-" + "1".repeat(16), ts = at(3).toISOString();
+  db.query(`insert into queue_items (id,kind,repo,ref,request,dedupe_key,state,created_at,updated_at,lease_epoch,org_id)
+    values (?,'goal',?,?,'{}',?,'leased',?,?,1,?)`).run(item, repo, item, item, ts, ts, org);
+  const named = (kind: string, target: string, detail: string, result = "ok") => actorStore.run(
+    { kind: "owner", label: "Local Owner" }, () => recordGoalOwnerAction(db, { org, ts, kind, target, result, detail }));
+  const receipts = [named("goal.start", item, "{}"), named("goal.plan", program, JSON.stringify({ item })), named("goal.resume", item, "{}")];
+  const links = () => db.query("select result from actions where kind='goal.owner_attribution' order by id")
+    .all().map((r: { result: string }) => r.result);
+  for (const mismatch of [{ org: home }, { ts: at(4).toISOString() }, { target: program }, { detail: "goal.resume" }])
+    recordAction(db, { org, ts, actor: "Other", target: item, kind: "goal.owner_attribution",
+      result: String(receipts[0]), detail: "goal.start", ...mismatch });
+  const hash = (parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+  const correction = hash(["loki.local-correction/1", org, "closed", "assignment", "boundary", "miss"]);
+  const arm = hash(["loki.local-correction-arm/1", correction]);
+  const fence = db.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing");
+  const blocked = [[correction, "goal.correction_reserved", JSON.stringify({ review_sha256: operation, miss: "miss" })],
+    [arm, "goal.correction_armed", JSON.stringify({ review_sha256: operation, repair: "repair", hold: "hold", action_sha256: arm })]] as const;
+  for (const [key, kind, detail] of blocked) {
+    eq(fence.run(key, detail).changes, 1, "one local correction reservation and arm");
+    named(kind, "closed", detail, correction);
+  }
   prune();
+  eq(links(), receipts.map(String), "only the exact named start, plan and resume evidence follows an active goal");
+  db.query("update queue_items set state='queued' where id=?").run(item);
+  prune();
+  eq(links(), receipts.map(String), "a goal awaiting reconciliation keeps its owner evidence");
+  db.query("update queue_items set state='cancelled', finished_at=? where id=?").run(ts, item);
+  prune();
+  eq(links(), [], "the original named audit links expire on closure");
+  eq(db.query("select count(*) n from actions where result=? and target='closed'").get(correction).n, 0,
+    "the correction audit expires without creating another dispatch opportunity");
+  for (const [key, , detail] of blocked) eq([fence.run(key, "repeated").changes,
+    db.query("select start_receipt from queue_operation_keys where digest=?").get(key)?.start_receipt],
+    [0, detail], "an unconfirmed correction still occupies its original keys with unchanged receipts");
   eq([grants(), changes()], [[first], original], "live pins survive before intake, refused and unrelated actions expire");
   eq(db.query("select count(*) n from actions where kind='goal.rehearsal_reserved'").get().n, 0, "closed audit ages out");
   eq(db.query("select start_receipt from queue_operation_keys where digest=?").get(operation)?.start_receipt, pending,
