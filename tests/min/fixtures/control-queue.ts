@@ -25,6 +25,7 @@
 //   Sealed replay (rel-hub-final, 2026-12-09): campaigns.ts addItems refusing a replayed batch on a sealed campaign again (the old 409) turns K2 red.
 import { existsSync, fstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 
 const mode = process.argv[2] === "worker" || process.argv[2] === "hammer" ? process.argv[2] : "legs";
 const ROOT = mode === "legs" ? process.argv[2]! : process.argv[3]!;
@@ -1377,7 +1378,11 @@ fi
   const opts = { dbPath: join(T, fixture + ".db"), repoDir: d, answerDir: join(T, fixture + "-answers"),
     token: "own", queue: true, tenancy: true, startWatchMs: 0 };
   const operatorApp = createApp({ ...opts, loopbackOnly: false });
-  const openOwner = () => createApp({ ...opts, loopbackOnly: true, localGoalInject });
+  type Enrollment = import("../../../packages/control-plane/src/server/routes/programs.ts").LocalOutcomeCorrection;
+  let enrolled: Enrollment | undefined;
+  const localOutcomeCorrection: Enrollment = scope => enrolled?.(scope);
+  const ownerLabel = pairedObserver ? "Fixture Named Owner" : "owner";
+  const openOwner = () => createApp({ ...opts, owner: ownerLabel, loopbackOnly: true, localGoalInject, localOutcomeCorrection });
   let hub = openOwner();
   try {
     ten.createOrg(operatorApp.db, { id: org });
@@ -1696,8 +1701,9 @@ fi
     const { outcomeMessage } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
     const orderWindow = async (boundary_sha256: string, generation: number, notBefore: string, sample: () => Promise<number>) => {
       if (!observer || !observerKey) throw new Error("No approved order observer");
+      if (generation === 2 && Date.now() <= Date.parse(notBefore)) await Bun.sleep(2);
       const start = Date.now(), end = start + agreement.window_seconds * 1000;
-      ok(start >= Date.parse(notBefore), "the observer begins after the required boundary");
+      ok(start >= Date.parse(notBefore) + Number(generation === 2), "the observer begins after the required boundary");
       const samples: number[] = [];
       for (let n = 0; n < observer.min_samples; n++) {
         await Bun.sleep(Math.max(0, start + Math.floor((end - start) * n / observer.min_samples) - Date.now()));
@@ -1710,6 +1716,129 @@ fi
         samples: samples.length, value: Math.max(...samples), complete: true as const };
       const message = outcomeMessage(report);
       return { sha256: digest(message), report: { ...report, signature: sign(null, Buffer.from(message), observerKey.privateKey).toString("hex") } };
+    };
+    // Only the owner listener gets the service. No request can provide a service, a path or a replacement adjustment.
+    const enrollCorrection = async (program: string, target: string, environment: Stage,
+        pins: { receipt: { assignment_sha256: string }; expectation_sha256: string; boundary_sha256: string }, miss: string, miss_sha256: string,
+        reference: string, adjustment: { subject_sha256: string; service_evidence_sha256: string; adjustment_sha256: string },
+        service: {
+          read(token: string, repair: string): "pending" | "applied" | "conflict";
+          write(token: string, repair: string, current: () => boolean): void;
+        }, plan: () => Promise<{ body: Review }>) => {
+      const description = "Correct the recorded order amount from 301 to 302";
+      const enrollment_sha256 = digest(JSON.stringify(["loki.fixture.local-correction/1", program, target, environment,
+        pins.boundary_sha256, miss, miss_sha256, reference, adjustment.subject_sha256]));
+      const counts = { writes: 0, attempts: 0, readbacks: 0 };
+      const key = digest(JSON.stringify(["loki.local-correction/1", org, item, pins.receipt.assignment_sha256, pins.boundary_sha256, miss]));
+      const armKey = digest(JSON.stringify(["loki.local-correction-arm/1", key]));
+      let withholdEffect = false, interruptReservation = false;
+      enrolled = scope => {
+        if (!isDeepStrictEqual(scope, { program, target, environment, ...pins, miss, miss_sha256 })) return;
+        if (interruptReservation && db.query("select 1 from queue_operation_keys where digest=?").get(key)) return;
+        return { enrollment_sha256, description, reference, adjustment, open({ action_sha256, repair, current, mode }) {
+          return { adjustment_sha256: adjustment.adjustment_sha256,
+            read(token, context) {
+              if (token !== action_sha256 || context.action_sha256 !== token || context.repair !== repair ||
+                  context.reference !== reference || context.miss !== miss) return "conflict";
+              if (mode === "reconcile") {
+                counts.readbacks++;
+                if (withholdEffect) return "pending";
+              }
+              return service.read(token, repair);
+            },
+            ...(mode === "apply" ? { applyOnce(token: string, context: import("../../../loki-ts/src/ship/business_outcome.ts").LocalOutcomeBinding) {
+              counts.attempts++;
+              if (token !== action_sha256 || context.action_sha256 !== token || context.repair !== repair ||
+                  context.reference !== reference || context.miss !== miss || !current() || !context.current())
+                throw new Error("Stale service authority");
+              // Check the engine's write fence synchronously. Never span an await with the fixture clock.
+              const clock = Date.now;
+              try {
+                Date.now = () => clock() + 86_400_000;
+                eq(context.current(), false, "an expired missed window cannot authorize the service write");
+              } finally { Date.now = clock; }
+              service.write(token, repair, () => current() && context.current());
+              counts.writes++;
+              throw new Error("Local adjustment reply lost after commit");
+            } } : {}) };
+        } };
+      };
+      const offer = (await plan()).body.observation?.correction;
+      if (!offer || offer.state !== "available" || offer.miss !== miss || offer.reference !== reference ||
+          offer.description !== description || !/^[0-9a-f]{64}$/.test(offer.review_sha256)) throw new Error("Missing exact owner correction offer");
+      const send = async (mode: "apply" | "resume" | "reconcile", extra: object = {}, tok = "own") => {
+        const reply = await call(hub, "POST", "/v1/programs/" + program + "/local-correction", { tok,
+          body: { ...pins, miss, review_sha256: offer.review_sha256, mode, ...extra } });
+        return { status: reply.status, body: reply.body as unknown as Review };
+      };
+      const wrongActor = await send("apply", {}, person), authoredRepair = await send("apply", { by: "bea" });
+      eq([wrongActor.status, authoredRepair.status, (await send("apply", { review_sha256: digest("stale") })).status,
+        (await send("resume")).status, (await send("reconcile")).status], [403, 400, 409, 409, 409],
+        "only the reviewed owner can arm a new adjustment");
+      const reserveOnly = async () => {
+        // Lose the service enrollment after the reservation commits but before the signed hold.
+        try {
+          interruptReservation = true;
+          eq((await send("apply")).status, 409, "lost enrollment leaves the owner decision reserved");
+        } finally { interruptReservation = false; }
+        const reservation = readOwnerReservation(key);
+        hub.close(); hub = openOwner(); db = hub.db.$client;
+        const saved = (await plan()).body.observation?.correction;
+        eq([saved?.state, saved?.review_sha256, saved?.action_sha256, (await send("apply")).status,
+          (await send("resume", { review_sha256: digest("different reservation") })).status, (await send("reconcile")).status,
+          readOwnerReservation(key), !!db.query("select 1 from queue_operation_keys where digest=?").get(armKey), counts.attempts],
+          ["reserved", offer.review_sha256, undefined, 409, 409, 409, reservation, false, 0],
+          "restart preserves one unarmed decision and requires explicit confirmation of the same review");
+      };
+      const reopen = async (action: string, hold: string) => {
+        const pending = (await plan()).body.observation;
+        eq([pending?.correction?.state, pending?.correction?.action_sha256, pending?.measurement?.incident?.effect?.state,
+          (await send("apply")).status, (await send("resume")).status,
+          (await send("reconcile", { review_sha256: digest("different action") })).status],
+          ["unconfirmed", action, "awaiting_effect", 409, 409, 409], "restart offers readback only for the original armed action");
+        const arm = readOwnerReservation(armKey);
+        const restore = queueProbe(db);
+        try {
+          eq(db.query("delete from actions where org_id=? and target=? and kind='goal.correction_armed' and result=? and detail=?")
+            .run(org, item, key, arm.start_receipt).changes, 1, "withhold the arm audit row but retain its durable reservation");
+          eq([(await send("resume")).status, (await send("reconcile")).status, counts.attempts, readOwnerReservation(arm.digest)],
+            [409, 409, 1, arm], "a lost arm receipt cannot reauthorize an uncertain service write");
+        } finally { restore(); }
+        const reads = counts.readbacks;
+        try {
+          withholdEffect = true;
+          eq([(await send("reconcile")).status, counts.readbacks > reads, counts.attempts],
+            [409, true, 1], "missing service proof cannot authorize a second adjustment");
+        } finally { withholdEffect = false; }
+        const before = counts.readbacks;
+        const result = await send("reconcile");
+        const incident = result.body.observation?.measurement?.incident;
+        const effect = incident?.effect;
+        if (result.status !== 200 || counts.readbacks <= before || effect?.state !== "applied" || effect.action_sha256 !== action || effect.hold !== hold ||
+            result.body.observation?.correction?.state !== "applied" || !effect.record || !effect.observed_at)
+          throw new Error("No owner readback of the original adjustment");
+        const retry = await send("reconcile");
+        eq([retry.status, retry.body.observation?.measurement?.incident?.effect, counts.attempts, counts.writes],
+          [200, effect, 1, 1], "reconciliation returns the same effect without repeating the service write");
+        return effect;
+      };
+      const requireReadback = async (submit: () => Promise<{ status: number }>) => {
+        const restore = queueProbe(db);
+        try {
+          eq(db.query("delete from actions where org_id=? and target=? and kind='goal.correction_observed'")
+            .run(org, item).changes, 1, "withhold only the original owner readback");
+          eq((await submit()).status, 409, "a signed window cannot replace the missing owner readback");
+        } finally { restore(); }
+      };
+      const witness = () => {
+        const actions = db.query(`select id,ts,actor,org_id,target,kind,result,detail from actions where org_id=? and target=?
+          and kind in ('goal.correction_reserved','goal.correction_armed','goal.correction_observed') order by id limit 4`)
+          .all(org, item) as { kind: string; result: string }[];
+        eq(actions.map(a => [a.kind, a.result]), ["reserved", "armed", "observed"].map(k => ["goal.correction_" + k, key]),
+          "one scoped reservation, one armed write and one observed correction");
+        return { reservation: readOwnerReservation(key), arm: readOwnerReservation(armKey), actions };
+      };
+      return { send, reserveOnly, reopen, counts, witness, requireReadback, wrongActor, authoredRepair };
     };
     const readOwnerReservation = (digest: string) => {
       const rows = db.query("select digest,start_receipt from queue_operation_keys where digest=? limit 2").all(digest) as
@@ -2027,105 +2156,78 @@ fi
           const repair = { ...pins, repair: { miss, reference: "fixture-paired-order-amount", local_adjustment: adjustment } };
           eq((await observe(repair, person)).status, 403, "a requester cannot authorize the repair");
           const otherReceipt = { ...receipt, assignment_sha256: digest("another assignment") };
-          eq((await observe({ ...repair, receipt: otherReceipt })).status, 409, "another assignment cannot authorize the repair");
+          eq((await observe(repair)).status, 400, "the client cannot supply its own adjustment pins");
           eq([journal(primary), state()], [journalBeforeConsent, original], "denied repair leaves the order and journal unchanged");
-          eq((await observe(repair)).status, 200, "the owner records the repair for the original miss");
-          const pending = (await plan()).body.observation?.measurement?.incident;
-          if (!pending?.repair) throw new Error("Missing paired repair reference");
-          const decision = pending.repair;
-          eq([pending.state, decision.by, state(), (await plan("staging")).body.ready],
-            ["awaiting_observation", "owner", original, false], "a reference cannot change the amount or authorize staging");
-          const { applyLocalOutcomeRepair, outcomeBoundary } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
           const timeline = () => journalRows().filter(row => row.data.boundary_sha256 === due.boundary_sha256);
-          const [initial, hold, authorized] = timeline();
-          if (!initial || !hold || !authorized || typeof hold.data.action_sha256 !== "string")
-            throw new Error("Missing signed paired repair authorization");
-          eq([initial.id, hold.data.act, hold.data.miss_record, authorized.id, authorized.data.promotion],
-            [miss, "outcome_promotion", miss, decision.record, hold.id], "the original missed window binds the repair");
-          const boundary = outcomeBoundary(initial.data.site, expectedAgreement!);
-          const permission = { hold: hold.id, actor: decision.by, id: decision.reference, at: hold.at,
-            action_sha256: hold.data.action_sha256 };
-          const retained = async () => {
-            const current = await observationAuthority(program, target, receipt);
-            if (!current?.()) throw new Error("Missing current paired preview authority");
-            return () => current() && readInstalledWriterArchive(primary, target, environment)?.deployment === installed.deployment &&
-              rehearsedCommit(receiver, target, environment) === peer.start_sha &&
-              timeline().some(row => row.trusted && row.id === decision.record && row.data.miss === miss &&
-                row.data.miss_sha256 === first.sha256 && row.data.action_sha256 === permission.action_sha256);
-          };
-          const lost = new Error("paired adjustment reply lost");
-          let writes = 0;
-          const reconcile = (current: () => boolean, action = permission.action_sha256) =>
-            applyLocalOutcomeRepair(primary, boundary, { ...permission, current, action_sha256: action }, current, {
-              adjustment_sha256: adjustment.adjustment_sha256,
-              read(token: string) {
-                if (token !== permission.action_sha256 || !orders?.query("select 1 from orders where identity=? and order_sha256=?")
-                  .get(identity, order_sha256)) return "conflict";
+          const correction = await enrollCorrection(program, target, environment, pins, miss, first.sha256,
+            repair.repair.reference, adjustment, {
+              read(token, record) {
+                if (!orders?.query("select 1 from orders where identity=? and order_sha256=?").get(identity, order_sha256)) return "conflict";
                 const row = state();
                 if (row.amount === 301 && !row.adjustments) return "pending";
-                return row.amount === 302 && row.adjustments === 1 && row.action_sha256 === token && row.repair === decision.record
+                return row.amount === 302 && row.adjustments === 1 && row.action_sha256 === token && row.repair === record
                   ? "applied" : "conflict";
               },
-              applyOnce(token: string) {
-                if (token !== permission.action_sha256 || !current() || orders?.query(`update orders
+              write(token, record, current) {
+                if (!current() || orders?.query(`update orders
                   set amount=302, adjustments=1, action_sha256=?, repair=?, applied_at=?
                   where identity=? and order_sha256=? and amount=301 and adjustments=0 and action_sha256 is null`)
-                  .run(token, decision.record, new Date().toISOString(), identity, order_sha256).changes !== 1)
+                  .run(token, record, new Date().toISOString(), identity, order_sha256).changes !== 1)
                   throw new Error("Stale order or repair authorization");
-                writes++;
-                throw lost;
               },
-            });
-          const noWrite = (current: () => boolean, why: string) => {
+            }, plan);
+          const noWrite = async (why: string, extra: object = {}) => {
             const previous = journal(primary);
-            let refused = false;
-            try { reconcile(current); } catch (error) {
-              if (error === lost) throw error;
-              refused = true;
-            }
-            eq([refused, state(), writes, journal(primary)], [true, original, 0, previous], why);
+            const refused = await correction.send("apply", extra);
+            eq([refused.status, state(), correction.counts.attempts, journal(primary)], [409, original, 0, previous], why);
           };
-          const granted = await retained();
-          await requireRepairAction(program, target, receipt, assignment, due.boundary_sha256, miss, decision.record, primary, granted);
-          noWrite(() => false, "absent authority cannot apply a pending adjustment");
-          // Advance only this synchronous gate past the signed window. No await may share the fixture clock.
-          const clock = Date.now;
-          try {
-            Date.now = () => Date.parse(first.report.ended_at) + observer.max_age_s * 1000;
-            noWrite(granted, "an expired miss cannot authorize a new correction");
-          } finally { Date.now = clock; }
+          await noWrite("another assignment cannot apply the order correction", { receipt: otherReceipt });
           const restoreConsent = queueProbe(db);
           try {
             eq(db.query("delete from actions where org_id=? and kind='goal.plan' and json_extract(detail,'$.item')=?")
               .run(org, item).changes, 1, "withdraw only the exact original approval");
-            noWrite(granted, "a retained repair cannot substitute for the original plan consent");
+            await noWrite("an offer cannot substitute for the original plan consent");
           } finally { restoreConsent(); }
           const restoreScope = queueProbe(db);
           try {
             db.query("delete from member_scopes where org_id=? and user_id='ada' and subject=?").run(org, peerRepo);
-            noWrite(granted, "withdrawn peer permission fences the already reviewed action");
+            await noWrite("withdrawn peer permission fences the already reviewed action");
           } finally { restoreScope(); }
           const pointer = join(primary, "rehearsal", target + ".preview.json");
           const savedPointer = readFileSync(pointer);
           try {
             writeFileSync(pointer, JSON.stringify({ ...JSON.parse(savedPointer.toString()), id: seed.id }));
-            noWrite(granted, "a changed installation cannot inherit repair consent");
+            await noWrite("a changed installation cannot inherit repair consent");
           } finally { writeFileSync(pointer, savedPointer); }
-          try { reconcile(await retained()); throw new Error("Expected a lost service reply"); }
-          catch (error) { if (error !== lost) throw error; }
+          eq((await correction.send("apply")).status, 409, "an interrupted service reply stays unconfirmed");
+          const pending = (await plan()).body.observation?.measurement?.incident;
+          if (!pending?.repair) throw new Error("Missing paired repair reference");
+          const decision = pending.repair;
+          eq([pending.state, decision.by, (await plan("staging")).body.ready],
+            ["awaiting_observation", "owner", false], "lost reply cannot authorize staging");
+          const [initial, hold, authorized] = timeline();
+          if (!initial || !hold || !authorized || typeof hold.data.action_sha256 !== "string")
+            throw new Error("Missing signed paired repair authorization");
+          eq([initial.id, hold.data.act, hold.data.miss_record, authorized.id, authorized.data.promotion],
+            [miss, "outcome_promotion", miss, decision.record, hold.id], "the original missed window binds the repair");
+          const granted = await observationAuthority(program, target, receipt);
+          if (!granted?.()) throw new Error("Missing current paired preview authority");
+          await requireRepairAction(program, target, receipt, assignment, due.boundary_sha256, miss, decision.record, primary, granted);
           const after = state();
-          eq([after.amount, after.action_sha256, after.repair, after.adjustments, writes],
-            [302, permission.action_sha256, decision.record, 1, 1], "the service committed once before losing the reply");
+          eq([after.amount, after.action_sha256, after.repair, after.adjustments, correction.counts.writes],
+            [302, hold.data.action_sha256, decision.record, 1, 1], "the service committed once before losing the reply");
           orders.close();
           hub.close(); hub = openOwner(); db = hub.db.$client;
           orders = new Database(orderPath, { readwrite: true });
-          const effect = reconcile(await retained()), reopenedOrder = state();
-          eq([reconcile(await retained()), writes, reopenedOrder, state()], [effect, 1, after, after],
-            "a restarted owner reconciles one durable correction with no repeated write");
+          const observed = await correction.reopen(hold.data.action_sha256, hold.id);
+          const effect = observed.record, reopenedOrder = state();
+          eq(reopenedOrder, after, "a restarted owner reconciles one durable correction with no repeated write");
           const recordedEffect = timeline().find(row => row.trusted && row.id === effect && row.data.act === "outcome_repair_effect");
-          if (!recordedEffect) throw new Error("Missing signed paired adjustment effect");
+          if (!recordedEffect || recordedEffect.at !== observed.observed_at) throw new Error("Missing signed paired adjustment effect");
           const fresh = await measure(2, recordedEffect.at);
           eq(fresh.report.value, 0, "a fresh signed window reads the correction on the same pair");
+          await correction.requireReadback(() => observe({ ...pins, report: fresh.report }));
+          eq(timeline().length, 4, "no recovery journal entry without the original correction receipt");
           eq((await observe({ ...pins, report: fresh.report })).status, 200, "the owner admits the independent recovery");
           hub.close(); hub = openOwner(); db = hub.db.$client;
           const history = await plan(), recovered = history.body.observation, requester = await requestDetail();
@@ -2147,11 +2249,12 @@ fi
           const windowKey = (n: number) => digest(JSON.stringify(["loki.request.observation/1", org, item, assignment, n]));
           const originalHistory = journal(primary);
           // Each listener reads through its own connection. Withhold one
-          // reservation on that connection, keeping both signed reports.
-          for (const generation of [1, 2]) {
-            const withhold = (connection: typeof db) => eq(connection.query(`delete from actions
-              where org_id=? and target=? and kind='goal.observation_reserved' and result=?`)
-              .run(org, item, windowKey(generation)).changes, 1, "withhold only reservation " + generation);
+          // owner decision on that connection, keeping both signed reports.
+          for (const generation of [1, 2, "correction"] as const) {
+            const withhold = (connection: typeof db) => eq(generation === "correction"
+              ? connection.query("delete from actions where org_id=? and target=? and kind='goal.correction_observed'").run(org, item).changes
+              : connection.query(`delete from actions where org_id=? and target=? and kind='goal.observation_reserved' and result=?`)
+                .run(org, item, windowKey(generation)).changes, 1, "withhold only owner receipt " + generation);
             const restoreOwner = queueProbe(db);
             try {
               withhold(db);
@@ -2159,7 +2262,7 @@ fi
               eq([damaged.status, damaged.body.receipt, damaged.body.observation, damaged.body.regression_example,
                 staging.body.ready, staging.body.approval, (await retain()).status],
                 [200, receipt, undefined, undefined, false, undefined, 409],
-                "a missing reservation cannot support owner recovery, staging or a retained example");
+                "a missing owner receipt cannot support recovery, staging or a retained example");
             } finally { restoreOwner(); }
             const requesterDb = operatorApp.db.$client, restoreRequester = queueProbe(requesterDb);
             try {
@@ -2169,11 +2272,20 @@ fi
                 [evidence, undefined, undefined], "the requester retains installation history alone after losing a reservation");
             } finally { restoreRequester(); }
           }
-          eq([(await plan()).body.regression_example, (await requestDetail())?.outcome_history, journal(primary), writes],
+          eq([(await plan()).body.regression_example, (await requestDetail())?.outcome_history, journal(primary), correction.counts.writes],
             [kept.body, requester?.outcome_history, originalHistory, 1], "the original reservations reopen the same recovery without another effect");
           eq(moves(), deployments, "recovery and learning never repeat any deployment");
           const withdrawal = await lostAccess();
           eq((await requestDetail())?.outcome_history, requester?.outcome_history, "the original grant reopens only its own result");
+          const attributed = db.query(`select a.actor, r.actor role, r.kind from actions a left join actions r
+            on cast(r.id as text)=a.result and r.org_id=a.org_id and r.target=a.target and r.ts=a.ts and r.kind=a.detail
+            where a.org_id=? and a.target in (?,?) and a.kind='goal.owner_attribution' order by a.id`)
+            .all(org, item, "program-" + program);
+          eq(attributed, ["goal.start", "goal.plan", "goal.resume", "goal.rehearsal_reserved", "goal.rehearsal",
+            "goal.observation_reserved", "goal.observation", "goal.correction_reserved", "goal.observation_repair",
+            "goal.correction_armed", "goal.correction_observed", "goal.observation_reserved", "goal.observation",
+            "learning.rehearsal_example"].map(kind => ({ actor: ownerLabel, role: "owner", kind })),
+            "the named machine owner remains attributable on the exact role receipts through restart");
           if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
             const file = process.env.LOKI_ENTERPRISE_PAIRED_EVIDENCE;
             const example_sha256 = kept.body.example_sha256, recovery = recovered?.measurement?.record;
@@ -2191,7 +2303,7 @@ fi
                 throw new Error("Unexpected later paired observation.");
               return { org, intake: ownerIntake(program, result, true), reservation: readOwnerReservation(operation),
                 review: readOwnerReservation(digest(JSON.stringify(["loki.writer.review/1", operation]))),
-                actions, learning: readOwnerReservation(example_sha256),
+                actions, learning: readOwnerReservation(example_sha256), correction: correction.witness(),
                 fence: readOwnerReservation(digest(JSON.stringify(["loki.writer.protected/1", org, item, assignment]))),
                 head: readOwnerReservation(windowKey(0)),
                 windows: [1, 2].map(n => readOwnerReservation(windowKey(n))),
@@ -3376,8 +3488,9 @@ fi
               return Number(!cancelled) + Number(!normal);
             };
             const observe = async (generation: number, notBefore: string) => {
+              if (generation === 2 && Date.now() <= Date.parse(notBefore)) await Bun.sleep(2);
               const start = Date.now(), end = start + expectedAgreement!.window_seconds * 1000;
-              ok(start >= Date.parse(notBefore), "the observation starts after the required boundary");
+              ok(start >= Date.parse(notBefore) + Number(generation === 2), "the observation starts after the required boundary");
               const samples: { at: string; healthy: boolean; generation: number; effect_sha256: string | null; services: ServiceLedger }[] = [];
               for (let n = 0; n < observer.min_samples; n++) {
                 await Bun.sleep(Math.max(0, start + Math.floor((end - start) * n / observer.min_samples) - Date.now()));
@@ -3438,127 +3551,105 @@ fi
             const intent = { subject_sha256: order_sha256, service_evidence_sha256: digest(JSON.stringify(beforeReport.samples)),
               adjustment_sha256: digest(JSON.stringify(["loki.writer.adjustment/1", order_sha256, 301, 302])) };
             const repairRequest = { ...pins, repair: { miss: issue.miss, reference: "fixture-reset-order-dispatch", local_adjustment: intent } };
-            const wrongActor = await postObservation(repairRequest, person);
-            eq(wrongActor.status, 403, "the assigned operator cannot record the local owner's repair reference");
-            const authoredRepair = await postObservation({ ...repairRequest, repair: { ...repairRequest.repair, by: "bea" } });
-            eq(authoredRepair.status, 400, "the request cannot choose the actor for a repair");
+            eq((await postObservation(repairRequest)).status, 400, "the operator cannot submit effect pins");
+            const rowsForWindow = () => journals()[0]!.filter(r => r.data.boundary_sha256 === due.boundary_sha256);
+            const serviceAuthority = (token: string, record: string) => {
+              const line = rowsForWindow().find(row => row.trusted && row.id === record);
+              if (line?.data.act !== "outcome_repair" || line.by !== "owner" || line.data.action_sha256 !== token ||
+                  line.data.miss !== issue.miss || line.data.miss_sha256 !== beforeReport.sha256 ||
+                  line.data.reference !== repairRequest.repair.reference) throw new Error("No signed owner correction");
+              return { miss: issue.miss, miss_sha256: beforeReport.sha256, record, by: line.by,
+                reference: repairRequest.repair.reference, reported_at: line.at };
+            };
+            const correction = await enrollCorrection(program, target, "staging", pins, issue.miss, beforeReport.sha256,
+              repairRequest.repair.reference, intent, {
+                read(token, record) {
+                  const authority = serviceAuthority(token, record);
+                  if (!order) return "conflict";
+                  const row = order.evidence();
+                  if (row.state === "held") return "pending";
+                  return isDeepStrictEqual(row.effect?.authority, authority) ? "applied" : "conflict";
+                },
+                write(token, record, current) {
+                  if (!order) throw new Error("Missing held order");
+                  const groupProof = protectedWriterGroup(groupRoot, group, "read", () => true);
+                  order.repair(serviceAuthority(token, record), () => current() && groupProof?.current() === true &&
+                    services.every((s, i) => serving(s, "staging")?.deployment === served_archives[i + 2]!.deployment));
+                },
+              }, () => getPlan("staging"));
+            eq((await correction.send("apply", { adjustment: { ...intent, subject_sha256: order_b_sha256 } })).status, 400,
+              "the owner cannot change the subject to the normal order");
             const peerArchive = join(services[1]!.record, "rehearsal", "writer-" + served_archives[3]!.deployment + ".tar");
             const original = readFileSync(peerArchive);
             try {
               writeFileSync(peerArchive, Buffer.from(served_archives[2]!.archive_base64, "base64"));
               eq(serving(services[1]!, "staging"), null, "the correct Git pointer cannot substitute for its changed archive");
-              const stale = await postObservation(repairRequest);
+              const stale = await correction.send("apply");
               eq([stale.status, stale.body.observation], [409, undefined], "no repair credit after a staged archive swap");
               const replaced = await tryShip(order_b_sha256);
               eq(replaced.status, 412, "a swapped shipping archive cannot inherit an earlier dispatch receipt");
               await replaced.text();
             } finally { writeFileSync(peerArchive, original); }
-            const reference = await postObservation(repairRequest);
+            const grantKey = digest(JSON.stringify(["loki.goal.writer-grant/1", item]));
+            const restoreGrant = queueProbe(db);
+            try {
+              eq(db.query("delete from queue_operation_keys where digest=?").run(grantKey).changes, 1, "withdraw the original grant");
+              eq((await correction.send("apply")).status, 409, "a withdrawn grant fences the reviewed offer");
+            } finally { restoreGrant(); }
+            eq([order.evidence(), serviceLedger(), correction.counts.attempts], [beforeEffect, beforeServices, 0],
+              "the refused corrections leave the original held order untouched");
+            await correction.reserveOnly();
+            eq([rowsForWindow().length, order.evidence(), serviceLedger()], [1, beforeEffect, beforeServices],
+              "an interrupted owner reservation cannot change the original orders or authorize an effect");
+            eq((await correction.send("resume")).status, 409, "a lost service reply must not confirm the intervention");
+            const reference = await getPlan("staging");
             const recorded = reference.body.observation?.measurement?.incident;
             eq([reference.status, reference.body.observation?.observation, recorded?.state, recorded?.miss,
               recorded?.repair?.reference, recorded?.repair?.by], [200, "missed", "awaiting_observation", issue.miss,
               repairRequest.repair.reference, "owner"], "recording a reference does not claim a recovered application");
-            eq(order.evidence(), beforeEffect, "the attributed reference alone cannot change a held order");
             const pendingHistory = await requestHistory();
             eq([pendingHistory.outcome_history?.state, pendingHistory.rehearsal_evidence?.incident?.state,
               pendingHistory.rehearsal_evidence?.incident?.miss_sha256, pendingHistory.rehearsal_evidence?.incident?.reported_at],
               ["missed", "awaiting_observation", beforeReport.sha256, recorded.repair.reported_at],
               "repair attribution cannot clear the requester's missed target");
             ok(!JSON.stringify(pendingHistory).includes(repairRequest.repair.reference), "repair reference remains private");
-            const authority = { miss: issue.miss, miss_sha256: beforeReport.sha256, ...recorded.repair };
-            const rowsForWindow = () => journals()[0]!.filter(r => r.data.boundary_sha256 === due.boundary_sha256);
             const [initial, held, referenceRow] = rowsForWindow();
-            eq([initial?.id, held?.data.act, held?.data.reason, held?.data.miss_record, referenceRow?.id, referenceRow?.data.promotion],
-              [issue.miss, "outcome_promotion", "missed", issue.miss, authority.record, held?.id], "owner approval binds the signed refusal");
-            const { applyLocalOutcomeRepair, outcomeBoundary } = await import(join(ROOT, "loki-ts/src/ship/business_outcome.ts"));
-            const boundary = outcomeBoundary(initial!.data.site as Parameters<typeof outcomeBoundary>[0], expectedAgreement!);
-            eq(boundary.boundary_sha256, due.boundary_sha256, "the signed site is the staged grant");
-            const changedIntent = { ...repairRequest.repair, local_adjustment: { ...intent, subject_sha256: order_b_sha256 } };
-            eq((await postObservation({ ...pins, repair: changedIntent })).status, 409, "a repair cannot be switched to the normal order");
-            const approval = { hold: held!.id, actor: authority.by, id: authority.reference, at: held!.at,
-              action_sha256: held!.data.action_sha256 as string };
-            const retained = async () => {
-              const readback = (await getPlan("staging")).body;
-              eq([readback.receipt, readback.observation?.measurement?.incident], [receipt, recorded], "the original authority is still current");
-              const groupProof = protectedWriterGroup(groupRoot, group, "read", () => true);
-              const stagedCurrent = await observationAuthority(program, target, receipt);
-              ok(stagedCurrent?.(), "the exact approved stage and current terminal writer grant can be reopened");
-              return () => {
-                if (!stagedCurrent?.()) return false;
-                const rows = rowsForWindow(), last = rows.find(l => l.id === authority.record);
-                if (rows.length > 4 || (rows.length === 4 && rows[3]?.data.act !== "outcome_repair_effect")) return false;
-                return groupProof?.current() === true && last?.trusted === true && last.by === authority.by && last.id === authority.record &&
-                  last.at === authority.reported_at && last.data["act"] === "outcome_repair" && last.data["miss"] === authority.miss &&
-                  last.data["miss_sha256"] === authority.miss_sha256 && last.data["reference"] === authority.reference &&
-                  services.every((s, i) => serving(s, "staging")?.deployment === served_archives[i + 2]!.deployment);
-              };
-            };
-            // Lose the adjustment reply after the service commit. Reopen it from disk,
-            // then let the real gate reconcile that effect without issuing a second write.
-            const lost = new Error("writer adjustment reply lost");
-            let writes = 0;
-            const reconcile = (current: () => boolean, action = approval.action_sha256) =>
-              applyLocalOutcomeRepair(services[0]!.record, boundary, { ...approval, current, action_sha256: action }, current, {
-                adjustment_sha256: intent.adjustment_sha256,
-                read(token: string) {
-                  if (token !== approval.action_sha256 || !order) return "conflict";
-                  const row = order.evidence();
-                  if (row.state === "held") return "pending";
-                  return row.effect?.authority.record === authority.record && row.effect.authority.reference === authority.reference &&
-                    row.effect.authority.miss_sha256 === authority.miss_sha256 && row.effect.authority.miss === authority.miss &&
-                    row.effect.authority.by === authority.by && row.effect.authority.reported_at === authority.reported_at ? "applied" : "conflict";
-                },
-                applyOnce(token: string) {
-                  if (!current() || token !== approval.action_sha256 || !order) throw new Error("expired writer grant");
-                  order.repair(authority, current); writes++;
-                  throw lost;
-                },
-              });
-            let rejected = false;
-            try { reconcile(() => false); } catch { rejected = true; }
-            ok(rejected, "expired repair authority must refuse the local adjustment");
-            eq([order.evidence(), writes], [beforeEffect, 0], "a refused repair leaves the durable order held");
-            const beforeGrantChange = await retained();
+            if (!held || typeof held.data.action_sha256 !== "string") throw new Error("Missing staged hold");
+            eq([initial?.id, held.data.act, held.data.reason, held.data.miss_record, referenceRow?.id, referenceRow?.data.promotion],
+              [issue.miss, "outcome_promotion", "missed", issue.miss, recorded.repair.record, held.id], "owner approval binds the signed refusal");
+            const beforeGrantChange = await observationAuthority(program, target, receipt);
+            if (!beforeGrantChange?.()) throw new Error("Missing staged owner authority");
             await requireRepairAction(program, target, receipt, output.assignment_sha256, due.boundary_sha256,
-              issue.miss, authority.record, services[0]!.record, beforeGrantChange);
-            const undo_repair_grant_change = queueProbe(db);
+              issue.miss, recorded.repair.record, services[0]!.record, beforeGrantChange);
+            const withhold = queueProbe(db);
             try {
-              const key = digest(JSON.stringify(["loki.goal.writer-grant/1", item]));
-              eq(db.query("delete from queue_operation_keys where digest=?").run(key).changes, 1, "remove the exact original writer grant after readback");
+              eq(db.query("delete from queue_operation_keys where digest=?").run(grantKey).changes, 1, "remove grant after interrupted write");
               eq(beforeGrantChange(), false, "a previously bound terminal authority must recheck the live grant");
-              rejected = false;
-              try { reconcile(beforeGrantChange); } catch (e) {
-                rejected = e instanceof Error && e.message === "The intervention does not have current authority.";
-              }
-              ok(rejected, "the same repair invocation refuses when the previously read writer grant is lost");
-              eq([order.evidence(), serviceLedger(), writes], [beforeEffect, beforeServices, 0], "a changed grant cannot apply or acknowledge the correction");
-            } finally { undo_repair_grant_change(); }
-            let interruptedWrite = false;
-            try { reconcile(await retained()); } catch (error) { if (error !== lost) throw error; interruptedWrite = true; }
-            ok(interruptedWrite, "the adjustment reply is lost");
+              eq((await correction.send("reconcile")).status, 409, "a changed grant cannot acknowledge the correction");
+            } finally { withhold(); }
             const afterEffect = order.evidence(), afterServices = serviceLedger();
-            eq([afterEffect.state, afterEffect.generation, writes], ["adjusted", 1, 1], "one local adjustment applied to the original order");
+            eq([afterEffect.state, afterEffect.generation, correction.counts.writes], ["adjusted", 1, 1], "one local adjustment applied to the original order");
             order.close();
             order = undefined;
+            hub.close(); hub = openOwner(); db = hub.db.$client;
             order = writerOrder(orderDir, identity);
-            rejected = false;
-            const stillApproved = await retained();
-            try { reconcile(stillApproved, digest("conflicting-adjustment")); } catch { rejected = true; }
-            ok(rejected, "a different action cannot replace the original after restart");
-            const effect = reconcile(stillApproved);
-            eq([reconcile(await retained()), writes], [effect, 1], "the effect reopens without a second correction");
+            const reopenedCorrection = await correction.reopen(held.data.action_sha256, held.id);
+            const effect = reopenedCorrection.record;
             order.replay();
             const reopenedEffect = order.evidence(), reopenedServices = serviceLedger();
             const repairedDispatch = await attemptPair();
             eq(repairedDispatch, dispatch, "the amount correction grants no second dispatch");
             eq(serviceLedger(), reopenedServices, "the final dispatch readback is effect-free");
             eq([reopenedEffect, reopenedServices], [afterEffect, afterServices], "restart preserves each order, refund, shipment and adjustment");
-            const afterReport = await observe(2, rowsForWindow().find(r => r.id === effect)!.at);
+            eq(rowsForWindow().find(r => r.id === effect)?.at, reopenedCorrection.observed_at, "observed correction matches the signed effect");
+            const afterReport = await observe(2, reopenedCorrection.observed_at);
             eq([afterReport.report.value, afterReport.samples.every(sample => orderErrors(sample.services) === 0)], [0, true],
               "both staged services retain the same orders with the corrected amount and original effects");
             // Simulate interruption after journal admission but before the
             // requester receipt commits. An older result must disappear.
             const repairWindow = { ...pins, report: afterReport.report };
+            await correction.requireReadback(() => postObservation(repairWindow));
+            eq(rowsForWindow().length, 4, "the missing service receipt prevents recovery admission");
             const restoreHistory = queueProbe(db, "goal.observation");
             try {
               eq((await postObservation(repairWindow)).status, 409, "the owner cannot confirm a partially retained observation");
@@ -3594,6 +3685,7 @@ fi
             const reader = operatorApp.db.$client;
             const newest = "select id from actions where org_id=? and target=? and kind='goal.observation' order by id desc limit 1";
             for (const [name, sql] of [
+              ["missing correction", "delete from actions where org_id=? and target=? and kind='goal.correction_observed'"],
               ["missing", "delete from actions where id=(" + newest + ")"],
               ["duplicate", "insert into actions (ts,actor,kind,target,result,detail,org_id) select ts,actor,kind,target,result,detail,org_id from actions where id=(" + newest + ")"],
               ["future", "update actions set ts='2999-01-01T00:00:00.000Z' where id=(" + newest + ")"],
@@ -3611,7 +3703,7 @@ fi
             eq(deployed(), originalDeployments, "observation and repair add no deployment or rollback");
             eq(recovered.promotion_hold, undefined, "the fresh measurement clears only the local hold");
             eq(rowsForWindow().map(row => [row.id, row.data["act"], row.trusted]), [
-              [issue.miss, "outcome_window", true], [approval.hold, "outcome_promotion", true],
+              [issue.miss, "outcome_window", true], [held.id, "outcome_promotion", true],
               [recorded.repair.record, "outcome_repair", true], [effect, "outcome_repair_effect", true],
               [incident.restored_by, "outcome_window", true],
             ], "signed miss, refusal, owner adjustment, committed effect and independent recovery");
@@ -3643,8 +3735,9 @@ fi
                 for (const stage of ownerStages)
                   eq(readOwnerStage(stage.committed.reservation.digest), stage.committed, "reopen the original committed stage after observation");
                 const intake = db.transaction(() => ownerIntake(program, bytes, false))();
-                const owner_sql = { schema: "loki.fixture.writer-owner-sql/1", org, intake, fence, stages: ownerStages };
-                ok(Buffer.byteLength(JSON.stringify(owner_sql)) <= 24 * 1024, "bounded owner SQL evidence");
+                const owner_sql = { schema: "loki.fixture.writer-owner-sql/1", org, intake, fence, stages: ownerStages,
+                  correction: correction.witness() };
+                ok(Buffer.byteLength(JSON.stringify(owner_sql)) <= 32 * 1024, "bounded owner SQL evidence");
                 const evidence = JSON.stringify({ schema: "loki.fixture.writer-evidence/1", scope: "offline_fixture", service_ledger,
                   writer_public_key: Buffer.from(signingKey.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex"),
                   observer_public_key: observer.public_key, composite_text: statement, output_text: bytes,
@@ -3666,10 +3759,10 @@ fi
               holds, ...(evidence_sha256 ? { evidence_sha256 } : {}), observation: { scope: "offline_fixture", metric: agreement.metric, window_seconds: agreement.window_seconds,
                 target, environment: "staging", move_id: receipt.move_id, boundary_sha256: due.boundary_sha256,
                 installation_sha256: due.installation_sha256, release_sha256: due.release_sha256, deployed_at: due.deployed_at,
-                observer_sha256: observerPublic.observer_sha256, order_sha256, order_b_sha256, promotion: approval.hold, effect,
+                observer_sha256: observerPublic.observer_sha256, order_sha256, order_b_sha256, promotion: held.id, effect,
                 miss: { sha256: beforeReport.sha256, record: issue.miss }, repair: recorded.repair,
                 recovery: { sha256: afterReport.sha256, record: incident.restored_by },
-                controls: { wrong_actor: wrongActor.status, forged_actor: authoredRepair.status, wrong_boundary: wrongBoundary.status,
+                controls: { wrong_actor: correction.wrongActor.status, forged_actor: correction.authoredRepair.status, wrong_boundary: wrongBoundary.status,
                   wrong_receipt: wrongReceipt.status, duplicate_window: replay.status, delayed_window: old.status } },
             }));
           } finally { order?.close(); health.stop(true); }

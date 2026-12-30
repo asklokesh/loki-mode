@@ -1824,6 +1824,49 @@ def writer_intake_history(row, evidence, intake, org, receiver=None):
     return (last_id, stamp) if stamp == finished else None
 
 
+def correction_history(row, evidence, receipt, opened, held, repair, effect, applied, recovered):
+    """Reconstruct the local owner offer, one armed action and the original service readback."""
+    sql = evidence["owner_sql"]
+    org, item, assignment = sql["org"], row["item_id"], row["assignment_sha256"]
+    boundary, miss, miss_sha = opened["data"]["boundary_sha256"], opened["id"], opened["data"]["sha256"]
+    reference, site = repair["data"]["reference"], opened["data"]["site"]
+    adjustment = {k: held["data"]["subject"][k] for k in ("subject_sha256", "service_evidence_sha256", "adjustment_sha256")}
+    description = "Correct the recorded order amount from 301 to 302"
+    enrollment = sha(encoded(["loki.fixture.local-correction/1", row["program"], row["target"], site["environment"],
+                              boundary, miss, miss_sha, reference, adjustment["subject_sha256"]]))
+    key = sha(encoded(["loki.local-correction/1", org, item, assignment, boundary, miss]))
+    review = sha(encoded(["loki.local-correction-review/1", key, receipt, miss_sha, enrollment, description, reference, adjustment]))
+    reserved = dict(review_sha256=review, move=site["move"], miss=miss, miss_sha256=miss_sha, boundary_sha256=boundary,
+                    expectation_sha256=site["expectation_sha256"], assignment_sha256=assignment,
+                    installation_sha256=site["installation_sha256"], reference=reference, enrollment_sha256=enrollment,
+                    description=description, adjustment=adjustment)
+    armed = dict(review_sha256=review, repair=repair["id"], hold=held["id"], action_sha256=held["data"]["action_sha256"])
+    arm_key = sha(encoded(["loki.local-correction-arm/1", key]))
+    observed = dict(armed, record=effect["id"], observed_at=effect["at"])
+    witness = sql["correction"]
+    actions = witness["actions"]
+    if (not isinstance(actions, list) or len(actions) != 3 or
+            not exact(witness, dict(reservation=dict(digest=key, start_receipt=encoded(reserved).decode()),
+                                    arm=dict(digest=arm_key, start_receipt=encoded(armed).decode()), actions=actions))):
+        return False
+    paired = site["environment"] == "preview"
+    earlier = sql["actions"][3] if paired else sql["stages"][1]["committed"]["actions"][-1]
+    previous = earlier["id"]
+    for audit, (kind, detail, lower, upper) in zip(actions, (
+            ("reserved", reserved, opened["at"], held["at"]),
+            ("armed", armed, repair["at"], applied),
+            ("observed", observed, effect["at"], recovered["started_at"]))):
+        if (type(audit["id"]) is not int or not previous < audit["id"] < 2**53 or
+                not recovery_instant(lower) <= recovery_instant(audit["ts"]) <= recovery_instant(upper) or
+                not exact(audit, dict(id=audit["id"], ts=audit["ts"], actor="owner", org_id=org, target=item,
+                                      kind="goal.correction_" + kind, result=key, detail=encoded(detail).decode()))):
+            return False
+        previous = audit["id"]
+    return (recovery_instant(effect["at"]) < recovery_instant(recovered["started_at"]) and
+            (not paired or (actions[0]["id"] < sql["actions"][4]["id"] < actions[1]["id"] and
+                            actions[2]["id"] < sql["actions"][5]["id"])))
+
+
 def paired_order_history(row, evidence, primary, site, order, sql_bytes, path):
     """Reopen the retained fixture order and bind both observer messages."""
     order_sha = sha(encoded(order))
@@ -1879,7 +1922,9 @@ def paired_order_history(row, evidence, primary, site, order, sql_bytes, path):
     before = dict(order_sha256=order_sha, amount=301, adjustments=0, action_sha256=None, repair=None, applied_at=None)
     applied = evidence["after"]["applied_at"]
     after = dict(order_sha256=order_sha, amount=302, adjustments=1, action_sha256=action, repair=repair["id"], applied_at=applied)
-    if (not exact(evidence["before"], before) or not exact(evidence["after"], after) or
+    if (not correction_history(row, evidence, evidence["receipt"], opened, held, repair, effect, applied,
+                               evidence["windows"][1]["report"]) or
+            not exact(evidence["before"], before) or not exact(evidence["after"], after) or
             not exact(evidence["reopened"], after) or
             not recovery_instant(opened["at"]) <= recovery_instant(held["at"]) <= recovery_instant(repair["at"]) <=
                 recovery_instant(applied) <= recovery_instant(effect["at"])):
@@ -2014,7 +2059,7 @@ def paired_owner_history(row, evidence, primary, composite):
     """Match the bounded Hub export to this exact signed paired preview."""
     try:
         sql = evidence["owner_sql"]
-        if (set(sql) != {"org", "intake", "reservation", "review", "actions", "learning", "fence", "head", "windows", "controls"} or
+        if (set(sql) != {"org", "intake", "reservation", "review", "actions", "learning", "fence", "head", "windows", "controls", "correction"} or
                 len(encoded(sql)) > 65536 or sql["org"] != "acme"):
             return False
         org, item, assignment, target = sql["org"], row["item_id"], row["assignment_sha256"], row["target"]
@@ -2112,10 +2157,14 @@ def paired_owner_history(row, evidence, primary, composite):
         repair_key = sha(encoded(["loki.request.repair/1", item, assignment, row["boundary_sha256"], miss["id"]]))
         repair_info = dict(record=repair["id"], reported_at=repair["at"], reference=repair["data"]["reference"], by=repair["by"])
         repair_sha = sha(encoded(["loki.request.repair-reference/1", row["boundary_sha256"], miss["id"], miss["data"]["sha256"], repair_info]))
+        applied = dict(state="applied", hold=repair["data"]["promotion"], action_sha256=effect["data"]["action_sha256"],
+                       record=effect["id"], observed_at=effect["at"])
+        correction_sha = sha(encoded(["loki.request.local-correction/1", applied["hold"], applied["action_sha256"], repair["id"]]))
         if (repair_action["result"] != repair_key or repair["by"] != "owner" or
                 not recovery_instant(repair["at"]) <= recovery_instant(repair_action["ts"]) <= recovery_instant(evidence["after"]["applied_at"]) or
-                not exact(report(repair_action["detail"]), dict(generation=1, miss_sha256=miss["data"]["sha256"],
-                    missed_at=miss["at"], reported_at=repair["at"], repair_sha256=repair_sha))):
+                repair_action["detail"] != encoded(dict(generation=1, miss_sha256=miss["data"]["sha256"],
+                    missed_at=miss["at"], reported_at=repair["at"], repair_sha256=repair_sha,
+                    correction_sha256=correction_sha)).decode()):
             return False
         # Reconstruct each receipt from the signed installation, approved agreement and original reports.
         agreement = report(sql["intake"]["owner_receipt"]["start_receipt"])["goal_expectation"]
@@ -2136,7 +2185,8 @@ def paired_owner_history(row, evidence, primary, composite):
                 if not exact(sql["head"], reservation(window_key(0), pin)):
                     return False
                 saved["restored"] = dict(record=record["id"], sha256=pin["sha256"], admitted_at=record["at"],
-                    generation=n, started_at=sample["report"]["started_at"], miss=miss["id"], repair_sha256=repair_sha)
+                    generation=n, started_at=sample["report"]["started_at"], miss=miss["id"], repair_sha256=repair_sha,
+                    correction=dict(repair=repair_info, effect=applied))
             if (reserve["result"] != key or reserve["detail"] != sha(encoded(pin)) or
                     recovery_instant(reserve["ts"]) < recovery_instant(record["at"]) or
                     admit["result"] != key or admit["detail"] != sha(encoded(saved)) or
@@ -2184,8 +2234,8 @@ def writer_owner_history(row, evidence, primary, composite):
     This local witness is checked against the signed program journals. It
     does not assert independent custody of the Hub database."""
     sql = evidence["owner_sql"]
-    if (not isinstance(sql, dict) or len(encoded(sql)) > 24 * 1024 or
-            set(sql) != {"schema", "org", "intake", "fence", "stages"} or
+    if (not isinstance(sql, dict) or len(encoded(sql)) > 32 * 1024 or
+            set(sql) != {"schema", "org", "intake", "fence", "stages", "correction"} or
             sql["schema"] != "loki.fixture.writer-owner-sql/1" or sql["org"] != "acme" or
             not isinstance(sql["stages"], list) or len(sql["stages"]) != 2):
         return False
@@ -2500,7 +2550,10 @@ def writer_rehearsal_outcome(row,evidence,composite,repos,order,ids,ship_id,grou
     reading = learn["measurement"]
     incident = reading["incident"]
     report = evidence["recovery"]["report"]
-    if (any(reading[k] != site[k] for k in ("scope","move","target","environment","goal_sha256","expectation_sha256","composite_sha256","release_sha256","installation_sha256")) or
+    if (not correction_history(row, evidence, receipt, opened, held, noted, repaired, applied_at, report) or
+            not exact(incident.get("effect"), dict(state="applied", hold=held["id"], action_sha256=action,
+                                                 record=repaired["id"], observed_at=repaired["at"])) or
+            any(reading[k] != site[k] for k in ("scope","move","target","environment","goal_sha256","expectation_sha256","composite_sha256","release_sha256","installation_sha256")) or
             reading["boundary_sha256"] != boundary or reading["record"] != recovery["record"] or reading["sha256"] != recovery["sha256"] or
             not exact(reading["prior_misses"],1) or any(not exact(reading[k],report[k]) for k in
             ("generation","samples","value","started_at","ended_at","observed_at")) or
