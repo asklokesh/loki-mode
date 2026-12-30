@@ -145,8 +145,13 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   save(workload());
   const plan = await provider.plan(req);
   yes(plan.ok && plan.changes[0].includes(image(req.commit)) && calls().length === 1 && calls()[0]![2] === "get", "planning is read only");
-  const r = await provider.deploy(req);
+  const forward: string[] = [];
+  const r = await provider.deploy({ ...req, kubernetesForward: {
+    refresh: async () => { forward.push("queue:" + calls().length); return true; },
+    current: () => { forward.push("approval:" + calls().length); return true; },
+  } });
   yes(r.ok && r.ref === req.id, r.note);
+  eq(forward, ["queue:2", "approval:2"], "reopen the queue and check authority after get, before the first patch");
   const live = current(), template = live.spec.template;
   eq(template.spec.containers.map(c => c.image), ["other:1", image(req.commit)], "only the named container changes");
   eq(template.metadata.annotations, { keep: "existing", other: "private-annotation", [marker]: req.id, [uidTag]: live.metadata.uid }, "existing annotations stay");
@@ -157,6 +162,12 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   yes(/^[a-f0-9]{64}$/.test(r.template_sha256), "an admitted template has a portable fingerprint");
   const expectedDeployment = { commit: req.commit, deploy: req.id, template_sha256: r.template_sha256 };
   const back = { ...req, commit: "b".repeat(40), id: "dep-2", expectedDeployment };
+  for (const guard of [{}, { kubernetesForward: { current: () => { throw new Error("unreadable approval"); } } }]) {
+    const start = calls().length;
+    const refused = await provider.deploy({ ...back, ...guard, kubernetesAdmitted: () => true });
+    yes(!refused.ok && refused.note.includes("before the Kubernetes write"), "a journalled deployment requires its forward guard");
+    eq(calls().slice(start).map(a => a[2]), ["get"], "missing or unreadable authority refuses a guarded replacement");
+  }
   const pinned = { ...req, template_sha256: r.template_sha256 };
   const unchanged = await provider.plan({ ...req, expectedDeployment });
   const next = await provider.plan({ ...req, id: "next", expectedDeployment });
@@ -196,7 +207,7 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   save(scaled);
   // Start a new monitor process with only the signed on-disk installation,
   // then exercise the automatic rollback boundary against the same stand-in.
-  const { placeOf, yesTo } = await import(src("ship/environments.ts"));
+  const { placeOf, yesTo, moveTo } = await import(src("ship/environments.ts"));
   const { appendShip, shipFile, standings } = await import(src("ship/ledger.ts"));
   const { OWNER_CHANGED, NONE_CONFIRMED } = await import(src("ship/journeys.ts"));
   const recorded = (fingerprint?: string, production = false) => {
@@ -253,6 +264,37 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
     "both readers observed drift and no rollback was reserved");
   yes(calls().slice(driftStart).every(a => a[2] === "get"), "the restarted monitor sent no patch after sidecar drift");
   if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") lines.push("T6_OWNERSHIP restarted_sidecar_no_patch");
+  // The stand-in records get before it replies. Withdraw one source of approval at that boundary.
+  const { safeGit } = await import(src("util/safe_git.ts"));
+  for (const loss of ["delivery", "queue", "window"]) {
+    const dir = fresh();
+    safeGit(dir, ["init", "-q"]);
+    safeGit(dir, ["-c", "user.name=T6", "-c", "user.email=t6@example.test", "commit", "--allow-empty", "-qm", "candidate " + loss]);
+    const commit = safeGit(dir, ["rev-parse", "HEAD"]).trim();
+    mkdirSync(join(dir, ".loki"), { recursive: true });
+    const spec = { name: k.name, provider: k.provider, kubernetes: k.kubernetes, environments: ["preview"] };
+    const config = join(dir, ".loki/policies.json");
+    writeFileSync(config, JSON.stringify({ production: { targets: [spec] } }));
+    save(workload());
+    const start = calls().length;
+    const result = await moveTo(placeOf(dir, env), { target: k.name, environment: "preview", commit,
+      deliveryOn: () => loss !== "delivery" || calls().length === start,
+      queueApprovalCurrent: async () => {
+        if (calls().length === start) return true;
+        if (loss === "window") writeFileSync(config, JSON.stringify({ production: { targets: [{
+          ...spec, change_windows: [{ start: "2000-01-01T00:00:00Z", end: "2000-01-02T00:00:00Z" }],
+        }] } }));
+        return loss !== "queue";
+      },
+    });
+    const reason = loss === "queue" ? "original GitHub queue result" : loss === "window" ? "policy or approval changed" : "Delivery stopped";
+    yes(!result.ok && result.refused.join(" ").includes(reason), loss + " withdrawal is reported before activation");
+    eq(calls().slice(start).map(a => a[2]), ["get"], loss + " withdrawal sends no patch or rollback");
+    eq(current(), workload(), "the prior workload did not change");
+    const rows = placeOf(dir, env).lines.filter((row: any) => row.kind === "deploy");
+    eq(rows.map((row: any) => [row.trusted, row.id === rows[0].id, row.data.end, row.data.provider_write ?? null]),
+      [[true, true, "started", null], [true, true, "withdrawn", "blocked"]], "only the signed pending reservation is closed");
+  }
   save(live);
   const withdrawn = restart(recorded(r.template_sha256), true, true);
   yes(withdrawn.rollback[0] === false && withdrawn.rollback.join(" ").includes("before the Kubernetes write"),

@@ -1502,6 +1502,32 @@ for (const command of ["go test ./...", "mvn -B test", "./gradlew test", "dotnet
     vp.checkRunFor(unsupported.res).output.summary.includes("**Checks considered**") &&
     vp.runnerCapabilities.every(({ setup }: { setup: string }) => vp.checkRunFor(unsupported.res).output.summary.includes(setup)), JSON.stringify(unsupported.res));
 }
+{
+  const t = trees({ ...BASE, "compose.yml": "services:\n  redis:\n    image: redis:7\n" }, srcOnly);
+  expect("unsupported runner control includes a recognized service",
+    vs.servicesOf(t.baseDir, null).specs.some((service: { name: string }) => service.name === "redis"), t.baseDir);
+  for (const commands of [
+    ["go test ./..."],
+    ["npx vitest run tests/calc.test.ts", "python -m pytest test_calc.py", "go test ./..."],
+  ]) {
+    const setup: string[] = [];
+    const answer = await run(t, () => done(0), {
+      issueRefs: ["o/r#2"], issueBody: commands.map(cmd => "Check: `" + cmd + "`").join("\n"),
+      checkout: () => { setup.push("checkout"); return { ...t, merge: { state: "same" } }; },
+      image: () => { setup.push("image"); return { image: "img", kind: "node" }; },
+      install: () => { setup.push("install"); return { deps: "/fixture" }; },
+      services: {
+        start: () => { setup.push("service"); return { network: null, ids: [], started: ["redis"], failed: [] }; },
+        stop: () => { setup.push("stop"); },
+      },
+    });
+    const route = vp.prRoute(answer.res);
+    expect("unsupported trusted runner stops all setup even beside supported checks", answer.res.verdict === "NOT PROVEN" &&
+      route.basis === "unsupported_runner" && route.follow_up === "check_runner" &&
+      setup.length === 0 && answer.calls.length === 0 && answer.res.checks.length === commands.length,
+      JSON.stringify({ commands, setup, result: answer.res }));
+  }
+}
 for (const [host, server, queueHost] of [
   ["github.com", "https://other.example.test", undefined],
   ["ghe.example.test", "https://github.com", undefined],

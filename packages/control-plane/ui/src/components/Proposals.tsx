@@ -123,7 +123,8 @@ const FEEDBACK_EVIDENCE: Record<string, string> = {
 const deploymentKey = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
 const hexDigest = /^[a-f0-9]{64}$/;
 const feedbackPath = (id: string) => withQuery(href.home(), { flow: "needs", proposal: id });
-const deploymentPath = (repo: string, deploy: string, env: string) => withQuery("#live/history", { repo, open: `app:${repo}|${deploy}`, at: env });
+const deploymentPath = (repo: string, deploy: string, env: string, incident?: string) =>
+  withQuery("#live/history", { repo, open: `app:${repo}|${deploy}`, at: env, incident });
 
 function FeedbackEvidence({ id, work, card, repo, incident, release, accepted, can }: { id: string; work: string | null; card: string; repo: string | null; incident: string; release: string; accepted: boolean; can: boolean }) {
   const [retained, setCurrent] = useState<{ token: string | null; hub: string; value: FeedbackEvidenceResult } | null>(null);
@@ -161,7 +162,7 @@ function FeedbackEvidence({ id, work, card, repo, incident, release, accepted, c
   };
   const origin = current?.origin;
   const sameCard = current?.proposal_id === id && current.work_id === work && current.card_sha256 === card && hexDigest.test(card);
-  const matchesOrigin = sameCard && origin?.incident === incident && origin.release === release &&
+  const matchesOrigin = sameCard && origin?.incident === incident && hexDigest.test(origin.incident) && origin.release === release &&
     typeof repo === "string" && origin.repo_key === `github.com/${repo.toLowerCase()}` && deploymentKey.test(origin.deployment) && ["preview", "staging", "production"].includes(origin.environment);
   const candidate = current?.offer;
   const observed = Date.parse(current?.observed_at ?? ""), expires = Date.parse(current?.expires_at ?? "");
@@ -183,7 +184,9 @@ function FeedbackEvidence({ id, work, card, repo, incident, release, accepted, c
     {current ? <p role="status">{mismatched ? "The observation does not match this incident and release. Reopen the original proposal."
       : expired ? "The previous observation expired. Check for a fresh report."
       : FEEDBACK_EVIDENCE[current.code] ?? "A current independent outcome could not be confirmed."}</p> : null}
-    {matchesOrigin ? <div>Original deployment <a className="lk-link lk-long" href={deploymentPath(origin.repo_key, origin.deployment, origin.environment)}>{origin.deployment}</a> in {origin.environment}</div> : null}
+    {matchesOrigin ? <div>Original deployment <code className="lk-long">{origin.deployment}</code> in {origin.environment}.{" "}
+      <a className="lk-link" href={deploymentPath(origin.repo_key, origin.deployment, origin.environment, origin.incident)}>Open original payment incident</a>
+    </div> : null}
     {hasPrior ? <p>Earlier observation boundary attached <Time at={priorAt} ago={false} />. This is historical.
       {current?.code === "attachment_needed" ? " Review the follow-up deployment and attach the current boundary before requesting fresh signed reports." : ""}</p> : null}
     {offer && !expired ? <>

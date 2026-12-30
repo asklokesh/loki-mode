@@ -1247,11 +1247,12 @@ fi
     standin: "not needed", after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] };
   const signingKey = generateKeyPairSync("ed25519");
   let dispatches = 0;
+  let beforeAccount: (() => void) | undefined, accountInterruptions = 0;
   let observedPart: { run_id: string; trace_id: string; change_id: string; started_by: string; goal_id: string } | undefined;
   // The planner and individual part receipts use offline fixture stand-ins.
   // All authority, durable goal output, completion and readback use Hub routes.
   const localGoalInject: NonNullable<Parameters<typeof createApp>[0]["localGoalInject"]> = {
-    out: () => {},
+    out: text => { if (text.startsWith("\nProgram prog-")) beforeAccount?.(); },
     read: async () => ({ lines: writerRoster ? [acceptance, peerAcceptance] : [acceptance], reading: { source: "goal", job: null, assumptions: [] }, questions: [] }),
     plan: (o) => planRound({ ...o, sessions: { run: async (q) => {
       const proposal = {
@@ -1525,6 +1526,17 @@ fi
     eq([accepted.status, accepted.body.queued], [200, true], "actual operator intake");
     const item = accepted.body.item_id as string, path = "/v1/queue/items/" + item, status = path + "/goal/status";
     let db = hub.db.$client;
+    if (!ownerSettlement && !writerRoster && !receiverCase) beforeAccount = () => {
+      const output = db.query(`select a.ts,a.actor,a.detail,q.state,q.lease_expires_at from actions a join queue_items q
+        on q.id=a.target and q.org_id=a.org_id where q.id=? and a.kind='goal.output'`).all(item) as
+        { ts: string; actor: string; detail: string; state: string; lease_expires_at: string }[];
+      eq(output.map(row => [row.actor, row.state, row.ts < row.lease_expires_at]), [["service:first@" + org, "leased", true]],
+        "the exact worker output is retained once before the engine returns and before its lease expires");
+      ok(JSON.parse(output[0]!.detail).composite_sha256, "the retained output binds a signed composite");
+      beforeAccount = undefined;
+      accountInterruptions++;
+      throw new Error("Fixture lost the engine's final account response");
+    };
     if (singleRehearsal) {
       const read = await call(operatorApp, "GET", "/v1/start-receipts/" + invocation, { tok: person });
       eq([read.status, read.body.state, read.body.item_id], [200, "accepted", item], "confirmed original measured request");
@@ -3049,6 +3061,7 @@ fi
     eq([calls.filter(c => c === "/v1/queue/lease").length, calls.filter(c => c === path + "/goal/continue").length],
       [1, 4], "one original lease, four continuations");
     eq([ownerPhase, dispatches, finishCalls], ["finished", 1, 1], "one real owner resume and worker finish");
+    if (!receiverCase) eq(accountInterruptions, 1, "worker recovery used retained output despite losing the engine response");
     eq(calls.slice(-2), [path + "/complete", status], "the lost finish reply leads to a single readback");
     eq(snapshot(), terminal, "initial reconciliation did not write");
     const row = terminal?.row as { state: string; result: string; attempts: number; lease_epoch: number };

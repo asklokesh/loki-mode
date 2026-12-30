@@ -22,7 +22,7 @@ import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { approvedSlugOnHost, ghHost } from "../util/code_host.ts";
 import { readOriginUrl } from "../util/engine_origin.ts";
 import { healthUrl, probeHealth } from "./after_deploy.ts";
-import { paymentFinding } from "./after_ship.ts";
+import { paymentFinding, paymentWatchAdmission } from "./after_ship.ts";
 import { outcomePredecessor, type OutcomePredecessor } from "./business_outcome.ts";
 import { admitReport, paymentJournalLines, readJourneyReport, type JourneyMonitor, type CustomerCheck, type CustomerSample } from "./journeys.ts";
 import { commitOf } from "./change.ts";
@@ -1099,7 +1099,8 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
               l.target === site.target && l.environment === site.environment && l.commit === site.commit && l.data.deploy === site.deploy &&
               l.data.setup === site.setup && l.data.id === c.id && l.data.confirmation === c.confirmation &&
               isDeepStrictEqual(l.data.incident_scope, incidentScope));
-            if (watched?.data.ok !== true || (watched.data.report as { sha256?: string } | undefined)?.sha256 !== report.pin.sha256) return;
+            if (watched?.data.ok !== true || !isDeepStrictEqual(watched.data.report, report.pin) ||
+                !paymentWatchAdmission(journal.lines, watched, report.pin)) return;
             ids.push(watched.id);
           }
           watches.push(ids);

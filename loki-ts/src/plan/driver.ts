@@ -73,6 +73,8 @@ export function planWait(env: NodeJS.ProcessEnv): "now" | "go" | number {
 export interface ProgramDeps {
   /** In-process only. The leased worker must confirm the original claim and grant again at every execution boundary. */
   assignmentCurrent?: (request: R.HubGoalRequest) => boolean;
+  /** Retain verified output in the assigning Hub while the same live grant is still available. */
+  retainAssignedOutput?: (request: R.HubGoalRequest) => Promise<boolean>;
   plan: (o: PlanRoundOpts) => Promise<RoundPlan>;
   /** How the goal's lines are read before the first plan (plan/planner.ts readGoal), and how deep a model wants the plan. */
   read?: (o: { repoDir: string; runDir: string; runId: string; goal: string; env?: NodeJS.ProcessEnv }) => Promise<GoalRead>;
@@ -333,8 +335,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           part.run_id || part.started_at || part.result || part.merge || ["started", "done", "lost"].includes(part.state)))))
       return refuse("the original writers may already have local effects. Reconcile their retained refs and evidence without restarting the work");
     const receiverHold = "the assigned receiver must be the one approved, clean checkout at its original commit. Only the original repository may receive work";
-    if (receiver && (!ws || named.length || (prior && rg.linkedGoalUsesPeers(prior))))
+    if (receiver && (!ws || !o.noPr || named.length || (prior && rg.linkedGoalUsesPeers(prior))))
       return refuse(receiverHold);
+    if (receiver && oldRun && prior && !prior.complete && existsSync(oldRun.path.replace(/\.json$/, ".composite")))
+      return refuse("the assigned workspace has retained sealing evidence. Review it before continuing the original assignment");
     const assignedSingle = !!linked?.assignment && !receiver && !writers;
     const singleOrigin = assignedSingle ? approvedSlugOnHost(readOriginUrl(o.repoDir), env) : null;
     // A persisted Go records consent, never a live lease. Once a check fails, this invocation cannot self-resume.
@@ -1644,7 +1648,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (draft && wanted() !== "running") return EXIT_WAIT;
     if (draft && (!reviewMatches(p.rec) || !observed || !completing))
       return hold("the reviewed customer examples need a fresh final workspace check");
-    const code = await programAccount(o, progRef, p, { stopped, assignmentCurrent, workspaceHeadHold, verifyReceipt, out: d.out, progId, completing, observed, where: landWhere });
+    const code = await programAccount(o, progRef, p, { stopped, assignmentCurrent, workspaceHeadHold, verifyReceipt,
+      retainAssignedOutput: d.retainAssignedOutput, out: d.out, progId, completing, observed, where: landWhere });
     saveLedger();
     return code;
 
@@ -1666,7 +1671,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       d.out(`loki: program ${progId} was stopped at the question; nothing was built from it. Start it again with: loki start --program ${shq(goal)}\n`);
       return EXIT_WAIT;
     }
-    const where = p ? ` The record ${relPath(o.repoDir, p.path)} is kept; run loki start to continue.` : "";
+    const where = p ? ` The record ${relPath(o.repoDir, p.path)} is kept${d.retainAssignedOutput
+      ? ". Review the original assignment in Hub." : "; run loki start to continue."}` : "";
     d.out(`loki: program ${progId} stopped: ${e instanceof Error ? e.message : String(e)}.${where}\n`); // B8: a write it could not make (or a record it could not read) stops it, resumable
     return 1;
   } finally { if (draining) await draining; releaseStop?.(); }
@@ -1761,7 +1767,7 @@ async function oracleOnFinal(repoDir: string, progRef: string, p: R.Program, env
   rg.writeProgram(p.path, p.rec);
 }
 /** E: the end-of-program account, printed and written beside the record (<record>.account.txt). */
-async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: R.Program, a: { stopped: string | null; assignmentCurrent: () => boolean; workspaceHeadHold?: () => string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; out: (s: string) => void; progId: string; completing?: boolean; sealed?: ProgramComposite; observed?: R.ProgramRecord["workspace_result"]; where?: (x: R.ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
+async function programAccount(o: { repoDir: string; noPr: boolean; goal: string; env?: NodeJS.ProcessEnv }, progRef: string, p: R.Program, a: { stopped: string | null; assignmentCurrent: () => boolean; workspaceHeadHold?: () => string | null; verifyReceipt: NonNullable<ProgramDeps["verifyReceipt"]>; retainAssignedOutput?: ProgramDeps["retainAssignedOutput"]; out: (s: string) => void; progId: string; completing?: boolean; sealed?: ProgramComposite; observed?: R.ProgramRecord["workspace_result"]; where?: (x: R.ProgramPart) => { repoDir: string; target: string } }): Promise<number> {
   const env = o.env ?? process.env;
   // The program reads complete on disk only after every pull request url was written: each push writes its url (complete still false), and complete
   // is written last, below. A crash between leaves a running program that a bare start continues; push-pr then finds the open pull requests.
@@ -1778,6 +1784,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   }
   const rec = p.rec, others = Object.entries(rec.repos ?? {});
   const writerPin = rec.hub_request?.assignment?.workspace_sha256;
+  const receiverPin = rec.hub_request?.assignment?.receiver_sha256;
   const readRef = (ref: string): string => { try { return safeGit(o.repoDir, ["rev-parse", "--verify", "-q", ref]).trim(); } catch { return ""; } };
   if (a.observed && !a.sealed) {
     // Program completion is also recorded for held work. Only the actual acceptance outcome may clear the joint gate.
@@ -1796,15 +1803,28 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     readRef(`refs/heads/${rec.base_branch}^{commit}`) === rec.label_on.base;
   const writersCurrent = writerPin ? () => rg.delegatedWritersMatch(rec) && a.assignmentCurrent() &&
     a.workspaceHeadHold?.() === null : undefined;
+  const receiverCurrent = receiverPin ? () => {
+    const approval = rec.workspace_approval, evidence = a.observed;
+    if (!o.noPr || !approval || !evidence?.proof || evidence.pull_requests !== false || evidence.held ||
+        !current() || !rg.delegatedWorkspaceMatches(rec) || !a.assignmentCurrent() || a.workspaceHeadHold?.() !== null ||
+        evidence.revision !== approval.revision || evidence.members.length !== 2) return false;
+    const [home, peer] = approval.members, [local, readOnly] = evidence.members;
+    return !!home && !!peer && !!local && !!readOnly &&
+      local.key === "." && local.id === home.repo && local.base === rec.label_on?.base && local.head === rec.label_on?.tree && !local.expanded &&
+      readOnly.key === peer.alias && readOnly.id === peer.repo && readOnly.base === peer.base_sha &&
+      readOnly.head === peer.start_sha && !readOnly.expanded;
+  } : undefined;
+  const delegatedWorkspaceCurrent = writersCurrent ?? receiverCurrent;
   const joint = a.sealed ? { file: p.path.replace(/\.json$/, ".composite/composite.json"), statement: a.sealed, lines: programCompositeLines(a.sealed) }
-    : writerPin ? a.completing && !a.stopped && expectation && a.observed && writersCurrent?.()
-      ? programStatement(o.repoDir, p, a.progId, repoAccount(o.repoDir, rec, ""), expectation, a.assignmentCurrent, a.observed, writersCurrent, env) : null
+    : delegatedWorkspaceCurrent ? a.completing && !a.stopped && expectation && a.observed && delegatedWorkspaceCurrent()
+      ? programStatement(o.repoDir, p, a.progId, repoAccount(o.repoDir, rec, ""), expectation, a.assignmentCurrent, a.observed, delegatedWorkspaceCurrent, env) : null
     : multiple ? programStatement(o.repoDir, p, a.progId, repoAccount(o.repoDir, rec, ""), expectation, a.assignmentCurrent, a.observed)
     : singleOutcome && expectation && current()
       ? programStatement(o.repoDir, p, a.progId, repoAccount(o.repoDir, rec, ""), expectation, a.assignmentCurrent, undefined, current, env) : null;
-  if ((writerPin || (assignedSingle && a.completing)) && (!joint || joint.statement.verdict !== "VERIFIED")) {
+  if ((writerPin || ((assignedSingle || receiverPin) && a.completing)) && (!joint || joint.statement.verdict !== "VERIFIED")) {
     p.rec.wanted = "held";
-    p.rec.stop_reason = assignedSingle ? "the assigned repository lacks an exact signed result. Review its retained branch and proof" :
+    p.rec.stop_reason = receiverPin ? "the assigned workspace lacks an exact signed joint result with its unchanged receiver. Review its retained branches and proof" :
+      assignedSingle ? "the assigned repository lacks an exact signed result. Review its retained branch and proof" :
       "the authorized writers do not have a complete signed joint result. Review the retained local workspace effects";
     rg.writeProgram(p.path, p.rec);
     a.out(`loki: program ${a.progId} is held: ${p.rec.stop_reason}.\n`);
@@ -1878,7 +1898,7 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     }
   }
   if (!a.assignmentCurrent()) throw new AssignmentLost();
-  if ((writersCurrent && !writersCurrent()) || (assignedSingle && a.completing && !current())) {
+  if ((writersCurrent && !writersCurrent()) || (a.completing && ((receiverCurrent && !receiverCurrent()) || (assignedSingle && !current())))) {
     rec.wanted = "held";
     rec.stop_reason = "the authorized writer refs changed before completion";
     rg.writeProgram(p.path, rec);
@@ -1886,6 +1906,14 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     return EXIT_WAIT;
   }
   if (a.completing) { Object.assign(p.rec, { complete: true, finished_at: rg.nowIso(), wanted: "stopped", stop_reason: `complete: every goal line was ${goalLines(p.rec).some((l) => l.state === "dropped") ? "proven on the final tree, or dropped with a person's agreement" : "proven on the final tree"}` }); rg.writeProgram(p.path, p.rec); } // last: after every url above
+  if (a.completing && res.rc === 0 && a.retainAssignedOutput) {
+    const request = rec.hub_request;
+    if (!request?.assignment || joint?.statement.verdict !== "VERIFIED" || !a.assignmentCurrent() ||
+        !(await a.retainAssignedOutput(request).catch(() => false))) {
+      a.out(`loki: program ${a.progId} output was not confirmed by the assigning Hub. Review the retained record before taking another action.\n`);
+      return EXIT_WAIT;
+    }
+  }
   const text = `${L.join("\n")}\n`;
   try { writeFileSync(p.path.replace(/\.json$/, ".account.txt"), text); } catch { /* printed below */ }
   a.out(`\n${text}`);

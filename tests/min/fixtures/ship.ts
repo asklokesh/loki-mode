@@ -3387,7 +3387,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     const r = await fetch(urls[stage] + "/hello");
     return [r.status, await r.text()];
   };
-  seal(dir);
+  const baselineRun = seal(dir);
   if (mode === "fixture") {
     const unchanged = ledger.readShipJournal(place(dir).recordDir);
     for (const outcome of ["withdrawn", "unreadable", "changed after read"] as const) {
@@ -3405,6 +3405,30 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     }
   }
   await toProduction(dir);
+  if (mode === "fixture") {
+    const previous = now(dir, "preview");
+    const receiptPath = join(dir, ".loki", "runs", baselineRun, "receipt.json");
+    const originalReceipt = readFileSync(receiptPath);
+    for (const failure of ["queue withdrawn", "receipt changed"] as const) {
+      let reads = 0;
+      const before = ledger.readShipJournal(place(dir).recordDir).lines.length;
+      try {
+        const r = await envs.moveTo(place(dir), { target: "web", environment: "preview", commit: base,
+          deliveryOn: () => true, queueApprovalCurrent: async () => {
+            if (++reads === 1) return true;
+            if (failure === "receipt changed") writeFileSync(receiptPath, "{}");
+            return failure !== "queue withdrawn";
+          } });
+        eq([reads, r.id, r.end], [2, null, null], "a second queue read fences the reserved schema-free rollout");
+        has(r.refused, failure === "queue withdrawn" ? "original GitHub queue result" : "approved build", failure);
+        eq(now(dir, "preview"), previous, "refusal leaves the same prior installation owner");
+        const journal = ledger.readShipJournal(place(dir).recordDir).lines.slice(before);
+        eq(journal.map(l => [l.data.end, l.data.provider_write ?? null]), [["started", null], ["withdrawn", "blocked"]],
+          "one reserved attempt is closed without a provider write");
+        yes(journal.every(l => l.trusted && l.id === journal[0]?.id), "the signed withdrawal covers only that reservation");
+      } finally { writeFileSync(receiptPath, originalReceipt); }
+    }
+  }
   if (engine) eq(await response("production"), [404, "no multiply"], "the original build lacks the requested feature");
   earned(dir, (i) => engine ? `src/earned-${i}.ts` : `docs/earned-${i}.md`);
   const bind = async () => eq((await said(() => runMergePolicyCli(["allow", kind, "--by", "Lee", "--github-app-id", String(STAND_IN_APP_ID), "--dir", dir]))).code, 0, "bind the stand-in sender");

@@ -87,6 +87,14 @@ function priorConflict(was: Current, d: Destination, expected: DeployRequest["ex
     ? null : "The Kubernetes installation changed. Reconcile it before trying again.";
 }
 
+const beforePatch = Object.freeze({ ok: false, ref: null, url: null,
+  note: "The rollout could not confirm authorization before the Kubernetes write. Nothing was changed." } as const);
+const deployImage = (r: DeployRequest) => setImage(r, false);
+/** Only a refusal from this adapter before invoking patch establishes that no write was sent. */
+export function refusedBeforePatch(provider: DeployProvider, result: DeployResult): boolean {
+  return provider === kubernetesDeploy && provider.deploy === deployImage && result === beforePatch;
+}
+
 async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResult> {
   const no = (note: string, more: Partial<DeployResult> = {}): DeployResult => ({ ok: false, ref: null, url: null, note, ...more });
   const d = destination(r);
@@ -114,6 +122,13 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
   const resource = `deployment/${d.deployment}`;
   if (rollback && r.kubernetesRollbackCurrent && (!expected?.template_sha256 || !r.kubernetesRollbackCurrent()))
     return no("The automatic rollback authorization or signed installation changed before the Kubernetes write. Nothing was changed.");
+  if (!rollback && (r.kubernetesAdmitted || r.kubernetesForward)) {
+    // ResourceVersion fences the cluster, but the local approval or window can change during get.
+    const guard = r.kubernetesForward;
+    try {
+      if (!guard || (guard.refresh && await guard.refresh() !== true) || guard.current() !== true) return beforePatch;
+    } catch { return beforePatch; }
+  }
   const set = await d.run(["patch", resource, "--type=json", "-o", "json", "-p", JSON.stringify(patch)], 60_000);
   if (set.code !== 0) return no("kubectl could not confirm the conditional update. Check the active installation before trying again.", { exit: set.code, unsure: true });
   // Compare the API server's admitted template, including its defaults. A later
@@ -159,7 +174,7 @@ export const kubernetesDeploy: DeployProvider = {
   rehearsal: false,
   guardedRollback: () => true,
   owns,
-  deploy: (r) => setImage(r, false),
+  deploy: deployImage,
   rollback: (r) => setImage(r, true),
   plan: planImage,
 };

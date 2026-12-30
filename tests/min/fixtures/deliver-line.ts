@@ -372,7 +372,7 @@ if (process.argv[4] === "--queue-recovery") {
     const path = argv.find(arg => arg.startsWith("repos/o/n/"));
     let body: object;
     if (path?.includes("/check-runs?")) body = { total_count: 1, check_runs: [
-      { name: "Loki verify", app: { id: 43 }, head_sha: revision, status: "completed", conclusion: "success" },
+      { id: 81, name: "Loki verify", app: { id: 43 }, head_sha: revision, status: "completed", conclusion: "success" },
     ] };
     else if (path === "repos/o/n/git/commits/" + revision)
       body = { sha: revision, parents: parents.map(sha => ({ sha })), tree: { sha: tree } };

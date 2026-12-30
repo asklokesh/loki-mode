@@ -294,7 +294,8 @@ export function planningCheckpoint(checkout: string, goal: string, request: HubG
     model: string | null, env = childEnv()) {
   try {
     const opened = readGoalResume(checkout, goal);
-    if (!opened || !request.assignment || request.assignment.receiver_sha256) return;
+    if (!opened || !request.assignment || (request.assignment.receiver_sha256 &&
+        process.env.LOKI_HUB_GOAL_RECEIVER === undefined)) return;
     const rec = heldWorkerPlan({ checkout, goal, provider, env: { ...env, LOKI_MODEL_OVERRIDE: model ?? undefined } }, opened.program);
     if (!rec || !isDeepStrictEqual(rec.hub_request, request) || !writerSettings(rec, provider, model) ||
         rec.complete || rec.outcome_boundary !== undefined || rec.answers.length || rec.workspace_advances?.length ||
@@ -443,8 +444,11 @@ function goalOutputSnapshot(sqlite: Database, checkout: string, details: GoalAss
       if (grant === null) return null;
       if (grant) {
         const workspace = composite.workspace, [home, peer] = grant.members;
+        const live = captureWorkspaceApproval(checkout, rec, { ...env, LOKI_KNOWLEDGE_HOME: "0" });
         if (!home || !peer || !workspace || !writerSettings(rec, accepted.provider, accepted.model) ||
             !isDeepStrictEqual(rec.workspace_approval?.members, grant.members) ||
+            !isDeepStrictEqual(live?.members, [{ ...home, start_sha: step.head }, peer]) ||
+            rec.workspace_heads?.[home.alias] !== step.head || rec.workspace_heads?.[peer.alias] !== peer.start_sha ||
             !isDeepStrictEqual(composite.goal_context.workspace_approval, rec.workspace_approval) ||
             workspace.revision !== rec.workspace_approval?.revision || workspace.pull_requests !== false ||
             !isDeepStrictEqual(workspace.proof?.essential, [home.repo]) || workspace.members.length !== 2 ||
@@ -619,6 +623,19 @@ export function retainedGoalOutputCurrent(sqlite: Database, checkout: string, de
   } catch { return false; }
 }
 
+/** A local receiver readback can only corroborate the output already
+ * recorded by the verifier. It cannot mint an output or authorize a write. */
+export function retainedReceiverBytesMatch(sqlite: Database, checkout: string, details: GoalAssignment, goal: string,
+    request: HubGoalRequest, refs: { resume_watch?: string; plan_revision?: string; hub_plan_sha256?: string }, result: string) {
+  try {
+    const { resume_watch, plan_revision, hub_plan_sha256 } = refs;
+    if (!details.receiver_sha256 || !resume_watch || !plan_revision || !hub_plan_sha256 ||
+        savedReceiver(sqlite, details.item)?.receiver_sha256 !== details.receiver_sha256) return false;
+    const current = goalOutputSnapshot(sqlite, checkout, details, goal, request, { resume_watch, plan_revision, hub_plan_sha256 });
+    return !!current && JSON.stringify(current.output) === result;
+  } catch { return false; }
+}
+
 /** The owner may review a completed local writer assignment. Recheck its
  * original grants and exact terminal evidence at every later boundary.
  * No lease, credential or execution handle is recovered here. */
@@ -692,6 +709,28 @@ function acceptedProgram(sqlite: Database, assigned: AssignedStart, request: Hub
     return !inject?.assignmentCurrent || inject.assignmentCurrent(structuredClone(input)) === true;
   };
   let output: WorkerOutput | undefined;
+  const retainOutput = async (input: HubGoalRequest, ordinary: boolean): Promise<boolean> => {
+    const consent = assigned.consent;
+    if (!consent || !current(input)) return false;
+    const refs = { resume_watch: watch, plan_revision: consent.plan_revision, hub_plan_sha256: consent.hub_plan_sha256 };
+    const result = await inspectRetainedGoalOutput(sqlite, checkout, details, goal, request, refs, inject?.verifyReceipt);
+    if (!result) return false;
+    const stored = sqlite.transaction(() => {
+      if (!current(input) || !retainedGoalOutputCurrent(sqlite, checkout, details, goal, request, refs, result) ||
+          sqlite.query("select 1 from actions where org_id=? and target=? and kind='goal.output'")
+          .get(details.org, details.item)) return false;
+      const at = new Date().toISOString();
+      const row = sqlite.query("select lease_owner,lease_expires_at,kind from queue_items where org_id=? and id=? and state='leased' and lease_epoch=?")
+        .get(details.org, details.item, details.lease_epoch) as { lease_owner: string; lease_expires_at: string | null; kind: string } | null;
+      if (!row?.lease_owner || row.kind !== (ordinary ? "goal" : "start") ||
+          (ordinary && (!row.lease_expires_at || row.lease_expires_at <= at))) return false;
+      recordAction(sqlite, { org: details.org, actor: `service:${row.lease_owner}@${details.org}`, kind: "goal.output", target: details.item,
+        ...(ordinary ? { ts: at } : {}), result: "recorded", detail: JSON.stringify(result) });
+      return true;
+    }).immediate();
+    if (stored) output = result;
+    return stored;
+  };
   let taken = false;
   const claim = () => {
     if (taken) return false;
@@ -725,10 +764,12 @@ function acceptedProgram(sqlite: Database, assigned: AssignedStart, request: Hub
         return row;
       }).immediate();
       if (!claimed) return code;
-      const before = !assigned.consent && claimed.kind === "goal" && !details.receiver_sha256 ? planningHead(checkout) : undefined;
+      const ordinary = claimed.kind === "goal";
+      const before = !assigned.consent && ordinary ? planningHead(checkout) : undefined;
       code = await startProgram({ repoDir: checkout, goal, provider, explicit: true, parallel: 1, noPr: true, signal,
         env: { ...env, LOKI_PLAN_WAIT: "go", LOKI_HUB_GOAL_REQUEST: raw },
-        inject: { ...inject, askPerson: null, assignmentCurrent: current } });
+        inject: { ...inject, askPerson: null, assignmentCurrent: current,
+          retainAssignedOutput: ordinary && assigned.consent ? input => retainOutput(input, true) : undefined } });
       if (before && code === (await import("../../../../../loki-ts/src/commands/issues_run.ts")).EXIT_WAIT) {
         // Only the original service returning from planning while still
         // authorized can leave this evidence. A restart cannot synthesize it.
@@ -742,27 +783,13 @@ function acceptedProgram(sqlite: Database, assigned: AssignedStart, request: Hub
               accepted_action: action, start_watch: watch, plan_revision: checkpoint.plan_revision, record_sha256: checkpoint.record_sha256 }) });
         }).immediate();
       }
-      if (code === 0) {
-        // An engine exit is not a finished queue item. Reopen its approved
-        // output before allowing an authenticated worker to settle the lease.
-        code = 2;
-        const consent = assigned.consent;
-        if (!consent || !current(request)) return code;
-        const refs = { resume_watch: watch, plan_revision: consent.plan_revision, hub_plan_sha256: consent.hub_plan_sha256 };
-        const result = await inspectRetainedGoalOutput(sqlite, checkout, details, goal, request, refs, inject?.verifyReceipt);
-        if (!result) return code;
-        const stored = sqlite.transaction(() => {
-          if (!current(request) || !retainedGoalOutputCurrent(sqlite, checkout, details, goal, request, refs, result) ||
-              sqlite.query("select 1 from actions where org_id=? and target=? and kind='goal.output'")
-              .get(details.org, details.item)) return false;
-          const row = sqlite.query("select lease_owner from queue_items where org_id=? and id=? and state='leased' and lease_epoch=?")
-            .get(details.org, details.item, details.lease_epoch) as { lease_owner: string } | null;
-          if (!row?.lease_owner) return false;
-          recordAction(sqlite, { org: details.org, actor: `service:${row.lease_owner}@${details.org}`, kind: "goal.output",
-            target: details.item, result: "recorded", detail: JSON.stringify(result) });
-          return true;
-        }).immediate();
-        if (stored) { output = result; code = 0; }
+      if (code === 0 && ordinary) {
+        // The ordinary in-process callback must already have recorded output.
+        // A successful engine exit supplies no separate recovery authority.
+        if (!output) code = 2;
+      } else if (code === 0) {
+        // The separate paired rehearsal retains its original post-return evidence path.
+        code = await retainOutput(request, false) ? 0 : 2;
       }
       return code;
     } finally { finish(code); }

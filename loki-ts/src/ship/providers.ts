@@ -75,6 +75,8 @@ export interface DeployRequest {
   /** Admitted template of the installation being checked by owns. */
   image_digest?: string;
   template_sha256?: string;
+  /** Reopen any queued merge after kubectl get, then check local authority synchronously at patch dispatch. */
+  kubernetesForward?: { refresh?: () => Promise<boolean>; current: () => boolean };
   kubernetesRollbackCurrent?: () => boolean;
   /** Journal the API's admission response before waiting on rollout health. */
   kubernetesAdmitted?: (evidence: { template_sha256: string; image_digest?: string }) => boolean;
@@ -146,7 +148,8 @@ export interface DatabaseProvider {
   drain?: {
     read(p: DatabasePlace, id: string): Promise<DrainEvidence | null>;
     retire(p: DatabasePlace, id: string, sql: string, accept: (fresh: DrainEvidence) => boolean, after?: { data: string; catalog: string }): Promise<boolean>;
-    reverse(p: DatabasePlace, id: string, sql: string, before: DrainEvidence, after: { data: string; catalog: string }): Promise<boolean>;
+    reverse(p: DatabasePlace, id: string, sql: string, before: DrainEvidence,
+      after: { data: string; catalog: string; legacyFence?: boolean }): Promise<boolean>;
   };
   name: string;
   rehearsal: boolean;
@@ -448,7 +451,7 @@ export const reversibleInDrain = (sql: string): boolean => !!sql.trim() &&
 /** Keep the drained schema closed after the writer lock is released. The
  * same triggers are installed on the proof copy and the live rehearsal.
  * Encode policy values as bytes because SQLite trigger bodies cannot bind parameters. */
-export function retirementFence(p: DatabasePlace) {
+export function retirementFence(p: DatabasePlace, legacy = false) {
   const d = p.target.database?.drain;
   if (!d || p.target.provider !== "rehearsal" || p.target.database?.provider !== "rehearsal" ||
       !["preview", "staging"].includes(p.environment)) return null;
@@ -458,13 +461,18 @@ export function retirementFence(p: DatabasePlace) {
     AND typeof(NEW.partition)='text' AND NEW.partition COLLATE BINARY IN (${list(d.partitions)})
     AND EXISTS (SELECT 1 FROM loki_queue_partitions WHERE partition COLLATE BINARY = NEW.partition)` : "0";
   const actions = ["insert", "update"];
-  return {
-    install: actions.map(action => `CREATE TRIGGER loki_queue_retired_${action} BEFORE ${action} ON loki_queue_jobs
-      WHEN NOT (${allowed}) BEGIN SELECT RAISE(ABORT,'Retired or unapproved queue schema or partition'); END;`).join("\n"),
-    // An older signed rehearsal may predate these triggers. The complete
-    // pre-migration catalog must still match before this reversal commits.
-    remove: actions.map(action => `DROP TRIGGER IF EXISTS loki_queue_retired_${action};`).join("\n"),
-  };
+  const install = actions.map(action => `CREATE TRIGGER loki_queue_retired_${action} BEFORE ${action} ON loki_queue_jobs
+      WHEN NOT (${allowed}) BEGIN SELECT RAISE(ABORT,'Retired or unapproved queue schema or partition'); END;`);
+  const names = actions.map(action => `loki_queue_retired_${action}`);
+  // Keep the original SQL bytes for older signed reversals only. New drops
+  // also freeze the complete sealed partition inventory through reversal.
+  if (!legacy) for (const action of ["insert", "update", "delete"]) {
+    const name = `loki_queue_inventory_retired_${action}`;
+    names.push(name);
+    install.push(`CREATE TRIGGER ${name} BEFORE ${action} ON loki_queue_partitions
+      BEGIN SELECT RAISE(ABORT,'Retired queue partition inventory is sealed'); END;`);
+  }
+  return { install: install.join("\n"), remove: names.map(name => `DROP TRIGGER IF EXISTS ${name};`).join("\n") };
 }
 
 /** Pin the live file across the copy, the final write and reversal. Copies
@@ -519,7 +527,7 @@ const rehearsalDrain: NonNullable<DatabaseProvider["drain"]> = {
     return digest(sqliteFacts(db)) === after.data && sqliteCatalog(db) === after.catalog && p.targetCurrent() === true;
   }),
   reverse: async (p, id, sql, before, after) => lockedDrain(p, id, (db, identity) => {
-    const fence = retirementFence(p);
+    const fence = retirementFence(p, after.legacyFence === true);
     if (!fence || identity !== before.file || !p.targetCurrent?.() || digest(sqliteFacts(db)) !== after.data ||
         sqliteCatalog(db) !== after.catalog || !reversibleInDrain(sql))
       return false;

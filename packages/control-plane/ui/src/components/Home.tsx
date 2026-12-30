@@ -161,6 +161,7 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
     turn: number; work: FirstWork | "unavailable" | null }>();
   const [proposalTurn, setProposalTurn] = useState(0);
   const composerHeading = useRef<HTMLHeadingElement>(null);
+  const overviewHeading = useRef<HTMLHeadingElement>(null);
   const a = needs.a;
   const noWork = total === 0 && !running.error && running.asOf === null;
   const empty = noWork && !!a && !needs.stale && !needs.error && !done.error && done.asOf === null && !!done.rows &&
@@ -177,6 +178,8 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
   const owed = a && !needs.error && !needs.stale ? a.count ?? a.total : undefined;
   const tabs = [tab("recent", "Recent"), tab("running", "In progress", counts?.running), tab("needs", "Needs you", owed), tab("merged", "Merged", counts?.merged)];
   const recent = flow === "recent" || !tabs.some((t) => t.id === flow);
+  const firstCheck = query["first-check"];
+  const showFirstCheck = recent && (firstCheck === "1" || (noWork && firstCheck !== "0"));
   const composer = query.compose === "1" || (fresh && !missing);
   const offeredRepos = [...new Set(repos.filter(name => firstRepoName.test(name)))];
   const chosen = choice?.token === token && choice.hub === hub ? choice.repo : undefined;
@@ -213,7 +216,7 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
     <div className="lk-scroll" tabIndex={0} aria-label="Home">
       <div className="lk-home" data-overview="">
         <header className="lk-head">
-          <h1>Overview</h1>
+          <h1 ref={overviewHeading} tabIndex={-1}>Overview</h1>
           <div className="lk-acts">
             {counts?.all ? <Segmented label="Overview layout" value={metrics ? "metrics" : "focus"} options={[{ value: "focus", label: "Focus" }, { value: "metrics", label: "Metrics" }]} onChange={(layout) => setQuery({ ...query, layout: layout === "focus" ? null : layout })} /> : null}
             {canStart && !fresh ? <Button kind={composer ? "quiet" : "main"} icon={composer ? "x" : "plus"} onClick={toggle} aria-expanded={composer}>{composer ? "Close" : "Create"}</Button> : null}
@@ -230,7 +233,7 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
             ) : null}
           </>
         ) : checkFailed ? <Quiet action={again}>Could not check that Loki can run.</Quiet> : null}
-        {noWork && recent ? <section data-focus="" aria-labelledby="home-first-check">
+        {showFirstCheck ? <section data-focus="" aria-labelledby="home-first-check">
           <div className="lk-notes lk-long">
             <h2 id="home-first-check">Find your first verification result</h2>
             <p>Open a repository’s Checks to review evidence for the exact pull request revision or see what is needed to run a check. Opening Checks is read-only.</p>
@@ -248,6 +251,10 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
             {firstRepo ? <Button kind="main" href={href.repo(firstRepo, "checks")}>Open repository checks</Button> :
               offeredRepos.length > 1 && !repo ? null : <Button kind="main" href={href.hub("repos")}>Browse repositories</Button>}
             {firstRepo ? <span className="lk-long">{firstRepo}</span> : null}
+            {firstCheck === "1" ? <Button kind="plain" onClick={() => {
+              overviewHeading.current?.focus();
+              setQuery({ ...query, "first-check": "0" });
+            }}>Dismiss first-check guide</Button> : null}
           </footer>
         </section> : null}
         {fresh && recent && !missing ? (

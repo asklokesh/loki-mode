@@ -3342,6 +3342,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         p.on("pageerror", (err: Error) => errors.push(err.message));
         const counts = () => empty.db.$client.query("select (select count(*) from runs) as runs, (select count(*) from events) as events").get();
         const before = counts();
+        let denyWork = true;
         // Empty Hub data and built UI, with two recorded names. Never contact a forge or a provider.
         await p.route("**/*", (route: any) => {
           const req = route.request(), { origin, pathname } = new URL(req.url());
@@ -3349,13 +3350,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           if (pathname === "/v1/workspace") return route.fulfill({ json: { repos: [], recorded: ["acme/api", "web/store"] } });
           if (pathname === "/v1/repos") return route.fulfill({ json: { repos: [], default_repo: null } });
           if (pathname === "/v1/doctor") return route.fulfill({ json: { checks: [] } });
+          if (denyWork && pathname === "/v1/work") return route.fulfill({ status: 403, json: { error: "role_cannot" } });
           if (pathname.startsWith("/v1/") && !["/v1/work", "/v1/needs", "/v1/runs"].includes(pathname))
             return route.fulfill({ status: 404, json: { error: "unavailable" } });
           return route.continue();
         });
         try {
           await p.setViewportSize({ width: 390, height: 780 });
-          await p.goto(`${E}#home`);
+          await p.goto(`${E}#home?first-check=1`);
           const choose = p.getByLabel("Repository for the first check");
           await choose.waitFor();
           const check = p.getByRole("link", { name: "Open repository checks" });
@@ -3370,6 +3372,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.keyboard.press("Enter");
           await p.getByRole("heading", { name: "web/store", exact: true }).waitFor();
           eq(new URL(p.url()).hash, "#repo/web%2Fstore/checks", "first verification handoff opens the expected read-only route");
+          await p.goto(`${E}#home?first-check=1`);
+          const dismiss = p.getByRole("button", { name: "Dismiss first-check guide" });
+          await dismiss.focus();
+          await p.keyboard.press("Enter");
+          await choose.waitFor({ state: "detached" });
+          eq(new URL(p.url()).hash, "#home?first-check=0", "dismissal preserves the Home route without the guide");
+          eq(await p.getByRole("heading", { name: "Overview", exact: true }).evaluate((el: Element) => el === document.activeElement), true, "dismissal returns keyboard focus to Overview");
+          denyWork = false;
           await p.goto(`${E}#home`);
           await p.setViewportSize({ width: 1280, height: 900 });
           const sample = p.getByText("Try the sample", { exact: true });
@@ -3985,7 +3995,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         let repo = publicRepo, incidentRepo: string | undefined;
         const original = "ship-20261221T100000Z-aaaaaa", replacement = "ship-20261222T100000Z-bbbbbb", preview = "ship-20261222T100000Z-cccccc";
         const opened = "2026-12-21T12:00:00.000Z", recovered = "2026-12-22T12:00:00.000Z";
-        const first = "a".repeat(64), second = "b".repeat(64), third = "d".repeat(64);
+        const first = "a".repeat(64), second = "b".repeat(64), third = "d".repeat(64), neighbor = "e".repeat(64);
         const entries = [original, replacement, preview].map((id, i) => ({ id, kind: "deploy", target, environment: i === 2 ? "preview" : env, commit: sha,
           at: i ? "2026-12-22T10:00:00.000Z" : "2026-12-21T10:00:00.000Z", by: "owner", trusted: true,
           data: { end: "accepted", rehearsal: false, verified: true } }));
@@ -4007,6 +4017,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
               acknowledged_at: "2026-12-21T12:05:00.000Z", escalated_at: "2026-12-21T12:03:00.000Z", overdue: false },
             { id: second, deploy_id: replacement, target, environment: env, release: sha, opened: "2026-12-22T11:00:00.000Z", team: "billing", recovered_at: recovered },
             { id: third, deploy_id: preview, target, environment: "preview", release: sha, opened: "2026-12-22T11:00:00.000Z", team: "billing" },
+            { id: neighbor, deploy_id: original, target, environment: env, release: sha, opened, team: "billing" },
           ] } });
           });
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: env })}`);
@@ -4017,6 +4028,28 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await mergedWork.waitFor();
           const workScope = new URLSearchParams((await mergedWork.getAttribute("href"))?.split("?")[1]);
           eq(workScope.get("repo"), publicRepo, "the Work handoff preserves the explicit public host");
+          const proposal = "feedback-" + "f".repeat(64), card = "4".repeat(64);
+          await p.route(/\/v1\/proposals(?:\?|$)/, route => route.fulfill({ json: new URL(route.request().url()).searchParams.has("evidence") ? {
+            code: "approval_missing", customer: "unconfirmed", proposal_id: proposal, work_id: null, card_sha256: card,
+            origin: { incident: first, release: sha, deployment: original, repo_key: publicRepo, environment: env },
+          } : {
+            proposals: [{ id: proposal, kind: "feedback", title: "Review the signed payment incident", why: "Redacted feedback", repo: "acme/payments",
+              signals: 1, customers: 1, sources: [], state: "rejected", end: null, work: null, at: opened,
+              feedback: { incident: first, release: sha, team: "billing", card_sha256: card } }],
+            repos: ["acme/payments"], can: { decide: false }, say: "One proposal", recent: [],
+          } }));
+          await p.goto(`${standIn.url}#home?${new URLSearchParams({ flow: "needs", proposal })}`);
+          await p.getByRole("button", { name: "Check original incident" }).press("Enter");
+          const originalIncident = p.getByRole("link", { name: "Open original payment incident" });
+          await originalIncident.waitFor();
+          const incidentPins = new URLSearchParams((await originalIncident.getAttribute("href"))?.split("?")[1]);
+          eq([incidentPins.get("repo"), incidentPins.get("open"), incidentPins.get("at"), incidentPins.get("incident")],
+            [publicRepo, `app:${publicRepo}|${original}`, env, first], "feedback keeps the exact incident, deployment and environment");
+          await originalIncident.press("Enter");
+          const viaFeedback = p.getByRole("region", { name: "Payment incident evidence" });
+          await viaFeedback.getByRole("link", { name: "Incident " + first, exact: true }).waitFor();
+          eq(await viaFeedback.getByRole("link", { name: "Incident " + neighbor, exact: true }).count(), 0,
+            "the proposal cannot land on another incident from the same deployment");
           await p.goto(incidentUrl(first));
           const panel = p.getByRole("region", { name: "Payment incident evidence" });
           await panel.getByText("Verified recovery time is unknown.", { exact: false }).waitFor();

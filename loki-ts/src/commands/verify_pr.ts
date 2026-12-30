@@ -1508,6 +1508,23 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       if (res.checks.length === 0) why = ignored ? `the linked issue's ${ignored.line} does not count: ${ignored.reason}` : "the linked issue defines no runnable check (Check: `cmd` or a loki-check fence)";
     }
   }
+  // Reject unsupported trusted commands before checkout or service setup.
+  // Every command must be runnable before mixed-runtime preparation begins.
+  const reported = new Map<string, { run: string; setup: string; runtime: IssueRuntime; redExit: number; booted: boolean }>();
+  if (why === null) for (const check of res.checks) {
+    const runner = issueRunner(check);
+    if ("reason" in runner) {
+      const unsupported = np(runner.reason);
+      return { ...unsupported, source: "issue", obstacle: "unsupported_runner",
+        reasons: [...unsupported.reasons, ...runnerCapabilities.map(capability => `Setup: ${capability.setup}.`)] };
+    }
+    const capability = runnerCapabilities.find(r => r.runner === runner.runner);
+    const redExit = ISSUE_RED_EXIT.get(runner.runner);
+    if (!capability || redExit === undefined)
+      return { ...np("The linked check has no supported failure status."), source: "issue", obstacle: "unsupported_runner" };
+    reported.set(check, { run: runner.boot ? runner.boot(runner.cmd) : runner.cmd,
+      setup: capability.setup, runtime: issueRuntime(runner.runner), redExit, booted: !!runner.boot });
+  }
   deps.checkpoint?.("checkout");
   const co = timed("checkout_s", () => deps.checkout(ref, meta, workDir));
   deps.checkpoint?.("setup");
@@ -1517,10 +1534,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   const ci = ciSetup(co.baseDir), setup = later.noSetup === undefined ? ci : null;
   if (later.noSetup !== undefined) res.notes.push(`CI setup not used: with it, ${later.noSetup.replace(/^a CI setup step/, "a step").replace(", so this run does not count", "")}. Those runs were thrown away and every check ran again without the setup steps`);
   const sv = servicesOf(co.baseDir, ci);
-  const issueRuntimes = new Set(why === null ? res.checks.flatMap(c => {
-    const r = issueRunner(c);
-    return "reason" in r ? [] : [issueRuntime(r.runner)];
-  }) : []);
+  const issueRuntimes = new Set([...reported.values()].map(check => check.runtime));
   const mixedRuntimes = issueRuntimes.size > 1;
   const mixedHold = (reason: string): VerifyPrResult => ({ ...np(reason), source: "issue", obstacle: "mixed_runners" });
   if (mixedRuntimes && (deps.env["LOKI_VPR_IMAGE"] || setup || sv.specs.length || sv.left_out.length))
@@ -1618,11 +1632,10 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       deps.checkpoint?.("setup");
       const got = timed("install_s", () => deps.install(side === "base" ? co.baseDir : co.headDir, side, forInstall, im.kind, im.image, scratch, co.baseDir));
       if ("blocked" in got) {
-        const setups = why === null ? [...new Set(checks.flatMap(check => {
-          const runner = issueRunner(check);
-          const capability = "reason" in runner ? undefined : runnerCapabilities.find(r => r.runner === runner.runner);
-          return capability ? [capability.setup] : [];
-        }))] : [];
+        const setups = [...new Set(checks.flatMap(check => {
+          const checked = reported.get(check);
+          return checked ? [checked.setup] : [];
+        }))];
         const held = np(`sandbox blocked: could not prepare dependencies on ${side}: ${got.blocked}`);
         return { ...held, reasons: [...held.reasons, ...setups.map(text => `Setup: ${text}.`)],
           obstacle: got.timedOut ? "timeout" : "dependencies", blocked: true };
@@ -2066,19 +2079,6 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     const gone = referencedFiles(c, co.baseDir).filter((p) => !existsSync(join(co.headDir, p)) && mine.some((f) => f === p || f.startsWith(`${p}/`)));
     if (gone.length > 0) return np(`test removed by the PR: ${gone.join(", ")}`);
   }
-  const reported = new Map<string, { cmd: string; run: string; setup: string; runtime: IssueRuntime; redExit: number }>(), booted = new Set<string>();
-  for (const c of res.checks) {
-    const rc = issueRunner(c);
-    if ("reason" in rc) {
-      const unsupported = np(rc.reason);
-      return { ...unsupported, obstacle: "unsupported_runner", reasons: [...unsupported.reasons, ...runnerCapabilities.map(r => `Setup: ${r.setup}.`)] };
-    }
-    if (rc.boot) booted.add(c);
-    const capability = runnerCapabilities.find(r => r.runner === rc.runner);
-    const redExit = ISSUE_RED_EXIT.get(rc.runner);
-    if (!capability || redExit === undefined) return { ...np("The linked check has no supported failure status."), obstacle: "unsupported_runner" };
-    reported.set(c, { cmd: rc.cmd, run: rc.boot ? rc.boot(rc.cmd) : rc.cmd, setup: capability.setup, runtime: issueRuntime(rc.runner), redExit });
-  }
   const issueFallback = (reason: string, ran?: boolean) => mixedRuntimes ? np(reason) : ownTestsPath(reason, ran);
   if (mixedRuntimes && (fenced.size || guardedNames.length || diff.some(f => !/\.(?:pyi?|[cm]?[jt]sx?)$/i.test(f) || isProofSidePath(f))))
     return mixedHold("Mixed Python and JavaScript verification requires unchanged tests and dependency setup and a code-only diff in the supported languages.");
@@ -2117,7 +2117,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   const proofs: { check: string; rows: BaseFailure[]; required: RequiredCases; observed: ReturnType<typeof compareExamples> }[] = [];
   res.issue_examples = { rows: [], truncated: false };
   for (const c of res.checks) {
-    const { run: cmd, setup, redExit } = reported.get(c)!;
+    const { run: cmd, setup, redExit, booted } = reported.get(c)!;
     const prep = prepOf(c);
     const base = timed("base_s", () => box(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => box(checkHead, cmd, { image: prep.image, deps: prep.base }));
     const explainFailure = (failure: { reason: string; blocked: boolean }, after: SandboxResult, whole = false): VerifyPrResult => {
@@ -2149,7 +2149,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       }
     }
     const observed = compareExamples(res.issue_examples, proofs.length + 1, base, head, merged.state === "same");
-    const lh = loadHit(booted.has(c), head, kept);
+    const lh = loadHit(booted, head, kept);
     if (lh.stop) return np(lh.stop);
     const red = base.status === "COMPLETED" && base.exit_code !== 0 && head.status === "COMPLETED" && head.exit_code === 0;
     const stub = red && usesNewNames(head, checkHead) ? stubRun(cmd, co.baseDir, prep.base, prep.image) : null;
@@ -2173,8 +2173,8 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   }
   const commands = (runtime?: IssueRuntime): CheckedCommand[] => proofs.filter(({ check }) => !runtime || reported.get(check)!.runtime === runtime)
     .map(({ check, required, observed }) => {
-      const { run: cmd, setup } = reported.get(check)!;
-      const startup = booted.has(check) ? (r: SandboxResult) => {
+      const { run: cmd, setup, booted } = reported.get(check)!;
+      const startup = booted ? (r: SandboxResult) => {
         const checkLoad = loadHit(true, r, kept);
         return checkLoad.stop ?? checkLoad.rec?.reason;
       } : undefined;

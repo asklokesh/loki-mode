@@ -23,6 +23,7 @@ import { changeOf, type Change } from "./change.ts";
 import { databaseProvider, migrationReady, targetCurrent } from "./database.ts";
 import type { DeployOpts } from "./deploy.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
+import { refusedBeforePatch } from "./adapters/kubernetes.ts";
 import { runsDir } from "./gate.ts";
 import { HOLD_REVIEW_UNAVAILABLE, holdsOf, holdStates, moreHolds, waitingFor, type HoldState } from "./holds.ts";
 import { actOf, alive, appendShip, isMove, newShipId, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipFile, shipRecordDir, standings, writeStatement, type Environment, type ActIds, type Now, type PaymentIncidentScope, type ReadLine, type Standing } from "./ledger.ts";
@@ -441,7 +442,7 @@ function imagePin(p: Place, target: TargetSpec, commit: string, receipt: BuildRe
 }
 
 // An unrelated recheck of the same tree must neither supersede nor authorize an image.
-async function receiptForTarget(p: Place, target: TargetSpec, commit: string, expected?: Place["phaseBuild"], incoming?: Obj) {
+async function receiptForTarget(p: Place, target: TargetSpec, commit: string, expected?: Place["phaseBuild"], incoming?: Obj, chosen?: ReceiptFile[]) {
   let hash: string | undefined;
   if (target.kubernetes?.image_signer || target.pipeline?.image_signer) {
     try {
@@ -452,7 +453,7 @@ async function receiptForTarget(p: Place, target: TargetSpec, commit: string, ex
       checkedImage(doc, target, imageSubject(p, target, commit, hash));
     } catch { return { why: "Import a valid signed image statement for this exact target and commit." }; }
   }
-  return verifiedReceipt(p.repoDir, p.recordDir, commit, undefined, expected, hash);
+  return verifiedReceipt(p.repoDir, p.recordDir, commit, chosen, expected, hash);
 }
 
 export async function imageEvidence(p: Place, target: TargetSpec, commit: string, file: string, signingHash?: string): Promise<Obj> {
@@ -781,7 +782,8 @@ export function inspectBuild(p: Place, a: Destination & { commit: string }): Pro
   return prepareBuild(p, a, inspectDeployPolicy, false);
 }
 
-async function prepareBuild(p: Place, a: Destination & { commit: string }, decide: typeof policyRefusal, judge: boolean, localRehearsal = false): Promise<Prepared> {
+async function prepareBuild(p: Place, a: Destination & { commit: string }, decide: typeof policyRefusal, judge: boolean, localRehearsal = false,
+    chosen?: ReceiptFile[]): Promise<Prepared> {
   const target = p.policy.targets.find((t) => t.name === a.target) ?? null;
   const lines = target ? linesFor(p.lines, target) : p.lines;
   const got: Prepared = { target, change: null, plan: { migrations: [], problems: [] }, receipt: null, holds: [], yes: null, refused: [], next: null };
@@ -799,7 +801,7 @@ async function prepareBuild(p: Place, a: Destination & { commit: string }, decid
   if (programExpectationAt(p, lines, a, target) === false) { no(PROGRAM_EXPECTATION_REQUIRED); return got; }
   const ordered = p.phaseBuild ?? p.expectedBuild ?? p.merged;
   const expected = ordered ?? p.deliveryBuild;
-  const receipt = await receiptForTarget(p, target, a.commit, expected);
+  const receipt = await receiptForTarget(p, target, a.commit, expected, undefined, chosen);
   if ("why" in receipt) {
     if (a.environment === "production") no(`production needs a VERIFIED build: ${receipt.why}${receipt.older ? `. Nothing seals the same commit again: make the next change with loki start, and deploy the build that it seals VERIFIED` : ""}`);
   } else got.receipt = receipt;
@@ -1065,9 +1067,11 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       stagingProofCurrent(asked.repoDir, asked.env, lines, a.target, a.commit, permit.staging, permit.observations);
   };
   if (!proofCurrent()) return refusedMove(["The staging observations do not confirm this rehearsal."]);
-  const got = await prepareBuild(asked, a, preflightPolicy, true, !!permit);
+  const verifiedFiles: ReceiptFile[] = [];
+  const got = await prepareBuild(asked, a, preflightPolicy, true, !!permit, verifiedFiles);
   if (got.refused.length || !got.target) return refusedMove(got.refused);
   const { target, receipt } = got;
+  const receiptCurrent = () => !receipt || receiptFilesCurrent(verifiedFiles);
   const merged = asked.merged;
   const writer = asked.writerArchive && writerArchivePin(asked.writerArchive);
   const writerTree = writer && safeGitSpawn(asked.repoDir, ["rev-parse", "--verify", `${a.commit}^{tree}`], { encoding: "utf8" });
@@ -1169,7 +1173,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     if (changedSince(asked, latest, a.target)) return "The deployment policy or record changed during preparation. Read the plan again before moving this build.";
     const independent = phaseRefusal({ ...asked, lines: latest }, target, a, a.commit);
     if (independent) return independent;
-    if (!imageCurrent()) return "The signed image changed before migration.";
+    if (!receiptCurrent() || !imageCurrent()) return "The signed build changed during preparation.";
     if (!proofCurrent() || (evidence && !evidence())) return "The signed customer report changed or expired before promotion.";
     if (a.deliveryOn && !a.deliveryOn()) return a.program_move ? "The workspace or its prior rollout changed during preparation. Review the signed program and current checkouts." :
       "Delivery was stopped or its target changed during preparation. Review the delivery status before proceeding.";
@@ -1182,8 +1186,6 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   });
   if (overtaken) return refusedMove([overtaken]);
   const owns = () => reserved(p, target, a.environment, id, a.commit, "deploy");
-  let verifiedFiles: ReceiptFile[] = [];
-  const migrationReceiptCurrent = () => !receipt || receiptFilesCurrent(verifiedFiles);
 
   if (got.plan.migrations.length) {
     p.tell(`trying ${got.plan.migrations.length} schema change(s) and their reversal on a copy of the data`);
@@ -1198,9 +1200,8 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
             const files: ReceiptFile[] = [];
             const current = await verifiedReceipt(p.repoDir, p.recordDir, a.commit, files,
               { commit: a.commit, run: receipt.run_id, receipt_sha256: receipt.sha256 });
-            if ("why" in current || current.sha256 !== receipt.sha256 || current.folder !== receipt.folder || !files.length)
+            if ("why" in current || current.sha256 !== receipt.sha256 || current.folder !== receipt.folder || !files.length || !receiptCurrent())
               return "The original verification receipt is unavailable before the live schema write.";
-            verifiedFiles = files;
           }
           return a.queueApprovalCurrent && !await queueCurrent() ? queueChanged : null;
         },
@@ -1212,7 +1213,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
           const phase = phaseRefusal(current, target, a, a.commit);
           if (phase) return phase;
           if (target.provider === "rehearsal" && !rehearsalReady(current, a)) return REHEARSAL_CHANGED;
-          if (!migrationReceiptCurrent() || !imageCurrent() || !proofCurrent(id) || (evidence && !evidence()))
+          if (!receiptCurrent() || !imageCurrent() || !proofCurrent(id) || (evidence && !evidence()))
             return "The approved build or customer evidence changed before the live schema write.";
           if (a.program_move ? p.serviceGate?.() === false || p.rehearsalAdmission?.() === false : a.deliveryOn?.(id) === false)
             return "Delivery authority changed before the live schema write.";
@@ -1245,7 +1246,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   } else if (!step || step.applied) {
     p.tell(`${provider.name}: putting ${a.commit.slice(0, 12)} in ${a.environment}`);
     let observationChanged = false, deliveryStopped = false, serviceStopped = false;
-    const dispatch = (): string | null => {
+    const dispatch = (decide: typeof policyRefusal = policyRefusal): string | null => {
       try {
         const unchanged = () => {
           const latest = moveJournal(p.recordDir, target.name, !!p.programExpectation || target.provider === "rehearsal" || target.provider === "kubernetes" || !!target.approvers || !!target.change_windows);
@@ -1254,7 +1255,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
         };
         if (!unchanged()) return "The deployment policy or approval changed before dispatch.";
         if (!imageCurrent()) return "The signed image changed before dispatch.";
-        const refusal = policyRefusal(p.repoDir, a, p.env);
+        const refusal = decide(p.repoDir, a, p.env);
         if (refusal) return refusal;
         // The policy subprocess can outlive another service's approval or
         // window. Recheck the entire program after it returns, before dispatch.
@@ -1265,17 +1266,20 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
           return "Delivery stopped before dispatch.";
         if (!unchanged())
           return "The deployment policy or approval changed before dispatch.";
-        if (step?.applied && (!migrationReceiptCurrent() || !imageCurrent() || !proofCurrent(id) || (evidence && !evidence())))
+        if (!receiptCurrent() || !imageCurrent() || !proofCurrent(id) || (evidence && !evidence()))
           return "The approved build or customer evidence changed before dispatch.";
+        if (target.provider === "kubernetes" && !owns()) return OWNER_CHANGED;
         return windowOpen(target) ? null : "The change window closed before dispatch.";
       } catch {
         return "The deployment policy or approval could not be verified before dispatch.";
       }
     };
-    // A migration can finish after the qualifying remote merge evidence has
-    // changed. Refuse provider dispatch, keeping existing data recovery rules.
-    const queueRefused = !!step?.applied && !!a.queueApprovalCurrent && !await queueCurrent();
-    let blocked = queueRefused ? queueChanged : target.provider === "rehearsal" ? null : dispatch();
+    // Reserve first, then reopen the qualifying remote merge for this attempt.
+    // A refusal leaves existing data recovery and any prior pipeline intact.
+    const queueRefused = !!a.queueApprovalCurrent && !await queueCurrent();
+    // Kubernetes still needs a read. Spend a one-use policy approval only at the patch boundary.
+    let blocked = queueRefused ? queueChanged : target.provider === "rehearsal" ? null :
+      dispatch(target.provider === "kubernetes" ? preflightPolicy : policyRefusal);
     const guard = target.provider === "rehearsal" ? { rehearsalGuard: () => {
       if (!owns() || !rehearsalReady(p, a) || phaseRefusal(p, target, a, a.commit)) {
         if (target.approvers || target.change_windows) blocked = REHEARSAL_CHANGED;
@@ -1289,28 +1293,51 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       if (observationChanged) return false;
       blocked = dispatch();
       return !blocked;
+    } } : target.provider === "kubernetes" ? { kubernetesForward: {
+      ...(a.queueApprovalCurrent ? { refresh: async () => {
+        if (await queueCurrent() === true) return true;
+        blocked = queueChanged;
+        return false;
+      } } : {}),
+      current: () => {
+        blocked = dispatch();
+        return !blocked;
+      },
     } } : {};
-    const attempted = !blocked;
-    if (attempted) deployed = await provider.deploy({ ...guard, image_digest: got.image_digest,
+    const allowed = !blocked;
+    if (allowed) deployed = await provider.deploy({ ...guard, image_digest: got.image_digest,
       ...(asked.writerArchive ? { writerArchive: asked.writerArchive } : {}),
       ...admissionRecord(p, target, a.environment, id, a.commit, "deploy"),
       ...(provider.owns && was?.commit ? { expectedDeployment: { ...templateOf(was), commit: was.commit, deploy: was.provider_id ?? was.deploy } } : {}),
       id: invocation, ...(pending ? { resumePipeline: true, pipelineRun } : {}), repoDir: p.repoDir, recordDir: p.recordDir, target, environment: a.environment, commit: a.commit, secrets: deploySecrets, env: p.env, ...(a.options ? { options: a.options } : {}) });
+    const noPatch = refusedBeforePatch(provider, deployed);
+    if (noPatch) blocked ??= deployed.note;
+    const attempted = allowed && !noPatch;
     // Retire only our reservation, with the original owner and pointer still intact.
     const phaseStopped = observationChanged && p.phaseBuild && target.phase_effects && a.program_move && p.rehearsalParent &&
       was?.healthy && was.state === "live";
     const reason = serviceStopped ? "program service approval or window changed before activation" :
       deliveryStopped || blocked ? "delivery stopped before activation" : "application observation changed before activation";
+    const adapterRefused = refusedBeforeWrite(provider, deployed);
+    const beforeProvider = !!blocked && (!attempted || adapterRefused) && !pending;
     if (blocked) deployed = { ok: false, ref: null, url: null, note: blocked };
-    const canWithdraw = blocked && provider.rehearsal && !a.program_move;
-    if (!step && (canWithdraw || ((deliveryStopped || phaseStopped || serviceStopped) && refusedBeforeWrite(provider, deployed))) &&
+    const canWithdraw = beforeProvider || (blocked && provider.rehearsal && !a.program_move);
+    if (!step && (canWithdraw || ((deliveryStopped || phaseStopped || serviceStopped) && adapterRefused)) &&
         withGate(`${shipFile(p.recordDir)}.gate`, () => {
-          if (blocked) {
+          if (beforeProvider) {
+            const latest = moveJournal(p.recordDir, target.name, true), own = latest?.filter(l => l.id === id);
+            const start = own?.[0];
+            if (own?.length !== 1 || !start?.trusted || start.kind !== "deploy" || start.target !== a.target ||
+                start.environment !== a.environment || start.commit !== a.commit || start.data["end"] !== "started" ||
+                start.data["pid"] !== process.pid || start.data["data"] || start.data["provider"] !== provider.name ||
+                start.data["target_sha256"] !== act.target_sha256) return false;
+          } else if (blocked) {
             const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal" || !!target.approvers || !!target.change_windows);
             if (!latest?.some(l => l.id === id && l.trusted && l.data["end"] === "started" && l.data["pid"] === process.pid)) return false;
           } else if (!owns() || !rehearsalMatches(p, a, was)) return false;
           appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null,
-            data: { ...act, rehearsal: true, provider: "rehearsal", end: "withdrawn", retained: was?.deploy ?? null, reason } });
+            data: { ...act, rehearsal: provider.rehearsal, provider: provider.name, end: "withdrawn", retained: was?.deploy ?? null,
+              reason: beforeProvider ? blocked : reason, ...(beforeProvider ? { provider_write: "blocked" } : {}) } });
           return true;
         })) return refusedMove([blocked ?? (deliveryStopped ? "Delivery stopped before the local write. The installed build did not change." :
           serviceStopped ? "A service approval or window changed before activation. Review the program." :

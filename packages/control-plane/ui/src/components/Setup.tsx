@@ -1,7 +1,7 @@
 // Setup starts with the administrator profile. Address, company sign-in and invitations can wait.
 import { useEffect, useRef, useState } from "react";
 import { authToken, base, get, HttpError, keepToken, newRequestId, sendJson } from "../api";
-import { href } from "../lib/router";
+import { href, withQuery } from "../lib/router";
 import { Button, PageHead, TextField } from "./Controls";
 import { CompanySignIn, InviteHere } from "./Org";
 import { Note } from "./Status";
@@ -134,7 +134,7 @@ export default function Setup({ door }: { door?: SetupDoor | null }) {
     onAddress={(value) => { setAddress(value); setAddressDone(false); setAddressError(false); }} onName={(value) => { setName(value); setProfileError(error => error === "unconfirmed" ? error : null); }} onEmail={(value) => { setEmail(value); setProfileError(error => error === "unconfirmed" ? error : null); }} onInvite={setInviting} fixed={fixed}
     onOpen={() => {
       if (!profile || profile.hub !== base() || profile.actor !== authToken()) { location.reload(); return; }
-      location.hash = fixed && profile.token === null ? href.settings("people") : href.home();
+      location.hash = fixed && profile.token === null ? href.settings("people") : withQuery(href.home(), { "first-check": "1" });
       if (fixed && profile.token) { keepToken(profile.token); location.reload(); }
     }}
     onSaveAddress={() => void save(async () => { await sendJson("PUT", "/v1/share", { public_url: address.trim() }); setAddressDone(true); return "The address is saved."; }, setAddressError)}

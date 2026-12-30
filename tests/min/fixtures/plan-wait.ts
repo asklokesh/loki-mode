@@ -5,7 +5,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!), LK = join(ROOT, "loki-ts/src"), CP = join(ROOT, "packages/control-plane/src");
 process.env.HOME = join(T, "home"); mkdirSync(join(T, "home", ".loki", "dashboard"), { recursive: true });
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json"); process.env.LOKI_CONTROL_ALLOW_TEMP_SOURCES = "1"; process.env.LOKI_CONTROL = "0";
@@ -40,8 +40,10 @@ const runner = (content?: string) => { const fn: any = async (_t: string, o: any
 const reprove = async (_tree: string, runDir: string) => { let rows: any[] = []; try { rows = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")).issue_acceptance || []; } catch { return null; } const lines: Record<string, unknown> = {}; rows.forEach((_r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
 const start = (R: string, goal: string, plan: any, run: any, env: NodeJS.ProcessEnv, waits?: number[], askPerson: ((text: string) => Promise<string>) | null = null,
   opts: { fresh?: boolean; noPr?: boolean; out?: (text: string) => void; assignmentCurrent?: (request: unknown) => boolean;
+    retainAssignedOutput?: (request: unknown) => Promise<boolean>;
     runCheck?: (cwd: string, cmd: string, argv?: string[]) => Promise<{exitCode: number; stdout: string; stderr: string}> } = {}) => dr.startProgram({ repoDir: R, fresh: opts.fresh, noPr: opts.noPr ?? true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
-  inject: { plan, runner: run, assignmentCurrent: opts.assignmentCurrent, sleep: (ms: number) => { waits?.push(ms); return sleep(ms); }, out: opts.out ?? (() => {}), askPerson, landDeps: async () => [], verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: opts.runCheck ?? (goal.includes("Customer examples:") ? undefined : async () => ({ exitCode: 0 })), read: async (o: any) => ({ lines: o.goal.split("\n").filter((l: string) => l.startsWith("- ")).map((l: string) => l.slice(2)), reading: { source: "goal", job: null, assumptions: [] }, questions: [] }) } });
+  inject: { plan, runner: run, assignmentCurrent: opts.assignmentCurrent, retainAssignedOutput: opts.retainAssignedOutput,
+    sleep: (ms: number) => { waits?.push(ms); return sleep(ms); }, out: opts.out ?? (() => {}), askPerson, landDeps: async () => [], verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: opts.runCheck ?? (goal.includes("Customer examples:") ? undefined : async () => ({ exitCode: 0 })), read: async (o: any) => ({ lines: o.goal.split("\n").filter((l: string) => l.startsWith("- ")).map((l: string) => l.slice(2)), reading: { source: "goal", job: null, assumptions: [] }, questions: [] }) } });
 const GOAL = "Two things\n\nAcceptance criteria:\n- one\n- two";
 const rec = (R: string, goal = GOAL) => rg.readProgram(R, goal).rec;
 const eventsOf = (R: string, goal = GOAL): { type: string; data: any }[] => ev.readEvents(join(rg.judgeDir(rg.programRecordPath(R, goal)), "events.jsonl")).filter((e: any) => /^plan\./.test(e.type));
@@ -446,12 +448,16 @@ await leg("W5writers delegated build needs both approved writer trees before a s
       : spawnSync("/bin/sh", ["-c", cmd], { cwd, env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
     return { exitCode: child.status ?? 127, stdout: child.stdout ?? "", stderr: child.stderr ?? "" };
   };
-  const setup = () => {
+  const setup = (receiver = false) => {
     const R = repo(), peer = repo();
     for (const [dir, slug] of [[R, "shop/orders"], [peer, "shop/returns"]] as const) {
       g(dir, "remote", "add", "origin", `https://${host}/${slug}.git`);
       writeFileSync(join(dir, ".gitignore"), ".loki/\n");
       g(dir, "add", ".gitignore"); g(dir, "commit", "-qm", "local runtime stays untracked");
+    }
+    if (receiver) {
+      writeFileSync(join(peer, "b.txt"), "read-only contract\n");
+      g(peer, "add", "b.txt"); g(peer, "commit", "-qm", "pinned receiver contract");
     }
     writeFileSync(join(R, "loki.yaml"), `workspaces:
   orders:
@@ -466,22 +472,25 @@ else
 fi
 `);
     g(R, "add", "loki.yaml", "joint.sh"); g(R, "commit", "-qm", "approved side-by-side assertion");
-    const members = rg.prospectiveWorkspaceWriters(R, env), pin = members && rg.workspaceWriterDigest(members);
-    ok(pin, "both writable bases are pinned");
+    const members = rg.prospectiveWorkspaceWriters(R, env), shared = members?.[1];
+    const pin = receiver && shared ? rg.receiverDigest(shared.host, shared.repo, shared.base_ref, shared.start_sha) :
+      members && rg.workspaceWriterDigest(members);
+    ok(pin && shared, "the exact paired checkouts are pinned");
     const { request: base, target, id } = assignedGoal(R);
-    const request = { ...base, assignment: { ...base.assignment, workspace_sha256: pin } };
+    const request = { ...base, assignment: { ...base.assignment, ...(receiver ? { receiver_sha256: pin } : { workspace_sha256: pin }) } };
     const built = runner();
-    const plan = planner([{ ...round(["L1", "L2"]), technical: { ...TECH,
+    const plan = planner([receiver ? round(["L1", "L2"]) : { ...round(["L1", "L2"]), technical: { ...TECH,
       interfaces: [{ name: "orders", between: [".", "returns"], contract: "both amounts are handled" }] },
       orders: [ORD("a", ["L1"]), { ...ORD("b", ["L2"]), repo: "shop/returns", depends_on: ["a"] }] }, DONE]);
     const live = (value: unknown) => JSON.stringify(value) === JSON.stringify(request);
-    const launch = (link: unknown, authority = live) => start(R, GOAL, plan, built,
-      { ...env, LOKI_HUB_GOAL_REQUEST: JSON.stringify(link) }, undefined, null, { assignmentCurrent: authority, runCheck: localCheck });
+    const launch = (link: unknown, authority = live, noPr = true, retainAssignedOutput?: (request: unknown) => Promise<boolean>) =>
+      start(R, GOAL, plan, built, { ...env, LOKI_HUB_GOAL_REQUEST: JSON.stringify(link) }, undefined, null,
+        { noPr, assignmentCurrent: authority, runCheck: localCheck, retainAssignedOutput });
     const file = rg.programRecordPath(R, GOAL).replace(/\.json$/, ".composite/composite.json");
     const revision = (r: any) => hash(JSON.stringify([r.plan, r.asks.at(-1)?.id, r.workspace_approval]));
     const decide = () => rg.recordPlanAnswer(rg.programRecordPath(R, GOAL), request.goal_sha256, revision(rec(R)), "go",
       "the owner in the Loki Hub", revision, { outcome: target }, env);
-    return { R, peer, members, request, live, id, launch, built, file, decide };
+    return { R, peer, members, request, live, id, launch, built, file, decide, peerHead: shared!.start_sha };
   };
   const good = setup();
   eq(await good.launch(good.request), ir.EXIT_WAIT, "initial owner start waits for agreement and Go");
@@ -493,7 +502,15 @@ fi
   for (const assignment of [missing, { ...good.request.assignment, workspace_sha256: hash("another grant") }])
     eq(await good.launch({ ...good.request, assignment }, () => true), 2, "replacing or removing the roster cannot inherit Go");
   eq(good.built.calls, [], "altered writer identity did not dispatch");
-  eq(await good.launch(good.request), 0, "the real local driver closes the two-writer goal");
+  let retained = 0;
+  eq(await good.launch(good.request, good.live, true, async request => {
+    const record = rec(good.R), statement = JSON.parse(readFileSync(good.file, "utf8"));
+    eq([request, record.complete, statement.verdict], [good.request, true, "VERIFIED"], "handoff receives the exact finished goal and signed result");
+    ok(statement.verification?.jwt && rg.matchesHubApproval(record, statement), "the retained seal corroborates the displayed Go");
+    retained++;
+    return true;
+  }), 0, "the real local driver closes the two-writer goal after retention");
+  eq(retained, 1, "the engine offers the sealed output once");
   eq(good.built.calls, ["a", "b"], "both reviewed repositories receive exactly one work order");
   const complete = rec(good.R), signed = JSON.parse(readFileSync(good.file, "utf8"));
   eq([complete.complete, complete.outcome_boundary, complete.answers.length, complete.publish],
@@ -523,6 +540,46 @@ fi
   eq([rec(interrupted.R).complete, existsSync(interrupted.file)], [false, false], "the partial effect cannot produce a signed result");
   eq(await interrupted.launch(interrupted.request), 2, "restart needs explicit reconciliation of partial effects");
   eq(interrupted.built.calls, ["a"], "reopening does not dispatch a duplicate");
+
+  const paired = setup(true);
+  eq(await paired.launch(paired.request, paired.live, false), 2, "receiver assignment cannot authorize publication");
+  eq(await paired.launch(paired.request), ir.EXIT_WAIT, "one writer and a read-only peer wait for the original Go");
+  eq(paired.decide(), "ok", "approve the exact writable checkout and peer reference");
+  g(paired.peer, "commit", "--allow-empty", "-qm", "same receiver tree at a different commit");
+  eq(await paired.launch(paired.request), 2, "a different peer commit cannot inherit the decision");
+  eq([paired.built.calls, existsSync(paired.file)], [[], false], "no dispatch or seal on changed scope");
+  g(paired.peer, "reset", "--hard", paired.peerHead);
+  eq(await paired.launch(paired.request), 0, "the unchanged read-only peer admits the original joint proof");
+  const receiverRecord = rec(paired.R), receiverSeal = JSON.parse(readFileSync(paired.file, "utf8"));
+  eq([paired.built.calls, receiverRecord.complete, receiverSeal.verdict, receiverSeal.workspace.pull_requests,
+    receiverSeal.goal_context.receiver_sha256, receiverSeal.steps.map((s: { name: string; origin: string }) => [s.name,s.origin])],
+    [["a"], true, "VERIFIED", false, paired.request.assignment.receiver_sha256, [[".", "shop/orders"]]],
+    "only the authorized primary receives work, with the actual enterprise origin preserved");
+  eq(receiverSeal.workspace.members.find((m: { id: string }) => m.id === "shop/returns"),
+    { id: "shop/returns", key: "returns", base: paired.peerHead, head: paired.peerHead }, "no changed or expanded receiver step");
+  const partial = setup(true);
+  eq(await partial.launch(partial.request), ir.EXIT_WAIT, "independent original plan waits for Go");
+  eq(partial.decide(), "ok", "retain the exact approval before discovering a partial result");
+  mkdirSync(dirname(partial.file), { recursive: true });
+  writeFileSync(join(dirname(partial.file), "retained"), "previous partial evidence");
+  eq(await partial.launch(partial.request), 2, "partial seal requires reconciliation before any dispatch");
+  eq([partial.built.calls, readFileSync(join(dirname(partial.file), "retained"), "utf8")], [[], "previous partial evidence"],
+    "reopening does not erase the original evidence");
+  const unconfirmed = setup(true);
+  let rejected = 0;
+  const refuseRetention = async (request: unknown) => {
+    eq([request, rec(unconfirmed.R).complete, existsSync(unconfirmed.file)], [unconfirmed.request, true, true],
+      "the withheld acknowledgement follows sealing of the same assigned work");
+    rejected++;
+    return false;
+  };
+  eq(await unconfirmed.launch(unconfirmed.request, unconfirmed.live, true, refuseRetention), ir.EXIT_WAIT, "planning does not offer output");
+  eq(rejected, 0, "there is no signed output before Go");
+  eq(unconfirmed.decide(), "ok", "approve the original assignment");
+  eq(await unconfirmed.launch(unconfirmed.request, unconfirmed.live, true, refuseRetention), ir.EXIT_WAIT,
+    "unconfirmed output retention holds instead of returning success");
+  eq([rejected, unconfirmed.built.calls, rec(unconfirmed.R).complete, existsSync(unconfirmed.file)], [1, ["a"], true, true],
+    "the unconfirmed handoff leaves the exact seal for review and makes no second attempt");
 });
 
 const BIN = join(T, "loki-stub"); writeFileSync(BIN, `#!/bin/sh\n[ "$1" = status ] && exec "${process.execPath}" "${join(LK, "cli.ts")}" "$@"\nexit 0\n`); chmodSync(BIN, 0o755);

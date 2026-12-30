@@ -275,10 +275,12 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
     // Never fall back to replacing a guarded database with an older snapshot.
     // The writer lock covers both comparisons and the entire reversal.
     const after = step.proof.after, catalog = step.proof.catalog?.after;
+    const fence = step.proof.drain_fence_sha256;
+    const legacyFence = fence === undefined || fence === digest(retirementFence(p, true));
     const ok = !!after && !!catalog && step.proof.proven && localRetirement(db, p, step.database, step.migrations) &&
-      (step.proof.drain_fence_sha256 === undefined || step.proof.drain_fence_sha256 === digest(retirementFence(p))) &&
+      (legacyFence || fence === digest(retirementFence(p))) &&
       migrationsSha(step.migrations) === step.proof.sha256 &&
-      await db.drain!.reverse(p, step.database, step.migrations[0]!.down, drain, { data: after, catalog }).catch(() => false);
+      await db.drain!.reverse(p, step.database, step.migrations[0]!.down, drain, { data: after, catalog, legacyFence }).catch(() => false);
     return ok ? { ok: true, how: "reversal", note: "The previous reader and database matched under the rehearsal write lock." }
       : { ok: false, how: "none", note: "The rehearsal file, data or reader could not be confirmed. Review before reversal." };
   }

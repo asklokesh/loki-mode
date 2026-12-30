@@ -61,7 +61,7 @@ const said = async (f: () => Promise<number>): Promise<{ code: number; out: stri
 };
 
 await leg("schema retirement requires every sealed partition and a successful previous reader on reversal", async () => {
-  const { rehearsalDatabase: db } = await import(src("ship/providers.ts"));
+  const { rehearsalDatabase: db, retirementFence, digest } = await import(src("ship/providers.ts"));
   const { applyMigrations, reverseData, drainReadiness } = await import(src("ship/migrations.ts"));
   const { productionPolicy } = await import(src("ship/targets.ts"));
   const root = join(T, "drain-" + process.pid);
@@ -189,6 +189,16 @@ await leg("schema retirement requires every sealed partition and a successful pr
   await refusedJob("insert into loki_queue_jobs values ('west',null,'leased',0)");
   await refusedJob("insert into loki_queue_jobs values ('unknown','v2','leased',0)");
   await run("insert into loki_queue_jobs values ('east','v2','delayed',4102444800)");
+  for (const sql of [
+    "delete from loki_queue_partitions where partition='east'",
+    "update loki_queue_partitions set sealed=0 where partition='east'",
+    "update loki_queue_partitions set generation=generation+1 where partition='west'",
+    "insert into loki_queue_partitions values ('north',1,'v1',1)",
+  ]) {
+    let fenced = false;
+    try { await run(sql); } catch (error) { fenced = String(error).includes("Retired queue partition inventory is sealed"); }
+    yes(fenced, "a later writer cannot change the sealed retirement inventory: " + sql);
+  }
   await refusedJob("update loki_queue_jobs set schema_version='v1', state='leased'");
   await refusedJob("update loki_queue_jobs set partition='unknown'");
   await run("update loki_queue_jobs set state='leased'");
@@ -214,10 +224,23 @@ await leg("schema retirement requires every sealed partition and a successful pr
   await run("drop trigger loki_queue_retired_update");
   yes(!(await reverseData(db, place, step)).ok, "an incomplete post-retirement catalog cannot authorize reversal");
   await run(trigger + ";");
+  const legacyFence = retirementFence(place, true);
+  yes(legacyFence, "older signed retirements retain their original trigger SQL");
+  if (!legacyFence) throw new Error("Missing historical retirement fence");
+  const legacyProof = { ...step.proof, drain_fence_sha256: digest(legacyFence) };
+  yes(!(await reverseData(db, place, { ...step, proof: legacyProof })).ok,
+    "legacy evidence cannot authorize removal of the current inventory fence");
   yes(!(await reverseData(db, place, { ...step, proof: { ...step.proof, drain_fence_sha256: "0".repeat(64) } })).ok,
     "a changed guard policy cannot reuse this reversal");
   yes((await reverseData(db, place, step)).ok, "rollback");
   eq((await db.facts(place, id)).orders, before, "previous reader data restored");
+  await run("update loki_queue_partitions set sealed=0 where partition='east'");
+  await run("update loki_queue_partitions set sealed=1 where partition='east'");
+  await run(migrations[0]!.up + ";" + legacyFence.install);
+  const legacyCatalog = await db.catalog(place, id);
+  yes((await reverseData(db, place, { ...step, proof: { ...legacyProof,
+    catalog: { ...step.proof.catalog, after: legacyCatalog } } })).ok, "older catalog and fence digest still reverse");
+  eq((await db.facts(place, id)).orders, before, "legacy reversal restores the same reader");
   if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") lines.push("DRAIN_CHECK old_reader_restored");
   await run(delayed);
   await held("the previous queue is restored and must drain again on the next retirement");
@@ -3243,7 +3266,7 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   eq(incidents().map(x => x.orders.length), [2], "repeated alerts keep one incident and two distinct references");
   const recovered = () => incidents()[0]?.recovered_at;
   yes(!recovered(), "settlement alone cannot close the incident");
-  const customer = (monitor: any, key: typeof sender, age: number) => {
+  const customer = (monitor: any, key: typeof sender, age: number, admit = false) => {
     const r = monitor.request;
     Object.assign(r, { file: pair.file + "." + r.target, setup: hash(r.target),
       checks: [{ id: "total", confirmation, values: ["order"] }] });
@@ -3251,6 +3274,8 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
     const fields = [schema, r.boundary_sha256, generation, observed_at, true, readings];
     const report = { generation, observed_at, boundary_sha256: r.boundary_sha256 };
     writeFileSync(join(HOME, r.file), JSON.stringify({ schema, ...report, readings, complete: true, signature: key.sign(fields) }), { mode: 0o600 });
+    if (admit) eq(journeys.readJourneyReport(dir, monitor, process.env, true)?.pin.sha256, hash(JSON.stringify(fields)),
+      "the independent customer report is durably admitted first");
     ledger.appendShip(ledger.shipRecordDir(dir), { id: ledger.newShipId(new Date()), kind: "journey", at: new Date().toISOString(),
       target: r.target, environment: r.environment, commit: r.commit, by: null, data: { act: "watched", id: "total",
         setup: r.setup, deploy: r.deploy, confirmation, ok: true, report: { ...report, sha256: hash(JSON.stringify(fields)) } } });
@@ -3266,6 +3291,8 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   customer(left, sender, 14); customer(right, receiver, 14);
   put([a,b], [a,b], at(23), receiver, pair.boundary_sha256, at(11)); yes(!recovered(), "both customer passes must cover the settlement");
   customer(left, sender, 9); customer(right, receiver, 9);
+  pair.read(); yes(!recovered(), "unadmitted watches cannot close the incident");
+  customer(left, sender, 9, true); customer(right, receiver, 9, true);
   pair.read(); yes(!!recovered(), "fresh customer passes and all charges settled");
   generation++;
   eq(put([a,b], [a,b], at(10))?.state, "observed_clear", "new pair advances beyond the previous receiver watermark"); pair.read();
@@ -3273,10 +3300,15 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   eq(closed.length, 1, "one signed recovery");
   const file = ledger.shipFile(root), history = readFileSync(file, "utf8");
   const records = history.trim().split("\n");
-  for (const id of [closed[0].data.watches[1][0], closed[0].data.failure]) {
+  const receiverAdmission = ledger.readShipJournal(root).lines.find(l => l.data.act === "reported" && l.data.sha256 === closed[0].data.checks[1]);
+  if (!receiverAdmission) throw new Error("The retained receiver admission is missing.");
+  for (const id of [closed[0].data.watches[1][0], closed[0].data.failure, receiverAdmission.id]) {
     writeFileSync(file, records.filter(r => JSON.parse(r).id !== id).join("\n") + "\n");
     yes(!recovered(), "removed evidence cannot sustain recovery");
   }
+  const admissionLine = records.find(r => JSON.parse(r).id === receiverAdmission.id)!;
+  writeFileSync(file, [...records.filter(r => r !== admissionLine), admissionLine].join("\n") + "\n");
+  yes(!recovered(), "a receiver admission after the recovery cannot corroborate an earlier watch");
   writeFileSync(file, history);
   const rightWatch = ledger.readShipJournal(root).lines.find(l => l.id === closed[0].data.watches[1][0]);
   if (!rightWatch) throw new Error("The retained receiver watch is missing.");

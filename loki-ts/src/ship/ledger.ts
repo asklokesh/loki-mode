@@ -255,10 +255,11 @@ export const nowOf = (l: ReadLine): Now | null => {
 };
 /** A line that says what is in an environment. An acceptance is one: the same build is there, and it is not held any more. */
 const withdrawn = (l: ReadLine): boolean => {
-  const { end, provider, rehearsal, retained, reason, phase_effects, phased, program_move, schema_write } = l.data;
+  const { end, provider, rehearsal, retained, reason, phase_effects, phased, program_move, schema_write, provider_write } = l.data;
   if (!l.trusted || l.kind !== "deploy" || end !== "withdrawn" || nowOf(l) ||
       (retained !== null && typeof retained !== "string")) return false;
   if (schema_write === "blocked" || schema_write === "aborted") return typeof provider === "string" && typeof reason === "string" && !!reason;
+  if (provider_write === "blocked") return typeof provider === "string" && typeof reason === "string" && !!reason;
   return rehearsal === true && provider === "rehearsal" && (
     (phase_effects === true && phased === true && typeof retained === "string" && typeof program_move === "string") ||
     (typeof program_move === "string" && reason === "program service approval or window changed before activation") ||

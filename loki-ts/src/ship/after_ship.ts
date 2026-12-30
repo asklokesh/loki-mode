@@ -7,7 +7,7 @@ import { safeGitSpawn } from "../util/safe_git.ts";
 import type { AfterDeployEvent, RunOutcome } from "../util/repo_record.ts";
 import { pressable, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
 import { placeOf, targetMonitor } from "./environments.ts";
-import { paymentJournalLines, readJourneyReport, type ReportPin } from "./journeys.ts";
+import { paymentJournalLines, readJourneyReport, reportAdmissionMatches, type ReportPin } from "./journeys.ts";
 import { isMove, liveBefore, nowOf, paymentDeployScope, paymentIncidentScope, readShip, readShipJournal, settled, standings, type PaymentIncidentScope, type ReadLine } from "./ledger.ts";
 
 const sha = (s: unknown): s is string => typeof s === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
@@ -175,6 +175,22 @@ export interface PaymentIncident {
  * authority is resolved separately and never taken from the journal. */
 export type { PaymentIncidentScope } from "./ledger.ts";
 
+/** Corroborate a watch with the admission of its independent customer report. */
+export function paymentWatchAdmission(lines: readonly ReadLine[], watch: ReadLine, pin: ReportPin): boolean {
+  const { target, environment, commit } = watch;
+  const { deploy } = watch.data;
+  if (!target || !environment || !commit || typeof deploy !== "string" || !watch.trusted || watch.by !== null) return false;
+  const boundary = lines.filter(row => row.kind === "journey" && row.by === null &&
+    row.data.act === "reported" && row.data.boundary_sha256 === pin.boundary_sha256);
+  const admission = boundary.at(-1);
+  return !!admission && admission.data.payment_expectation === undefined && admission.data.payment_failure === undefined &&
+    reportAdmissionMatches(admission, { target, environment, commit, deploy, rehearsal: false }, pin) &&
+    admission.data.payment_observed_through === undefined &&
+    (admission.data.incident_scope === undefined || isDeepStrictEqual(admission.data.incident_scope, watch.data.incident_scope)) &&
+    boundary.filter(row => row.data.sha256 === pin.sha256).length === 1 &&
+    lines.indexOf(admission) < lines.indexOf(watch) && Date.parse(admission.at) <= Date.parse(watch.at);
+}
+
 /** Historical incidents remain visible after recovery. A different installation
  * has its own boundary and deadline. Never infer an owner from a later policy. */
 export function paymentIncidents(recordDir: string, repoKey: string, scope?: PaymentIncidentScope): PaymentIncident[] {
@@ -240,6 +256,10 @@ export function paymentIncidents(recordDir: string, repoKey: string, scope?: Pay
             scope.receiver_boundary, scope.expected_operations_sha256, scope.expected_outcomes_sha256]) !== boundary ||
           JSON.stringify(scope) !== JSON.stringify(settled.data.payment_expectation)) continue;
       const preceding = lines.slice(0, index), current = standings(preceding), used = new Set<string>();
+      // Ordinary journey admissions can predate the enrollment tag carried by
+      // the watch. Use the precise scoped deploy and boundary, never a slug.
+      const position = journal.lines.indexOf(line);
+      const admittedHistory = journal.lines.slice(0, position);
       const shown = (["sender", "receiver"] as const).every((role, i) => {
         const target = scope[role], deployment = scope[`${role}_deploy`], serviceBoundary = scope[`${role}_boundary`];
         const installed = current.find(s => s.target === target && s.environment === row.environment);
@@ -264,6 +284,7 @@ export function paymentIncidents(recordDir: string, repoKey: string, scope?: Pay
               pass.target !== target || pass.environment !== row.environment || pass.commit !== installed.commit || pass.data.deploy !== deployment ||
               pass.data.setup !== setup || pass.data.ok !== true || pin.sha256 !== checks[i] || pin.boundary_sha256 !== serviceBoundary ||
               !Number.isSafeInteger(pin.generation) || Number(pin.generation) < 1 ||
+              !paymentWatchAdmission(admittedHistory, pass, pin as ReportPin) ||
               !(Date.parse(approved.at) <= Date.parse(pass.at) && Date.parse(String(settled.data.payment_observed_through)) <= Date.parse(String(pin.observed_at)) &&
                 Date.parse(String(pin.observed_at)) <= Date.parse(pass.at) && Date.parse(pass.at) <= Date.parse(line.at))) return false;
           const identity = JSON.stringify([pin.generation, pin.observed_at]);
