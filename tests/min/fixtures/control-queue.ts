@@ -1724,7 +1724,8 @@ fi
         return digest("hub-retry:" + digest(JSON.stringify([null, seat])));
       };
       const queue = db.query(`select id,org_id,repo,kind,ref,change_id,trace_id,request,created_at,leased_at,finished_at,
-        lease_owner,lease_epoch,attempts,state,result${committed ? ",lease_actor" : ""} from queue_items where org_id=? and id=?`).get(org, item);
+        lease_owner,lease_epoch,attempts,state,result${committed ? ",lease_actor,dedupe_key" : ""} from queue_items where org_id=? and id=?`).get(org, item) as
+        { lease_actor?: string; dedupe_key?: string } | null;
       const operator_receipt = readOwnerReservation(receiptKey([org, "ada"]));
       const owner_receipt = readOwnerReservation(receiptKey(["owner"]));
       const actions = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions where org_id=?
@@ -1737,7 +1738,19 @@ fi
         "only the original request and exact terminal decision can back rehearsal");
       eq(actions[6]?.detail, bytes, "retain the exact original worker output");
       if (!queue) throw new Error("Missing original writer queue row.");
-      return { queue, operator_receipt, owner_receipt, actions };
+      const intake = { queue, operator_receipt, owner_receipt, actions };
+      if (!committed) return intake;
+      // Retain the original paired lease and claim inputs without the credential or checkout paths.
+      if (!/^worker:[a-f0-9]{64}$/.test(queue.lease_actor ?? "") || !/^local-goal:[a-f0-9]{64}$/.test(queue.dedupe_key ?? ""))
+        throw new Error("Missing paired lease identity.");
+      const operation = digest(JSON.stringify(["loki.local-goal/1", "lease", repo, item]));
+      const key = digest(JSON.stringify([queue.lease_actor, operation]));
+      const rows = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions where
+        (kind='queue.lease_receipt' and target=?) or
+        (kind='queue.stage' and org_id=? and target=? and result='local goal claim') order by id limit 3`).all(key, org, item);
+      if (rows.length !== 2) throw new Error("Expected one paired lease receipt and claim stage.");
+      const checkout = readOwnerReservation(digest(JSON.stringify(["loki.goal.lease.checkout/1", key])));
+      return { ...intake, lease: { issued: rows[0], stage: rows[1], checkout } };
     };
     const observationAuthority = async (program: string, target: string, receipt: unknown) => {
       const { actorStore } = await import(join(CP, "server/actor.ts"));
@@ -1908,12 +1921,31 @@ fi
           [receiverView, "rehearsal", item, request, expectedOutcome, 1, environment, digest(JSON.stringify(receipt)), undefined],
           "requester sees the exact paired preview separately from a measured outcome");
         const lostAccess = async () => {
-          const restoreAccess = queueProbe(operatorApp.db.$client);
+          const reader = operatorApp.db.$client;
+          const snapshot = () => ({
+            grant: reader.query(`select id,ts,actor,org_id,kind,target,result,detail from actions
+              where org_id=? and target='ada' and kind='member.scope' and result='ok' order by id desc limit 1`).get(org),
+            limits: reader.query(`select scope,subject,set_by,set_at from member_scopes
+              where org_id=? and user_id='ada' order by scope,subject limit 3`).all(org),
+          });
+          const original = snapshot();
+          const memberships = reader.query(`select org_id,user_id,role,created_at from memberships
+            where org_id=? and user_id in ('ada','bea') order by user_id`).all(org);
+          const rights = reader.query(`select p.repo,p.org_id,p.project_id,a.id,a.actor,a.ts from project_repos p join actions a
+            on a.org_id=p.org_id and a.target=p.repo and a.kind='repo.scope_changed' and a.result='recorded'
+            where p.org_id=? and p.project_id=? and a.id=(select max(id) from actions where target=p.repo
+              and kind='repo.scope_changed' and result='recorded') order by p.repo limit 3`).all(org, project);
+          const grant = readOwnerReservation(digest(JSON.stringify(["loki.goal.receiver-grant/1", item])));
+          const restoreAccess = queueProbe(reader);
           try {
-            operatorApp.db.$client.query("delete from member_scopes where org_id=? and user_id='ada' and subject=?").run(org, peerRepo);
+            await scope([repo]);
+            const withdrawn = snapshot();
             const lost = await call(operatorApp, "GET", path, { tok: person });
-            eq([lost.status, lost.body.requests], [404, undefined], "withdrawn receiver scope hides the preview and any outcome");
-            return lost.status;
+            eq([lost.status, lost.body.code, lost.body.requests], [404, "goal_request_unavailable", undefined],
+              "withdrawn receiver scope hides the preview and any outcome");
+            return { original, withdrawn, memberships, rights, grant, intake_sha256: local.intake_sha256,
+              lookup_sha256: digest(JSON.stringify(["GET", path, org, "ada", assignment, receipt])),
+              status: lost.status, code: lost.body.code };
           } finally { restoreAccess(); }
         };
         if (!pairedObserver) {
@@ -1922,7 +1954,7 @@ fi
           await lostAccess();
         } else {
           const due = reopened.body.observation;
-          if (!due || !observerPublic || !observer || !installed) throw new Error("Missing paired preview observation boundary");
+          if (!due || !observerPublic || !observer || !observerKey || !installed) throw new Error("Missing paired preview observation boundary");
           eq([due.observation, due.next_generation, due.expectation_sha256, due.release_sha256, due.observer_sha256],
             ["pending", 1, expectedOutcome, protectedDigest, observerPublic.observer_sha256], "the paired preview awaits its own observer");
           const pins = { receipt, expectation_sha256: expectedOutcome, boundary_sha256: due.boundary_sha256 };
@@ -2112,8 +2144,36 @@ fi
           eq([kept.status, kept.body.state, (await retain()).body,
             db.query("select count(*) n from actions where org_id=? and target=? and kind='learning.rehearsal_example'").get(org, item)],
             [200, "retained", kept.body, { n: 1 }], "exact consent keeps one example after replay");
+          const windowKey = (n: number) => digest(JSON.stringify(["loki.request.observation/1", org, item, assignment, n]));
+          const originalHistory = journal(primary);
+          // Each listener reads through its own connection. Withhold one
+          // reservation on that connection, keeping both signed reports.
+          for (const generation of [1, 2]) {
+            const withhold = (connection: typeof db) => eq(connection.query(`delete from actions
+              where org_id=? and target=? and kind='goal.observation_reserved' and result=?`)
+              .run(org, item, windowKey(generation)).changes, 1, "withhold only reservation " + generation);
+            const restoreOwner = queueProbe(db);
+            try {
+              withhold(db);
+              const damaged = await plan(), staging = await plan("staging");
+              eq([damaged.status, damaged.body.receipt, damaged.body.observation, damaged.body.regression_example,
+                staging.body.ready, staging.body.approval, (await retain()).status],
+                [200, receipt, undefined, undefined, false, undefined, 409],
+                "a missing reservation cannot support owner recovery, staging or a retained example");
+            } finally { restoreOwner(); }
+            const requesterDb = operatorApp.db.$client, restoreRequester = queueProbe(requesterDb);
+            try {
+              withhold(requesterDb);
+              const damaged = await requestDetail();
+              eq([damaged?.rehearsal_delivery, damaged?.outcome_history, damaged?.rehearsal_evidence],
+                [evidence, undefined, undefined], "the requester retains installation history alone after losing a reservation");
+            } finally { restoreRequester(); }
+          }
+          eq([(await plan()).body.regression_example, (await requestDetail())?.outcome_history, journal(primary), writes],
+            [kept.body, requester?.outcome_history, originalHistory, 1], "the original reservations reopen the same recovery without another effect");
           eq(moves(), deployments, "recovery and learning never repeat any deployment");
-          const lost_receiver_404 = await lostAccess();
+          const withdrawal = await lostAccess();
+          eq((await requestDetail())?.outcome_history, requester?.outcome_history, "the original grant reopens only its own result");
           if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
             const file = process.env.LOKI_ENTERPRISE_PAIRED_EVIDENCE;
             const example_sha256 = kept.body.example_sha256, recovery = recovered?.measurement?.record;
@@ -2122,16 +2182,22 @@ fi
             const operation = digest(JSON.stringify(["loki.writer.rehearsal/1", org, item, assignment, target, environment]));
             const owner_sql = db.transaction(() => {
               const actions = db.query(`select id,ts,actor,org_id,kind,target,result,detail from actions where org_id=? and target=?
-                and kind in ('goal.rehearsal_reserved','goal.rehearsal','goal.observation','goal.observation_repair',
-                  'learning.rehearsal_example') order by id limit 7`).all(org, item) as { kind: string }[];
-              eq(actions.map(a => a.kind), ["goal.rehearsal_reserved","goal.rehearsal","goal.observation","goal.observation_repair",
-                "goal.observation","learning.rehearsal_example"], "paired receipt retains exactly the original owner decisions");
+                and kind in ('goal.rehearsal_reserved','goal.rehearsal','goal.observation_reserved','goal.observation',
+                  'goal.observation_repair','learning.rehearsal_example') order by id limit 9`).all(org, item) as { kind: string }[];
+              eq(actions.map(a => a.kind), ["goal.rehearsal_reserved","goal.rehearsal","goal.observation_reserved","goal.observation",
+                "goal.observation_repair","goal.observation_reserved","goal.observation","learning.rehearsal_example"],
+                "paired receipt retains exactly the original owner decisions");
+              if (db.query("select 1 from queue_operation_keys where digest=?").get(windowKey(3)))
+                throw new Error("Unexpected later paired observation.");
               return { org, intake: ownerIntake(program, result, true), reservation: readOwnerReservation(operation),
                 review: readOwnerReservation(digest(JSON.stringify(["loki.writer.review/1", operation]))),
                 actions, learning: readOwnerReservation(example_sha256),
                 fence: readOwnerReservation(digest(JSON.stringify(["loki.writer.protected/1", org, item, assignment]))),
-                windows: [1, 2].map(n => readOwnerReservation(digest(JSON.stringify(["loki.request.observation/1", org, item, assignment, n])))),
-                controls: { lost_receiver_404 } };
+                head: readOwnerReservation(windowKey(0)),
+                windows: [1, 2].map(n => readOwnerReservation(windowKey(n))),
+                controls: { withdrawal, signature: sign(null, Buffer.from(JSON.stringify([
+                  "loki.fixture.paired-withdrawal/1", withdrawal, due.boundary_sha256, recovery, example_sha256,
+                ])), observerKey.privateKey).toString("hex") } };
             })();
             const ids = { scope: "offline_fixture", program, item_id: item, request_ref: request, assignment_sha256: assignment,
               goal_sha256: key, expectation_sha256: expectedOutcome, receiver_sha256: receiverPin, boundary_sha256: due.boundary_sha256,
@@ -4200,6 +4266,28 @@ fi
           const evidence = retainedRow?.rehearsal_evidence as { installation_sha256?: string; incident?: Record<string, string> } | undefined;
           eq([evidence?.installation_sha256, evidence?.incident?.state, evidence?.incident?.miss_sha256, evidence?.incident?.restored_sha256],
             [due.installation_sha256, "target_restored", first.sha256, fresh.sha256], "the same installation carries the original miss and recovery");
+          // Branch only this synthetic store and journal. A later miss changes
+          // the active measurement but must preserve the original example.
+          const restoreHistory = queueProbe(db);
+          try {
+            writeFileSync(correction, "301\n");
+            const later = await measure(3, fresh.report.ended_at);
+            eq((await effect("/observation", { ...pins, report: later.report })).status, 200, "admit a later missed window");
+            const latest = (await plan("staging")).body;
+            eq([latest.observation?.observation, latest.observation?.measurement?.sha256, latest.regression_example],
+              ["missed", later.sha256, kept], "a prior example cannot change the new missed reading");
+            eq(db.query(`update actions set detail=? where id=(select max(id) from actions where org_id=? and target=?
+              and kind='goal.observation_reserved' and result=?)`).run(digest("different recovery"), org, item, keyFor(2)).changes,
+              1, "alter only the historical recovery reservation");
+            const damaged = (await plan("staging")).body;
+            eq([damaged.observation?.observation, damaged.regression_example, (await effect(pathForExample, consent)).status],
+              ["missed", undefined, 409], "older unconfirmed recovery cannot supply an example for a later measurement");
+          } finally {
+            restoreHistory();
+            writeFileSync(stageJournal, journalBytes);
+            writeFileSync(correction, "302\n");
+          }
+          eq((await plan("staging")).body.regression_example, kept, "the isolated history control restores the original example");
           ten.revokeToken(hub.db, { ref: enrollment.id, orgId: org });
           const deniedWorker = await call(hub, "GET", path, { tok: worker });
           eq([deniedWorker.status, deniedWorker.body.goal_assignment_progress], [401, undefined], "retired credential cannot read the owner receipt");

@@ -218,11 +218,12 @@ function writerObservation(now: number) {
   const incident = { state: "open", miss: first.measurement.record, miss_sha256: first.measurement.sha256,
     opened_at: first.measurement.timing.admitted_at, origin: point(first.measurement) };
   const repair = { reference: "fix-42", by: "owner", reported_at: when(-100), record: record(-100, "333333") };
-  const missed = { ...pending, observation: { ...observation, observation: "missed", next_generation: 2, measurement: { ...first.measurement, incident } } };
+  const request_history = { state: "confirmed" as const };
+  const missed = { ...pending, observation: { ...observation, request_history, observation: "missed", next_generation: 2, measurement: { ...first.measurement, incident } } };
   const waiting = { ...missed, observation: { ...missed.observation, measurement: { ...first.measurement,
     incident: { ...incident, state: "awaiting_observation", repair } } } };
   const restored = { ...point(second.measurement), started_at: second.measurement.started_at };
-  const recovered = { ...pending, observation: { ...observation, next_generation: 3, observation: "met",
+  const recovered = { ...pending, observation: { ...observation, request_history, next_generation: 3, observation: "met",
     measurement: { ...second.measurement, incident: { ...incident, state: "target_restored", repair, restored_by: restored.record, restored },
       timing: { ...second.measurement.timing, first_met_at: restored.admitted_at, first_restored_at: restored.admitted_at } } } };
   return { assigned, agreement, pending, missed, waiting, recovered, first: first.report, second: second.report };
@@ -611,14 +612,15 @@ await leg("G8paired only the approved primary can rehearse beside the original r
   ok(!gp.matchesRehearsal({ ...staged, observation }, scope, "staging"), "an unobserved agreement cannot borrow another request's measurement");
 });
 
-await leg("G8paired-observation signed paired rehearsal evidence keeps the receiver and original receipt pinned", () => {
+await leg("G8paired-observation signed paired rehearsal evidence keeps the receiver and original receipt pinned", async () => {
+  const { localEvidence } = await import(join(UI, "src/components/Learning.tsx"));
   const { goal, scope, staged } = pairedRehearsalFixture(NOW, true);
   const watches = writerObservation(NOW);
   hasNot(one(goal, { assignmentOwner: true }), "Local rehearsal leaves the business outcome unmeasured.");
   const missed = { ...staged, observation: { ...watches.missed.observation, request_history: { state: "confirmed" as const } } };
   const waiting = { ...staged, observation: { ...watches.waiting.observation, request_history: { state: "confirmed" as const } } };
   const recovered = { ...staged, observation: { ...watches.recovered.observation, request_history: { state: "confirmed" as const } } };
-  const read = (plan: O) => learning.localEvidence(plan, scope.repo, scope.program, staged.target, "staging", NOW);
+  const read = (plan: Parameters<typeof localEvidence>[0]) => localEvidence(plan, scope.repo, scope.program, staged.target, "staging", NOW);
   for (const plan of [missed, waiting, recovered])
     ok(gp.matchesRehearsal(plan, scope, "staging") && gp.currentObservation(plan, scope.agreement, NOW), "exact opted-in stage can reopen the signed report projection");
   ok(read(missed)?.state === "missed" && !read(missed)?.recovered, "a signed miss remains visible");
@@ -631,7 +633,23 @@ await leg("G8paired-observation signed paired rehearsal evidence keeps the recei
     { ...recovered, observation: { ...recovered.observation, release_sha256: "e".repeat(64) } },
     { ...recovered, observation: { ...recovered.observation, request_history: undefined } },
     { ...recovered, observation: { ...recovered.observation, request_history: { state: "unavailable" } } },
-  ]) ok(!read(plan), "Learning never mixes receipt, worker, receiver or outcome evidence");
+  ]) ok(!read(plan as Parameters<typeof localEvidence>[0]), "Learning never mixes receipt, worker, receiver or outcome evidence");
+});
+
+await leg("G8learning requires original request confirmation for every observed rehearsal scope", async () => {
+  const { localEvidence } = await import(join(UI, "src/components/Learning.tsx"));
+  const { recovered, missed } = writerObservation(NOW);
+  const single = singleRehearsalFixture(NOW), paired = pairedRehearsalFixture(NOW, true);
+  for (const plan of [recovered, single.staged, paired.staged]) {
+    const read = (observation: O) => localEvidence(
+      { ...plan, observation } as Parameters<typeof localEvidence>[0], "acme/payments", plan.program, plan.target, "staging", NOW);
+    ok(read(recovered.observation)?.recovered, "confirmed signed recovery can be reopened");
+    ok(read(missed.observation)?.state === "missed", "a corroborated newer miss can be reopened independently");
+    for (const request_history of [undefined, { state: "unavailable" }, { state: "awaiting_window" },
+      { state: "pending", kind: "window", review_sha256: "5".repeat(64) }, { state: "confirmed", kind: "window" }]) {
+      ok(!read({ ...recovered.observation, request_history }), "a local report cannot stand in for confirmed request history");
+    }
+  }
 });
 
 await leg("G8rehearsal only the current owner sees controls for the exact two terminal writers", () => {
@@ -2161,7 +2179,8 @@ try {
       } finally { writerRole = undefined; programs = []; rehearsalRead = undefined; await close(); }
     });
     await leg("G18single a one-repository owner can review and reopen local stage evidence without sending an effect", async () => {
-      const { goal, preview, staged } = singleRehearsalFixture(Date.now());
+      const now = Date.now(), { goal, preview, staged } = singleRehearsalFixture(now);
+      const { recovered } = writerObservation(now);
       const route = "goal/" + idOf(goal) + "?repo=acme%2Fpayments";
       const start = posts.length;
       writerRole = "owner"; programs = [goal]; rehearsalRead = query => {
@@ -2201,6 +2220,23 @@ try {
         await page.getByRole("button", { name: "Review staging" }).press("Enter");
         const link = page.getByRole("link", { name: "Open this evidence in Learning" });
         await link.waitFor();
+        const evidence = page.getByRole("region", { name: "Independent observation" });
+        await evidence.getByText("Waiting for the first signed window.", { exact: true }).waitFor();
+        let stage: O = { ...staged, observation: { ...recovered.observation, request_history: undefined } };
+        rehearsalRead = query => query.get("environment") === "staging" ? stage :
+          { ...preview, ready: false, approval: undefined, receipt: previewReceipt };
+        const refresh = page.getByRole("button", { name: "Refresh evidence" });
+        await refresh.press("Enter");
+        await evidence.getByText("Local window recorded. Request evidence is unconfirmed.", { exact: true }).waitFor();
+        eq(await evidence.getByText("Independent observation confirmed local recovery", { exact: true }).count(), 0, "single recovery needs original request confirmation");
+        eq(await link.count(), 0, "the unconfirmed single window offers no Learning link");
+        stage = { ...staged, observation: recovered.observation };
+        await refresh.press("Enter");
+        await evidence.getByText("Independent observation confirmed local recovery", { exact: true }).waitFor();
+        rehearsalRead = query => query.get("environment") === "staging" ? staged :
+          { ...preview, ready: false, approval: undefined, receipt: previewReceipt };
+        await refresh.press("Enter");
+        await evidence.getByText("Waiting for the first signed window.", { exact: true }).waitFor();
         const href = await link.getAttribute("href");
         ok(href?.includes("learn-stage=staging") && href.includes("scope_kind=single_repository") &&
           href.includes("single_sha256=" + staged.single_sha256) && href.includes("learn-assignment=" + staged.receipt.assignment_sha256),
@@ -2387,6 +2423,13 @@ try {
           const shown = await evidence.innerText();
           has(shown, "order_errors");
           for (const hidden of [first.signature, "private-transport-detail", "Production delivered"]) hasNot(shown, hidden);
+          stage = { ...recovered, observation: { ...recovered.observation, request_history: { state: "pending", kind: "window", review_sha256: "5".repeat(64) } } };
+          await refresh();
+          await text("Local window recorded. Request evidence is unconfirmed.");
+          await button("Update request history").waitFor();
+          eq(await evidence.getByText("Independent observation confirmed local recovery", { exact: true }).count(), 0, "workspace recovery stays held until linked to the request");
+          eq(await submit.count(), 0, "linking the existing window is separate from importing another report");
+          eq(posts.length, start + 3, "reviewing unlinked evidence repeats no action");
           eq(errors, [], "no client exceptions during signed report review");
         } finally { await close(); }
         writerRole = "operator";

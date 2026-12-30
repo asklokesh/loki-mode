@@ -79,9 +79,9 @@ export function localEvidence(p: GoalRehearsalPlan, repo: string, program: strin
       (single ? w.scope_kind !== p.scope_kind || w.single_sha256 !== p.single_sha256 :
         w.scope_kind !== undefined || w.single_sha256 !== undefined || ![r.workspace_sha256, r.heads_sha256].every(learningDigest)) ||
       !o || o.release_sha256 !== r.protected_sha256 ||
-      (paired && (o.measurement !== undefined
+      (o.measurement !== undefined
         ? o.request_history?.state !== "confirmed" || Object.keys(o.request_history).length !== 1
-        : o.request_history !== undefined)) ||
+        : o.request_history !== undefined) ||
       ![o.goal_sha256, o.expectation_sha256, o.boundary_sha256, o.observer_sha256, o.release_sha256, o.installation_sha256].every(learningDigest) ||
       o.goal_sha256.slice(0, 16) !== program ||
       !(evidenceTime(o.deployed_at) <= now)) return;

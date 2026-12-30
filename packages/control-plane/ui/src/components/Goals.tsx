@@ -1490,11 +1490,12 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
     <p>These signed windows measure this local rehearsal.</p>
     {enabled && !reload && shared ? <LocalLearningLink repo={writer.repo} plan={plan} /> : null}
     <p role="status"><strong>{history.state === "awaiting_window" ? "A later report is incomplete. The values below are historical." :
-      scope.scope_kind === "paired_receiver" && m && !shared ? "Local window recorded. Request evidence is unconfirmed." : outcome.observation === "stale" ? "Last observation expired." : outcome.observation === "pending" ? "Waiting for the first signed window."
+      m && !shared ? "Local window recorded. Request evidence is unconfirmed." : outcome.observation === "stale" ? "Last observation expired." : outcome.observation === "pending" ? "Waiting for the first signed window."
       : outcome.observation === "missed" ? "The last window missed the target." : "The last window met the local target."}</strong>
       {m ? <> {agreement.metric} measured {outcomeNumber(m.value)} across {m.samples.toLocaleString()} samples. Window ended {timeOfOutcome(m.ended_at)}.</> : null}</p>
     <FactList items={[
-      ...(v.promotion_hold || outcome.observation === "stale" ? [["Local promotion", outcome.observation === "stale" ? "Held for a fresh observation"
+      ...(v.promotion_hold || outcome.observation === "stale" ? [["Local promotion", !shared ? "Held for request evidence confirmation"
+        : outcome.observation === "stale" ? "Held for a fresh observation"
         : v.promotion_hold === "missed" ? "Held for a missed target" : "Held for the first observation"]] as [string, string][] : []),
       ["Agreed target", agreement.metric + (agreement.direction === "increase" ? " at least " : " at most ") + outcomeNumber(agreement.target)],
       ["Required window", windowOfOutcome(agreement.window_seconds)],
@@ -1502,7 +1503,7 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       ["Next report", v.next_generation.toString()],
       ["Observation boundary", <span className="lk-line lk-long"><code>{v.boundary_sha256}</code><CopyButton small text={v.boundary_sha256} what="observation boundary" /></span>],
     ]} />
-    {history.state !== "awaiting_window" && (scope.scope_kind !== "paired_receiver" || shared) ? <RehearsalRecoverySummary outcome={outcome} canAct={enabled && !reload && shared} /> : null}
+    {shared ? <RehearsalRecoverySummary outcome={outcome} canAct={enabled && !reload} /> : null}
     {history.state === "awaiting_window" ? <Note tone="warn">The next window was reserved but never recorded. Import the same signed report to finish. Prior results cannot authorize promotion.</Note>
       : history.state === "unavailable" ? <Note tone="warn">Request history is unavailable. Refresh evidence before continuing.</Note>
       : history.state === "pending" ? <>

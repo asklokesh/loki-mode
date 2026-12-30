@@ -881,6 +881,20 @@ function observationTime(row: ObservationEvent, admitted: string) {
     new Date(row.ts).toISOString() === row.ts && row.ts >= admitted && Date.parse(row.ts) <= Date.now();
 }
 
+// A crash before the journal append can leave an earlier reservation for
+// another record of the same generation. Only the last reservation can win.
+function observationReservation(sqlite: Database, org: string, item: string, key: string) {
+  const row = sqlite.query(`select id,ts,actor,result,detail,kind from actions where org_id=? and target=? and result=?
+    and kind='goal.observation_reserved' order by id desc limit 1`).get(org, item, key) as ObservationEvent | null;
+  if (row && !sqlite.query(`select 1 from actions where org_id=? and target=? and result=?
+    and kind='goal.observation_reserved' and detail=? and id<>? limit 1`).get(org, item, key, row.detail, row.id)) return row;
+}
+function confirmedReservation(sqlite: Database, org: string, item: string, pin: ObservationPin, event: ObservationEvent) {
+  const reserved = observationReservation(sqlite, org, item, event.result);
+  if (reserved && reserved.id < event.id && reserved.detail === historyHash(pin) &&
+      observationTime(reserved, pin.admitted_at) && reserved.ts <= event.ts) return reserved;
+}
+
 function unappendedWindow(sqlite: Database, org: string, item: string, assignment: string,
     generation: number, boundary: string) {
   const head = retainedText(sqlite, observationKey(org, item, assignment, 0));
@@ -945,6 +959,7 @@ function retainRequestObservation(sqlite: Database, row: RequestObservation, mea
     if (!current()) return false;
     const latest = latestObservation(sqlite, org, item);
     const existing = retainedText(sqlite, key), logged = observationEvents(sqlite, org, item, key);
+    if (logged[0] && !confirmedReservation(sqlite, org, item, pin, logged[0])) return false;
     if (retainedText(sqlite, observationKey(org, item, assignment_sha256, 0)) !== JSON.stringify(pin)) {
       const next = !save && unappendedWindow(sqlite, org, item, assignment_sha256, pin.generation + 1, pin.boundary_sha256);
       const prior = logged[0];
@@ -966,7 +981,7 @@ function retainRequestObservation(sqlite: Database, row: RequestObservation, mea
     sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?)").run(key, text);
     const id = recordAction(sqlite, { org, kind: "goal.observation", target: item, result: key, detail: historyHash(row) });
     const [saved, extra] = observationEvents(sqlite, org, item, key);
-    if (extra || saved?.id !== id || saved.id <= latest.id || !observationTime(saved, admitted_at) ||
+    if (extra || saved?.id !== id || confirmedReservation(sqlite, org, item, pin, saved)?.id !== latest.id || !observationTime(saved, admitted_at) ||
         saved.detail !== historyHash(row) || retainedText(sqlite, key) !== text || latestObservation(sqlite, org, item)?.id !== id)
       throw new Error("The signed observation was not retained.");
     return true;
@@ -1019,6 +1034,25 @@ function retainRequestRepair(sqlite: Database, org: string, item: string, assign
   return save ? inspect.immediate() : inspect();
 }
 
+function reopenedObservation(sqlite: Database, context: Pick<RequestObservation, "org" | "item" | "operation" |
+    "assignment_sha256" | "result_sha256" | "boundary" | "receipt" | "move_sha256">, generation: number) {
+  const { org, item, assignment_sha256, boundary } = context;
+  const key = observationKey(org, item, assignment_sha256, generation);
+  const [event, duplicate] = observationEvents(sqlite, org, item, key);
+  const raw = retainedText(sqlite, key);
+  if (!event || duplicate || !raw || repeatedName(raw) !== null) return;
+  const snapshot = JSON.parse(raw) as RequestObservation;
+  if (historyHash(snapshot) !== event.detail || !observationTime(event, snapshot.admitted_at) ||
+      snapshot.org !== org || snapshot.item !== item || snapshot.operation !== context.operation ||
+      snapshot.assignment_sha256 !== assignment_sha256 || snapshot.result_sha256 !== context.result_sha256 ||
+      snapshot.move_sha256 !== context.move_sha256 || !shipId(snapshot.record) ||
+      !isDeepStrictEqual(snapshot.boundary, boundary) || !isDeepStrictEqual(snapshot.receipt, context.receipt)) return;
+  const sample = historicalRehearsalWindow(boundary, boundary.expectation, snapshot.report, snapshot.admitted_at);
+  const reserved = confirmedReservation(sqlite, org, item, { generation, boundary_sha256: boundary.boundary_sha256,
+    sha256: sample.evidence_sha256, record: snapshot.record, admitted_at: snapshot.admitted_at }, event);
+  if (reserved && sample.generation === generation) return { sample, event, snapshot, reserved };
+}
+
 function requestIncident(sqlite: Database, row: RequestObservation, state: "missed" | "met", generation: number) {
   const { org, item, assignment_sha256: assignment, boundary, restored } = row;
   const miss = state === "missed" ? row.record : restored?.miss;
@@ -1031,17 +1065,7 @@ function requestIncident(sqlite: Database, row: RequestObservation, state: "miss
       new Date(reported_at).toISOString() !== reported_at || missed_at > reported_at) return;
   function reopen(n: number) {
     if (!Number.isSafeInteger(n) || n < 1 || n > generation) return;
-    const key = observationKey(org, item, assignment, n);
-    const [event, duplicate] = observationEvents(sqlite, org, item, key);
-    const raw = retainedText(sqlite, key);
-    if (!event || duplicate || !raw || repeatedName(raw) !== null) return;
-    const snapshot = JSON.parse(raw) as RequestObservation;
-    if (historyHash(snapshot) !== event.detail || !observationTime(event, snapshot.admitted_at) ||
-        snapshot.org !== org || snapshot.item !== item || snapshot.operation !== row.operation ||
-        snapshot.assignment_sha256 !== assignment || snapshot.result_sha256 !== row.result_sha256 ||
-        !isDeepStrictEqual(snapshot.boundary, boundary) || !isDeepStrictEqual(snapshot.receipt, row.receipt)) return;
-    const sample = historicalRehearsalWindow(boundary, boundary.expectation, snapshot.report, snapshot.admitted_at);
-    return sample.generation === n ? { sample, event, snapshot } : undefined;
+    return reopenedObservation(sqlite, row, n);
   }
   const first = reopen(history.generation);
   if (!first || first.event.id >= repair.id || first.snapshot.record !== miss || first.snapshot.admitted_at !== missed_at ||
@@ -1051,7 +1075,7 @@ function requestIncident(sqlite: Database, row: RequestObservation, state: "miss
     return { ...evidence, state: "awaiting_observation" as const };
   if (!restored || restored.repair_sha256 !== repair_sha256 || restored.generation <= history.generation) return;
   const after = reopen(restored.generation);
-  if (!after || after.event.id <= repair.id || after.sample.state !== "met" || after.snapshot.record !== restored.record ||
+  if (!after || after.reserved.id <= repair.id || after.reserved.ts < repair.ts || after.sample.state !== "met" || after.snapshot.record !== restored.record ||
       after.sample.evidence_sha256 !== restored.sha256 || after.snapshot.admitted_at !== restored.admitted_at ||
       after.snapshot.report.started_at !== restored.started_at || restored.started_at < reported_at) return;
   return { ...evidence, state: "target_restored" as const, restored_sha256: restored.sha256, restored_at: restored.admitted_at };
@@ -1245,7 +1269,7 @@ export function requestedOutcomeHistory(sqlite: Database, item: string,
     const sample = historicalRehearsalWindow(boundary, agreement, report, row.admitted_at);
     const pointer: ObservationPin = { generation: sample.generation, boundary_sha256: boundary.boundary_sha256,
       sha256: sample.evidence_sha256, record: row.record, admitted_at: row.admitted_at };
-    if (!shipId(row.record) || !observationTime(latest, row.admitted_at) ||
+    if (!shipId(row.record) || !observationTime(latest, row.admitted_at) || !confirmedReservation(sqlite, org, item, pointer, latest) ||
         retainedText(sqlite, observationKey(org, item, assignment_sha256, 0)) !== JSON.stringify(pointer) ||
         retainedText(sqlite, observationKey(org, item, assignment_sha256, sample.generation + 1)) !== undefined ||
         latest.result !== observationKey(org, item, assignment_sha256, sample.generation) ||
@@ -1602,7 +1626,11 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
           // Reopen under the journal gate. A concurrent repair or new window
           // must not bypass the requester receipt checked before this import.
           const prior = measurementView(home, previous.boundary, previous.measurement?.timing.goal_opened_at);
-          return isDeepStrictEqual(prior.measurement, previous.measurement) && isDeepStrictEqual(prior.replacement, previous.replacement);
+          if (!isDeepStrictEqual(prior.measurement, previous.measurement) ||
+              !isDeepStrictEqual(prior.replacement, previous.replacement)) return false;
+          if (!prior.measurement) return true;
+          const authority = requestHistory(sqlite, home, context, prior, () => currentObservation(receipt));
+          return authority?.state === "confirmed" || authority?.state === "awaiting_window";
         })
         : undefined);
       const before = await read();
@@ -1628,7 +1656,8 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       if (!isDeepStrictEqual(view.boundary, before.boundary) || !exact(pin)) return;
       const { next_generation, observation, measurement, replacement } = view;
       const request_history = sync(view, input);
-      if (input && !input.repair?.from_move && request_history?.state !== "confirmed") return;
+      if (request_history?.state === "unavailable" ||
+          (input && !input.repair?.from_move && request_history?.state !== "confirmed")) return;
       exampleBoundary = view.boundary;
       return { boundary_sha256, goal_sha256, expectation_sha256, release_sha256, installation_sha256, deployed_at,
         observer_sha256: observerDigest(observer), next_generation, observation, measurement, replacement, request_history,
@@ -1662,31 +1691,46 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     const regressionExample = (view: WriterObservation, consent?: RegressionConsent): RegressionExample | undefined => {
       const example_sha256 = hash(["loki.rehearsal.example/1", org, item, scope, approval.review_sha256, receipt.move_id]);
       const access = sqlite.transaction(() => {
-        if (!currentObservation(receipt)) return;
+        if (!exampleBoundary || !currentObservation(receipt)) return;
         const raw = retainedText(sqlite, example_sha256);
         if (raw !== undefined) {
-          const actions = sqlite.query("select actor, ts, detail from actions where org_id=? and target=? and kind='learning.rehearsal_example' and result=? limit 2")
-            .all(org, item, example_sha256) as { actor: string; ts: string; detail: string }[];
+          const actions = sqlite.query("select id, actor, ts, detail from actions where org_id=? and target=? and kind='learning.rehearsal_example' and result=? limit 2")
+            .all(org, item, example_sha256) as { id: number; actor: string; ts: string; detail: string }[];
           const saved = raw && repeatedName(raw) === null ? object(JSON.parse(raw)) : null;
           const action = actions[0];
-          if (actions.length !== 1 || action?.actor !== "owner" || action.detail !== historyHash(raw) ||
-              action.ts !== saved?.recorded_at || typeof saved?.recorded_at !== "string" ||
-              !digest(saved?.evidence_sha256) || (consent && consent.evidence_sha256 !== saved.evidence_sha256)) return;
+          if (!saved || actions.length !== 1 || action?.actor !== "owner" || action.detail !== historyHash(raw) ||
+              action.ts !== saved.recorded_at || !isoTime(action.ts) || Date.parse(action.ts) > Date.now() ||
+              !digest(saved.evidence_sha256) || (consent && consent.evidence_sha256 !== saved.evidence_sha256)) return;
+          // Reopen the generation reviewed at capture. A later miss or expiry
+          // does not change the historical example into a current observation.
+          const source = outcomeHistory(home, exampleBoundary).find(s => s.sha256 === saved.evidence_sha256);
+          if (!source || source.state !== "met") return;
+          const proof = reopenedObservation(sqlite, { ...context, boundary: exampleBoundary }, source.report.generation);
+          if (!proof || proof.event.id >= action.id || proof.event.ts > action.ts || proof.sample.expires_at <= action.ts ||
+              proof.sample.evidence_sha256 !== source.sha256 || proof.snapshot.record !== source.record ||
+              proof.snapshot.admitted_at !== source.admitted_at) return;
+          const original = requestIncident(sqlite, proof.snapshot, proof.sample.state, proof.sample.generation);
+          if (original?.state !== "target_restored" || raw !== JSON.stringify({
+            evidence_sha256: source.sha256, recorded_at: action.ts, miss_sha256: original.miss_sha256,
+            repair_sha256: original.repair_sha256, restored_sha256: original.restored_sha256,
+            result_sha256, expectation_sha256: view.expectation_sha256, boundary_sha256: view.boundary_sha256,
+          })) return;
           return { scope: "rehearsal", state: "retained", evidence_sha256: saved.evidence_sha256,
-            example_sha256, recorded_at: saved.recorded_at } as const;
+            example_sha256, recorded_at: action.ts } as const;
         }
         const measurement = view.measurement, incident = measurement?.incident;
-        if (!exampleBoundary || view.observation !== "met" || view.promotion_hold || view.request_history?.state !== "confirmed" ||
+        if (view.observation !== "met" || view.promotion_hold || view.request_history?.state !== "confirmed" ||
             !measurement || !(Date.parse(measurement.expires_at) > Date.now()) || incident?.state !== "target_restored" ||
             !incident.repair || !incident.restored || !digest(measurement.sha256) || !digest(incident.miss_sha256) ||
             !digest(incident.restored.sha256)) return;
         const evidence_sha256 = measurement.sha256;
-        if (!consent) return { scope: "rehearsal", state: "available", evidence_sha256 } as const;
-        if (consent.evidence_sha256 !== evidence_sha256) return;
         const reread = measurementView(home, exampleBoundary, measurement.timing.goal_opened_at);
         if (reread.observation !== "met" || !isDeepStrictEqual(reread.measurement, measurement) ||
-            !currentObservation(receipt)) return;
+            requestHistory(sqlite, home, context, reread, () => currentObservation(receipt))?.state !== "confirmed") return;
+        if (!consent) return { scope: "rehearsal", state: "available", evidence_sha256 } as const;
+        if (consent.evidence_sha256 !== evidence_sha256) return;
         const recorded_at = new Date().toISOString();
+        if (recorded_at >= measurement.expires_at) return;
         const entry = JSON.stringify({ evidence_sha256, recorded_at, miss_sha256: incident.miss_sha256,
           repair_sha256: repairDigest(view.boundary_sha256, incident), restored_sha256: incident.restored.sha256,
           result_sha256, expectation_sha256: view.expectation_sha256,
@@ -1713,10 +1757,13 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     const m = view.measurement;
     if (!m || view.observation !== "met" || view.promotion_hold || m.move !== receipt.move_id ||
         m.release_sha256 !== protected_sha256 || m.expectation_sha256 !== state.outcome.id) return hold(why);
-    const key = observationKey(org, item, pin.assignment_sha256, m.generation);
+    const relevant = new Set([m.record, m.incident?.miss, m.incident?.restored?.record]);
+    const keys = outcomeHistory(home, view.boundary).filter(s => relevant.has(s.record))
+      .map(s => observationKey(org, item, pin.assignment_sha256, s.report.generation));
     const head = observationKey(org, item, pin.assignment_sha256, 0);
-    const witness = () => [latestObservation(sqlite, org, item), retainedText(sqlite, head), retainedText(sqlite, key),
-      observationEvents(sqlite, org, item, key), ...(m.incident ? repairEvents(sqlite, org, item,
+    const witness = () => [latestObservation(sqlite, org, item), retainedText(sqlite, head),
+      ...keys.map(key => [retainedText(sqlite, key), observationEvents(sqlite, org, item, key),
+        observationReservation(sqlite, org, item, key)]), ...(m.incident ? repairEvents(sqlite, org, item,
         repairKey(item, pin.assignment_sha256, m.boundary_sha256, m.incident.miss)) : [])];
     const expected = witness();
     historyCurrent = () => Date.now() < Date.parse(m.expires_at) && isDeepStrictEqual(witness(), expected);
