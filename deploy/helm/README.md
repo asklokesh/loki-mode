@@ -776,6 +776,16 @@ Use `--report-dir /absolute/private-parent/rehearsal-report` to retain a
 sanitized `report.json`. Post-release mode requires this option. Standalone
 rehearsals can omit it. The directory must be new, outside the checkout,
 and under an existing parent owned by you and protected from other writers.
+The launcher keeps a private copy of the assessor, suite roster, release
+reader, group reader and launcher from the starting Git revision. The
+report's `review` field records that revision and the ordered SHA-256
+digest of those inputs. The group reader runs with the engine from the
+detached build. Before crediting the result, the assessor compares the
+selected files in both source trees with the launch copy and reopens both
+builds. The last cleanup step reads only the sealed report. A change to
+the review inputs or an interrupted cleanup can leave the run unconfirmed.
+These local checks do not establish independent custody.
+
 The report updates at leg boundaries. It retains timestamps, exit and
 interruption state, FAIL and SKIP counts for readable bounded logs,
 executable identities, receipt digests, paired decision markers and a

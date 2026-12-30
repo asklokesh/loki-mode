@@ -616,10 +616,37 @@ def candidate_checkout(checkout, revision, *, detached=False):
         return False
 
 
+def review_identity(checkout, scratch, revision, seal):
+    """Match the launch copy to the reviewed primary and detached source files."""
+    try:
+        primary = checkout.resolve(strict=True)
+        rebuilt = (scratch / "rebuild").resolve(strict=True)
+        reviewer = scratch / "reviewer"
+        if (not digest(revision, 40) or not isinstance(seal, str) or
+                reviewer.resolve(strict=True) != reviewer or rebuilt != scratch / "rebuild" or
+                len({primary, rebuilt, reviewer}) != 3 or
+                pathlib.Path(__file__).resolve() != reviewer / "deploy/helm/enterprise-verdict.py"):
+            return None
+        seen = hashlib.sha256()
+        for name in ("deploy/helm/exercise.sh", "deploy/helm/enterprise-verdict.py", "scripts/local-ci.sh",
+                     "scripts/release_evidence.py", "tests/min/fixtures/verify-pr-group.ts"):
+            raw = content(reviewer / name)
+            if not raw or any((tree / name).resolve(strict=True) != tree / name or content(tree / name) != raw
+                              for tree in (primary, rebuilt, reviewer)):
+                return None
+            seen.update(name.encode() + b"\0" + hashlib.sha256(raw).digest())
+        if seal == revision + ":" + seen.hexdigest():
+            return dict(revision=revision, sha256=seen.hexdigest())
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
 def candidate_build(checkout, scratch, snapshot):
     """Reopen both trees while the detached build still exists, including at report sealing."""
     try:
-        if len(snapshot) != 9 or snapshot[1].split() != [sha(b""), "-"] or snapshot[8] != sha(b""):
+        if (checkout.resolve(strict=True) == (scratch / "rebuild").resolve(strict=True) or
+                len(snapshot) != 9 or snapshot[1].split() != [sha(b""), "-"] or snapshot[8] != sha(b"")):
             return False
         revision = snapshot[0]
         for tree, bundle, detached in ((checkout, scratch / "primary", False),
@@ -2882,11 +2909,15 @@ def program_proof(link, merge, worker):
            "program evidence contradicts the signed worker")
     assertions = program_assertions(receipt, run.get("assertions"), readback.get("program_assertions"),
                                     artifact("merge-work/events.jsonl"))
-    # Run the fixed reader in this checkout. It reopens the bare refs, log
-    # seal, queue identity and Ed25519 receipt. Never run a submitted proof.
-    reader = pathlib.Path(__file__).resolve().parents[2] / "tests/min/fixtures/verify-pr-group.ts"
+    # The reader imports the engine. Resolve those imports only in the
+    # original detached candidate, never in a submitted proof directory.
+    rebuilt = root / "rebuild"
+    expect(candidate_bound and candidate_checkout(rebuilt, revision, detached=True) and
+           exact(review_identity(primary, root, revision, review_seal), review),
+           "review source or detached reader changed")
+    reader = rebuilt / "tests/min/fixtures/verify-pr-group.ts"
     opened = subprocess.run(["bun", "--no-install", "--no-env-file", "--config=/dev/null", str(reader),
-                             "--readback", str(root / "merge-work")],
+                             "--readback", str(root / "merge-work")], cwd=rebuilt,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45,
                             env=dict({key:os.environ[key] for key in ("PATH","HOME","TMPDIR") if key in os.environ},
                                      LOKI_ENTERPRISE_PROGRAM_TRUST_SHA256=pins[3]))
@@ -3859,7 +3890,10 @@ if __name__ == "__main__":
             for line, key in zip(before[2:8], ("cli", "hub", "ui", "app", "app_bundle", "toolchain")))
     # Identical submitted manifests only show consistency. Read both executable
     # trees again, including the clean detached build retained by exercise.sh.
-    candidate_bound = source_ok and candidate_build(pathlib.Path(__file__).resolve().parents[2], root, before)
+    primary = pathlib.Path.cwd().resolve()
+    review_seal = os.environ.get("LOKI_EXERCISE_REVIEW")
+    review = review_identity(primary, root, revision, review_seal) if source_ok else None
+    candidate_bound = source_ok and review is not None and candidate_build(primary, root, before)
     standalone = sys.argv[4:] == ["--stand-alone"]
     package_requested = sys.argv[4:5] == ["--post-release"]
     release_args = sys.argv[5:]
@@ -4059,7 +4093,7 @@ if __name__ == "__main__":
                      trace=trace, blocked_link=link_error, metrics=metrics, production_qualified=False, archive=binding,
                      release_verdict="HOLD", external_qualification="not_evaluated",
                      optional_host_checks_outstanding=sorted(optional_skips))
-    print(json.dumps(dict(scope="offline_rehearsal", revision=revision, checks=checks, rebuilt=rebuilt, rebuild_timing=rebuild_time, source_before=before, source_after=after,
+    print(json.dumps(dict(scope="offline_rehearsal", revision=revision, review=review, checks=checks, rebuilt=rebuilt, rebuild_timing=rebuild_time, source_before=before, source_after=after,
                           suites="full", completed_suites=len(finished), missing_suites=sorted(set(expected) - set(finished)),
                           results=results, hub_runtime=runtime, app_runtime=app_runtime, tenancy=tenancy, tenancy_expected=coverage, github_app=app, github_app_expected=app_expected,
                           repository_coverage=path_coverage, onboarding_to_verification=handoff, negative_case_confirmed=negative,

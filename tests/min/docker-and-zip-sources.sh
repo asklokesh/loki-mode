@@ -4171,20 +4171,84 @@ fi
 # Exercise the real retained-report handoff without starting the enterprise launcher.
 # Only the cleanup boundary is simulated, inside a separate shell for each exit.
 if python3 -IB - "$ROOT" "$T" <<'PYHANDOFF'
-import hashlib, json, pathlib, subprocess, sys
+import hashlib, json, os, pathlib, subprocess, sys
 root, temp = map(pathlib.Path, sys.argv[1:])
+temp = temp.resolve()
 source = (root / "deploy/helm/exercise.sh").read_text()
-begin = source.index("    export_report() {")
+begin = source.index("    review_copy() {")
 functions = source[begin:source.index("    trap 'finish_enterprise", begin)]
+paths = ("deploy/helm/exercise.sh", "deploy/helm/enterprise-verdict.py", "scripts/local-ci.sh",
+         "scripts/release_evidence.py", "tests/min/fixtures/verify-pr-group.ts")
+checkout = temp / "handoff-checkout"
+checkout.mkdir(mode=0o700)
+git_env = dict(PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+               GIT_ALLOW_PROTOCOL="file", GIT_NO_LAZY_FETCH="1")
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", "-C", str(checkout), "-c", "core.hooksPath=" + os.devnull,
+                                    "-c", "user.name=Handoff Fixture", "-c", "user.email=fixture@example.test",
+                                    "-c", "commit.gpgsign=false", *args], env=git_env).strip()
+git("init", "-q", "--template=", "--object-format=sha1")
+for name in paths:
+    path = checkout / name
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_bytes((root / name).read_bytes())
+git("add", "--", *paths)
+git("commit", "-qm", "Retained handoff inputs")
+revision = git("rev-parse", "HEAD").decode()
+hash_of_review = hashlib.sha256()
+for name in paths:
+    blob = subprocess.check_output(["git", "--no-replace-objects", "-C", str(checkout),
+                                    "cat-file", "blob", revision + ":" + name], env=git_env)
+    assert blob == (checkout / name).read_bytes()
+    hash_of_review.update(name.encode() + b"\0" + hashlib.sha256(blob).digest())
+review = dict(revision=revision, sha256=hash_of_review.hexdigest())
+# Identical edits in both source trees, or a copied digest for another
+# candidate, cannot replace the initial contract when the report is sealed.
+import runpy
+identity = temp / "handoff-identity"
+for role in ("reviewer", "rebuild"):
+    for name in paths:
+        path = identity / role / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes((checkout / name).read_bytes())
+readers = runpy.run_path(str(identity / "reviewer" / paths[1]))
+match = readers["review_identity"]
+seal = revision + ":" + review["sha256"]
+assert match(checkout, identity, revision, seal) == review
+assert match(identity / "rebuild", identity, revision, seal) is None
+assert match(checkout, identity, "e" * 40, seal) is None
+assert match(checkout, identity, revision, revision + ":" + "e" * 64) is None
+for name in paths:
+    original, rebuilt = checkout / name, identity / "rebuild" / name
+    saved = original.read_bytes()
+    try:
+        original.write_bytes(saved + b"\n")
+        assert match(checkout, identity, revision, seal) is None
+        rebuilt.write_bytes(original.read_bytes())
+        assert match(checkout, identity, revision, seal) is None
+        original.write_bytes(saved)
+        assert match(checkout, identity, revision, seal) is None
+    finally:
+        original.write_bytes(saved)
+        rebuilt.write_bytes(saved)
 driver = functions + r'''
 ROOT="$1" scratch="$2/scratch" report_dir="$2/report" mode=--post-release report_open=1
 scenario="$3"
+review_seal="$(review_copy stage)" || exit 2
+readonly review_seal
 export_report init || exit 2
+reviewer="$scratch/reviewer/deploy/helm/enterprise-verdict.py"
+case "$scenario" in
+    changed_original) printf '\nraise SystemExit("edited after launch")\n' >> "$ROOT/deploy/helm/enterprise-verdict.py" ;;
+    changed_reviewer) chmod 600 "$reviewer"; printf '\n' >> "$reviewer"; chmod 400 "$reviewer" ;;
+    missing_reviewer) rm "$reviewer" ;;
+esac
 loki_run_tmp_cleanup() {
     [ "$scenario" != cleanup ] || return 1
     mv "$scratch" "$scratch.closed" || return 1
     case "$scenario" in
         changed) printf '\n' >> "$report_dir/report.json" ;;
+        altered_scope) mode=--stand-alone ;;
     esac
 }
 assessment_output='{"passed":false,"verdict":"HOLD"}'
@@ -4199,16 +4263,23 @@ if [ "$scenario" = downgrade ] || [ "$scenario" = interrupt ] || [ "$scenario" =
 fi
 finish_enterprise 1
 '''
-for name in ("clean", "downgrade", "changed", "cleanup", "interrupt", "terminate"):
+for name in ("clean", "downgrade", "changed", "cleanup", "interrupt", "terminate",
+             "changed_reviewer", "missing_reviewer", "altered_scope", "changed_original"):
     case = temp / ("handoff-" + name)
     case.mkdir(mode=0o700)
     (case / "scratch").mkdir(mode=0o700)
-    result = subprocess.run(["bash", "-c", driver, "handoff", root, case, name], capture_output=True, text=True)
+    result = subprocess.run(["bash", "-c", driver, "handoff", checkout, case, name], capture_output=True, text=True)
     rc = {"interrupt":130,"terminate":143}.get(name,1)
     assert result.returncode == rc, (name, result.stderr)
     output = json.loads(result.stdout)
     raw = (case / "report/report.json").read_bytes()
     saved = json.loads(raw)
+    assert saved["review"] == review and saved["mode"] == "post_release", (name, saved)
+    if name in ("changed_reviewer", "missing_reviewer"):
+        assert output["passed"] is False and output["verdict"] == "HOLD" and output["retention_failed"] is True
+        assert saved["phase"] == "running" and saved["verdict"] is None
+        assert (case / "scratch.closed").is_dir() and "Retained report SHA256 " not in result.stderr
+        continue
     assert output["passed"] is False and output["verdict"] == saved["verdict"] == "HOLD" and saved["exit"] == rc
     assert saved["retention_blocker"] == ("retained_assessment_unconfirmed" if name == "downgrade" or rc != 1 else "missing_assessment")
     if rc != 1:
@@ -4216,12 +4287,15 @@ for name in ("clean", "downgrade", "changed", "cleanup", "interrupt", "terminate
         assert saved["phase"] == "interrupted" and "pending_completion" not in saved
         assert "Retained report SHA256 " + hashlib.sha256(raw).hexdigest() in result.stderr
         continue
-    assert output.get("retention_failed", False) is (name in ("downgrade", "changed"))
+    assert output.get("retention_failed", False) is (name in ("downgrade", "changed", "altered_scope"))
     assert output.get("cleanup_failed", False) is saved.get("cleanup_failed", False) is (name == "cleanup")
     if name == "downgrade":
         assert "incomplete retained assessment" in result.stderr and "SIMULATION_PASSED" not in result.stdout
     if name == "changed":
         assert "retained report changed during cleanup" in result.stderr
+        assert saved["phase"] == "cleanup_pending" and saved["pending_completion"]["verdict"] == "HOLD"
+    elif name == "altered_scope":
+        assert "invalid retained report" in result.stderr and "Retained report SHA256 " not in result.stderr
         assert saved["phase"] == "cleanup_pending" and saved["pending_completion"]["verdict"] == "HOLD"
     else:
         assert saved["phase"] == "finished" and "pending_completion" not in saved
@@ -4229,7 +4303,7 @@ for name in ("clean", "downgrade", "changed", "cleanup", "interrupt", "terminate
             assert "Retained report SHA256 " + hashlib.sha256(raw).hexdigest() in result.stderr
 PYHANDOFF
 then
-    ok "retained handoff keeps HOLD on clean finalization, rejected success, changed pending bytes and cleanup failure"
+    ok "retained handoff pins the launch review and keeps HOLD on rejected success, changed evidence, scope and cleanup failure"
 else
     bad "retained report disagrees with the final exit or accepts changed pending bytes"
 fi

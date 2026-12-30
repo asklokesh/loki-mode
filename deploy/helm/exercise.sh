@@ -66,8 +66,53 @@ if [ "${1:-}" = --local-enterprise ]; then
     loki_run_tmp_create || exit 2
     scratch="$LOKI_RUN_TMP"
     report_open=0
+    # Keep the judge separate from both editable trees. The parent retains a
+    # digest of the launch commit's exact sources throughout the run.
+    review_copy() {
+        python3 -IB - "$ROOT" "$scratch/reviewer" "$1" "${review_seal:-}" <<'REVIEW'
+import hashlib, os, pathlib, re, stat, subprocess, sys
+checkout, copy = map(pathlib.Path, sys.argv[1:3])
+stage = sys.argv[3] == "stage"
+env = dict(PATH=os.environ["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+           GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="file")
+def git(*args):
+    return subprocess.check_output(["git", "--no-replace-objects", "--no-optional-locks",
+        "-C", str(checkout), *args], env=env, timeout=30)
+revision = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip() if stage else sys.argv[4].partition(":")[0]
+if not re.fullmatch("[a-f0-9]{40}", revision):
+    raise SystemExit("missing review revision")
+if stage:
+    copy.mkdir(mode=0o700)
+seen = hashlib.sha256()
+for name in ("deploy/helm/exercise.sh", "deploy/helm/enterprise-verdict.py", "scripts/local-ci.sh",
+             "scripts/release_evidence.py", "tests/min/fixtures/verify-pr-group.ts"):
+    path = copy / name
+    if stage:
+        data = git("cat-file", "blob", revision + ":" + name)
+        original = checkout / name
+        if original.resolve(strict=True) != original or original.read_bytes() != data:
+            raise SystemExit("review source differs from launch revision: " + name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as f:
+            f.write(data)
+        path.chmod(0o400)
+    info = path.lstat()
+    if (path.resolve(strict=True) != path or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o400 or not 0 < info.st_size <= 8_000_000):
+        raise SystemExit("invalid review input")
+    seen.update(name.encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+seal = revision + ":" + seen.hexdigest()
+if stage:
+    print(seal)
+elif sys.argv[3] != "check" or seal != sys.argv[4]:
+    raise SystemExit("launch review inputs changed")
+REVIEW
+    }
     export_report() {
         [ -n "$report_dir" ] || return 0
+        # Final rewrites only need the sealed record. Scratch is already gone.
+        case "$1" in final-*|signal-*|cleanup-*) ;; *) review_copy check || return 1 ;; esac
+        LOKI_EXERCISE_REVIEW="$review_seal" \
         LOKI_EXERCISE_BUN_EXE="${bun_exe:-}" LOKI_EXERCISE_BUN_VERSION="${bun_version:-}" \
         LOKI_EXERCISE_NODE_EXE="${node_exe:-}" LOKI_EXERCISE_NODE_VERSION="${node_version:-}" \
         python3 -IB - "$report_dir" "$scratch" "$ROOT" "$1" "$mode" "${2:-}" \
@@ -90,6 +135,73 @@ fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
 info = os.fstat(fd)
 if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
     raise SystemExit("report directory is no longer private")
+
+review_rev, sep, review_sha = os.environ.get("LOKI_EXERCISE_REVIEW", "").partition(":")
+if not sep or not re.fullmatch(r"[a-f0-9]{40}", review_rev) or not re.fullmatch(r"[a-f0-9]{64}", review_sha):
+    raise SystemExit("invalid launch review")
+review = dict(revision=review_rev, sha256=review_sha)
+
+def save_report(record):
+    tmp = ".report-" + secrets.token_hex(8)
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd), "w") as f:
+            rendered = json.dumps(record, sort_keys=True, allow_nan=False) + "\n"
+            if len(rendered) > 512_000:
+                raise SystemExit("retained report too large")
+            f.write(rendered)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, "report.json", src_dir_fd=fd, dst_dir_fd=fd)
+        if phase.startswith("seal-"):
+            print(hashlib.sha256(rendered.encode()).hexdigest())
+        elif phase.startswith("final-"):
+            print("Retained report SHA256 " + hashlib.sha256(rendered.encode()).hexdigest(), file=sys.stderr)
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=fd)
+        except FileNotFoundError:
+            pass
+        os.close(fd)
+
+if phase.startswith(("final-", "signal-", "cleanup-")):
+    with os.fdopen(os.open("report.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
+        sealed = f.read(512_001)
+        opened = os.fstat(f.fileno())
+    if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid() or opened.st_nlink != 1 or
+            stat.S_IMODE(opened.st_mode) != 0o600 or len(sealed) > 512_000 or hashlib.sha256(sealed).hexdigest() != sys.argv[6]):
+        raise SystemExit("retained report changed during cleanup")
+    # No source is reopened after cleanup. This is the exact canonical
+    # object serialized by save_report, bound to the parent-held digest.
+    record = json.loads(sealed)
+    if (type(record) is not dict or sealed != (json.dumps(record, sort_keys=True, allow_nan=False) + "\n").encode() or
+            record.get("review") != review):
+        raise SystemExit("invalid sealed review identity")
+    if (record.get("schema") != "loki.enterprise-retained-report/1" or record.get("mode") != mode or
+            record.get("phase") != "cleanup_pending" or record.get("verdict") != "HOLD"):
+        raise SystemExit("invalid retained report")
+    previous = record.pop("pending_completion", None)
+    update = phase.split("-")
+    if update[0] == "final":
+        if not previous or previous.get("exit") != int(update[1]):
+            raise SystemExit("retained report has no matching pending completion")
+        record.update(phase=previous["phase"], exit=previous["exit"], verdict=previous["verdict"], updated_utc_ns=time.time_ns())
+        if record.get("assessor") and previous.get("assessor"):
+            record["assessor"].update(previous["assessor"])
+    cleanup_failed = update[0] == "cleanup"
+    interrupted = update[0] == "signal" or (len(update) > 2 and update[2] == "signal")
+    if update[0] != "final":
+        record.update(phase="interrupted" if interrupted else "finished", exit=int(update[1]), verdict="HOLD", updated_utc_ns=time.time_ns())
+    if cleanup_failed:
+        record["cleanup_failed"] = True
+    for stage in record["legs"].values():
+        if interrupted and stage["state"] in ("incomplete", "running"):
+            stage["state"] = "interrupted"
+    if update[0] != "final" and record.get("assessor"):
+        record["assessor"].update(passed=False, verdict="HOLD", release_verdict="HOLD", post_release_evidence=False)
+        if cleanup_failed and "cleanup_failed" not in record["assessor"]["blockers"]:
+            record["assessor"]["blockers"].append("cleanup_failed")
+    save_report(record)
+    sys.exit(0)
 
 def read(name, limit, private=False):
     try:
@@ -125,7 +237,7 @@ legs = {}
 decision_markers = {}
 original_writer = {}
 original_single, original_postgres = {}, {}
-assessor = runpy.run_path(str(checkout / "deploy/helm/enterprise-verdict.py"))
+assessor = runpy.run_path(str(scratch / "reviewer/deploy/helm/enterprise-verdict.py"))
 marker_fields = {
     "ENTERPRISE_CONTROL_DECISIONS": ("stale_refused", "unpinned_refused", "fresh_accepted"),
     "ENTERPRISE_GOAL_PATH": ("restart_committed", "roster_reviewed", "held_output_reconciled"),
@@ -268,7 +380,10 @@ if raw:
         # Only the original launcher inputs can qualify a post-release handoff.
         # Reopen them while the candidate and both sets of source records exist.
         archive = dict(requested=mode == "post_release", matched=False, publication_confirmed=False)
-        build_reopened = (sealing and row.get("revision") == sources.get("before", {}).get("revision") and
+        build_reopened = (sealing and assessor["exact"](row.get("review"), review) and
+                          assessor["exact"](assessor["review_identity"](checkout, scratch, review_rev,
+                                             os.environ["LOKI_EXERCISE_REVIEW"]), review) and
+                          row.get("revision") == review_rev == sources.get("before", {}).get("revision") and
                           snapshots["before"] == snapshots["after"] == snapshots["rebuilt"] ==
                           row.get("source_before") == row.get("source_after") == row.get("rebuilt") and
                           assessor["candidate_build"](checkout, scratch, snapshots["before"]))
@@ -421,7 +536,7 @@ if raw:
             blockers=blockers)
     except (ValueError, KeyError, TypeError, AttributeError):
         pass
-record = dict(schema="loki.enterprise-retained-report/1", mode=mode, verdict=summary["verdict"] if summary else "HOLD" if done else None, phase="interrupted" if interrupted else "finished" if done else "running",
+record = dict(schema="loki.enterprise-retained-report/1", review=review, mode=mode, verdict=summary["verdict"] if summary else "HOLD" if done else None, phase="interrupted" if interrupted else "finished" if done else "running",
               exit=rc, started_utc_ns=number(read("report.started", 32)), updated_utc_ns=time.time_ns(),
               legs=legs, sources=sources, evidence_sha256=evidence, assessor=summary, decision_markers=decision_markers,
               missing_vitest=[pin.decode("ascii") for pin in read("missing-vitest", 128).split()
@@ -437,58 +552,7 @@ if sealing:
     record.update(phase="cleanup_pending", exit=rc or 1, verdict="HOLD")
     if summary:
         summary.update(passed=False, verdict="HOLD", release_verdict="HOLD", post_release_evidence=False)
-if phase.startswith(("final-", "signal-", "cleanup-")):
-    with os.fdopen(os.open("report.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
-        sealed = f.read(512_001)
-        opened = os.fstat(f.fileno())
-    if (not stat.S_ISREG(opened.st_mode) or opened.st_uid != os.getuid() or opened.st_nlink != 1 or
-            stat.S_IMODE(opened.st_mode) != 0o600 or len(sealed) > 512_000 or hashlib.sha256(sealed).hexdigest() != sys.argv[6]):
-        raise SystemExit("retained report changed during cleanup")
-    record = assessor["report"](sealed)
-    if (record.get("schema") != "loki.enterprise-retained-report/1" or record.get("mode") != mode or
-            record.get("phase") != "cleanup_pending" or record.get("verdict") != "HOLD"):
-        raise SystemExit("invalid retained report")
-    previous = record.pop("pending_completion", None)
-    update = phase.split("-")
-    if update[0] == "final":
-        if not previous or previous.get("exit") != int(update[1]):
-            raise SystemExit("retained report has no matching pending completion")
-        record.update(phase=previous["phase"], exit=previous["exit"], verdict=previous["verdict"], updated_utc_ns=time.time_ns())
-        if record.get("assessor") and previous.get("assessor"):
-            record["assessor"].update(previous["assessor"])
-    cleanup_failed = update[0] == "cleanup"
-    interrupted = update[0] == "signal" or (len(update) > 2 and update[2] == "signal")
-    if update[0] != "final":
-        record.update(phase="interrupted" if interrupted else "finished", exit=int(update[1]), verdict="HOLD", updated_utc_ns=time.time_ns())
-    if cleanup_failed:
-        record["cleanup_failed"] = True
-    for stage in record["legs"].values():
-        if interrupted and stage["state"] in ("incomplete", "running"):
-            stage["state"] = "interrupted"
-    if update[0] != "final" and record.get("assessor"):
-        record["assessor"].update(passed=False, verdict="HOLD", release_verdict="HOLD", post_release_evidence=False)
-        if cleanup_failed and "cleanup_failed" not in record["assessor"]["blockers"]:
-            record["assessor"]["blockers"].append("cleanup_failed")
-tmp = ".report-" + secrets.token_hex(8)
-try:
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=fd), "w") as f:
-        rendered = json.dumps(record, sort_keys=True, allow_nan=False) + "\n"
-        if len(rendered) > 512_000:
-            raise SystemExit("retained report too large")
-        f.write(rendered)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, "report.json", src_dir_fd=fd, dst_dir_fd=fd)
-    if sealing:
-        print(hashlib.sha256(rendered.encode()).hexdigest())
-    elif phase.startswith("final-"):
-        print("Retained report SHA256 " + hashlib.sha256(rendered.encode()).hexdigest(), file=sys.stderr)
-finally:
-    try:
-        os.unlink(tmp, dir_fd=fd)
-    except FileNotFoundError:
-        pass
-    os.close(fd)
+save_report(record)
 REPORT
     }
     finish_enterprise() {
@@ -541,6 +605,10 @@ REPORT
     trap 'finish_enterprise "$?"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    review_seal="$(review_copy stage)" || exit 2
+    readonly review_seal
+    readonly revision="${review_seal%%:*}"
+    readonly reviewer="$scratch/reviewer/deploy/helm/enterprise-verdict.py"
     export_report init || exit 2
     [ -z "$report_dir" ] || report_open=1
     mkdir -m 700 "$scratch"/{bin,home,tmp} || exit 2
@@ -643,15 +711,17 @@ REPORT
             [ -s "$out" ]
     }
     snapshot() {
-        "${clean[@]}" git rev-parse HEAD &&
+        review_copy check &&
+        "${clean[@]}" git --no-replace-objects rev-parse HEAD &&
         "${clean[@]}" git diff --no-ext-diff --binary HEAD | shasum -a 256 &&
-        "${clean[@]}" python3 -IB "$PWD/deploy/helm/enterprise-verdict.py" --build-identity "$1" &&
+        "${clean[@]}" python3 -IB "$reviewer" --build-identity "$1" &&
         "${clean[@]}" git ls-files --others --exclude-standard -z |
             python3 -IB -c 'import hashlib,os,sys; paths=sys.stdin.buffer.read().split(b"\0"); print(hashlib.sha256(b"\0".join(p+b"="+(os.readlink(p) if os.path.islink(p) else hashlib.sha256(open(p,"rb").read()).digest()) for p in paths if p)).hexdigest())'
     }
-    revision="$("${clean[@]}" git rev-parse HEAD)" || exit 2
+    [ "$("${clean[@]}" git --no-replace-objects rev-parse HEAD)" = "$revision" ] || exit 2
     if [ -n "$archive" ]; then
-        "${clean[@]}" python3 -IB "$HERE/enterprise-verdict.py" --compare-package \
+        review_copy check || exit 2
+        "${clean[@]}" python3 -IB "$reviewer" --compare-package \
             "$revision" "$archive" "$release_rev" "$release_hash" "${distribution_args[@]}" || exit 2
     fi
     rebuild() {
@@ -846,8 +916,11 @@ ORDER
     snapshot "$scratch/primary" > "$scratch/after" || exit 2
     set -- "$scratch" "$jobs" "$recovery" "$mode"
     if [ -n "$archive" ]; then set -- "$@" "$archive" "$release_rev" "$release_hash" "${distribution_args[@]}"; fi
-    "${clean[@]}" LOKI_EXERCISE_PINS="$trusted_pins" python3 -IB "$HERE/enterprise-verdict.py" "$@" > "$scratch/assessment.json"
+    review_copy check || exit 2
+    "${clean[@]}" LOKI_EXERCISE_PINS="$trusted_pins" LOKI_EXERCISE_REVIEW="$review_seal" \
+        python3 -IB "$reviewer" "$@" > "$scratch/assessment.json"
     verdict_rc=$?
+    review_copy check || exit 2
     assessment_output="$(cat "$scratch/assessment.json")" || exit 2
     exit "$verdict_rc"
 fi
