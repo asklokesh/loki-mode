@@ -41,8 +41,8 @@ import { alive, decisionStatement, effectBytes, heldMigrationDecision, isMove, m
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { REPO_RE } from "../../../../../loki-ts/src/workspace/select.ts";
-import { atSetup, completed, controllerObservation, databaseLine, dataWaits, goesBackTo, interruptedReversal, linesFor, moveJournal, pendingReversal, reviewedReversal, signedReconciledAcceptance, signedReversal, uncertainReversal, unfinishedAcceptance } from "../../../../../loki-ts/src/ship/environments.ts";
-import { addTarget, FIRST_PLACE, firstPlace, productionPolicy, yesTo } from "../../../../../loki-ts/src/ship/targets.ts";
+import { atSetup, completed, controllerObservation, databaseLine, dataWaits, goesBackTo, interruptedReversal, linesFor, moveJournal, pendingReversal, reviewedReversal, signedReconciledAcceptance, signedReversal, uncertainReversal, unfinishedAcceptance, yesTo } from "../../../../../loki-ts/src/ship/environments.ts";
+import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
