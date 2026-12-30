@@ -188,6 +188,14 @@ const SESSION_MARKER = 'LOKI_E10_STAGE';
 function policyLogPath(projectDir) { return path.join(projectDir, '.loki', 'policy', 'events.jsonl'); }
 function approvalsPath(projectDir) { return path.join(projectDir, '.loki', 'policy', 'approvals.jsonl'); }
 
+// A checkout marker may only disqualify a grant. Older markers identify it
+// by decision and issue time. New ones also distinguish same-time approvals.
+function deployedHere(rows, approval) {
+  const digest = sha256(canonicalJson(approval));
+  return rows.some(row => row.used === approval.decision_id && row.approval_at === approval.at &&
+    (row.approval_sha256 === undefined || row.approval_sha256 === digest));
+}
+
 /** Valid JSON objects of a JSONL file; unreadable file or line is skipped. */
 function readJsonl(file) {
   let text;
@@ -1859,7 +1867,8 @@ class PolicyEngine {
    */
   findApproval(decisionId) {
     this.approvalProblems = [];
-    const lines = readJsonl(approvalsPath(this._projectDir)).filter(function (a) { return a.decision_id === decisionId && a.used === undefined; });
+    const rows = readJsonl(approvalsPath(this._projectDir));
+    const lines = rows.filter(function (a) { return a.decision_id === decisionId && a.used === undefined; });
     if (!lines.length) return null;
     const key = loadReceiptKey();
     const self = this;
@@ -1875,6 +1884,7 @@ class PolicyEngine {
         }
         if (used instanceof Error) return 'the approval-use store ' + usedStorePath() + ' cannot be read (' + (used.code || used.message) + '), so whether it was used cannot be checked (fail-closed)';
         if (used.has(a.signature.sig)) return 'it was already used once (an approval is good for one decision; uses are kept in ' + usedStorePath() + ')';
+        if (a.action === 'deploy' && deployedHere(rows, a)) return 'it was already used once in this checkout; the machine use record is missing';
         const ttl = self._approvalTtlHours();
         if (ttl !== null && !(Date.now() - Date.parse(a.at) <= ttl * 3600000)) return 'it expired (approval_ttl_hours ' + ttl + ')';
         if (decided === null) decided = self._recordedDecision(decisionId);
@@ -1899,9 +1909,8 @@ class PolicyEngine {
   /**
    * Mark the approval that lifted a decision as used (review S5, item 7): one approval answers one decision, once.
    * Called by check.js when the gate acts on the decision (LOKI_POLICY_RECORD=1), never by a probe. The mark that
-   * decides goes to the machine's use store (usedStorePath, outside the checkout) under an exclusive lock; a copy in
-   * the checkout's approvals.jsonl is only a convenience. Throws when the store cannot be written: check.js then
-   * refuses the action (fail closed).
+   * decides goes to the machine's use store (usedStorePath, outside the checkout) under an exclusive lock.
+   * Deployments also require a checkout marker in case that store is later lost or truncated.
    */
   consumeApproval(record, observeDeploy) {
     if (!record || !record.approval || record.decision !== 'allow') return false;
@@ -1915,12 +1924,24 @@ class PolicyEngine {
     list.forEach(function (a) {
       if (!a || !a.signature || typeof a.signature.sig !== 'string') throw new Error('the approval to mark is unknown');
       const line = JSON.stringify({ v: 1, sig: a.signature.sig, kid: a.signature.kid, decision_id: a.decision_id, approval_at: a.at, at: new Date().toISOString(), project_dir: dir }) + '\n';
-      withLock(store + '.lock', function () {
+      const deploy = record.action === 'deploy', file = approvalsPath(dir);
+      const copy = { v: 1, used: a.decision_id, approval_at: a.at, at: new Date().toISOString() };
+      const mark = () => withLock(store + '.lock', function () {
         if (readUsedSignatures().has(a.signature.sig)) throw new Error('the approval was already used');
+        if (deploy && deployedHere(readJsonl(file), a)) throw new Error('the deployment approval was already used in this checkout');
         fs.appendFileSync(store, line, { mode: 0o600 });
         if (observing) entries.push(sha256(line));
       });
-      try { fs.appendFileSync(approvalsPath(dir), JSON.stringify({ v: 1, used: a.decision_id, approval_at: a.at, at: new Date().toISOString() }) + '\n'); } catch (_) { /* the copy is a convenience */ }
+      if (deploy) {
+        withLock(file + '.lock', function () {
+          mark();
+          fs.appendFileSync(file, JSON.stringify({ ...copy, approval_sha256: sha256(canonicalJson(a)) }) + '\n');
+          if (!deployedHere(readJsonl(file), a)) throw new Error('the deployment use was not recorded in this checkout');
+        });
+      } else {
+        mark();
+        try { fs.appendFileSync(file, JSON.stringify(copy) + '\n'); } catch (_) { /* optional outside deploy */ }
+      }
     });
     if (observing) {
       observeDeploy({ id: record.id, scope: this._lastDeployScope, entries: entries, approvals: list.map(function (a) { return sha256(canonicalJson(a)); }) });

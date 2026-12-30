@@ -877,6 +877,8 @@ export interface RequestedGoal {
   agreement: { metric: string; baseline: number; direction: "increase" | "decrease"; target: number; window_seconds: number };
   agreement_sha256: string;
   observer_configured: boolean;
+  rehearsal_delivery?: { scope: "rehearsal"; item_id: string; request_ref: string; agreement_sha256: string;
+    stages: { environment: "preview" | "staging"; recorded_at: string; receipt_sha256: string }[] };
   outcome_history?: { scope: "rehearsal"; environment: "preview" | "staging"; state: "met" | "missed"; generation: number;
     value: number; samples: number; observed_at: string; expires_at: string; prior_misses: number;
     agreement_sha256: string; evidence_sha256: string };
@@ -1255,14 +1257,16 @@ export const syncKnowledge = (source: string | null): Promise<{ results: unknown
 
 // ---- What was put where, and how it held (server routes/ship.ts, #1016; the records of this machine, so the owner's). ----
 export type ShipEnvironment = "preview" | "staging" | "production";
-export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null }
+export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null; deploy?: string; gitops?: true }
 export interface DeployChecks { health: { status: string; url: string | null; note: string }; /** the app proof's own lines on the live address */ lines?: { run_id: string | null; note: string; lines: { n: number; line: string; state: LineState | "not_run"; reason: string }[] }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null } }
 /** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
 export interface ShipLine {
   /** Exact enrolled repository authority for this signed deployment, including a nondefault port. */
   incident_repo?: string;
+  gitops?: { state: "unconfirmed" } | { state: "attempted"; commit: string } |
+    { state: "confirmed"; commit: string; build?: string; reported?: { by: string; at: string } };
   id: string; kind: "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
-  data: { end?: string; verified?: boolean; rehearsal?: boolean; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; /** Loki put the earlier files back and cannot see when they run */ unseen?: boolean; data?: { note?: string } } | null; /** what accepting did to the data that waited for it */ data_back?: { note?: string } | null; reason?: string; class?: string; note?: string; link?: string; deploy?: string; accepts?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
+  data: { end?: string; verified?: boolean; rehearsal?: boolean; provider?: string; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; /** Loki put the earlier files back and cannot see when they run */ unseen?: boolean; data?: { note?: string } } | null; /** what accepting did to the data that waited for it */ data_back?: { note?: string } | null; reason?: string; class?: string; note?: string; link?: string; deploy?: string; accepts?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
 }
 /** One move or take-back of a change across repositories, as the signed record keeps it (loki-ts/src/ship/program_deploy.ts). A step names the folder it changes; ship is the id of that step's own line. */
 export interface ProgramRow { step: string; ship: string | null; end: string }
@@ -1366,6 +1370,10 @@ export interface GoalAssignmentRecovery {
     reason: "missing_authorized_output"; disposition: "reconcile_without_replay";
     worker: string; lease_epoch: 1; plan_revision: string; resume_watch: string; receiver: GoalReceiverOffer;
   };
+}
+export interface GoalOutputEvidence {
+  state: "local_only" | "unconfirmed"; item_id: string; assignment_sha256: string;
+  plan_revision: string; resume_watch: string; receiver_sha256: string;
 }
 export type GoalRecentDecision = {
   kind: "planning_closure" | "settlement"; item_id: string; finished_at: string;

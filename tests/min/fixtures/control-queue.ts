@@ -2046,6 +2046,24 @@ fi
                 }], "the original owner can locate the exact uncertain drive and unchanged receiver");
               ok(row && !("settlement" in row) && !("planning_close" in row), "no decision is offered for an unknown effect");
               eq((await exactInbox()).recovery, rows, "repeat owner lookup preserves the unresolved output");
+              const diagnostic = path + "?goal_evidence=" + output.assignment_sha256;
+              const read = await call(hub, "GET", diagnostic, { tok: "own" });
+              const localOnly = { state: "local_only", item_id: item, assignment_sha256: output.assignment_sha256,
+                plan_revision: output.plan_revision, resume_watch: output.watch_id, receiver_sha256: output.receiver_sha256 };
+              eq([read.status, read.body], [200, { goal_output_evidence: localOnly }],
+                "the exact owner can corroborate the local seal without any admission or output disclosure");
+              const denied = await call(hub, "GET", diagnostic, { tok: observer.token });
+              ok(denied.status >= 400 && !denied.body.goal_output_evidence, "a foreign worker cannot inspect the local seal");
+              const wrong = await call(hub, "GET", path + "?goal_evidence=" + "e".repeat(64), { tok: "own" });
+              eq([wrong.status, wrong.body.goal_output_evidence], [404, undefined], "another assignment digest cannot inspect the seal");
+              const statement = join(d, ".loki", "milestones", key.slice(0, 16) + ".composite", "composite.json");
+              const original = readFileSync(statement);
+              try {
+                writeFileSync(statement, "{}\n");
+                const unconfirmed = await call(hub, "GET", diagnostic, { tok: "own" });
+                eq([unconfirmed.status, unconfirmed.body], [200, { goal_output_evidence: { ...localOnly, state: "unconfirmed" } }],
+                  "changed local bytes remain unconfirmed without changing the missing-output hold");
+              } finally { writeFileSync(statement, original); }
               for (const action of ["settle", "close-planning"]) {
                 const refused = await call(hub, "POST", route + "/" + action, {
                   tok: "own", body: { item_id: item, review_sha256: digest(bytes) },
@@ -3500,6 +3518,16 @@ fi
           hub.close(); hub = openOwner(); db = hub.db.$client;
           eq((await plan(environment)).body.receipt, receipt, "completed stage readback survives restart");
           stages.push({ environment, move: moved.body.move_id, head: members[0].head, archive_sha256: members[0].archive_sha256 });
+          const pendingRequest = publicRow(await readRequest());
+          const deliveryEvidence = pendingRequest?.rehearsal_delivery as {
+            scope: string; item_id: string; request_ref: string; agreement_sha256: string;
+            stages: { environment: string; recorded_at: string; receipt_sha256: string }[];
+          } | undefined;
+          eq([deliveryEvidence?.scope, deliveryEvidence?.item_id, deliveryEvidence?.request_ref, deliveryEvidence?.agreement_sha256,
+            deliveryEvidence?.stages.map(s => s.environment), deliveryEvidence?.stages.at(-1)?.receipt_sha256,
+            pendingRequest?.outcome_history],
+          ["rehearsal", item, requestRef, outcome_id, stages.map(s => s.environment), digest(JSON.stringify(receipt)), undefined],
+          "requester sees the exact completed receipts before a signed outcome exists");
         }
         const due = (await plan("staging")).body.observation;
         eq([due?.observation, due?.next_generation, due?.expectation_sha256, due?.release_sha256, due?.observer_sha256],
@@ -3652,6 +3680,9 @@ fi
             const missing = publicRow(await readRequest());
             eq([missing?.item_id, missing?.outcome_history, missing?.rehearsal_evidence], [item, undefined, undefined],
               "a missing " + kind + " cannot establish recovery for the requester");
+            const keptDelivery = missing?.rehearsal_delivery as { stages?: { environment: string }[] } | undefined;
+            eq(keptDelivery?.stages?.map(s => s.environment), kind === "goal.rehearsal_reserved" ? ["preview"] : ["preview", "staging"],
+              "only the stage with complete signed and owner receipt evidence remains visible");
           } finally { undo_lost_single_authority(); }
         }
         const reopenedOperator = createApp({ ...opts, loopbackOnly: false });

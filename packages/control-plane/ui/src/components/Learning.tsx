@@ -428,6 +428,43 @@ function requestLearningPin(row: RequestedGoal) {
     [agreement.metric, agreement.baseline, agreement.direction, agreement.target, agreement.window_seconds], observation, evidence] as const;
 }
 
+export function requestedRehearsalDelivery(row: RequestedGoal, now = Date.now()) {
+  const delivery = row.rehearsal_delivery;
+  if (!delivery || row.receiver !== undefined || (row.phase !== "committed" && row.phase !== "settled") ||
+      delivery.scope !== "rehearsal" || delivery.item_id !== row.item_id || delivery.request_ref !== row.request_ref ||
+      delivery.agreement_sha256 !== row.agreement_sha256 || !/^(?!0+$)[a-f0-9]{64}$/.test(row.agreement_sha256) ||
+      !Array.isArray(delivery.stages) || delivery.stages.length < 1 || delivery.stages.length > 2) return;
+  const valid = delivery.stages.every((stage, i) => {
+    const at = Date.parse(stage?.recorded_at), previous = delivery.stages[i - 1];
+    return !!stage && stage.environment === (i === 0 ? "preview" : "staging") &&
+      /^(?!0+$)[a-f0-9]{64}$/.test(stage.receipt_sha256) && Number.isFinite(at) &&
+      new Date(at).toISOString() === stage.recorded_at && at <= now &&
+      (!previous || (Date.parse(previous.recorded_at) <= at && previous.receipt_sha256 !== stage.receipt_sha256));
+  });
+  return valid ? delivery : undefined;
+}
+
+export function RequestDelivery({ row }: { row: RequestedGoal }) {
+  const delivery = requestedRehearsalDelivery(row);
+  if (!delivery) return row.rehearsal_delivery === undefined ? null :
+    <Note tone="warn">The Hub could not confirm rehearsal delivery for this request. Refresh or give the request reference to the Hub owner.</Note>;
+  const observation = requestedOutcomeHistory(row, Date.now());
+  return <section aria-label="Local delivery receipts">
+    <h3>Local delivery receipts</h3>
+    <ol>{delivery.stages.map(stage => <li key={stage.environment}>
+      {stage.environment === "preview" ? "Preview" : "Staging"} recorded {evidenceDate(stage.recorded_at)}.
+      <details><summary className="lk-tap">Receipt reference for {stage.environment}</summary>
+        <div className="lk-line lk-long"><code>{stage.receipt_sha256}</code>
+          <CopyButton small text={stage.receipt_sha256} what={stage.environment + " receipt digest"} /></div>
+      </details>
+    </li>)}</ol>
+    <p>These historical receipts confirm local rehearsal records. Current serving state and production delivery are unconfirmed here.</p>
+    {!row.observer_configured ? <p>No independent observer was configured for this request.</p> :
+      observation ? null : <p>No signed outcome is confirmed for this request yet. Ask the Hub owner to review the original rehearsal and the observer’s report.</p>}
+    {delivery.stages.length === 1 ? <p>Staging has no confirmed receipt. The Hub owner can review the preview evidence and any staging hold.</p> : null}
+  </section>;
+}
+
 export function RequestedLearningLink({ row }: { row: RequestedGoal }) {
   const [read, setRead] = useState<{ row: RequestedGoal; url: string }>();
   useEffect(() => {

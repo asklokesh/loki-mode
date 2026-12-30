@@ -651,10 +651,10 @@ const ghStub = async (argv: string[]) => {
 type Spawned = { argv: string[]; cwd: string; env: Record<string, string>; exit: () => void };
 const spawned: Spawned[] = [];
 const spawnStub = async (argv: string[], cwd: string, onExit: () => void = () => {}, env: Record<string, string> = {}, o: { logFile?: string } = {}) => { spawned.push({ argv, cwd, env, exit: onExit, log: o.logFile }); return { pid: 4_000_000 + spawned.length }; };
-const mkHub = (dir = join(T, `app-${++n}`)) => {
+const mkHub = (dir = join(T, `app-${++n}`), spawn = spawnStub) => {
   mkdirSync(join(dir, "repo"), { recursive: true });
   git(join(dir, "repo"), "init", "-q");
-  return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: BIN, spawnImpl: spawnStub as never, checkImpl: (async () => ({ exit: 0, output: "" })) as never, ghImpl: ghStub });
+  return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: BIN, spawnImpl: spawn as never, checkImpl: (async () => ({ exit: 0, output: "" })) as never, ghImpl: ghStub });
 };
 const post = async (t: App, path: string, o: { body?: unknown; raw?: string; origin?: string; peer?: string; ctype?: string } = {}) => {
   const headers: Record<string, string> = { host: "127.0.0.1", "content-type": o.ctype ?? "application/json" };
@@ -777,6 +777,19 @@ await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation
   t.close();
 });
 
+async function retainedIssueAttempt(t: App, run: string, number: number, host: string, watch: string) {
+  const checkout = join(rec.dir, "worktrees", run), source = ship.sourceId(checkout);
+  const folder = join(checkout, ".loki", "runs", run);
+  mkdirSync(folder, { recursive: true });
+  const seeded = { repo: "acme/api", issue: `acme/api#${number}`, running: true,
+    started: { origin_host: host, hub_issue_request: watch } };
+  RR.appendRun(rec.dir, { ev: "start", run_id: run, host_id: "h-issue-batch", source_id: source, path: checkout,
+    kind: "managed", issue: number, branch: "loki/" + run, started_at: ts() });
+  writeFileSync(join(folder, "events.jsonl"), runEvents(run, seeded).map(e => JSON.stringify(e)).join("\n") + "\n");
+  await put(t, source, run, seeded);
+  return { source_id: source, run_id: run };
+}
+
 await leg("B3 issue batch: a lost local start response can reopen the original dispatch without spawning again", async () => {
   const dir = join(T, "reopened-issue-batch");
   let t = mkHub(dir);
@@ -793,22 +806,10 @@ await leg("B3 issue batch: a lost local start response can reopen the original d
     eq([(await call(t, path)).status, (await call(t, `${path}?issues=acme%2Fother`)).status], [404, 404], "other receipt namespace and repository cannot see this batch");
     const replay = await post(t, "/v1/repos/start-issues", { body: { ...body, numbers: [20] } });
     eq([replay.status, replay.json.code, spawned.length - before], [409, "start_request_reserved", 1], "changing the selected issues does not replay the original request");
-    const locate = async (run: string, number: number, host: string, watch: string) => {
-      const checkout = join(rec.dir, "worktrees", run), source = ship.sourceId(checkout);
-      const folder = join(checkout, ".loki", "runs", run);
-      mkdirSync(folder, { recursive: true });
-      const seeded = { repo: "acme/api", issue: `acme/api#${number}`, running: true,
-        started: { origin_host: host, hub_issue_request: watch } };
-      RR.appendRun(rec.dir, { ev: "start", run_id: run, host_id: "h-issue-batch", source_id: source, path: checkout,
-        kind: "managed", issue: number, branch: "loki/" + run, started_at: ts() });
-      writeFileSync(join(folder, "events.jsonl"), runEvents(run, seeded).map(e => JSON.stringify(e)).join("\n") + "\n");
-      await put(t, source, run, seeded);
-      return { source_id: source, run_id: run };
-    };
     const watch = accepted.json.request_id;
-    const exact = await locate("issue-batch-18", 18, "github.com", watch);
-    await locate("foreign-batch-19", 19, "ghe.example.test:8443", watch);
-    await locate("unrelated-batch-18", 18, "github.com", "rq-20261230000000-abcdef00");
+    const exact = await retainedIssueAttempt(t, "issue-batch-18", 18, "github.com", watch);
+    await retainedIssueAttempt(t, "foreign-batch-19", 19, "ghe.example.test:8443", watch);
+    await retainedIssueAttempt(t, "unrelated-batch-18", 18, "github.com", "rq-20261230000000-abcdef00");
     spawned[before]!.exit();
     ended = true;
     t.close();
@@ -819,10 +820,46 @@ await leg("B3 issue batch: a lost local start response can reopen the original d
     eq(after.json.issue_runs, [{ number: 18, state: "exact", source_id: exact.source_id, run_id: exact.run_id }],
       "only the original issue, code host, local checkout and ingested run agree");
     ok(!after.text.includes("issue_local") && !after.text.includes(rec.dir), "private original path and custody data stay server-side");
-    await locate("duplicate-batch-18", 18, "github.com", watch);
+    await retainedIssueAttempt(t, "duplicate-batch-18", 18, "github.com", watch);
     eq((await readAgain()).json.issue_runs, [], "ambiguous original runs stay held");
     eq(spawned.length - before, 1, "readback cannot spawn a replacement");
   } finally { if (!ended) for (const s of spawned.slice(before)) s.exit(); t.close(); }
+});
+
+await leg("B3 issue batch: unfinished local acknowledgement reopens only after every exact original run is retained", async () => {
+  const dir = join(T, "pre-spawn-issue-batch");
+  const request_id = "07f90df8-2a09-4a6d-a433-af77a2029cf2";
+  const path = `/v1/start-receipts/${request_id}?issues=acme%2Fapi`, body = { repo: "acme/api", numbers: [83, 84], request_id };
+  let watch = "", launches = 0, intentAtLaunch: unknown;
+  let t = mkHub(dir, async (_argv, _cwd, _exit, env) => {
+    launches++;
+    watch = env.LOKI_HUB_ISSUE_REQUEST ?? "";
+    const rows = t.db.$client.query("select start_receipt from queue_operation_keys where start_receipt is not null").all() as { start_receipt: string }[];
+    intentAtLaunch = rows.length === 1 && JSON.parse(rows[0]!.start_receipt);
+    throw new Error("interrupted before the local launcher returned its acknowledgement");
+  });
+  try {
+    const interrupted = await post(t, "/v1/repos/start-issues", { body });
+    const prepared = intentAtLaunch as { state?: string; issue_batch?: { poll?: string }; issue_local?: { host: string } } | null;
+    eq([interrupted.status, launches, prepared?.state, prepared?.issue_batch?.poll, prepared?.issue_local?.host],
+      [500, 1, "recorded", `/v1/start-requests/${watch}`, "github.com"], "the exact intent is durable at the original launch boundary");
+    t.close();
+    t = mkHub(dir, async () => { launches++; throw new Error("unexpected replacement spawn"); });
+    eq((await call(t, path)).json, { state: "unconfirmed" }, "original intent is not acceptance");
+    const one = await retainedIssueAttempt(t, "interrupted-batch-83", 83, "github.com", watch);
+    eq((await call(t, path)).json, { state: "unconfirmed" }, "a partial batch stays held");
+    const two = await retainedIssueAttempt(t, "interrupted-batch-84", 84, "github.com", watch);
+    const read = await call(t, path);
+    eq([read.json.state, read.json.issue_runs], ["accepted", [{ number: 83, state: "exact", ...one }, { number: 84, state: "exact", ...two }]],
+      "every original attempt is independently found after restart");
+    const conflicting = await post(t, "/v1/ingest", { body: { source: two.source_id, run_id: two.run_id,
+      events: [ev(two.run_id, 0, "run.started", { origin_repo: "acme/api", origin_host: "github.com",
+        issue_ref: "acme/api#999", hub_issue_request: watch })] } });
+    eq(conflicting.status, 409, "the normal ingest route records a conflicting original event");
+    eq((await call(t, path)).json, { state: "unconfirmed" }, "a conflicted original cannot lift the hold");
+    const replay = await post(t, "/v1/repos/start-issues", { body });
+    eq([replay.status, replay.json.code, launches], [409, "start_request_reserved", 1], "the original request never dispatches twice");
+  } finally { t.close(); }
 });
 
 await leg("B3 start-issues: a leased issue is refused (409 when nothing starts), a covered one skipped, the rest start; gh unable to list pull requests refuses all", async () => {

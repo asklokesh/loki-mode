@@ -136,6 +136,23 @@ const matrixPerson = (i: number, retained: boolean) => ({
     retained && i === 96 ? matrixActors.revoked : `enterprise-user-${String(i + 1).padStart(3, "0")}`,
   role: retained && i === 96 ? "operator" as const : matrixRoles[Math.floor(i / 24) % matrixRoles.length]!,
 });
+// Removed memberships can retain historical restrictions. Only a live seat can
+// use a grant, and an absent restriction on a live seat means the whole tenant.
+const matrixScopes = (db: App["db"], installed: boolean) => {
+  const orgs = matrixOrgs(), expected: string[][] = [];
+  for (let i = 0; i < 100; i++) {
+    const { userId, role } = matrixPerson(i, true), org = orgs[i % orgs.length]!;
+    if (installed && (i === 24 || i === 72)) {
+      expected.push([org.id, userId, "repository", org.repos[i === 24 ? 0 : 1]!.name, `user:${matrixActors.approver}@${org.id}`]);
+    } else if (role === "member") expected.push([org.id, userId, "team", i % 2 ? "operations" : "core", "owner"]);
+    else if (role === "viewer") expected.push([org.id, userId, "repository", org.repos[0]!.name, "owner"]);
+  }
+  const rows = db.$client.query(`select s.org_id,s.user_id,s.scope,s.subject,s.set_by from member_scopes s
+    join memberships m on m.org_id=s.org_id and m.user_id=s.user_id join orgs o on o.id=s.org_id
+    where o.owner=0 order by s.org_id,s.user_id,s.scope,s.subject,s.set_by`).values();
+  ok(JSON.stringify(rows) === JSON.stringify(expected.sort()), "active member restrictions match the complete matrix");
+  return { count: rows.length, sha256: sha256(JSON.stringify(rows)) };
+};
 // Both processes reconstruct the original inventory before the intake narrows
 // two operators and removes one. The Hub's own tenant is outside this company.
 const matrixRecord = async (db: App["db"], create: boolean, observedAccess?: string) => {
@@ -154,14 +171,13 @@ const matrixRecord = async (db: App["db"], create: boolean, observedAccess?: str
   same(roles, people, "matrix primary memberships after the cross-tenant revocations");
   same(sql.query("select user_id, role from company_members where company_id = ?").values(company),
     [[matrixPerson(25, true).userId, "viewer"]], "separate portfolio viewer");
-  same(sql.query("select org_id, id from teams order by org_id, id").values(),
-    orgs.flatMap(o => [[o.id, "core"], [o.id, "operations"]]), "matrix teams");
+  same(sql.query("select org_id, id, provisioned from teams order by org_id, id").values(),
+    orgs.flatMap(o => [[o.id, "core", 0], [o.id, "operations", 0]]), "matrix teams");
   same(sql.query("select org_id, team_id, repo from team_repos order by org_id, repo").values(),
     orgs.flatMap(o => o.repos.map((r, i) => [o.id, i < 6 ? "core" : "operations", r.name])), "matrix team repositories");
   same(sql.query("select org_id, source_id, run_id, origin_repo from runs order by origin_repo").values(),
     orgs.flatMap(o => o.repos.map(r => [o.id, r.source, r.run, r.name])), "matrix run inventory");
-  ok(!sql.query("select 1 from member_scopes where org_id = ? and user_id in (?, ?, ?)").get(org,
-    matrixActors.approver, matrixActors.owner, matrixActors.revoked), "matrix administrators and operators begin without a repository restriction");
+  const initial_scopes = matrixScopes(db, false);
   const token = (org: string, user: string, name: string) => sql.query(`select created_at, revoked_at from api_tokens
     where org_id=? and user_id=? and name=?`).get(org, user, name) as { created_at: string; revoked_at: string | null } | null;
   const history = orgs.slice(12).map((secondary, i) => {
@@ -189,6 +205,10 @@ const matrixRecord = async (db: App["db"], create: boolean, observedAccess?: str
       transitions.length !== 2 || !transitions.every(row => row[2] === transitionActor) ||
       token(transitionOrg, transitionUser, transitionUser)?.revoked_at !== null)
     throw new Error("retained direct revocation or role transition changed");
+  const decisions = sql.query(`select id, ts, actor, kind, org_id, target, result, detail from actions
+    where kind in ('enterprise.role_request','run.distrust') order by id`).values();
+  const trust = sql.query("select source_id, run_id, org_id, state, why, marked_by, marked_at from run_trust").values();
+  same([decisions.length, trust.length], [7, 1], "five role checks and only the two authorized writes");
   const kind = "enterprise.matrix", actor = "fixture:enterprise-matrix";
   const entries = sql.query("select id, actor, org_id, target, result, detail from actions where kind = ?").all(kind);
   eq(entries.length, create ? 0 : 1, "one original matrix marker");
@@ -202,7 +222,8 @@ const matrixRecord = async (db: App["db"], create: boolean, observedAccess?: str
     inventory_sha256: sha256(groups.flatMap(([, names]) => names).join("\n")),
     organisation_mapping_sha256: sha256(JSON.stringify(groups)),
     project_mapping_sha256: sha256(JSON.stringify(projects)), roles_sha256: sha256(JSON.stringify(roles)),
-    access_history_sha256: sha256(JSON.stringify([history, [individualOrg, individual, individuallyRevoked.revoked_at], transitions])) };
+    access_history_sha256: sha256(JSON.stringify([history, [individualOrg, individual, individuallyRevoked.revoked_at], transitions])),
+    role_requests_sha256: sha256(JSON.stringify([transitions, decisions, trust])), initial_scopes };
   const detail = JSON.stringify(record);
   if (create) {
     const { recordAction } = await import(join(CP, "server/audit.ts"));
@@ -1775,6 +1796,7 @@ if (installationInput || installationLink) {
         call(hub, "GET", runPath(anchor), { tok: offboarded.token }),
       ]);
       eq([removed.status, denied.status, deniedRead.status], [200, 401, 401], "removed operator cannot read or enqueue the same repository");
+      const active_scopes = matrixScopes(db, true);
       eq((sql.query("select count(*) n from queue_items").get() as { n: number }).n, 0, "denied request created no work");
       const { withOfflinePairedAdmission } = await import(join(CP, "server/routes/queue.ts"));
       const reservation = { org, repo, project, requester: owner, invocation: invocation_id, change,
@@ -1952,7 +1974,7 @@ if (installationInput || installationLink) {
       })();
       const request = { invocation_id, request_ref, owner, org, project, host: app.host, installation_id: anchor.installation_id,
         repository_id: anchor.repository_id, repo, change, trace_id: admitted.trace_id, expectation_sha256 };
-      const evidence = { schema: "loki.enterprise-installation-link/1", scope: "linked_local_onboarding_intake", matrix,
+      const evidence = { schema: "loki.enterprise-installation-link/1", scope: "linked_local_onboarding_intake", matrix, active_scopes,
         host: app.host, repo, change, org, project, actor: owner, installation_id: anchor.installation_id,
         repository_id: anchor.repository_id, installation_owner_id: anchor.owner_id, installation_sha256: digest(raw),
         inventory_sha256: app.inventory_sha256, repository_names_sha256: app.repository_names_sha256, delivery_id: delivery.delivery_id,
@@ -3236,23 +3258,65 @@ if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
         eq((await ask(hub, "GET", "/v1/whoami", { tok: people[i]!.token.token })).status, 200, "primary tenant token still works");
         checked.revoked++;
       }
-      const transitioning = people[26]!, admin = people[2]!;
+      const transitioning = people[26]!, admin = people[2]!, individual = people.at(-1)!;
       const probe = () => ask(hub, "POST", path(transitioning.visible[0]!) + "/mark", { tok: transitioning.token.token, body: {} });
       const changeRole = (role: "viewer" | "operator") => ask(hub, "PUT", `/v1/org/members/${transitioning.userId}`, { tok: admin.token.token, body: { role } });
-      const beforeRole = await probe();
-      const lowered = await changeRole("viewer");
-      const held = await probe();
-      const heldIdentity = await ask(hub, "GET", "/v1/whoami", { tok: transitioning.token.token });
-      const restored = await changeRole("operator");
-      const afterRole = await probe();
+      const { beforeRole, lowered, held, heldIdentity, restored, afterRole } = await auth.withOfflineRoleReview(hub.db, async () => {
+        const peer = people[27]!, run = transitioning.visible[0]!, actor = `user:${transitioning.userId}@${transitioning.org.id}`;
+        const distrust = async (who: typeof transitioning, target: typeof run, status: number) => {
+          const why = "role-review-" + randomUUID();
+          const response = await ask(hub, "POST", path(target) + "/distrust", { tok: who.token.token, body: { why } });
+          eq(response.status, status, "role-scoped trust request");
+          if (status === 200) eq([response.json.state, response.json.by, response.json.why, response.json.local],
+            ["not_trusted", actor, why, false], "only the simulated Hub trust row changed");
+          else eq([response.json.code, response.json.by, response.json.why],
+            [status === 403 ? "scope_missing" : "run_not_found", undefined, undefined], "denied request reveals no trust row");
+          return why;
+        };
+        const beforeRole = await probe();
+        const first = await distrust(transitioning, run, 200);
+        const lowered = await changeRole("viewer");
+        const held = await probe();
+        const heldIdentity = await ask(hub, "GET", "/v1/whoami", { tok: transitioning.token.token });
+        await distrust(transitioning, run, 403);
+        const state = await ask(hub, "GET", path(run) + "/trust", { tok: transitioning.token.token });
+        eq([state.status, state.json.why, state.json.by], [200, first, actor], "the viewer cannot replace the operator's mark");
+        const restored = await changeRole("operator");
+        const afterRole = await probe();
+        await distrust(transitioning, run, 200);
+        await distrust(transitioning, peer.visible[0]!, 404);
+        await distrust(peer, run, 404);
+        // End the disposable matrix sign-in after the outer guard, while the Hub reads its JSON.
+        const evidence = () => hub.db.$client.query(`select id, kind from actions
+          where kind in ('enterprise.role_request','run.distrust') order by id`).values();
+        const before = evidence();
+        eq(before.filter(row => row[1] === "enterprise.role_request").length, 5, "five authenticated role observations");
+        const late = new Request("http://127.0.0.1" + path(individual.visible[0]!) + "/distrust", {
+          method: "POST", headers: { host: "127.0.0.1", authorization: "Bearer " + individual.token.token, "content-type": "application/json" },
+          body: JSON.stringify({ why: "role-review-" + randomUUID() }),
+        });
+        const read = late.text.bind(late);
+        let ended = false;
+        late.text = async () => {
+          ended = ten.revokeToken(hub.db, { ref: individual.token.id }) === individual.token.id;
+          return read();
+        };
+        requests++;
+        const denied = await hub.app.fetch(late, LOOP);
+        eq([ended, denied.status, (await denied.json() as { code?: string }).code, evidence()],
+          [true, 401, "token_required", before], "the second guard refuses the ended sign-in without recording a stale observation or write");
+        for (const user of [admin, people[3]!]) {
+          const scoped = await ask(hub, "GET", "/v1/audit?kind=enterprise.role_request", { tok: user.token.token });
+          eq([scoped.status, scoped.json.total, scoped.json.actions], [200, 0, []], "tenant audit excludes cross-tenant probes");
+        }
+        return { beforeRole, lowered, held, heldIdentity, restored, afterRole };
+      });
       eq([beforeRole.json.code, lowered.json.role, held.json.code, heldIdentity.json.role, restored.json.role, afterRole.json.code],
         ["bad_body", "viewer", "scope_missing", "viewer", "operator", "bad_body"], "one credential follows current role without changing tenant or writing a run");
       eq([heldIdentity.json.org, heldIdentity.json.actor], [transitioning.org.id, `user:${transitioning.userId}@${transitioning.org.id}`],
         "downgrade preserves the exact signed-in person and tenant");
       access_controls.role_review = [beforeRole.status, lowered.status, held.status, heldIdentity.status, restored.status, afterRole.status];
       eq(access_controls.role_review, [400, 200, 403, 200, 200, 400], "membership change applies immediately to the original token");
-      const individual = people.at(-1)!;
-      ten.revokeToken(hub.db, { ref: individual.token.id });
       eq((await ask(hub, "GET", "/v1/runs", { tok: individual.token.token })).status, 401, "revoked token refused");
       checked.revoked++;
       const registered = orgs.flatMap(org => ten.orgRepos(hub.db, org.id)).sort();

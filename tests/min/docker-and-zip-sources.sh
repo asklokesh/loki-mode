@@ -319,6 +319,8 @@ register_cases = {
     "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held"],
     "SCHEMA_RETIREMENT": ["sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"],
     "ROLLOUT_OWNERSHIP": ["t6", "t8", "replica_scale", "sidecar_no_patch"],
+    "GITOPS_MOVE": ["operator_confirmation", "late_authority", "unknown_push"],
+    "GITOPS_RETRY": ["lost_reply", "branch_change", "reauthorized", "same_destination"],
     "HOSTED_PAYMENTS": ["p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"],
     "FEEDBACK": ["redacted_example", "approved_followup", "duplicate_redacted", "rejected_no_run", "approved_incident"],
     "SUPPLEMENTAL_SAFE_NETLOG": ("hosts",),
@@ -2579,23 +2581,36 @@ def retained_portfolio(db):
     roles = ["admin"] * 24 + ["operator"] * 24 + ["member"] * 24 + ["viewer"] * 24 + ["operator"] + ["admin"] * 3
     initial = sorted((groups[i % 24][0], user, roles[i]) for i, user in enumerate(people))
     db.executescript("create table actions(id,actor,org_id,target,result,detail,kind,ts);"
+        "create table run_trust(source_id,run_id,org_id,state,why,marked_by,marked_at);"
         "create table orgs(id,owner,company_id);create table project_repos(org_id,project_id,repo);"
-        "create table teams(org_id,id);create table team_repos(org_id,team_id,repo);"
+        "create table teams(org_id,id,provisioned);create table team_repos(org_id,team_id,repo);"
         "create table runs(org_id,source_id,run_id,origin_repo);"
         "create table memberships(org_id,user_id,role);create table company_members(company_id,user_id,role);"
-        "create table member_scopes(org_id,user_id,scope,subject);"
+        "create table member_scopes(org_id,user_id,scope,subject,set_by);"
         "create table api_tokens(org_id,user_id,name,created_at,revoked_at);create table identities(org_id,user_id,active);"
         "create table org_ready(org_id,repo,state,commit_sha,scan_id,test_cmd,first_error);")
+    db.execute("insert into orgs values ('main',1,null)")
     for org, repos in groups:
         db.execute("insert into orgs values (?,0,?)", (org, company))
         db.executemany("insert into runs values (?,?,?,?)", [(org,org+'-src',f'run-{i+1}',repo) for i,repo in enumerate(repos)])
         for team, names in (("core", repos[:6]), ("operations", repos[6:])):
-            db.execute("insert into teams values (?,?)", (org, team))
+            db.execute("insert into teams values (?,?,0)", (org, team))
             db.executemany("insert into team_repos values (?,?,?)", [(org, team, r) for r in names])
     db.executemany("insert into project_repos values (?,?,?)", projects)
     db.executemany("insert into memberships values (?,?,?)", [p for p in initial if p[1] != removed])
     db.execute("insert into company_members values (?,?,'viewer')", (company, people[25]))
-    db.execute("insert into member_scopes values (?,?,'repository',?)", (groups[0][0], owner, inventory[0]))
+    initial_scopes = []
+    for i, (user, role) in enumerate(zip(people, roles)):
+        tenant_id, repos = groups[i % 24]
+        if role == "member":
+            initial_scopes.append((tenant_id, user, "team", "operations" if i % 2 else "core", "owner"))
+        elif role == "viewer":
+            initial_scopes.append((tenant_id, user, "repository", repos[0], "owner"))
+    initial_scopes.sort()
+    db.executemany("insert into member_scopes values (?,?,?,?,?)", initial_scopes)
+    # Removing membership leaves these inactive, even for a person still in another tenant.
+    db.executemany("insert into member_scopes values (?,?,'team','operations','owner')",
+                   [(groups[i+12][0],people[i]) for i in range(12)])
     boot, revoked, audit_time = (f"2026-12-29T10:00:0{i}.000Z" for i in range(3))
     access_history = []
     for i in range(12):
@@ -2608,13 +2623,34 @@ def retained_portfolio(db):
         access_history.append((primary_group, secondary_group, user, i+1, audit_time, revoked))
     individual_org, individual = groups[99 % 24][0], people[99]
     transition_org, transition_user = groups[2][0], people[26]
+    foreign_org = groups[3][0]
     db.executemany("insert into api_tokens values (?,?,?,?,?)", [
+        (foreign_org,people[27],people[27],boot,None),
         (individual_org,individual,individual,boot,revoked), (transition_org,transition_user,transition_user,boot,None)])
     transitions = [(i, audit_time, f"user:{people[2]}@{transition_org}",
                     assessor.encoded(dict(previous_role=previous, current_role=current)).decode())
-                   for i, previous, current in [(13,"operator","viewer"), (14,"viewer","operator")]]
+                   for i, previous, current in [(15,"operator","viewer"), (17,"viewer","operator")]]
     for i, ts, actor, detail in transitions:
         db.execute("insert into actions values (?,?,?,?,'ok',?,'member.set',?)", (i,actor,transition_org,transition_user,detail,ts))
+    decisions = []
+    for i, person, caller, destination, role, status, code in (
+            (14,26,transition_org,transition_org,"operator",200,None),
+            (16,26,transition_org,transition_org,"viewer",403,"scope_missing"),
+            (19,26,transition_org,transition_org,"operator",200,None),
+            (20,26,transition_org,foreign_org,"operator",404,"run_not_found"),
+            (21,27,foreign_org,transition_org,"operator",404,"run_not_found")):
+        request = f"role-review-12345678-1234-4321-9234-{i:012d}"
+        actor, target = f"user:{people[person]}@{caller}", destination + "-src/run-1"
+        if status == 200:
+            decisions.append((i-1, audit_time, actor, "run.distrust", caller, target, "ok", request))
+        detail = dict(request=request, method="POST", action="run.distrust", scope="runs:write",
+                      org=caller, role=role, status=status, code=code)
+        decisions.append((i, audit_time, actor, "enterprise.role_request", "main", target,
+                          "allowed" if status == 200 else "denied", assessor.encoded(detail).decode()))
+    db.executemany("insert into actions(id,ts,actor,kind,org_id,target,result,detail) values (?,?,?,?,?,?,?,?)", decisions)
+    trust = [(transition_org+"-src", "run-1", transition_org, "not_trusted", decisions[3][7], decisions[3][2], audit_time)]
+    db.executemany("insert into run_trust values (?,?,?,?,?,?,?)", trust)
+    role_digest = hashed([transitions, decisions, trust])
     lists = []
     for i, (user, role) in enumerate(zip(people, roles)):
         org_id, repos = groups[i % 24]
@@ -2627,7 +2663,8 @@ def retained_portfolio(db):
                   repo=inventory[0], access_matrix_sha256=observed_access,
                   inventory_sha256=assessor.sha("\n".join(inventory).encode()),
                   organisation_mapping_sha256=hashed(groups), project_mapping_sha256=hashed(projects), roles_sha256=hashed(initial),
-                  access_history_sha256=hashed([access_history, (individual_org,individual,revoked), transitions]))
+                  access_history_sha256=hashed([access_history, (individual_org,individual,revoked), transitions]),
+                  role_requests_sha256=role_digest, initial_scopes=dict(count=len(initial_scopes), sha256=hashed(initial_scopes)))
     db.execute("insert into actions values (30,'fixture:enterprise-matrix',?,?,'ok',?,'enterprise.matrix',null)",
                (groups[0][0],inventory[0],assessor.encoded(marker).decode()))
     matrix = dict(marker, audit_id=30)
@@ -2671,7 +2708,14 @@ def retained_portfolio(db):
         native_checks_executed=False, readback_state="not_read", foreign_read=404, foreign_start=403,
         revoked_read=401, revoked_start=401)
     receiver_viewer = people[72]
-    db.execute("insert into member_scopes values (?,?,'repository',?)", (org, receiver_viewer, peer))
+    grantor = f"user:{people[0]}@{org}"
+    db.executemany("insert into member_scopes values (?,?,'repository',?,?)",
+                   [(org,user,primary,grantor) for user in (owner,removed)])
+    db.execute("update member_scopes set subject=?,set_by=? where user_id=? and org_id=?", (peer,grantor,receiver_viewer,org))
+    active_scopes = db.execute("select org_id,user_id,scope,subject,set_by from member_scopes "
+                               "where (org_id,user_id) in (select org_id,user_id from memberships) order by 1,2,3,4,5").fetchall()
+    assert (len(initial_scopes),len(active_scopes)) == (48,49)
+    scopes = dict(initial=marker["initial_scopes"], retained=dict(count=len(active_scopes), sha256=hashed(active_scopes)))
     db.execute("insert into org_ready values (?,?,?,?,?,?,?)", (org, primary, "not_read", revision,
         "repo:" + checked, "npm test", "Static inspection only. The build and tests were not run."))
     scope_audit = dict(scope, grant_revision=35)
@@ -2686,7 +2730,7 @@ def retained_portfolio(db):
     ]:
         db.execute("insert into actions values (?,?,?,?,?,?,?,null)",
                    (action+30, actor, org, target, result, assessor.encoded(detail).decode(), kind))
-    intake = dict(matrix=matrix, approval=dict(id="32"), repository_names_sha256=marker["inventory_sha256"], **scope,
+    intake = dict(matrix=matrix, active_scopes=scopes["retained"], approval=dict(id="32"), repository_names_sha256=marker["inventory_sha256"], **scope,
         change=primary+"#8", queue_item_id=item, repository_id=101, installation_id=31, receiver=receiver,
         receiver_sha256=receiver_hash, receiver_scope_id=34, readiness_inspection=inspection,
         receiver_authorization=dict(actor=receiver_viewer, role="viewer", grant_id=33, granted_by=people[0],
@@ -2695,13 +2739,13 @@ def retained_portfolio(db):
         portfolio=dict(organisation_mapping_sha256=hashed(groups), readiness=dict(repos=300, ready=0, not_yet=0, not_read=300)),
         readiness_scope=dict(observed_rows=0), access_controls=dict(same_person_foreign_refused=12, role_review=[400,200,403,200,200,400]))
     retained = assessor.portfolio_proof(db, intake, tenant, inventory)
-    assert retained["role_transitions_retained"] == 2 and retained["role_http_evidence"] == "fixture_reported"
     static = dict(**scope, repository_id=101, installation_id=31, revision=inspection["revision"], probe_sha256=assessor.sha(probe_raw))
     paired = [
         dict(**scope, repository_id=101, installation_id=31, role="writer"),
         dict(**{k: receiver[k] for k in ("host","org","project","repo","repository_id","installation_id","head","tree")},
              role="read_only_receiver")]
-    assert retained == dict(matrix_sha256=hashed(matrix), access_matrix_sha256=observed_access, users_at_intake=100,
+    assert retained == dict(matrix_sha256=hashed(matrix), access_matrix_sha256=observed_access, users_at_intake=100, member_scopes=scopes,
+        role_transitions_retained=2, role_http_evidence="retained_local_audit", role_requests_sha256=role_digest,
         active_memberships=99, organisations=24, repositories=300, teams=48,
         static_manifest_observed=1, static_manifest_unread=299, runnable_ready=0, runnable_unread=300,
         receiver_sha256=receiver_hash, readiness_probe_sha256=assessor.sha(probe_raw),
@@ -2712,6 +2756,9 @@ def retained_portfolio(db):
     assert part["inventory"] == dict(expected=300, registered=300, users_at_intake=100,
         active_memberships=99, organisations=24, teams=48)
     assert part["permissions"] == dict(scope="simulated_hub_routes", scoped_lists=112, listed_repository_decisions=33600,
+                                        member_scopes=scopes,
+                                        role_review=dict(evidence="retained_local_audit", action="run.distrust",
+                                            allowed_writes=2, downgraded_refusals=1, foreign_refusals=2, sha256=role_digest),
                                         operator_detail_reads=300, foreign_operator_refusals=300, sha256=observed_access)
     assert part["readiness"] == dict(static_manifest_observed=1, static_manifest_unread=299,
         runnable_ready=0, runnable_unread=300, manifest=static)
@@ -2719,6 +2766,8 @@ def retained_portfolio(db):
     assert part["independent_decisions"] == dict(status="unavailable", correct_eligible=None,
         incorrect_eligible=None, false_approvals=None, false_holds=None, undecided=None)
     for trace in ({}, dict(retained, static_manifest_observed=True), dict(retained, runnable_ready=300),
+                  dict(retained, member_scopes=None), dict(retained, member_scopes=dict(scopes, retained=scopes["initial"])),
+                  dict(retained, role_http_evidence="fixture_reported"), dict(retained, role_requests_sha256=None),
                   dict(retained, access_matrix_sha256=hashed([lists, details[:-1]]))):
         unavailable = coverage(trace=trace, inventory=True)
         assert unavailable["inventory"]["registered"] is None and unavailable["readiness"]["manifest"] is None
@@ -2753,6 +2802,11 @@ def retained_portfolio(db):
         return assessor.retained_repository_coverage(case, candidate, binding or {}, source, merged, {}, {}, {}, evidence,
             dict(boundary_sha256=started["boundary_sha256"]), dict(credit_sha256=started["credit_sha256"]))
     assert portable()["candidate"] == dict(revision=candidate, distribution=None)
+    assert portable(source=dict(link, active_scopes=scopes["initial"])) is None
+    assert portable(source=dict(link, active_scopes=None)) is None
+    swapped = dict(started, role_requests_sha256=hashed("other role review"))
+    assert portable(case=dict(row, lifecycle=dict(row["lifecycle"], trace=swapped),
+                              repository_coverage=coverage(trace=swapped, complete=True, inventory=True))) is None
     # Matching omissions in the check and reconstructed coverage cannot certify a full lifecycle.
     for partial_checks in ({}, {"inventory": False}, {"inventory": 1}):
         partial = assessor.repository_coverage(started, partial_checks, {}, {}, {}, True, len(inventory))
@@ -2796,6 +2850,11 @@ def retained_portfolio(db):
     forged_history = dict(matrix, access_history_sha256="e"*64)
     reject("matrix disagrees with the installed inventory", assessor.portfolio_proof, db,
            dict(intake,matrix=forged_history), dict(tenant,matrix=forged_history), inventory)
+    forged_initial = dict(matrix, initial_scopes=scopes["retained"])
+    reject("matrix disagrees with the installed inventory", assessor.portfolio_proof, db,
+           dict(intake,matrix=forged_initial), dict(tenant,matrix=forged_initial), inventory)
+    reject("retained role, revocation or project scope differs", assessor.portfolio_proof, db,
+           dict(intake,active_scopes=scopes["initial"]), tenant, inventory)
     reject("retained readiness scope or result audit differs", assessor.portfolio_proof, db,
            dict(intake, readiness_inspection=dict(inspection, probe_sha256="8"*64)), tenant, inventory)
     reject("retained receiver scope differs from the portfolio", assessor.portfolio_proof, db,
@@ -2803,15 +2862,35 @@ def retained_portfolio(db):
     for sql, reason in (
         ("delete from actions where id=1", "retained secondary revocation or live primary token changed"),
         ("update api_tokens set revoked_at=null where org_id='enterprise-13' and name like '%-secondary'", "retained secondary revocation or live primary token changed"),
-        ("delete from actions where id=13", "retained direct revocation or role transition changed"),
-        ("update actions set detail=null where id=13", "retained membership transitions do not prove downgrade and restoration"),
-        ("""update actions set detail='{"previous_role":"operator","current_role":"operator"}' where id=13""",
+        ("delete from actions where id=15", "retained direct revocation or role transition changed"),
+        ("update actions set detail=null where id=15", "retained membership transitions do not prove downgrade and restoration"),
+        ("""update actions set detail='{"previous_role":"operator","current_role":"operator"}' where id=15""",
          "retained membership transitions do not prove downgrade and restoration"),
-        ("update actions set detail=(select detail from actions where id=13) where id=14",
+        ("update actions set detail=(select detail from actions where id=15) where id=17",
          "retained membership transitions do not prove downgrade and restoration"),
+        ("delete from actions where id=13", "retained role requests or authorized writes differ"),
+        ("update actions set actor='owner' where id=16", "retained role requests or authorized writes differ"),
+        ("update actions set id=22 where id=16", "retained role requests or authorized writes differ"),
+        ("update actions set detail=(select detail from actions where id=14) where id=19", "retained role requests or authorized writes differ"),
+        ("update actions set target='enterprise-03-src/run-1' where id=20", "retained role requests or authorized writes differ"),
+        ("update actions set org_id='enterprise-04' where id=21", "retained role requests or authorized writes differ"),
+        ("update actions set detail=replace(detail,'scope_missing','run_not_found') where id=16", "retained role requests or authorized writes differ"),
+        ("update actions set detail=replace(detail,'viewer','operator') where id=16", "retained role requests or authorized writes differ"),
+        ("insert into api_tokens select org_id,user_id,'other',created_at,null from api_tokens where name='enterprise-user-027'",
+         "retained role requests or authorized writes differ"),
+        ("update actions set detail=replace(detail,'run.distrust','run.mark') where id=19", "retained role requests or authorized writes differ"),
+        ("update actions set result='allowed' where id=21", "retained role requests or authorized writes differ"),
+        ("insert into actions select * from actions where id=21", "retained role requests or authorized writes differ"),
+        ("update run_trust set why=(select detail from actions where id=13)", "retained role requests or authorized writes differ"),
         ("delete from runs where origin_repo='enterprise-24/repo-012'", "linked installation lost an original repository run"),
         ("insert into memberships values ('enterprise-01','enterprise-revoked-operator','operator')", "retained role, revocation or project scope differs"),
         ("update member_scopes set subject='enterprise-01/repo-002'", "retained role, revocation or project scope differs"),
+        ("delete from member_scopes where user_id='enterprise-user-072'", "retained role, revocation or project scope differs"),
+        ("update member_scopes set subject='core' where user_id='enterprise-user-072'", "retained role, revocation or project scope differs"),
+        ("update member_scopes set subject='enterprise-24/repo-002' where user_id='enterprise-user-096'", "retained role, revocation or project scope differs"),
+        ("update member_scopes set set_by='other' where user_id='enterprise-user-096'", "retained role, revocation or project scope differs"),
+        ("insert into member_scopes values ('enterprise-24','enterprise-user-048','team','core','owner')", "retained role, revocation or project scope differs"),
+        ("update teams set provisioned=1 where org_id='enterprise-24' and id='operations'", "linked installation lost a team or repository"),
         ("delete from teams where org_id='enterprise-24' and id='operations'", "linked installation lost a team or repository"),
         ("update project_repos set project_id='other' where repo='enterprise-24/repo-012'", "linked installation lost a team or repository"),
         ("delete from actions where id=34", "missing exact owner receiver scope bound to intake"),

@@ -34,9 +34,35 @@ export const PlaceWord = ({ word }: { word: Stand }) => <span data-testid="deplo
 /** One plain sentence for what is in an environment now. */
 function standingLine(x: Standing): string {
   if (x.state === "empty") return "No build is recorded for this environment.";
+  if (x.gitops && x.state === "held") return "This GitOps move waits for the owner to confirm what the controller applied and which image is serving.";
   if (x.state === "held") return "A build is there and nobody has accepted it.";
   if (x.state === "unknown") return "A deploy was cut off or failed there, so nobody knows what it runs.";
   return x.healthy ? "It answered at the last recorded check." : "A build was accepted. A successful health check is pending.";
+}
+
+const configOid = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
+function gitopsOf(l: ShipLine | undefined): ShipLine["gitops"] {
+  if (!l?.trusted || l.data.rehearsal || (l.kind !== "deploy" && l.kind !== "rollback")) return;
+  const fact = l.gitops;
+  if (!fact) return;
+  if (fact.state === "unconfirmed") return fact;
+  if (fact.state === "confirmed" && l.data.end === "started") return;
+  return configOid(fact.commit) ? fact : undefined;
+}
+function GitOpsFacts({ fact }: { fact: NonNullable<ShipLine["gitops"]> }) {
+  const status = fact.state === "attempted" ? "Attempted configuration commit" : "Configuration commit confirmed in Git";
+  const reported = fact.state === "confirmed" && fact.reported && typeof fact.reported.by === "string" &&
+    fact.reported.by && Number.isFinite(Date.parse(fact.reported.at)) ? fact.reported : null;
+  return <section className="lk-field lk-long" aria-label="GitOps configuration">
+    <h3>GitOps configuration</h3>
+    {fact.state === "unconfirmed" ? <p>The configuration commit could not be confirmed.</p> :
+      <div className="lk-field"><span>{status}</span><div className="lk-line lk-long">
+        <code className="lk-long">{fact.commit}</code><CopyButton small text={fact.commit} what="configuration commit" />
+      </div></div>}
+    {fact.state === "attempted" ? <p>The push is unconfirmed. Compare the configuration branch, the controller’s applied revision and serving image, and any recorded database changes before taking another action.</p> : null}
+    {reported ? <p>{reported.by} recorded operator confirmation on <Time at={reported.at} ago={false} />. Serving state has no independent confirmation from this record.</p> :
+      <p>The applied configuration and serving image are unconfirmed. Check both in Argo CD or Flux.</p>}
+  </section>;
 }
 
 /** The word of one line of the record, how heavy it is, and what its place is after it. */
@@ -49,6 +75,8 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
     return { word: "Rehearsal", mark: "Rehearsal", weight: "quiet" };
   }
   const end = l.data.end;
+  if (gitopsOf(l)?.state === "attempted") return { word: "Push unconfirmed", mark: "Unknown", weight: "look" };
+  if (gitopsOf(l)?.state === "unconfirmed") return { word: "Configuration unconfirmed", mark: "Unknown", weight: "look" };
   if (l.kind === "rollback" && end === "started") return { word: "Rollback incomplete", mark: "Moving", weight: "look" };
   if (l.kind === "rollback") return end === "rolled back" ? { word: "Taken back", mark: "Taken back", weight: "quiet" } : end === "held" && l.data.rolled_back?.unseen ? { word: "Waits for you", mark: "Held", weight: "look" } : { word: end === "held" ? "Take-back on hold" : "Take-back failed", mark: end === "held" ? "Held" : "Failed", weight: "look" };
   if (l.kind === "deploy") {
@@ -105,6 +133,7 @@ function Line({ l }: { l: ShipLine }) {
   const w = wordOf(l);
   const link = l.trusted ? safeHttpsHref(l.data.link) : null;
   const data = [l.data.data?.note, l.data.rolled_back?.data?.note, l.data.data_back?.note].filter((x): x is string => !!x);
+  const gitops = gitopsOf(l);
   const details = [
     `record: ${l.id}`,
     l.trusted ? `recorded at: ${l.at}` : null,
@@ -118,6 +147,7 @@ function Line({ l }: { l: ShipLine }) {
     <div role="listitem" className="lk-sect" data-testid="record-line">
       <div className="lk-line"><StateWord word={w.word} weight={w.weight} />{l.trusted && l.data.rehearsal ? <span className="lk-f3 lk-sm">rehearsal: nothing left this computer</span> : null}<span className="lk-grow" /><span className="lk-f3 lk-sm" title={l.at}>{ago(l.at)}{l.trusted && l.commit ? `, build ${short(l.commit)}` : ""}</span></div>
       {l.trusted ? <p>{sayOf(l)}</p> : null}
+      {gitops ? <GitOpsFacts fact={gitops} /> : null}
       {link ? <div className="lk-line"><Button small icon="ext" href={link} target="_blank" rel="noopener noreferrer">Open the incident</Button></div> : null}
       {l.trusted && l.data.checks ? <Checks c={l.data.checks} /> : null}
       {l.trusted && data.map((x) => <p key={x} className="lk-f2">Data: {ended(x)}</p>)}
@@ -129,28 +159,35 @@ function Line({ l }: { l: ShipLine }) {
 
 /** Accept or take back the build held in one environment: a reason is asked for, production also asks for the environment's name. The server runs the command the
  *  terminal runs, so its refusal is the command's own sentence and is shown as it is. */
-function Decide({ repo, target, environment, onDone }: { repo: string; target: string; environment: ShipEnvironment; onDone: () => void }) {
+type GitOpsDecision = { move: string; commit: string } | "unconfirmed";
+function Decide({ repo, target, environment, onDone, gitops }: {
+  repo: string; target: string; environment: ShipEnvironment; onDone: () => void; gitops?: GitOpsDecision;
+}) {
   const [kind, setKind] = useState<"accept" | "rollback" | null>(null);
   const [reason, setReason] = useState("");
   const [typed, setTyped] = useState("");
   const { busy, said, act } = useAct(onDone), phone = usePhone();
   const needsName = kind === "rollback" && environment === "production";
-  const ready = reason.trim().length > 0 && (!needsName || typed === environment);
+  const confirmed = typeof gitops === "object" ? gitops : undefined;
+  const ready = reason.trim().length > 0 && (!needsName || typed === environment) &&
+    (kind !== "accept" || !gitops || (!!confirmed && reason.match(/[0-9a-f]+/gi)?.includes(confirmed.commit)));
   const send = (): void => {
     if (!kind || !ready) return;
-    const body = { repo, target, environment, reason: reason.trim(), ...(needsName ? { confirm: typed } : {}) };
+    const body = { repo, target, environment, reason: reason.trim(), ...(needsName ? { confirm: typed } : {}),
+      ...(kind === "accept" && confirmed ? { gitops_move: confirmed.move } : {}) };
     void act(async () => (await (kind === "accept" ? acceptDeploy(body) : rollBackDeploy(body))).say).then((ok) => { if (ok) { setKind(null); setReason(""); setTyped(""); } });
   };
   return (
     <div className="lk-sect" data-testid="decide">
       {/* on a phone the two are stacked, never side by side */}
       <div className={phone ? "lk-field" : "lk-line"}>
-        <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button>
+        {gitops !== "unconfirmed" ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button> : null}
         <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>Take back</Button>
       </div>
       {kind ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
           <p>{kind === "accept" ? "Accepting lets this build stay and may run pending rollback migrations. Your name and reason are signed into the record." : rollbackPrompt(`${target} in ${environment}`)}</p>
+          {kind === "accept" && confirmed ? <p>Check the applied configuration and serving image in Argo CD or Flux, then include the complete configuration commit in your reason.</p> : null}
           <TextField label="Reason" type="text" maxLength={300} value={reason} onChange={(e) => setReason(e.target.value)} autoComplete="off" autoFocus />
           {needsName ? <TextField label={`Type ${environment} to take back`} kind="code" value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" /> : null}
           <div className="lk-line"><Button type="submit" kind={kind === "accept" ? "main" : "harm"} busy={busy} disabled={!ready}>{kind === "accept" ? "Accept" : `Take back in ${environment}`}</Button><Button onClick={() => setKind(null)}>Cancel</Button></div>
@@ -174,6 +211,8 @@ function cellOf(r: ShipRepo, target: string, env: ShipEnvironment): Cell {
   const move = history.filter((l) => l.trusted).sort((a, b) => a.at.localeCompare(b.at)).pop();
   const back = move?.data.end === "rolled back";
   const base = { commit: now?.commit ?? move?.commit ?? null, at: now?.at ?? move?.at ?? null, url: now?.url ?? null, now };
+  if (now?.state === "unknown" && !now.commit)
+    return { ...base, mark: "Unknown", commit: null, url: null };
   if (now?.rehearsal ?? move?.data.rehearsal) return { ...base, mark: "Rehearsal", url: null };
   if (now) {
     if (now.state === "held") return { ...base, mark: "Held" };
@@ -280,6 +319,13 @@ function Place({ a, env, canDecide, onDecided, first, historical }: { a: App; en
   const [all, setAll] = useState(false), phone = usePhone();
   const c = a.cells[env], lines = [...placeLines(a.repo, a.name, env)].reverse(), url = appHref(c.url);
   const current = !historical && c.mark === "Live" ? currentPaymentDeployment(c.now, lines) : null;
+  const moves = lines.filter(l => l.trusted && (l.kind === "deploy" || l.kind === "rollback") && l.id === c.now?.deploy);
+  const original = moves.length === 1 ? moves[0] : undefined;
+  const gitops = gitopsOf(original);
+  const isGitOps = c.now?.gitops || moves.some(l => l.gitops !== undefined || l.data.provider === "gitops");
+  const decision = gitops?.state === "confirmed" && original?.data.end === "held" && configOid(gitops.build) && gitops.build === c.now?.commit
+    ? { move: original.id, commit: gitops.commit }
+    : isGitOps ? "unconfirmed" as const : undefined;
   const SHOWN = 5;
   return (
     <section className="lk-sect" aria-label={`${cap(env)} of ${a.name}`} data-testid="place" data-first={first || undefined}>
@@ -287,9 +333,16 @@ function Place({ a, env, canDecide, onDecided, first, historical }: { a: App; en
       {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
         c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
-      {c.now && <Recovery now={c.now} lines={lines} />}
+      {isGitOps ? <>
+        <GitOpsFacts fact={gitops ?? { state: "unconfirmed" }} />
+        {original?.data.data?.note ? <p className="lk-f2">Data: {ended(original.data.data.note)}</p> : null}
+      </> : c.now && <Recovery now={c.now} lines={lines} />}
       {current && paymentScope(a.repo.repo, current) ? <p><a className="lk-link" href={paymentHistoryHref(a.repo.repo, current)}>Payment incidents for this deployment</a></p> : null}
-      {c.mark === "Held" ? (canDecide ? <Decide repo={a.repo.repo} target={a.name} environment={env} onDone={onDecided} /> : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm"><Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} /></p></details>) : null}
+      {c.mark === "Held" ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision])} repo={a.repo.repo}
+        target={a.name} environment={env} onDone={onDecided} gitops={decision} />
+        : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm">{decision
+          ? "Ask the Hub owner to review this original GitOps move." :
+          <Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} />}</p></details>) : null}
       {!url && onThisComputer(c.url) ? <p className="lk-f2 lk-sm">{localSay(c.url!)}</p> : null}
       {url && phone ? <div className="lk-line"><span className="lk-long lk-sm">{url}</span><CopyButton text={url} small what="the app address" /></div> : null}
       {url ? <div className={phone ? "lk-field" : "lk-line"}><Button small={!phone} full={phone} className="lk-tap" icon="ext" href={url} target="_blank" rel="noopener noreferrer">Open {a.name} in {env}</Button></div> : null}

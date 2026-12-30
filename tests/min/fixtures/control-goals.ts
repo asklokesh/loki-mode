@@ -1801,6 +1801,25 @@ try {
         await card.getByText(output_hold.resume_watch, { exact: true }).waitFor();
         eq(await page.getByRole("button", { name: /Review retained evidence|Review expired plan|Review continuation|Check original queue item/ }).count(),
           0, "missing output offers no settlement, closure, continuation or misleading result readback");
+        const check = card.getByRole("button", { name: "Check original evidence", exact: true });
+        let deny = false, reads = 0;
+        const checkPath = (url: URL) => url.pathname === "/v1/queue/items/" + original.item_id;
+        await page.route(checkPath, route => {
+          reads++;
+          eq([route.request().method(), new URL(route.request().url()).searchParams.get("goal_evidence")],
+            ["GET", original.assignment_sha256], "diagnostic reads the original assignment only");
+          return deny ? route.fulfill({ status: 403, json: {} }) : route.fulfill({ json: {
+            goal_output_evidence: { state: "local_only", item_id: original.item_id, assignment_sha256: original.assignment_sha256,
+              plan_revision: output_hold.plan_revision, resume_watch: output_hold.resume_watch, receiver_sha256: receiver.receiver_sha256 },
+          } });
+        });
+        await check.press("Enter");
+        const localOnly = card.getByText("The local seal matches this assignment.", { exact: false });
+        await localOnly.waitFor();
+        deny = true;
+        await check.press("Enter");
+        await card.getByText("The original held evidence is unavailable.", { exact: false }).waitFor();
+        eq([await localOnly.count(), reads], [0, 2], "a denied refresh clears old local-only evidence and never retries");
         const refresh = page.getByRole("button", { name: "Refresh assignments", exact: true });
         recoveryRead = { ...original, output_hold, settlement };
         await refresh.press("Enter");
@@ -1810,7 +1829,7 @@ try {
         recoveryRead = { ...original, output_hold: { ...output_hold, receiver: { ...receiver, receiver_sha256: "d".repeat(64) } } };
         await refresh.press("Enter");
         await card.getByText("The receiver references could not be confirmed.", { exact: false }).waitFor();
-        eq([await pair.count(), posts.length], [0, writes], "a mismatched peer stays hidden and recovery sends no writes");
+        eq([await pair.count(), await check.count(), posts.length], [0, 0, writes], "a mismatched peer stays hidden and recovery sends no writes");
       } finally { recoveryRead = undefined; writerRole = undefined; await view.close(); }
     });
     await leg("G18request an operator sees dated historical rehearsal evidence and loses it on a denied refresh", async () => {
@@ -1850,6 +1869,30 @@ try {
         await page.getByText("The Hub could not confirm this request with your current access.", { exact: false }).waitFor();
         eq([await evidence.count(), await page.getByText(row.title, { exact: true }).count(), posts.length], [0, 0, start],
           "a denied refresh removes historical evidence and writes nothing");
+      } finally { requestedRead = undefined; operatorIntake = false; await view.close(); }
+    });
+    await leg("G18delivery the requester sees the original local receipts before any measurement", async () => {
+      const { outcome_history: _past, rehearsal_evidence: _timeline, ...row } = requesterHistoryFixture(Date.now());
+      const rehearsal_delivery = { scope: "rehearsal", item_id: row.item_id, request_ref: row.request_ref,
+        agreement_sha256: row.agreement_sha256,
+        stages: [{ environment: "preview", recorded_at: new Date(Date.now() - 2000).toISOString(), receipt_sha256: "b".repeat(64) }] };
+      const start = posts.length;
+      operatorIntake = true;
+      requestedRead = () => Response.json({ requests: [{ ...row, rehearsal_delivery }], limited: false });
+      const address = "work?" + new URLSearchParams({ requests: "1", item: row.item_id, request: row.request_ref });
+      const view = await open("phone", "light", address, 'h1:text-is("Original goal request")');
+      try {
+        const { page } = view, delivery = page.getByRole("region", { name: "Local delivery receipts" });
+        await delivery.getByText("No signed outcome is confirmed for this request yet.", { exact: false }).waitFor();
+        await delivery.getByText("Current serving state and production delivery are unconfirmed", { exact: false }).waitFor();
+        await delivery.getByText("Receipt reference for preview").press("Enter");
+        await delivery.getByText(rehearsal_delivery.stages[0]!.receipt_sha256, { exact: true }).waitFor();
+        eq(await page.getByRole("link", { name: "Open request evidence in Learning" }).count(), 0, "delivery alone supplies no learning observation");
+        requestedRead = () => Response.json({ requests: [{ ...row,
+          rehearsal_delivery: { ...rehearsal_delivery, agreement_sha256: "9".repeat(64) } }], limited: false });
+        await page.getByRole("button", { name: "Refresh requests" }).press("Enter");
+        await page.getByText("The Hub could not confirm rehearsal delivery for this request.", { exact: false }).waitFor();
+        eq([await delivery.count(), posts.length], [0, start], "a mismatched receipt clears old evidence without writes");
       } finally { requestedRead = undefined; operatorIntake = false; await view.close(); }
     });
     await leg("G18peer requester reopens only the exact read-only receiver and clears disputed evidence", async () => {

@@ -1,17 +1,19 @@
 // Control Plane auth: bearer token on every /v1 call, Host allowlist on loopback (DNS rebinding), bind refusal without a token.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { rmSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import type { Context, MiddlewareHandler } from "hono";
+import type { Context, MiddlewareHandler, Next } from "hono";
 import type { Db } from "../db/migrate.ts";
 import { hubTokenFile } from "../../../../loki-ts/src/util/credential_env.ts";
 import { actorStore, currentActor, type Actor } from "./actor.ts";
-import { audit } from "./audit.ts";
+import { audit, recordAction } from "./audit.ts";
 import { agentActorOf, isAgentActor } from "./agent_actor.ts";
 import { companyOrgs, covers, type View } from "../db/company.ts";
 import { apiTokens, hubBrowsers, identities, queueItems, runs, users } from "../db/schema.ts";
-import { digestEqual, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
+import { digestEqual, ownerOrg, ownerTokenSha256, resolveToken, RUN_TOKEN_PREFIX, runTokenItem, tenancyOn, TOKEN_PREFIX, type Scope, type ScopedActor } from "../db/tenancy.ts";
 import { escapeRegex } from "../../../../loki-ts/src/util/regex_escape.ts";
 export { tenancyOn };
 
@@ -541,6 +543,17 @@ const CHAT_CALL = /^\/v1\/chat\/in\/[^/]+\/?$/;
 const SIGNAL_CALL = /^\/v1\/signals\/in\/[^/]+\/[^/]+\/?$/;
 /** Where a station posts its answer. */
 const STATION_CALL = /^\/v1\/stations\/answer\/[^/]+\/?$/;
+
+// The isolated role exercise observes real guard responses, including denials
+// before the route runs. No request can turn this on or provide an actor.
+const roleReview = new AsyncLocalStorage<{ db: Db; active: boolean; seen: WeakMap<Context, ScopedActor>; callers: Map<string, string> }>();
+export async function withOfflineRoleReview<T>(db: Db, review: () => Promise<T>): Promise<T> {
+  if (process.env.LOKI_ENTERPRISE_SIMULATION !== "1" || roleReview.getStore()) throw new Error("Offline role review unavailable");
+  const session = { db, active: true, seen: new WeakMap<Context, ScopedActor>(), callers: new Map<string, string>() };
+  try { return await roleReview.run(session, review); }
+  finally { session.active = false; session.callers.clear(); }
+}
+
 /** The /v1 guard, the one place a request gets its actor; register it with app.use("/v1/*", ...) so Hono's decoded route matching decides coverage, never
  *  the raw URL. The owner token passes as `owner` (the name serve.ts gives it). A run token (#792) reaches only the routes its scope declares. With
  *  tenancy on, an lkt_ token resolves to a scoped actor, which needs the route's declared scope, and a route naming one run needs that run to be in its
@@ -559,8 +572,7 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
     const identityRead = ["GET", "HEAD"].includes(c.req.method) && /^\/v1\/queue\/worker-identity\/?$/.test(c.req.path);
     return runActorOf(bearer, ownerSha, at) ?? agentActorOf(bearer, ownerSha, at, o.db.$client) ?? (o.tenancy && bearer.startsWith(TOKEN_PREFIX) ? resolveToken(o.db, bearer, at, undefined, !identityRead) : null);
   };
-  return async (c, next) => {
-    const actor = actorOf(c.req.header("authorization"), c);
+  const authorize = async (c: Context, next: Next, actor: Actor | null) => {
     // a run's login ends with its item: a run token whose queue item is no longer leased (cancelled by a stop, finished, expired) is refused
     if (actor && actor.kind !== "owner" && "item" in actor && typeof actor.item === "string" && actor.label.startsWith("run:") && !o.db.select({ id: queueItems.id }).from(queueItems).where(and(eq(queueItems.id, actor.item), eq(queueItems.state, "leased"))).get()) return c.json({ error: "this run's login has ended: its work item is no longer leased", code: "token_required" }, 401, { "www-authenticate": "Bearer" });
     const away = !!o.away?.(c);
@@ -583,6 +595,39 @@ export function apiGuard(o: { db: Db; token?: string; owner: string; tenancy?: b
       if (r && !sendsSeen && !(c.req.method === "POST" && c.req.path.replace(/\/$/, "") === "/v1/runs") && !(isAgentActor(actor) ? r.run === actor.item : runInOrg(o.db, r.source, r.run, actor, !["GET", "HEAD"].includes(c.req.method)))) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     }
     return actorStore.run(actor, () => next());
+  };
+  return async (c, next) => {
+    const actor = actorOf(c.req.header("authorization"), c);
+    const session = roleReview.getStore();
+    // A second check can return no actor or a changed role after the body
+    // arrives. Preserve the real response and withhold the stale observation.
+    const first = session?.seen.get(c);
+    if (session && first) {
+      if (!isDeepStrictEqual(first, actor)) session.seen.delete(c);
+      return authorize(c, next, actor);
+    }
+    if (!session?.active || session.db !== o.db || !o.tenancy || o.remote || !peerIsLoopback(c) ||
+        process.env.LOKI_ENTERPRISE_SIMULATION !== "1" || actor?.kind !== "user" || !actor.tokenId ||
+        c.req.method !== "POST" || !/^\/v1\/runs\/[\w.-]+\/[\w.-]+\/distrust$/.test(c.req.path))
+      return authorize(c, next, actor);
+    const prior = session.callers.get(actor.label);
+    if (prior && prior !== actor.tokenId) throw new Error("The role review changed credentials");
+    session.callers.set(actor.label, actor.tokenId);
+    session.seen.set(c, actor);
+    const response = await authorize(c, next, actor);
+    if (!session.active || session.seen.get(c) !== actor) return response;
+    const reply = response instanceof Response ? response : c.res, status = reply.status;
+    const code = status === 200 ? null : (await reply.clone().json() as {code?: unknown}).code;
+    const request = (await c.req.json<{ why?: unknown }>()).why;
+    const owner = ownerOrg(o.db), run = runOfPath(c.req.path);
+    if (!session.active || !owner || !run || typeof request !== "string" ||
+        !/^role-review-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(request))
+      throw new Error("The role review request could not be identified");
+    // Keep cross-tenant probes in the machine owner's audit alone.
+    recordAction(o.db.$client, { org: owner, actor: actor.label, kind: "enterprise.role_request", target: `${run.source}/${run.run}`,
+      result: status === 200 ? "allowed" : "denied", detail: JSON.stringify({ request, method: c.req.method, action: "run.distrust",
+        scope: requiredScope(c.req.method, c.req.path, false), org: actor.orgId, role: actor.role, status, code }) });
+    return response;
   };
 }
 

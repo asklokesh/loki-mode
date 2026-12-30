@@ -773,7 +773,7 @@ that original assignment.
 
 * If the worker already completed, open the original program to read its receipt.
 * If the lease ended after the worker saved its output, choose **Review retained evidence**. Compare the request, worker, plan revision, commit and digests. The preview shows retained references. **Check and record output** reopens the signed files on disk and records settlement only if they still match. The audit attributes owner settlement separately from worker completion.
-* If execution started but the result is missing, stop and reconcile the original work. Cancelling the worker cannot prove that it did nothing. No replacement is dispatched automatically.
+* If execution started but the result is missing, stop and reconcile the original work. For a paired assignment, choose **Check original evidence** when offered. A matching signed result on disk can tell you what the worker recorded locally. The Hub still needs its own admitted output to settle the work. This read never starts another worker, repeats a delivery or grants approval.
 * Replacing the checkout, even at the same commit, invalidates the old lease. Resolve outstanding effects first. A new request needs fresh approval.
 
 #### Opt into a declared writer workspace
@@ -832,6 +832,8 @@ A single-repository request can start with `LOKI_HUB_GOALS=1` alone. To enable t
 2. Choose **Rehearse local preview** for a single repository or **Merge locally and preview** for a declared writer workspace. Confirm the target. The Hub reopens the exact assigned checkout and signed worker output, advances the approved refs in private Git storage and stores the exact archives for preview. Your working branches and remotes stay untouched. The reservation binds one target to this assignment.
 3. Reopen the receipt. If the Hub stopped after installation, choose **Record existing move** only when the signed move and installed files match the original decision. This records the receipt without deploying again. If no match is available, keep the request on hold. Retain the original assignment, checkouts, journals and archive files for review.
 4. Choose **Review staging** and inspect the current preview. Every writer needs a healthy matching preview. A preview measurement policy also requires a fresh signed window meeting the agreed target. Confirm **Rehearse staging** separately.
+
+Requesters can reopen the original item in **Work** to see the retained stages of a writer rehearsal. A recorded preview or staging date identifies that historical move. The outcome stays unmeasured until an authorized observer reports the agreed result. The owner manages the observer and recovery from **Goal assignments**.
 
 This local path supports one assigned repository or a declared workspace of two to eight writers in SHA-1 repositories. The current limits are 8 MiB per Git archive, 32 MiB of archives in total and 64 MiB of packed history per writer. The rehearsal provider stores the selected files and deployment pointer. A health endpoint alone cannot establish what a separate service is running or whether a customer outcome was achieved. A protected move without authority to restore the prior archives stays held for recovery.
 
@@ -1902,20 +1904,40 @@ for the environment or for a queued merge remains a separate requirement.
 If authority changes, inspect the recorded deployment and database state. A known aborted write allows reversal of
 the steps that already committed. When Loki cannot confirm a commit, it holds the deployment for reconciliation.
 Restarting a deployment requires a fresh decision. No in-memory permission transfers to another attempt.
+The machine and the original checkout both retain evidence of a spent deployment approval.
+If one copy survives, that checkout will refuse to spend the approval again. When restoring
+a machine and a checkout from backups, retire any outstanding approvals before resuming.
+Loki cannot reconstruct a use missing from both copies.
+
+**Review a GitOps change**
+
+Open **Live** in the Hub or run `loki deploy history --target web` from the
+original application checkout. Replace `web` with your target name.
+
+| What you see | What to do |
+|---|---|
+| Push unconfirmed | Keep the move on hold. Compare the attempted commit with the configuration branch and the controller's history before requesting another move. |
+| Configuration confirmed in Git | In Argo CD or Flux, check the applied configuration commit and the image serving traffic. Check the agreed customer result too. |
+| Operator confirmation | Read the operator and time. This records a person's observation. Independent customer measurements have their own evidence. |
+
+For a held, confirmed change, include the full configuration commit in the
+acceptance reason. The Hub checks the exact move again when accepting. A healthy
+endpoint alone cannot tell you which image is serving. A changed checkout or
+origin, including a different port, requires a new review. Older moves without
+this evidence need a fresh recording of the same build before acceptance.
+
+Loki records each intended push against one move. It checks authority again
+after preparing the files and before a retry on a new branch tip. The read and
+push destinations must match. Git, the approval service and the database do
+not share a transaction. A withdrawal cannot recall an update already sent.
 
 **GitOps recovery after a migration**
-
-GitOps records the full configuration commit and holds the deployment while its
-serving revision is unconfirmed. In Argo CD or Flux, verify the applied
-configuration and the serving image. Include the full configuration commit in
-the reason when running `loki deploy accept`. An HTTP success alone does not
-confirm that the new image is serving. Older held deployments without a recorded
-configuration revision need a fresh recorded deployment before acceptance.
 
 If a configuration push fails after a migration, the cluster may still be using the new schema.
 Loki keeps the migration, reports the deployment as unknown and refuses acceptance or a different
 build. Compare the Git branch, controller history, running replicas and database. After that
-review, retry the same revision or request an authorized rollback. Confirm the earlier revision
+review, retry the same revision or request an authorized rollback. A retry without new
+schema changes retains the first attempt's unresolved migration. Confirm the earlier revision
 is serving traffic and verify the customer outcome before accepting that rollback. Acceptance
 can reverse the migration. Check recent writes and backups first.
 

@@ -30,7 +30,7 @@ import { answerStands } from "../answers.ts";
 import { appsDir } from "../spawn.ts";
 import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.ts";
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
-import { requestedOutcomeHistory, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
+import { requestedOutcomeHistory, requestedRehearsalStages, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
 import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
 import { canStart } from "./start.ts";
@@ -1120,7 +1120,8 @@ export function mount(ctx: RouteCtx): void {
               title: pin.goal.slice(0, 180), created_at: row.created_at, updated_at: progress?.updated_at ?? row.updated_at, phase,
               agreement: { metric, baseline, direction, target, window_seconds }, agreement_sha256: outcomeId(pin.agreement),
               observer_configured: !!pin.agreement.observer,
-              ...requestedOutcomeHistory(sqlite, row.id, pin, progress) }];
+              ...requestedOutcomeHistory(sqlite, row.id, pin, progress),
+              ...(item !== undefined ? { rehearsal_delivery: requestedRehearsalStages(sqlite, row.id, pin, progress) } : {}) }];
           } catch { return []; }
         };
         const requests: ReturnType<typeof mapRow> = [];

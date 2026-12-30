@@ -14,6 +14,7 @@ import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, 
 import type { Database } from "bun:sqlite";
 import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { Context } from "hono";
 import { validOrderContext } from "../../../../../loki-ts/src/util/context_pack.ts";
 import { feedbackTestPin } from "../../../../../loki-ts/src/integrations/signal.ts";
@@ -33,7 +34,7 @@ import { PgDatabase } from "../../db/pg.ts";
 import { workspaceOf } from "../../../../../loki-ts/src/plan/orders.ts";
 import { heldTo } from "../../db/company.ts";
 import { GOAL_REVIEW, RETAINED_GOAL, ownerOrg, regionalPollKey, repoOrgOf, resolveToken, revokeToken, startRight, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
-import { isLoopbackHost, tenancyOn } from "../auth.ts";
+import { browserEnded, isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import { actRefusal } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
@@ -184,6 +185,17 @@ export function keepStartReceipt(sqlite: Database | null | undefined, id: string
   if (!id || !sqlite || !hasColumn(sqlite, "queue_operation_keys", "start_receipt")) return;
   sqlite.query("update queue_operation_keys set start_receipt = ? where digest = ?")
     .run(JSON.stringify(body), sha(hubRetryKey(null, id)));
+}
+
+/** Retain the scoped local issue intent before starting the process. An intent alone proves no dispatch. */
+export function keepIssueStartIntent(sqlite: Database | null | undefined, id: string | null,
+    body: Pick<StartReceipt, "repo" | "issue_batch" | "issue_local">): boolean {
+  if (!id) return true;
+  if (!sqlite) return false;
+  try {
+    return sqlite.query("update queue_operation_keys set start_receipt=? where digest=? and start_receipt is null")
+      .run(JSON.stringify({ ...body, mode: "local", state: "recorded" }), sha(hubRetryKey(null, id))).changes === 1;
+  } catch { return false; }
 }
 
 /** Callers must scope permission to the current destination before reading a named operation. */
@@ -816,7 +828,8 @@ function readStartReceipt(ctx: RouteCtx, c: Context): Response {
       (tenantOf(ctx.db, receipt.repo) !== actor.orgId || (actor.repos !== null && !actor.repos.includes(receipt.repo.toLowerCase())))) return missing();
   const { repo: _repo, goal_request: _goalRequest, goal_assignment: _goalAssignment, goal_expectation: _goalExpectation,
     issue_local: local, ...result } = receipt;
-  if (repo && receipt.mode === "local" && receipt.state === "accepted" && local) {
+  const issueIntent = repo && receipt.mode === "local" && receipt.state === "recorded";
+  if (repo && receipt.mode === "local" && (receipt.state === "accepted" || issueIntent) && local) {
     const batch = receipt.issue_batch;
     const watch = /^\/v1\/start-requests\/(rq-[0-9]{14}-[a-f0-9]{8})$/.exec(batch?.poll ?? "")?.[1];
     const original = resolveRepo(ctx.db, repo);
@@ -824,24 +837,29 @@ function readStartReceipt(ctx: RouteCtx, c: Context): Response {
     if (watch && original?.dir && original.key === "github.com/" + repo && local.host === "github.com" &&
         local.org === (tenantOf(ctx.db, repo) ?? null) && Array.isArray(batch?.issues) && batch.issues.length <= 100) {
       try {
-        const rows = sqlite.query(`select e.source_id, e.run_id, lower(json_extract(e.data,'$.issue_ref')) as issue
+        const rows = sqlite.query(`select e.source_id, e.run_id, r.tampered, r.conflict, r.origin_host,
+          lower(json_extract(e.data,'$.issue_ref')) as issue
           from events e join runs r on r.source_id=e.source_id and r.run_id=e.run_id
-          where r.org_id is ? and lower(r.origin_repo)=? and coalesce(r.tampered,0)=0
+          where r.org_id is ? and lower(r.origin_repo)=?
             and e.seq=0 and e.type='run.started' and json_extract(e.data,'$.hub_issue_request')=?
             and json_extract(e.data,'$.origin_host')=? and lower(json_extract(e.data,'$.origin_repo'))=? limit 201`)
-          .all(local.org, repo, watch, local.host, repo) as { source_id: string; run_id: string; issue: string }[];
+          .all(local.org, repo, watch, local.host, repo) as
+          { source_id: string; run_id: string; issue: string; tampered: number; conflict: number; origin_host: string | null }[];
         if (rows.length < 201) for (const { number, status } of batch.issues) {
           if (status !== "started" || !Number.isSafeInteger(number) || number <= 0 ||
               batch.issues.filter(i => i.number === number).length !== 1) continue;
           const exact = rows.filter(r => r.issue === `${repo}#${number}`);
           const candidate = exact.length === 1 ? exact[0] : undefined;
-          if (candidate && retainedIssueRun(original.dir, local, repo, watch, number, candidate.source_id, candidate.run_id))
+          if (candidate && candidate.tampered === 0 && candidate.conflict === 0 && candidate.origin_host === local.host &&
+              retainedIssueRun(original.dir, local, repo, watch, number, candidate.source_id, candidate.run_id))
             issue_runs.push({ number, state: "exact", source_id: candidate.source_id, run_id: candidate.run_id });
         }
       } catch { /* A retained acceptance can be shown without a confirmed run. */ }
     }
-    return c.json({ ...result, issue_runs }, 200, headers);
+    if (!issueIntent || (issue_runs.length > 0 && issue_runs.length === batch?.issues.filter(i => i.status === "started").length))
+      return c.json({ ...result, state: "accepted", issue_runs }, 200, headers);
   }
+  if (issueIntent) return c.json({ state: "unconfirmed" }, 200, headers);
   if (receipt.mode === "remote" && receipt.state === "recorded" && receipt.repo && receipt.work_id && receipt.item_id) {
     const repo = normRepo(receipt.repo);
     // Local execution pins both these values before launch. No date or title is part of the join.
@@ -2834,7 +2852,7 @@ function executionReview(sqlite: Database, item: string, checkout: string) {
         event.ts !== row.held_at || event.ts < progress.updated_at || event.ts > new Date().toISOString() ||
         event.detail !== JSON.stringify({ cause: "unknown_act", reason: GOAL_REVIEW, transition: "expire",
           output_hold: NO_RECEIVER_OUTPUT })) return;
-    return { kind: "missing" as const, progress, hold: { ...NO_RECEIVER_OUTPUT, worker: row.lease_owner,
+    return { kind: "missing" as const, progress, a, request, goal: pin.goal, hold: { ...NO_RECEIVER_OUTPUT, worker: row.lease_owner,
       lease_epoch: 1 as const, plan_revision: progress.plan_revision, resume_watch: progress.resume_watch,
       receiver: { receiver_sha256: pin.receiver.receiver_sha256, members: pin.receiver.members } } };
   }
@@ -2858,6 +2876,26 @@ function executionReview(sqlite: Database, item: string, checkout: string) {
 function settlementCandidate(sqlite: Database, item: string, checkout: string) {
   const review = executionReview(sqlite, item, checkout);
   return review?.kind === "settlement" ? review : undefined;
+}
+
+/** A local seal may exist without the Hub ever admitting it. This read cannot turn one into the other. */
+async function missingGoalEvidence(sqlite: Database, checkout: string, item: string, assignment: string) {
+  try {
+    const before = executionReview(sqlite, item, checkout);
+    if (before?.kind !== "missing" || before.request.assignment?.assignment_sha256 !== assignment ||
+        !retainedGoalCheckouts(sqlite, before.a, checkout)) return;
+    const { plan_revision, resume_watch, receiver } = before.hold;
+    const hub_plan_sha256 = before.progress.hub_plan_sha256;
+    if (!hub_plan_sha256) return;
+    const refs = { plan_revision, resume_watch, hub_plan_sha256 };
+    const observed = await inspectRetainedGoalOutput(sqlite, checkout, before.a, before.goal, before.request, refs);
+    const after = executionReview(sqlite, item, checkout);
+    if (after?.kind !== "missing" || !isDeepStrictEqual(before, after) ||
+        !retainedGoalCheckouts(sqlite, before.a, checkout)) return;
+    const matched = observed && retainedGoalOutputCurrent(sqlite, checkout, before.a, before.goal, before.request, refs, observed);
+    return { state: matched ? "local_only" : "unconfirmed", item_id: item, assignment_sha256: assignment,
+      plan_revision, resume_watch, receiver_sha256: receiver.receiver_sha256 };
+  } catch { return; }
 }
 
 /** Recover a signed local output without impersonating the worker. A lost
@@ -4229,6 +4267,18 @@ export function mount(ctx: RouteCtx): void {
   })));
   app.get("/v1/queue/items", async (c) => { const q = c.req.query(); return send(c, await guard(c, () => listItems(sqlite, { org: scoped() ?? undefined, repos: heldRepos(), state: q.state, kind: q.kind, repo: q.repo, ref: q.ref, dedupe_key: q.dedupe_key, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor }))); });
   app.get("/v1/queue/items/:id", async (c) => send(c, await guard(c, async () => {
+    const selection = new URL(c.req.url).searchParams;
+    if (selection.has("goal_evidence")) {
+      c.header("Cache-Control", "no-store");
+      const unavailable = { status: 404 as const, body: { error: "The original held evidence could not be confirmed.", code: "goal_evidence_unavailable" } };
+      const assignment = selection.get("goal_evidence") ?? "";
+      if ([...selection].length !== 1 || !/^(?!0+$)[a-f0-9]{64}$/.test(assignment) || currentActor()?.kind !== "owner" ||
+          !ctx.loopback || ctx.far || ctx.act !== ctx.app || !ctx.tenancy || !ctx.token ||
+          !ctx.peerIsLoopback(c as never) || !isLoopbackHost(c.req.header("host")) || !sameOrigin(c)) return unavailable;
+      const evidence = await missingGoalEvidence(sqlite, ctx.repoDir, c.req.param("id"), assignment);
+      if (!evidence || browserEnded(ctx.db, currentActor())) return unavailable;
+      return { status: 200, body: { goal_output_evidence: evidence } };
+    }
     const r = itemHere(c.req.param("id"));
     if (!r) return { status: 404, body: { error: "queue item not found", code: "item_not_found" } };
     const issue = r.kind === "start" ? HUB_ISSUE.exec(r.ref) : null;

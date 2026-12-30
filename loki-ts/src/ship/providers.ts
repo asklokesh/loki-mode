@@ -77,6 +77,8 @@ export interface DeployRequest {
   template_sha256?: string;
   /** After kubectl get, refresh any queued merge, confirm the policy decision, then recheck local authority without consuming again. */
   kubernetesForward?: { authorize: () => boolean; refresh?: () => Promise<boolean>; current: () => boolean };
+  /** Refresh any remote authority, then synchronously check and record each proposed ref update. Null means the remote already has the desired files. */
+  gitopsPush?: { refresh?: () => Promise<boolean>; current: (candidate: string | null, base: string) => boolean };
   kubernetesRollbackCurrent?: () => boolean;
   /** Journal the API's admission response before waiting on rollout health. */
   kubernetesAdmitted?: (evidence: { template_sha256: string; image_digest?: string }) => boolean;
@@ -98,6 +100,8 @@ export interface DeployResult {
   template_sha256?: string;
   /** Immutable revision containing the desired GitOps configuration. */
   configuration_commit?: string;
+  /** Attempt only. This is neither a confirmed configuration revision nor evidence of a running application. */
+  configuration_attempt?: string;
   ok: boolean;
   ref: string | null; // what the provider calls this deploy
   url: string | null;

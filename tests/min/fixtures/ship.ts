@@ -1093,7 +1093,8 @@ await leg("M1d one deployment approval covers both live migrations and dispatch 
       eq(r.status, status, "local policy check " + r.stderr);
       return JSON.parse(r.stdout);
     };
-    const decision = check(2, "pre_deployment", JSON.stringify({ action: "deploy", subject: commit, target: ask.target, environment: ask.environment }));
+    const context = JSON.stringify({ action: "deploy", subject: commit, target: ask.target, environment: ask.environment });
+    const decision = check(2, "pre_deployment", context);
     const requirements: { rule: string; id: string }[] = decision.record.requirements;
     eq(requirements.map(q => q.rule), ["actions.deploy", "schema-review"], "both local requirements");
     const grants = requirements.map((q, i) => check(0, "--approve", q.id, "--by", i ? "Lee" : "Dana"));
@@ -1137,6 +1138,32 @@ await leg("M1d one deployment approval covers both live migrations and dispatch 
         has(retry.refused, "loki policy approve", "a fresh move must obtain fresh approvals");
         eq([retry.ok, retry.id, live], [false, null, [first, second, "dispatch"]], "no repeated write or dispatch");
         yes(original !== "" && readFileSync(store, "utf8") === original, "no second use by another step or move");
+        // Keep the original checkout. Neither a missing machine store nor a
+        // partial restore may turn either spent grant into a fresh approval.
+        for (const damaged of [original.slice(original.indexOf("\n") + 1), original.slice(0, 16), null]) {
+          if (damaged === null) rmSync(store);
+          else writeFileSync(store, damaged);
+          const pending = check(2, "pre_deployment", context);
+          eq(pending.record.requirements.map((q: { answered: boolean }) => q.answered), [false, false], "each spent grant stays unavailable after row loss");
+          const again = await attempt();
+          has(again.refused, "loki policy approve", "restarting the move cannot recover a spent grant");
+          eq([again.id, live, existsSync(store) ? readFileSync(store, "utf8") : null],
+            [null, [first, second, "dispatch"], damaged], "no recreated use, migration or dispatch");
+        }
+        const checkoutUses = join(dir, ".loki", "policy", "approvals.jsonl");
+        const legacy = readFileSync(checkoutUses, "utf8").trim().split("\n").map(line => {
+          const row = JSON.parse(line);
+          if (row.used) delete row.approval_sha256;
+          return JSON.stringify(row);
+        });
+        writeFileSync(checkoutUses, legacy.join("\n") + "\n");
+        check(2, "pre_deployment", context);
+        const renewed = requirements.map(q => check(0, "--approve", q.id, "--by", "Morgan"));
+        yes(renewed.every((a, i) => !a.existing && a.signature.sig !== grants[i].signature.sig), "new grants for the original decision remain possible");
+        const fresh = check(0, "pre_deployment", context, "--observe-deploy-use");
+        eq(fresh.deployment_use.approvals.length, 2, "only the newly issued approvals can be consumed");
+        eq(readFileSync(store, "utf8").trim().split("\n").map(line => JSON.parse(line).sig),
+          renewed.map(a => a.signature.sig), "the replacement ledger contains only fresh signatures");
       }
     } finally {
       prov.rehearsalDatabase.run = run;
@@ -2723,8 +2750,27 @@ await leg("Q2 a gitops deploy waits for a person: the address that answers may s
   const there = now(dir, "preview");
   eq([r.refused, r.end, there.state, there.healthy], [[], "held", "held", false], `the move: ${r.say.join(" | ")}`);
   has((await move(dir, "staging")).refused, "this build is on preview but it is held there", "staging waits for the person");
-  const took = await envs.acceptHeld(place(dir), { target: "web", environment: "preview", by: "Dana", reason: "the cluster runs it" });
+  const observed = git(config, "rev-parse", "refs/heads/main");
+  const attempts = place(dir).lines.filter((line: any) => line.id === r.id && line.data.configuration_attempt);
+  eq([attempts.length, attempts[0]?.trusted, attempts[0]?.data.configuration_attempt, attempts[0]?.data.configuration_commit],
+    [1, true, observed, undefined], "the original move recorded one intent before confirming the branch");
+  const review = { target: "web", environment: "preview", by: "Dana", reason: "confirmed application of " + observed };
+  has((await envs.acceptHeld(place(dir), { ...review, reason: "the cluster runs it" })).refused, "full configuration commit", "health alone is not controller confirmation");
+  has((await envs.acceptHeld(place(dir), { ...review, expectedDeploy: "older" })).refused, "changed since", "a replacement needs a new review");
+  const prior = place(dir), source = ledger.gitopsSource(dir);
+  yes(source && source === attempts[0]?.data.gitops_source_sha256, "intent pin comes from the original checkout");
+  git(dir, "remote", "add", "origin", "https://forge.example.invalid:8443/org/site.git");
+  try {
+    const first = ledger.gitopsSource(dir);
+    git(dir, "remote", "set-url", "origin", "https://forge.example.invalid:9443/org/site.git");
+    const second = ledger.gitopsSource(dir);
+    yes(first && second && first !== second && second !== source, "two ports on one host do not share a checkout authority");
+    const changed = await envs.acceptHeld(prior, { ...review, expectedDeploy: r.id });
+    yes(changed.refused.length && !changed.id, "a stale source cannot confirm the correct move and configuration");
+  } finally { git(dir, "remote", "remove", "origin"); }
+  const took = await envs.acceptHeld(place(dir), { ...review, expectedDeploy: r.id });
   eq([took.end, now(dir, "preview").healthy], ["accepted", true], "a named person's yes, with the app asked once more");
+  eq(JSON.parse(readFileSync(took.statement, "utf8")).operator_reported_configuration, observed, "signed operator report, not independent measurement");
   for (const [why, extra] of [["path must hold {environment}", { path: "web" }], ["namespace must hold {environment}", { namespace: "web" }], ["host must hold {environment}", { host: "web.example.test" }], ["path must stay inside the repository", { path: "../{environment}" }]] as const) {
     let text = "";
     try { text = (await move(mkRepo({ targets: [target({ provider: "gitops", gitops: files(extra) })] }), "preview")).refused.join(" "); } catch (e) { text = (e as Error).message; }
@@ -2798,6 +2844,29 @@ await leg("GitOps reverses the new migration when the window closes before dispa
     Date.now = clock;
   }
 });
+await leg("Q3b GitOps rechecks the original queue and window after local preparation before sending", async () => {
+  for (const loss of ["window", "queue"]) {
+    const end = "2099-01-01T00:00:00Z", clock = Date.now;
+    const { dir, config } = await gitopsWithData("late-" + loss, {
+      change_windows: [{ start: "2000-01-01T00:00:00Z", end }],
+    });
+    const before = await facts(dir, "preview"), base = git(config, "rev-parse", "refs/heads/main");
+    const commit = put(dir, M2), p = place(dir), wc = join(p.recordDir, "gitops", "web.preview");
+    let prepared = false;
+    try {
+      const cut = await envs.moveTo(p, { target: "web", environment: "preview", commit, deliveryOn: () => true,
+        queueApprovalCurrent: async () => {
+          if (git(wc, "rev-parse", "HEAD") === base) return true;
+          prepared = true;
+          if (loss === "window") Date.now = () => Date.parse(end);
+          return loss !== "queue";
+        } });
+      eq([prepared, cut.end, git(config, "rev-parse", "refs/heads/main"), await facts(dir, "preview")],
+        [true, "rolled back", base, before], loss + " leaves the original configuration and reverses only the new schema");
+      yes(!place(dir).lines.some((line: any) => line.id === cut.id && line.data.configuration_attempt), "no push authorized");
+    } finally { Date.now = clock; }
+  }
+});
 await leg("Q4 an unconfirmed GitOps push keeps the migration until explicit recovery, and a failed reversal stays held", async () => {
   const { dir, config, standIn } = await gitopsWithData("refused");
   const before = await facts(dir, "preview"), original = head(dir), base = git(config, "rev-parse", "refs/heads/main");
@@ -2815,6 +2884,17 @@ await leg("Q4 an unconfirmed GitOps push keeps the migration until explicit reco
   has((await accepts(dir)).refused, "nothing to accept", "accept cannot certify the unobserved build");
   has((await move(dir, "preview", original)).refused, "applied migration is unconfirmed", "a different build cannot overwrite the unresolved migration");
   const prior = place(dir).lines.findLast((l: { id: string }) => l.id === now(dir, "preview").deploy)!;
+  const intent = place(dir).lines.find((l: any) => l.id === cut.id && l.data.configuration_attempt);
+  yes(intent?.trusted && intent.data.configuration_attempt !== base && prior.id === cut.id &&
+    prior.data.configuration_attempt === intent.data.configuration_attempt && !prior.data.configuration_commit &&
+    JSON.parse(readFileSync(cut.statement, "utf8")).configuration_attempt === intent.data.configuration_attempt,
+    "the held result retains the original attempted object, never a confirmed configuration");
+  const retry = await move(dir, "preview");
+  eq([cut.unsure, retry.unsure, retry.end, await facts(dir, "preview")], [true, true, "held", migrated],
+    "unconfirmed pushes keep the delivery intent without running the migration twice");
+  yes(retry.id && retry.id !== cut.id && !JSON.parse(readFileSync(retry.statement, "utf8")).data,
+    "a separate authorized retry has no new data step");
+  has((await move(dir, "preview", original)).refused, "applied migration is unconfirmed", "retry retains the original migration hold");
   const legacy = { ...prior, data: { ...prior.data, now: { ...now(dir, "preview"), state: "held" } } };
   eq(ledger.nowOf(legacy)?.state, "unknown", "a legacy failed deploy cannot be accepted either");
   writeFileSync(hook, "#!/bin/sh\nexit 0\n");

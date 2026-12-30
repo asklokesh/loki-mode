@@ -169,6 +169,8 @@ REGISTER_CASES = {
     "SCHEMA_WRITE_AUTHORITY": ("prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held"),
     "SCHEMA_RETIREMENT": ("sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"),
     "ROLLOUT_OWNERSHIP": ("t6", "t8", "replica_scale", "sidecar_no_patch"),
+    "GITOPS_MOVE": ("operator_confirmation", "late_authority", "unknown_push"),
+    "GITOPS_RETRY": ("lost_reply", "branch_change", "reauthorized", "same_destination"),
     "HOSTED_PAYMENTS": ("p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"),
     "FEEDBACK": ("redacted_example", "approved_followup", "duplicate_redacted", "rejected_no_run", "approved_incident"),
     # Individually attributed local fixtures beyond the historical suite roster.
@@ -844,6 +846,25 @@ def matrix_role(i):
     return "operator" if i == 96 else ("admin", "operator", "member", "viewer")[(i // 24) % 4]
 
 
+def matrix_restrictions():
+    """Only the request owner and receiver viewer gain different active scopes."""
+    groups = enterprise_mapping()
+    initial = []
+    for i, (org, repos) in enumerate(groups):
+        initial.append((org, matrix_user(48+i), "team", "operations" if i % 2 else "core", "owner"))
+        initial.append((org, matrix_user(72+i), "repository", repos[0], "owner"))
+    org, repos = groups[0]
+    grantor = f"user:{matrix_user(0)}@{org}"
+    retained = [row for row in initial if row[1] != matrix_user(72)]
+    retained.extend([(org, matrix_user(24), "repository", repos[0], grantor),
+                     (org, matrix_user(72), "repository", repos[1], grantor)])
+    return sorted(initial), sorted(retained)
+
+
+def scope_evidence(rows):
+    return dict(count=len(rows), sha256=sha(encoded(rows)))
+
+
 def access_matrix_digest():
     """Reconstruct the grants independently of the two fixture reports."""
     groups = enterprise_mapping()
@@ -877,14 +898,23 @@ def repository_coverage(trace, checks, handoff, group, writers, linked_complete,
                   independent_decisions=base)
     keys = ("users_at_intake", "active_memberships", "organisations", "repositories", "teams")
     manifest = trace.get("static_manifest_identity")
+    initial, retained = matrix_restrictions()
+    scopes = dict(initial=scope_evidence(initial), retained=scope_evidence(retained))
     if (checks.get("inventory") is True and isinstance(manifest, dict) and
             digest(trace.get("matrix_sha256")) and digest(trace.get("readiness_probe_sha256")) and
+            exact(trace.get("member_scopes"), scopes) and
+            trace.get("role_http_evidence") == "retained_local_audit" and digest(trace.get("role_requests_sha256")) and
+            exact(trace.get("role_transitions_retained"), 2) and
             inventory_size == 300 and trace.get("access_matrix_sha256") == access_matrix_digest() and
             exact([trace.get(k) for k in keys], [100, 99, 24, inventory_size, 48]) and
             exact([trace.get(k) for k in ("static_manifest_observed", "static_manifest_unread", "runnable_ready", "runnable_unread")],
                   [1, inventory_size - 1, 0, inventory_size])):
         result["permissions"] = dict(scope="simulated_hub_routes", scoped_lists=112, listed_repository_decisions=112 * inventory_size,
+                                     member_scopes=scopes,
                                      operator_detail_reads=inventory_size, foreign_operator_refusals=inventory_size,
+                                     role_review=dict(evidence=trace["role_http_evidence"], action="run.distrust",
+                                         allowed_writes=2, downgraded_refusals=1, foreign_refusals=2,
+                                         sha256=trace["role_requests_sha256"]),
                                      sha256=trace["access_matrix_sha256"])
         result["inventory"].update({k: trace[k] for k in keys if k != "repositories"}, registered=trace["repositories"])
         result["readiness"].update({k: trace[k] for k in (
@@ -948,6 +978,9 @@ def retained_repository_coverage(row, revision, archive, link, merge, handoff, g
                     all(type(entry[k]) is int and 0 < entry[k] < 2**53 for k in ("repository_id", "installation_id")))
         manifest = computed["readiness"]["manifest"]
         if checks.get("inventory") is True and (not manifest or trace.get("matrix_sha256") != sha(encoded(link["matrix"])) or
+                not exact(link["matrix"].get("initial_scopes"), computed["permissions"]["member_scopes"]["initial"]) or
+                not exact(link.get("active_scopes"), computed["permissions"]["member_scopes"]["retained"]) or
+                link["matrix"].get("role_requests_sha256") != computed["permissions"]["role_review"]["sha256"] or
                 link["matrix"].get("access_matrix_sha256") != computed["permissions"]["sha256"]):
             return None
         if manifest and (set(manifest) != {"host", "org", "project", "repo", "repository_id", "installation_id", "revision", "probe_sha256"} or
@@ -3336,6 +3369,48 @@ def paired_intake_proof(db, link):
     return sha(encoded([item,queued[0],reserved[0],bound[0],scope,pair]))
 
 
+def role_request_proof(db, transitions, audit_id, org, peer):
+    """Reopen one local role change exercise. Only the two allowed requests may have effects."""
+    reason = "retained role requests or authorized writes differ"
+    owners = db.execute("select id from orgs where owner=1").fetchmany(2)
+    rows = db.execute("select id,ts,actor,kind,org_id,target,result,detail from actions "
+                      "where kind in ('enterprise.role_request','run.distrust') order by id").fetchmany(8)
+    trust = db.execute("select source_id,run_id,org_id,state,why,marked_by,marked_at from run_trust").fetchmany(2)
+    expect(len(owners) == 1 and owners[0][0] not in (org, peer) and len(rows) == 7 and len(trust) == 1, reason)
+    sequence = rows[:2] + [transitions[0], rows[2], transitions[1]] + rows[3:]
+    ids = [r[0] for r in sequence]
+    times = [recovery_instant(r[1]) for r in sequence]
+    expect(all(type(i) is int and 0 < i < audit_id for i in ids) and ids == sorted(set(ids)) and times == sorted(times), reason)
+    caller, neighbour = f"user:{matrix_user(26)}@{org}", f"user:{matrix_user(27)}@{peer}"
+    target, other = org + "-src/run-1", peer + "-src/run-1"
+    for i, tenant, first in ((26, org, rows[0]), (27, peer, rows[-1])):
+        credentials = db.execute("select name,created_at,revoked_at from api_tokens where org_id=? and user_id=?",
+                                 (tenant, matrix_user(i))).fetchmany(2)
+        expect(len(credentials) == 1 and credentials[0][0] == matrix_user(i) and credentials[0][2] is None and
+               recovery_instant(credentials[0][1]) <= recovery_instant(first[1]), reason)
+    requests = set()
+    for index, actor, tenant, run, role, status, code in (
+            (1, caller, org, target, "operator", 200, None),
+            (2, caller, org, target, "viewer", 403, "scope_missing"),
+            (4, caller, org, target, "operator", 200, None),
+            (5, caller, org, other, "operator", 404, "run_not_found"),
+            (6, neighbour, peer, target, "operator", 404, "run_not_found")):
+        row = rows[index]
+        expect(row[2:7] == (actor, "enterprise.role_request", owners[0][0], run, "allowed" if status == 200 else "denied")
+               and isinstance(row[7], str) and len(row[7]) <= 2000, reason)
+        detail = report(row[7])
+        request = detail.get("request")
+        expect(isinstance(request, str) and re.fullmatch(r"role-review-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", request)
+               and request not in requests and exact(detail, dict(request=request, method="POST", action="run.distrust",
+                   scope="runs:write", org=tenant, role=role, status=status, code=code)), reason)
+        requests.add(request)
+        if status == 200:
+            expect(rows[index-1][2:] == (caller, "run.distrust", org, target, "ok", request), reason)
+    expect(trust[0][:6] == (org + "-src", "run-1", org, "not_trusted", rows[3][7], caller) and
+           recovery_instant(transitions[1][1]) <= recovery_instant(trust[0][6]) <= recovery_instant(rows[3][1]), reason)
+    return sha(encoded([transitions, rows, trust]))
+
+
 def portfolio_proof(db, link, tenant, inventory):
     """Reconstruct the role matrix independently and distinguish initial
     membership from the one operator removed between intake and recovery."""
@@ -3388,10 +3463,13 @@ def portfolio_proof(db, link, tenant, inventory):
            exact([report(row[3]) for row in transitions],
                  [dict(previous_role="operator", current_role="viewer"), dict(previous_role="viewer", current_role="operator")]),
            "retained membership transitions do not prove downgrade and restoration")
+    role_requests = role_request_proof(db, transitions, matrix["audit_id"], transition_org, orgs[3])
+    initial_scopes, retained_scopes = matrix_restrictions()
     expected = dict(marker=matrix["marker"], company=company, org=orgs[0], project="checkout", repo=inventory[0],
                     access_matrix_sha256=access_matrix_digest(), inventory_sha256=sha("\n".join(inventory).encode()), organisation_mapping_sha256=sha(encoded(mapping)),
                     project_mapping_sha256=sha(encoded(projects)), roles_sha256=sha(encoded(initial)),
-                    access_history_sha256=sha(encoded([history, (individual_org, individual, revoked), transitions])))
+                    access_history_sha256=sha(encoded([history, (individual_org, individual, revoked), transitions])),
+                    role_requests_sha256=role_requests, initial_scopes=scope_evidence(initial_scopes))
     expect(exact(matrix, dict(expected, audit_id=matrix["audit_id"])) and
            exact(tenant.get("access_controls"), dict(same_person_foreign_refused=12, role_review=[400,200,403,200,200,400])) and
            matrix["inventory_sha256"] == tenant["inventory_sha256"] == link["repository_names_sha256"] and
@@ -3403,8 +3481,8 @@ def portfolio_proof(db, link, tenant, inventory):
     expect(db.execute("select id, company_id from orgs where owner=0 order by id").fetchall() ==
            [(org, company) for org in orgs] and
            db.execute("select org_id, project_id, repo from project_repos order by org_id, project_id, repo").fetchall() == projects and
-           db.execute("select org_id,id from teams order by org_id,id").fetchall() ==
-           [(org, team) for org in orgs for team in ("core","operations")] and
+           db.execute("select org_id,id,provisioned from teams order by org_id,id").fetchall() ==
+           [(org, team, 0) for org in orgs for team in ("core","operations")] and
            db.execute("select org_id,team_id,repo from team_repos order by org_id,repo").fetchall() == teams,
            "linked installation lost a team or repository")
     sources = [org + "-src" for org in orgs]
@@ -3414,11 +3492,17 @@ def portfolio_proof(db, link, tenant, inventory):
     expect(db.execute(f"select org_id,source_id,run_id,origin_repo from runs where source_id in ({run_params}) order by origin_repo",
                       sources).fetchall() == admitted_runs, "linked installation lost an original repository run")
     active = db.execute("select org_id, user_id, role from memberships join orgs on orgs.id=org_id where owner=0 order by org_id,user_id").fetchall()
+    # Offboarded seats retain historical rows. Their user IDs alone must never
+    # attach those rows to a surviving membership in a different tenant.
+    restrictions = db.execute("select s.org_id,s.user_id,s.scope,s.subject,s.set_by from member_scopes s "
+                              "join memberships m on m.org_id=s.org_id and m.user_id=s.user_id "
+                              "join orgs o on o.id=s.org_id where o.owner=0 "
+                              "order by s.org_id,s.user_id,s.scope,s.subject,s.set_by").fetchall()
     expect(active == [r for r in initial if r[1] != person(96)] and
            db.execute("select user_id, role from company_members where company_id=?", (company,)).fetchall() ==
            [("enterprise-user-026", "viewer")] and
-           db.execute("select scope,subject from member_scopes where org_id=? and user_id=?", (orgs[0], person(24))).fetchall() ==
-           [("repository", inventory[0])], "retained role, revocation or project scope differs")
+           restrictions == retained_scopes and exact(link.get("active_scopes"), scope_evidence(restrictions)),
+           "retained role, revocation or project scope differs")
     peer = link["receiver"]
     receiver_hash = sha(encoded(["loki.goal.receiver/1", link["host"], inventory[1], "refs/heads/main", peer["head"]]))
     expect((link["org"], link["project"], link["repo"], peer["host"], peer["org"], peer["project"], peer["repo"],
@@ -3431,8 +3515,6 @@ def portfolio_proof(db, link, tenant, inventory):
     expect(type(authorization["grant_id"]) is int and authorization["grant_id"] > int(link["approval"]["id"]) and
            exact(authorization, dict(actor=viewer, role="viewer", grant_id=authorization["grant_id"], granted_by=person(0),
              scope="repository_read_only", read_status=200, start_status=403)) and
-           db.execute("select scope,subject from member_scopes where org_id=? and user_id=?", (link["org"], viewer)).fetchall() ==
-           [("repository", peer["repo"])] and
            db.execute("select id,actor from actions where org_id=? and kind='member.scope' and target=? and result='ok' order by id desc limit 1",
                       (link["org"], viewer)).fetchone() == (authorization["grant_id"], f"user:{person(0)}@{link['org']}"),
            "missing separate read-only receiver grant")
@@ -3452,7 +3534,8 @@ def portfolio_proof(db, link, tenant, inventory):
            expected_amount=100, quoted_amount=97, cancelled_may_ship=False, ready_may_ship=True)), "retained receiver contract differs")
     probe_sha256 = readiness_intake_proof(db, link, tenant, len(projects), admission[0][0])
     return dict(matrix_sha256=sha(encoded(matrix)), access_matrix_sha256=matrix["access_matrix_sha256"],
-                role_transitions_retained=2, role_http_evidence="fixture_reported",
+                member_scopes=dict(initial=matrix["initial_scopes"], retained=scope_evidence(restrictions)),
+                role_transitions_retained=2, role_http_evidence="retained_local_audit", role_requests_sha256=role_requests,
                 users_at_intake=len(initial), active_memberships=len(active),
                 organisations=len(orgs), repositories=len(projects), teams=len(orgs) * 2,
                 **{key: link["readiness_inspection"][key] for key in

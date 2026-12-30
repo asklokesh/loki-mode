@@ -2785,8 +2785,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       await leg("an unconfirmed issue start is claimed in one tab and reopened from shared storage by exact receipt", async () => {
         const context = await b.newContext({ viewport: { width: 1280, height: 900 } });
         const page = await context.newPage(), other = await context.newPage();
-        const item_id = "q-11111111-1111-1111-1111-111111111111", repo = "acme/api";
-        let request = "", writes = 0, reads = 0, known = false;
+        const repo = "acme/api";
+        let request = "", writes = 0, reads = 0, known = false, denied = false;
         try {
           await context.route(/\/v1\/repos\/issues\?/, route => route.fulfill({ json: { repo, key: `github.com/${repo}`, prs_checked: true, can_start: true,
             issues: [{ number: 11, title: "Replay-safe issue", url: "https://github.com/acme/api/issues/11", labels: [], updated_at: null, covered_by_pr: false, live: false, leased_by: null, last_run: null }] } }));
@@ -2799,7 +2799,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             reads++;
             const u = new URL(route.request().url());
             eq([u.pathname, u.searchParams.get("issues")], [`/v1/start-receipts/${request}`, repo], "the original receipt and exact repository");
-            return route.fulfill({ json: known ? { state: "accepted", mode: "queued", issue_batch: { issues: [{ number: 11, status: "queued", reason: null, code: null, item_id }] } } : { state: "unconfirmed" } });
+            eq(route.request().method(), "GET", "issue recovery is read only");
+            if (denied) return route.fulfill({ status: 404, json: { code: "start_receipt_missing" } });
+            return route.fulfill({ json: known ? { state: "accepted", mode: "local",
+              issue_batch: { issues: [{ number: 11, status: "started", reason: null, code: null }] },
+              issue_runs: [{ number: 11, state: "exact", source_id: "original-source", run_id: "original-run" }] } : { state: "unconfirmed" } });
           });
           const url = standIn.url + "#repo/acme%2Fapi/issues";
           const start = (p: any) => p.getByRole("button", { name: "Start 1 issue", exact: true });
@@ -2822,11 +2826,18 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(writes, 1, "unknown readback never starts another batch");
           known = true;
           await read.click();
-          await reopened.getByText("Queue item", { exact: false }).waitFor();
+          const run = reopened.getByRole("link", { name: "Open the run for issue 11" });
+          await run.waitFor();
+          eq(await run.getAttribute("href"), "#run/original-source/original-run", "late retained evidence opens only the original run");
           await read.waitFor({ state: "detached" });
           await other.bringToFront();
           await other.getByRole("button", { name: "Check original issue start" }).waitFor({ state: "detached" });
-          eq([writes, reads], [1, 2], "explicit reads confirm the original item without dispatching in either tab");
+          await other.getByRole("link", { name: "Open the run for issue 11" }).waitFor();
+          ok(writes === 1 && reads >= 3, "the second tab reopens the exact accepted receipt without dispatch");
+          denied = true;
+          await reopened.reload();
+          await reopened.getByText("The last accepted issue batch could not be reopened", { exact: false }).waitFor();
+          eq([writes, await run.count()], [1, 0], "denied read after reload reveals no stale run or second start");
         } finally { await context.close(); }
       });
       await leg("pending repository import reopens its original ID even after falling out of the pending list", async () => {
@@ -4039,6 +4050,48 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.getByText("The Hub could not confirm access to deployment history", { exact: true }).waitFor();
           eq(await decision.count(), 0, "a delayed successful read cannot restore the old rollout decision");
         } finally { release(); await p.close(); }
+      });
+      await leg("Live distinguishes an unconfirmed GitOps push from a Git commit and pins a held decision", async () => {
+        const p = await b.newPage({ viewport: { width: 375, height: 820 } });
+        const repo = "github.com/acme/gitops-app", target = "orders", environment = "staging", build = "a".repeat(40);
+        const partial = "b".repeat(40), confirmed = "c".repeat(40);
+        const first = "ship-20261222T100000Z-aabbcc", final = "ship-20261222T110000Z-ddeeff";
+        const at = "2026-12-22T11:00:00.000Z";
+        let held = false, posted: unknown;
+        try {
+          await p.route("**/v1/ship/history", route => {
+            const deploy = held ? final : first;
+            return route.fulfill({ json: { can_decide: true, repos: [{ repo, history: [{
+              id: deploy, kind: "deploy", target, environment, commit: build, at, by: "owner", trusted: true,
+              data: { end: held ? "held" : "started", provider: "gitops" },
+              gitops: held ? { state: "confirmed", commit: confirmed, build } : { state: "attempted", commit: partial },
+            }], environments: [{ target, environment, commit: held ? build : null, state: held ? "held" : "unknown",
+              healthy: false, url: null, at, deploy, verified: true, rehearsal: false, database: null, gitops: true }] }] } });
+          });
+          await p.route("**/v1/ship/accept", async route => {
+            posted = route.request().postDataJSON();
+            await route.fulfill({ status: 409, json: { error: "Refresh the original GitOps move.", code: "gitops_changed" } });
+          });
+          await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
+          const place = p.getByTestId("place").filter({ has: p.getByRole("heading", { name: "Staging", exact: true }) });
+          const accept = place.getByRole("button", { name: "Accept this build" });
+          await place.getByText(partial, { exact: true }).waitFor();
+          eq(await accept.count(), 0, "an attempted revision offers no acceptance action");
+          held = true;
+          await p.evaluate(() => window.dispatchEvent(new Event("loki-hub-changed")));
+          await place.getByText(confirmed, { exact: true }).waitFor();
+          await place.getByText("The applied configuration and serving image are unconfirmed.", { exact: false }).waitFor();
+          await accept.press("Enter");
+          const reason = place.getByRole("textbox", { name: "Reason" });
+          const submit = place.getByRole("button", { name: "Accept", exact: true });
+          await reason.fill(`Checked configuration ${confirmed.slice(0, 12)}`);
+          eq(await submit.isEnabled(), false, "a shortened commit cannot confirm this configuration");
+          await reason.fill(`Checked applied configuration ${confirmed} and the serving image`);
+          await submit.press("Enter");
+          await place.getByText("Refresh the original GitOps move.", { exact: true }).waitFor();
+          eq(posted, { repo, target, environment, reason: `Checked applied configuration ${confirmed} and the serving image`,
+            gitops_move: final }, "the owner action carries the exact original move");
+        } finally { await p.close(); }
       });
       await leg("payment incident History pins the deployment, revision and team disposition on a phone", async () => {
         const p = await b.newPage({ viewport: { width: 375, height: 820 } });

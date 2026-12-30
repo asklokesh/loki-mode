@@ -3572,6 +3572,33 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   } finally { provider.stop(true); }
 });
 
+await leg("GitOps history separates push attempts, confirmed Git commits and operator confirmation", async () => {
+  const dir = join(T, "gitops-history");
+  mkdirSync(dir);
+  git(dir, "init");
+  git(dir, "commit", "--allow-empty", "-m", "history fixture");
+  const build = git(dir, "rev-parse", "HEAD"), root = envs.placeOf(dir).recordDir;
+  const attempted = "a".repeat(40), confirmed = "b".repeat(40), superseded = "c".repeat(40), setup = "d".repeat(64);
+  const at = "2026-12-22T10:00:00.000Z", target = "web", environment = "staging" as const;
+  const attempt = "ship-20261222T100000Z-aaaabb", move = "ship-20261222T100000Z-aaaacc";
+  const common = { at, target, environment, commit: build, by: "Dana" };
+  const provider = { provider: "gitops", target_sha256: setup };
+  ledger.appendShip(root, { ...common, id: attempt, kind: "deploy", data: { ...provider, end: "started", configuration_attempt: attempted } });
+  ledger.appendShip(root, { ...common, id: move, kind: "deploy", data: { ...provider, end: "started", configuration_attempt: superseded } });
+  ledger.appendShip(root, { ...common, id: move, kind: "deploy", data: { ...provider, end: "held", configuration_commit: confirmed,
+    now: { commit: build, state: "held", healthy: false, url: null }, checks: {} } });
+  ledger.appendShip(root, { ...common, id: "ship-20261222T100000Z-aaaadd", kind: "accept", data: { ...provider, end: "accepted",
+    accepts: move, operator_reported_configuration: confirmed, reason: `Checked ${confirmed} in the controller` } });
+  const args = ["history", "--dir", dir];
+  const human = await said(() => runDeployCli(args));
+  yes(human.code === 0 && human.out.includes(`GitOps push unconfirmed, attempted configuration commit ${attempted}`) &&
+    human.out.includes(`GitOps configuration commit ${confirmed} confirmed in Git`) &&
+    human.out.includes(`operator reported applied configuration ${confirmed}`) &&
+    !human.out.includes(superseded), "history distinguishes the exact attempt, completed move and operator report");
+  const machine = await said(() => runDeployCli([...args, "--json"]));
+  eq(JSON.parse(machine.out), ledger.settled(ledger.readShip(root)), "human output leaves the JSON journal view intact");
+});
+
 good.stop(true);
 bad.stop(true);
 for (const l of lines) console.log(l);

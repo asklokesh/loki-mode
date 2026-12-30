@@ -8,7 +8,7 @@ import { authToken, base, getRequestedGoals, type RequestedGoal } from "../api";
 import { ageText, AsOf, Bar, countText, durText, Empty, Loading, Money, Note, NotAllowed, Person, proofSay, proofWord, Quiet, RepoName, STATE_WORD, StillReading, Tag, Time } from "./Status";
 import { LabelWord, StateWord } from "./LabelWord";
 import { Mark } from "./Mark";
-import { RequestOutcome, RequestedLearning, RequestedLearningLink } from "./Learning";
+import { RequestDelivery, RequestOutcome, RequestedLearning, RequestedLearningLink } from "./Learning";
 import { matchReceiverWorkspace, ReceiverRepositories } from "./PlanStep";
 export { requestedOutcomeHistory, requestedRehearsalEvidence } from "./Learning";
 import { StopRun } from "./WorkDetail";
@@ -152,7 +152,7 @@ function RequestedGoals({ item, request, valid, learning }: { item?: string; req
           [row.agreement.baseline, row.agreement.target, row.agreement.window_seconds].every(Number.isFinite) &&
           typeof row.observer_configured === "boolean" &&
           (row.receiver === undefined || (!!item && !learning && !row.observer_configured &&
-            row.outcome_history === undefined && row.rehearsal_evidence === undefined &&
+            row.outcome_history === undefined && row.rehearsal_evidence === undefined && row.rehearsal_delivery === undefined &&
             (row.receiver === null ? row.phase === "reconcile" :
               !!row.receiver && Object.keys(row.receiver).sort().join() === "members,receiver_sha256" &&
               row.repo_key === row.receiver.members?.[0]?.host + "/" + row.repo)))) &&
@@ -210,7 +210,7 @@ function RequestedGoals({ item, request, valid, learning }: { item?: string; req
           <p>This request has no independent outcome observer.</p>
         </section> : row.receiver === null
           ? <Note tone="warn">The Hub could not confirm both original checkouts and their evidence. Ask the owner to review this request.</Note>
-          : <RequestOutcome row={row} detail={!!item} />}
+          : <>{item ? <RequestDelivery row={row} /> : null}<RequestOutcome row={row} detail={!!item} /></>}
         {item ? <RequestedLearningLink row={row} /> : null}
         <div className="lk-line lk-long"><code>{row.request_ref}</code><CopyButton small text={row.request_ref} what="request reference" /></div>
         <div className="lk-line lk-long"><code>{row.item_id}</code><CopyButton small text={row.item_id} what="queue item" /></div>

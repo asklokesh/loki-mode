@@ -18,6 +18,7 @@ import { ActionHold, Button, Checkbox, ConfirmDialog, CopyButton, Dialog, Fold, 
 import { LabelWord, StateWord, type Weight } from "./LabelWord";
 import { Mark } from "./Mark";
 import { matchReceiverWorkspace, matchWriterWorkspace, PlanStep, ReceiverRepositories, receiverWorkspace, validHubRequest, writerWorkspace, WriterRepositories } from "./PlanStep";
+import type { GoalOutputEvidence } from "../api";
 import { cardOf, firstSentence, hasMore } from "./QuestionCard";
 import { choiceOptions, NO_CHOICE, RunChoices, type RunChoice } from "./RunChoices";
 import { DataTable, type Column, type Group } from "./Table";
@@ -1655,7 +1656,7 @@ export function originalGoalQueueState(identity: QueueIdentity, read: QueueItemR
   return item.state === "queued" || item.state === "done" || item.state === "failed" || item.state === "cancelled" ? item.state : null;
 }
 
-const queueEvidenceWords: Record<QueueEvidence, string> = {
+const queueEvidenceWords: Record<QueueEvidence | GoalOutputEvidence["state"], string> = {
   held: "The original item is held for review. Check the existing run or signed output with the Hub owner before requesting any replacement.",
   expired: "The original worker’s lease expired. The last read did not establish whether its work finished. Ask the Hub owner to review the original request.",
   leased: "The queue still reports a lease. This confirms the reservation only. Check again before relying on worker activity.",
@@ -1663,17 +1664,32 @@ const queueEvidenceWords: Record<QueueEvidence, string> = {
   done: "The queue marked the item done. Open the original assignment to check its retained receipt before relying on the result.",
   failed: "The queue marked the item failed. Review any retained work on this item before requesting a replacement.",
   cancelled: "The queue marked the item cancelled. Review its existing work before starting another request.",
+  local_only: "The local seal matches this assignment. The Hub did not admit its output. Keep the original assignment on hold.",
+  unconfirmed: "The Hub could not verify a matching local seal. Inspect the original checkout and keep the assignment on hold.",
 };
 
-function OriginalQueueStatus({ identity }: { identity: QueueIdentity }) {
-  const [read, setRead] = useState<{ checking: true } | { state: QueueEvidence; at: number } | { error: true }>();
+type GoalEvidencePins = Omit<GoalOutputEvidence, "state">;
+function OriginalQueueStatus({ identity, evidence }: { identity: QueueIdentity; evidence?: GoalEvidencePins }) {
+  const [read, setRead] = useState<{ checking: true } | { state: QueueEvidence | GoalOutputEvidence["state"]; at: number } | { error: true }>();
   const turn = useRef(0);
   const check = async () => {
     const id = ++turn.current, token = authToken(), hub = base(), address = location.hash;
     const current = () => id === turn.current && token === authToken() && hub === base() && address === location.hash;
     setRead({ checking: true });
     try {
-      const value = await hubGet<QueueItemRead>(`/v1/queue/items/${encodeURIComponent(identity.item_id)}`, { fresh: true });
+      const path = `/v1/queue/items/${encodeURIComponent(identity.item_id)}`;
+      if (evidence) {
+        const value = (await hubGet<{ goal_output_evidence?: GoalOutputEvidence }>(
+          path + "?goal_evidence=" + encodeURIComponent(evidence.assignment_sha256), { fresh: true })).goal_output_evidence;
+        if (!current()) return;
+        const match = value && (value.state === "local_only" || value.state === "unconfirmed") &&
+          value.item_id === evidence.item_id && value.assignment_sha256 === evidence.assignment_sha256 &&
+          value.plan_revision === evidence.plan_revision && value.resume_watch === evidence.resume_watch &&
+          value.receiver_sha256 === evidence.receiver_sha256;
+        setRead(match ? { state: value.state, at: Date.now() } : { error: true });
+        return;
+      }
+      const value = await hubGet<QueueItemRead>(path, { fresh: true });
       if (!current()) return;
       const at = Date.now(), state = originalGoalQueueState(identity, value, at);
       setRead(state ? { state, at } : { error: true });
@@ -1698,9 +1714,10 @@ function OriginalQueueStatus({ identity }: { identity: QueueIdentity }) {
     return () => clearTimeout(timer);
   }, [read]);
   return <div className="lk-field">
-    <Button small busy={!!read && "checking" in read} onClick={() => void check()}>Check original queue item</Button>
-    {!read || "checking" in read ? null : "error" in read ?
-      <p role="status">The Hub could not confirm this queue item. Check your access or refresh the original assignment before acting.</p> :
+    <Button small busy={!!read && "checking" in read} onClick={() => void check()}>{evidence ? "Check original evidence" : "Check original queue item"}</Button>
+    {!read ? null : "checking" in read ? (evidence ? <p role="status">Checking the exact local seal.</p> : null) : "error" in read ?
+      <p role="status">{evidence ? "The original held evidence is unavailable. Refresh the assignment to check access and current state."
+        : "The Hub could not confirm this queue item. Check your access or refresh the original assignment before acting."}</p> :
       <p role="status">{queueEvidenceWords[read.state]} Checked <time dateTime={new Date(read.at).toISOString()}>{new Date(read.at).toLocaleTimeString()}</time>.</p>}
   </div>;
 }
@@ -2130,7 +2147,7 @@ type OfferAttempt = "accepted" | "unconfirmed" | "recoverable";
 const offerKey = (o: GoalAssignmentOffer): string => JSON.stringify([o.assignment_sha256, o.action, o.approved_revision, o.workspace,
   ...(o.receiver ? [o.receiver] : [])]);
 const offerGoal = (o: GoalAssignmentOffer): string => withQuery(href.goal(o.program_id), { repo: o.repo, assignment: o.assignment_sha256 });
-function ReceiverScope({ receiver, checkHome }: { receiver: GoalReceiverOffer; checkHome?: string }) {
+function ReceiverScope({ receiver, checkHome, children }: { receiver: GoalReceiverOffer; checkHome?: string; children?: ReactNode }) {
   const identity = JSON.stringify([receiver, checkHome]);
   const [checked, setChecked] = useState<{ identity: string; valid: boolean }>();
   useEffect(() => {
@@ -2148,6 +2165,7 @@ function ReceiverScope({ receiver, checkHome }: { receiver: GoalReceiverOffer; c
     <ReceiverRepositories members={receiver.members} />
     <p>The integration check reads the receiver at its pinned commit. This assignment grants writes only to the first repository.</p>
     <details><summary className="lk-tap">Receiver reference</summary><code className="lk-long">{receiver.receiver_sha256}</code></details>
+    {children}
   </section>;
 }
 function recoveryRows(data?: GoalAssignmentInbox) {
@@ -2261,7 +2279,7 @@ export async function reconcileGoalSettlement(row: SettlementReview, readOnly: b
 }
 function RecoveryCard({ row, onReview }: { row: GoalAssignmentRecovery; onReview?: () => void }) {
   const committed = row.phase === "committed" || row.phase === "settled", cancelled = row.phase === "cancelled";
-  const hold = row.output_hold;
+  const hold = row.output_hold, assignment = row.assignment_sha256;
   const headline = hold ? "Trusted worker output is missing" : row.phase === "settled" ? "Owner recorded existing output" : committed ? "Worker result committed"
     : cancelled ? "Cancellation recorded" : onReview && row.planning_close ? "Worker stopped after planning" : onReview ? "Retained output evidence available" : "Assignment needs review";
   const last = row.phase === "unknown" ? "No worker progress confirmed" : progressStatus[row.phase][0];
@@ -2291,7 +2309,12 @@ function RecoveryCard({ row, onReview }: { row: GoalAssignmentRecovery; onReview
         ["Original continuation", <code className="lk-long">{hold.resume_watch}</code>],
       ] as [string, ReactNode][] : []),
     ]} /></details> : null}
-    {hold ? <ReceiverScope receiver={hold.receiver} checkHome={row.repo} />
+    {hold && assignment ? <ReceiverScope receiver={hold.receiver} checkHome={row.repo}>
+      <OriginalQueueStatus key={JSON.stringify([row.item_id, assignment, hold])} identity={row} evidence={{
+        item_id: row.item_id, assignment_sha256: assignment, plan_revision: hold.plan_revision,
+        resume_watch: hold.resume_watch, receiver_sha256: hold.receiver.receiver_sha256,
+      }} />
+    </ReceiverScope>
       : !committed && !cancelled ? <OriginalQueueStatus key={JSON.stringify([row.item_id, row.repo, row.request_ref, row.operator, row.updated_at])} identity={row} /> : null}
     {onReview ? <Button kind="main" onClick={onReview}>{row.planning_close ? "Review expired plan" : "Review retained evidence"}</Button> : null}
   </section>;

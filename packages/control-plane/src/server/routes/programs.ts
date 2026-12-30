@@ -37,10 +37,12 @@ import type { HubGoalRequest } from "../../../../../loki-ts/src/plan/record.ts";
 import { acceptedGoalStart, assignedGoalOutcome, goalAssignmentProgress, goalPlanCandidate, liveGoalAssignment, localCheckoutMatches, localGoalClaimCurrent, pairedGoalPins, queueSettings, retainedOwnerGoal, savedReceiver, terminalWriterResult, type GoalAssignment } from "./queue.ts";
 import { inspectRetainedGoalOutput, receiverReviewCurrent, retainedGoalCheckouts, retainedWriterAuthority, writerReviewCurrent } from "./start.ts";
 import { isLoopbackHost } from "../auth.ts";
-import { actIds, shipFile } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { actIds, readShipJournal, shipFile } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { completed } from "../../../../../loki-ts/src/ship/environments.ts";
+import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import type { localItemPin } from "./queue.ts";
 import { historicalRehearsalWindow, measurementView, outcomeHistory, type OutcomeBoundary, type OutcomeMeasurement, type OutcomeSample } from "../../../../../loki-ts/src/ship/business_outcome.ts";
-import type { WriterTerminalAuthority } from "../../../../../loki-ts/src/ship/program_deploy.ts";
+import { writerTerminalDigest, type WriterTerminalAuthority } from "../../../../../loki-ts/src/ship/program_deploy.ts";
 import { contractOf } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { PROGRAM_COMPOSITE_SCHEMA, programHolds, workspaceHold, type WorkspaceEvidence } from "../../../../../loki-ts/src/util/composite_seal.ts";
 import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
@@ -1070,6 +1072,77 @@ function exactRehearsalEvents(actions: ReturnType<typeof rehearsalEvents>, recei
       detail: JSON.stringify({ ...approval, confirm_move: move_id }) }] : []),
     { actor: "owner", kind: "goal.rehearsal", detail: JSON.stringify(receipt) },
   ]);
+}
+
+/** Historical requester readback. No checkout, serving probe or owner action. */
+export function requestedRehearsalStages(sqlite: Database, item: string,
+    pin: NonNullable<ReturnType<typeof localItemPin>>, progress: ReturnType<typeof goalAssignmentProgress>) {
+  const result_sha256 = progress?.result_sha256;
+  if (pin.receiver || !progress || (progress.phase !== "committed" && progress.phase !== "settled") ||
+      !digest(result_sha256)) return;
+  try {
+    const { org, repo, requester, project, invocation, agreement } = pin;
+    const start = retainedOwnerGoal(sqlite, invocation), a = start?.goal_assignment, original = start?.goal_request?.assignment;
+    const agreement_sha256 = outcomeId(agreement), host = ghHost(childEnv());
+    if (!host || start?.state !== "accepted" || start.mode !== "local" || !a || !original ||
+        a.org !== org || a.repo !== repo || a.project !== project || a.requester !== requester || a.item !== item ||
+        a.invocation !== invocation || a.worker_claim_sha256 !== progress.worker_claim_sha256 ||
+        a.lease_epoch !== progress.lease_epoch || a.expectation_sha256 !== agreement_sha256 ||
+        a.goal_sha256 !== programKey(pin.goal) || a.receiver_sha256 || !digest(original.assignment_sha256)) return;
+    const assignment = original.assignment_sha256, program = a.goal_sha256.slice(0, 16);
+    const result = sqlite.query("select result from queue_items where org_id=? and id=? and repo=? and kind='goal' and state='done'")
+      .get(org, item, repo) as { result: string | null } | null;
+    if (!result?.result || createHash("sha256").update(result.result).digest("hex") !== result_sha256 ||
+        repeatedName(result.result) !== null) return;
+    const output = object(JSON.parse(result.result));
+    const composite = output?.composite_sha256, heads = output?.heads_sha256;
+    if (!digest(composite) || output?.assignment_sha256 !== assignment) return;
+    const fence = retainedText(sqlite, historyHash(["loki.writer.protected/1", org, item, assignment]));
+    if (!fence || repeatedName(fence) !== null) return;
+    const lock = object(JSON.parse(fence)), target = lock?.target, protected_sha256 = lock?.protected_sha256;
+    if (typeof target !== "string" || !localTarget.test(target) || !digest(protected_sha256)) return;
+    const operation = (stage: "preview" | "staging") => historyHash(["loki.writer.rehearsal/1", org, item, assignment, target, stage]);
+    if (fence !== JSON.stringify({ target, preview: operation("preview"), protected_sha256 })) return;
+    const journal = readShipJournal(recordDir(`${host}/${repo}`, childEnv()));
+    if (!journal.complete) return;
+    const stage = (environment: "preview" | "staging") => {
+      const key = operation(environment), raw = retainedText(sqlite, key);
+      if (!raw || repeatedName(raw) !== null) return;
+      const saved = object(JSON.parse(raw));
+      if (!saved || !digest(saved.binding) || !digest(saved.review_sha256) || !shipId(saved.move_id) ||
+          raw !== JSON.stringify({ binding: saved.binding, review_sha256: saved.review_sha256, move_id: saved.move_id,
+            ...(saved.reconciled === true ? { reconciled: true } : {}) })) return;
+      const actions = rehearsalEvents(sqlite, org, item, key), detail = actions.at(-1)?.detail;
+      if (!detail || repeatedName(detail) !== null) return;
+      const receipt = object(JSON.parse(detail));
+      const terminalScope = a.workspace_sha256 !== undefined
+        ? digest(a.workspace_sha256) && digest(heads) && output?.workspace_sha256 === a.workspace_sha256 &&
+          receipt && { workspace_sha256: a.workspace_sha256, heads_sha256: heads }
+        : progress.phase === "committed" && output?.workspace_sha256 === undefined && heads === undefined &&
+          digest(receipt?.single_sha256) && { scope_kind: "single_repository" as const, single_sha256: receipt.single_sha256 };
+      const signed = completed(journal.lines, saved.move_id), canonical = signed?.data.composite_sha256;
+      if (!receipt || !terminalScope || !digest(canonical) || !signed || signed.kind !== "program" ||
+          signed.target !== target || signed.environment !== environment || signed.by !== "owner" ||
+          signed.data.program !== program || signed.data.goal_sha256 !== a.goal_sha256 ||
+          signed.data.expectation_sha256 !== agreement_sha256 || signed.data.rehearsal !== true ||
+          signed.data.reverse !== false || signed.data.ok !== true ||
+          signed.data.writer_protected_sha256 !== protected_sha256 || signed.data.writer_review_sha256 !== saved.review_sha256 ||
+          signed.data.writer_terminal_sha256 !== writerTerminalDigest({ ...terminalScope, assignment_sha256: assignment,
+            composite_sha256: composite }, item, result_sha256) ||
+          !isDeepStrictEqual(receipt, { target, environment, assignment_sha256: assignment, ...terminalScope,
+            composite_sha256: canonical, protected_sha256, review_sha256: saved.review_sha256,
+            rehearsed: true, program, move_id: saved.move_id }) ||
+          !exactRehearsalEvents(actions, receipt, saved.reconciled === true) ||
+          !Number.isFinite(Date.parse(signed.at)) || new Date(signed.at).toISOString() !== signed.at ||
+          Date.parse(signed.at) > Date.now()) return;
+      return { environment, recorded_at: signed.at, receipt_sha256: historyHash(receipt) };
+    };
+    const preview = stage("preview");
+    if (!preview) return;
+    const staging = stage("staging");
+    return { scope: "rehearsal" as const, item_id: item, request_ref: "req-" + invocation, agreement_sha256,
+      stages: staging && staging.recorded_at >= preview.recorded_at ? [preview, staging] : [preview] };
+  } catch { return; }
 }
 
 // Called only after requester, repository and live grant checks in Work.

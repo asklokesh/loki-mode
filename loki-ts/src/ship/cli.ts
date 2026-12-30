@@ -19,7 +19,7 @@ import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
 import { imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
-import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
+import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, nowOf, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
 import { deployProgram, historicalProgramMeasurement, hostedPayments, intakeExpectation, monitorProgram, planProgram, programMeasurement, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { repeatedName } from "../util/receipt_signer.ts";
@@ -540,6 +540,28 @@ const programSays = (d: Record<string, unknown>): string => {
   const count = (k: string, end?: string): number => Array.isArray(d[k]) ? d[k].filter((r) => !end || r?.end === end).length : 0;
   return `program ${String(d["program"])}: ${d["ok"] === false ? "did not finish" : d["rehearsal"] ? "rehearsal complete" : d["reverse"] ? "taken back" : "deployed"}; ${count("order")} steps, ${count("moved", "accepted")} accepted, ${count("rolled_back", "rolled back")} taken back`;
 };
+const configOid = (v: unknown): v is string => typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
+function gitopsHistorySay(l: ReadLine, moves: ReadonlySet<ReadLine>): string | null {
+  if (!l.trusted || l.data.provider !== "gitops" || l.data.rehearsal === true) return null;
+  if (l.kind === "accept" && l.data.end === "accepted" && !l.data.withdrawn && l.by) {
+    const commit = l.data.operator_reported_configuration;
+    const sources = [...moves].filter(x => x.trusted && (x.kind === "deploy" || x.kind === "rollback") &&
+      x.id === l.data.accepts && x.target === l.target && x.environment === l.environment && x.at <= l.at &&
+      x.data.provider === "gitops" && x.data.rehearsal !== true && x.data.end === "held" &&
+      x.data.configuration_attempt === undefined && x.data.configuration_commit === commit && nowOf(x)?.commit === l.commit &&
+      typeof x.data.target_sha256 === "string" && x.data.target_sha256 === l.data.target_sha256);
+    if (sources.length === 1 && configOid(commit) && typeof l.data.reason === "string" && l.data.reason.match(/[0-9a-f]+/gi)?.includes(commit))
+      return `operator reported applied configuration ${commit} and confirmed the serving image, without independent controller confirmation`;
+  }
+  if (l.kind !== "deploy" && l.kind !== "rollback") return null;
+  const { configuration_commit: commit, configuration_attempt: attempt } = l.data;
+  if (commit === undefined && configOid(attempt))
+    return `GitOps push unconfirmed, attempted configuration commit ${attempt}. Check the Git branch, controller revision and serving image`;
+  if (l.data.end !== "started" && attempt === undefined && configOid(commit))
+    return `GitOps configuration commit ${commit} confirmed in Git. Applied configuration and serving image are unconfirmed by this move`;
+  return "GitOps configuration revision unconfirmed";
+}
+
 function historyCmd(p: Place, a: Args): number {
   const only = a.get("--target");
   // Keep observations in journal order here, separate from the moves that establish ownership.
@@ -558,7 +580,8 @@ function historyCmd(p: Place, a: Args): number {
     }
     const d = l.data as { end?: string; decision?: { reason?: string } | null; checks?: AfterDeploy | null; data?: { note?: string } | null; rolled_back?: { to?: string | null; unseen?: boolean; data?: { note?: string } } | null; data_back?: { note?: string }; reason?: string; class?: string; link?: string; id?: string; finding?: { plain?: string }; withdrawn?: boolean };
     const said = [d.end === "started" ? "started and did not end: what is there is not known" : d.end, d.decision?.reason, d.checks && checksSay(d.checks), d.data?.note && `data: ${d.data.note}`, l.kind !== "program" && d.rolled_back && `${d.rolled_back.unseen ? `the files went back to ${short(d.rolled_back.to ?? null)}` : d.end === "rolled back" && d.rolled_back.to ? `went back to ${short(d.rolled_back.to)}` : "rollback incomplete. Check the running build"}. ${d.rolled_back.data?.note ?? ""}`, d.data_back?.note && `data: ${d.data_back.note}`, d.finding && `${d.withdrawn ? "no longer accepts" : "accepts"} the safety finding: ${d.finding.plain}`, d.reason, l.kind === "rollback" ? `classification: ${l.data["classification"] ?? "unknown"}` : null, d.class, d.link, l.kind === "database" ? d.id : null, l.kind === "program" ? programSays(l.data) : null].filter(Boolean).join("; ");
-    out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${said ? `  ${said}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
+    const detail = [said, gitopsHistorySay(l, moves)].filter(Boolean).join("; ");
+    out(`${l.at}  ${l.kind.padEnd(8)}  ${[l.target, l.environment].filter(Boolean).join(" ") || "-"}  ${short(l.commit)}${l.by ? `  by ${l.by}` : ""}${detail ? `  ${detail}` : ""}${l.trusted ? "" : "  (NOT SIGNED by a key this machine knows: it opens nothing)"}`);
   }
   return 0;
 }
@@ -619,7 +642,7 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
 }
 
 const MONITOR_FLAGS = ["--monitor", "--samples", "--interval", "--auto-rollback"];
-const FLAGS = [...MONITOR_FLAGS, "--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id", "--deploy"];
+const FLAGS = [...MONITOR_FLAGS, "--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id", "--deploy", "--expected-deploy"];
 export const DEPLOY_WORDS = ["image", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch", "outcome"] as const;
 
 async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
@@ -814,6 +837,10 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
   if (a.all("--sha256").length > 1) return usage("supply one reviewed --sha256 digest");
   if (!rebind && a.has("--sha256") && verb !== "yes" && verb !== "watch" && verb !== "program") return usage("--sha256 is only valid for a target, program or job approval");
   if (a.has("--deploy") && verb !== "incident") return usage("--deploy is only valid for incident");
+  const expectedDeploy = a.get("--expected-deploy") ?? undefined;
+  if (a.has("--expected-deploy") && (verb !== "accept" || a.all("--expected-deploy").length !== 1 ||
+      !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(expectedDeploy ?? "")))
+    return usage("The expected deployment must identify one original deploy to accept.");
   if (a.has("--classification") && verb !== "rollback") return usage("--classification is only valid for rollback");
   if (!verb || (a.has("--help") && verb !== "secrets") || (a.has("--plan") && a.has("-h"))) {
     out(HELP);
@@ -847,7 +874,8 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
         byPerson(env);
         const where = environment(a.get("--environment"));
         const why = redactSecrets(need(a.get("--reason"), "--reason")).slice(0, 300);
-        return printMove(`what is held in ${where}`, await acceptHeld(p, { target: need(a.get("--target"), "--target"), environment: where, by: person(a, env), reason: why }));
+        return printMove(`what is held in ${where}`, await acceptHeld(p, { target: need(a.get("--target"), "--target"),
+          environment: where, by: person(a, env), reason: why, ...(expectedDeploy ? { expectedDeploy } : {}) }));
       }
       case "rollback": {
         byPerson(env);

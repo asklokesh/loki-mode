@@ -290,6 +290,151 @@ exec "${real}" "$@"
   yes(!result.ok && result.unsure && existsSync(join(dir, "moved")), JSON.stringify(result));
   eq(git(at, "rev-parse", "main"), git(seed, "rev-parse", "HEAD"), "the competing writer still owns this path");
 });
+await leg("GitOps retries a rejected push only while the original invocation is authorized", async () => {
+  const real = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  for (const mode of ["deny-current", "deny-refresh", "allow"]) {
+    const name = "gitops-retry-" + mode;
+    const at = teamRepo(name, d => writeFileSync(join(d, "README"), "initial\n"));
+    const dir = fresh(), sent = join(dir, "sent"), seed = join(T, name + "-seed");
+    const originalBase = git(at, "rev-parse", "main");
+    writeFileSync(join(seed, "README"), "unrelated update\n");
+    git(seed, "add", "README");
+    git(seed, "commit", "--quiet", "-m", "unrelated update");
+    const movedBase = git(seed, "rev-parse", "HEAD");
+    writeFileSync(join(dir, "git"), [
+      "#!/usr/bin/env bash",
+      'if [ "$1" = push ]; then',
+      '  update="${!#}"',
+      '  if [ ! -f "' + sent + '" ]; then',
+      '    printf "%s\\n" "$update" > "' + sent + '"',
+      '    "' + real + '" -C "' + seed + '" push --quiet origin HEAD:main || exit 2',
+      '    printf "!\\t%s\\t[rejected] (fetch first)\\n" "$update"',
+      "    exit 1",
+      "  fi",
+      '  printf "%s\\n" "$update" >> "' + sent + '"',
+      "fi",
+      'exec "' + real + '" "$@"',
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const checks: { candidate: string | null; base: string }[] = [];
+    let refreshes = 0;
+    const invocation = request(dir, gspec({ repo: at }), {
+      env: { ...process.env, PATH: dir + ":" + process.env["PATH"] },
+      gitopsPush: {
+        refresh: async () => ++refreshes === 1 || mode !== "deny-refresh",
+        current: (candidate: string | null, base: string) => {
+          checks.push({ candidate, base });
+          return checks.length === 1 || mode !== "deny-current";
+        },
+      },
+    });
+    const result = await gitopsDeploy.deploy(invocation);
+    const pushed = readFileSync(sent, "utf8").trim().split("\n");
+    const attempt = pushed[0]!.split(":")[0]!;
+    eq([pushed[0], checks[0]?.candidate, checks[0]?.base, refreshes],
+      [attempt + ":refs/heads/main", attempt, originalBase, 2], "first push uses the original base and retry refreshes its authority");
+    if (mode === "deny-refresh") eq(checks.length, 1, "remote refusal does not reach the local gate");
+    else {
+      eq([checks.length, checks[1]?.base], [2, movedBase], "the same invocation checks its rebuilt candidate and new base");
+      yes(checks[1]?.candidate && checks[1].candidate !== attempt, "the rebuilt configuration is a distinct candidate");
+    }
+    if (mode === "allow") {
+      const confirmed = git(at, "rev-parse", "main");
+      eq([result.ref, result.ok, result.unseen, result.configuration_commit, result.configuration_attempt, pushed],
+        [invocation.id, true, true, confirmed, undefined, [attempt + ":refs/heads/main", confirmed + ":refs/heads/main"]],
+        "the same invocation confirms only the rebuilt configuration, still unseen by the controller");
+      eq(git(at, "rev-parse", "main^"), movedBase, "the unrelated commit is preserved");
+    } else {
+      eq([result.ok, result.unsure, result.configuration_attempt, result.configuration_commit, pushed.length, git(at, "rev-parse", "main")],
+        [false, true, attempt, undefined, 1, movedBase], "a refused retry retains the original attempt and sends nothing again");
+    }
+  }
+
+  const empty = join(T, "gitops-empty-retry.git"), dir = fresh(), sent = join(dir, "sent");
+  git(T, "init", "--quiet", "--bare", "-b", "main", empty);
+  writeFileSync(join(dir, "git"), [
+    "#!/usr/bin/env bash",
+    'if [ "$1" = push ]; then printf "%s\\n" "${!#}" >> "' + sent + '"; fi',
+    'exec "' + real + '" "$@"',
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const env = { ...process.env, PATH: dir + ":" + process.env["PATH"] };
+  const candidates: { candidate: string | null; base: string }[] = [];
+  const denied = await gitopsDeploy.deploy(request(dir, gspec({ repo: empty }), {
+    env, gitopsPush: { current: (candidate: string | null, base: string) => { candidates.push({ candidate, base }); return false; } },
+  }));
+  eq([denied.ok, !!denied.unsure, denied.configuration_commit, existsSync(sent), git(empty, "for-each-ref", "refs/heads/main")],
+    [false, false, undefined, false, ""], "denying the first candidate leaves main absent");
+  const created = await gitopsDeploy.deploy(request(dir, gspec({ repo: empty }), {
+    id: "dep-2", commit: B, env,
+    gitopsPush: { current: (candidate: string | null, base: string) => { candidates.push({ candidate, base }); return true; } },
+  }));
+  const root = git(empty, "rev-parse", "main");
+  eq([created.ok, created.ref, created.unseen, created.configuration_commit, created.configuration_attempt],
+    [true, "dep-2", true, root, undefined], "the fresh authorized invocation confirms its new configuration only");
+  eq([candidates.length, candidates[0]?.base, candidates[1], git(empty, "rev-list", "--parents", "main"), readFileSync(sent, "utf8").trim()],
+    [2, "", { candidate: root, base: "" }, root, root + ":refs/heads/main"], "one root was pushed against the still-absent branch");
+  yes(candidates[0]?.candidate && candidates[0].candidate !== root &&
+    git(empty, "show", "main:apps/web/staging/deployment.yaml").includes(B), "the discarded candidate did not become an ancestor");
+});
+await leg("GitOps refuses a push URL different from the pinned fetch repository", async () => {
+  const at = teamRepo("gitops-pinned-fetch", d => writeFileSync(join(d, "README"), "configured source\n"));
+  const wrong = teamRepo("gitops-foreign-push", d => writeFileSync(join(d, "README"), "different repository\n"));
+  const original = git(at, "rev-parse", "main"), foreign = git(wrong, "rev-parse", "main");
+  const dir = fresh(), wc = join(dir, "gitops", "web.staging"), sent = join(dir, "sent");
+  mkdirSync(join(dir, "gitops"), { recursive: true });
+  git(dir, "clone", "--quiet", at, wc);
+  git(wc, "remote", "set-url", "--push", "origin", wrong);
+  const real = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(dir, "git"), [
+    "#!/usr/bin/env bash",
+    'if [ "$1" = push ]; then',
+    '  touch "' + sent + '"',
+    "  exit 1",
+    "fi",
+    'exec "' + real + '" "$@"',
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const refused = await gitopsDeploy.deploy(request(dir, gspec({ repo: at }), {
+    env: { ...process.env, PATH: dir + ":" + process.env["PATH"] }, gitopsPush: { current: () => true },
+  }));
+  eq([refused.ok, !!refused.unsure, refused.configuration_attempt, refused.configuration_commit, existsSync(sent)],
+    [false, false, undefined, undefined, false], "foreign push URL refuses before any push is submitted");
+  eq([git(at, "rev-parse", "main"), git(wrong, "rev-parse", "main")], [original, foreign], "both destinations are unchanged");
+
+  const relative = fresh(), source = join(relative, "app"), config = join(relative, "config.git"), records = fresh();
+  mkdirSync(source);
+  git(relative, "init", "--quiet", "--bare", "-b", "main", config);
+  const local = gspec({ repo: "../config.git" });
+  const open = request(records, local, { repoDir: source });
+  const plan = await gitopsDeploy.plan(open);
+  yes(plan.ok && plan.changes.length > 0, "plan resolves the relative configuration against the application checkout");
+  const installed = await gitopsDeploy.deploy(open);
+  const ready = git(config, "rev-parse", "main"), witness = join(relative, "witness");
+  eq([installed.ok, installed.unseen, installed.configuration_commit], [true, true, ready],
+    "relative destination receives the exact requested configuration");
+  git(relative, "clone", "--quiet", config, witness);
+  writeFileSync(join(witness, "README"), "remote advanced\n");
+  git(witness, "add", "README");
+  git(witness, "commit", "--quiet", "-m", "unrelated move");
+  const moved = git(witness, "rev-parse", "HEAD");
+
+  const noops: { candidate: string | null; base: string }[] = [];
+  const blocked = await gitopsDeploy.deploy(request(records, local, { repoDir: source, gitopsPush: {
+    current: (candidate: string | null, base: string) => { noops.push({ candidate, base }); return false; },
+  } }));
+  eq([blocked.ok, blocked.unsure, blocked.configuration_commit, git(config, "rev-parse", "main"), noops],
+    [false, true, undefined, ready, [{ candidate: null, base: ready }]], "existing desired files do not bypass the no-op authorization");
+  const stale = await gitopsDeploy.deploy(request(records, local, { repoDir: source, gitopsPush: {
+    refresh: async () => { git(witness, "push", "--quiet", "origin", "HEAD:main"); return true; },
+    current: () => true,
+  } }));
+  eq([stale.ok, stale.unsure, stale.configuration_commit, git(config, "rev-parse", "main")],
+    [false, true, undefined, moved], "a moved branch cannot confirm the stale fetched no-op");
+  const stable = await gitopsDeploy.deploy(request(records, local, { repoDir: source, gitopsPush: { current: () => true } }));
+  eq([stable.ok, stable.unseen, stable.configuration_commit, git(config, "rev-parse", "main")],
+    [true, true, moved, moved], "fresh no-op recognizes the exact current configuration without writing a new commit");
+});
 await leg("O15 the name and email git has for the app's own repository are enough, and a plan says when there is none", async () => {
   const empty = join(T, "no-identity"), repo = join(T, "own-identity");
   mkdirSync(repo, { recursive: true });

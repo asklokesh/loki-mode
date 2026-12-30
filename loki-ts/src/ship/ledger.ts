@@ -3,8 +3,8 @@
 //   ~/.loki/repos/<repo>/ship.jsonl        one signed line per event
 //   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy, rollback or acceptance of a held deploy (loki.deploy/1, checked by `loki verify <file>`)
 // A line opens a gate only when its signature holds against a key this machine has: a line somebody typed into the file reads as untrusted.
-import { randomBytes } from "node:crypto";
-import { constants, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { privateReport } from "../util/atomic.ts";
 import { basename, dirname, join } from "node:path";
 import { signatureHolds } from "../integrations/delivery.ts";
@@ -12,7 +12,7 @@ import { readEvents } from "../engine10/events.ts";
 import type { Obj } from "../engine10/types.ts";
 import { withAccepted, type Acceptance, type SafetyFinding, type SafetyResult } from "../features/app_safety.ts";
 import { traceIdFor, traceIdOfLog } from "../trace/ids.ts";
-import { incidentProviderPin } from "../util/code_host.ts";
+import { cleanHost, incidentProviderPin } from "../util/code_host.ts";
 import { DEPLOY_SCHEMA, pubFor, signDeployRecord, signingKeyProblem } from "../util/receipt_signer.ts";
 import { appendLine, ensureSub, recordDir as recordDirOf, repoId, repoRecord, writeAtomic } from "../util/repo_record.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
@@ -111,6 +111,45 @@ export function paymentIncidentOrigin(dir: string, host: string, repo: string): 
     return remote.origin === `https://${host}` && !remote.username && !remote.password && !remote.search && !remote.hash &&
       remote.pathname.replace(/\/$/, "").replace(/\.git$/i, "").toLowerCase() === `/${repo}`;
   } catch { return false; }
+}
+
+/** One exact physical source for a GitOps move. The repository record key alone omits origin ports and cannot distinguish clones. */
+export function gitopsSource(dir: string): string | null {
+  try {
+    const location = realpathSync(dir);
+    const git = (...args: string[]) => safeGitSpawn(location, args, { encoding: "utf8", timeout: 1_000, maxBuffer: 16_384 });
+    const where = git("rev-parse", "--show-toplevel", "--absolute-git-dir");
+    const lines = where.stdout?.split("\n") ?? [];
+    if (where.status !== 0 || lines.length !== 3 || lines[2] !== "" || !lines[0] || !lines[1]) return null;
+    const identity = (path: string) => {
+      const real = realpathSync(path), stat = statSync(real, { bigint: true });
+      if (!stat.isDirectory() || stat.ino <= 0n || stat.birthtimeNs <= 0n) throw new Error("Source identity unavailable");
+      return [real, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)];
+    };
+    const sanitize = (value: string): readonly string[] | null => {
+      if (!value || /[\s?#\\]/.test(value)) return null;
+      const url = /^(https?|ssh|git|git\+ssh|ssh\+git):\/\/(?:[^/@]+@)?([^/@]+)\/(.+)$/i.exec(value);
+      const scp = url ? null : /^(?:[^/@:]+@)?([^/@:]+):([^/].*)$/.exec(value);
+      const host = cleanHost(url?.[2] ?? scp?.[1] ?? "");
+      const path = (url?.[3] ?? scp?.[2] ?? "").replace(/\/$/, "").replace(/\.git$/i, "");
+      if (!host || !/^[a-z0-9_][\w.-]*(?:\/[a-z0-9_][\w.-]*){1,3}$/i.test(path) ||
+          path.split("/").some(part => part === "." || part === "..")) return null;
+      return [url?.[1]?.toLowerCase() ?? "ssh", host, path];
+    };
+    const configured = git("config", "--null", "--get-all", "remote.origin.url");
+    let origin: readonly string[] | null = null;
+    if (configured.status === 0) {
+      const values = configured.stdout.split("\0");
+      if (values.length !== 2 || values[1] !== "") return null;
+      origin = sanitize(values[0]!);
+      const remote = git("remote", "get-url", "--all", "origin");
+      const urls = remote.stdout?.split("\n") ?? [];
+      if (!origin || remote.status !== 0 || urls.length !== 2 || urls[1] !== "" ||
+          JSON.stringify(sanitize(urls[0]!)) !== JSON.stringify(origin)) return null;
+    } else if (configured.status !== 1 || configured.stdout || configured.stderr || configured.error) return null;
+    return createHash("sha256").update(JSON.stringify(["loki.gitops.source/1", identity(location),
+      identity(lines[0]), identity(lines[1]), origin])).digest("hex");
+  } catch { return null; }
 }
 
 export const newShipId = (now: Date): string => `ship-${now.toISOString().replace(/[-:]/g, "").slice(0, 15)}Z-${randomBytes(3).toString("hex")}`;

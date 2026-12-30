@@ -612,6 +612,10 @@ for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
     grep -q '^PASS ' <<< "$res" || bad "$f printed no passing legs: $(head -3 <<< "$res" | tr '\n' ' ')"
     case "$f" in
         ship)
+            _min_enterprise_gate GITOPS_MOVE "$rc" "$res" \
+                "operator_confirmation|PASS Q2 a gitops deploy waits for a person: the address that answers may still be the build before it, so nothing moves on by itself" \
+                "late_authority|PASS Q3b GitOps rechecks the original queue and window after local preparation before sending" \
+                "unknown_push|PASS Q4 an unconfirmed GitOps push keeps the migration until explicit recovery, and a failed reversal stays held"
             _min_enterprise_gate SCHEMA_WRITE_AUTHORITY "$rc" "$res" \
                 "prewrite_holds|PASS M1b authority lost during migration proof preserves the original installation and data" \
                 "prefix_held|PASS M1c a later live migration rechecks authority and reverses only the applied prefix" \
@@ -621,6 +625,12 @@ for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
             "reviews|J20_WITHDRAWN reviews" "permission|J20_WITHDRAWN permission" "head|J20_WITHDRAWN head" \
             "target|J20_WITHDRAWN target" "lost_reply|J20_WITHDRAWN lost" \
             "j20|PASS J20 a verified pull request merges without a person and goes through rehearsal, a named production yes and rollback" ;;
+        ship-open-targets)
+            _min_enterprise_gate GITOPS_RETRY "$rc" "$res" \
+                "lost_reply|PASS O17 a missing commit ID cannot delete a branch and only one exact remote ref can confirm a cut push (stand-in)" \
+                "branch_change|PASS O18 a competing writer to the same GitOps path is never overwritten by retry (stand-in)" \
+                "reauthorized|PASS GitOps retries a rejected push only while the original invocation is authorized (stand-in)" \
+                "same_destination|PASS GitOps refuses a push URL different from the pinned fetch repository (stand-in)" ;;
         ship-program)
             _min_enterprise_gate SCHEMA_RETIREMENT "$rc" "$res" \
                 "delayed_held|DRAIN_CHECK delayed_held" "missing_held|DRAIN_CHECK missing_held" \
