@@ -34,6 +34,7 @@ export function receiverLearningPin(receiver: GoalRehearsalPlan["receiver"], rep
 export function protectedLearningPin(plan: GoalRehearsalPlan, repo: string) {
   const members = plan.protected_members, pin = plan.receipt ?? plan.approval ?? plan.review_only, group = pin?.protected_sha256;
   const single = plan.scope_kind === "single_repository" || plan.scope_kind === "paired_receiver", paired = plan.scope_kind === "paired_receiver";
+  if (!pin) return;
   const receiver = paired && receiverLearningPin(plan.receiver, repo);
   if (paired ? !receiver || plan.receiver_sha256 !== receiver[0] || pin?.receiver_sha256 !== plan.receiver_sha256 :
       plan.receiver !== undefined || plan.receiver_sha256 !== undefined || pin?.receiver_sha256 !== undefined) return;

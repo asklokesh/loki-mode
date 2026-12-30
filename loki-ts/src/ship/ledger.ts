@@ -3,6 +3,7 @@
 //   ~/.loki/repos/<repo>/ship.jsonl        one signed line per event
 //   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy, rollback or acceptance of a held deploy (loki.deploy/1, checked by `loki verify <file>`)
 // A line opens a gate only when its signature holds against a key this machine has: a line somebody typed into the file reads as untrusted.
+import type { DeployStatus } from "../measures/types.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import { constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -456,7 +457,7 @@ export function stepsNow(move: ReadLine, records: readonly (readonly ReadLine[])
 }
 
 /** What became of one build that was put somewhere: live, taken back afterwards, held for a person now, failed, or replaced before anybody accepted it. */
-export interface DeployEnd { id: string; at: string; environment: Environment; status: "live" | "taken_back" | "held" | "failed" | "replaced" | "unconfirmed"; run: string | null; work: string | null; trace_id: string | null; /** when its deploy, acceptance and take-back ended: the same acts told to the Hub another way carry one of these times */ acts: string[] }
+export interface DeployEnd { id: string; at: string; environment: Environment; status: DeployStatus; run: string | null; work: string | null; trace_id: string | null; /** when its deploy, acceptance and take-back ended: the same acts told to the Hub another way carry one of these times */ acts: string[] }
 /** Every deploy of a repository, oldest first, with what became of it: the one reading that the counts of deploys, take-backs and held ones are made from. A
  *  rehearsal happened to nobody, a line nobody can check says nothing, and a move that has not ended is not one yet: none of them is here. The line of a change
  *  across repositories is not one either: each build it moved has its own line in the record of its own repository. */
