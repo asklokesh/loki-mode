@@ -310,19 +310,34 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
   if (!step.applied) return { ok: true, how: "none", note: NO_MIGRATION };
   const drain = step.proof.drain;
   if ((!!drain !== !!p.target.database?.drain) || (drain && (!db.drain || !p.targetCurrent?.())))
-    return { ok: false, how: "none", note: DRAIN_HOLD };
+    return { ok: false, how: "none", blocked_before_write: true, note: DRAIN_HOLD };
   if (drain) {
     // Never fall back to replacing a guarded database with an older snapshot.
     // The writer lock covers both comparisons and the entire reversal.
     const after = step.proof.after, catalog = step.proof.catalog?.after;
     const fence = step.proof.drain_fence_sha256;
     const legacyFence = fence === undefined || fence === digest(retirementFence(p, true));
-    const ok = !!after && !!catalog && step.proof.proven && localRetirement(db, p, step.database, step.migrations) &&
-      (legacyFence || fence === digest(retirementFence(p))) &&
-      migrationsSha(step.migrations) === step.proof.sha256 &&
-      await db.drain!.reverse(p, step.database, step.migrations[0]!.down, drain, { data: after, catalog, legacyFence }).catch(() => false);
-    return ok ? { ok: true, how: "reversal", note: "The previous reader and database matched under the rehearsal write lock." }
-      : { ok: false, how: "none", note: "The rehearsal file, data or reader could not be confirmed. Review before reversal." };
+    if (!after || !catalog || !step.proof.proven || !localRetirement(db, p, step.database, step.migrations) ||
+        (!legacyFence && fence !== digest(retirementFence(p))) || migrationsSha(step.migrations) !== step.proof.sha256)
+      return { ok: false, how: "none", blocked_before_write: true, note: DRAIN_HOLD };
+    let entered = false;
+    // The adapter reopens the reader under its writer lock. Hold this same
+    // decision through the transaction, including the last pre-commit check.
+    const guarded: DatabasePlace = { ...p,
+      targetCurrent: () => p.targetCurrent?.() === true && (!check || !check()),
+      beforeForwardWrite() {
+        if (!guarded.targetCurrent!()) throw new DatabaseRunFailure("aborted", DRAIN_HOLD);
+        entered = true;
+      } };
+    try {
+      const ok = await db.drain!.reverse(guarded, step.database, step.migrations[0]!.down, drain, { data: after, catalog, legacyFence });
+      if (ok && entered) return { ok: true, how: "reversal", note: "The previous reader and database matched under the rehearsal write lock." };
+      if (!ok) return { ok: false, how: "none", ...(!entered ? { blocked_before_write: true as const } : {}),
+        note: "The rehearsal file, authority, data or reader could not be confirmed. Review before reversal." };
+    } catch {
+      // A failed commit response cannot be treated as a transactional veto.
+    }
+    return { ok: false, how: "none", write_unconfirmed: true, note: "The guarded reversal could not be confirmed. Do not retry the write." };
   }
   const before = await db.facts(p, step.snapshot);
   if (digest(before) !== step.proof.before || (db.catalog && await db.catalog(p, step.snapshot) !== step.proof.catalog?.before))

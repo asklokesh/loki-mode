@@ -614,6 +614,8 @@ const rehearsalDrain: NonNullable<DatabaseProvider["drain"]> = {
     if (!fence || identity !== before.file || !p.targetCurrent?.() || digest(sqliteFacts(db)) !== after.data ||
         sqliteCatalog(db) !== after.catalog || !reversibleInDrain(sql))
       return false;
+    if (drainFile(p, id).identity !== identity) return false;
+    p.beforeForwardWrite?.();
     db.run(sql);
     db.run(fence.remove);
     const restored = drainEvidence(db, p);

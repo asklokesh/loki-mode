@@ -431,12 +431,12 @@ export const REGISTRY: readonly CmdSpec[] = [
         str("--reason", "<text>", "Why"), str("--classification", "<kind>", "policy, defect or unknown")],
     }),
     sub("incident", "Link an incident to the build that caused it"),
-    sub("reconcile-data", "Record a match to the original SQLite rehearsal state after a direct rollback or an automatic reversal (`--automatic`). The deployment stays held.", {
+    sub("reconcile-data", "Reopen signed migration results after interrupted acceptance, or review the original SQLite rehearsal state after rollback or automatic reversal. The deployment stays held.", {
       reference: "DEPLOYMENT.md#reconcile-an-uncertain-sqlite-reversal",
       flags: [str("--target", "<name>", "Original target"), str("--environment", "<environment>", "Original environment"),
         str("--expected-deploy", "<id>", "Held rollback ID or, with --automatic, the held deployment ID"),
-        bool("--automatic", "Review a deployment's own reversal. Omit --migration-deploy and --acceptance"),
-        str("--acceptance", "<id>", "Required only for reversal during delayed acceptance"),
+        bool("--automatic", "Use the held deployment as the migration ID. Omit --migration-deploy"),
+        str("--acceptance", "<id>", "Distinct original acceptance when it owned the reversal"),
         str("--migration-deploy", "<id>", "Original migration deployment ID, required unless using --automatic"), str("--by", "<name>", "Permitted operator"),
         str("--reason", "<text>", "Why the operator reviewed this state"), str("--dir", "<path>", "Original repository directory"), json],
     }),

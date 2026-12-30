@@ -1132,7 +1132,7 @@ await leg("WHOLE acts: Loki's own copy is read and never acted in, a repository 
 });
 
 await leg("Ship decisions pin the displayed move and confirm the action-specific signed link", async () => {
-  const { appendShip, readShip, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { appendShip, decisionStatement, gitopsSource, heldMigrationDecision, readShip, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
   const { productionPolicy } = await import(join(ROOT, "loki-ts/src/ship/targets.ts"));
   const { yesTo } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
   const dir = join(T, "ship-decision-pins"), shim = join(dir, "loki"), marker = join(dir, "invoked");
@@ -1147,9 +1147,9 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
   const commit = "a".repeat(40), reason = "Reviewed the original deployment.";
   const callMove = (kind: "accept" | "rollback", fields: object) => post(t, "/v1/ship/" + kind,
     { body: { repo, target: "web", environment: "staging", reason, ...fields } });
-  const setProvider = (provider: string) => writeFileSync(policy, JSON.stringify({ production: {
+  const setProvider = (provider: string, database = false) => writeFileSync(policy, JSON.stringify({ production: {
     targets: [{ name: "web", provider, environments: ["staging"], url: { staging: "http://127.0.0.1:4300" }, health_path: "/health",
-      ...(provider === "rehearsal" ? { database: { provider } } : {}),
+      ...(provider === "rehearsal" || database ? { database: { provider: database ? "postgres" : provider } } : {}),
       ...(provider === "gitops" ? { gitops: { repo: join(dir, "unused.git"), path: "web/{environment}",
         image: "registry.example.test/web:{commit}", port: 80, namespace: "web-{environment}" } } : {}) }],
   } }));
@@ -1214,9 +1214,9 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
     for (const [n, variant, code] of [[3, "journal-link", "outcome_unknown"], [4, "missing-statement", "outcome_unknown"],
       [5, "statement-link", "outcome_unknown"], [6, "exact", undefined],
       [7, "held-reversal", "migration_unconfirmed"], [8, "before-write", "migration_not_attempted"],
-      [9, "mismatched-hold", "outcome_unknown"]] as const) {
+      [9, "mismatched-hold", "outcome_unknown"], [10, "contradictory-hold", "outcome_unknown"]] as const) {
       const status = code ? 409 : 200;
-      const result = `ship-20261221T09000${n}Z-dddddd`;
+      const result = `ship-20261221T0900${String(n).padStart(2, "0")}Z-dddddd`;
       const link = variant === "journal-link" ? "accepts" : "rolled_back_deploy";
       const statementLink = variant === "statement-link" ? earlier : current;
       const held = n >= 7;
@@ -1225,8 +1225,8 @@ import { writeFileSync } from "node:fs";
 import { appendShip, writeStatement } from ${JSON.stringify(join(ROOT, "loki-ts/src/ship/ledger.ts"))};
 const args = process.argv.slice(2);
 const held = ${held};
-const rollbackData = { ok: false, ...(${variant === "before-write"} ? { blocked_before_write: true, waits: [${JSON.stringify(current)}] } :
-  { failed_migration_deploy: ${JSON.stringify(current)} }) };
+const rollbackData = { ok: false, ...(${variant === "before-write" || variant === "contradictory-hold"} ? { blocked_before_write: true, waits: [${JSON.stringify(current)}] } :
+  { failed_migration_deploy: ${JSON.stringify(current)} }), ...(${variant === "contradictory-hold"} ? { write_unconfirmed: true } : {}) };
 if (args[0] !== "deploy" || args[1] !== "rollback" || args[args.indexOf("--expected-deploy") + 1] !== ${JSON.stringify(current)}) process.exit(7);
 writeFileSync(${JSON.stringify(marker)}, "rollback");
 const started = new Date().toISOString();
@@ -1270,7 +1270,8 @@ if (held) process.exitCode = 1;
           const answer = await call(t, "/v1/ship/history?repo=" + encodeURIComponent(repo));
           const app = answer.json.repos.find((r: { repo: string }) => r.repo === repo);
           const state = app.environments.find((e: { environment: string }) => e.environment === "staging");
-          return { state, review: app.history.find((l: { kind: string }) => l.kind === "migration_review") };
+          return { state, cell: app.matrix.find((m: { target: string }) => m.target === "web").cells.find((p: { environment: string }) => p.environment === "staging"),
+            review: app.history.find((l: { kind: string }) => l.kind === "migration_review") };
         };
         const pointer = join(journal, "rehearsal", "web.staging.json");
         mkdirSync(join(journal, "rehearsal"), { recursive: true });
@@ -1279,6 +1280,151 @@ if (held) process.exitCode = 1;
         if (variant === "before-write") {
           eq([state.reversal_blocked_before_write, state.reversal_unconfirmed, state.pending_reversal],
             [true, undefined, undefined], "an exact pre-write refusal stays separate");
+          // The original refusal predates a later acceptance whose reversal
+          // succeeded but whose terminal row was lost. Replay signed local
+          // records only, with no database or controller adapter.
+          const heldBytes = readFileSync(journalPath), heldRows = readShip(journal);
+          const statements = [current, result].map(id => {
+            const path = join(journal, "deploys", id + ".json");
+            return { id, path, bytes: readFileSync(path) };
+          });
+          const source = gitopsSource(dir);
+          ok(source, "a physical GitOps checkout pin");
+          for (const provider of ["rehearsal", "gitops", "changed-origin"] as const) {
+            const managed = provider !== "rehearsal";
+            const acceptance = "ship-20261221T090041Z-efabcd", effect = "ship-20261221T090042Z-fedcba";
+            const actor = "Lee", configured = "c".repeat(40);
+            try {
+              if (managed) setProvider("gitops", true);
+              const pins = { provider: managed ? "gitops" : "rehearsal", rehearsal: !managed,
+                target_sha256: yesTo(productionPolicy(dir).targets[0]).setup,
+                ...(managed ? { gitops_source_sha256: provider === "changed-origin" ? "f".repeat(64) : source } : {}) };
+              if (managed) {
+                writeFileSync(journalPath, "");
+                for (const row of heldRows) {
+                  if (row.environment !== "staging" || row.id === earlier) continue;
+                  const { id, kind, at, target, environment, commit, by, data } = row;
+                  appendShip(journal, { id, kind, at, target, environment, commit, by,
+                    data: kind === "database" ? { ...data, provider: "postgres", rehearsal: false, target_sha256: pins.target_sha256 }
+                      : { ...data, ...pins, ...(data.end === "held" ? { configuration_commit: configured } : {}) } });
+                }
+                for (const { id, bytes } of statements) {
+                  const { signature: _signature, ...fields } = JSON.parse(bytes.toString());
+                  writeStatement(journal, id, { ...fields, ...pins });
+                }
+              }
+              const base = { id: acceptance, kind: "accept", target: "web", environment: "staging", at: new Date().toISOString(), by: actor, commit: destinationCommit };
+              const heldNow = { commit: destinationCommit, state: "held", healthy: false, url: null };
+              const decision = { ...pins, accepts: result, reason, ...(managed ? { operator_reported_configuration: configured } : {}) };
+              appendShip(journal, { ...base, data: { ...decision, end: "started", pid: 2147483647, pending_migrations: [current], now: heldNow } });
+              const partial = await history();
+              eq([partial.state.interrupted_reversal, partial.state.reversal_unconfirmed, partial.cell.acts],
+                [undefined, true, []], "a start is insufficient without the original migration effect");
+              const rows = readShip(journal);
+              const digest = (records: unknown[]) => createHash("sha256").update(JSON.stringify(records)).digest("hex");
+              const inputs = [rows.find((l: { kind: string }) => l.kind === "database"), rows.find((l: { id: string }) => l.id === current),
+                rows.findLast((l: { id: string }) => l.id === result), rows.at(-1)];
+              appendShip(journal, { ...base, id: effect, kind: "migration_effect", data: { acceptance, expected_deploy: result,
+                migration_deploy: current, position: 0, target_sha256: pins.target_sha256, inputs_sha256: digest(inputs), outcome: "reversed", how: "reversal" } });
+              const { state: interrupted, cell } = await history();
+              if (provider === "changed-origin") {
+                eq([interrupted.state, interrupted.commit, interrupted.interrupted_reversal, interrupted.reversal_unconfirmed, cell.acts],
+                  ["unknown", null, undefined, true, []], "a different GitOps checkout cannot recover a prior hold");
+                continue;
+              }
+              eq([interrupted.state, interrupted.commit, interrupted.interrupted_reversal, interrupted.reversal_blocked_before_write,
+                interrupted.reversal_unconfirmed, interrupted.controller_verified, interrupted.healthy, interrupted.verified, interrupted.url, cell.state, cell.acts],
+                ["held", destinationCommit, { deployment: result, acceptance, migration: current }, undefined, undefined, managed ? false : undefined, false, false, null, "held", []],
+                "a complete signed interruption supersedes an older veto for read-only guidance");
+              if (!managed) {
+                writeFileSync(pointer, JSON.stringify({ commit: destinationCommit, id: earlier }));
+                try {
+                  const stale = await history();
+                  eq([stale.state.interrupted_reversal, stale.state.reversal_unconfirmed, stale.cell.acts],
+                    [undefined, true, []], "a replaced installation cannot borrow an interrupted acceptance");
+                } finally { writeFileSync(pointer, JSON.stringify({ commit: destinationCommit, id: result })); }
+              }
+              rmSync(marker, { force: true });
+              for (const kind of ["accept", "rollback"] as const) {
+                const denied = await callMove(kind, { expected_deploy: result, ...(managed && kind === "accept" ? { gitops_move: result } : {}) });
+                eq([denied.status, denied.json.code, existsSync(marker)], [409, "move_changed", false], "neither decision dispatches before reconciliation");
+              }
+              const effects_sha256 = digest([readShip(journal).at(-1)]);
+              const evidence = { ...decision, application_hold: "reversal_reconciled", effects_sha256,
+                reconciliation: { by: actor, reason, effects_sha256, migration_deploy: current },
+                data_back: { ok: true, how: "reversal", note: "Reopened", ids: [current], tried: [current] } };
+              writeStatement(journal, acceptance, { id: acceptance, kind: "accept", head_sha: destinationCommit, target: "web", destination: "staging",
+                recorded_at: base.at, started_at: base.at, finished_at: base.at, exit_code: 1, asked_by: actor, ...evidence });
+              appendShip(journal, { ...base, data: { ...evidence, end: "held", now: heldNow, statement: `deploys/${acceptance}.json` } });
+              const settled = (await history()).state;
+              eq([settled.state, settled.application_hold, settled.interrupted_reversal, settled.reversal_blocked_before_write,
+                settled.pending_reversal, settled.reversal_unconfirmed], ["held", "reversal_reconciled", undefined, undefined, undefined, undefined],
+                "reconciliation records the step results only and keeps the application held");
+            } finally {
+              setProvider("rehearsal");
+              rmSync(join(journal, "deploys", acceptance + ".json"), { force: true });
+              for (const { path, bytes } of statements) writeFileSync(path, bytes);
+              writeFileSync(journalPath, heldBytes);
+            }
+          }
+          const appId = "ship-20261221T090018Z-dddddd", statementPath = join(journal, "deploys", appId + ".json");
+          writeFileSync(child, `
+import { appendShip, writeStatement } from ${JSON.stringify(join(ROOT, "loki-ts/src/ship/ledger.ts"))};
+const args = process.argv.slice(2), by = args[args.indexOf("--by") + 1];
+const pin = ${JSON.stringify(result)}, dir = ${JSON.stringify(journal)}, id = ${JSON.stringify(appId)};
+if (args[0] !== "deploy" || args[1] !== "accept" || args[args.indexOf("--expected-deploy") + 1] !== pin) process.exit(7);
+const at = new Date().toISOString().replace(/\\.\\d{3}Z$/, "Z");
+const base = { id, kind: "accept", target: "web", environment: "staging", commit: ${JSON.stringify(destinationCommit)}, at, by };
+const data = { accepts: pin, reason: ${JSON.stringify(reason)}, provider: "rehearsal", rehearsal: true,
+  target_sha256: ${JSON.stringify(target_sha256)}, now: { commit: base.commit, state: "held", healthy: true, url: null } };
+appendShip(dir, { ...base, data: { ...data, end: "started", pid: process.pid } });
+const data_back = { ok: true, ids: [${JSON.stringify(current)}], tried: [${JSON.stringify(current)}], how: "reversal", note: "Reversed" };
+const application_hold = "authority_changed";
+const statement = writeStatement(dir, id, { id, kind: "accept", target: base.target, destination: base.environment,
+  head_sha: base.commit, asked_by: by, exit_code: 1, ...data, end: "held", data_back, application_hold,
+  recorded_at: at, started_at: at, finished_at: at });
+appendShip(dir, { ...base, data: { ...data, end: "held", data_back, application_hold, statement: "deploys/" + id + ".json" } });
+console.log("statement: " + statement);
+process.exitCode = 1;
+`);
+          const application = await callMove("accept", { expected_deploy: result });
+          eq([application.status, application.json.code, application.json.expected_deploy, application.json.result_deploy,
+            (await history()).state.application_hold], [409, "migration_application_held", result, appId, "authority_changed"],
+            "a same-second signed reversal receipt confirms the application hold only");
+          writeFileSync(child, `console.log("statement: " + ${JSON.stringify(statementPath)}); process.exitCode = 1;
+`);
+          const replay = await callMove("accept", { expected_deploy: result });
+          eq([replay.status, replay.json.code, replay.json.result_deploy], [409, "outcome_unknown", undefined],
+            "printing a preexisting same-second signed result confirms nothing for this invocation");
+          const records = readShip(journal), reviewed = records.findLast(l => l.id === result)!, applicationRow = records.findLast(l => l.id === appId)!;
+          const originalBytes = readFileSync(journalPath);
+          try {
+            for (const [index, accepted, ok, flags] of [
+              [0, true, true, {}], [1, true, true, { write_unconfirmed: true }],
+              [2, false, true, { write_unconfirmed: true }],
+              [3, false, false, { write_unconfirmed: true, blocked_before_write: true }],
+            ] as const) {
+              const id = `ship-20261221T09002${index}Z-dddddd`, end = accepted ? "accepted" : "held";
+              const data_back = { ok, ids: [current], tried: [current], ...flags };
+              const { application_hold: _hold, ...prior } = applicationRow.data;
+              const application = !accepted && ok ? { application_hold: "authority_changed" } : {};
+              const data = { ...prior, ...application, end, data_back, statement: `deploys/${id}.json`,
+                now: { commit: destinationCommit, state: accepted ? "live" : "held", healthy: true, url: null } };
+              const { kind, target, environment, commit, at, by } = applicationRow;
+              appendShip(journal, { id, kind, target, environment, commit, at, by, data });
+              writeStatement(journal, id, { ...application, id, kind, target, destination: environment, head_sha: commit,
+                recorded_at: at, finished_at: at, provider: prior.provider, rehearsal: prior.rehearsal,
+                target_sha256: prior.target_sha256, reason: prior.reason, accepts: result,
+                ...(accepted ? { accepted_by: by, exit_code: 0 } : { asked_by: by, exit_code: 1 }), data_back });
+              const candidate = readShip(journal).at(-1)!;
+              eq([decisionStatement(journal, candidate, reviewed), heldMigrationDecision(journal, candidate, reviewed, [current])],
+                [index === 0, null], "matching signatures cannot confirm contradictory reversal claims");
+            }
+          } finally { writeFileSync(journalPath, originalBytes); }
+
+        } else if (variant === "contradictory-hold") {
+          eq([state.reversal_blocked_before_write, state.pending_reversal], [undefined, undefined],
+            "a write with an unknown result cannot be classified as blocked before writing");
         } else if (variant === "mismatched-hold") {
           eq([state.reversal_unconfirmed, state.pending_reversal], [true, undefined], "discordant signed evidence exposes no review pins");
         } else {

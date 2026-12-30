@@ -4105,6 +4105,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             environments: [{ target, environment, commit: live || (held && !report) ? build : null,
               state: live ? "live" : held && !report ? "held" : "unknown",
               healthy: live, url: null, at, deploy, verified: true, rehearsal: false, database: null,
+              ...(submissions === 3 ? { application_hold: "authority_changed" } : {}),
               ...(!replaced ? { gitops: true, controller_required: controllerRequired,
                 ...(report === "legacy" ? {} : { controller_verified: observed || (!!heldObservation && !report) }),
                 ...(heldObservation === "expiring" && !report ?
@@ -4124,7 +4125,9 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
             submissions++;
             await route.fulfill({ status: 409, json: submissions === 1 ?
               { error: "Refresh the original GitOps move.", code: "move_changed" } : submissions === 2 ?
-              { error: "The reversal stopped before writing.", code: "migration_not_attempted" } :
+              { error: "The reversal stopped before writing.", code: "migration_not_attempted" } : submissions === 3 ?
+              { error: "Application acceptance remains held.", code: "migration_application_held", expected_deploy: final,
+                result_deploy: reportId, application_hold: "authority_changed" } :
               { error: "The migration reversal is unconfirmed.", code: "migration_unconfirmed" } });
           });
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
@@ -4179,6 +4182,11 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await submit.press("Enter");
           await place.getByText("The reversal stopped before writing.", { exact: true }).waitFor();
           await submit.press("Enter");
+          await place.getByText("The pending migrations were reversed.", { exact: false }).waitFor();
+          eq(await submit.count(), 0, "a proven held application closes the previous acceptance and asks for a new decision");
+          await accept.press("Enter");
+          await reason.fill(`Fresh review of the applied configuration ${confirmed}`);
+          await submit.press("Enter");
           const hold = place.getByText("The previous decision is unconfirmed.", { exact: false });
           await hold.waitFor();
           await place.getByText("Ask the database operator to review the original database", { exact: false }).waitFor();
@@ -4189,7 +4197,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.reload();
           await hold.waitFor();
           eq([await accept.count(), await place.getByRole("button", { name: "Take back", exact: true }).count(), submissions],
-            [0, 0, 3], "readback and reload keep the original hold without replay or another action");
+            [0, 0, 4], "readback and reload keep the original hold without replay or another action");
           const fields = await p.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith("loki.deploy-decision.v1.")));
           eq(fields.length, 1, "exactly one pending decision is retained");
           eq([/^loki\.deploy-decision\.v1\.[a-f0-9]{64}$/.test(fields[0]![0]), fields[0]![1]], [true, "pending"],
@@ -4285,18 +4293,28 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const migration = "ship-20261221T090000Z-aaaaaa", at = "2026-12-21T09:00:00.000Z", commit = "a".repeat(40);
         const reviewId = "ship-20261221T090003Z-aaaadd";
         let unchanged = false, safe = false, direct = false, reviewed = false, missing = false, owner = true, automatic = false;
+        let interrupted = false, reconciled = false, gitopsInterruption = false;
         try {
           await p.route("**/v1/ship/history", route => route.fulfill({ json: { can_decide: owner, repos: [{
             repo, history: [{ id: deployment, target, environment, commit: automatic ? "b".repeat(40) : commit, at,
-              kind: automatic ? "deploy" : "rollback", trusted: true,
-              data: automatic ? { end: "held", rehearsal: true, provider: "rehearsal", decision: { action: "roll_back" },
-                rolled_back: { to: commit, automatic_previous_deploy: migration, data: { failed_migration_deploy: deployment } } } :
-                { end: "held", rolled_back_deploy: migration, rolled_back: { to: commit }, rehearsal: direct } },
+              kind: automatic || gitopsInterruption ? "deploy" : "rollback", trusted: true,
+              data: gitopsInterruption ? { end: "held", rehearsal: false, provider: "gitops" } :
+                automatic ? { end: "held", rehearsal: true, provider: "rehearsal", decision: { action: "roll_back" },
+                rolled_back: { to: commit, ...(interrupted ?
+                  { data: { blocked_before_write: true, waits: [deployment] } } :
+                  { automatic_previous_deploy: migration, data: { failed_migration_deploy: deployment } }) } } :
+                { end: "held", rolled_back_deploy: migration, rolled_back: { to: commit }, rehearsal: direct, ...(direct ? { provider: "rehearsal" } : {}) } },
+              ...(interrupted ? [{ id: acceptance, kind: "accept", target, environment, commit, at, trusted: true,
+                data: { end: "started", accepts: deployment, provider: gitopsInterruption ? "gitops" : "rehearsal", rehearsal: !gitopsInterruption } }] : []),
               ...(reviewed ? [{ id: reviewId, target, environment, commit, at, by: "Lee", kind: "migration_review", trusted: true,
                 data: { observation: "matches_before", expected_deploy: deployment, migration_deploy: automatic ? deployment : migration,
                   ...(automatic ? { automatic: true } : {}), acceptance: null } }] : [])],
-            environments: [{ target, environment, deploy: deployment, state: "held", commit, at, rehearsal: direct,
-              ...(missing ? { reversal_unconfirmed: true } : reviewed ? { reversal_review_id: reviewId } : safe ? { reversal_blocked_before_write: true } :
+            environments: [{ target, environment, deploy: deployment, state: "held", commit, at, rehearsal: direct && !gitopsInterruption,
+              ...(gitopsInterruption ? { gitops: true } : {}),
+              ...(missing ? { reversal_unconfirmed: true } : reconciled ? { application_hold: "reversal_reconciled" } :
+                interrupted ? { interrupted_reversal: { deployment: unchanged && !automatic ? migration : deployment, acceptance,
+                  migration: automatic && !unchanged ? deployment : migration, ...(automatic ? { automatic: true } : {}) } } :
+                reviewed ? { reversal_review_id: reviewId } : safe ? { reversal_blocked_before_write: true } :
                 { pending_reversal: { deployment: unchanged ? migration : deployment, acceptance: direct ? null : acceptance,
                   migration: automatic ? deployment : migration, ...(automatic ? { automatic: true } : {}) } }) }],
           }] } }));
@@ -4347,6 +4365,40 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.getByText("The pending reversal stopped before that step wrote data.", { exact: false }).waitFor();
           eq(await warning.count(), 0, "a confirmed pre-write refusal stays distinct from an uncertain reversal");
           safe = false;
+          direct = interrupted = true;
+          await p.reload();
+          const interruption = p.getByRole("region", { name: "Interrupted migration reversal" });
+          const reviewCommand = interruption.getByText(`loki deploy reconcile-data --target web --environment staging --expected-deploy ${deployment} --migration-deploy ${migration} --acceptance ${acceptance} --by NAME --reason TEXT`, { exact: true });
+          await reviewCommand.waitFor();
+          await interruption.getByText("This command reads the retained receipts in order.", { exact: false }).waitFor();
+          eq(await p.getByRole("button", { name: /Accept this build|Take back/ }).count(), 0, "interrupted acceptance only offers readback");
+          gitopsInterruption = true;
+          await p.reload();
+          await reviewCommand.waitFor();
+          eq(await interruption.getByText("SQLite", { exact: false }).count(), 0, "GitOps reads retained migration receipts without requiring SQLite");
+          gitopsInterruption = false;
+          automatic = true;
+          await p.reload();
+          await interruption.getByText(`loki deploy reconcile-data --target web --environment staging --expected-deploy ${deployment} --automatic --acceptance ${acceptance} --by NAME --reason TEXT`, { exact: true }).waitFor();
+          eq(await reviewCommand.count(), 0, "the exact guarded deployment supplies its own migration ID");
+          unchanged = true;
+          await interruption.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await warning.getByRole("status").waitFor();
+          eq(await interruption.count(), 0, "a mismatched automatic migration offers no CLI review");
+          unchanged = false;
+          automatic = false;
+          owner = false;
+          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await warning.getByRole("status").waitFor();
+          eq(await interruption.count(), 0, "a viewer receives no CLI review action even if pins appeared in the response");
+          owner = true;
+          interrupted = false;
+          gitopsInterruption = false;
+          reconciled = true;
+          await warning.getByRole("button", { name: "Refresh reversal evidence" }).press("Enter");
+          await p.getByText("The signed migration step receipts were confirmed.", { exact: false }).waitFor();
+          eq(await interruption.count(), 0, "receipt readback and later application approval stay separate");
+          reconciled = false;
           direct = automatic = true;
           await p.reload();
           await warning.getByText("loki deploy reconcile-data --automatic", { exact: true }).waitFor();

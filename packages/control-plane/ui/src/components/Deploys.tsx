@@ -309,10 +309,16 @@ function Decide({ repo, target, environment, move, onDone, onReceipt, gitops, fe
       } catch (e) {
         const migrationHeld = e instanceof HttpError && e.status === 409 && e.code === "migration_unconfirmed";
         const beforeWrite = e instanceof HttpError && e.status === 409 && e.code === "migration_not_attempted";
+        const applicationHeld = kind === "accept" && e instanceof HttpError && e.status === 409 && e.code === "migration_application_held" &&
+          e.body?.expected_deploy === move && typeof e.body.result_deploy === "string" &&
+          deploymentId.test(e.body.result_deploy) && e.body.result_deploy !== move &&
+          (e.body.application_hold === "authority_changed" || e.body.application_hold === "application_unhealthy" ||
+            e.body.application_hold === "reversal_reconciled");
+        if (applicationHeld) { release(); setKind(null); setReason(""); setTyped(""); }
         if (e instanceof HttpError && (beforeWrite || (e.status === 409 && ["gitops_changed", "move_changed", "repo_ambiguous"].includes(e.code ?? "")) ||
             [400, 401, 403, 404].includes(e.status))) release();
         else { setKind(null); setReason(""); setTyped(""); }
-        if ((migrationHeld || beforeWrite) && sameScope() && mountedIdentity.current === identity) {
+        if ((migrationHeld || beforeWrite || applicationHeld) && sameScope() && mountedIdentity.current === identity) {
           if (migrationHeld) setMigrationIssue("Ask the database operator to review the original database and signed reversal records before taking another action.");
           onDone();
         }
@@ -515,6 +521,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
   const report = c.report;
   const observation = c.now && controllerFresh(c.now) ? c.now : undefined;
   const reversal = c.now?.pending_reversal;
+  const interruption = c.now?.interrupted_reversal;
   const reviewId = c.now?.reversal_review_id;
   const review = reviewId && onlyMatch(lines, l => l.id === reviewId);
   const before = original?.data.rolled_back?.automatic_previous_deploy;
@@ -528,13 +535,31 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
     review.commit === c.now.commit && review.data.acceptance === null && review.data.expected_deploy === c.now.deploy &&
     (automatic ? review.data.automatic === true : review.data.automatic === undefined &&
       original.data.rolled_back_deploy === review.data.migration_deploy);
-  const unresolved = c.now?.reversal_unconfirmed || (reviewId !== undefined && !reviewed);
+  const interrupted = lines.some(l => l.kind === "accept" && l.data.accepts === c.now?.deploy && l.data.end === "started");
+  const interruptedStart = interruption && onlyMatch(lines, l => l.id === interruption.acceptance && l.kind === "accept" &&
+    l.trusted === true && l.commit === c.now?.commit && l.data.end === "started" && l.data.accepts === interruption.deployment);
+  const guarded = original?.kind === "deploy" && original.data.rehearsal === true && original.data.provider === "rehearsal" &&
+    c.now?.rehearsal === true && !isGitOps && original.data.rolled_back?.to === c.now.commit &&
+    original.data.rolled_back?.data?.blocked_before_write === true &&
+    Array.isArray(original.data.rolled_back.data.waits) && original.data.rolled_back.data.waits.length === 1 &&
+    original.data.rolled_back.data.waits[0] === original.id;
+  const interruptedPins = interruption && typeof interruption.acceptance === "string" &&
+    (interruption.automatic === true ? guarded && interruption.deployment === interruption.migration &&
+      deploymentId.test(interruption.deployment) && deploymentId.test(interruption.acceptance) &&
+      interruption.acceptance !== interruption.deployment
+      : interruption.automatic === undefined && reversalIds(interruption.deployment, interruption.migration, interruption.acceptance));
+  const interruptedReview = interruption && typeof interruption.acceptance === "string" && interruptedStart &&
+    c.now?.state === "held" && !!c.now.commit && original?.data.end === "held" &&
+    (original.commit === c.now.commit || originalRollback || guarded) &&
+    !reversal && !reviewId && !c.now.reversal_unconfirmed && !c.now.reversal_blocked_before_write && !c.now.application_hold &&
+    interruption.deployment === original.id && interruptedPins &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(a.name) && canDecide && !historical;
+  const unresolved = c.now?.reversal_unconfirmed || (reviewId !== undefined && !reviewed) || (interruption && !interruptedReview);
   const pinnedReversal = !unresolved && !reviewId && reversal && originalRollback && reversal.deployment === original.id &&
     reversal.automatic === (automatic ? true : undefined) &&
     reversalIds(reversal.deployment, reversal.migration, reversal.acceptance, reversal.automatic) &&
     (automatic || reversal.acceptance !== null || (c.now?.rehearsal === true && !isGitOps && original.data.rolled_back_deploy === reversal.migration));
   const requiresController = c.now?.controller_required === true && isGitOps;
-  const interrupted = lines.some(l => l.kind === "accept" && l.data.accepts === c.now?.deploy && l.data.end === "started");
   const decision = gitops?.state === "confirmed" && !gitops.reported && !interrupted && original?.data.end === "held" && configOid(gitops.build) && gitops.build === c.now?.commit
     ? { move: original.id, commit: gitops.commit }
     : isGitOps ? "unconfirmed" as const : undefined;
@@ -550,7 +575,12 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
       {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
         <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
-      {reversal || unresolved ? <section className="lk-field" aria-label="Unconfirmed migration reversal">
+      {interruptedReview ? <section className="lk-field" aria-label="Interrupted migration reversal">
+        <p role="status">The acceptance was interrupted. Reopen the signed receipts for each completed migration step from the original checkout.</p>
+        <p>This command reads the retained receipts in order. It makes no new database observation, runs no SQL and makes no cluster calls. Application acceptance requires a separate operator decision.</p>
+        <code className="lk-long">{`loki deploy reconcile-data --target ${a.name} --environment ${env} --expected-deploy ${interruption.deployment} ${interruption.automatic ? "--automatic" : `--migration-deploy ${interruption.migration}`} --acceptance ${interruption.acceptance} --by NAME --reason TEXT`}</code>
+        <Button small onClick={onDecided}>Refresh reversal evidence</Button>
+      </section> : reversal || unresolved ? <section className="lk-field" aria-label="Unconfirmed migration reversal">
         <p role="status">The migration reversal is unconfirmed. Ask the database operator to review the original database and signed records before another decision.</p>
         {pinnedReversal ? <dl className="lk-long">
           <dt>{automatic ? "Held automatic reversal" : "Held rollback"}</dt><dd><code>{reversal.deployment}</code> <CopyButton small text={reversal.deployment} what={automatic ? "held deployment ID" : "held rollback ID"} /></dd>
@@ -572,7 +602,12 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
           supply your name and reason to <code className="lk-long">{`loki deploy accept --target ${a.name} --environment ${env} --expected-deploy ${c.now?.deploy} --by NAME --reason TEXT`}</code>.
         </p> : <p>Ask the local operator to check the application and database before any separate acceptance.</p>}
         {!historical ? <Button small onClick={onDecided}>Refresh reversal evidence</Button> : null}
-      </section> : c.now?.reversal_blocked_before_write === true ?
+      </section> : c.now?.application_hold === "reversal_reconciled" ?
+        <p role="status">The signed migration step receipts were confirmed. The application remains held and requires a separate operator decision based on current policy and health.</p>
+        : c.now?.application_hold === "authority_changed" || c.now?.application_hold === "application_unhealthy" ?
+        <p role="status">The pending migrations were reversed. The application remains held because {c.now.application_hold === "authority_changed"
+          ? "the acceptance authority changed" : "its health could not be confirmed"}. Review the current evidence before deciding again.</p> :
+        c.now?.reversal_blocked_before_write === true ?
         <p role="status">The pending reversal stopped before that step wrote data. Review the original deployment and current authority before deciding again.</p> : null}
       {isGitOps ? <>
         <GitOpsFacts fact={gitops?.state === "confirmed" && !report
@@ -593,7 +628,7 @@ function Place({ a, env, canDecide, onDecided, onReceipt, first, historical, fen
         {original?.data.data?.note ? <p className="lk-f2">Data: {ended(original.data.data.note)}</p> : null}
       </> : c.now && <Recovery now={c.now} lines={lines} />}
       {current && paymentScope(a.repo.repo, current) ? <p><a className="lk-link" href={paymentHistoryHref(a.repo.repo, current)}>Payment incidents for this deployment</a></p> : null}
-      {!reversal && !unresolved && !reviewed && (c.mark === "Held" || (canDecide && c.mark !== "Live" && fence.state === "held")) ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision, fence.key])} repo={a.repo.repo}
+      {!interruption && !reversal && !unresolved && !reviewed && (c.mark === "Held" || (canDecide && c.mark !== "Live" && fence.state === "held")) ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision, fence.key])} repo={a.repo.repo}
         target={a.name} environment={env} move={c.now?.deploy} onDone={onDecided} onReceipt={onReceipt} gitops={decision} fence={fence}
         controller={requiresController ? c.now : undefined} />
         : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm">Ask the Hub owner to review the original deployment in Live.</p></details>) : null}
@@ -758,7 +793,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
     const move = a.cells[env].now?.deploy;
     if (at && env !== at) return false;
     const now = a.cells[env].now;
-    if (now?.pending_reversal || now?.reversal_unconfirmed || now?.reversal_review_id !== undefined) return false;
+    if (now?.pending_reversal || now?.interrupted_reversal || now?.reversal_unconfirmed || now?.reversal_review_id !== undefined) return false;
     if (act.id === "take_back") {
       const review = deploymentReview(act);
       return !!review && review.repo === a.repo.repo && review.target === a.name && review.environment === env &&

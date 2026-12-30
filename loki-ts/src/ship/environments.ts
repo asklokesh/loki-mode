@@ -128,9 +128,11 @@ export function uncertainReversal(line: ReadLine): boolean {
     const back = line.data.rolled_back as { to?: string; data?: DataBack; unseen?: boolean } | undefined;
     // A direct failed write has no acceptance. Never turn it into a pending
     // SQL request. Guard legacy failures without a positive receipt too.
-    return !!back?.to && !back.unseen && back.data?.ok === false && !back.data.waits?.length;
+    return !!back?.data && (back.data.write_unconfirmed === true ||
+      (!!back.to && !back.unseen && back.data.ok === false && !back.data.waits?.length));
   }
   const back = line.data.data_back as DataLater | undefined;
+  if (line.kind === "accept" && back?.write_unconfirmed === true) return true;
   return line.kind === "accept" && back?.ok === false &&
     !(back.blocked_before_write === true && Array.isArray(back.tried) && Array.isArray(back.ids) &&
       isDeepStrictEqual(back.tried, back.ids));
@@ -186,8 +188,13 @@ const reversalInputs = (...rows: ReadLine[]) => createHash("sha256").update(JSON
 // One automatic move owns the migration and the compensation. Both signed
 // reservations (before and after the migration) and the original live owner
 // must still agree. Never infer a prior installation from a matching SHA.
-function automaticInputs(lines: readonly ReadLine[], finish: ReadLine, root?: string): string | null {
-  if (!reversalPins(finish)?.automatic || !finish.target || !finish.environment || !finish.commit) return null;
+function automaticInputs(lines: readonly ReadLine[], finish: ReadLine, root?: string, guardedWait = false): string | null {
+  if (!finish.target || !finish.environment || !finish.commit) return null;
+  if (guardedWait) {
+    const data = (finish.data.rolled_back as { data?: DataBack } | undefined)?.data;
+    if (finish.kind !== "deploy" || finish.data.end !== "held" || data?.ok !== false || data.write_unconfirmed ||
+        data.blocked_before_write !== true || !isDeepStrictEqual(data.waits, [finish.id])) return null;
+  } else if (!reversalPins(finish)?.automatic) return null;
   const [start, applied, end, extra] = lines.filter(l => l.id === finish.id);
   const summary = finish.data.rolled_back as { automatic_previous_deploy: string; to: string; data: DataBack };
   const previous = completed(lines, summary.automatic_previous_deploy);
@@ -196,7 +203,8 @@ function automaticInputs(lines: readonly ReadLine[], finish: ReadLine, root?: st
       previous.data.end !== "accepted" || previous.commit !== summary.to || !summary.to || summary.to === finish.commit ||
       nowOf(previous)?.state !== "live" || nowOf(previous)?.commit !== summary.to || !nowOf(previous)?.healthy ||
       nowOf(finish)?.state !== "held" || nowOf(finish)?.commit !== summary.to ||
-      !step?.applied || step.left || !step.proof?.proven || !step.proof.reversal_preimage || step.proof.drain || step.proof.names?.length !== 1 ||
+      !step?.applied || step.left || !step.proof?.proven || step.proof.names?.length !== 1 ||
+      (guardedWait ? !step.proof.drain : !step.proof.reversal_preimage || !!step.proof.drain) ||
       start.data.end !== "started" || start.data.data !== null || applied.data.end !== "started" ||
       !isDeepStrictEqual(applied.data.data, step) || !Number.isSafeInteger(start.data.pid) || start.data.pid !== applied.data.pid ||
       ![start, applied].every(l => l.by === finish.by && l.commit === finish.commit && l.kind === "deploy") ||
@@ -242,7 +250,7 @@ function reversedDeploys(lines: readonly ReadLine[], line: ReadLine): string[] {
 
 // A stopped operator process may already have changed the database. Only a
 // matching terminal record can distinguish that case from a safe new decision.
-function unfinishedAcceptance(lines: ReadLine[], target: string, environment: Environment, accepting = false): string | null {
+export function unfinishedAcceptance(lines: ReadLine[], target: string, environment: Environment, accepting = false): string | null {
   const acceptances = lines.filter(l => l.trusted && l.kind === "accept" && l.target === target && l.environment === environment);
   for (const finish of lines) {
     if (finish.target !== target || finish.environment !== environment || !uncertainReversal(finish)) continue;
@@ -265,7 +273,7 @@ function unfinishedAcceptance(lines: ReadLine[], target: string, environment: En
   return null;
 }
 /** The deploys whose data still has to go back, newest first. Only recorded successful reversals can release pending work. */
-function dataWaits(lines: readonly ReadLine[], target: TargetSpec, environment: Environment): string[] {
+export function dataWaits(lines: readonly ReadLine[], target: TargetSpec, environment: Environment): string[] {
   let waits: string[] = [];
   for (const l of settled(lines).filter((x) => isMove(x) && x.target === target.name && x.environment === environment)) {
     const back = l.data["rolled_back"] as { to?: string | null; data?: DataBack } | null | undefined;
@@ -787,13 +795,13 @@ export function moveJournal(dir: string, target: string, rehearsal: boolean): Re
   if (!rehearsal) return readShip(dir);
   const { lines, wellFormed } = readShipJournal(dir);
   const matters = (l: ReadLine) => l.kind === "approval" ||
-    (l.target === target && ["deploy", "rollback", "accept", "yes", "database", "program", "controller", "migration_review"].includes(l.kind));
+    (l.target === target && ["deploy", "rollback", "accept", "yes", "database", "program", "controller", "migration_review", "migration_effect"].includes(l.kind));
   return wellFormed && lines.every((l) => l.trusted || !matters(l)) ? lines : null;
 }
 
 /** Check the decision inputs again while holding the gate. A finished intervening move is as significant as one still running. */
 export function changedSince(p: Place, latest: readonly ReadLine[], target: string): boolean {
-  const relevant = (rows: readonly ReadLine[]) => rows.filter((l) => l.trusted && ((l.target === target && (isMove(l) || l.kind === "yes" || l.kind === "database" || l.kind === "migration_review")) || l.kind === "approval"));
+  const relevant = (rows: readonly ReadLine[]) => rows.filter((l) => l.trusted && ((l.target === target && (isMove(l) || l.kind === "yes" || l.kind === "database" || l.kind === "migration_review" || l.kind === "migration_effect")) || l.kind === "approval"));
   return JSON.stringify(p.policy) !== JSON.stringify(productionPolicy(p.repoDir)) || JSON.stringify(relevant(p.lines)) !== JSON.stringify(relevant(latest));
 }
 /** The yes that counts now: to this target as it is set up, for this build (null: for the target itself, so its database), and not from before the build
@@ -1269,7 +1277,7 @@ const NO_DATA: DataBack = { ok: true, how: "none", note: NO_MIGRATION };
 /** Puts the earlier version back, then the data: the old code first, so new code never runs on an old schema. When the code cannot go back the data
  *  stays as it is, because the code that is still there needs it. The same when nobody sees the earlier version run (unseen): that data waits for the person
  *  who accepts the rollback. A build that never arrived needs none of its own data. */
-async function takeBack(p: Place, target: TargetSpec, environment: Environment, id: string, bad: Installation & { invocation?: string; commit: string; step: DataStep | null; owner: "current" | "new" | "absent"; deliveryOn?: () => boolean; gitopsCurrent?: () => boolean }): Promise<TakenBack> {
+async function takeBack(p: Place, target: TargetSpec, environment: Environment, id: string, bad: Installation & { invocation?: string; commit: string; step: DataStep | null; owner: "current" | "new" | "absent"; deliveryOn?: () => boolean; rollbackCurrent?: () => boolean }): Promise<TakenBack> {
   const { to, since } = earlier(p.lines, target, environment, bad.commit);
   // every schema change since that build, newest first: a build can go back over one that was held, or over an earlier deploy of itself
   const all = [{ id, step: bad.step }, ...since.map((l) => ({ id: l.id, step: stepOf(p, l) }))].filter((s): s is { id: string; step: DataStep } => s.step?.applied === true);
@@ -1292,8 +1300,17 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
     if (!imageCurrent()) return noWay("The rollback image changed since the earlier deployment.");
   }
   const owns = () => reserved(p, target, environment, id, bad.commit, bad.owner === "current" ? "rollback" : "deploy");
-  const guard = target.provider === "rehearsal" ? { rehearsalGuard: () => owns() && (bad.owner === "new"
-    ? siteMatches(p, dest, id, bad.commit) : rehearsalMatches(p, dest, standing(p.lines, target.name, environment), false)) } : {};
+  // An immediate safety compensation belongs to its reserved deployment.
+  // A later rollback spends its own grant only at a guarded provider write.
+  const permitted = () => {
+    try {
+      return owns() && (bad.owner !== "current" || (bad.deliveryOn?.() !== false &&
+        bad.rollbackCurrent?.() === true && bad.deliveryOn?.() !== false && owns()));
+    } catch { return false; }
+  };
+  const localOwner = () => bad.owner === "new" ? siteMatches(p, dest, id, bad.commit)
+    : rehearsalMatches(p, dest, standing(p.lines, target.name, environment), false);
+  const guard = target.provider === "rehearsal" ? { rehearsalGuard: () => localOwner() && permitted() && localOwner() } : {};
   const provider = PROVIDERS[target.provider]!;
   const current = standing(p.lines, target.name, environment);
   const source = bad.owner === "current" ? current?.provider_id ?? current?.deploy : id;
@@ -1305,11 +1322,13 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   const operation = immediate ? newShipId(p.now()) : id;
   if (immediate && (operation === id || p.lines.some(l => l.id === operation)))
     return noWay("The rollback requires a unique installation ID.");
-  const kubernetesGuard = target.provider === "kubernetes" && bad.deliveryOn
-    ? { kubernetesRollbackCurrent: () => owns() && bad.deliveryOn?.() === true } : {};
+  const lateCluster = target.provider === "kubernetes" && bad.owner === "current" &&
+    (!!bad.deliveryOn || !!current?.template_sha256);
+  const kubernetesGuard = lateCluster ? { kubernetesRollbackCurrent: permitted } : {};
+  if (target.provider !== "rehearsal" && target.provider !== "gitops" && !lateCluster && !permitted()) return noWay(OWNER_CHANGED);
   const gitopsGuard = target.provider === "gitops"
     ? gitopsIntent(p, target, environment, id, bad.commit, "rollback", () => bad.owner === "current" &&
-      bad.gitopsCurrent?.() === true && bad.deliveryOn?.() !== false && owns() && imageCurrent()) : {};
+      imageCurrent() && permitted() && imageCurrent()) : {};
   const code = await provider.rollback({ ...guard, ...kubernetesGuard, id: operation, repoDir: p.repoDir, recordDir: p.recordDir, target, environment,
     ...gitopsGuard,
     ...admissionRecord(p, target, environment, id, bad.commit, bad.owner === "current" ? "rollback" : "deploy", to.commit, operation),
@@ -1327,17 +1346,24 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
     return { ok: false, commit: to.commit,
       code: target.provider === "gitops" && to.image_digest ? { ...code, image_digest: to.image_digest } : code, data, health: null };
   }
+  const reversalCurrent = (): string | null => {
+    if (!permitted()) return OWNER_CHANGED;
+    if (target.provider === "rehearsal" && !siteMatches(p, dest, id, to.commit)) return REHEARSAL_CHANGED;
+    return null;
+  };
   let data = steps.length ? await reverseAll(p, target, environment, steps,
-    target.database?.drain ? all.map(s => s.id) : undefined) : NO_DATA;
+    target.database?.drain ? all.map(s => s.id) : undefined, reversalCurrent) : NO_DATA;
   if (!data.ok && !target.database?.drain && all.length === 1 && bad.owner === "current") {
     // Keep a direct failure attached to its own rollback. Only a positive
     // before-write refusal may become a request to try the original step.
     const migration = all[0]!.id;
     data = data.blocked_before_write ? { ...data, waits: [migration] } : { ...data, failed_migration_deploy: migration };
   }
-  const automatic = !data.ok && data.write_unconfirmed && !data.blocked_before_write && bad.owner === "new" &&
-    target.provider === "rehearsal" && target.database?.provider === "rehearsal" && !target.database.drain &&
-    all.length === 1 && all[0]?.id === id && bad.step?.proof.reversal_preimage && bad.step.proof.names.length === 1 &&
+  const automatic = !data.ok && bad.owner === "new" && target.provider === "rehearsal" &&
+    target.database?.provider === "rehearsal" && all.length === 1 && all[0]?.id === id && bad.step?.proof.names.length === 1 &&
+    (target.database.drain
+      ? data.blocked_before_write && !data.write_unconfirmed && isDeepStrictEqual(data.waits, [id])
+      : data.write_unconfirmed && !data.blocked_before_write && !!bad.step.proof.reversal_preimage) &&
     current?.state === "live" && current.commit === to.commit && current.deploy === to.deploys.at(-1)?.id
     ? current.deploy : null;
   const health = await probeHealth(healthUrl(target, liveUrl(target, environment, code.url ?? to.url)), p.env);
@@ -1346,7 +1372,7 @@ async function takeBack(p: Place, target: TargetSpec, environment: Environment, 
   if (target.provider === "rehearsal" && (!owns() || !siteMatches(p, dest, id, to.commit)))
     return { ok: false, commit: to.commit, code: { ...code, ok: false, unsure: true, note: REHEARSAL_CHANGED }, data, health: null };
   return { ...destination, ok: data.ok && health.status !== "FAILED_HEALTH" && !code.unhealthy, code, health,
-    data: automatic ? { ...data, failed_migration_deploy: id } : data,
+    data: automatic && data.write_unconfirmed ? { ...data, failed_migration_deploy: id } : data,
     ...(automatic ? { automatic_previous_deploy: automatic } : {}) };
 }
 
@@ -1365,10 +1391,13 @@ async function reverseAll(p: Place, target: TargetSpec, environment: Environment
     done.push(await reverseData(databaseProvider(target)!, dbPlace(p, target, environment), s, current));
     if (!done.at(-1)!.ok) break;
   }
-  if (done.length === 1 && (done[0]?.blocked_before_write || (!ids && done[0]?.write_unconfirmed))) return done[0];
+  // A lost commit reply can never become an invitation to run SQL again.
+  const last = done.at(-1);
+  if (last?.write_unconfirmed) return { ...last, note: done.map(d => d.note).join("; ") };
+  if (done.length === 1 && done[0]?.blocked_before_write && !ids) return done[0];
   const ok = done.every((d) => d.ok);
   return { ok, how: done.at(-1)!.how === "none" ? "none" : done.some((d) => d.how === "snapshot") ? "snapshot" : "reversal",
-    note: done.map((d) => d.note).join("; then the one before it: "), ...(!ok && ids ? { waits: ids.slice(done.length - 1) } : {}) };
+    note: done.map((d) => d.note).join("; then the one before it: "), ...(!ok && ids && last?.blocked_before_write ? { waits: ids.slice(done.length - 1), blocked_before_write: true as const } : {}) };
 }
 
 function after(b: TakenBack, bad: string, previous?: string, failed?: Installation): Now {
@@ -1840,7 +1869,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   if (unproven) say.unshift(a.environment === "preview" ? `this is a ${UNPROVEN}` : "this build is not proven");
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
   if (step?.left) say.push(SCHEMA_RECONCILE);
-  else if (back?.automatic_previous_deploy) say.push(`The automatic migration reversal is unconfirmed. Review the original SQLite database with loki deploy reconcile-data --automatic --target ${target.name} --environment ${a.environment} --expected-deploy ${id} --by NAME --reason TEXT before considering a separate application acceptance.`);
+  else if (back?.automatic_previous_deploy && back.data.write_unconfirmed) say.push(`The automatic migration reversal is unconfirmed. Review the original SQLite database with loki deploy reconcile-data --automatic --target ${target.name} --environment ${a.environment} --expected-deploy ${id} --by NAME --reason TEXT before considering a separate application acceptance.`);
   else if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment, id)}`);
   const uncertain = deployed.unsure && (end === "failed" || target.provider === "gitops");
   return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(rollbackUnconfirmed || step?.left || uncertain || back?.code.unsure ? { unsure: true as const } : {}) };
@@ -1868,6 +1897,165 @@ function stepOf(p: Place, l: ReadLine): DataStep | null {
 type ReversalRequest = Destination & {
   expectedDeploy: string; acceptance?: string; migrationDeploy: string; automatic?: true; by: string; reason: string;
 };
+
+// One interrupted application decision may own several ordered reversals.
+// Only results signed after the database adapter returned can close it. An
+// intent, the current schema or a healthy application cannot fill a gap.
+function readReversedSteps(root: string, lines: readonly ReadLine[], target: TargetSpec, start: ReadLine) {
+  const environment = start.environment, deployment = start.data.accepts;
+  if (!environment || start.kind !== "accept" || !start.trusted || start.target !== target.name ||
+      start.data.end !== "started" || !start.by || !start.commit || !SHIP_ID.test(start.id) ||
+      typeof deployment !== "string" || !SHIP_ID.test(deployment) ||
+      !Number.isSafeInteger(start.data.pid) || Number(start.data.pid) < 1 ||
+      start.data.provider !== target.provider || start.data.target_sha256 !== yesTo(target).setup ||
+      start.data.rehearsal !== PROVIDERS[target.provider]?.rehearsal) return null;
+  const index = lines.indexOf(start);
+  if (index < 0) return null;
+  const prior = lines.slice(0, index), original = completed(prior, deployment);
+  const database = databaseLine(prior, target.name, environment);
+  const current = standing(prior, target.name, environment);
+  if (!original || !current || current.deploy !== deployment ||
+      current.state !== "held" || current.commit !== start.commit || original.target !== target.name ||
+      original.environment !== environment || original.data.target_sha256 !== start.data.target_sha256 ||
+      original.data.gitops_source_sha256 !== start.data.gitops_source_sha256 ||
+      original.data.image_receipt_sha256 !== start.data.image_receipt_sha256 ||
+      !database || databaseStatus(prior, target, environment) !== "bound" ||
+      !isDeepStrictEqual(database, databaseLine(lines, target.name, environment))) return null;
+  if (original.kind === "deploy") {
+    if (!target.database?.drain || !automaticInputs(prior, original, root, true)) return null;
+  } else {
+    const from = original.data.rolled_back_deploy;
+    const deployed = typeof from === "string" ? completed(prior, from) : null;
+    if (original.kind !== "rollback" || !deployed || prior.indexOf(deployed) >= prior.indexOf(original) ||
+        !moveStatement(root, deployed) || (!decisionStatement(root, original, deployed) &&
+          heldMigrationDecision(root, original, deployed) !== "before_write")) return null;
+  }
+  const waits = dataWaits(prior, target, environment);
+  if (!waits.length || new Set(waits).size !== waits.length || !isDeepStrictEqual(waits, start.data.pending_migrations)) return null;
+  const effects = lines.filter(l => l.kind === "migration_effect" && l.data.acceptance === start.id);
+  const sequence = lines.slice(index + 1).filter(l => l.target === target.name && l.environment === environment &&
+    (isMove(l) || l.kind === "migration_effect" || l.kind === "database" || l.kind === "migration_review"));
+  if (effects.length !== waits.length || !isDeepStrictEqual(sequence.slice(0, waits.length), effects)) return null;
+  for (const [i, effect] of effects.entries()) {
+    const migration = completed(prior, waits[i]!);
+    const step = migration?.data.data as KeptStep | undefined;
+    if (!migration || migration.kind !== "deploy" || migration.target !== target.name || migration.environment !== environment ||
+        migration.data.target_sha256 !== start.data.target_sha256 || migration.data.gitops_source_sha256 !== start.data.gitops_source_sha256 ||
+        !step?.applied || step.left || !step.proof?.proven || step.database !== database.data.id ||
+        prior.indexOf(database) >= prior.indexOf(migration) ||
+        (original.kind === "deploy" ? migration !== original : prior.indexOf(migration) >= prior.indexOf(original)) ||
+        !isDeepStrictEqual(moveStatement(root, migration)?.data, step) ||
+        !effect.trusted || !SHIP_ID.test(effect.id) || lines.filter(l => l.id === effect.id).length !== 1 ||
+        effect.by !== start.by || effect.commit !== start.commit || effect.target !== start.target || effect.environment !== environment ||
+        effect.data.target_sha256 !== start.data.target_sha256 || effect.data.expected_deploy !== original.id ||
+        effect.data.migration_deploy !== migration.id || effect.data.position !== i || effect.data.outcome !== "reversed" ||
+        (effect.data.how !== "reversal" && effect.data.how !== "snapshot") ||
+        effect.data.inputs_sha256 !== reversalInputs(database, migration, original, start, ...effects.slice(0, i))) return null;
+  }
+  return { start, original, waits, effects, effects_sha256: reversalInputs(...effects),
+    pins: { deployment, acceptance: start.id, migration: waits.at(-1)!,
+      ...(original.kind === "deploy" ? { automatic: true as const } : {}) } };
+}
+
+function interruptedSteps(root: string, lines: readonly ReadLine[], target: TargetSpec, environment: Environment) {
+  const scoped = linesFor(lines, target);
+  const pending = scoped.filter(l => l.kind === "accept" && l.target === target.name && l.environment === environment &&
+    l.data.end === "started" && !completed(scoped, l.id));
+  const start = pending[0];
+  if (!start || pending.length !== 1 || scoped.filter(l => l.id === start.id).length !== 1 ||
+      !Number.isSafeInteger(start.data.pid) || Number(start.data.pid) < 1 || alive(start.data.pid) ||
+      running(scoped, target.name, environment) || scoped.some(l => !l.trusted) ||
+      scoped.findLast(l => isMove(l) && l.target === target.name && l.environment === environment) !== start) return null;
+  const proof = readReversedSteps(root, scoped, target, start);
+  if (!proof || lstatSync(join(root, "deploys", start.id + ".json"), { throwIfNoEntry: false })) return null;
+  return proof;
+}
+
+/** A review hint only. The owner command reopens every input under the gate. */
+export function interruptedReversal(root: string, lines: readonly ReadLine[], target: TargetSpec, environment: Environment) {
+  try {
+    const journal = readShipJournal(root);
+    return journal.complete && isDeepStrictEqual(journal.lines, lines)
+      ? interruptedSteps(root, lines, target, environment)?.pins ?? null : null;
+  } catch { return null; }
+}
+
+export function signedReconciledAcceptance(root: string, lines: readonly ReadLine[], target: TargetSpec, finish: ReadLine): boolean {
+  try {
+    const scoped = linesFor(lines, target), rows = scoped.filter(l => l.id === finish.id);
+    const start = rows[0], review = finish.data.reconciliation as Obj | undefined;
+    if (!start || rows.length !== 2 || rows[1] !== finish || finish.data.application_hold !== "reversal_reconciled" ||
+        !review || finish.by !== start.by || finish.commit !== start.commit || finish.data.reason !== start.data.reason ||
+        !isDeepStrictEqual(finish.data.accepts, start.data.accepts) || finish.data.target_sha256 !== start.data.target_sha256) return false;
+    const restored = readReversedSteps(root, scoped, target, start);
+    return !!restored && scoped.indexOf(finish) > scoped.indexOf(restored.effects.at(-1)!) &&
+      review.effects_sha256 === restored.effects_sha256 && finish.data.effects_sha256 === restored.effects_sha256 &&
+      moveStatement(root, finish)?.effects_sha256 === restored.effects_sha256 && review.migration_deploy === restored.pins.migration &&
+      heldMigrationDecision(root, finish, restored.original, restored.waits) === "application_held";
+  } catch { return false; }
+}
+
+// Only an original, completed effect sequence can replace the missing
+// finish with a hold. A separate application decision still has to recheck
+// the running installation. This path never calls a deployment or DB adapter.
+function recoverInterruptedAcceptance(p: Place, target: TargetSpec, a: ReversalRequest, current: Standing): MoveResult {
+  const deny = () => refusedMove(["The original reversal results or acceptance could not be confirmed. Leave this deployment held. Do not repeat the migration."]);
+  if (!a.acceptance || (a.automatic === true) !== (a.expectedDeploy === a.migrationDeploy) ||
+      !current.commit || current.deploy !== a.expectedDeploy ||
+      current.state !== "held" || !atSetup(p.lines, target, current) || !windowOpen(target)) return deny();
+  const scope = { target: a.target, environment: a.environment, commit: current.commit };
+  const originCurrent = () => {
+    if (target.provider !== "gitops") return true;
+    const origin = gitopsSource(p.repoDir);
+    const move = completed(p.lines, a.expectedDeploy);
+    return !!origin && !!move && move.data.gitops_source_sha256 === origin &&
+      gitopsReadback(p.lines.filter(l => l.id !== a.acceptance), origin).current(current);
+  };
+  const authorized = () => originCurrent() && !preflightPolicy(p.repoDir, scope, p.env) && originCurrent() && windowOpen(target);
+  if (!authorized()) return deny();
+  const lines = linesFor(p.lines, target);
+  const existing = completed(lines, a.acceptance);
+  if (existing) {
+    const review = existing.data.reconciliation as Obj | undefined;
+    if (existing.target !== a.target || existing.environment !== a.environment || existing.data.accepts !== current.deploy ||
+        review?.by !== a.by || review.reason !== a.reason || review.migration_deploy !== a.migrationDeploy ||
+        !signedReconciledAcceptance(p.recordDir, lines, target, existing) ||
+        lines.findLast(l => isMove(l) && l.target === a.target && l.environment === a.environment) !== existing) return deny();
+    return { ok: true, id: existing.id, end: "held", statement: null, refused: [],
+      say: ["The original reversal review is already recorded. The application remains held."] };
+  }
+  const read = interruptedSteps(p.recordDir, lines, target, a.environment);
+  if (!read || read.pins.automatic !== a.automatic || read.pins.deployment !== a.expectedDeploy || read.pins.acceptance !== a.acceptance ||
+      read.pins.migration !== a.migrationDeploy || read.start.commit !== current.commit ||
+      (target.provider === "gitops" && gitopsSource(p.repoDir) !== read.start.data.gitops_source_sha256)) return deny();
+  const { start, waits, effects, effects_sha256 } = read;
+  const last = readShipJournal(p.recordDir);
+  if (!last.complete || !isDeepStrictEqual(last.lines, p.lines) || changedSince(p, last.lines, a.target) || !authorized()) return deny();
+  const fresh = readShipJournal(p.recordDir);
+  if (!fresh.complete || !isDeepStrictEqual(fresh.lines, p.lines) || changedSince(p, fresh.lines, a.target) ||
+      interruptedSteps(p.recordDir, fresh.lines, target, a.environment)?.effects_sha256 !== effects_sha256 ||
+      !originCurrent() || !windowOpen(target)) return deny();
+  const id = start.id, at = stamp(p.now());
+  const { provider, rehearsal, target_sha256, reason, held_for, gitops_source_sha256, image_receipt_sha256,
+    operator_reported_configuration } = start.data;
+  const evidence = { provider, rehearsal, target_sha256, reason, held_for, gitops_source_sha256,
+    image_receipt_sha256, operator_reported_configuration, accepts: current.deploy,
+    application_hold: "reversal_reconciled", effects_sha256,
+    reconciliation: { by: a.by, reason: a.reason, effects_sha256, migration_deploy: a.migrationDeploy },
+    data_back: { ok: true, how: effects.some(e => e.data.how === "snapshot") ? "snapshot" : "reversal",
+      note: "Reopened the recorded reversal results. Current database state was not measured.", ids: waits, tried: waits } };
+  const statement = writeStatement(p.recordDir, id, {
+    kind: "accept", id, head_sha: current.commit, anchor_sha: current.commit, target: a.target, destination: a.environment,
+    started_at: start.at, finished_at: at, recorded_at: at, exit_code: 1, asked_by: start.by,
+    command: "reconciled the recorded reversals of an interrupted acceptance", health_status: "unchecked", ...evidence });
+  appendShip(p.recordDir, { id, kind: "accept", target: a.target, environment: a.environment, at, commit: current.commit,
+    by: start.by, data: { ...actAt(p, current.commit), ...evidence, end: "held", statement: `deploys/${id}.json`,
+      now: { ...nowOf(start), state: "held", healthy: false } } });
+  const saved = readShipJournal(p.recordDir), held = completed(saved.lines, id);
+  if (!saved.complete || !held || !signedReconciledAcceptance(p.recordDir, saved.lines, target, held)) return deny();
+  return { ok: true, id, statement, end: "held", refused: [],
+    say: ["Reopened every signed migration result from the original acceptance. Check the current database and application separately before a fresh decision."] };
+}
 
 // Reopen the original decision, application rollback, and migration. The
 // database adapter may only inspect existing files and returns no row data.
@@ -1975,7 +2163,8 @@ export async function reconcileReversal(asked: Place, a: ReversalRequest): Promi
   const ids = [a.expectedDeploy, a.migrationDeploy, ...(a.acceptance === undefined ? [] : [a.acceptance])];
   if (!target || !target.environments.includes(a.environment) || !ids.every(id => typeof id === "string" && SHIP_ID.test(id)) ||
       (a.automatic === undefined ? new Set(ids).size !== ids.length :
-        a.automatic !== true || a.acceptance !== undefined || a.expectedDeploy !== a.migrationDeploy) ||
+        a.automatic !== true || a.acceptance === a.expectedDeploy || a.expectedDeploy !== a.migrationDeploy ||
+        (a.acceptance !== undefined && !target.database?.drain)) ||
       !a.by?.trim() || personOf(a.by, asked.env) !== a.by || !a.reason?.trim() || a.reason.length > 1000 ||
       !approversOf(asked.policy, "production-data").includes(a.by) || (target.approvers && !target.approvers.includes(a.by)))
     return deny("A named production-data reviewer, reason and exact rollback, migration and applicable acceptance are required.");
@@ -1988,6 +2177,9 @@ export async function reconcileReversal(asked: Place, a: ReversalRequest): Promi
       const lines = linesFor(p.lines, target), cur = standing(lines, a.target, a.environment);
       const finishId = a.acceptance ?? a.expectedDeploy;
       const finish = completed(lines, finishId);
+      if (cur && a.acceptance && (!finish || finish.data.application_hold === "reversal_reconciled"))
+        return recoverInterruptedAcceptance(p, target, a, cur);
+      if (a.automatic && a.acceptance) return deny(unknown);
       const pins = { deployment: a.expectedDeploy, acceptance: a.acceptance ?? null, migration: a.migrationDeploy,
         ...(a.automatic ? { automatic: true } : {}) };
       if (!cur?.commit || cur.deploy !== a.expectedDeploy || cur.state !== "held" || !atSetup(lines, target, cur) ||
@@ -2077,13 +2269,17 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
   }
   const issue = databaseProblem(asked, target, a.environment);
   if (issue) return refusedMove([issue]);
+  const recovered = lines.findLast(l => l.kind === "accept" && l.target === a.target && l.environment === a.environment &&
+    l.data.accepts === cur.deploy && l.data.application_hold === "reversal_reconciled");
+  if (recovered && (a.expectedDeploy !== cur.deploy || !signedReconciledAcceptance(asked.recordDir, lines, target, recovered)))
+    return refusedMove(["Reopen the original reversal evidence and name the held deployment before accepting it."]);
   const scope = { target: a.target, environment: a.environment, commit: cur.commit };
-  let acceptancePolicy: ReturnType<typeof movePolicy> | undefined;
-  if (gitopsOrigin) {
-    try { acceptancePolicy = movePolicy(asked.repoDir, scope, asked.env); }
-    catch { return refusedMove(["The GitOps acceptance policy could not be confirmed."]); }
-  }
-  const refusal = (acceptancePolicy ? preflightPolicy : policyRefusal)(asked.repoDir, scope, asked.env);
+  // Reading the receipt, probing the application and inspecting a database
+  // are eligibility checks. Do not spend a grant until the move is current.
+  let acceptancePolicy: ReturnType<typeof movePolicy>;
+  try { acceptancePolicy = movePolicy(asked.repoDir, scope, asked.env); }
+  catch { return refusedMove(["The application acceptance policy could not be confirmed."]); }
+  const refusal = preflightPolicy(asked.repoDir, scope, asked.env);
   if (refusal) return refusedMove([refusal]);
   const url = liveUrl(target, a.environment, cur.url);
   const waits = dataWaits(lines, target, a.environment);
@@ -2128,11 +2324,21 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
       ...(reviewed?.data.image_receipt_sha256 ? { image_receipt_sha256: reviewed.data.image_receipt_sha256 } : {}) } : {}) };
   // read again under the gate: the yes is to the build that was looked at, not to one that came meanwhile
   let reservation: ReadLine | undefined;
-  const changed = (): MoveResult | null => {
+  const effects: ReadLine[] = [];
+  const own = (l: ReadLine) => l.id === id || (l.kind === "migration_effect" && l.data.acceptance === id);
+  const ownsAcceptance = (journal: readonly ReadLine[]) => {
+    const expected = reservation ? [reservation, ...effects] : [];
+    if (!isDeepStrictEqual(journal.filter(own), expected)) return false;
+    if (!reservation) return true;
+    const since = journal.slice(journal.findIndex(l => l.id === id)).filter(l =>
+      l.target === a.target && l.environment === a.environment &&
+      (isMove(l) || l.kind === "migration_effect" || l.kind === "database" || l.kind === "migration_review"));
+    return isDeepStrictEqual(since, expected);
+  };
+  const ownerRefusal = (): MoveResult | null => {
     const journal = moveJournal(asked.recordDir, a.target, target.provider === "rehearsal" || target.provider === "kubernetes" || target.provider === "gitops");
-    if (journal && !isDeepStrictEqual(journal.filter(l => l.id === id), reservation ? [reservation] : []))
-      return refusedMove([OWNER_CHANGED]);
-    const read = reservation ? journal?.filter(l => l.id !== id) : journal;
+    if (journal && !ownsAcceptance(journal)) return refusedMove([OWNER_CHANGED]);
+    const read = reservation ? journal?.filter(l => !own(l)) : journal;
     if (!read && (target.provider === "kubernetes" || target.provider === "gitops")) return refusedMove([OWNER_CHANGED]);
     if (!read) return refusedMove([REHEARSAL_CHANGED]);
     if (changedSince(asked, read, a.target)) return refusedMove(["The deployment policy or record changed while this build was being checked. Review the held build again."]);
@@ -2144,20 +2350,41 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     if (!rehearsalMatches({ ...asked, lines: read }, a, cur, false)) return refusedMove([REHEARSAL_CHANGED]);
     if (running(latest, a.target, a.environment) || there?.deploy !== cur.deploy || there.state !== "held")
       return refusedMove([`what is in ${a.environment} of ${a.target} changed while it was looked at: look at it again with loki deploy environments`]);
+    if (recovered) {
+      const pinned = completed(latest, recovered.id);
+      if (!pinned || !signedReconciledAcceptance(asked.recordDir, latest, target, pinned))
+        return refusedMove([OWNER_CHANGED]);
+    }
     if (latestReview && (!reservation || !waits.length)) {
       const changedReview = reviewRefusal();
       if (changedReview) return refusedMove([changedReview]);
     }
-    if (acceptancePolicy) {
-      // The same consumed approval governs each reversal, snapshot restore and final acceptance.
-      const denied = acceptancePolicy.authorize();
-      if (denied) return refusedMove([denied]);
-      if (!windowOpen(target)) return refusedMove(["The change window closed before GitOps acceptance."]);
-      if (target.gitops?.controller_signer && !observedController(asked, target, cur, read))
-        return refusedMove([CONTROLLER_HOLD]);
+    if (target.gitops?.controller_signer && !observedController(asked, target, cur, read))
+      return refusedMove([CONTROLLER_HOLD]);
+    if (reservation) {
+      // A late policy refusal can close only this exact pending operation.
+      // No foreign move, unsigned row or replaced database may inherit it.
+      const retained = readShipJournal(asked.recordDir);
+      if (!retained.complete || !isDeepStrictEqual(retained.lines, journal) ||
+          !isDeepStrictEqual(dataWaits(latest, target, a.environment), waits) ||
+          databaseProblem({ ...asked, lines: latest }, target, a.environment))
+        return refusedMove([OWNER_CHANGED]);
     }
     return null;
   };
+  const authorityRefusal = (): MoveResult | null => {
+    const closed = "The change window closed before application acceptance.";
+    if (!windowOpen(target)) return refusedMove([closed]);
+    // The first call is under the journal gate. Reversals, snapshot restores
+    // and final acceptance must retain that same decision, including on retry.
+    try {
+      const denied = acceptancePolicy.authorize();
+      if (denied) return refusedMove([denied]);
+    } catch { return refusedMove(["The application acceptance policy could not be confirmed."]); }
+    if (!windowOpen(target)) return refusedMove([closed]);
+    return null;
+  };
+  const changed = () => ownerRefusal() ?? authorityRefusal() ?? ownerRefusal();
   const line = (end: string, state: "live" | "held", more: Obj, recordedAt = stamp(asked.now())) => appendShip(asked.recordDir, { id, kind: "accept", at: recordedAt, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...actAt(asked, cur.commit), end, now: { ...templateOf(cur), ...(cur.provider_id ? { provider_id: cur.provider_id } : {}), commit: cur.commit, state, healthy: health?.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, ...more, ...said } });
   let dataBack: DataLater | null = null;
   if (waits.length) {
@@ -2181,7 +2408,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     const other = withGate(`${shipFile(asked.recordDir)}.gate`, () => {
       const why = changed();
       if (!why) {
-        const written = line("started", "held", { pid: process.pid });
+        const written = line("started", "held", { pid: process.pid, pending_migrations: waits });
         reservation = { ...JSON.parse(JSON.stringify(written)), trusted: true };
       }
       return why;
@@ -2191,10 +2418,10 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     const ids: string[] = [], tried: string[] = [];
     let got: DataBack = NO_DATA;
     const notes: string[] = [];
-    const guard = gitopsOrigin ? () => {
+    const guard = () => {
       const hold = changed();
       return hold ? hold.refused[0] ?? OWNER_CHANGED : null;
-    } : undefined;
+    };
     for (const s of steps) {
       try { got = await reverseAll(here, target, a.environment, [s.step], undefined, guard); } catch (e) { got = { ok: false, how: "none", note: (e as Error).message.split("\n")[0]! }; }
       notes.push(got.note);
@@ -2202,34 +2429,76 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
       // and a partial or uncertain write is never repeated automatically.
       if (!got.blocked_before_write) tried.push(s.id);
       if (!got.ok) break;
+      // Record the adapter's completed reversal before any further SQL,
+      // health probe or installation check. This proves a past observation
+      // only. A missing result cannot authorize a retry or a deployment.
+      const recorded = withGate(`${shipFile(asked.recordDir)}.gate`, () => {
+        const retained = readShipJournal(asked.recordDir);
+        if (!reservation || !retained.complete || !ownsAcceptance(retained.lines) || got.write_unconfirmed ||
+            got.blocked_before_write || (got.how !== "reversal" && got.how !== "snapshot")) return false;
+        const migration = completed(retained.lines, s.id), original = completed(retained.lines, cur.deploy);
+        const database = databaseLine(retained.lines, a.target, a.environment);
+        if (!migration || !original || !database || s.step.database !== database.data.id ||
+            !isDeepStrictEqual(migration, completed(lines, s.id)) ||
+            !isDeepStrictEqual(original, completed(lines, cur.deploy)) ||
+            !isDeepStrictEqual(database, databaseLine(lines, a.target, a.environment))) return false;
+        const effect = newShipId(asked.now());
+        if (retained.lines.some(l => l.id === effect)) return false;
+        const row = appendShip(asked.recordDir, { kind: "migration_effect", id: effect,
+          target: a.target, environment: a.environment, commit: cur.commit, by: a.by, at: stamp(asked.now()),
+          data: { acceptance: id, expected_deploy: cur.deploy, migration_deploy: s.id, position: ids.length,
+            target_sha256: said.target_sha256, inputs_sha256: reversalInputs(database, migration, original, reservation, ...effects),
+            outcome: "reversed", how: got.how } });
+        effects.push({ ...row, trusted: true });
+        const saved = readShipJournal(asked.recordDir);
+        return saved.complete && ownsAcceptance(saved.lines);
+      });
+      if (!recorded) return refusedMove(["The signed migration result could not be confirmed. Keep this acceptance held and do not repeat the write."]);
       ids.push(s.id);
     }
     dataBack = { ok: got.ok, how: got.how, note: notes.join("; then the one before it: ") || got.note, ids, tried,
-      ...(got.blocked_before_write ? { blocked_before_write: true as const } : {}) };
+      ...(got.blocked_before_write ? { blocked_before_write: true as const } : {}),
+      ...(got.write_unconfirmed ? { write_unconfirmed: true as const } : {}) };
     health = await probeHealth(healthUrl(target, url), asked.env);
-    if (!dataBack.ok || health.status === "FAILED_HEALTH") {
-      const finished = stamp(asked.now());
-      const statement = writeStatement(asked.recordDir, id, {
-        kind: "accept", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, authorizing_run_id: "why" in receipt ? "" : receipt.run_id, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal,
-        started_at: at, finished_at: finished, recorded_at: finished, command: "a person accepted a held rollback and it stays held", exit_code: 1, health_status: health.status, health_url: health.url ?? "", health_http_code: health.http, asked_by: a.by, data_back: dataBack, ...said,
-      });
-      line("held", "held", { statement: `deploys/${id}.json`, data_back: dataBack }, finished);
-      await sendShip([asked.recordDir], asked.env);
-      return { ok: false, refused: [], id, end: "held", statement, say: [`data: ${dataBack.note}`, `health: ${health.note}`, dataBack.ok ? `migration reversal finished but the app does not answer, so ${a.environment} of ${a.target} stays held: look at it, then accept it again` : dataBack.blocked_before_write ? "The pending reversal was blocked before that step wrote data. Review the original deployment and renew its authority first." : "The migration reversal is unconfirmed. Reconcile the original database and signed records before any further change. No migration will be retried."] };
-    }
   }
-  if (!await providerMatches(asked, target, a.environment, cur.commit, cur.provider_id ?? cur.deploy, cur)) return refusedMove([OWNER_CHANGED]);
+  if (!await providerMatches(asked, target, a.environment, cur.commit, cur.provider_id ?? cur.deploy, cur))
+    return refusedMove([OWNER_CHANGED]);
   const well = health!;
   const taken = withGate(`${shipFile(asked.recordDir)}.gate`, (): MoveResult => {
-    const why = changed();
-    if (why) return why;
+    const lost = ownerRefusal();
+    if (lost) return lost;
+    if (dataBack?.ok && (!reservation || !waits.length || dataBack.blocked_before_write || dataBack.write_unconfirmed ||
+        !isDeepStrictEqual(dataBack.ids, waits) || !isDeepStrictEqual(dataBack.tried, waits))) return refusedMove([OWNER_CHANGED]);
+    const unhealthy = well.status === "FAILED_HEALTH";
+    const heldForData = !!dataBack && !dataBack.ok;
+    const denied = heldForData || unhealthy ? null : authorityRefusal();
+    if (denied && !dataBack) return denied;
+    // A policy decision does not establish continued ownership. Reopen after
+    // the policy subprocess before writing either terminal record. An
+    // ambiguous reservation must stay unfinished even on the refusal path.
+    const replaced = ownerRefusal();
+    if (replaced) return replaced;
+    const held = heldForData || unhealthy || !!denied;
+    const observed = held && dataBack?.ok ? { application_hold: unhealthy ? "application_unhealthy" : "authority_changed" } : {};
+    const outcome = { ...observed, ...(dataBack ? { data_back: dataBack, effects_sha256: reversalInputs(...effects) } : {}) };
     const finished = stamp(asked.now());
     const statement = writeStatement(asked.recordDir, id, {
-      kind: "accept", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, authorizing_run_id: "why" in receipt ? "" : receipt.run_id, head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal,
-      started_at: at, finished_at: finished, recorded_at: finished, command: "a person accepted a held deploy", exit_code: 0, health_status: well.status, health_url: well.url ?? "", health_http_code: well.http, accepted_by: a.by, ...(dataBack ? { data_back: dataBack } : {}), ...said,
+      kind: "accept", id, receipt_sha256: "why" in receipt ? "" : receipt.sha256, authorizing_run_id: "why" in receipt ? "" : receipt.run_id,
+      head_sha: cur.commit, anchor_sha: cur.commit, target: a.target, destination: a.environment, provider: provider.name, rehearsal: provider.rehearsal,
+      started_at: at, finished_at: finished, recorded_at: finished, health_status: well.status, health_url: well.url ?? "", health_http_code: well.http,
+      ...(held ? { command: "a person reviewed a held rollback and it stays held", exit_code: 1, asked_by: a.by }
+        : { command: "a person accepted a held deploy", exit_code: 0, accepted_by: a.by }), ...outcome, ...said,
     });
-    line("accepted", "live", { statement: `deploys/${id}.json`, ...(dataBack ? { data_back: dataBack } : {}) }, finished);
-    return { ok: true, refused: [], id, end: "accepted", statement, say: [`${a.by} accepted build ${cur.commit!.slice(0, 12)}, which was held: ${heldFor}`, ...(dataBack ? [`data: ${dataBack.note}`] : []), `health: ${well.note}`] };
+    line(held ? "held" : "accepted", held ? "held" : "live", { statement: `deploys/${id}.json`, ...outcome }, finished);
+    const details = [...(dataBack ? [`data: ${dataBack.note}`] : []), `health: ${well.note}`];
+    if (!held) return { ok: true, refused: [], id, end: "accepted", statement,
+      say: [`${a.by} accepted build ${cur.commit!.slice(0, 12)}, which was held: ${heldFor}`, ...details] };
+    const message = dataBack?.ok
+      ? `Migration reversal finished. The application stays held because ${unhealthy ? "it did not answer" : "acceptance authority changed"}. Review it before accepting again. The completed migrations will not be repeated.`
+      : dataBack?.blocked_before_write
+        ? "The pending reversal was blocked before that step wrote data. Review the original deployment and renew its authority first."
+        : "The migration reversal is unconfirmed. Reconcile the original database and signed records before any further change. No migration will be retried.";
+    return { ok: false, refused: [], id, end: "held", statement, say: [...details, ...(denied?.refused ?? []), message] };
   });
   await sendShip([asked.recordDir], asked.env);
   return taken;
@@ -2280,13 +2549,12 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
     }
   }
   const rollbackScope = { target: a.target, environment: a.environment, commit: cur.commit };
-  let rollbackPolicy: ReturnType<typeof movePolicy> | undefined;
-  if (target.provider === "gitops") {
-    try { rollbackPolicy = movePolicy(p.repoDir, rollbackScope, p.env); }
-    catch { return refusedMove(["The GitOps rollback policy could not be confirmed."]); }
-    if (!windowOpen(target)) return refusedMove(["The change window is closed for this GitOps rollback."]);
-  }
-  const refusal = rollbackPolicy ? preflightPolicy(p.repoDir, rollbackScope, p.env) : policyRefusal(p.repoDir, rollbackScope, p.env);
+  let rollbackPolicy: ReturnType<typeof movePolicy>;
+  try { rollbackPolicy = movePolicy(p.repoDir, rollbackScope, p.env); }
+  catch { return refusedMove(["The rollback policy could not be confirmed."]); }
+  if (target.provider === "gitops" && !windowOpen(target))
+    return refusedMove(["The change window is closed for this GitOps rollback."]);
+  const refusal = preflightPolicy(p.repoDir, rollbackScope, p.env);
   if (refusal) return refusedMove([refusal]);
   const id = newShipId(p.now());
   const started = stamp(p.now()), act = { ...actAt(p, cur.commit), target_sha256: yesTo(target).setup, classification: a.classification ?? "unknown",
@@ -2323,7 +2591,7 @@ export async function rollBack(asked: Place, a: { target: string; environment: E
   });
   if (overtaken) return refusedMove([overtaken]);
   const back = await takeBack(p, target, a.environment, id, { commit: cur.commit, step: null, owner: "current", deliveryOn: a.deliveryOn,
-    ...(rollbackPolicy ? { gitopsCurrent: () => rollbackPolicy?.authorize() === null } : {}) });
+    rollbackCurrent: () => rollbackPolicy.authorize() === null });
   const receipt = await receiptForTarget(p, target, cur.commit, p.phaseBuild ?? p.expectedBuild ?? p.merged);
   const finished = stamp(p.now());
   const now = after(back, cur.commit, provider.guardedRollback?.(target) ? cur.provider_id ?? cur.deploy : undefined, cur);

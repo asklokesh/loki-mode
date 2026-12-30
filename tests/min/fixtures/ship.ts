@@ -1300,7 +1300,8 @@ await leg("a stock SQLite rollback with a lost reversal reply requires exact rea
     const observe = (change: Partial<typeof decision> = {}) => envs.reconcileReversal(place(dir), {
       ...decision, migrationDeploy: migrated.id!, ...change,
     });
-    const accept = () => envs.acceptHeld(place(dir), decision);
+    let acceptEnv = process.env;
+    const accept = () => envs.acceptHeld({ ...place(dir), env: acceptEnv }, decision);
     const reviews = () => place(dir).lines.filter((l: { kind: string }) => l.kind === "migration_review");
     eq(await facts(dir, environment), {}, "only the original down SQL committed");
     yes((await accept()).refused.length && (await move(dir, environment)).refused.length &&
@@ -1314,20 +1315,43 @@ await leg("a stock SQLite rollback with a lost reversal reply requires exact rea
     const history = async () => (await said(() => runDeployCli(["history", "--dir", dir]))).out
       .split("\n").find(line => line.includes("migration_review") && line.includes(reviewed.id!)) ?? "";
     yes((await history()).includes("Recorded a match"), "direct history reopens the signed migration and rollback");
+    const data = join(T, "reversal-policy-uses-" + n), store = join(data, "policy", "approvals-used.jsonl");
+    acceptEnv = { ...process.env, LOKI_DATA_DIR: data };
+    writeFileSync(join(dir, ".loki", "policies.json"), JSON.stringify({ production: withData,
+      actions: { deploy: "require_approval" } }));
+    const policy = (status: number, ...args: string[]) => {
+      const r = spawnSync("node", [join(ROOT, "src/policies/check.js"), ...args], { cwd: dir, encoding: "utf8",
+        env: { PATH: process.env.PATH, HOME, LOKI_PROJECT_DIR: dir, LOKI_DATA_DIR: data, LOKI_POLICY_RECORD: "1" } });
+      eq(r.status, status, "one-use local application policy " + r.stderr);
+      return JSON.parse(r.stdout);
+    };
+    const context = JSON.stringify({ action: "deploy", subject: base, target, environment });
+    const requirements = policy(2, "pre_deployment", context).record.requirements as { rule: string; id: string }[];
+    eq(requirements.map(q => q.rule), ["actions.deploy"], "application acceptance requires one exact grant");
+    const grant = policy(0, "--approve", requirements[0]!.id, "--by", "Lee");
+    yes(!existsSync(store), "the new application grant has not been used");
     for (const statement of [migrated.statement!, rollback.statement!]) {
       const missing = statement + ".withheld";
       renameSync(statement, missing);
       try {
-        yes((await history()).includes("Observation unconfirmed.") && !(await observe()).ok && (await accept()).refused.length,
+        const historyText = await history(), observation = await observe(), refused = await accept();
+        yes(historyText.includes("Observation unconfirmed.") && !observation.ok && refused.refused.length,
           "the original IDs alone cannot prove a direct reversal or release its hold");
+        yes(!existsSync(store), "missing signed evidence cannot spend application approval");
       } finally { renameSync(missing, statement); }
     }
     await run(dbOf(dir, environment), "web-preview", "CREATE TABLE later (id INTEGER)");
     yes((await accept()).refused.length && now(dir, environment)?.state === "held",
       "a historical review cannot accept a changed database");
+    yes(!existsSync(store), "changed database cannot spend application approval");
     await run(dbOf(dir, environment), "web-preview", "DROP TABLE later");
     eq([(await accept()).end, now(dir, environment)?.commit, attempts], ["accepted", base, 1],
       "fresh matching state permits a separate named acceptance with no replay");
+    const spent = readFileSync(store, "utf8"), uses = spent.trim().split("\n").map(line => JSON.parse(line));
+    eq(uses.map(use => [use.decision_id, use.sig]), [[requirements[0]!.id, grant.signature.sig]],
+      "successful separate acceptance consumes only the pinned application grant");
+    yes((await accept()).refused.length > 0 && readFileSync(store, "utf8") === spent && attempts === 1,
+      "repeating acceptance neither consumes approval nor issues SQL");
     yes((await history()).includes("Recorded a match"), "later acceptance preserves the original signed observation");
   } finally {
     database.run = run;
@@ -3294,8 +3318,113 @@ await leg("Q3b GitOps rechecks the original queue and window after local prepara
     writeFileSync(policy, original);
     standIn.run = databaseRun;
   }
-  eq([(await accepts(dir)).end, await facts(dir, "preview"), git(config, "rev-parse", "refs/heads/main")],
-    ["accepted", earlier, deployed], "a new operator decision applies the pending reversal once without another push");
+  // This time the database confirms the write first. The previous grant
+  // cannot accept the application, but a new decision must not repeat SQL.
+  let reversals = 0;
+  standIn.run = async (p: Parameters<typeof databaseRun>[0], id: string, sql: string) => {
+    await databaseRun(p, id, sql);
+    if (id === "web-preview") {
+      reversals++;
+      writeFileSync(policy, original + "\n");
+    }
+  };
+  try {
+    const cut = await accepts(dir), fresh = place(dir);
+    const outcome = fresh.lines.findLast((l: any) => l.id === cut.id);
+    const originalMove = fresh.lines.findLast((l: any) => l.id === back.id);
+    const waits = originalMove.data.rolled_back.data.waits;
+    eq([reversals, cut.end, outcome.data.application_hold, outcome.data.data_back.ids,
+      ledger.heldMigrationDecision(fresh.recordDir, outcome, originalMove, waits),
+      ledger.heldMigrationDecision(fresh.recordDir, outcome, originalMove, []),
+      now(dir, "preview").state, await facts(dir, "preview")],
+      [1, "held", "authority_changed", waits, "application_held", null, "held", earlier],
+      "a late change retains the exact reversal without accepting the app");
+    writeFileSync(policy, original);
+    const accepted = await accepts(dir);
+    eq([accepted.end, reversals, await facts(dir, "preview"), git(config, "rev-parse", "refs/heads/main")],
+      ["accepted", 1, earlier, deployed], "fresh acceptance reuses the recorded reversal without another write or push");
+  } finally {
+    writeFileSync(policy, original);
+    standIn.run = databaseRun;
+  }
+});
+await leg("Q3c an interrupted acceptance reopens its signed reversal once and leaves the application held", async () => {
+  const { dir, config, standIn } = await gitopsWithData("interrupted-acceptance");
+  const earlier = await facts(dir, "preview");
+  put(dir, M2);
+  const moved = await move(dir, "preview");
+  eq([moved.end, (await accepts(dir)).end], ["held", "accepted"], "install the new schema");
+  const back = await takesBack(dir);
+  eq(back.end, "held", "the new schema waits for reversal");
+  const target = "web", environment = "preview", expectedDeploy = back.id;
+  const configuration = git(config, "rev-parse", "refs/heads/main");
+  const choice = { target, environment, expectedDeploy, by: "Dana", reason: "observed " + configuration };
+  // The operator process exits after the database adapter confirms the
+  // reversal but the application owner can no longer be established.
+  const program = `
+    const { DEPLOY_ADAPTERS, DATABASE_ADAPTERS } = await import(${JSON.stringify(src("ship/adapters/index.ts"))});
+    const { rehearsalDatabase } = await import(${JSON.stringify(src("ship/providers.ts"))});
+    const { appendShip, newShipId } = await import(${JSON.stringify(src("ship/ledger.ts"))});
+    const { placeOf, acceptHeld } = await import(${JSON.stringify(src("ship/environments.ts"))});
+    let writes = 0;
+    DATABASE_ADAPTERS.stand = { ...rehearsalDatabase, name: "stand", rehearsal: false,
+      async run(p, id, sql) {
+        await rehearsalDatabase.run(p, id, sql);
+        if (id !== "web-preview") return;
+        writes++;
+        appendShip(p.recordDir, { id: newShipId(new Date()), kind: "deliver", at: new Date().toISOString(),
+          target: null, environment: null, commit: null, by: null, data: { act: "unrelated" } });
+      }
+    };
+    DEPLOY_ADAPTERS.gitops = { ...DEPLOY_ADAPTERS.gitops, owns: async () => writes === 0 };
+    const result = await acceptHeld(placeOf(process.cwd()), ${JSON.stringify(choice)});
+    if (writes !== 1 || result.ok || !result.refused.length) throw new Error(JSON.stringify(result));
+  `;
+  const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", "-e", program],
+    { cwd: dir, stdin: "ignore", stderr: "pipe", stdout: "ignore" });
+  const [code, problem] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+  eq(code, 0, problem);
+  const latest = place(dir), file = ledger.shipFile(latest.recordDir);
+  const start = latest.lines.findLast((l: any) => l.kind === "accept" && l.data.accepts === back.id);
+  if (!start || !moved.id || !expectedDeploy) throw new Error("No acceptance to reopen");
+  const pin = { deployment: expectedDeploy, acceptance: start.id, migration: moved.id };
+  const read = () => { const p = place(dir); return envs.interruptedReversal(p.recordDir, p.lines, p.policy.targets[0], environment); };
+  const args = { target, environment, expectedDeploy, migrationDeploy: moved.id, acceptance: start.id, by: "Lee", reason: "reopen recorded effects" };
+  const review = (edits = {}) => envs.reconcileReversal(place(dir), { ...args, ...edits });
+  eq([start.data.end, await facts(dir, environment), read()], ["started", earlier, pin], "the signed result outlives the process");
+  let repeated = 0;
+  const run = standIn.run, intact = readFileSync(file, "utf8");
+  standIn.run = async () => { repeated++; throw new Error("a confirmed reversal must never be repeated"); };
+  try {
+    has((await accepts(dir)).refused, "unfinished", "no automatic retry");
+    has((await takesBack(dir)).refused, "unfinished", "no second rollback");
+    for (const bad of [{ by: "unlisted" }, { expectedDeploy: moved.id }, { migrationDeploy: start.id },
+      { migrationDeploy: ledger.newShipId(at()) }, { acceptance: ledger.newShipId(at()) }])
+      yes(!(await review(bad)).ok, "foreign approval or receipt must not settle");
+    const entries = intact.trimEnd().split("\n"), effect = entries.find(l => JSON.parse(l).kind === "migration_effect");
+    if (!effect) throw new Error("Missing signed reversal observation");
+    try {
+      for (const altered of [entries.filter(l => l !== effect), [...entries, effect],
+        entries.map(l => l === effect ? JSON.stringify({ ...JSON.parse(l), commit: head(dir) }) : l)]) {
+        writeFileSync(file, altered.join("\n") + "\n");
+        eq([read(), (await review()).ok], [null, false], "missing, duplicated or altered result stays held");
+      }
+    } finally { writeFileSync(file, intact); }
+    const settled = await review(), saved = place(dir);
+    const terminal = envs.completed(saved.lines, start.id);
+    eq([settled.ok, settled.id, settled.end, now(dir, environment).state, terminal?.data.application_hold,
+        envs.signedReconciledAcceptance(saved.recordDir, saved.lines, saved.policy.targets[0], terminal), read()],
+      [true, start.id, "held", "held", "reversal_reconciled", true, null], "the original reservation closes only as held");
+    const bytes = readFileSync(file);
+    eq([(await review()).id, readFileSync(file).equals(bytes)], [start.id, true], "reopen without another decision");
+    git(dir, "remote", "add", "origin", "https://example.test/other/owner.git");
+    try {
+      yes(!(await review()).ok && (await envs.acceptHeld(place(dir), choice)).refused.length, "changed source blocks readback and acceptance");
+    } finally { git(dir, "remote", "remove", "origin"); }
+    const fresh = await envs.acceptHeld(place(dir), choice);
+    eq([fresh.end, repeated, await facts(dir, environment), git(config, "rev-parse", "refs/heads/main")],
+      ["accepted", 0, earlier, configuration], "a new application decision never repeats SQL or pushes configuration");
+  } finally { standIn.run = run; }
 });
 await leg("Q4 an unconfirmed GitOps push keeps the migration until explicit recovery, and a failed reversal stays held", async () => {
   const { dir, config, standIn } = await gitopsWithData("refused");

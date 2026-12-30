@@ -216,6 +216,56 @@ await leg("schema retirement requires every sealed partition and a successful pr
     yes(refused, "a later writer cannot introduce unapproved queue work: " + sql);
   };
   const delayed = "insert into loki_queue_jobs values ('west','v1','delayed',4102444800)";
+  const { Database } = await import("bun:sqlite");
+  // Withdraw authority at the adapter boundary, then between entry and
+  // the final check. Both vetoes must leave the retired catalog intact.
+  for (const phase of ["before", "during"]) {
+    const contender = new Database(file, { readwrite: true, create: false });
+    let withdrawn = false, locked = false, vetoed = false;
+    try {
+      contender.run("pragma busy_timeout=0");
+      const guarded = { ...db, drain: { ...db.drain, reverse: (p: { beforeForwardWrite: () => void }, ...args: unknown[]) =>
+        db.drain.reverse({ ...p, beforeForwardWrite() {
+          try { contender.run("begin immediate"); contender.run("rollback"); }
+          catch (error) {
+            const sqlite = error as { code?: string; errno?: number };
+            locked = sqlite.code === "SQLITE_BUSY" || sqlite.errno === 5;
+          }
+          if (phase === "before") withdrawn = true;
+          p.beforeForwardWrite();
+          withdrawn = true;
+        } }, ...args) } };
+      const held = await reverseData(guarded, place, step, () => {
+        if (!withdrawn) return null;
+        vetoed = true;
+        return "The rollback owner changed";
+      });
+      yes(locked && vetoed && !held.ok && !held.write_unconfirmed && !held.waits &&
+        !!held.blocked_before_write === (phase === "before"), phase + " reversal veto under the writer lock");
+    } finally { contender.close(); }
+    eq(digest(await db.facts(place, id)), step.proof.after, phase + " veto preserves retired data");
+    eq(await db.catalog(place, id), step.proof.catalog.after, phase + " veto preserves the retirement fence");
+    await refusedJob(delayed);
+  }
+  // Reprove a separate file so a committed reversal cannot change the
+  // installation or the signed file identity used by the later controls.
+  const lostPlace = { ...place, recordDir: join(root, "lost-reply") };
+  mkdirSync(join(lostPlace.recordDir, "rehearsal"), { recursive: true });
+  copyFileSync(join(root, "rehearsal", step.snapshot + ".sqlite"), join(lostPlace.recordDir, "rehearsal", id + ".sqlite"));
+  const lostStep = await applyMigrations(db, lostPlace, id, migrations);
+  yes(lostStep.applied && lostStep.proof.drain.file !== step.proof.drain.file, "distinct guarded retirement");
+  let attempts = 0, committed = false;
+  const lostReply = { ...db, drain: { ...db.drain, reverse: async (...args: unknown[]) => {
+    attempts++;
+    committed = await db.drain.reverse(...args);
+    if (!committed) return false;
+    throw new Error("Lost the committed reversal reply");
+  } } };
+  const unknown = await reverseData(lostReply, lostPlace, lostStep, () => null);
+  yes(committed && attempts === 1 && !unknown.ok && unknown.write_unconfirmed === true &&
+    !unknown.blocked_before_write && !unknown.waits && unknown.how === "none", "lost commit cannot authorize a retry");
+  eq((await db.facts(lostPlace, id)).orders, before, "lost reply followed a real committed reversal");
+  eq(await db.catalog(lostPlace, id), lostStep.proof.catalog.before, "the committed reversal removed only its own fence");
   await refusedJob(delayed);
   await refusedJob("insert into loki_queue_jobs values ('west',null,'leased',0)");
   await refusedJob("insert into loki_queue_jobs values ('unknown','v2','leased',0)");
@@ -240,7 +290,6 @@ await leg("schema retirement requires every sealed partition and a successful pr
     return db.drain.reverse(...args);
   } } };
   yes(!(await reverseData(concurrent, place, step)).ok, "changed data blocks reversal under the write lock");
-  const { Database } = await import("bun:sqlite");
   const check = new Database(file, { readonly: true });
   try { eq(check.query("select * from orders").get(), { id: 1, backup: "later" }, "later write preserved"); }
   finally { check.close(); }

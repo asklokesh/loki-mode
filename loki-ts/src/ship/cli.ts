@@ -17,7 +17,7 @@ import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step,
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { completed, controllerEvidence, controllerObservation, imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reviewedReversal, rollBack, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { completed, controllerEvidence, controllerObservation, imageEvidence, interruptedReversal, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, reviewedReversal, rollBack, signedReconciledAcceptance, signedReversal, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -80,10 +80,11 @@ const HELP = `loki deploy: moving a proven build to production
       ${ROLLBACK_LIMITS}
       Classification defaults to unknown.
   loki deploy reconcile-data --target T --environment E --expected-deploy ID --migration-deploy ID [--acceptance ID] --by NAME --reason TEXT [--dir PATH] [--json]
-  loki deploy reconcile-data --target T --environment E --expected-deploy ID --automatic --by NAME --reason TEXT [--dir PATH] [--json]
-      Review the signed rollback and original migration in deploy history --json. Only a delayed reversal requires --acceptance.
-      Use --automatic alone with the held deployment ID when the same deployment attempted its own reversal.
-      Built-in support covers one recorded SQLite rehearsal migration. Review never retries SQL or accepts the deployment.
+  loki deploy reconcile-data --target T --environment E --expected-deploy ID --automatic [--acceptance ID] --by NAME --reason TEXT [--dir PATH] [--json]
+      Review the original deployment, migration and acceptance in deploy history. Use --acceptance for reversal during a held or interrupted acceptance.
+      For an interrupted acceptance, reopen all signed migration step receipts. No database, health or controller checks run.
+      Use --automatic with the held deployment ID when it is also the migration ID. Add --acceptance only for a separate interrupted acceptance named in history.
+      Direct and automatic SQLite reviews compare the original pre-migration state. Neither form retries SQL or accepts the application.
   loki deploy incident --commit C --link URL --by NAME [--target T --deploy ID]    Record an incident and its exact deployment when known
   loki deploy history [--target T] [--json]               Every deploy, check and rollback
   loki deploy watch <target> [--on | --off]               Say what looking after this app is doing now, or turn it on or off (asks the Hub); --sha256 says yes to a job file you read
@@ -596,19 +597,43 @@ function gitopsHistorySay(l: ReadLine, read: ReturnType<typeof gitopsReadback>) 
 
 function historyCmd(place: Place, a: Args): number {
   const only = a.get("--target");
-  const journal = !a.has("--json") && place.lines.some(l => l.kind === "migration_review")
+  const json = a.has("--json");
+  const journal = place.lines.some(l => l.kind === "migration_review" || l.kind === "migration_effect" ||
+    (l.kind === "accept" && l.data.application_hold === "reversal_reconciled"))
     ? readShipJournal(place.recordDir) : null;
   const p = journal ? { ...place, lines: journal.lines } : place;
   // Keep observations in journal order here, separate from the moves that establish ownership.
   const moves = new Set(settled(p.lines));
-  const lines = p.lines.filter(l => (moves.has(l) || l.kind === "program_check" || l.kind === "migration_review") && (!only || l.target === only));
-  if (a.has("--json")) {
+  const lines = p.lines.filter(l => (moves.has(l) || l.kind === "program_check" || l.kind === "migration_review" ||
+    (json && l.kind === "migration_effect")) && (!only || l.target === only));
+  if (json) {
     out(JSON.stringify(lines));
     return 0;
   }
   const read = lines.some(l => l.data.provider === "gitops") ? gitopsHere(p) : null;
   if (!lines.length) out("Nothing has been deployed through Loki here.");
   for (const l of lines) {
+    if (l.kind === "accept" && l.target && l.environment &&
+        (l.data.end === "started" || l.data.application_hold === "reversal_reconciled")) {
+      const target = p.policy.targets.find(t => t.name === l.target);
+      if (l.data.application_hold === "reversal_reconciled") {
+        const confirmed = target && journal?.complete && signedReconciledAcceptance(p.recordDir, p.lines, target, l);
+        out(`${l.at}  accept  ${l.target} ${l.environment}  ${l.id}  ${confirmed
+          ? "Signed migration step receipts confirmed. Current database, application health and controller state were not measured. Application acceptance remains held."
+          : "The signed migration receipt readback could not be confirmed."}`);
+        continue;
+      }
+      const pins = target && journal?.complete && interruptedReversal(p.recordDir, p.lines, target, l.environment);
+      const source = target?.provider === "gitops" ? gitopsSource(p.repoDir) : undefined;
+      if (pins && pins.acceptance === l.id && pins.deployment === l.data.accepts &&
+          (target?.provider !== "gitops" || (source && source === l.data.gitops_source_sha256)) &&
+          /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(l.target)) {
+        out(`${l.at}  accept  ${l.target} ${l.environment}  ${l.id}  Interrupted after signed migration effects. From this checkout, the authorized reviewer can reopen the receipts without running SQL:`);
+        const migration = pins.automatic ? "--automatic" : `--migration-deploy ${pins.migration}`;
+        out(`loki deploy reconcile-data --target ${l.target} --environment ${l.environment} --expected-deploy ${pins.deployment} ${migration} --acceptance ${pins.acceptance} --by NAME --reason TEXT`);
+        continue;
+      }
+    }
     if (l.kind === "migration_review") {
       const { acceptance, expected_deploy, migration_deploy } = l.data;
       const direct = acceptance === null;
@@ -795,9 +820,9 @@ async function reconcileDataCmd(options: readonly string[], env: NodeJS.ProcessE
       !target || !isEnvironment(where) || !by || by.startsWith("error:") || personOf(by, env) !== by ||
       !reason || reason.length > 1000 || reason.replace(UNSAFE_TERMINAL_CHARS_RE, "") !== reason ||
       !expectedDeploy || !SHIP_ID.test(expectedDeploy) || !migrationDeploy || !SHIP_ID.test(migrationDeploy) ||
-      (automatic ? a.has("--migration-deploy") || a.has("--acceptance") : expectedDeploy === migrationDeploy) || (acceptance !== null &&
+      (automatic ? a.has("--migration-deploy") : expectedDeploy === migrationDeploy) || (acceptance !== null &&
         (!SHIP_ID.test(acceptance) || acceptance === expectedDeploy || acceptance === migrationDeploy)))
-    return usage("use reconcile-data --target T --environment E --expected-deploy ID (--automatic | --migration-deploy ID [--acceptance ID]) --by NAME --reason TEXT [--dir PATH] [--json]. Use distinct IDs for manual reversals.");
+    return usage("use reconcile-data --target T --environment E --expected-deploy ID (--automatic | --migration-deploy ID) [--acceptance ID] --by NAME --reason TEXT [--dir PATH] [--json]. The acceptance must have a distinct ID.");
   const denied = sessionProblem(env);
   if (denied) return answerWith(a, false, denied);
   try {
@@ -816,8 +841,10 @@ async function reconcileDataCmd(options: readonly string[], env: NodeJS.ProcessE
       const refused = result.refused.map(line => redactSecrets(line));
       return answerWith(a, false, refused.join("\n") || "Review unconfirmed. Check the original signed history before any further action.", { refused });
     }
-    return answerWith(a, true, [`Local SQLite review ${result.id}.`,
-      ...result.say, "No deployment, database change or acceptance was performed."].join("\n"),
+    const reopened = acceptance === result.id;
+    return answerWith(a, true, [reopened ? `Signed migration receipt readback for acceptance ${result.id}.` : `Local reversal review ${result.id}.`,
+      ...result.say, reopened ? "No SQL, health probe, controller call or application acceptance was performed."
+        : "No deployment, database change or acceptance was performed."].join("\n"),
       { id: result.id, end: result.end, refused: [] });
   } catch {
     return answerWith(a, false, "Could not confirm the local reversal review. Check the original signed history before any further action.");

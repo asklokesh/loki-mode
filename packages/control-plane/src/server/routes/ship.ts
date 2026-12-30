@@ -37,12 +37,12 @@ import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
-import { alive, decisionStatement, effectBytes, heldMigrationDecision, moveStatement, SHIP_ID, ENVIRONMENTS as PLACES, gitopsReadback, gitopsSource, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { alive, decisionStatement, effectBytes, heldMigrationDecision, isMove, moveStatement, SHIP_ID, ENVIRONMENTS as PLACES, gitopsReadback, gitopsSource, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { REPO_RE } from "../../../../../loki-ts/src/workspace/select.ts";
-import { atSetup, completed, controllerObservation, databaseLine, goesBackTo, linesFor, moveJournal, pendingReversal, reviewedReversal, signedReversal, uncertainReversal } from "../../../../../loki-ts/src/ship/environments.ts";
-import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
+import { atSetup, completed, controllerObservation, databaseLine, dataWaits, goesBackTo, interruptedReversal, linesFor, moveJournal, pendingReversal, reviewedReversal, signedReconciledAcceptance, signedReversal, uncertainReversal, unfinishedAcceptance } from "../../../../../loki-ts/src/ship/environments.ts";
+import { addTarget, FIRST_PLACE, firstPlace, productionPolicy, yesTo } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
@@ -76,6 +76,22 @@ export type RecoveryApproval = { id: string; actor: string; at: string; action_s
 const recoveryKind = "ship.recovery.approve";
 const recoveryId = /^[A-Za-z0-9][A-Za-z0-9_.:+-]{0,159}$/;
 const recoveryHash = /^[a-f0-9]{64}$/;
+
+type ApplicationHold = "authority_changed" | "application_unhealthy" | "reversal_reconciled";
+const applicationHold = (value: unknown): value is ApplicationHold =>
+  value === "authority_changed" || value === "application_unhealthy" || value === "reversal_reconciled";
+
+function originalApplicationHold(lines: ReadLine[], finish: ReadLine, original: ReadLine): boolean {
+  if (finish.data.application_hold === undefined || original.data.end !== "held") return false;
+  const rows = lines.filter(l => l.id === finish.id);
+  const started = rows[0];
+  return rows.length === 2 && rows[1] === finish && !!started?.trusted && started.kind === "accept" &&
+    started.data.end === "started" && started.data.accepts === original.id && started.by === finish.by &&
+    started.target === finish.target && started.environment === finish.environment && started.commit === finish.commit &&
+    started.data.target_sha256 === finish.data.target_sha256 && started.data.provider === finish.data.provider &&
+    started.data.rehearsal === finish.data.rehearsal && started.data.reason === finish.data.reason &&
+    started.data.gitops_source_sha256 === finish.data.gitops_source_sha256;
+}
 
 function recoveryDetail(a: RecoveryDecision): string {
   const { org, repo, project, item, requester, invocation, change, trace_id, request_sha256, hold, miss, action_sha256 } = a;
@@ -1329,6 +1345,7 @@ export function mount(ctx: RouteCtx): void {
       let reviewed: ReadLine | null = null;
       let expectedConfiguration: string | undefined;
       let expectedSource: string | undefined;
+      let configured: ReturnType<typeof productionPolicy>["targets"][number] | undefined;
       const displayed = b["expected_deploy"];
       if (kind === "accept" || kind === "rollback") {
         const journal = moveJournal(recordDir(found.key), target, true);
@@ -1336,6 +1353,13 @@ export function mount(ctx: RouteCtx): void {
         if (typeof displayed !== "string" || !SHIP_ID.test(displayed) || !journal || !here ||
             here.deploy !== displayed || !completed(journal, displayed) || (kind === "accept" && here.state !== "held"))
           return refuse(409, { code: "move_changed", error: "The displayed deployment changed or its record is incomplete. Review the current deployment." }, "displayed move changed", name);
+        try { configured = productionPolicy(folder).targets.find(t => t.name === target); }
+        catch { return refuse(409, { error: "The target settings could not be confirmed. Refresh the deployment.", code: "gitops_changed" }, "target policy unreadable", name); }
+        // A changed provider must not filter out the displayed move's unfinished decision.
+        const scoped = configured ? linesFor(journal, configured) : journal;
+        const interrupted = unfinishedAcceptance(scoped.some(l => l.id === displayed) ? scoped : journal, target, here.environment, kind === "accept");
+        if (interrupted)
+          return refuse(409, { code: "move_changed", error: interrupted }, "incomplete deployment decision", name);
         if (kind === "rollback") {
           const original = completed(journal, displayed);
           if (original?.data.provider === "gitops") {
@@ -1350,9 +1374,6 @@ export function mount(ctx: RouteCtx): void {
       }
       if (kind === "accept") {
         const requestedMove = b["gitops_move"];
-        let configured: ReturnType<typeof productionPolicy>["targets"][number] | undefined;
-        try { configured = productionPolicy(folder).targets.find(t => t.name === target); }
-        catch { return refuse(409, { error: "The target settings could not be confirmed. Refresh the deployment.", code: "gitops_changed" }, "target policy unreadable", name); }
         if (configured?.provider === "gitops" || requestedMove !== undefined) {
           const journal = moveJournal(recordDir(found.key), target, true);
           const current = journal && standings(journal).find(s => s.target === target && s.environment === environment);
@@ -1426,27 +1447,48 @@ export function mount(ctx: RouteCtx): void {
         await requests.settle(r, ctx.startWatchMs ?? 0); // a refusal comes in a moment, and is the answer to the click
         return answerOf(c, r);
       }
-      const since = new Date().toISOString(), ran = await runCollect(argv, folder);
+      const dir = recordDir(repoId(folder).key);
+      const before = kind === "yes" ? null : moveJournal(dir, target, !!expectedDeploy);
+      const existing = new Set(before?.map(line => line.id));
+      // Ship records can be rounded to seconds. The original journal prefix,
+      // unique new scoped move and exact signed statement identify the result.
+      const since = Math.floor(Date.now() / 1000) * 1000;
+      const ran = await runCollect(argv, folder);
       const said = deploySay(ran);
       // printMove names the signed statement last. Another move by the same person can finish during this one.
       const path = ran.stdout.trimEnd().split("\n").at(-1)?.trim().match(/^statement: (.+)$/)?.[1];
-      const dir = recordDir(repoId(folder).key);
       const sourceCurrent = !expectedSource || gitopsSource(folder) === expectedSource;
       const journal = kind !== "yes" && path && sourceCurrent ? moveJournal(dir, target, !!expectedDeploy) : null;
       const readback = expectedSource && journal ? gitopsReadback(journal, expectedSource) : undefined;
       const expectedReason = expectedDeploy ? redactSecrets(reason).slice(0, 300) : undefined;
-      const candidate = journal?.findLast(l => l.trusted && l.kind === (kind === "to" ? "deploy" : kind) &&
-        l.at >= since && l.target === target && l.environment === environment && l.data.statement === `deploys/${l.id}.json` &&
+      const suffix = journal && before && isDeepStrictEqual(journal.slice(0, before.length), before) ? journal.slice(before.length) : [];
+      const newMoves = new Set(suffix.filter(l => isMove(l) && l.target === target && l.environment === environment).map(l => l.id));
+      const candidate = newMoves.size === 1 ? journal?.findLast(l => l.trusted && l.kind === (kind === "to" ? "deploy" : kind) &&
+        !existing.has(l.id) && newMoves.has(l.id) && Date.parse(l.at) >= since && l.target === target && l.environment === environment && l.data.statement === `deploys/${l.id}.json` &&
         path === join(dir, "deploys", `${l.id}.json`) && completed(journal, l.id) === l &&
         (!expectedDeploy || (l.data[kind === "rollback" ? "rolled_back_deploy" : "accepts"] === expectedDeploy &&
           l.data.reason === expectedReason && reviewed && isDeepStrictEqual(completed(journal, expectedDeploy), reviewed))) &&
         (!expectedSource || (l.data.provider === "gitops" && readback?.matches(l))) &&
-        (kind === "to" ? l.commit === build && l.data["asked_by"] === who : l.by === who));
+        (kind === "to" ? l.commit === build && l.data["asked_by"] === who : l.by === who)) : undefined;
       if (candidate && reviewed && !said.ok && candidate.data.end === "held" &&
           (kind === "rollback" || (kind === "accept" && (!expectedSource ||
             (expectedConfiguration && candidate.data.operator_reported_configuration === expectedConfiguration))))) {
-        const hold = heldMigrationDecision(dir, candidate, reviewed);
-        if (hold) {
+        const spec = kind === "accept" && candidate.data.application_hold !== undefined &&
+          productionPolicy(folder).targets.find(t => t.name === target && yesTo(t).setup === candidate.data.target_sha256);
+        const pending = spec && journal && originalApplicationHold(journal, candidate, reviewed)
+          ? dataWaits(linesFor(journal.slice(0, journal.findIndex(l => l.id === candidate.id)), spec), spec, candidate.environment!)
+          : undefined;
+        const hold = heldMigrationDecision(dir, candidate, reviewed, pending);
+        if (hold === "application_held" && applicationHold(candidate.data.application_hold) &&
+            (candidate.data.application_hold !== "reversal_reconciled" ||
+              (spec && journal && signedReconciledAcceptance(dir, journal, spec, candidate))))
+          return refuse(409, { code: "migration_application_held",
+            expected_deploy: expectedDeploy, result_deploy: candidate.id, application_hold: candidate.data.application_hold,
+            error: candidate.data.application_hold === "reversal_reconciled"
+              ? "The signed migration step receipts were confirmed. Application acceptance remains held. Refresh the original move and review current policy and health before deciding again."
+              : "The pending migrations were reversed. Application acceptance remains held. Refresh the original move and review current policy and health before deciding again." },
+          "application held after confirmed reversal", name);
+        if (hold === "before_write" || hold === "unconfirmed") {
           const code = hold === "before_write" ? "migration_not_attempted" : "migration_unconfirmed";
           const error = hold === "before_write"
             ? "The pending migration reversal stopped before writing. Refresh Live and review the original deployment and authority."
@@ -1562,7 +1604,9 @@ export function mount(ctx: RouteCtx): void {
       const gitopsRecords = gitopsReadback(lines, source);
       const unknownSource = new Set<string>();
       const reversals = new Map<string, NonNullable<ReturnType<typeof pendingReversal>>>();
+      const interruptions = new Map<string, NonNullable<ReturnType<typeof interruptedReversal>>>();
       const beforeWrite = new Set<string>();
+      const applicationHolds = new Map<string, ApplicationHold>();
       const placeKey = (target: string, environment: Environment) => JSON.stringify([target, environment]);
       const unresolved = new Set<string>(), reviewIds = new Map<string, string>();
       const reviews = new Map<ReadLine, ReadLine>();
@@ -1584,10 +1628,35 @@ export function mount(ctx: RouteCtx): void {
       }
       const here = currentPlaces.map(s => {
         const scope = placeKey(s.target, s.environment);
+        const latest = lines.findLast(l => isMove(l) && l.target === s.target && l.environment === s.environment);
+        if (latest?.kind === "accept" && latest.data.end === "started" &&
+            (!read.get(root)?.complete || s.state !== "held" || latest.data.accepts !== s.deploy)) unresolved.add(scope);
+        if (s.state === "held" && read.get(root)?.complete) {
+          const original = completed(lines, s.deploy);
+          if (latest?.kind === "accept" && latest.data.accepts === s.deploy && latest.data.application_hold !== undefined) {
+            const reason = latest.data.application_hold;
+            const spec = specs.find(t => t.name === s.target && yesTo(t).setup === latest.data.target_sha256);
+            const pending = original && spec && originalApplicationHold(lines, latest, original)
+              ? dataWaits(linesFor(lines.slice(0, lines.findIndex(l => l.id === latest.id)), spec), spec, s.environment) : undefined;
+            if (applicationHold(reason) && original && completed(lines, latest.id) === latest &&
+                heldMigrationDecision(root, latest, original, pending) === "application_held" &&
+                (reason !== "reversal_reconciled" || (spec && signedReconciledAcceptance(root, lines, spec, latest))))
+              applicationHolds.set(scope, reason);
+            else unresolved.add(scope);
+          } else if (latest?.kind === "accept" && latest.data.accepts === s.deploy && latest.data.end === "started") {
+            const target = specs.find(t => t.name === s.target && yesTo(t).setup === latest.data.target_sha256);
+            const pins = target && interruptedReversal(root, lines, target, s.environment);
+            if (pins && pins.deployment === s.deploy && pins.acceptance === latest.id && s.commit &&
+                latest.commit === s.commit && ownerHere(ctx, c) && !unresolved.has(scope))
+              interruptions.set(scope, pins);
+            else unresolved.add(scope);
+          }
+        }
         if (s.rehearsal && s.state === "held" && s.commit && read.get(root)?.complete) {
           const target = specs.find(t => t.name === s.target && t.provider === "rehearsal" && t.database?.provider === "rehearsal");
           const move = completed(lines, s.deploy);
           const pending = target && pendingReversal(linesFor(lines, target), s.target, s.environment);
+          let pointerMatches = false;
           if (target && (move?.kind === "rollback" || move?.kind === "deploy") && move.data.provider === "rehearsal" && move.data.rehearsal === true &&
               SHIP_ID.test(s.deploy) && atSetup(lines, target, s)) {
             try {
@@ -1595,6 +1664,7 @@ export function mount(ctx: RouteCtx): void {
               const originalId = move.data.rolled_back_deploy;
               const original = typeof originalId === "string" ? completed(lines, originalId) : null;
               if (isDeepStrictEqual(site, { commit: s.commit, id: s.deploy })) {
+                pointerMatches = true;
                 const migration = move.kind === "deploy" ? move : original;
                 const binding = databaseLine(lines, s.target, s.environment);
                 const eligible = !target.database?.drain && migration && binding && binding.data.end !== "started" &&
@@ -1607,19 +1677,33 @@ export function mount(ctx: RouteCtx): void {
                     !lines.some(l => l.kind === "migration_review" && l.data.expected_deploy === s.deploy))
                   reversals.set(scope, pending);
                 else if (eligible && review && !unresolved.has(scope)) reviewIds.set(scope, review.id);
-                else if (original && !unresolved.has(scope) && heldMigrationDecision(root, move, original) === "before_write")
+                else if (original && !interruptions.has(scope) && !applicationHolds.has(scope) &&
+                    !unresolved.has(scope) && heldMigrationDecision(root, move, original) === "before_write")
                   beforeWrite.add(scope);
               }
             } catch { /* A missing or changed local pointer cannot identify the original review. */ }
           }
           if (move && reviews.has(move) && !reviewIds.has(scope)) unresolved.add(scope);
+          if (interruptions.has(scope) && !pointerMatches) unresolved.add(scope);
         }
         const current = gitopsHistory.filter(l => l.id === s.deploy && l.target === s.target && l.environment === s.environment);
         const actual = current.length === 1 ? current[0] : undefined;
         const isGitOps = current.length > 0 || gitopsTargets.includes(s.target);
-        if (!isGitOps || s.rehearsal || !s.commit) return s;
+        if (!isGitOps || s.rehearsal || !s.commit)
+          return interruptions.has(scope) ? { ...s, healthy: false, url: null, verified: false } : s;
         const target = gitopsSpecs.find(t => t.name === s.target);
-        if (actual && target && atSetup(lines, target, s) && gitopsRecords.current(s)) {
+        const interrupted = interruptions.get(scope);
+        if (interrupted) {
+          // The unfinished acceptance deliberately fails current(). Corroborate
+          // the prior held move only for review. Never observe or authorize it.
+          const index = lines.findIndex(l => l.id === interrupted.acceptance), start = lines[index];
+          if (index > 0 && start && source && start.data.gitops_source_sha256 === source &&
+              actual && target && gitopsRecords.matches(start) && gitopsRecords.matches(actual) &&
+              atSetup(lines, target, s) && gitopsReadback(lines.slice(0, index), source).current(s))
+            return { ...s, healthy: false, url: null, verified: false };
+          unresolved.add(scope);
+        }
+        if (!interrupted && actual && target && atSetup(lines, target, s) && gitopsRecords.current(s)) {
           if (s.state === "held" && read.get(recordDir(key))?.complete) {
             const pending = pendingReversal(linesFor(lines, target), s.target, s.environment);
             const pendingDecision = pending?.acceptance ? completed(lines, pending.acceptance) : undefined;
@@ -1638,14 +1722,15 @@ export function mount(ctx: RouteCtx): void {
           if (observation) observed.set(s.deploy, observation);
           if (s.state === "held" || (s.state === "live" && observation)) return s;
         }
-        unknownSource.add(placeKey(s.target, s.environment));
+        if (applicationHolds.delete(scope)) unresolved.add(scope);
+        unknownSource.add(scope);
         return { ...s, state: "unknown" as const, commit: null, healthy: false, url: null, verified: false };
       });
       const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir), gitops: gitopsTargets })
         .map(d => ({ ...d, actions: d.actions.filter(a => {
           const environment = a.body?.["environment"] as Environment;
           const scope = placeKey(d.target, environment);
-          return !unknownSource.has(scope) && !unresolved.has(scope) && !reversals.has(scope) && !reviewIds.has(scope);
+          return !unknownSource.has(scope) && !unresolved.has(scope) && !reversals.has(scope) && !interruptions.has(scope) && !reviewIds.has(scope);
         }) }));
       // a repository with no code host is known by a hash, so a person is told the name of its folder
       const publicOrigin = key.startsWith("github.com/") && publicShipOrigin(dir, key.slice("github.com/".length));
@@ -1674,14 +1759,21 @@ export function mount(ctx: RouteCtx): void {
           ? `${scope.host}/${scope.repo}` : undefined;
         return { ...l, data, ...(gitops ? { gitops } : {}), ...(incident_repo ? { incident_repo } : {}), who: whoOf(l), took_s: tookOf(lines, l) };
       });
-      const matrix = matrixOf(lines, here, door, envsOf).map(m => ({ ...m, cells: m.cells.map(cell =>
-        unknownSource.has(placeKey(m.target, cell.environment)) ? { ...cell, state: "unknown" as const, commit: null,
-          healthy: false, url: null, taken_off: null, acts: [], say: "Check the GitOps checkout, applied configuration and serving image. Live requires a fresh signed controller report." } : cell) }));
+      const matrix = matrixOf(lines, here, door, envsOf).map(m => ({ ...m, cells: m.cells.map(cell => {
+        const scope = placeKey(m.target, cell.environment);
+        if (unknownSource.has(scope)) return { ...cell, state: "unknown" as const, commit: null,
+          healthy: false, url: null, taken_off: null, acts: [], say: "Check the GitOps checkout, applied configuration and serving image. Live requires a fresh signed controller report." };
+        return interruptions.has(scope) && !unresolved.has(scope) ? { ...cell, state: "held" as const, healthy: false,
+          url: null, acts: [], say: "Acceptance was interrupted. Review the signed migration records before any further decision." } : cell;
+      }) }));
       return { repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}),
-        environments: here.map(s => ({ ...s, ...(reversals.has(placeKey(s.target, s.environment))
+        environments: here.map(s => ({ ...s, ...(interruptions.has(placeKey(s.target, s.environment)) && !unresolved.has(placeKey(s.target, s.environment))
+          ? { interrupted_reversal: interruptions.get(placeKey(s.target, s.environment)) }
+          : reversals.has(placeKey(s.target, s.environment))
           ? { pending_reversal: reversals.get(placeKey(s.target, s.environment)) }
           : unresolved.has(placeKey(s.target, s.environment)) ? { reversal_unconfirmed: true }
           : reviewIds.has(placeKey(s.target, s.environment)) ? { reversal_review_id: reviewIds.get(placeKey(s.target, s.environment)) } : {}),
+          ...(applicationHolds.has(placeKey(s.target, s.environment)) ? { application_hold: applicationHolds.get(placeKey(s.target, s.environment)) } : {}),
           ...(beforeWrite.has(placeKey(s.target, s.environment)) ? { reversal_blocked_before_write: true } : {}), ...(gitopsTargets.includes(s.target) ||
           gitopsHistory.some(l => l.id === s.deploy) ? { gitops: true,
             controller_required: gitopsSpecs.some(t => t.name === s.target && !!t.gitops?.controller_signer),

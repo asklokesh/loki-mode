@@ -2045,12 +2045,12 @@ preview and reopen it for the current revision. Promotion has its own checks.
 
 #### Reconcile an uncertain SQLite reversal
 
-The built-in recovery path covers **one SQLite rehearsal migration** when a
+The SQLite snapshot review covers **one SQLite rehearsal migration** when a
 direct rollback or an automatic reversal lost its reply. It requires a deployment that recorded
 the database identity and pre-migration fingerprint, the original snapshot
 and a matching database state. Older records without that proof and drain
-operations stay held. This command cannot clear a PostgreSQL or GitOps hold
-with the built-in adapters. It provides no evidence about a controller.
+operations stay held. The SQLite snapshot comparison requires the local SQLite
+rehearsal provider. It provides no evidence about a controller.
 The witness requires a regular local SQLite file in rollback journal mode.
 It checks the file header in a separate process using the existing system
 `head` at `/usr/bin/head` or `/bin/head`. Missing readers and unsupported
@@ -2079,7 +2079,7 @@ both the environment's current `deploy` and
 accepted live deployment in `data.rolled_back.automatic_previous_deploy`.
 Loki checks the original signed records from before and after the migration
 and the restored application revision. Omit `--migration-deploy` and
-`--acceptance` with `--automatic`.
+`--acceptance` for this snapshot comparison.
 
 ```bash
 loki deploy reconcile-data --target web --environment staging \
@@ -2123,14 +2123,37 @@ and a reason. Changed evidence or reviewer authority keeps the hold in place.
 Exit 1 means the review could not be confirmed. Exit 2 means the arguments
 were invalid. Neither status permits retrying the reversal.
 
-**Delayed reversals** use a separate evidence format. When a reversal was
-attempted during acceptance, the command requires a third distinct ID via
-`--acceptance "$ACCEPTANCE_ID"`. The signed held `accept` record's `id` must
-match that value and its `data.accepts` must match the held rollback. The
-migration must be the single ID in `data.data_back.tried` missing from
-`data.data_back.ids`. A start record alone cannot qualify. The simulated
-adapter fixture uses this format. Supplying an acceptance ID cannot make a
-built-in GitOps target eligible for SQLite review.
+**Interrupted acceptance.** If acceptance stopped before its finish record,
+run `loki deploy history --target web` in the original checkout. When history
+can verify every signed migration result in the original order, it prints
+an exact command for the authorized reviewer. The three distinct IDs pin
+the held rollback, last completed migration step and original acceptance.
+
+```bash
+loki deploy reconcile-data --target web --environment staging \
+  --expected-deploy "$MOVE_ID" --migration-deploy "$MIGRATION_ID" \
+  --acceptance "$ACCEPTANCE_ID" --by Dana --reason "Reviewed the signed migration results"
+```
+
+This works for a GitOps rollback with pending migrations or a guarded
+pending reversal when the original signed receipts and configured scope
+match. If a guarded rehearsal deployment was itself the only migration
+and the reversal ran during a separate acceptance, use the exact command
+shown in history with `--automatic --acceptance "$ACCEPTANCE_ID"`. Use the
+held deployment for `--expected-deploy` and omit `--migration-deploy`.
+The command reads past adapter outcomes and records the hold under
+the original acceptance ID. It runs no SQL, health probe or controller
+call. `loki deploy history --target web --json` includes the
+`migration_effect` rows and the held acceptance. Missing or conflicting
+steps leave the result unconfirmed. Check the current database,
+application and applicable controller separately before a fresh acceptance.
+
+**A delayed reversal with a recorded failure.** The SQLite review uses the
+third distinct ID via `--acceptance "$ACCEPTANCE_ID"`. The signed held
+`accept` must link to the held rollback through `data.accepts`. The migration
+must be the single ID in `data.data_back.tried` missing from
+`data.data_back.ids`. This older evidence path requires the matching local
+database preimage and provider support.
 
 #### Signed Kubernetes images
 

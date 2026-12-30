@@ -26,10 +26,11 @@ export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as 
  *  program: one change across several repositories moved in its order, or taken back in reverse (ship/program_deploy.ts); it holds no commit of its own.
  *  alone: a kind of change was allowed to merge without a reviewer, or that was taken back (ship/merge_policy.ts); it moved nothing.
  *  journey: a named person confirmed, changed or removed a journey of the product (ship/journeys.ts); it moved nothing.
+ *  migration_effect: one signed reversal result under the original application acceptance.
  *  migration_review: a signed observation of an interrupted data reversal. It never changes application state.
  *  deliver: delivery was turned on, off or paused, or one of its acts on the code host was recorded (ship/merge_policy.ts). */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller" | "migration_review";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller", "migration_review"];
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller" | "migration_review" | "migration_effect";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller", "migration_review", "migration_effect"];
 
 /** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
 export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
@@ -349,12 +350,12 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
 export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: readonly L[]): L[] => {
   const newest = new Map<string, L>();
   for (const l of lines) {
-    if (l.kind === "program_check" || l.kind === "controller") continue;
+    if (l.kind === "program_check" || l.kind === "controller" || l.kind === "migration_effect") continue;
     const over = newest.get(l.id);
     if (l.trusted !== false && (l.data["end"] !== "started" || !over || over.data["end"] === "started")) newest.set(l.id, l);
   }
   // Observations and delivery decisions never move an environment.
-  return lines.filter((l) => l.kind !== "program_check" && l.kind !== "controller" && l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
+  return lines.filter((l) => l.kind !== "program_check" && l.kind !== "controller" && l.kind !== "migration_effect" && l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
 };
 export const configurationOid = (v: unknown): v is string =>
   typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
@@ -584,29 +585,58 @@ function signedDecision(root: string, line: ReadLine, original: ReadLine) {
   } catch { return null; }
 }
 
+function reversalData(value: unknown): value is Obj {
+  if (!isObj(value) || typeof value.ok !== "boolean" ||
+      (value.blocked_before_write !== undefined && value.blocked_before_write !== true) ||
+      (value.write_unconfirmed !== undefined && value.write_unconfirmed !== true)) return false;
+  if ((value.ok || value.blocked_before_write) && value.write_unconfirmed !== undefined) return false;
+  if ((value.ok || value.blocked_before_write) && value.failed_migration_deploy !== undefined) return false;
+  return !value.ok || (value.blocked_before_write === undefined && value.waits === undefined);
+}
+
+function acceptanceReversal(data: unknown) {
+  if (!reversalData(data) || !Array.isArray(data.ids) || !Array.isArray(data.tried) ||
+      !data.tried.every(id => typeof id === "string" && SHIP_ID.test(id)) ||
+      new Set(data.tried).size !== data.tried.length ||
+      !isDeepStrictEqual(data.tried.slice(0, data.ids.length), data.ids)) return null;
+  return { data, ids: data.ids, tried: data.tried };
+}
+
 /** Identify a signed hold without treating it as an accepted decision or
  * as proof that the database did or did not change. */
-export function heldMigrationDecision(root: string, line: ReadLine, original: ReadLine): "unconfirmed" | "before_write" | null {
+export function heldMigrationDecision(root: string, line: ReadLine, original: ReadLine,
+    pending?: readonly string[]): "unconfirmed" | "before_write" | "application_held" | null {
   const evidence = signedDecision(root, line, original);
   if (!evidence || evidence.d.end !== "held" || evidence.now.state !== "held" ||
       evidence.s.asked_by !== line.by || !moveStatement(root, original)) return null;
   const { d, s, now } = evidence;
   if (line.kind === "accept") {
-    const data = d.data_back;
-    if (s.exit_code !== 1 || now.commit !== line.commit || !isObj(data) || data.ok !== false ||
-        !isDeepStrictEqual(s.data_back, data) || s.operator_reported_configuration !== d.operator_reported_configuration ||
-        !Array.isArray(data.ids) || !Array.isArray(data.tried) ||
-        !data.tried.every(id => typeof id === "string" && SHIP_ID.test(id)) ||
-        new Set(data.tried).size !== data.tried.length ||
-        !isDeepStrictEqual(data.tried.slice(0, data.ids.length), data.ids)) return null;
-    if (data.blocked_before_write === true) return data.tried.length === data.ids.length ? "before_write" : null;
-    return data.tried.length === data.ids.length + 1 ? "unconfirmed" : null;
+    const reversal = acceptanceReversal(d.data_back);
+    if (s.exit_code !== 1 || now.commit !== line.commit || !reversal ||
+        !isDeepStrictEqual(s.data_back, d.data_back) || s.operator_reported_configuration !== d.operator_reported_configuration) return null;
+    const { data, ids, tried } = reversal;
+    if (d.application_hold !== undefined || s.application_hold !== undefined) {
+      const recovery = d.reconciliation;
+      const recognized = d.application_hold === "reversal_reconciled"
+        ? isObj(recovery) && typeof recovery.by === "string" && !!recovery.by.trim() &&
+          typeof recovery.reason === "string" && !!recovery.reason.trim() &&
+          typeof recovery.effects_sha256 === "string" && /^[0-9a-f]{64}$/.test(recovery.effects_sha256) &&
+          recovery.migration_deploy === ids.at(-1)
+        : recovery === undefined && (d.application_hold === "authority_changed" || d.application_hold === "application_unhealthy");
+      return recognized && isDeepStrictEqual(s.reconciliation, recovery) &&
+        s.application_hold === d.application_hold && data.ok === true &&
+        ids.length > 0 && isDeepStrictEqual(ids, tried) && isDeepStrictEqual(ids, pending)
+        ? "application_held" : null;
+    }
+    if (data.ok !== false) return null;
+    if (data.blocked_before_write === true) return tried.length === ids.length ? "before_write" : null;
+    return tried.length === ids.length + 1 ? "unconfirmed" : null;
   }
   const back = s.rollback, summary = d.rolled_back;
   if (!isObj(back) || !isObj(summary) || s.exit_code !== 0 || s.rollback_exit !== 1 ||
       !isObj(back.code) || back.code.ok !== true || back.code.unseen || back.code.unsure ||
       back.ok !== false || back.commit !== now.commit || summary.to !== now.commit ||
-      summary.unseen || summary.ok !== false || !isObj(back.data) || back.data.ok !== false ||
+      summary.unseen || summary.ok !== false || !reversalData(back.data) || back.data.ok !== false ||
       !isDeepStrictEqual(back.data, summary.data)) return null;
   return back.data.blocked_before_write === true ? "before_write" : "unconfirmed";
 }
@@ -618,15 +648,23 @@ export function decisionStatement(root: string, line: ReadLine, original: ReadLi
     const proof = signedDecision(root, line, original);
     if (!proof) return false;
     const { d, s, now } = proof;
-    if (line.kind === "accept") return s.accepted_by === line.by && s.exit_code === 0 && d.end === "accepted" &&
-      s.operator_reported_configuration === d.operator_reported_configuration && now.state === "live" &&
-      (d.image_receipt_sha256 === undefined || (d.image_receipt_sha256 === original.data.image_receipt_sha256 &&
-        s.receipt_sha256 === d.image_receipt_sha256 && now.image_digest === nowOf(original)?.image_digest)) &&
-      now.commit === line.commit && isDeepStrictEqual(s.data_back, d.data_back);
-    const back = s.rollback as { ok?: boolean; commit?: string; code?: Record<string, unknown> } | undefined;
-    const reported = d.rolled_back as { ok?: boolean; to?: string; unseen?: boolean } | undefined;
+    if (line.kind === "accept") {
+      const reversal = acceptanceReversal(d.data_back);
+      return (d.data_back === undefined || (!!reversal && reversal.data.ok === true &&
+        reversal.ids.length > 0 && isDeepStrictEqual(reversal.ids, reversal.tried))) &&
+        s.application_hold === undefined && d.application_hold === undefined &&
+        s.accepted_by === line.by && s.exit_code === 0 && d.end === "accepted" &&
+        s.operator_reported_configuration === d.operator_reported_configuration && now.state === "live" &&
+        (d.image_receipt_sha256 === undefined || (d.image_receipt_sha256 === original.data.image_receipt_sha256 &&
+          s.receipt_sha256 === d.image_receipt_sha256 && now.image_digest === nowOf(original)?.image_digest)) &&
+        now.commit === line.commit && isDeepStrictEqual(s.data_back, d.data_back);
+    }
+    const back = s.rollback as { ok?: boolean; commit?: string; code?: Record<string, unknown>; data?: unknown } | undefined;
+    const reported = d.rolled_back as { ok?: boolean; to?: string; unseen?: boolean; data?: unknown } | undefined;
     if (s.asked_by !== line.by || s.exit_code !== 0 || back?.code?.ok !== true ||
         back.commit !== now.commit || reported?.to !== now.commit || back.ok !== reported.ok ||
+        !isDeepStrictEqual(back.data, reported.data) || (back.data !== undefined &&
+          (!reversalData(back.data) || (back.ok === true && back.data.ok !== true))) ||
         (d.image_receipt_sha256 !== undefined && back.code.image_digest !== now.image_digest) ||
         back.code.configuration_commit !== d.configuration_commit || back.code.configuration_attempt !== d.configuration_attempt) return false;
     return d.end === "rolled back"
