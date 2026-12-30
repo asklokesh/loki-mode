@@ -94,7 +94,14 @@ function Accept({ p, repos, title, fixedRepo, send, onClose, onDone }: { p: Prop
 function Outcome({ p }: { p: Proposal }): ReactNode {
   return (
     <>
-      {p.state === "accepted" && p.work ? <div>{p.work_run ? <a className="lk-link" href={href.work(p.work_run)}>See the work</a> : <a className="lk-link" href="#work">Queued, not started yet. See Work</a>}</div> : null}
+      {p.feedback ? <div className="lk-field" style={{ overflowWrap: "anywhere" }}>
+        <div>Team {p.feedback.team} · Release <code>{p.feedback.release}</code></div>
+        <div>Incident <code>{p.feedback.incident}</code></div>
+        {p.feedback.first_decision ? <div>First decision {p.feedback.first_decision.state} {p.feedback.first_decision.at ? <Time at={p.feedback.first_decision.at} /> : null}</div> : null}
+        {p.state === "proposed" && p.feedback.last_unstarted ? <div>The last approved task did not start. Review the example again.</div> : null}
+        {p.work ? <div>Task <code>{p.work}</code> {p.work_source && p.work_run ?
+          <a className="lk-link" href={href.run(p.work_source, p.work_run)}>Inspect the regression run</a> : "No linked run recorded yet."}</div> : null}
+      </div> : p.state === "accepted" && p.work ? <div>{p.work_run ? <a className="lk-link" href={href.work(p.work_run)}>See the work</a> : <a className="lk-link" href="#work">Queued, not started yet. See Work</a>}</div> : null}
       {p.end ? <div style={{ overflowWrap: "anywhere" }}>{p.end}</div> : null}
     </>
   );
@@ -154,7 +161,7 @@ export function Proposals() {
   };
   const rows = [...data.proposals].sort((a, b) => Number(!!b.incident) - Number(!!a.incident));
   const repair = accepting?.choice;
-  const fixedRepo = typeof repair?.body.repo === "string" ? repair.body.repo : undefined;
+  const fixedRepo = accepting?.p.feedback ? accepting.p.repo ?? undefined : typeof repair?.body.repo === "string" ? repair.body.repo : undefined;
   // a refused start (a repair that exists) may have moved the card: read it again
   const closeAccept = (): void => { setAccepting(null); if (repair) load(); };
   return (

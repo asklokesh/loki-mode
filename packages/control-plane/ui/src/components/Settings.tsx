@@ -555,17 +555,32 @@ interface TeamImpact {
   spent: number | null;
   reached: boolean | null;
   aged: { runs: number; logs: number } | null;
+  expiring: number | null;
+  protected: number | null;
+  expiring_logs: number | null;
+  protected_logs: number | null;
+  hold_status: "missing" | "unverified" | "matched" | "scope_unavailable";
+  hold_as_of?: string;
+  hold_expires_at?: string;
+  preview_sha256?: string | null;
 }
 
 export function TeamPreview({ impact }: { impact: TeamImpact }) {
   return <div role="status">
     <p>{impact.org} / {impact.team} ({impact.repos.join(", ") || "No repositories"})</p>
-    <p>Proposed monthly cap ${impact.usd} and retention {impact.days} days.</p>
-    <p>{impact.spent === null ? "Spending unavailable (incomplete attribution, pricing or dates)" :
+    <p>Preview only. Proposed monthly cap ${impact.usd} and retention {impact.days} days.</p>
+    <p>{impact.spent === null || impact.reached === null ? "Spending unavailable (incomplete attribution, pricing or dates)" :
       `Spent $${impact.spent} this month. Proposed cap ${impact.reached ? "reached" : "not reached"}.`}</p>
     <p>{impact.aged ? `${impact.aged.runs} finished run(s) and ${impact.aged.logs} log(s) older than the limit.` :
       "Age counts unavailable (incomplete attribution or dates)."}</p>
-    <p>Expiry and protected evidence counts unavailable because evidence hold data is missing.</p>
+    {impact.hold_status === "matched" && impact.expiring !== null && impact.protected !== null ? <>
+      <p>Operator inventory as of {impact.hold_as_of}. Valid until {impact.hold_expires_at}.</p>
+      <p>After holds, {impact.expiring} run(s) and {impact.expiring_logs ?? "unknown"} log(s) meet the proposed expiry rule.</p>
+      <p>The supplied holds cover {impact.protected} run(s) and {impact.protected_logs ?? "unknown"} log(s).</p>
+      {impact.expiring_logs === null && <p>Log expiry unavailable because a retained log has no last event time.</p>}
+    </> : <p>Expiry and protected evidence counts unavailable. {impact.hold_status === "unverified"
+      ? "The operator inventory is stale, incomplete or differs from the current scope."
+      : impact.hold_status === "scope_unavailable" ? "Check repository attribution and dates." : "Evidence hold data is missing."}</p>}
   </div>;
 }
 
@@ -597,8 +612,38 @@ function TeamPolicyForm() {
 
 function TeamResult({ query }: { query: string }) {
   const result = useRead(() => get<{ preview: TeamImpact }>(`/v1/teams/pools?preview=1&${query}`), [query]);
+  const [owner, setOwner] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  if (message) return <p role="status">{message}</p>;
   if (result.err || (result.data && !result.data.preview)) return <p>Preview unavailable.</p>;
-  return result.data ? <TeamPreview impact={result.data.preview} /> : <p>Loading preview...</p>;
+  if (!result.data) return <p>Loading preview...</p>;
+  const impact = result.data.preview;
+  const apply = async () => {
+    if (busy || !impact.preview_sha256 || !owner.trim()) return;
+    setBusy(true);
+    try {
+      await sendJson("PUT", "/v1/teams/pools", { team: impact.team, owner: owner.trim(), usd: impact.usd,
+        days: impact.days, apply_retention: true, preview_sha256: impact.preview_sha256 });
+      setMessage("The reviewed team budget and retention action were applied. Preview again for a new inventory.");
+    } catch {
+      setMessage("The action could not be confirmed. Check the team budget and audit history before previewing again.");
+    } finally {
+      setConfirm(false);
+      setBusy(false);
+    }
+  };
+  return <>
+    <TeamPreview impact={impact} />
+    {impact.preview_sha256 ? <>
+      <label>Budget owner <input value={owner} onChange={e => setOwner(e.target.value)} /></label>
+      <button type="button" disabled={busy || !owner.trim()} onClick={() => setConfirm(true)}>Review application</button>
+      {confirm && <ConfirmDialog title={`Apply policy to ${impact.team}?`} typeName={impact.team}
+        say={`Set a monthly cap of $${impact.usd} for ${owner.trim()} and remove ${impact.expiring} expired run(s) and ${impact.expiring_logs} log(s) from this Hub. The action runs once. Future retention requires another review.`}
+        verb="Apply budget and retention" busy={busy} onClose={() => setConfirm(false)} onConfirm={() => void apply()} />}
+    </> : <p>Application unavailable. Check spending, current-month evidence, the hold inventory and organisation-wide retention.</p>}
+  </>;
 }
 
 /** The pages a viewer sees: the admin pages only with tenancy on and for an admin; Connections for an admin and for the owner, who on a Hub with no organisations is

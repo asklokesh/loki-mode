@@ -155,7 +155,7 @@ type ReadyRow = { source_id: string; run_id: string; receipt_sha256: string; pr_
 // A fair decision closes earlier disputes on this item and receipt only. Link the
 // newer seal by sequence so the evidence cannot drift with the receipt download.
 function dispute(r: DecisionRow, v: RunView, resolution?: number) {
-  if (r.decision !== "not_fair") return {};
+  if (r.decision !== "not_fair") return { dispute: undefined };
   const stale = r.receipt_sha256 !== v.receipt;
   const evidence = stale && v.receipt && v.sealSeq !== undefined && v.sealSeq > 0
     ? { receipt_sha256: v.receipt, href: `/v1/runs/${v.source}/${v.run}/events?after=${v.sealSeq - 1}&limit=1` } : null;
@@ -174,9 +174,19 @@ function decisionsOf(sql: Database, v: RunView) {
 }
 /** The latest decision per holding item on the current receipt, and whether every holding item is decided fair. No items never reads as all fair. */
 export function itemState(sql: Database, v: RunView) {
-  const latest = new Map<string, DecisionRow>();
-  if (v.receipt) for (const r of sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? order by id asc").all(v.source, v.run, v.receipt) as DecisionRow[]) latest.set(r.item_id, r);
-  const items = v.items.map((i) => { const r = latest.get(i.id); return { ...i, decision: (r?.decision ?? null) as Decision | null, decided_by: r?.actor ?? null, decided_at: r?.created_at ?? null, note: r?.note ?? null, ...(r && dispute(r, v)) }; });
+  const latest = new Map<string, DecisionRow>(), disputed = new Map<string, DecisionRow>(), resolved = new Map<string, number>();
+  if (v.receipt) for (const r of sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? order by id asc").all(v.source, v.run, v.receipt) as DecisionRow[]) {
+    latest.set(r.item_id, r);
+    if (r.decision === "not_fair") {
+      disputed.set(r.item_id, r);
+      resolved.delete(r.item_id);
+    } else if (r.decision === "fair" && disputed.has(r.item_id) && !resolved.has(r.item_id)) resolved.set(r.item_id, r.id);
+  }
+  const items = v.items.map((i) => {
+    const r = latest.get(i.id), prior = disputed.get(i.id);
+    return { ...i, decision: (r?.decision ?? null) as Decision | null, decided_by: r?.actor ?? null, decided_at: r?.created_at ?? null, note: r?.note ?? null,
+      ...(prior ? dispute(prior, v, resolved.get(i.id)) : { dispute: undefined }) };
+  });
   return { items, all_fair: v.receipt !== null && items.length > 0 && items.every((i) => i.decision === "fair") };
 }
 
@@ -282,7 +292,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     try { const b = JSON.parse(text || "{}") as unknown; return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : c.json({ error: "body must be a JSON object", code: "invalid_body" }, 400); } catch { return c.json({ error: "invalid JSON", code: "invalid_json" }, 400); }
   };
 
-  app.get("/v1/runs/:source/:run/decisions", (c) => {
+  app.get("/v1/runs/:source/:run/decisions", (c) => sql.transaction(() => {
     const k = ids(c);
     if (!k) return c.json({ error: "invalid run id", code: "invalid_run_id" }, 400);
     const refused = scopedRefusal(c, k.source, k.run, "runs:read"); if (refused) return refused;
@@ -296,7 +306,7 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
       pr_url: v.prUrl, items: st.items, all_fair: st.all_fair, decisions: decisionsOf(sql, v),
       ready: ready ? { by: ready.actor, at: ready.created_at, pr_url: ready.pr_url, head_sha: ready.head_sha, comment_posted: ready.comment_posted === 1, status_set: ready.status_set === 1 } : null,
     });
-  });
+  }).deferred());
 
   app.post("/v1/runs/:source/:run/decisions", async (c) => {
     const k = ids(c);
@@ -305,43 +315,54 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const w = writeRefusal(c); if (w) { audit(db, { kind: "run.decision", target, result: "refused", detail: "write guard" }); return w; }
     if (!k) return done(400, "refused", { error: "invalid run id", code: "invalid_run_id" });
     const refused = scopedRefusal(c, k.source, k.run, "runs:write"); if (refused) { audit(db, { kind: "run.decision", target, result: "refused", detail: `scoped ${refused.status}` }); return refused; }
-    const no = actRefusal(db, "approve", target); if (no) return c.json(no.body, no.status);
     const b = await readBody(c); if (b instanceof Response) return b;
-    if (busy.has(target)) return done(409, "refused", { error: "This run is being marked ready. Refresh before deciding again.", code: "busy" });
-    const decision = b.decision, rawItem = b.item, rawNote = b.note;
-    if (typeof decision !== "string" || !(DECISIONS as readonly string[]).includes(decision)) return done(400, "refused", { error: `decision must be one of ${DECISIONS.join(", ")}`, code: "invalid_decision" });
-    if (typeof rawItem !== "string" || clean(rawItem, MAX_ITEM + 1).length === 0 || rawItem.length > MAX_ITEM * 4) return done(400, "refused", { error: `item must be a non-empty string of at most ${MAX_ITEM} characters`, code: "invalid_item" });
-    if (rawNote !== undefined && rawNote !== null && typeof rawNote !== "string") return done(400, "refused", { error: "note must be a string", code: "invalid_note" });
-    const want = clean(rawItem, MAX_ITEM), note = typeof rawNote === "string" && clean(rawNote, MAX_NOTE) ? clean(rawNote, MAX_NOTE) : null;
-    const v = runView(db, k.source, k.run);
-    if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
-    if (!v.ended) return done(409, "refused", { error: "the run has not finished", code: "run_not_finished" });
-    if (v.label !== DISPLAY_READY) return done(409, "refused", { error: `only a run labelled ${DISPLAY_READY} takes decisions; this one reads ${v.label?.replace(/_/g, " ") ?? "no label"}`, code: "not_ready_for_review", display_label: v.label });
-    if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt", code: "no_receipt" });
-    if (b.receipt_sha256 !== undefined && b.receipt_sha256 !== v.receipt) return done(409, "refused", { error: "the receipt changed", code: "receipt_changed" });
-    const held = decision === "fair" ? runHold(db, k.source, k.run) : null;
-    if (held) return done(409, "refused", { error: held, code: "held_by_station" });
-    const r = resolveItem(v.items, want);
-    if ("error" in r) return done(r.error === "item_ambiguous" ? 409 : 422, "refused", { error: r.error === "item_ambiguous" ? "more than one holding item matches; send its id" : "no item that holds this run's label matches", code: r.error, ...(r.candidates ? { candidates: r.candidates } : {}), items: v.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file })) });
-    const caller = currentActor(), named = !caller || caller.kind === "owner" ? stopOrderOf(b) : null; // #956: the entry from chat holds the owner's token and names the person who said yes
-    const who = named ? `${named.by} (${named.from})` : actorLabel(), at = now().toISOString(), it = r.item;
-    // Idempotent: the same person sending the same decision and note on the same receipt again changes nothing and is answered as before.
-    const last = sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(k.source, k.run, v.receipt, it.id) as DecisionRow | null;
-    // A delayed duplicate must not undo a later acceptance or offer another retry.
-    const replay = decision === "not_fair" && last?.decision === "fair" && sql.query(
-      "select 1 from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? and decision = 'not_fair' and actor = ? and note is ? limit 1"
-    ).get(k.source, k.run, v.receipt, it.id, who, note);
-    let row: DecisionRow, existing = false;
-    if (last && (replay || (last.decision === decision && last.actor === who && (last.note ?? null) === note))) { row = last; existing = true; }
-    else {
-      row = sql.query("insert into run_decisions (source_id, run_id, receipt_sha256, item_id, item_kind, item_file, item_raw, decision, note, actor, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning *")
-        .get(k.source, k.run, v.receipt, it.id, it.kind.slice(0, 200), it.file, it.raw.slice(0, 4000), decision, note, who, at) as DecisionRow;
-    }
-    const st = itemState(sql, v);
-    const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256, ...dispute(row, v) }, all_fair: st.all_fair };
-    const noSendBack = row.decision === "not_fair" ? noNewStart(db, k.source, k.run) : null;
-    if (row.decision === "not_fair") Object.assign(body, noSendBack ? { no_send_back: `${noSendBack}.` } : { retry: retryPayload(k.source, k.run, it, note) });
-    return done(200, existing ? "unchanged" : "ok", body, `${decision} item ${it.id} (${it.kind.slice(0, 80)}) receipt ${v.receipt.slice(0, 12)}`);
+    // A different Hub can receive the next seal or a decision while the body
+    // is arriving. Check scope, current receipt, history and insert together.
+    return sql.transaction(() => {
+      const denied = scopedRefusal(c, k.source, k.run, "runs:write");
+      if (denied) return denied;
+      const no = actRefusal(db, "approve", target); if (no) return c.json(no.body, no.status);
+      if (busy.has(target)) return done(409, "refused", { error: "This run is being marked ready. Refresh before deciding again.", code: "busy" });
+      const decision = b.decision, rawItem = b.item, rawNote = b.note;
+      if (typeof decision !== "string" || !(DECISIONS as readonly string[]).includes(decision)) return done(400, "refused", { error: `decision must be one of ${DECISIONS.join(", ")}`, code: "invalid_decision" });
+      if (typeof rawItem !== "string" || clean(rawItem, MAX_ITEM + 1).length === 0 || rawItem.length > MAX_ITEM * 4) return done(400, "refused", { error: `item must be a non-empty string of at most ${MAX_ITEM} characters`, code: "invalid_item" });
+      if (rawNote !== undefined && rawNote !== null && typeof rawNote !== "string") return done(400, "refused", { error: "note must be a string", code: "invalid_note" });
+      const want = clean(rawItem, MAX_ITEM), note = typeof rawNote === "string" && clean(rawNote, MAX_NOTE) ? clean(rawNote, MAX_NOTE) : null;
+      const v = runView(db, k.source, k.run);
+      if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
+      if (!v.ended) return done(409, "refused", { error: "the run has not finished", code: "run_not_finished" });
+      if (v.label !== DISPLAY_READY) return done(409, "refused", { error: `only a run labelled ${DISPLAY_READY} takes decisions; this one reads ${v.label?.replace(/_/g, " ") ?? "no label"}`, code: "not_ready_for_review", display_label: v.label });
+      if (!v.receipt) return done(409, "refused", { error: "the run has no sealed receipt", code: "no_receipt" });
+      if (b.receipt_sha256 !== undefined && b.receipt_sha256 !== v.receipt) return done(409, "refused", { error: "the receipt changed", code: "receipt_changed" });
+      const held = decision === "fair" ? runHold(db, k.source, k.run) : null;
+      if (held) return done(409, "refused", { error: held, code: "held_by_station" });
+      const r = resolveItem(v.items, want);
+      if ("error" in r) return done(r.error === "item_ambiguous" ? 409 : 422, "refused", { error: r.error === "item_ambiguous" ? "more than one holding item matches; send its id" : "no item that holds this run's label matches", code: r.error, ...(r.candidates ? { candidates: r.candidates } : {}), items: v.items.map((i) => ({ id: i.id, kind: i.kind, file: i.file })) });
+      const caller = currentActor(), named = !caller || caller.kind === "owner" ? stopOrderOf(b) : null; // #956: the entry from chat holds the owner's token and names the person who said yes
+      const who = named ? `${named.by} (${named.from})` : actorLabel(), at = now().toISOString(), it = r.item;
+      // An unpinned replay must never migrate an earlier decision to a new seal.
+      if (b.receipt_sha256 === undefined && sql.query(
+        "select 1 from run_decisions where source_id = ? and run_id = ? and item_id = ? and receipt_sha256 <> ? limit 1"
+      ).get(k.source, k.run, it.id, v.receipt))
+        return done(409, "refused", { error: "Refresh and send the current receipt hash before deciding again.", code: "receipt_changed" });
+      // Idempotent: the same person sending the same decision and note on the same receipt again changes nothing and is answered as before.
+      const last = sql.query("select * from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? order by id desc limit 1").get(k.source, k.run, v.receipt, it.id) as DecisionRow | null;
+      // A delayed duplicate cannot replace a newer decision or reopen a resolved dispute.
+      const replay = decision === "not_fair" && last && sql.query(
+        "select 1 from run_decisions where source_id = ? and run_id = ? and receipt_sha256 = ? and item_id = ? and decision = 'not_fair' and actor = ? and note is ? limit 1"
+      ).get(k.source, k.run, v.receipt, it.id, who, note);
+      let row: DecisionRow, existing = false;
+      if (last && (replay || (last.decision === decision && last.actor === who && (last.note ?? null) === note))) { row = last; existing = true; }
+      else {
+        row = sql.query("insert into run_decisions (source_id, run_id, receipt_sha256, item_id, item_kind, item_file, item_raw, decision, note, actor, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning *")
+          .get(k.source, k.run, v.receipt, it.id, it.kind.slice(0, 200), it.file, it.raw.slice(0, 4000), decision, note, who, at) as DecisionRow;
+      }
+      const st = itemState(sql, v), item = st.items.find(i => i.id === it.id);
+      const body: Record<string, unknown> = { ok: true, existing, decision: { id: row.id, item_id: row.item_id, item_kind: row.item_kind, item_file: row.item_file, decision: row.decision, note: row.note, by: row.actor, at: row.created_at, receipt_sha256: row.receipt_sha256, ...(item?.dispute && { dispute: item.dispute }) }, all_fair: st.all_fair };
+      const noSendBack = row.decision === "not_fair" ? noNewStart(db, k.source, k.run) : null;
+      if (row.decision === "not_fair" && (!existing || (row.actor === who && row.note === note))) Object.assign(body, noSendBack ? { no_send_back: `${noSendBack}.` } : { retry: retryPayload(k.source, k.run, it, row.note) });
+      return done(200, existing ? "unchanged" : "ok", body, `${decision} item ${it.id} (${it.kind.slice(0, 80)}) receipt ${v.receipt.slice(0, 12)}`);
+    }).immediate();
   });
 
   // publish: a finished, sealed run whose pull request was not opened is published by the installed loki (PUBLISH_ARGV in spawn.ts, the one
@@ -420,6 +441,8 @@ export function registerDecisions(ctx: RouteCtx, deps: DecisionDeps = {}): void 
     const v = runView(db, k.source, k.run);
     if (!v) return done(404, "refused", { error: "run not found", code: "run_not_found" });
     if (!v.ended || v.label !== DISPLAY_READY || !v.receipt) return done(409, "refused", { error: `only a finished run labelled ${DISPLAY_READY} with a sealed receipt can be marked ready`, code: "not_ready_for_review", display_label: v.label });
+    if (b.receipt_sha256 !== undefined && b.receipt_sha256 !== v.receipt)
+      return done(409, "refused", { error: "the receipt changed", code: "receipt_changed" });
     const st = itemState(sql, v);
     if (!st.all_fair) return done(409, "refused", { error: "every item that holds the label must be decided fair on the current receipt first", code: "not_all_fair", open: st.items.filter((i) => i.decision !== "fair").map((i) => ({ id: i.id, kind: i.kind, file: i.file, decision: i.decision })) });
     const held = runHold(db, k.source, k.run);

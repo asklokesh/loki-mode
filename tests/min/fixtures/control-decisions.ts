@@ -204,6 +204,8 @@ await leg("replaying a dispute after acceptance cannot reopen it or offer anothe
   const g = await call(t.app, "GET", D, { tok: OWNER });
   const [fair, original] = g.json.decisions as { id: number; note: string; dispute: { status: string; resolved_by_decision: number } }[];
   eq([original!.dispute.status, original!.dispute.resolved_by_decision], ["resolved", fair!.id], "resolution");
+  const current = (g.json.items as { dispute: { owner: string; status: string; resolved_by_decision: number } }[])[0]!;
+  eq([current.dispute.status, current.dispute.resolved_by_decision], ["resolved", fair!.id], "the current item retains the closed dispute");
   const n = rows();
   const r = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "not_fair", note: original!.note, receipt_sha256: SHA1 } });
   eq([r.status, r.json.existing, r.json.all_fair, "retry" in r.json, rows()], [200, true, true, false, n], "resolved replay");
@@ -411,8 +413,31 @@ await leg("a new receipt makes the old decisions stale: all_fair false, ready re
   eq((proof.json.events as { data: { receipt_sha256: string } }[]).map(e => e.data.receipt_sha256), [SHA2], "link selects the new seal");
   const stale = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision: "not_fair", receipt_sha256: SHA1 } });
   eq([stale.status, stale.json.code], [409, "receipt_changed"], "no dispute carried forward");
+  const before = rows();
+  for (const decision of ["not_fair", "fair"]) {
+    const unpinned = await call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision } });
+    eq([unpinned.status, unpinned.json.code, rows()], [409, "receipt_changed", before], "a delayed unpinned " + decision + " cannot cross seals");
+  }
   const r = await call(t.app, "POST", READY, { tok: OWNER, body: {} });
   eq([r.status, r.json.code], [409, "not_all_fair"], "ready after new receipt");
+});
+
+await leg("a fresh pinned dispute has its own resolution and a delayed duplicate cannot change it", async () => {
+  const send = (decision: string, note: string) => call(t.app, "POST", D, { tok: OWNER, body: { item: itemId, decision, note, receipt_sha256: SHA2 } });
+  await send("not_fair", "first");
+  const current = await send("not_fair", "second");
+  const n = rows();
+  const replay = await send("not_fair", "first");
+  eq([replay.json.existing, replay.json.decision, rows()], [true, current.json.decision, n], "first message cannot replace newer evidence");
+  const closed = await send("fair", "accepted");
+  const late = await send("not_fair", "first");
+  eq([late.json.decision, "retry" in late.json, rows()], [closed.json.decision, false, n + 1], "resolution stands");
+  const stale = await call(t.app, "POST", READY, { tok: OWNER, body: { receipt_sha256: SHA1 } });
+  eq([stale.status, stale.json.code], [409, "receipt_changed"], "an old ready action cannot approve the new seal");
+  const result = await call(t.app, "GET", D, { tok: OWNER });
+  const history = result.json.decisions as { receipt_sha256: string; dispute?: { status: string } }[];
+  eq(history.filter(r => r.dispute).map(r => [r.receipt_sha256, r.dispute!.status]),
+    [[SHA2, "resolved"], [SHA2, "resolved"], [SHA1, "historical"]], "receipt-scoped history");
 });
 
 // ---- tenancy: through the real guard (auth.ts declares GET and POST decisions as runs:read and runs:write, ready as machine) another tenant's
@@ -436,10 +461,10 @@ await leg("tenancy (handler): another tenant gets 404 run_not_found; a member de
   const acme = { alice: ten.createToken(t.db, { orgId: "acme", name: "alice", userId: "alice" }), ada: ten.createToken(t.db, { orgId: "acme", name: "ada", userId: "ada" }) };
   const bob2 = ten.createToken(t.db, { orgId: "beta", name: "bob2", userId: "bob" });
   const as = (tok: string) => { const h = new Hono(); const actor = resolve(tok); h.use("*", (_c, next) => actorStore.run(actor, () => next())); dec.registerDecisions({ app: h, act: h, db: t.db, sqlite: t.db.$client, repoDir: REPO, token: OWNER, tenancy: true, peerIsLoopback: () => true, local: () => true } as never, deps as never); return h; };
-  const b = await call(as(bob2.token), "POST", D, { body: { item: itemId, decision: "fair" } });
+  const b = await call(as(bob2.token), "POST", D, { body: { item: itemId, decision: "fair", receipt_sha256: SHA2 } });
   const bg = await call(as(bob2.token), "GET", D);
   eq([b.status, b.json.code, bg.status], [404, "run_not_found", 404], "other tenant");
-  const a = await call(as(acme.alice.token), "POST", D, { body: { item: itemId, decision: "fair" } });
+  const a = await call(as(acme.alice.token), "POST", D, { body: { item: itemId, decision: "fair", receipt_sha256: SHA2 } });
   eq([a.status, (a.json.decision as { by: string }).by], [200, "user:alice@acme"], "member decides");
   const ar = await call(as(acme.alice.token), "POST", READY, { body: {} });
   eq([ar.status, ar.json.code], [403, "role_cannot_approve"], "member cannot approve");
@@ -450,7 +475,7 @@ await leg("registered: through the real guard an organisation member reads and d
   const m = ten.createToken(t.db, { orgId: "acme", name: "reg-alice", userId: "alice" });
   const g = await call(t.app, "GET", D, { tok: m.token });
   eq([g.status, g.json.display_label], [200, "TESTED"], "member reads");
-  const p = await call(t.app, "POST", D, { tok: m.token, body: { item: itemId, decision: "fair" } });
+  const p = await call(t.app, "POST", D, { tok: m.token, body: { item: itemId, decision: "fair", receipt_sha256: SHA2 } });
   eq([p.status, (p.json.decision as { by?: string } | undefined)?.by], [200, "user:alice@acme"], "member decides");
   const r = await call(t.app, "POST", READY, { tok: m.token, body: {} });
   eq([r.status, r.json.code], [403, "scope_missing"], "member on ready");

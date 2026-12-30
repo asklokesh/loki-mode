@@ -199,7 +199,16 @@ Set `preview-policy: true` in the calling workflow's `with` block to see how req
 | `bun test tests/calc.test.ts` | Bun | Bun lockfile and test dependencies on base | JUnit |
 | `python -m pytest test_calc.py` | Python | pytest is supplied by default. Declare third-party test dependencies on the base branch | JUnit |
 
+Use one direct runner invocation per issue check. A leading `cd backend &&` is supported.
+A runner name in a path, filter or argument cannot qualify another command. For example,
+replace `npm test -- jest` with `npx jest tests/calc.test.ts`. Use separate checks for
+separate runners. Pipelines and chained commands cannot establish which runner wrote the report.
+
 Unsupported commands cannot earn VERIFIED. Use a supported check with its dependencies available on base.
+If the runner failed to produce its report, verify the base lockfile and dependency setup before retrying.
+The local fixture `tests/min/fixtures/verify-pr.ts` supplies synthetic reports for each listed runner.
+It covers a correct fix, a wrong fix, a missing base dependency and a missing head report.
+These cases check the decision path without qualifying a new runtime or executing a real runner.
 A missing third-party dependency does not demonstrate a failing assertion. For a name introduced by the change,
 Loki can retry the base check with a stand-in. The check still needs a failing assertion on base and a pass on head. The table covers issue checks for `loki verify-pr`.
 
@@ -383,7 +392,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.116.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.117.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -394,7 +403,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.116.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.117.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:
@@ -463,16 +472,18 @@ older version has no `types:` line: run `loki verify-pr init --force` to get it.
 line and the new version tag by hand instead.
 
 Both files have three jobs. Two keep the pull request's code away from any write token: `verify` (read-only token) runs `loki verify-pr` and uploads the result; `report` (only `checks: write`) checks out
-nothing, reads the result as data with `loki verify-pr reseal --from`, and posts the check on the head commit. The third, `queue`, only answers a merge queue (below). A pull
+nothing, reads the result as data with `loki verify-pr reseal --from`, and posts the check on the head commit. The third, `queue`, verifies the combined revision with read-only permissions (below). A pull
 request from a fork gets a read-only token, so its check cannot be posted; the job summary still shows the result. To make
 merging wait for VERIFIED, do both: pass `with: { require-verified: true }` (in a server file, set `REQUIRE_VERIFIED: 'true'`)
 and make "Loki verify" a required check. The setting turns every neutral result into a failure. Without it a required "Loki
 verify" blocks only failures, because GitHub lets a neutral check satisfy a required one. With both set, pull requests to a
 branch other than the default one never pass, and neither do pull requests from forks, whose check cannot be posted.
 
-**Merge queues.** Newly generated workflows verify the combined queue commit. Each member needs independent proof against the combined tree. The check fails if the queue moves, a member changes or Loki cannot identify all members through a two-parent merge chain back to the default branch. Squashed groups and queues for other branches are unsupported. The queue job uses read permissions. It does not change rules, grant approvals or merge.
+**Merge queues.** Newly generated workflows verify the combined queue commit. Each member needs independent proof against the combined tree. Issue checks must predate the earliest first commit in the group and must come from someone outside the group's authors and committers. The check fails if the queue moves, a member changes or Loki cannot identify all members through a two-parent merge chain back to the default branch. Squashed groups and queues for other branches are unsupported. The queue job uses read permissions. It does not change rules, grant approvals or merge.
 
-Older callers can still post a neutral queue response. Review the generated diff before replacing an existing caller with `loki verify-pr init --force`. Try it on an isolated branch policy first. A live protected queue still needs qualification.
+For generated workflows, the top-level job is named `Loki verify` on `merge_group` and `Queue only` on pull requests. The pull request report posts a separate check named `Loki verify`. Enable `require-verified` for the PR path when neutral results must block a merge. Reusable job names can include a caller prefix, so confirm the exact context on both events in the repository's rules.
+
+Older workflow tags can still post a neutral queue response. For a legacy caller that sends both events to the reusable workflow, update its tag and CLI pin together. The updated queue job uses the same read-only permissions as the verification job and fails if its CLI lacks `verify-pr merge-group`. Its Actions job result answers the group. It does not post a separate check run. Confirm the required check name on the combined revision before enforcing it. Review the generated diff before replacing a caller with `loki verify-pr init --force`. Try it on an isolated branch policy first. A live protected queue still needs qualification.
 
 **A required check must be paired with a review rule on workflow files.** GitHub runs a `pull_request` workflow from the pull
 request's own version of the file, so someone who can push a branch to the repository can edit `loki-verify.yml`, or add a
@@ -567,7 +578,7 @@ loki verify-pr init --host ghe.example.com --runs-on self-hosted,linux
 
 A server cannot call the reusable workflow on github.com, so `init --host` writes the whole workflow into
 `.github/workflows/loki-verify.yml`: the same two jobs and the merge queue job, with no third-party action. `--runs-on` takes the labels of your
-runner (default `self-hosted`). The result goes from the job that runs the checks to the job that posts them as a job
+runner (default `self-hosted`). The queue check requires the server URL to match the host used to generate the file. A missing or mismatched server, unsupported queue event or unavailable group proof fails the job. The result goes from the job that runs the checks to the job that posts them as a job
 output; one too large for that (about 90 KB) is not posted, and the first job's summary has it. `init --link --host`
 usually prints the file to paste, because it is too long for a link.
 

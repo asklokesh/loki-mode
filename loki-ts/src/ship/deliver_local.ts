@@ -1,13 +1,13 @@
 // The real parts of the delivery line: the code host, the deploy targets, the app and the record on this machine. New file: no module holds the real deps
 // of the line, as wide/local_deps.ts does for wide. ship/deliver.ts decides what happens; nothing here decides, it asks or does one thing.
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, createPublicKey, verify } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { basename, isAbsolute, join } from "node:path";
 import { endLeftClones, followUpPass, stopPass, type FollowState } from "../commands/issues_watch.ts";
 import { applyUndo } from "../commands/undo_apply.ts";
 import { readEvents } from "../engine10/events.ts";
-import { STATUS_NAME, RECEIPT_CHANGED, answeredFor, customerHold, deliverLine, deliverOff, deliverSay, deliverState, lastSwitch, historyHold, mergeAnswer, takeBackAlone, trustedApp, type DeliverState, type HeadChecks } from "./merge_policy.ts";
+import { STATUS_NAME, RECEIPT_CHANGED, answeredFor, customerHold, deliverLine, deliverOff, deliverSay, deliverState, lastSwitch, historyHold, mergeAnswer, queueAuthority, queueGrant, takeBackAlone, trustedApp, type DeliverState, type HeadChecks } from "./merge_policy.ts";
 import { STAND_IN_APP_ID, type StandInForge } from "../integrations/git_plain.ts";
 import { codeHost } from "../integrations/code_hosts.ts";
 import { unsupported, type AdapterResult, type SourceControlAdapter } from "../integrations/adapter.ts";
@@ -30,8 +30,8 @@ import { liveUrl } from "./after_deploy.ts";
 import { canObserveOwner, providerMatches, workerScope, type WorkerReceipt, NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, targetMonitor, rehearsalMatches, rollBack, mergeEvidence, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
 import { judgeOff } from "../features/opus_consult.ts";
 import { productionPolicy, distinctRehearsals, type TargetSpec } from "./targets.ts";
-import { liveBefore, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
-import { AUTO_OVER, AUTO_REHEARSAL, BY_PERSON, JOURNEYS_EVERY, approvedArm, deliveryReview, type DeliveryHold, automaticArms, automaticRequests, deliveryJournal, UNREADABLE_DELIVERIES, ended, endUnknown, liveFails, mayBeArmed, mayKey, needsCancellation, newRecord, notAllBack, placedOn, programMergeTurn, type ProgramActIds, type ProgramPull, readRecords, rehearsalOnly, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveLook, type LiveFail } from "./deliver.ts";
+import { appendShip, liveBefore, newShipId, queueHold, queueJournal, type QueueRequest, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
+import { AUTO_OVER, AUTO_REHEARSAL, BY_PERSON, JOURNEYS_EVERY, approvedArm, deliveryReview, type DeliveryHold, automaticArms, automaticRequests, deliveryJournal, UNREADABLE_DELIVERIES, ended, endUnknown, liveFails, mayBeArmed, mayKey, needsCancellation, pendingGitHubQueue, withdrawQueue, newRecord, notAllBack, placedOn, programMergeTurn, type ProgramActIds, type ProgramPull, readRecords, rehearsalOnly, stateSay, step, undoOf, writeRecord, type DeliverDeps, type DeliverStep, type DeliverStateName, type DeliveryRecord, type JourneysAsked, type LiveLook, type LiveFail } from "./deliver.ts";
 import { OWNER_CHANGED, NONE_CONFIRMED, checkBuildJourneys, checkJourneys, checkPromotionExamples, journeysAnswer, journeysState, readJourneyReport, livedOn, passedIn, type JourneyResult } from "./journeys.ts";
 
 const no = (reason: string, unsure = false): { ok: false; reason: string; retryable: boolean; unsure?: true } => ({ ok: false, reason, retryable: true, ...(unsure ? { unsure: true as const } : {}) });
@@ -616,19 +616,30 @@ async function localRules(ask: { repoDir: string; env: NodeJS.ProcessEnv; pinned
   if (b.value.branch !== r.base || !b.value.pull_request) return blocked(`No pull request rule was confirmed for ${r.base}.`);
   if (b.value.required_reviews !== 0 || b.value.review_gate)
     return blocked("A required reviewer must approve the current revision on the host. Follow the branch rules before merging.");
-  if (b.value.merge_queue)
+  const grant = queueGrant(repoDir, r.category, env);
+  if (grant && (grant.branch !== r.base || host.system !== "github" || host.standIn ||
+      !host.queueState || !host.queueVerified || !host.enqueuePullRequest || b.value.merge_queue !== true || !env.LOKI_MERGE_QUEUE_EVIDENCE_DIR ||
+      !isAbsolute(env.LOKI_MERGE_QUEUE_EVIDENCE_DIR) || !b.value.required_statuses.includes("Loki verify")))
+    return blocked("Queue-only permission needs the signed branch, combined verification and an independent receipt source.");
+  if (b.value.merge_queue && !grant)
     return blocked("A merge queue rule blocked direct approval. A repository maintainer must review the current pull request and combined revision on the host.");
   if (b.value.unexamined_rules || (host.system === "github" &&
-      (b.value.merge_queue !== false || b.value.review_gate !== false || b.value.unexamined_rules !== false)))
+      (b.value.merge_queue !== Boolean(grant) || b.value.review_gate !== false || b.value.unexamined_rules !== false)))
     return blocked("A repository maintainer must review the unconfirmed branch rules on the host before merging.");
   if (!b.value.required_statuses.includes(STATUS_NAME)) return blocked(`The rule of ${r.base} does not require the status "${STATUS_NAME}".`);
-  if (!b.value.strict_statuses?.includes(STATUS_NAME)) return blocked(`The rule for "${STATUS_NAME}" must require an up-to-date branch on ${r.base}.`);
+  if (!grant && !b.value.strict_statuses?.includes(STATUS_NAME)) return blocked(`The rule for "${STATUS_NAME}" must require an up-to-date branch on ${r.base}.`);
   const app = trustedApp(repoDir, r.category, env);
   if (!app) return blocked("No trusted GitHub App ID is signed for this kind of change. A person reviews and merges it.");
   // GitHub's commit status context is case-insensitive. A differently cased second source counts too.
   const pins = b.value.status_sources?.filter((s) => s.context.toLowerCase() === STATUS_NAME.toLowerCase());
   if (!pins?.length || pins.some((s) => s.integration_id !== app)) return blocked(`Every rule for "${STATUS_NAME}" must require GitHub App ${app}. A person reviews this change.`);
   if ("done" in r && r.done.includes(mayKey(r)) && r.status_app_id !== app) return blocked("The previous status was not approved for this GitHub App. A person reviews this change.");
+  if (grant) {
+    const sources = b.value.status_sources?.filter(s => s.context.toLowerCase() === "loki verify");
+    if (!sources?.length || sources.some(s => s.context !== "Loki verify" || s.integration_id !== grant.check_app_id))
+      return blocked(`Every Loki verify requirement must name App ${grant.check_app_id}.`);
+  }
+  if (grant) return yes({ requires_status: true, auto_merge: true, say: "Only the signed queue submission path is eligible." });
   return yes({ requires_status: true, auto_merge: b.value.auto_merge, say: b.value.auto_merge ? `${r.base} merges when its required statuses pass.` : "Auto-merge is off for this repository." });
 }
 
@@ -788,6 +799,26 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
     const last = await post(head, "failure", "The automatic merge approval could not be confirmed. A person reviews this change.");
     return last.ok ? done : no(last.reason, true);
   };
+  const queueTerminal: NonNullable<DeliverDeps["queueTerminal"]> = async (r) => {
+    const q = r.queue_request;
+    if (!q?.github || !host.queueState || host.system !== "github" || host.standIn ||
+        q.repo !== repoId(repoDir).key || q.repo !== r.repo || q.change !== r.change || q.base !== r.base || q.head !== r.head) return null;
+    const result = await host.queueState({ ...ask, change: q.change, head: q.head, base: q.base });
+    if (!result.ok || result.value.pullRequestId !== q.github.pull || result.value.head !== q.head ||
+        result.value.base !== q.base || result.value.entry !== null ||
+        (result.value.state !== "merged" && result.value.state !== "closed")) return null;
+    const state: "closed" | "merged" = result.value.state;
+    return withGate(join(record, "queue-request.gate"), () => {
+      const prior = queueJournal(record, q);
+      if (!prior?.github || prior.request !== q.request || prior.head !== q.head || prior.base !== q.base ||
+          prior.github.pull !== q.github!.pull || prior.final) return null;
+      const at = new Date();
+      appendShip(record, { id: newShipId(at), kind: "deliver", at: at.toISOString(), target: null, environment: null,
+        commit: q.head, by: null, data: { act: "queue_terminal", repo: q.repo, change: q.change, request: q.request,
+          pull: q.github!.pull, state } });
+      return state;
+    });
+  };
   // Repair discovery ignores Loki's own reports. A merge must still respect a
   // later verification failure, including one arriving during a host write.
   const pendingChecks = "The checks on the code host are still running.";
@@ -827,7 +858,58 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       return { why: "The branch rules or merge history could not be confirmed.", retry: true };
     }
   };
+  // Observation alone can veto delivery. An enrolled queue instead needs
+  // the original signed request and fresh independent confirmation at each gate.
+  const queueGuard = async (r: DeliveryRecord): Promise<string | null> => {
+    const blocked = "The GitHub queue entry and combined revision are unconfirmed. Review the queue on GitHub before a separate deployment.";
+    const journal = deliveryJournal(record);
+    if (!journal.complete || queueHold(journal.lines, r.change)) return blocked;
+    if (r.queue_request?.github || journal.lines.some(l => l.kind === "deliver" && l.data.act === "queue_request" && l.data.change === r.change)) {
+      if (!r.merge_commit) return blocked;
+      const result = await githubQueue(r, false);
+      return result && "final" in result && result.final === r.merge_commit ? null : blocked;
+    }
+    const inspect = env.LOKI_GITHUB_QUEUE_OBSERVE === "1";
+    const automatic = !!r.receipt_pin || !!r.status_app_id || r.done.includes(mayKey(r)) || mayBeArmed(r);
+    if (!inspect && (!automatic || !r.merge_commit)) return null;
+    if (!automatic) return "The queue observation needs a current signed merge decision. Review the pull request on GitHub.";
+    if (r.repo !== repoId(repoDir).key || !r.head || !/^[a-f0-9]{40}$/.test(r.head) || !r.base) return blocked;
+    const authority = queueAuthority(repoDir, env, r);
+    if (!authority || !on()) return "The current signed delivery and merge permissions could not be confirmed.";
+    const rules = await host.branchRules({ ...ask, branch: r.base });
+    if (!rules.ok || rules.value.branch !== r.base || typeof rules.value.merge_queue !== "boolean" ||
+        queueAuthority(repoDir, env, r) !== authority || !on()) return blocked;
+    if (!rules.value.merge_queue) return null;
+    // Persist the veto before any further lookup. Removing the environment
+    // setting or losing a host reply cannot make this PR eligible again.
+    withGate(join(record, "queue-request.gate"), () => {
+      const before = deliveryJournal(record);
+      if (!before.complete || queueAuthority(repoDir, env, r) !== authority) throw new Error(blocked);
+      if (queueHold(before.lines, r.change)) return;
+      const at = new Date();
+      appendShip(record, { id: newShipId(at), kind: "deliver", at: at.toISOString(), by: null,
+        target: null, environment: null, commit: r.head,
+        data: { act: "queue_hold", repo: r.repo, change: r.change, base: r.base, authority } });
+    });
+    const rule = rules.value;
+    const pins = rule.status_sources?.filter(s => s.context.toLowerCase() === STATUS_NAME.toLowerCase());
+    if (!rule.pull_request || rule.required_reviews !== 0 || rule.review_gate !== false || rule.unexamined_rules !== false ||
+        !rule.required_statuses.includes(STATUS_NAME) || !pins?.length || pins.some(p => p.integration_id !== r.status_app_id))
+      return "The current branch rules or the trusted GitHub App require a maintainer's review.";
+    const pr = await host.mergeState({ ...ask, change: r.change });
+    if (!pr.ok || pr.value.state !== "open" || pr.value.head !== r.head || pr.value.base !== r.base ||
+        pr.value.draft !== false || pr.value.fork !== false || pr.value.armed !== false ||
+        currentBase(repoDir, r.base) !== r.customer_base) return blocked;
+    const checks = await host.checks({ ...ask, change: r.change, ignore: [STATUS_NAME] });
+    if (!checks.ok || checks.value.state !== "green" || checks.value.red?.length || checks.value.running?.length) return blocked;
+    const answer = await mergeAnswer(placeOf(repoDir, env), r.customer_base!, r.head, { red: [], running: [] });
+    if (!answer.may || answer.category !== r.category || answer.receipt_pin !== r.receipt_pin ||
+        answer.customer_pin !== r.customer_pin || queueAuthority(repoDir, env, r) !== authority)
+      return "The approved head or the signed merge permission changed. Review the pull request on GitHub.";
+    return blocked;
+  };
   const prepareArm = async (r: DeliveryRecord, head: string) => {
+    if (r.queue_request || queueGrant(repoDir, r.category, env)) return no("A queue permission cannot authorize a direct merge.");
     if (r.head !== head || r.withdraw_status || !r.done.includes(mayKey(r)))
       return no("This revision has no current automatic merge approval. Review the pull request on the host.");
     if (!on()) return no(OFF);
@@ -883,8 +965,177 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
     if (!after.complete || !saved || !approvedArm(saved, r, act))
       throw new Error("The automatic merge request could not be recorded.");
   };
+  // The queue receipt comes from the operator's independent integration, not
+  // a PR comment, a local task or GitHub's synthetic queue entry head.
+  const confirmedGroup = (q: QueueRequest, key: string, final: string): { entry: string; group: string } | null => {
+    const dir = env.LOKI_MERGE_QUEUE_EVIDENCE_DIR;
+    if (!q.github || !dir || !isAbsolute(dir) || !/^[a-f0-9]{32}$/.test(q.request)) return null;
+    try {
+      const file = join(dir, q.request + ".json"), st = lstatSync(file);
+      if (!st.isFile() || st.nlink !== 1 || st.size > 8192) return null;
+      const x = JSON.parse(readFileSync(file, "utf8"));
+      if (!x || typeof x.entry !== "string" || !/^[A-Za-z0-9_+.=:/-]{1,256}$/.test(x.entry) ||
+          typeof x.group !== "string" || !/^[a-f0-9]{40}$/.test(x.group) ||
+          typeof x.signature !== "string" || !/^[a-f0-9]{128}$/.test(x.signature) ||
+          typeof x.observed_at !== "string" || (q.entry && q.entry !== x.entry) || (q.group && q.group !== x.group) ||
+          (q.final && q.final !== final)) return null;
+      const observed = Date.parse(x.observed_at), now = Date.now();
+      if (!(Date.parse(q.github.requested_at) <= observed && observed <= now && now - observed <= 900_000) ||
+          new Date(observed).toISOString() !== x.observed_at) return null;
+      const message = JSON.stringify(["loki.github.queue.v1", q.repo, q.change, q.github.pull, q.base, q.github.tip,
+        q.head, q.request, x.entry, x.group, final, "verified", x.observed_at]);
+      const pub = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(key, "hex").toString("base64url") } });
+      return verify(null, Buffer.from(message), pub, Buffer.from(x.signature, "hex")) ? { entry: x.entry, group: x.group } : null;
+    } catch { return null; }
+  };
+  const githubQueue: NonNullable<DeliverDeps["githubQueue"]> = async (r, maySubmit) => {
+    const wait = (message: string, revoke = false) => ({ wait: message, revoke });
+    const changed = () => wait("The signed permission, required checks or queue identity changed. Review the request on GitHub.", true);
+    const uncertain = () => wait("Confirm the original GitHub queue request. Loki will only look it up.");
+    const journal = deliveryJournal(record);
+    const existing = journal.lines.findLast(l => l.kind === "deliver" && l.data.act === "queue_request" && l.data.change === r.change);
+    const grant = queueGrant(repoDir, r.category, env);
+    if (!grant && !existing && !r.queue_request) return null;
+    const rechecking = !maySubmit && !!existing && !!r.merge_commit && !!r.intent &&
+      ["deploy_preview", "deploy_staging", "deploy_production"].includes(r.intent.act);
+    if (!journal.complete || queueHold(journal.lines, r.change) || !grant || grant.branch !== r.base ||
+        !host.queueState || !host.queueVerified || !host.enqueuePullRequest || !r.head || !r.customer_base || !r.receipt_pin ||
+        r.repo !== repoId(repoDir).key || r.armed_head || r.worker_proof || (r.intent && !rechecking) || r.withdraw_status) return changed();
+    const authority = queueAuthority(repoDir, env, r);
+    const current = () => {
+      const log = deliveryJournal(record);
+      const permission = queueGrant(repoDir, r.category, env);
+      return log.complete && !queueHold(log.lines, r.change) && permission?.branch === grant.branch &&
+        permission.policy_source === grant.policy_source && permission.check_app_id === grant.check_app_id && permission.public_key === grant.public_key && !!authority && on() && queueAuthority(repoDir, env, r) === authority;
+    };
+    if (!authority || !current()) return changed();
+    const bound = { ...ask, change: r.change, head: r.head, base: r.base };
+    const head = r.head, tip = r.customer_base;
+    const request: QueueRequest = { repo: r.repo, change: r.change, head, base: r.base, request: randomBytes(16).toString("hex") };
+    let q = queueJournal(record, request);
+    if ((existing && !q) || (r.queue_request && q?.request !== r.queue_request.request) ||
+        (q && (q.head !== head || q.base !== r.base || q.github?.tip !== tip || q.github.authority !== authority || q.github.policy_source !== grant.policy_source))) return changed();
+    const signed = () => automaticRequests(deliveryJournal(record).lines).get(r.change);
+    const validArm = () => {
+      const line = signed();
+      return !!line && (approvedArm(line, r, "arm_request") || approvedArm(line, r));
+    };
+    if (q && !validArm()) return changed();
+    const recheck = async () => {
+      if (!current() || !validArm() || !host.queueVerified || !r.receipt_pin) return false;
+      const [authorityHold, checks, verified] = await Promise.all([armAuthority(r), checkHold(r.change),
+        host.queueVerified({ ...ask, revision: head, app: grant.check_app_id })]);
+      if (authorityHold || checks || !verified.ok || currentBase(repoDir, r.base) !== tip) return false;
+      const answer = await mergeAnswer(placeOf(repoDir, env), tip, head, { red: [], running: [] }, r.base);
+      return answer.may && answer.category === r.category && answer.receipt_pin === r.receipt_pin &&
+        answer.customer_pin === r.customer_pin && current() && validArm();
+    };
+    const gate = await rules(r);
+    if (!gate.ok || !gate.value.requires_status || !gate.value.auto_merge || !current()) return changed();
+    const state = await host.queueState(bound);
+    if (!state.ok) return uncertain();
+    const pr = state.value;
+    if (!current() || pr.head !== head || pr.base !== r.base || pr.draft || pr.state === "closed" ||
+        pr.reviewDecision === "REVIEW_REQUIRED" || pr.reviewDecision === "CHANGES_REQUESTED" ||
+        pr.entryState === "UNMERGEABLE" || (q && q.github?.pull !== pr.pullRequestId)) return changed();
+    const persist = (next: QueueRequest) => {
+      withGate(join(record, "queue-request.gate"), () => {
+        if (!current() || !validArm()) throw new Error("Queue permission changed.");
+        queueJournal(record, next, true);
+      });
+      r.queue_request = next;
+    };
+    if (!q) {
+      if (pr.state !== "open" || pr.entry || pr.branchTip !== tip || r.merge_commit || signed()) return changed();
+      if (!maySubmit) return wait("Another change of this repository merges first.");
+      const dir = env.LOKI_MERGE_QUEUE_EVIDENCE_DIR;
+      if (!dir || !isAbsolute(dir) || !lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())
+        return wait("Configure an independent queue evidence directory before submission.");
+      const view = await look(r);
+      if (!view.ok || view.value.state !== "open" || view.value.base !== r.base || view.value.head !== head ||
+          view.value.armed || view.value.open_remarks || view.value.behind || view.value.checks !== "green" ||
+          currentBase(repoDir, r.base) !== tip || await checkHold(r.change) || !await approvedProof(tip, head, r.receipt_pin)) return changed();
+      const verified = await host.queueVerified({ ...ask, revision: head, app: grant.check_app_id });
+      if (!verified.ok) return wait(verified.reason);
+      const answer = await mergeAnswer(placeOf(repoDir, env), tip, head, { red: [], running: [] }, r.base);
+      if (!answer.may || answer.receipt_pin !== r.receipt_pin || answer.customer_pin !== r.customer_pin || answer.category !== r.category ||
+          !current() || await armAuthority(r)) return changed();
+      request.github = { pull: pr.pullRequestId, tip, authority, policy_source: grant.policy_source, requested_at: new Date().toISOString() };
+      const won = withGate(join(record, "queue-request.gate"), () => {
+        if (!current() || signed() || queueJournal(record, request)) return false;
+        signArm(r, "arm_request");
+        queueJournal(record, request, true);
+        return true;
+      });
+      if (!won) return uncertain();
+      r.queue_request = request;
+      const result = await host.enqueuePullRequest({ ...bound, pullRequestId: pr.pullRequestId, branchTip: tip,
+        request: request.request, recheck, authorized: () => current() && validArm() && queueJournal(record, request)?.request === request.request });
+      if (!result.ok) return result.unsure ? uncertain() : changed();
+      if (result.value.request !== request.request) return uncertain();
+      persist({ ...request, entry: result.value.entry });
+      return wait("GitHub accepted the request. Waiting for combined checks and the final branch update.");
+    }
+    r.queue_request = q;
+    if (pr.state === "open") {
+      if (pr.branchTip !== tip || (q.entry && pr.entry && q.entry !== pr.entry) || q.final) return changed();
+      if (!pr.entry) return uncertain();
+      if (!q.entry) { q = { ...q, entry: pr.entry }; persist(q); }
+      if (grant.policy_source === "external") return wait("Waiting for independent checks and the policy App on the combined revision.");
+      // The queue head is only a candidate. A single-member group must have
+      // exactly the approved parents and tree, plus its own successful check.
+      if (q.group && pr.entryHead && q.group !== pr.entryHead) return changed();
+      if (q.group) return wait("Check the original combined policy status. It will not be posted twice.");
+      const group = pr.entryHead;
+      if (!group || pr.entryBase !== tip || group === head || group === tip)
+        return wait("Waiting for a single-member combined revision at the approved base.");
+      const checked = await host.queueVerified({ ...ask, revision: group, app: grant.check_app_id, member: { head, base: tip } });
+      if (!checked.ok) return wait(checked.reason);
+      if (!await recheck()) return changed();
+      const again = await host.queueState(bound);
+      if (!again.ok) return uncertain();
+      const latest = again.value;
+      if (latest.state !== "open" || latest.entry !== q.entry || latest.pullRequestId !== pr.pullRequestId ||
+          latest.entryHead !== group || latest.entryBase !== tip || latest.branchTip !== tip || latest.draft ||
+          latest.entryState === "UNMERGEABLE" || latest.reviewDecision === "REVIEW_REQUIRED" ||
+          latest.reviewDecision === "CHANGES_REQUESTED" || !current() || !validArm()) return changed();
+      // Journal once before the remote write. An ambiguous response needs
+      // reconciliation, never a second green status from a stale worker.
+      const won = withGate(join(record, "queue-request.gate"), () => {
+        const original = queueJournal(record, q!);
+        if (!current() || !validArm() || original?.request !== q!.request || original.group || original.entry !== pr.entry) return false;
+        r.queue_request = { ...original, group };
+        queueJournal(record, r.queue_request, true);
+        return true;
+      });
+      if (!won) return uncertain();
+      if (!current() || !validArm()) return changed();
+      const policy = await post(group, "success", "Combined checks passed for the approved base, single member and source tree.");
+      if (!current() || !validArm()) return changed();
+      return wait(policy.ok ? "Waiting for GitHub to confirm the resulting commit." : "Confirm the original combined policy status on GitHub.");
+    }
+    const final = pr.mergeCommit;
+    if (!final || pr.branchTip !== final || !current() || !validArm() || (r.merge_commit && r.merge_commit !== final)) return changed();
+    if (grant.policy_source === "worker" && !q.group) return changed();
+    const proof = confirmedGroup(q, grant.public_key, final);
+    if (!proof) return wait("Waiting for independent evidence of the queue entry, group and resulting branch update.");
+    const verified = await host.queueVerified({ ...ask, revision: proof.group, app: grant.check_app_id, final });
+    if (!verified.ok) return wait(verified.reason);
+    const seen = await look(r);
+    if (!seen.ok || seen.value.state !== "merged" || seen.value.head !== head || seen.value.merge_commit !== final ||
+        seen.value.base !== r.base || currentBase(repoDir, r.base) !== final || !current() || !validArm() ||
+        !await approvedProof(tip, head, r.receipt_pin) || customerHold(repoDir, tip, head, r.customer_pin, env)) return changed();
+    if (!q.group) { q = { ...q, ...proof }; persist(q); }
+    if (!q.final) persist({ ...q, final });
+    const line = signed();
+    if (!line || !current()) return changed();
+    if (approvedArm(line, r, "arm_request")) signArm(r, "arm");
+    else if (!approvedArm(line, r)) return changed();
+    return { final };
+  };
   return {
-    withdrawStatus, approvalHold,
+    withdrawStatus, approvalHold, queueTerminal,
+    ...(host.system === "github" && !host.standIn ? { queueGuard, githubQueue } : {}),
     confirmArm: r => {
       // A restart can find the confirmation already signed and the old intent still on disk.
       const journal = deliveryJournal(record), existing = automaticRequests(journal.lines).get(r.change);
@@ -1023,7 +1274,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         const checks = await headChecks(repoDir, r.change, env, host);
         if (!checks.ok) return retry(unreadableChecks);
         if (checks.value.running.length && !checks.value.red.length) return retry(pendingChecks);
-        const a = await mergeAnswer(placeOf(repoDir, env), base, head, { red: checks.value.red, running: [] });
+        const a = await mergeAnswer(placeOf(repoDir, env), base, head, { red: checks.value.red, running: [] }, r.worker_proof ? undefined : r.base);
         if (!on()) return retry(OFF);
         if (a.may && cached && (r.receipt_pin !== a.receipt_pin || r.customer_base !== base)) {
           a.may = false;
@@ -1044,6 +1295,11 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
           const pr = await host.mergeState({ ...ask, change: r.change });
           if (!pr.ok || pr.value.state !== "open" || pr.value.head !== head || pr.value.base !== r.base || pr.value.fork !== false || pr.value.draft !== false || currentBase(repoDir, r.base) !== base)
             return "The pull request changed or could not be confirmed while checking the merge status.";
+          const grant = queueGrant(repoDir, a.category, env);
+          if (grant) {
+            const check = await host.queueVerified?.({ ...ask, revision: head, app: grant.check_app_id });
+            if (!check?.ok) return { why: "A successful Loki verify check from the signed App is required on this head.", retry: true };
+          }
           const hold = await historyHold(repoDir, a.category, env);
           if (hold) return hold;
           const checks = await checkHold(r.change);
@@ -1089,6 +1345,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
       const ready = await prepareArm(r, head).catch(() => suspend(r, unreadableChecks));
       if (!ready.ok) return ready;
       const base = ready.value;
+      if (!r.status_app_id || trustedApp(repoDir, r.category, env) !== r.status_app_id || queueGrant(repoDir, r.category, env))
+        return suspend(r, "The direct merge permission changed before dispatch.");
       signArm(r, "arm_request");
       if (!on()) {
         deliverLine(repoDir, "Loki", { act: "disarm", change: r.change, head, about: AUTO_OVER }, env);
@@ -1106,7 +1364,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
           observed.value.fork === false && currentBase(repoDir, r.base) === base));
       const after = await armAuthority(r) ?? await checkHold(r.change);
       if (after || !unchanged || !await approvedProof(base, head, r.receipt_pin) ||
-          trustedApp(repoDir, r.category, env) !== r.status_app_id || customerHold(repoDir, base, head, r.customer_pin, env)) {
+          queueGrant(repoDir, r.category, env) || trustedApp(repoDir, r.category, env) !== r.status_app_id || customerHold(repoDir, base, head, r.customer_pin, env)) {
         r.withdraw_status = true;
         if (after?.retry && unchanged && observed.ok && observed.value.state === "open" && observed.value.armed === true)
           r.recheck_host = true;
@@ -1156,6 +1414,7 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         const stale = customer();
         if (stale) return no(stale);
         const confirmMerge = async () => {
+          if (delivery && host.system === "github" && !host.standIn && await queueGuard(delivery)) return false;
           if (!delivery?.receipt_pin) return true;
           if (delivery.repo !== repoId(repoDir).key) return false;
           const seen = await host.mergeState({ ...ask, change: delivery.change });
@@ -1307,13 +1566,19 @@ const againSay = (category: string): string => `${category} changes need a revie
 export async function needReviewer(repoDir: string, category: string, by: string | null, env: NodeJS.ProcessEnv = process.env): Promise<string[]> {
   const record = shipRecordDir(repoDir, env);
   const rows = readRecords(record), failed: string[] = rows.unreadable ? [UNREADABLE_DELIVERIES] : [];
-  const due = rows.filter((r) => !ended(r) && r.merge_commit === null && r.category === category && (mayBeArmed(r) || r.done.includes(mayKey(r))));
+  const due = rows.filter((r) => !ended(r) && r.category === category &&
+    (pendingGitHubQueue(r) || (r.merge_commit === null && (mayBeArmed(r) || r.done.includes(mayKey(r))))));
   if (!due.length) return failed;
   const deps = localDeps(repoDir, env), pinnedOrigin = originOf(repoDir), host = codeHost(pinnedOrigin, env);
   const why = againSay(category);
   const because = (reason: string): string => redactSecrets(reason).replace(/\.$/, "");
   for (const r of due) {
     try {
+      if (pendingGitHubQueue(r)) {
+        const after = await withdrawQueue(r, deps, why);
+        if (!ended(after)) failed.push(`${r.pr_url}: ${after.waits}`);
+        continue;
+      }
       for (const sha of new Set([r.head, r.armed_head])) {
         if (sha === null) continue;
         try {
@@ -1814,6 +2079,8 @@ export async function stepRepo(repoDir: string, env: NodeJS.ProcessEnv = process
         const after = r.worker_proof && r.head
           ? await workerScope.run({ head: r.head, merged: r.merge_commit, evidence: evidence ?? null }, () => step(r, deps))
           : await step(r, deps);
+        if (queueHold(deliveryJournal(record).lines, after.change) && !after.withdraw_status)
+          failed.push(`${basename(r.pr_url)}: ${after.waits || "Review the queue on GitHub."}`);
         if (after.withdraw_status) failed.push(`${basename(r.pr_url)}: ${after.waits || "The host has not confirmed withdrawal of the merge status."}`);
         steps.push(...named(after, before));
       } catch (e) {

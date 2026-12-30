@@ -65,7 +65,7 @@
 #   'collection failure' kept as the error -> E1b; the first output line -> E2; no cleaning -> E1b, E2-E4, E8; a quoted "No module named" counts, or
 #   the pull request's own files not looked at -> E4; FAILED dropped -> E5, E7; the check's words read from the error text -> E6; a suite error that
 #   is also on base -> E7; a saved first error trusted -> E8; LOKI_TELEMETRY_DISABLED removed from the reusable workflow -> NET3; CI no longer turns
-#   reports off in autonomy/telemetry.sh -> NET2 (now the explicit workflow opt-out); the queue's external_id dropped in one file -> Q5. NET1 is the control.
+#   reports off in autonomy/telemetry.sh -> NET2 (now the explicit workflow opt-out); a neutral queue response in the reusable file -> W7. NET1 is the control.
 #   Its review, the same day, each planted alone and seen red: only the matcher's name shown -> E1c, E1e, E2b; values read from the stack -> E1c;
 #   pytest's first "E" line, or jest's "unexpected token" line, kept -> E1d; bun's first error, or another test's -> E1e; a usage banner, a package
 #   manager's closing line, tsc or "program: error:" read wrongly -> E2b; cut output read -> E2c; the end of the output called the first error -> E2;
@@ -464,6 +464,15 @@ vperm = sorted(re.findall(r"^      ([\w-]+): (\w+)", vp.group(1), re.M)) if vp e
 rperm = sorted(re.findall(r"^      ([\w-]+): (\w+)", rp.group(1), re.M)) if rp else None
 out.append("W2 " + ("ok" if vperm == [("contents", "read"), ("issues", "read"), ("pull-requests", "read")] and re.search(r"^permissions: \{\}$", body, re.M) else "bad: %s" % vperm))
 out.append("W3 " + ("ok" if rperm == [("checks", "write")] and "actions/checkout" not in r and "needs: verify" in r and "reseal --from" in r and "--head \"$HEAD_SHA\"" in r else "bad: %s" % rperm))
+q = job("queue")
+qp = re.search(r"^    permissions:\n((?:      .*\n)+)", q, re.M)
+qperm = sorted(re.findall(r"^      ([\w-]+): (\w+)", qp.group(1), re.M)) if qp else None
+bun = re.search(r"bun-version: (\S+)", v).group(1)
+queue_ok = qperm == vperm and "if: github.event_name == 'merge_group'" in q and "checks: write" not in q and "actions/checkout" not in q
+queue_ok = queue_ok and "LOKI_VERSION: ${{ inputs.version }}" in q and '"loki-mode@${LOKI_VERSION}" bun@' + bun in q
+queue_ok = queue_ok and q.index("npm install") < q.index("GH_TOKEN:") and "loki verify-pr --help" in q and q.rstrip().endswith("loki verify-pr merge-group")
+queue_ok = queue_ok and not any(x in q for x in ("neutral", "check-runs", "continue-on-error", "|| true", "gh api", "merge pr"))
+out.append("W7 " + ("ok" if queue_ok else "bad: %s" % qperm))
 bad = []
 for m in re.finditer(r"^(\s+)run: \|\n((?:\1  .*\n|\n)+)", body, re.M):
     if "${{" in m.group(2): bad.append(m.group(2)[:80])
@@ -471,11 +480,12 @@ out.append("W4 " + ("ok" if not bad and body.count("run: |") >= 4 else "bad: %s"
 print("\n".join(out))
 PY
 )"
-for w in W1 W2 W3 W4; do
+for w in W1 W2 W3 W4 W7; do
     line="$(grep "^$w " <<< "$wfres")"
     case "$line" in
         "$w ok") case "$w" in W1) ok "W1 the reusable workflow's only trigger is workflow_call, and pull_request_target appears outside comments only as an event the verify and report jobs accept" ;; W2) ok "W2 nothing by default; the verify job (it runs pull request code) reads only: contents, pull-requests, issues" ;;
-                   W3) ok "W3 the report job holds only checks: write, checks out nothing, reads the result with reseal --from and posts for the event's head sha" ;; W4) ok "W4 no \${{ }} expression inside any run script (values reach scripts through env)" ;; esac ;;
+                   W3) ok "W3 the report job holds only checks: write, checks out nothing, reads the result with reseal --from and posts for the event's head sha" ;; W4) ok "W4 no \${{ }} expression inside any run script (values reach scripts through env)" ;;
+                   W7) ok "W7 the reusable queue job checks the combined revision with read-only permissions and pinned tools" ;; esac ;;
         *) bad "$w ${line:-missing}" ;;
     esac
 done
@@ -496,7 +506,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 const vp = await import(`${process.env.ROOT}/loki-ts/src/commands/verify_pr.ts`);
 const v = readFileSync(`${process.env.ROOT}/VERSION`, "utf8").trim();
 for (const options of [{}, { attest: true }, { host: "ghe.example.com" }]) {
-  const { on, jobs } = Bun.YAML.parse(vp.initWorkflow(v, options));
+  const { on, jobs, env: workflowEnv } = Bun.YAML.parse(vp.initWorkflow(v, options));
   assert.ok("merge_group" in on);
   const q = jobs.queue;
   assert.equal(q["runs-on"], options.host ? "self-hosted" : "ubuntu-latest");
@@ -506,7 +516,9 @@ for (const options of [{}, { attest: true }, { host: "ghe.example.com" }]) {
   assert.equal(q.if, "github.event_name == 'merge_group'");
   assert.match(q.name, /'merge_group' && 'Loki verify'/);
   assert.deepEqual(q.permissions, { contents: "read", "pull-requests": "read", issues: "read" });
-  assert.match(q.steps.at(-1).run, /loki verify-pr merge-group/);
+  assert.match(q.steps.at(-1).run, /loki verify-pr merge-group\s*$/);
+  assert.equal(q.steps.at(-1).env[options.host ? "GH_ENTERPRISE_TOKEN" : "GH_TOKEN"], "${{ github.token }}");
+  if (options.host) assert.equal(workflowEnv.LOKI_VPR_QUEUE_HOST, options.host);
   assert.doesNotMatch(JSON.stringify(q.steps.map(s => s.run)), /checkout|neutral|\$\{\{/);
   for (const j of options.host ? [jobs.verify, jobs.report] : [jobs.loki])
     assert.ok(j.if.includes(`github.event_name == '${options.attest ? "pull_request_target" : "pull_request"}'`));
@@ -519,18 +531,20 @@ const [base, a, b, first, combined, rebuilt] = [..."abcdef"].map(c => c.repeat(4
 const repo = "o/r", head_ref = "refs/heads/gh-readonly-queue/main/pr-2";
 const env = { GITHUB_EVENT_PATH: process.argv[2], GITHUB_EVENT_NAME: "merge_group", GITHUB_REPOSITORY: repo, GITHUB_REF: head_ref, GITHUB_SHA: combined };
 const deps = { env, out() {}, err: console.error,
-  prMeta: ({number}) => ({ headSha: number === 1 ? a : b, baseSha: base, targetSha: base, files: ["one"], change: { logins: [String(number)] } }),
+  prMeta: ({number}) => ({ headSha: number === 1 ? a : b, baseSha: base, targetSha: base, files: ["one"], change: { logins: [String(number)], firstCommitAt: `2026-01-0${number}T00:00:00.000Z` } }),
   pinnedCurrent: ({number}) => ({ repo, number, state: "open", merged: false, head: number === 1 ? a : b, target: base, branch: "main", defaultBranch: "main" }) };
 const api = path => path.includes("/git/ref/") ? { sha: path.endsWith("/heads/main") ? base : env.GITHUB_SHA }
   : path.includes("/git/commits/") ? path.endsWith(first) ? [base, a] : [first, b]
   : path.includes(a) ? [{number: 1, state: "open", head: a, base: "main"}] : [{number: 2, state: "open", head: b, base: "main"}];
 const seen = [];
-async function run(head_sha, conflict = false, replay = false) {
+async function run(head_sha, conflict = false, replay = false, host = "github.com") {
   env.GITHUB_SHA = head_sha;
   writeFileSync(env.GITHUB_EVENT_PATH, JSON.stringify({ action: "checks_requested", repository: { full_name: repo, default_branch: "main" },
     merge_group: { head_sha, head_ref, base_sha: base, base_ref: "refs/heads/main" } }));
-  return vp.verifyGroup("github.com", deps, api, async (pr, d) => {
+  return vp.verifyGroup(host, deps, api, async (pr, d) => {
     const meta = d.prMeta(pr), head = replay ? combined : meta.headSha;
+    assert.equal(meta.change.firstCommitAt, "2026-01-01T00:00:00.000Z");
+    assert.deepEqual(meta.change.logins, ["1", "2"]);
     seen.push([pr.number, meta.headSha, meta.baseSha, meta.files]);
     const failed = conflict && head === combined && pr.number === 2;
     const proof = { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed",
@@ -544,6 +558,18 @@ assert.deepEqual(seen, [[1, combined, base, undefined], [2, combined, base, unde
 assert.equal(await run(combined), 0);
 assert.equal(await run(rebuilt, false, true), 1);
 assert.equal(await run(rebuilt), 0);
+env.LOKI_VPR_QUEUE_HOST = "ghe.example.com";
+env.GITHUB_SERVER_URL = "https://ghe.example.com";
+assert.equal(await run(rebuilt, false, false, "ghe.example.com"), 0);
+assert.equal(await run(rebuilt), 1);
+env.GITHUB_SERVER_URL = "https://other.example.com";
+assert.equal(await run(rebuilt, false, false, "ghe.example.com"), 1);
+delete env.LOKI_VPR_QUEUE_HOST;
+delete env.GITHUB_SERVER_URL;
+const meta = deps.prMeta;
+deps.prMeta = ref => ({ ...meta(ref), change: { logins: ["1"] } });
+assert.equal(await run(rebuilt), 1);
+deps.prMeta = meta;
 const live = deps.pinnedCurrent;
 deps.pinnedCurrent = ref => ({ ...live(ref), target: first });
 assert.equal(await run(rebuilt), 1);

@@ -8,6 +8,14 @@ export const AGENT_ROLES = ["builder", "checker", "reviewer", "planner", "judge"
 export type AgentRole = (typeof AGENT_ROLES)[number];
 /** One session's seat, made by the outer process before the session starts. box: #1059 adds a kind here (a microVM), nothing else changes. */
 export interface SessionSeat { runId: string; sessionId: string; stage: string; provider: string; role: AgentRole; agentId: string /* "<runId>/<sessionId>" */; forPerson: string; repoDir: string; runDir: string | null; cwd: string; box: "process" | "container" }
+/** Only a DNS name or IPv4 address and a port. A proxy tunnel does not establish the URL scheme. */
+export function proxyAuthority(host: unknown, port: unknown): string | null {
+  if (typeof host !== "string" || !host || host.length > 253 || /[^a-zA-Z0-9.-]/.test(host) ||
+      typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  const name = host.toLowerCase().replace(/\.$/, "");
+  if (!name.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return null;
+  return name + ":" + port;
+}
 export interface EgressLine { ts: string; host: string; port: number; method: string; allowed: boolean; bytes: number; why?: string }
 /** What the outer process holds when a session is over. commands are what the session's own stream reported (not from outside the box). denied: what Loki's guards refused (config fence, guard violations, command bounds). */
 export interface SessionEnd { exit: string; requests: EgressLine[]; commands: { tool: string; what: string; elapsed_s: number; timed?: false }[]; denied: { what: string; why: string }[] }

@@ -37,7 +37,7 @@ function Items({ n, onDone }: { n: Need; onDone: () => void }) {
   const approve = (i: Need["items"][number]) => (given.has(i.id) ? <span className="lk-f3 lk-sm">Approved</span> : <Button small={!touch} disabled={busy} aria-label={`Approve: ${i.plain}`} onClick={() => yes([i])}>Approve</Button>);
   const yes = (items: Need["items"]): void => void act(async () => {
     for (const i of items) {
-      await postDecision(n.run!.source_id, n.run!.run_id, i.id, "fair");
+      await postDecision(n.run!.source_id, n.run!.run_id, i.id, "fair", undefined, i.receipt_sha256);
       setGiven((had) => new Set([...had, i.id]));
     }
     return left.length === items.length ? "Recorded. Everything that held it is approved." : "Recorded.";

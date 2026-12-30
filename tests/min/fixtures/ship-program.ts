@@ -401,6 +401,47 @@ await leg("Program retries require the current service owner's approval before a
   }
 });
 
+await leg("A later service's withdrawn approval or closed window stops the first queued dispatch", async () => {
+  for (const reason of ["owner", "window"]) {
+    const m = await program({ noTarget: true }), b = m.repos["b"]!;
+    const config = JSON.parse(policy(GOOD)), target = config.production.targets[0];
+    target.approvers = ["Lee"];
+    target.change_windows = [{ start: "2000-01-01T00:00:00Z", end: "2099-01-01T00:00:00Z" }];
+    writeFileSync(join(b.dir, ".loki/policies.json"), JSON.stringify(config));
+    const approve = () => said(() => runDeployCli(["yes", "--target", "web", "--environment", "preview",
+      "--commit", b.heads[0]!, "--by", "Lee", "--dir", b.dir]));
+    eq((await approve()).code, 0, "initial approval");
+    const clock = Date.now, root = envs.placeOf(m.home).recordDir;
+    let reached = false, reading = false;
+    Date.now = () => {
+      if (reading) return clock();
+      reading = true;
+      const started = !reached && ledger.readShip(root).some((l: any) => l.kind === "deploy" && l.data.end === "started" && l.data.program_move);
+      reading = false;
+      if (started) {
+        reached = true;
+        if (reason === "owner") {
+          const p = envs.placeOf(b.dir);
+          ledger.appendShip(p.recordDir, { id: ledger.newShipId(p.now()), kind: "yes", at: p.now().toISOString(),
+            target: "web", environment: "preview", commit: b.heads[0], by: "Other", data: envs.yesTo(target) });
+        }
+      }
+      return reached && reason === "window" ? Date.parse(target.change_windows[0].end) : clock();
+    };
+    try {
+      const result = await deployProgram(m.home, ask(m));
+      yes(reached && !result.ok, reason);
+      eq(at(m.home), m.repos["lib"]!.before, "first service never activated");
+    } finally {
+      Date.now = clock;
+    }
+    eq((await approve()).code, 0, "fresh decision");
+    const retried = await deployProgram(m.home, ask(m));
+    yes(retried.ok, JSON.stringify(retried.refused));
+    eq(envs.placeOf(b.dir).lines.filter((l: any) => l.kind === "deploy" && l.data.end === "accepted").length, 1, "one dispatch");
+  }
+});
+
 await leg("P7 yes --via with a name that is not an approver is refused; with a named one it is recorded with via", async () => {
   const dir = join(T, `prog-${++n}-yes`);
   mkdirSync(join(dir, ".loki"), { recursive: true });
@@ -2524,6 +2565,8 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ scope: { team: "billing" }, production: { targets: [] } }));
   const pair = hostedPayments(dir, left, right, pins);
   eq(hostedPayments(dir, left, { ...right, public_key: sender.raw }, pins), null, "distinct sources");
+  eq(hostedPayments(dir, left, { ...right, request: { ...right.request, repo: hash("other") } }, pins), null, "distinct repos");
+  eq(hostedPayments(dir, left, { ...right, request: { ...right.request, target: left.request.target } }, pins), null, "same target");
   mkdirSync(join(HOME, pair.file, ".."), { recursive: true, mode: 0o700 });
   let generation = 1;
   const put = (received: typeof a[], sent = [a, b], sentAt = at(30 - generation), signer = receiver, boundary = pair.boundary_sha256, receivedAt = sentAt) => {

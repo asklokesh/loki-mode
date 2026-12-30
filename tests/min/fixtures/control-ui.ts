@@ -992,6 +992,10 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       usd: 5, days: 30, spent: 5, reached: true, aged: { runs: 1, logs: 0 } } });
     for (const text of ["acme/api", "$5", "30 days", "cap reached", "1 finished run", "protected evidence counts unavailable"])
       ok0(preview.includes(text), text);
+    const known = draw(st.TeamPreview, { impact: { org: "acme", team: "red", repos: ["acme/api"],
+      usd: 5, days: 30, spent: 5, reached: true, aged: { runs: 3, logs: 2 }, hold_status: "matched",
+      expiring: 1, protected: 2, expiring_logs: 1, protected_logs: 1 } });
+    ok0(known.includes("1 run(s) and 1 log(s) meet") && known.includes("holds cover 2 run(s)"), "show the proposed expiry and held counts separately");
     const offered = (tenancy: boolean, who: unknown): boolean => { const h = draw(st.Settings, { tab: "about", who, tenancy }); return h.includes('href="#settings/people"'); }; // Access is inside People
     const owner = await whoami({ authorization: "Bearer e12-owner" });
     eq([offered(false, owner), offered(true, owner), offered(true, { kind: "user", actor: "user:ada@acme", role: "admin", scopes: ["org:admin"] }), offered(true, await whoami({ authorization: `Bearer ${narrow.token}` }))], [false, true, true, false], "who is offered the pages");

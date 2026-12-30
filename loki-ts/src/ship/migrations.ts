@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { safeGit } from "../util/safe_git.ts";
 import { MIGRATION_FILE, type Change } from "./change.ts";
-import { digest, retirementMatches, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type DrainEvidence } from "./providers.ts";
+import { digest, retirementMatches, reversibleInDrain, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type DrainEvidence } from "./providers.ts";
 import { productionPolicy } from "./targets.ts";
 
 export interface Migration { name: string; up: string; down: string }
@@ -121,13 +121,18 @@ const backward = (m: readonly Migration[]): { name: string; sql: string }[] => [
 
 export const DRAIN_HOLD = "Migration held. Confirm the sealed queue generation, all partitions, no outstanding prior jobs and the previous reader in a local rehearsal.";
 
+/** The same approved target and queue fence are required in both directions. */
+function localRetirement(db: DatabaseProvider, p: DatabasePlace, id: string, m: readonly Migration[]): boolean {
+  return !!p.target.database?.drain && typeof db.drain?.retire === "function" && typeof db.drain.reverse === "function" &&
+    db.rehearsal === true && db.name === "rehearsal" && p.target.provider === "rehearsal" && p.target.database.provider === "rehearsal" &&
+    ["preview", "staging"].includes(p.environment) && id === `${p.target.name}-${p.environment}` && m.length === 1 &&
+    retirementMatches(p, m[0]!.up) && reversibleInDrain(m[0]!.down) && p.targetCurrent?.() === true;
+}
+
 /** The approved target pins the complete partition inventory and previous reader.
  * Rehearse just one column retirement. Other providers need their own atomic fence. */
 export async function drainReadiness(db: DatabaseProvider, p: DatabasePlace, id: string, m: readonly Migration[]): Promise<DrainEvidence | null> {
-  const d = p.target.database?.drain;
-  if (!d || typeof db.drain?.retire !== "function" || typeof db.drain?.reverse !== "function" || db.rehearsal !== true || db.name !== "rehearsal" || p.target.provider !== "rehearsal" || p.target.database?.provider !== "rehearsal" ||
-      !["preview", "staging"].includes(p.environment) || id !== `${p.target.name}-${p.environment}` || m.length !== 1) return null;
-  if (!retirementMatches(p, m[0]!.up) || !p.targetCurrent?.()) return null;
+  if (!db.drain || !localRetirement(db, p, id, m)) return null;
   try {
     const evidence = await db.drain.read(p, id);
     return evidence && [evidence.generation, evidence.reader, evidence.data, evidence.catalog, evidence.file].every(
@@ -182,8 +187,10 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
   const step: DataStep = { database: id, snapshot, proof, applied: false, note: "", migrations: [...m] };
   if (!proof.proven) return { ...step, note: `not applied: ${proof.forward.ok ? `the reversal is not proven (${proof.reversal.note})` : `the migration fails on the copy (${proof.forward.note})`}` };
   if (drain) {
-    const applied = await db.drain!.retire(p, id, m[0]!.up,
-      fresh => digest(fresh) === digest(drain) && migrationsSha(m) === proof.sha256 && p.targetCurrent?.() === true).catch(() => false) === true;
+    const applied = !!proof.after && !!proof.catalog?.after && localRetirement(db, p, id, m) &&
+      await db.drain!.retire(p, id, m[0]!.up,
+        fresh => digest(fresh) === digest(drain) && migrationsSha(m) === proof.sha256 && p.targetCurrent?.() === true,
+        { data: proof.after, catalog: proof.catalog.after }).catch(() => false) === true;
     return { ...step, applied, note: applied ? "Retired the column after the local queue drained and the previous reader succeeded on reversal." : DRAIN_HOLD };
   }
   let ran = 0;
@@ -218,8 +225,8 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
     // Never fall back to replacing a guarded database with an older snapshot.
     // The writer lock covers both comparisons and the entire reversal.
     const after = step.proof.after, catalog = step.proof.catalog?.after;
-    const ok = !!after && !!catalog && step.proof.proven && step.migrations.length === 1 &&
-      migrationsSha(step.migrations) === step.proof.sha256 && retirementMatches(p, step.migrations[0]!.up) &&
+    const ok = !!after && !!catalog && step.proof.proven && localRetirement(db, p, step.database, step.migrations) &&
+      migrationsSha(step.migrations) === step.proof.sha256 &&
       await db.drain!.reverse(p, step.database, step.migrations[0]!.down, drain, { data: after, catalog }).catch(() => false);
     return ok ? { ok: true, how: "reversal", note: "The previous reader and database matched under the rehearsal write lock." }
       : { ok: false, how: "none", note: "The rehearsal file, data or reader could not be confirmed. Review before reversal." };

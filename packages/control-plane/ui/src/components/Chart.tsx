@@ -64,7 +64,9 @@ export function Columns({ aria, series, items, onOpen, column = "Week from", siz
     .map((r) => ({ ...r, max: Math.max(0, ...r.bars.map((b) => b?.value ?? 0)) }));
   const full = rows.length > 1 ? 272 : h, all = rows.reduce((a, r) => a + r.max, 0) || 1, slot = w / Math.max(1, items.length), bw = Math.min(28, slot * 0.6);
   const ih = Math.max(1, full - DATES - rows.reduce((a, r) => a + (rows.length > 1 ? NAME : 0) + (r.max ? FIG : 0), 0)), every = Math.max(1, Math.ceil(items.length / (phone || size === "panel" ? 5 : 13)));
-  const roomy = slot >= 40;
+  // Repeated peak amounts share a baseline. In a narrow row reserve
+  // space for one peak or the selected value. Keep every value in the table.
+  const labelWidth = (text: string) => 8 * text.length + 6;
   const cols: Column<ColumnItem>[] = [
     { key: "label", label: column, cell: (it) => `${it.label}${it.note ? ` (${it.note})` : ""}` },
     ...series.map((s, k) => ({ key: s.name, label: s.name, num: true, cell: (it: ColumnItem) => <button type="button" className="lk-link lk-tap" onClick={() => onOpen(it.segments[k]!.rows)}>{it.segments[k]?.text}</button> })),
@@ -78,6 +80,8 @@ export function Columns({ aria, series, items, onOpen, column = "Week from", siz
         <svg width={w} height={full} viewBox={`0 0 ${w} ${full}`} role="group" aria-label={`${aria} The table below holds the same numbers.`}>
           {items.map((it, i) => <rect key={it.key} className="lk-hit" x={slot * i} y={0} width={slot} height={full} onMouseEnter={() => { if (!touch) setTip(i); }} onMouseLeave={leave} onClick={() => { if (touch) pick(i); }} />)}
           {rows.map((r, k) => {
+            const roomy = r.bars.every(b => !b || !b.value || slot >= labelWidth(b.text));
+            const focus = tip !== null && (r.bars[tip]?.value ?? 0) > 0 ? tip : r.bars.findIndex(b => b?.value === r.max);
             const top = rows.slice(0, k).reduce((a, x) => a + NAME + (x.max ? FIG + (x.max / all) * ih : 0), 0), foot = top + (rows.length > 1 ? NAME : 0) + (r.max ? FIG + (r.max / all) * ih : 0);
             return (
               <g key={r.name}>
@@ -91,7 +95,7 @@ export function Columns({ aria, series, items, onOpen, column = "Week from", siz
                       <rect className={`lk-ink${it.partial ? " is-part" : ""}${on ? " is-on" : ""}`} role="button" tabIndex={0} x={cx - bw / 2} y={foot - tall} width={bw} height={tall}
                         aria-label={`${it.label}: ${b.text}, ${r.name}. Show the rows`} onFocus={() => setTip(i)} onBlur={leave} onClick={() => open(i, b.rows)}
                         onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(b.rows); } }} />
-                      {roomy || b.value === r.max || on ? <text className="lk-barfig" x={Math.min(w - b.text.length * 3.4, Math.max(b.text.length * 3.4, cx))} y={foot - tall - 5} textAnchor="middle">{b.text}</text> : null}
+                      {roomy || (focus === i && labelWidth(b.text) <= w) ? <text className="lk-barfig" x={Math.min(w - labelWidth(b.text) / 2, Math.max(labelWidth(b.text) / 2, cx))} y={foot - tall - 5} textAnchor="middle">{b.text}</text> : null}
                     </g>
                   );
                 })}

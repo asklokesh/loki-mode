@@ -38,7 +38,7 @@ _loki_local_review() {
         tour|deploy) ;;
         *) return 1 ;;
     esac
-    if [ "$1" = deploy ] && [ "${2:-}" = expectations ]; then return 0; fi
+    if [ "$1" = deploy ] && { [ "${2:-}" = expectations ] || [ "${2:-}" = payments ]; }; then return 0; fi
     local arg
     for arg in "${@:2}"; do
         case "$1:$arg" in

@@ -436,9 +436,9 @@ For a single-use provider operation, submit a repository-backed `start` item wit
 `request.provider_operation_id` set to a stable, lowercase ID such as `order-42`.
 Use the same ID across retries. The Hub reserves it across repositories in that Hub
 and permits one attempt. Only a worker that explicitly advertises `provider_operation`
-can lease it. The standard queue worker has no payment connector. Lease expiry,
+can lease it. Ordinary build workers skip these items. Lease expiry,
 hand-back, cancellation after leasing or a worker result leaves the operation held
-until the provider confirms settlement. Ordinary unhold cannot replay it.
+until the provider confirms settlement or supplies the signed permanent void described below. Ordinary unhold cannot replay it.
 
 For reconciliation, configure `LOKI_QUEUE_RECEIPTS_DIR` on the loopback Hub with
 an absolute, private directory owned by the Hub user. A trusted provider export
@@ -458,6 +458,125 @@ another lease. Protect the export from worker writes. The Hub trusts its content
 Normal queue retention removes finished request and result bodies on a later enqueue.
 A SHA-256 reservation remains to prevent reuse of the operation ID. The reservation
 belongs to this store. Separate Hubs require provider-side idempotency.
+
+#### Require signed settlement for provider payments
+
+Complete any outstanding unsigned operations before enabling this mode.
+Configure the Hub with the private export directory above,
+`LOKI_QUEUE_SETTLEMENT_ACCOUNT` (a provider account alias, 1 to 96 letters,
+digits, underscores or hyphens) and `LOKI_QUEUE_SETTLEMENT_PUBLIC_KEY` (the
+independent settlement exporter's raw Ed25519 public key in lowercase hex).
+Keep its signing key away from workers and the Hub. Use the same values until
+every outstanding operation has been reconciled. A missing or changed signer
+leaves signed requests pending. The Hub cannot independently query a payment rail.
+
+Include `provider_payment` alongside `provider_operation_id` in the start request.
+
+```json
+{"provider_operation_id":"order-42","provider_payment":{"amount_minor":1299,"currency":"USD"}}
+```
+
+The amount is a positive safe integer in minor units. Currency is three
+uppercase letters. A worker must advertise both `provider_operation` and
+`provider_payment_v1`, use the operation ID for provider idempotency and
+associate the Hub item ID with the provider transaction. Workers must have
+their own authorization to act. Advertising a capability supplies no credentials.
+
+**Optional single-payment worker**
+
+The built-in payment path runs only on explicit request. Use a dedicated worker
+account and machine, separate from build agents. Configure its worker token
+and set `LOKI_CONTROL_URL` to an HTTPS origin or an HTTP origin on 127.0.0.1
+or [::1], without a trailing slash. The Hub and worker must both support
+payment reservations. No adapter or signing service is installed by Loki.
+
+1. Submit `POST /v1/queue/items` with `kind` set to `start`, a repository,
+   a matching issue ref and the payment request above. Check the returned
+   item ID and normalized repository against the order.
+2. Outside the checkout, prepare a private JSON file with exactly the fields
+   below. Replace the sample values with the actual Hub, returned item,
+   account, raw public key, order, adapter socket and UTC expiration.
+   Keep the file and Unix socket under trusted paths owned by the worker,
+   each with mode 0600 and immediate parent directory mode 0700.
+3. Run `LOKI_QUEUE=control loki queue work --once --payment /private/order.json`.
+   The worker requests only that item. It checks the approval again and
+   consumes its first lease into a review hold before contacting the adapter.
+
+```json
+{
+  "hub": "https://hub.example.com",
+  "account": "orders",
+  "public_key": "<64 lowercase hex digits>",
+  "item": "q-<returned UUID>",
+  "repo": "acme/api",
+  "operation": "order-42",
+  "amount_minor": 1299,
+  "currency": "USD",
+  "socket": "/private/payments.sock",
+  "expires_at": "<YYYY-MM-DDTHH:mm:ss.sssZ>"
+}
+```
+
+The operator-provided adapter receives one HTTP `POST /v1/payments` on that
+socket with `Idempotency-Key` set to the operation ID. Its JSON body contains
+only `account`, `item`, `repo`, `operation`, `amount_minor` and `currency`.
+Independently authorize that exact order and its payee in the adapter,
+enforce durable idempotency at the provider, and retain the Hub item ID
+for the signed export. Local file permissions alone cannot authorize a charge.
+HTTP 202 and worker exit zero indicate submission only. A lost response,
+ten-second adapter timeout or crash may leave a hold even when no payment
+was sent. Check the provider independently. Never resubmit. Only a signed
+settlement or signed permanent void can close a signed hold.
+
+The local owner can find uncertain outcomes in **Needs you**, even if the
+worker disappeared before creating a run. Obtain fresh evidence after the hold
+or lease expiry. Never repeat the charge. Use the same export filename and
+`unhold ITEM_ID --reconcile` command as above. For settlement the file must contain the
+four original fields and exactly seven more fields named `account`, `item`,
+`amount_minor`, `currency`, `settled_at`, `observed_at` and `signature`.
+The receipt is a stable transaction ID within this account. Both timestamps
+are UTC ISO strings with milliseconds and a trailing Z. Settlement must follow
+item creation. The observation must cover the hold and settlement, be no more
+than 15 minutes old and never be in the future. The signature is lowercase
+hex over the UTF-8 bytes of the following JavaScript expression.
+
+```js
+JSON.stringify(["loki.queue.settlement.v1", account, item, repo, operation,
+  amount_minor, currency, "settled", receipt, settled_at, observed_at])
+```
+
+A signed receipt can close only its matching item. The Hub reserves the
+account and receipt digest in the same transaction. The exporter must report
+actual settled funds. This check cannot detect omissions by that trusted source.
+
+**Permanent void of a signed payment**
+
+Only use this outcome when the provider has permanently blocked the exact
+account and operation ID from execution, including delayed submissions and
+work already in flight, and confirms no funds ever settled. An absent order,
+a decline, a refund, an expiring idempotency key or a cancellation request
+cannot prove this. If the provider lacks this guarantee, leave the hold open.
+
+The same independent exporter uses the same file, signer and account. Start
+with the signed settlement fields, set `status` to `permanently_voided`,
+replace `settled_at` with `voided_at` and add the booleans `never_settled`
+and `delayed_execution_blocked`, both true. Use a distinct, stable provider
+receipt ID. The void must take effect at or after the Hub hold and no later
+than observation. The same UTC and freshness rules apply. Sign these bytes
+using the same UTF-8 encoding.
+
+```js
+JSON.stringify(["loki.queue.permanent_void.v1", account, item, repo, operation,
+  amount_minor, currency, "permanently_voided", receipt, voided_at, observed_at,
+  "never_settled", true, "delayed_execution_blocked", true])
+```
+
+Local owner reconciliation records `cancelled` with outcome `permanently_voided`.
+The `queue.reconcile` audit row names the outcome and proof digest. The CLI
+exits 3 for a confirmed permanent void and 0 for confirmed settlement. Neither
+outcome retries payment. The Hub retains the operation and receipt reservations
+after queue retention. A signer cannot make a provider enforce a permanent
+block. The exporter must verify that constraint before signing.
 
 #### Delivery from a queue worker
 
@@ -1314,6 +1433,13 @@ Map the repository to the responsible team in Hub tenancy and set the team in re
 
 To propose a follow-up with consent, use `loki control signals feedback FILE.json`. Include `kind` set to `customer_feedback`, `consent` set to true, `report_id`, `repo`, `incident`, `release`, `text` and `example` (wrong_amount, missing_payment or duplicate_payment). Keep customer data out of the file. A reviewer must confirm the specific proposal before it enters the queue.
 
+Use `loki control signals list` to identify the proposal, its incident and release.
+Run `loki control signals accept ID --repo OWNER/NAME` to review the proposed
+regression and cost. Repeat with `--yes --seen DIGEST` using the displayed
+digest. Reopening an example invalidates previous confirmations. The first
+decision stays attached to the proposal. Check the linked run for the actual
+failing and passing results. Approval alone supplies no regression proof.
+
 ### Your own pipeline
 
 With `pipeline`, your workflow performs the deployment. Loki sends `environment`, `commit`,
@@ -1559,13 +1685,18 @@ rehearsing the change. The queue owner must maintain these tables.
 * `loki_queue_jobs(partition TEXT, schema_version TEXT)` must retain all outstanding
   jobs through delays, retries and leases until acknowledged. Every prior-schema
   job blocks retirement. Missing inventory and unknown partitions also block it.
+  By default all jobs must drain. To permit jobs whose readers have already
+  been checked against the new schema, set `compatible_schemas` inside `drain`
+  to an explicit list such as `["v2"]`. This list is part of the target approval.
+  Unknown schemas stay on hold.
 
 This opt-in accepts one forward statement, `ALTER TABLE orders DROP COLUMN legacy`
 for this example, with a separate reversal that restores the original data and
 catalog. Use the exact unquoted names in the approved target. Loki reads the old
 column on populated rows and compares its values after reversal on the copy.
 It rechecks the target, queue generation, inventory and database under the SQLite
-write lock before the drop. A rollback holds if the data changed after retirement.
+write lock before the drop. The resulting data and catalog must match the copy
+before the transaction can commit. A rollback holds if the data changed after retirement.
 After reversal Loki reads the old column again.
 
 This exercises the previous SQL projection only. It does not run the earlier

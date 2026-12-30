@@ -40,7 +40,7 @@ import { ROLE_SCOPES, standingNow, startRight } from "../../db/tenancy.ts";
 import { stationHold } from "./stations.ts";
 import { switchOn } from "./switches.ts";
 import type { GoalView } from "./programs.ts";
-import type { QueueEnd } from "./queue.ts";
+import { providerReviews, type QueueEnd } from "./queue.ts";
 import { batchDigest, batchHold, deliveryFor, deliveryRole, mergeProof, repositories, signsAs, withRepairs } from "./ship.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { createHash } from "node:crypto";
@@ -64,7 +64,7 @@ import { probeAllowed } from "./index.ts";
 
 /** question: something only a person can say. approval: a yes. hold: Loki stopped and a person has to look or do something elsewhere. */
 export type NeedKind = "question" | "approval" | "hold";
-export interface NeedItem { id: string; plain: string; file: string | null }
+export interface NeedItem { id: string; plain: string; file: string | null; receipt_sha256?: string }
 export interface Need {
   /** The proof of the newest attempt as the list of work shows it, from the work index. */
   proof?: { label: string; proven: number; total: number; sig: "checked" | "not_checked" };
@@ -202,6 +202,7 @@ export function actionsOf(a: { run: { source_id: string; run_id: string } | null
     const stop = (a.on === "start_again" || a.on === null) && !a.distrusted && !a.noStart && a.lines && a.lines.who !== "nobody" ? a.lines.left_items : [];
     const stoppedBy = (start: string): boolean => stop.some((i) => i.raw.startsWith(start));
     if (a.odd?.kind === "edited" && a.distrusted) { /* it was marked already */ }
+    else if (a.queue?.provider_reconciliation) { /* Only the local owner may reconcile a receipt. Never offer replay or cancellation. */ }
     else if (a.odd?.kind === "edited") out.push({ ...post("not_trusted", "Do not trust this run", true, `${base}/distrust`, [{ name: "why", label: "Why", required: true }]), instead: a.canAct || a.canDistrust ? null : THIS_MACHINE });
     else if (a.on === "paused" || a.odd?.kind === "paused") { out.push(post("go_on", "Let it go on", true, `${base}/resume`)); out.push(post("stop", "Stop it", false, `${base}/stop`)); }
     else if (a.lines?.command === SIGN_IN_COMMAND && a.on !== null) out.push(post("start_again", "Start it again", true, `${base}/retry`));
@@ -440,6 +441,7 @@ export const groupOfPiece = (r: Pick<IndexRow, "harm" | "waitingOn">): NeedGroup
 /** The group of a card that is not a piece of work: a question of a goal, a plan, a deploy, a paused run, what a job file asks. */
 export function groupOfNeed(n: Need): NeedGroup {
   if (n.kind === "question") return "questions";
+  if (n.id.startsWith("provider-review:")) return "harm";
   if (n.id.startsWith("job:")) return "stopped";
   if (n.id.startsWith("delivery:review:") || n.id.startsWith("merge-queue:")) return "review";
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "harm" : "yes";
@@ -469,6 +471,7 @@ function shortOfRow(r: IndexRow, sig: SigState, missing?: string | null): string
 }
 /** Why a card that is not a piece of work waits, in a few words. */
 function shortOfNeed(n: Need, now: number, due: string | null): string {
+  if (n.id.startsWith("provider-review:")) return "settlement unknown, do not repeat";
   if (n.id.startsWith("deploy:")) return "build waits for your yes";
   if (n.id.startsWith("delivery:review:")) return "delivery needs review";
   if (n.id.startsWith("delivery:failing:")) return "a live check failed";
@@ -541,6 +544,21 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   syncWork(db);
   const slots: NeedSlot[] = [];
   const reviews = queueReviews(ctx, view);
+  // A provider can settle before any run reaches the index. Keep the review
+  // visible until the receipt is confirmed, even after the usual aging window.
+  const uncertain = canAct && actor?.kind === "owner" && ctx.token && ctx.queue && ctx.sqlite && !f.person
+    ? providerReviews(ctx.sqlite, now).filter(x => !f.repo || sameRepo(x.repo, f.repo)) : [];
+  const heldChanges = new Set(uncertain.map(x => x.change_id).filter(Boolean));
+  for (const x of uncertain) {
+    const id = "provider-review:" + x.id;
+    const n: Need = { id, kind: "hold", title: "Review provider settlement " + x.id.slice(0, 10), repo: x.repo, at: x.at,
+      why: "The provider may already have completed the operation. Do not repeat it.", link: `#needs?open=${encodeURIComponent(id)}`,
+      steps: ["Compare the provider record with the original order. Obtain a settled receipt in the configured export.",
+        `As the local owner, run LOKI_QUEUE=control loki queue unhold ${x.id} --reconcile`],
+      actions: [], run: null, items: [], lines: null, odd: null, question: null, goal: null, app: null, risk: null, pr_url: null };
+    slots.push({ id, group: groupOfNeed(n), at: x.at, due: null, risk: 3, repo: x.repo, by: null, cause: null,
+      repeats: 1, starts: 1, members: [{ id, title: n.title, at: x.at }], row: null, need: { ...n, short: shortOfNeed(n, now, null) } });
+  }
   for (const [work, n] of reviews) {
     if ((f.repo && !sameRepo(n.repo, f.repo)) || (f.person && f.person.toLowerCase() !== n.owner?.toLowerCase()))
       reviews.delete(work);
@@ -550,6 +568,7 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const folded = f.person ? [] : goalPieces(goalsSeenBy(ctx, c)); // the goal's cards below stand for its parts
   for (const r of waitingRows(db, { view, repo: f.repo, person: f.person, folded }).filter((x) => x.waitingOn !== "paused").sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
     if (reviews.has(r.id) && r.waitingOn === "review" && !r.harm) continue;
+    if (r.waitingOn === "unknown" && !r.harm && heldChanges.has(r.changeId)) continue;
     const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
     const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, starts: r.attempts, members: [{ id: r.id, title: r.title, at: r.stateSince, run_id: r.latestRun }], row: r, need: null };
     const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;
@@ -682,7 +701,7 @@ function needOfPiece(ctx: RouteCtx, piece: ReturnType<typeof listWork>["work"][n
     const v = x.waiting?.on === "decide" || x.waiting?.on === "review" ? runView(db, run.source_id, run.run_id) : null;
     const state = v && v.receipt && v.label === DISPLAY_READY && ctx.sqlite ? itemState(ctx.sqlite, v) : null;
     const left = state?.items.filter((i) => i.decision !== "fair") ?? [];
-    if (left.length > 0) n = { ...base, kind: "approval", why: `${left.length === 1 ? "One thing needs" : `${left.length} things need`} a yes from a person before it can be merged.`, items: left.map((i) => ({ id: i.id, plain: i.plain, file: i.file })), actions: open };
+    if (left.length > 0) n = { ...base, kind: "approval", why: `${left.length === 1 ? "One thing needs" : `${left.length} things need`} a yes from a person before it can be merged.`, items: left.map((i) => ({ id: i.id, plain: i.plain, file: i.file, receipt_sha256: v!.receipt! })), actions: open };
     else if (state?.all_fair) n = { ...base, lines: null /* they were written before the items were approved */, kind: "approval", why: held ? checkSay(held) : base.pr_url ? "Everything that held it is approved. Review the pull request, then merge it." : "Everything that held it is approved. Open its page to publish it.", actions: full };
     else n = { ...base, kind: x.waiting?.on === "review" ? "approval" : "hold", actions: full };
   }

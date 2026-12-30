@@ -29,6 +29,8 @@ Step 3 or step 4 gives the first label: VERIFIED, TESTED, NOT PROVEN or FAILED. 
 the run that gives the first label prints the total (`First label: TESTED, 9 min 12 s after the install.`). The times stay on your machine, in
 `~/.loki/first-label.json`. After the first label nothing more is printed.
 
+Run `loki doctor --fix` from the project folder if you want local defaults. From your home directory it skips project settings and leaves the legacy `~/.loki/config` file alone. If a project settings path is occupied, inspect it before moving anything. A blocked repair exits with code 1.
+
 Fifteen minutes is the target; nobody outside the project has been timed yet. If a step stops you, `loki doctor` names the fix.
 
 One page: install, check, run, read the result, verify it. Everything else is in the [user guide](v10/GUIDE.md), and every command is in the [CLI reference](CLI-REFERENCE.md).

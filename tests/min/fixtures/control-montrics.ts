@@ -468,6 +468,48 @@ for (const [who, token] of askers) {
   say("M9 this checkout with no Hub counts the same ship record", JSON.stringify(["deploys", "rollbacks", "deploys_held"].map((x) => comp.rowsOf(x, lf, {}, per).length)) === JSON.stringify([5, 2, 1]), lf.deploys);
 }
 
+// Two isolated team histories. Use the existing signed ship fixture and seed
+// the run projection's attestation flags to exercise the metrics read alone.
+{
+  const { a: h, tokens } = hub();
+  const ledger = await import(`${root}/loki-ts/src/ship/ledger.ts`), rr = await import(`${root}/loki-ts/src/util/repo_record.ts`);
+  const put = async (org: string, team: string, lead: number[], failure: number) => {
+    const repo = org + "/baseline", dir = join(scratch, org + "-baseline");
+    mkdirSync(dir, { recursive: true });
+    execFileSync("git", ["-C", dir, "init", "-q"]);
+    execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/" + repo + ".git"]);
+    const rec = rr.repoRecord(dir).dir;
+    tn.addProjectRepos(h.db, { orgId: org, repos: [repo] });
+    tn.createTeam(h.db, { orgId: org, id: team, name: team, at: new Date(at(60)) });
+    tn.addTeamRepos(h.db, { orgId: org, teamId: team, repos: [repo] });
+    for (const [i, day] of [15, 5].entries()) {
+      const id = org + "-run-" + i, source = org + "-worker";
+      const events = eventsOf(id, repo, "verified_no_pr", day);
+      events.splice(2, 0, ev(id, 2, at(day, 5), "stage.completed", { risk: { tier: "high" } }, "verify"));
+      await ingest(h, source, id, events.map((e, seq) => ({ ...e, seq })));
+      h.db.$client.query("update runs set attested=1, sig_checked=1 where source_id=? and run_id=?").run(source, id);
+      const commit = (i ? "a" : "b").repeat(40), bad = i === failure;
+      ledger.appendShip(rec, { id: org + "-deploy-" + i, at: at(day, lead[i]!), kind: "deploy", target: "web", environment: "production",
+        commit, by: null, data: { end: bad ? "held" : "accepted", verified: true, ids: { run: id },
+          now: { commit, state: bad ? "held" : "live", healthy: !bad, url: null } } });
+    }
+  };
+  await put("red", "alpha", [45, 15], 0);
+  await put("blue", "beta", [15, 45], 1);
+  const read = async (team: string, token: string) => (await call(h, "GET",
+    `/v1/montrics?team=${team}&from=${at(10)}&to=${at(1)}`, token)).body.delivery_baseline;
+  const a = (await read("alpha", tokens.ann!))?.comparisons[0], b = (await read("beta", tokens.cat!))?.comparisons[0];
+  say("team baseline keeps opposite trends separate", a?.delta?.delivery_minutes === -30 && b?.delta?.delivery_minutes === 30 &&
+    a?.cohort.repo === "red/baseline" && b?.cohort.repo === "blue/baseline", [a, b]);
+  say("an unfinished incident supplies no recovery time", b?.current.recovery_minutes.missing === 1 &&
+    b?.current.recovery_minutes.value === null && b?.delta?.recovery_minutes === null, b);
+  say("no foreign comparison", await read("beta", tokens.ann!) === null && await read("alpha", tokens.bob!) === null);
+  h.db.$client.query("update runs set sig_checked=0 where run_id='red-run-0'").run();
+  const partial = await read("alpha", tokens.ann!);
+  say("no inference from an unchecked baseline", partial?.missing.links === 1 && partial.comparisons[0]?.delta === null, partial);
+  h.close();
+}
+
 // ---- a removal is told in the period it happened in ----
 {
   const { a: h } = hub();

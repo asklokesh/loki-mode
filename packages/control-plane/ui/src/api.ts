@@ -831,22 +831,23 @@ export async function forgetRunner(id: string): Promise<{ ok: true; forgotten: s
 const runPath = (source: string, run: string, tail: string): string => `/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/${tail}`;
 export type Decision = "fair" | "not_fair";
 /** One item that holds the label on the run's current receipt, with its latest decision on that receipt (null: not decided on this receipt). */
-export interface DecisionItem { id: string; kind: string; plain: string; file: string | null; raw: string; decision: Decision | null; decided_by: string | null; decided_at: string | null; note: string | null; advice?: unknown }
+export interface Dispute { owner: string; status: "open" | "resolved" | "historical"; resolved_by_decision: number | null; evidence: { receipt_sha256: string; href: string } | null }
+export interface DecisionItem { dispute?: Dispute; id: string; kind: string; plain: string; file: string | null; raw: string; decision: Decision | null; decided_by: string | null; decided_at: string | null; note: string | null; advice?: unknown }
 /** One recorded decision, newest first. stale: it applied to an earlier receipt than the run's current one. */
-export interface DecisionRecord { id: number; item_id: string; item_kind: string; item_file: string | null; decision: Decision; note: string | null; by: string; at: string; receipt_sha256: string; stale: boolean }
+export interface DecisionRecord { dispute?: Dispute; id: number; item_id: string; item_kind: string; item_file: string | null; decision: Decision; note: string | null; by: string; at: string; receipt_sha256: string; stale: boolean }
 export interface ReadyRecord { by: string; at: string; pr_url: string; head_sha: string; comment_posted: boolean; status_set: boolean }
 /** GET /v1/runs/:source/:run/decisions. decidable: finished, labelled TESTED, with a sealed receipt. */
 export interface RunDecisions { source_id: string; run_id: string; display_label: string | null; decidable: boolean; receipt_sha256: string | null; pr_url: string | null; items: DecisionItem[]; all_fair: boolean; decisions: DecisionRecord[]; ready: ReadyRecord | null; /** why the work cannot be sent back: a new start would open a second pull request */ no_send_back?: string }
-export const getDecisions = (source: string, run: string): Promise<RunDecisions> => get<RunDecisions>(runPath(source, run, "decisions"));
+export const getDecisions = (source: string, run: string): Promise<RunDecisions> => get<RunDecisions>(runPath(source, run, "decisions"), { fresh: true });
 /** The retry route's request the server returns with a not_fair decision. note_carried: the new run gets the note as a direction. */
 export interface RetryRequest { method: "POST"; path: string; headers: Record<string, string>; body: Record<string, never>; note: string; note_carried: boolean }
 export interface DecisionResult { ok: true; existing: boolean; decision: Omit<DecisionRecord, "stale">; all_fair: boolean; retry?: RetryRequest; no_send_back?: string }
-/** POST /v1/runs/:source/:run/decisions { item, decision, note? }. item is the item's id. */
-export const postDecision = (source: string, run: string, item: string, decision: Decision, note?: string): Promise<DecisionResult> =>
-  postJson(runPath(source, run, "decisions"), { item, decision, ...(note && note.trim() ? { note: note.trim() } : {}) });
+/** POST /v1/runs/:source/:run/decisions { item, decision, note?, receipt_sha256? }. item is the item's id. */
+export const postDecision = (source: string, run: string, item: string, decision: Decision, note?: string, receipt?: string | null): Promise<DecisionResult> =>
+  postJson(runPath(source, run, "decisions"), { item, decision, ...(receipt ? { receipt_sha256: receipt } : {}), ...(note && note.trim() ? { note: note.trim() } : {}) });
 export interface ReadyResult { ok: true; existing: boolean; pr_url: string; was_draft?: boolean; comment_posted: boolean; status_set: boolean; by?: string; at?: string }
 /** POST /v1/runs/:source/:run/ready {}: every item fair, the policy allows it, a pull request exists. Refusals: role_cannot_approve, not_ready_for_review, not_all_fair, no_pull_request, ... */
-export const markReady = (source: string, run: string): Promise<ReadyResult> => postJson(runPath(source, run, "ready"), {});
+export const markReady = (source: string, run: string, receipt?: string | null): Promise<ReadyResult> => postJson(runPath(source, run, "ready"), receipt ? { receipt_sha256: receipt } : {});
 const RETRY_PATH = /^\/v1\/runs\/[^/]+\/[^/]+\/retry$/;
 /** Send the work back: the exact request the decisions route returned (POST to the run's own retry route, empty body). Any other path is refused here. */
 export async function sendBack(retry: RetryRequest): Promise<{ ok?: boolean; command?: string; tries_note?: string }> {
@@ -967,7 +968,7 @@ export async function doAction(a: NeedAction, asked: Record<string, string>): Pr
 export type NeedKind = "question" | "approval" | "hold";
 export interface Need {
   id: string; kind: NeedKind; title: string; about?: string; repo: string | null; why: string; at: string | null; link: string; run: { source_id: string; run_id: string } | null;
-  question: QuestionCard | null; items: { id: string; plain: string; file: string | null }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
+  question: QuestionCard | null; items: { id: string; plain: string; file: string | null; receipt_sha256?: string }[]; pr_url: string | null; goal: { program_id: string; repo: string; run_id: string | null; lines: string[] } | null;
   lines?: ResultLines | null; /** the proof its row in Work shows */ proof?: WorkProof; actions?: NeedAction[]; /** a host that needs a yes before the run can go on there */ stand_in?: HostAsk; odd?: Odd | null; steps: string[]; app: AppRef | null;
   /** recurring jobs this card is about, each with its own buttons, and old schedules that became none */ jobs?: { id: string; name: string; repo: string; when: string; what: string; note: string | null; actions: NeedAction[] }[]; left_out?: { repo: string; name: string; why: string }[];
   /** the stored reading of a finished run (routes/needs.ts riskOf); null when the run has none: no reading is never "routine" */ risk?: RiskView | null;
@@ -1153,7 +1154,23 @@ export interface Difference { what: string; a: { where: string; value: string };
 export interface DriftReport { checked_at: string; compared: number; not_compared: number; differences: Difference[]; say: string }
 /** From which day today's label rule holds on this Hub, by which version, and how many finished runs read lower because of it. */
 export interface LabelRule { since: string | null; by: string; lowered: number }
+type OutcomeRate = { value: number | null; of: number; missing: number };
+export interface DeliveryWindow {
+  deployments: number;
+  delivery_minutes: OutcomeRate;
+  failures: OutcomeRate & { n: number };
+  recovery_minutes: OutcomeRate;
+  rework: OutcomeRate & { n: number };
+}
+export interface TeamBaseline {
+  team: string; org: string; from: number; split: number; until: number; partial: boolean;
+  missing: { links: number; risk: number; history: number };
+  comparisons: { target: string; environment: string; cohort: { repo: string; risk: string };
+    baseline: DeliveryWindow; current: DeliveryWindow;
+    delta: Record<Exclude<keyof DeliveryWindow, "deployments">, number | null> | null }[];
+}
 export interface MontricsPage {
+  delivery_baseline?: TeamBaseline | null;
   /** absent on an older server */ rule?: LabelRule;
   period: Period; before: Period; days: number; scope: Scope; tz: "UTC"; read_at: ReadAt; late: Late[]; say: string; six: Figure[]; cost_per_delivered: string; /** the server's text, printed as sent */ cost_per_kept: string;
   activity: { sessions: Figure; pieces: number; running: Figure; lost: Figure; not_now?: Figure; repositories: number; people: number };

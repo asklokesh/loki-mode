@@ -84,6 +84,41 @@ function row(name: string, expected: unknown, got: unknown): void {
 }
 
 {
+  const w = world(), r = fresh();
+  r.state = "merged";
+  r.merge_commit = "b".repeat(40);
+  w.deps.queueGuard = async () => "Combined revision unknown";
+  const held = await line.step(r, w.deps);
+  const restarted = await line.step(structuredClone(held), w.deps);
+  row("a merged PR and restart cannot supply missing queue evidence", ["merged", "Combined revision unknown", []],
+    [restarted.state, restarted.waits, w.acts]);
+  delete w.deps.queueGuard;
+  r.queue_request = { repo: r.repo, change: r.change, head: r.head!, base: r.base, request: "lost" };
+  for (const state of ["merged", "preview", "staging", "waiting_for_yes"] as const)
+    await line.step({ ...r, state }, w.deps);
+  row("an absent adapter cannot resume a queue request as ordinary delivery", [], w.acts);
+}
+
+{
+  const w = world(), r = fresh();
+  r.state = "answered";
+  r.done = [line.mayKey(r)];
+  r.queue_request = { repo: r.repo, change: r.change, head: r.head!, base: r.base, request: "q",
+    github: { pull: "original", tip: "a".repeat(40), authority: "signed", requested_at: r.opened_at } };
+  w.on = false;
+  w.deps.withdrawStatus = async (head: string) => { w.acts.push("withdraw:" + head); return ok(undefined); };
+  w.deps.queueTerminal = async () => null;
+  const waiting = await line.step(r, w.deps);
+  const retry = await line.step(structuredClone(waiting), w.deps);
+  row("off withdraws queue status once and waits through missing entry and restart",
+    [true, true, false, ["withdraw:aaa"]], [line.needsCancellation(retry), retry.withdraw_status, line.ended(retry), w.acts]);
+  w.deps.queueTerminal = async () => "closed";
+  const stopped = await line.step(retry, w.deps);
+  row("terminal confirmation stops queued work without a direct disarm or deployment",
+    ["stopped", false, ["withdraw:aaa"]], [stopped.state, line.needsCancellation(stopped), w.acts]);
+}
+
+{
   const { mkdirSync } = await import("node:fs");
   const recordDir = join(process.argv[3]!, "queue-rehearsal");
   mkdirSync(recordDir, { recursive: true });

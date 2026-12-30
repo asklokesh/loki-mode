@@ -270,6 +270,49 @@ case "$sk_after" in *"broken symlink"*) bad "doctor still reports the skill link
 rm -rf "$SKH/.claude"; mkdir -p "$SKH/.claude"
 (cd "$SKH/proj" && "${sk_env[@]}" bash "$ROOT/bin/loki" doctor --fix --yes >/dev/null 2>&1 </dev/null)
 [ -f "$SKH/.claude/skills/loki-mode/SKILL.md" ] && ok "loki doctor --fix links the skill into a fresh ~/.claude" || bad "loki doctor --fix made no skill link in a fresh ~/.claude"
+# Home's legacy file and a project settings directory are different stores.
+# Plant: always create .loki/config, or print the summary before repairs.
+DFH="$T/doctor-home"; DFP="$T/doctor-project"
+mkdir -p "$DFH/.loki" "$DFP/.loki"
+printf '%s\n' "legacy settings" >"$DFH/.loki/config"
+ln -s "$DFH" "$T/doctor-home-alias"
+df_env=(env -i HOME="$DFH" PATH="$BARE" TERM=dumb CI=true LOKI_TELEMETRY_DISABLED=true LOKI_NO_UPDATE_CHECK=1 LOKI_CONTROL=0 ANTHROPIC_API_KEY="$FAKEKEY" LOKI_SDK_NODE_MODULES="$SDKNM")
+df_out="$(cd "$T/doctor-home-alias" && "${df_env[@]}" bash "$ROOT/bin/loki" doctor --fix </dev/null 2>&1)"; df_rc=$?
+if [ "$df_rc" -eq 0 ] && [ "$(cat "$DFH/.loki/config")" = "legacy settings" ] && [ ! -e "$DFH/.config/loki-mode/settings.json" ] &&
+    [[ "$df_out" == *"project folder"*"Summary:"* ]] && [[ "$df_out" != *"EEXIST"* && "$df_out" != *"loki config set provider"* ]]; then
+    ok "doctor at HOME leaves the legacy file alone and reports readiness after repairs"
+else
+    bad "doctor tried to seed project settings at HOME"
+fi
+df_out="$(cd "$T/doctor-home-alias" && "${df_env[@]}" bash "$ROOT/bin/loki" config set provider claude </dev/null 2>&1)"; df_rc=$?
+if [ "$df_rc" -eq 1 ] && [ "$(cat "$DFH/.loki/config")" = "legacy settings" ] &&
+    [[ "$df_out" == *"project folder"*"--global"* && "$df_out" != *"Set provider ="* ]]; then
+    ok "config set at HOME preserves the legacy file and explains the two scopes"
+else
+    bad "config set at HOME must not write project settings or claim success"
+fi
+printf '%s\n' "project conflict" >"$DFP/.loki/config"
+df_out="$(cd "$DFP" && "${df_env[@]}" bash "$ROOT/bin/loki" doctor --fix --quiet </dev/null 2>&1)"; df_rc=$?
+if [ "$df_rc" -eq 1 ] && [[ "$df_out" == *"Summary:"*"not a directory"* ]] && [[ "$df_out" != *"checks passed"* && "$df_out" != *"Ready:"* && "$df_out" != *"loki config set provider"* ]]; then
+    ok "a conflicting project file blocks readiness in quiet mode"
+else
+    bad "doctor reported a blocked project as ready"
+fi
+df_json="$(cd "$DFP" && "${df_env[@]}" bash "$ROOT/bin/loki" doctor --fix --json </dev/null 2>/dev/null)"; df_rc=$?
+if [ "$df_rc" -eq 1 ] && [ "$(cat "$DFP/.loki/config")" = "project conflict" ] &&
+    python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert not d["summary"]["ok"] and d["summary"]["failed"] >= 1 and any("not a directory" in f for f in d["fixes"]["failed"])' <<<"$df_json"; then
+    ok "doctor JSON counts the blocked project and preserves the file"
+else
+    bad "doctor JSON missed a failed repair"
+fi
+mkdir -p "$DFP/other"
+df_json="$(cd "$DFP/other" && "${df_env[@]}" bash "$ROOT/bin/loki" doctor --fix --json </dev/null 2>/dev/null)"; df_rc=$?
+if [ "$df_rc" -eq 0 ] && [ -f "$DFP/other/.loki/config/settings.json" ] && [ "$(cat "$DFH/.loki/config")" = "legacy settings" ] &&
+    python3 -I -c 'import json,sys; d=json.load(sys.stdin); assert d["summary"]["ok"] and not d["fixes"]["failed"]' <<<"$df_json"; then
+    ok "a separate project receives its own settings even with a legacy home file"
+else
+    bad "doctor failed to prepare a clean project"
+fi
 grep -rq 'loki setup-skill' "$ROOT/docs/INSTALLATION.md" "$ROOT/README.md" "$ROOT/docs/QUICKSTART.md" && bad "a first-hour page names the folded setup-skill" || ok "no first-hour page names setup-skill"
 grep -q 'LOKI_SDK_MODE' "$ROOT/autonomy/setup-wizard.sh" && bad "the setup wizard names LOKI_SDK_MODE" || ok "the setup wizard names no LOKI_SDK_MODE"
 

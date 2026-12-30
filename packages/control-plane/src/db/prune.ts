@@ -1,6 +1,7 @@
 // Removal of runs from the control DB: shared by `loki control prune` (direct DB) and DELETE /v1/runs/:source/:run (server).
 // One transaction deletes the runs, their events, and any source left with neither. An audit row is written first, inside the same transaction.
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { dbOf, hasTable } from "./migrate.ts";
@@ -42,7 +43,22 @@ const n = (sqlite: Database, sql: string, ...args: string[]): number => (sqlite.
 // Advisory queue observations use a separate stream so they cannot affect
 // the signed parent log. Their retention follows that parent.
 const runEvents = "source_id = ? and (run_id = ? or (run_id = ? and type = 'merge_queue.observed'))";
+function requireUnprotected(sqlite: Database, source: string, run: string) {
+  // Retain the original repository boundary even after a team is reassigned.
+  const enrolled = sqlite.query(`
+    select 1 from runs r join actions a on a.kind = 'retention.team_repo'
+      and lower(a.target) = lower(trim(r.origin_repo))
+    where r.source_id = ? and (r.run_id = ? or 'merge-queue-' || r.run_id = ?) limit 1
+  `).get(source, run, run);
+  if (enrolled) throw new Error("This repository needs a reviewed team retention preview.");
+}
+
 export function dropRunEvents(sqlite: Database, source: string, run: string): number {
+  requireUnprotected(sqlite, source, run);
+  return removeLog(sqlite, source, run);
+}
+
+function removeLog(sqlite: Database, source: string, run: string): number {
   return sqlite.query(`delete from events where ${runEvents} returning 1 x`).all(source, run, "merge-queue-" + run).length;
 }
 
@@ -91,10 +107,11 @@ const changeIdsOf = (sqlite: Database, keys: Key[]): Set<string> => {
 const refoldChanges = (sqlite: Database, ids: Set<string>): void => { const db = dbOf(sqlite); for (const id of ids) refoldSafely(db, id); };
 
 /** Deletes these runs with everything that hangs on them. The caller has counted, audited and opened the transaction. */
-function dropRuns(sqlite: Database, keys: Key[]): void {
+function dropRuns(sqlite: Database, keys: Key[], reviewedTeam = false): void {
+  if (!reviewedTeam) for (const key of keys) requireUnprotected(sqlite, key.source_id, key.run_id);
   const ids = changeIdsOf(sqlite, keys);
   for (const k of keys) {
-    dropRunEvents(sqlite, k.source_id, k.run_id);
+    removeLog(sqlite, k.source_id, k.run_id);
     sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
     dropRunSide(sqlite, k);
   }
@@ -150,6 +167,12 @@ export function getRetention(sqlite: Database, org: string): Retention {
   const rows = sqlite.query("select kind, days from retention where org_id = ?").all(org) as { kind: RetentionKind; days: number }[];
   return Object.fromEntries(RETENTION_KINDS.map((k) => [k, rows.find((r) => r.kind === k)?.days ?? null])) as Retention;
 }
+/** An explicit team application keeps its own evidence boundary. A tenant-wide
+ * sweeper and its ingestion cutoff cannot respect that boundary. */
+export function hasTeamRetention(sqlite: Database, org: string): boolean {
+  return !!sqlite.query("select 1 from actions where org_id = ? and kind = 'retention.team_applied' limit 1").get(org);
+}
+
 /** Sets some kinds (a whole number of days from 1 to 36500, or null to keep); a kind left out stays as it is. Returns why not, or null. */
 export function setRetention(sqlite: Database, org: string, b: Record<string, unknown>, by: string, at = new Date()): string | null {
   const given = Object.entries(b);
@@ -158,31 +181,202 @@ export function setRetention(sqlite: Database, org: string, b: Record<string, un
   if (given.length === 0) return `name at least one of ${RETENTION_KINDS.join(", ")}`;
   const wrong = given.find(([, v]) => v !== null && !(Number.isInteger(v) && (v as number) >= 1 && (v as number) <= 36_500));
   if (wrong) return `${wrong[0]} must be a whole number of days from 1 to 36500, or null to keep`;
-  sqlite.transaction(() => {
+  return sqlite.transaction(() => {
+    if (given.some(([kind, days]) => (kind === "runs" || kind === "events") && days !== null) && hasTeamRetention(sqlite, org))
+      return "This organisation has a team evidence policy. Review the teams before enabling an organisation-wide run or log sweep.";
     for (const [kind, days] of given) {
       sqlite.query("delete from retention where org_id = ? and kind = ?").run(org, kind);
       if (days !== null) sqlite.query("insert into retention (org_id, kind, days, set_by, set_at) values (?, ?, ?, ?, ?)").run(org, kind, days as number, by, at.toISOString());
     }
+    return null;
   }).immediate();
-  return null;
 }
 /** The moment before which a kind is removed: `days` days ago. A record exactly that old is kept. */
 const cutoff = (days: number, now: Date): string => new Date(now.getTime() - days * DAY_MS).toISOString();
 const agedLogs = "select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(last_event_at) < julianday(?) and exists (select 1 from events e where e.source_id = r.source_id and (e.run_id = r.run_id or (e.run_id = 'merge-queue-' || r.run_id and e.type = 'merge_queue.observed')))";
-// Age alone cannot establish eligibility: the store has no evidence hold register.
-export function previewAge(sqlite: Database, org: string, team: string, days: number, now: Date) {
+// A hold covers the run and its complete log, including any advisory stream.
+type PreviewRow = Key & {
+  repo: string; last_seq: number; tampered: number; started_at: string; ended_at: string | null; last_event_at: string | null;
+  aged: number; has_log: number; log_aged: number;
+};
+const runKey = (row: Key) => JSON.stringify([row.source_id, row.run_id]);
+const plainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
+function scopedHolds(inventory: unknown, org: string, team: string, repos: string[], rows: PreviewRow[], now: Date) {
+  if (!plainObject(inventory) || inventory.version !== 1 || Object.keys(inventory).length !== 2 ||
+      !Array.isArray(inventory.teams)) return null;
+  const matches = inventory.teams.filter(entry => plainObject(entry) && entry.org === org && entry.team === team);
+  const entry = matches[0];
+  if (matches.length !== 1 || !entry || entry.complete !== true || Object.keys(entry).length !== 7 ||
+      !Array.isArray(entry.repos) || !Array.isArray(entry.runs) || entry.runs.length !== rows.length ||
+      entry.repos.length !== repos.length || !entry.repos.every((r: unknown) => typeof r === "string")) return null;
+  const scope = new Set(entry.repos.map((r: string) => r.toLowerCase()));
+  if (scope.size !== repos.length || repos.some(repo => !scope.has(repo.toLowerCase()))) return null;
+  const { as_of, expires_at } = entry;
+  if (typeof as_of !== "string" || typeof expires_at !== "string" ||
+      parseBefore(as_of) !== as_of || parseBefore(expires_at) !== expires_at ||
+      Date.parse(as_of) > now.getTime() || Date.parse(expires_at) <= now.getTime() ||
+      Date.parse(expires_at) - Date.parse(as_of) > DAY_MS) return null;
+  const records = new Map(rows.map(row => [runKey(row), row]));
+  const held = new Set<string>();
+  for (const item of entry.runs) {
+    if (!plainObject(item) || Object.keys(item).length !== 5 || typeof item.source_id !== "string" ||
+        typeof item.run_id !== "string" || typeof item.repo !== "string" || typeof item.held !== "boolean" ||
+        !Number.isSafeInteger(item.last_seq)) return null;
+    const key = runKey({ source_id: item.source_id, run_id: item.run_id }), row = records.get(key);
+    if (!row || row.tampered || row.repo.toLowerCase() !== item.repo.toLowerCase() || Number(row.last_seq) !== item.last_seq ||
+        [row.started_at, row.ended_at, row.last_event_at].some(value => {
+          if (value === null) return false;
+          const timestamp = parseBefore(value);
+          return !timestamp || timestamp > as_of;
+        })) return null;
+    records.delete(key);
+    if (item.held) held.add(key);
+  }
+  return records.size === 0 ? { held, as_of, expires_at } : null;
+}
+
+// The advisory stream has its own sequence and can change without advancing
+// the signed run. Bind both complete streams and their receipt times.
+function streamSnapshot(sqlite: Database, rows: PreviewRow[], asOf: string): string | null {
+  const read = sqlite.query(`
+    select source_id, run_id, seq, type, stage, ts, received_at, line_sha256, data from events
+    where ${runEvents} order by run_id, seq
+  `);
+  const hash = createHash("sha256");
+  for (const row of rows) {
+    const stream = read.values(row.source_id, row.run_id, "merge-queue-" + row.run_id);
+    for (const event of stream) {
+      for (const raw of [event[5], event[6]]) {
+        const stamp = typeof raw === "string" ? parseBefore(raw) : null;
+        if (!stamp || stamp > asOf) return null;
+      }
+      hash.update(JSON.stringify(event) + "\n");
+    }
+  }
+  return hash.digest("hex");
+}
+
+const retirementKey = (source: string, run: string) =>
+  createHash("sha256").update(JSON.stringify([source, run])).digest("hex");
+
+/** The marker survives removal of both events and their source. It also
+ * fences a retained run whose log was retired. */
+export function retiredStream(sqlite: Database, source: string, run: string): boolean {
+  return !!sqlite.query("select 1 from actions where kind = 'retention.team_retired' and target = ? limit 1")
+    .get(retirementKey(source, run));
+}
+
+// A run with existing human decisions, attachments, worker ownership or another
+// dependency needs individual reconciliation. Do not sweep its side records.
+function hasDependencies(sqlite: Database, row: Key): boolean {
+  const { source_id, run_id } = row;
+  for (const table of [...RUN_SIDE_TABLES, "run_trust", "risk_calls", "proof_asks", "issue_answers",
+    "line_firings", "notice_record", "tool_calls"]) {
+    if (sqlite.query(`select 1 from ${table} where run_id = ? and (source_id = ? or source_id is null) limit 1`).get(run_id, source_id))
+      return true;
+  }
+  for (const table of ["store_leases", "store_timers", "store_inbox", "store_events", "store_late"]) {
+    if (sqlite.query(`select 1 from ${table} where run = ? or run = ? limit 1`).get(run_id, source_id + "/" + run_id)) return true;
+  }
+  return !!sqlite.query(`
+    select 1 from runs r where r.source_id = ? and r.run_id = ? and (
+      r.tampered <> 0 or r.conflict <> 0 or
+      exists (select 1 from events e where e.source_id = r.source_id and e.run_id = r.run_id
+        and e.type in ('policy.decided','approval.recorded','deploy.recorded','change.linked')) or
+      exists (select 1 from changes c where c.change_id = coalesce(r.change_id,r.run_id) and
+        (c.org_id is null or c.org_id <> r.org_id or c.repo is null or lower(c.repo) <> lower(r.origin_repo)
+          or c.decision_count > 0 or c.approval_count > 0 or c.deploy_status is not null)) or
+      exists (select 1 from work_acks where run_id = r.run_id) or
+      exists (select 1 from work_runs w left join work_index i on i.id = w.work_id
+        where w.source_id = r.source_id and w.run_id = r.run_id and
+          (i.id is null or i.state in ('queued','running','waiting') or i.bucket = 'needs')) or
+      exists (select 1 from queue_items q where q.state in ('queued','leased') and
+        (q.change_id = r.change_id or lower(q.repo) = lower(r.origin_repo)))
+    ) limit 1
+  `).get(source_id, run_id);
+}
+
+export type TeamRetirement = { org: string; team: string; runs: Key[]; logs: Key[]; snapshot: string };
+export function previewAge(sqlite: Database, org: string, team: string, days: number, now: Date, repos: string[], inventory?: unknown) {
   const before = cutoff(days, now);
-  const scope = " and lower(r.origin_repo) in (select lower(repo) from team_repos where org_id = ? and team_id = ?)";
-  const count = (query: string) => n(sqlite, `select count(*) n from (${query}${scope})`, org, before, org, team);
+  // Use the same two age clocks as retention. An absent log timestamp is
+  // unknown for expiry even if the run itself has a usable end time.
+  const rows = sqlite.query(`
+    select r.source_id, r.run_id, r.origin_repo as repo, r.last_seq, r.tampered, r.started_at, r.ended_at, r.last_event_at,
+      case when r.ended_at is not null and julianday(coalesce(r.last_event_at, r.ended_at)) < julianday(?) then 1 else 0 end as aged,
+      case when exists (select 1 from events e where e.source_id = r.source_id and
+        (e.run_id = r.run_id or (e.run_id = 'merge-queue-' || r.run_id and e.type = 'merge_queue.observed'))) then 1 else 0 end as has_log,
+      case when r.ended_at is not null and julianday(r.last_event_at) < julianday(?) then 1 else 0 end as log_aged
+    from runs r where r.org_id = ? and lower(r.origin_repo) in
+      (select lower(repo) from team_repos where org_id = ? and team_id = ?)
+    order by r.source_id, r.run_id
+  `).all(before, before, org, org, team) as PreviewRow[];
+  const aged = { runs: rows.filter(r => r.aged).length, logs: rows.filter(r => r.has_log && r.log_aged).length };
+  const holds = scopedHolds(inventory, org, team, repos, rows, now);
+  const streams = holds && streamSnapshot(sqlite, rows, holds.as_of);
+  if (!holds || !streams) return { retirement: null, aged, expiring: null, protected: null, expiring_logs: null, protected_logs: null,
+    hold_status: inventory === undefined ? "missing" : "unverified" };
+  const candidates = rows.filter(r => !holds.held.has(runKey(r)));
+  const expiring = candidates.filter(r => r.aged);
+  const logs = candidates.filter(r => r.has_log && r.log_aged);
+  const uncertain = candidates.some(r => r.has_log && r.ended_at !== null && !r.last_event_at);
+  const policy = getRetention(sqlite, org);
+  // Retiring a charge in the current UTC month could restore spending room.
+  const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).getTime();
+  const enrolled = sqlite.query("select org_id, detail from actions where kind = 'retention.team_repo' and lower(target) = ?");
+  const sameScope = repos.every(repo => (enrolled.all(repo.toLowerCase()) as { org_id: string; detail: string }[]).every(row => {
+    try { return row.org_id === org && JSON.parse(row.detail)?.team === team; } catch { return false; }
+  }));
+  const safe = sameScope && !uncertain && policy.runs === null && policy.events === null &&
+    [...expiring, ...logs].every(r => Date.parse(r.started_at) < month && !hasDependencies(sqlite, r));
+  const retirement: TeamRetirement | null = safe ? {
+    org, team, runs: expiring, logs: logs.filter(r => !r.aged),
+    snapshot: createHash("sha256").update(JSON.stringify([rows, holds.as_of, holds.expires_at, [...holds.held].sort(), streams])).digest("hex"),
+  } : null;
   return {
-    runs: count("select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(coalesce(last_event_at, ended_at)) < julianday(?)"),
-    logs: count(agedLogs),
+    retirement, aged, hold_status: "matched", hold_as_of: holds.as_of, hold_expires_at: holds.expires_at,
+    expiring: expiring.length, protected: holds.held.size,
+    expiring_logs: uncertain ? null : logs.length,
+    protected_logs: rows.filter(r => r.has_log && holds.held.has(runKey(r))).length,
   };
+}
+
+/** Only a freshly checked proposal under the caller's write transaction reaches
+ * this function. A Change shared with any surviving run would cross the hold
+ * boundary during refolding. Never treat such a Change as a deletable unit. */
+export function retireTeam(sqlite: Database, plan: TeamRetirement) {
+  if ([...plan.runs, ...plan.logs].some(row => hasDependencies(sqlite, row))) throw new Error("Dependent evidence");
+  const selected = new Set(plan.runs.map(runKey));
+  const affected = changeIdsOf(sqlite, plan.runs);
+  if (affected.size) {
+    const rest = (sqlite.query("select source_id, run_id from runs").all() as Key[]).filter(row => !selected.has(runKey(row)));
+    for (const id of changeIdsOf(sqlite, rest)) if (affected.has(id)) throw new Error("Shared change evidence");
+  }
+  for (const row of [...plan.runs, ...plan.logs]) {
+    if (sqlite.query("select 1 from runs where source_id = ? and run_id = ?").get(row.source_id, "merge-queue-" + row.run_id))
+      throw new Error("Ambiguous advisory stream");
+  }
+  // A whole-run removal and a log-only removal have the same replay boundary.
+  // This is inside the administrator's transaction, before any destructive step.
+  const mark = sqlite.query(`insert into actions (ts, actor, kind, target, result, detail, org_id)
+    values (?, 'service:retention', 'retention.team_retired', ?, 'ok', ?, ?)`);
+  const at = new Date().toISOString();
+  for (const row of [...plan.runs, ...plan.logs]) {
+    for (const stream of [row.run_id, "merge-queue-" + row.run_id]) {
+      if (!retiredStream(sqlite, row.source_id, stream))
+        mark.run(at, retirementKey(row.source_id, stream), JSON.stringify({ team: plan.team }), plan.org);
+    }
+  }
+  const counts = countFor(sqlite, plan.runs);
+  for (const row of plan.logs) counts.events += removeLog(sqlite, row.source_id, row.run_id);
+  if (plan.runs.length) dropRuns(sqlite, plan.runs, true);
+  return { runs: counts.runs, events: counts.events, logs_only: plan.logs.length };
 }
 
 /** True when the events of this finished run would be removed again at once, so a runner that still has the log does not bring it back (server/ingest.ts). */
 export function pastRetention(sqlite: Database, org: string | null, lastEventAt: string, now = new Date()): boolean {
-  if (!org) return false;
+  if (!org || hasTeamRetention(sqlite, org)) return false;
   const { runs, events } = getRetention(sqlite, org), days = Math.min(runs ?? Infinity, events ?? Infinity);
   return Number.isFinite(days) && Date.parse(lastEventAt) < now.getTime() - days * DAY_MS;
 }
@@ -199,6 +393,7 @@ export function applyRetention(sqlite: Database, now = new Date(), home: string 
     let gone: Key[] = [];
     sqlite.transaction(() => {
       let removed: Record<string, number> = {};
+      if ((kind === "runs" || kind === "events") && hasTeamRetention(sqlite, org)) return;
       if (kind === "runs") { // a run still going is left alone, however long it has run
         const keys = doomed("select source_id, run_id from runs where org_id = ? and ended_at is not null and julianday(coalesce(last_event_at, ended_at)) < julianday(?)", org, before);
         if (keys.length) { const c = countFor(sqlite, keys); removed = { runs: c.runs, events: c.events }; dropRuns(sqlite, keys); gone = keys; }

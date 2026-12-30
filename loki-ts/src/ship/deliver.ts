@@ -6,7 +6,7 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AdapterResult } from "../integrations/adapter.ts";
-import { queueJournal, readShipJournal, type QueueRequest, type ActIds, type Environment, type ReadLine } from "./ledger.ts";
+import { queueHold, queueJournal, readShipJournal, type QueueRequest, type ActIds, type Environment, type ReadLine } from "./ledger.ts";
 import { STAY_DAYS } from "../measures/kept.ts";
 import { askGrant, type Act, type GrantAnswer } from "../util/grants.ts";
 import { createExclusive, withGate, writeAtomic } from "../util/repo_record.ts";
@@ -39,6 +39,12 @@ interface QueueRehearsal {
 
 export interface DeliverDeps {
   rehearsalQueue?: QueueRehearsal;
+  /** A signed queue grant is a separate path. It must never fall back to armMerge. */
+  githubQueue?(r: DeliveryRecord, maySubmit: boolean): Promise<null | { wait: string; revoke?: boolean } | { final: string }>;
+  /** A missing queue entry alone is not cancellation evidence. */
+  queueTerminal?(r: DeliveryRecord): Promise<"closed" | "merged" | null>;
+  /** A host observation can veto the ordinary path, never authorize it. */
+  queueGuard?(r: DeliveryRecord): Promise<string | null>;
   now(): Date;
   /** The person's leave for a preview deploy of a goal; askGrant when absent. */
   grant?(a: Act): Promise<GrantAnswer>;
@@ -152,8 +158,9 @@ export function stateSay(r: DeliveryRecord): string {
 
 /** The code host may still merge this change by itself. */
 export const mayBeArmed = (r: DeliveryRecord): boolean => !ended(r) && (r.armed_head !== null || r.state === "armed" || r.intent?.act === "arm");
+export const pendingGitHubQueue = (r: DeliveryRecord): boolean => !!r.queue_request?.github && !r.queue_request.final && !ended(r);
 export const needsCancellation = (r: DeliveryRecord): boolean =>
-  mayBeArmed(r) || (!ended(r) && (r.withdraw_status === true || r.intent?.act === "post_answer"));
+  pendingGitHubQueue(r) || mayBeArmed(r) || (!ended(r) && (r.withdraw_status === true || r.intent?.act === "post_answer"));
 export const ended = (r: DeliveryRecord): boolean => r.state === "stayed" || r.state === "taken_back" || r.state === "stopped";
 
 export function undoOf(r: DeliveryRecord, n: number): DeliverUndo | null {
@@ -328,12 +335,16 @@ function deliveryHold(rows: ReturnType<typeof readRecords>, journal: ReturnType<
   if (cancelling) return { kind: "cancellation", change: cancelling.change,
     say: "The code host has not confirmed cancellation. Check the pull request for a merge or an active auto-merge request." };
   const requests = automaticRequests(journal.lines);
+  if (current && queueHold(journal.lines, current.change))
+    return { kind: "confirmation", change: current.change, say: "The combined queue revision is unconfirmed. Review it on the host." };
   if (current) {
     const problem = approvalProblem(current, requests.get(current.change), target);
     if (problem) return problem;
   }
   for (const r of active) {
     const request = requests.get(r.change);
+    if (queueHold(journal.lines, r.change)) return { kind: "confirmation", change: r.change,
+      say: "The combined queue revision is unconfirmed. Review it on the host." };
     if (r.intent?.act === "arm" || r.intent?.act === "post_answer") return { kind: "confirmation", change: r.change,
       say: "Loki is waiting for the code host to confirm the request. Check the pull request before retrying." };
     if (r.intent?.act === "deploy_production" && !(current?.change === r.change && current.intent?.key === r.intent.key))
@@ -364,6 +375,13 @@ function recordsFrom(recordDir: string, journal: ReturnType<typeof deliveryJourn
   }
   if (!journal.complete) out.unreadable++;
   const missing = automaticArms(journal.lines);
+  const requests = new Map<string, QueueRequest>(), terminals = new Map<string, ReadLine>();
+  for (const l of journal.lines) {
+    if (l.kind !== "deliver" || typeof l.data.change !== "string") continue;
+    if (l.data.act === "queue_hold" || l.data.act === "queue_request") missing.add(l.data.change);
+    if (l.data.act === "queue_request" && l.trusted) requests.set(l.data.change, l.data.queue as QueueRequest);
+    if (l.data.act === "queue_terminal" && l.trusted) terminals.set(l.data.change, l);
+  }
   for (const name of names) {
     missing.delete(name.slice(0, -5)); // a damaged file is counted below
     try {
@@ -375,6 +393,24 @@ function recordsFrom(recordDir: string, journal: ReturnType<typeof deliveryJourn
         (r.intent === null || typeof r.intent?.act === "string") &&
         `${r.change}.json` === name && (DELIVER_STATES as readonly string[]).includes(r.state) && Array.isArray(r.steps) && Array.isArray(r.done) && Array.isArray(r.targets);
       if (!whole) throw new Error("not a delivery record");
+      // The signed request precedes dispatch and can outlive an older JSON
+      // record. A stale file cannot hide a pending request or declare it over.
+      const q = requests.get(r.change);
+      if (q?.github) {
+        if (q.repo !== r.repo || q.change !== r.change || q.head !== r.head || q.base !== r.base ||
+            (r.queue_request && r.queue_request.request !== q.request)) throw new Error("queue request differs");
+        r.queue_request = q;
+        const terminal = terminals.get(r.change);
+        const confirmed = terminal && terminal.commit === q.head && terminal.data.repo === q.repo &&
+          terminal.data.request === q.request && terminal.data.pull === q.github.pull &&
+          (terminal.data.state === "closed" || terminal.data.state === "merged");
+        if (confirmed && !ended(r)) r.withdraw_status = true;
+        if (ended(r) && !q.final && !confirmed) {
+          r.state = "waiting_for_merge";
+          r.ended_at = null;
+          r.withdraw_status = true;
+        }
+      } else if (r.queue_request?.github) throw new Error("missing signed queue request");
       out.push(r);
     } catch {
       out.unreadable += 1;
@@ -1186,9 +1222,48 @@ async function watching(r: DeliveryRecord, deps: DeliverDeps, before: string): P
   return hold(r, deps, before, null);
 }
 
+/** A failed status can take back our approval. It cannot remove a queue
+ * entry. Keep cancellation pending until the host confirms a terminal PR. */
+export async function withdrawQueue(r: DeliveryRecord, deps: DeliverDeps, why: string): Promise<DeliveryRecord> {
+  const q = r.queue_request!;
+  const key = `queue_status_withdrawn:${q.request}`;
+  r.withdraw_status = true;
+  r.withdraw_reason ??= why;
+  delete r.recheck_host;
+  r.done = r.done.filter(k => k !== mayKey(r));
+  r.waits = `${r.withdraw_reason} Check the original GitHub queue request and remove it on the host if still present. A missing entry alone cannot confirm removal.`;
+  deps.save(r);
+  if (!r.done.includes(key)) {
+    const status = deps.withdrawStatus ? await hostRead(() => deps.withdrawStatus!(q.head)) : null;
+    if (!status?.ok) {
+      r.waits += " Withdrawal of the original status is unconfirmed.";
+      deps.save(r);
+      return r;
+    }
+    r.done.push(key);
+    deps.save(r);
+  }
+  if (q.github?.policy_source === "worker" && q.group && !r.done.includes(key + ":group")) {
+    const group = deps.withdrawStatus ? await hostRead(() => deps.withdrawStatus!(q.group!)) : null;
+    if (!group?.ok) {
+      r.waits += " Withdrawal of the combined status is unconfirmed.";
+      deps.save(r);
+      return r;
+    }
+    r.done.push(key + ":group");
+    deps.save(r);
+  }
+  const terminal = await deps.queueTerminal?.(r).catch(() => null);
+  if (terminal !== "closed" && terminal !== "merged") return r;
+  delete r.withdraw_status;
+  delete r.withdraw_reason;
+  return move(r, deps, stateSay(r), "stopped", { waits: `GitHub reports the pull request ${terminal}. Review the outcome before any separate delivery.` });
+}
+
 /** The host may have accepted a success even when the reply was lost. Keep the original head
  *  until withdrawal is confirmed. A failed status write must never prevent cancellation of an arm. */
 async function withdrawPending(r: DeliveryRecord, deps: DeliverDeps, before: string, why: string): Promise<DeliveryRecord> {
+  if (pendingGitHubQueue(r)) return withdrawQueue(r, deps, why);
   const head = r.armed_head ?? r.head;
   const armed = mayBeArmed(r);
   if (armed) r.armed_head = head;
@@ -1235,13 +1310,48 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
   if (ended(r)) return r;
   if (r.intent?.press && deps.state().on) return r; // a person's own undo, finished by undoStep
   const before = stateSay(r);
-  if ((r.queue_request || deps.rehearsalQueue) && ["answered", "armed", "waiting_for_merge", "merged"].includes(r.state)) {
-    if (r.withdraw_status || r.intent) return hold(r, deps, before, "Review the existing delivery intent before proceeding.");
+  const queueState = ["answered", "armed", "waiting_for_merge", "merged"].includes(r.state);
+  if (pendingGitHubQueue(r) && (!deps.state().on || r.withdraw_status))
+    return withdrawQueue(r, deps, r.withdraw_reason ?? "Delivery is off or the queue approval was withdrawn.");
+  if (r.queue_request?.github && !deps.githubQueue) return hold(r, deps, before, "The original GitHub queue adapter is required.");
+  if (deps.githubQueue && queueState && !r.withdraw_status && !r.intent && deps.state().on) {
+    const outcome = await deps.githubQueue(r, r.state === "answered" && deps.mergeTurn(r));
+    if (outcome && "wait" in outcome) {
+      if (outcome.revoke && pendingGitHubQueue(r)) return withdrawQueue(r, deps, outcome.wait);
+      if (outcome.revoke && deps.withdrawStatus && r.head && r.done.includes(mayKey(r)) && !r.merge_commit)
+        return withdrawPending(r, deps, before, outcome.wait);
+      return hold(r, deps, before, outcome.wait);
+    }
+    if (outcome) {
+      if (!r.queue_request?.github || r.queue_request.final !== outcome.final || !deps.state().on)
+        return hold(r, deps, before, "The final queue confirmation changed.");
+      if (r.state !== "merged") return merged(r, deps, before, { merge_commit: outcome.final, merged_by: null });
+      if (r.merge_commit !== outcome.final) return hold(r, deps, before, "The merge revision changed.");
+      // Continue through the usual sealed receipt, customer and rollout checks.
+    }
+  }
+  if (r.queue_request && !r.queue_request.github && (!deps.rehearsalQueue || !queueState))
+    return hold(r, deps, before, "Check the original queue request and host evidence before continuing.");
+  if (deps.rehearsalQueue && queueState) {
+    if (r.withdraw_status || r.intent || r.queue_request?.github) return hold(r, deps, before, "Review the existing delivery intent before proceeding.");
     return queueStep(r, deps, before);
   }
   if (r.withdraw_status || (r.intent?.act === "post_answer" && deps.withdrawStatus))
     return withdrawPending(r, deps, before, r.withdraw_reason ?? "The merge status could not be confirmed. A person reviews this change.");
   if (!deps.state().on) return switchedOff(r, deps, before);
+  if (deps.queueGuard && ["opened", "answering", "up_to_date", "answered", "armed", "waiting_for_merge", "merged", "preview", "staging", "waiting_for_yes"].includes(r.state)) {
+    const why = await deps.queueGuard(r).catch(() => "The queue evidence could not be confirmed. Review the pull request on the host.");
+    if (why) {
+      if (deps.withdrawStatus && (mayBeArmed(r) || (r.done.includes(mayKey(r)) && !r.merge_commit))) {
+        delete r.recheck_host;
+        return withdrawPending(r, deps, before, why);
+      }
+      // Observing a queue must not post a comment, start a new request or clear a lost reply.
+      r.waits = why;
+      deps.save(r);
+      return r;
+    }
+  }
   if (r.intent !== null) return afterKill(r, deps, before, r.intent);
   switch (r.state) {
     case "opened":

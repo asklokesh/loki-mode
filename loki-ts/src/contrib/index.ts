@@ -24,7 +24,7 @@ export function registerContrib(): void {
   if (outer.sessionEnv.length === 0) { // a second call adds nothing
     outer.sessionEnv.push(seatEnv);
     outer.sessionEnv.push(traceSeatEnv); // LOKI_TRACE_ID, LOKI_TRACEPARENT and TRACEPARENT for the box
-    outer.outerOnlyEnv.push(...TRACE_OUTER_ONLY);
+    outer.outerOnlyEnv.push(...TRACE_OUTER_ONLY, "LOKI_AUDIT_OUTBOUND");
     outer.sessionEnded.push(recordSession, watchSession); // this order: the outside record is written before the watch reads it
     outer.appended.push(onAppended); outer.runEnded.push(flushTrace);
     void sendPending(join(process.cwd(), ".loki")).catch(() => undefined); // what an earlier run kept goes out now; not awaited, and nothing happens with no collector set

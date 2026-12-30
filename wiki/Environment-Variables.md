@@ -102,6 +102,12 @@ This is not complete secret-file protection: `Read` denies do not stop `Bash(cat
 |----------|---------|-------------|
 | `LOKI_ENTERPRISE_AUTH` | `false` | Enable token authentication |
 | `LOKI_AUDIT_VERIFIER` | the installed `loki` | Command the `verify.sh` in a `loki receipt bundle --audit` archive runs |
+| `LOKI_QUEUE_SETTLEMENT_ACCOUNT` | unset | Provider account alias required for signed settlement |
+| `LOKI_QUEUE_SETTLEMENT_PUBLIC_KEY` | unset | Settlement exporter public key in lowercase hexadecimal |
+| `LOKI_AUDIT_OUTBOUND` | off | Include reported container proxy decisions in the run log at session end |
+| `LOKI_CONTROL_EVIDENCE_HOLDS` | no inventory | Private evidence hold inventory for team retention previews |
+| `LOKI_MERGE_QUEUE_EVIDENCE_DIR` | no queue submission | Directory for signed merge group evidence under a separate branch permission |
+| `LOKI_GITHUB_QUEUE_OBSERVE` | off | Check queue rules without submitting a merge |
 | `LOKI_AUDIT_EXPECT_KID` | unset | Key id that `verify.sh` requires; same as its `--expect-kid` |
 
 Removed with the dashboard audit log (read by nothing now): `LOKI_ENTERPRISE_AUDIT`, `LOKI_AUDIT_DISABLED`, `LOKI_AUDIT_SYSLOG_HOST`, `LOKI_AUDIT_SYSLOG_PORT`, `LOKI_AUDIT_SYSLOG_PROTO`, `LOKI_AUDIT_NO_INTEGRITY`, `LOKI_AUDIT_MAX_SIZE_MB`, `LOKI_AUDIT_MAX_FILES`, `LOKI_AUDIT_RETENTION_DAYS`. Where audit records live now: [[Audit Logging]].

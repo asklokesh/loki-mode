@@ -16,6 +16,8 @@ export const DEPLOY_HELP: readonly string[] = [
   "Looking after the app: loki deploy watch <target> [--on | --off]  (what it is doing now, or turn it on or off; asks the Hub)",
   "",
   BOLD + "A change that spans several repositories" + NC,
+  "  loki deploy payments FILE --sender T --receiver T --environment preview|staging --plan [--json]",
+  "  Replace --plan with --sha256 BOUNDARY to compare the signed reports for that installation.",
   "  loki deploy expectations FILE [--json]   Compute expected operation and optional outcome digests for a local rehearsal.",
   "  loki deploy program <id> --plan --target T --environment E [--sha256 DIGEST] [--json]",
   "  Review signed order, owners and local holds offline. Nothing moves.",

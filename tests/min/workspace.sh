@@ -18,19 +18,29 @@
 # cloneMissing without the `e.path` test; index.ts without the call of cloneMissing.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-if [ "${1:-}" = "--cancellation" ]; then need git; need bun; fi
+if [ "${1:-}" = "--cancellation" ]; then
+    need git
+    need bun
+    if [ "${2:-}" = "--broker" ]; then
+        need redis-server
+        need redis-cli
+    fi
+fi
 command -v git >/dev/null 2>&1 || { echo "workspace: git missing, skipped"; exit 0; }
 
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 # Run only the three-service example with: bash tests/min/workspace.sh --cancellation
+# Add --broker for a private Redis Streams exercise. Never connect to an existing server.
+broker=""
+if [ "${1:-}" = "--cancellation" ] && [ "${2:-}" = "--broker" ]; then broker=--broker; fi
 # Fixed dates keep the example commit IDs reproducible. The program signing key is new on every run.
 if env -i HOME="$HOME" TMPDIR="$T" PATH="$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
     GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t \
     GIT_AUTHOR_DATE=2001-01-01T00:00:00Z GIT_COMMITTER_DATE=2001-01-01T00:00:00Z \
-    bun --no-install --no-env-file "$ROOT/tests/min/fixtures/workspace-cancellation.ts" "$T"; then
-    ok "cancellation: one refund, no cancelled shipment, one ordinary shipment after SQLite queue restarts"
+    bun --no-install --no-env-file "$ROOT/tests/min/fixtures/workspace-cancellation.ts" "$T" "$broker"; then
+    ok "cancellation: one refund, no cancelled shipment, one ordinary shipment after worker restarts"
 else
     bad "cancellation across three repositories"
 fi

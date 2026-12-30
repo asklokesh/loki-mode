@@ -36,7 +36,7 @@ export const EARN_BAR = { window: 10, kept: 9, taken_back: 0 } as const; // of t
 export const NEVER_ALONE: readonly Category[] = ["schema"];
 const NEVER_SAY = "A change to data always needs a person.";
 export interface EarnRecord { category: Category; settled: number; kept: number; taken_back: number; meets: boolean; say: string }
-export interface AloneKind { category: Category; github_app_id?: number | null; allowed: boolean; by: string | null; at: string | null; taken_back: { at: string; why: string; pr_url: string | null; by: string | null } | null; record: EarnRecord; can: ("allow" | "take_back")[]; say: string }
+export interface AloneKind { category: Category; queue?: QueueGrant; github_app_id?: number | null; allowed: boolean; by: string | null; at: string | null; taken_back: { at: string; why: string; pr_url: string | null; by: string | null } | null; record: EarnRecord; can: ("allow" | "take_back")[]; say: string }
 export interface AloneLine { at: string; github_app_id?: number | null; act: "allow" | "take_back"; category: string; by: string | null; why: string | null; pr_url: string | null; record: EarnRecord | null }
 export interface AloneState { repo: string; kinds: AloneKind[]; say: string; log: AloneLine[] }
 
@@ -76,8 +76,10 @@ export async function historyHold(repoDir: string, category: string | null, env:
 /** The signed lines about one kind or all, in file order. A line whose signature does not hold is not here. */
 const aloneLines = (lines: readonly ReadLine[], category?: string): ReadLine[] => lines.filter((l) => l.kind === "alone" && l.trusted && (category === undefined || l.data["category"] === category));
 const newestAct = (lines: readonly ReadLine[], category: string): ReadLine | null => aloneLines(lines, category).at(-1) ?? null;
-/** An allow signed before reviews were counted: no longer in force, and nothing is written about it. */
-const olderAllow = (line: ReadLine | null): boolean => line?.data["act"] === "allow" && line.data["rule"] !== 2;
+/** Rule 3 is queue-only. Earlier clients reject unknown rules instead of treating the grant as direct permission. */
+const olderAllow = (line: ReadLine | null): boolean => line?.data["act"] === "allow" &&
+  !(line.data.rule === 2 && line.data.queue === undefined ||
+    line.data.rule === 3 && !!line.data.queue && validGrant(line.data.queue as QueueGrant));
 /** Allowed now: the policy file names it and its newest signed line is an allow by the present rule. */
 const allowedNow = (named: readonly string[], lines: readonly ReadLine[], category: string): boolean =>
   !(NEVER_ALONE as readonly string[]).includes(category) && named.includes(category) && newestAct(lines, category)?.data["act"] === "allow" && !olderAllow(newestAct(lines, category));
@@ -113,6 +115,7 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
     const last = newestAct(lines, category);
     const allowed = allowedNow(named, lines, category);
     const app = allowed ? appOf(last, repoId(repoDir).key) : null;
+    const queue = allowed && last?.data.rule === 3 ? last.data.queue as QueueGrant : null;
     const never = NEVER_ALONE.includes(category);
     const back = last?.data["act"] === "take_back" ? { at: last.at, why: String(last.data["why"]), pr_url: textOr(last.data["pr_url"]), by: last.by } : null;
     const counts = record.say.slice(category.length + 2); // the sentence names the kind already
@@ -120,7 +123,7 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
       ? `${category} always needs a reviewer. ${NEVER_SAY}`
       : allowed
         ? record.meets
-          ? `${category} meets the policy allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${app ? `Requires GitHub App ${app} for unattended merging.` : "A person merges until a GitHub App ID is signed."} ${counts}`
+          ? `${category} meets the policy allowed by ${last!.by} on ${last!.at.slice(0, 10)}. ${app ? `Requires GitHub App ${app} for unattended merging.${queue ? ` Queue only on ${queue.branch} with ${queue.policy_source} group policy. Loki verify must come from App ${queue.check_app_id}.` : ""}` : "A person merges until a GitHub App ID is signed."} ${counts}`
           : `${category} needs a reviewer: allowed by ${last!.by}, but the record is under the bar now. ${counts}`
         : olderAllow(last)
           ? `${category}: allowed before reviews were counted. It must earn it again: ${record.kept} of the newest ${record.settled} were reviewed or checked and stood.`
@@ -129,24 +132,41 @@ export async function aloneState(repoDir: string, env: NodeJS.ProcessEnv = proce
           : named.includes(category)
             ? `${category} needs a reviewer: the policy file names it, but no person allowed it here. ${counts}`
             : `${category} needs a reviewer. ${counts}`;
-    return { category, allowed, github_app_id: app, by: allowed ? last!.by : null, at: allowed ? last!.at : null, taken_back: back, record, can: allowed ? ["take_back"] : !never && record.meets ? ["allow"] : [], say };
+    return { category, allowed, ...(queue ? { queue } : {}), github_app_id: app, by: allowed ? last!.by : null, at: allowed ? last!.at : null, taken_back: back, record, can: allowed ? ["take_back"] : !never && record.meets ? ["allow"] : [], say };
   });
   const on = kinds.filter((k) => k.allowed && k.record.meets && k.github_app_id).map((k) => k.category);
   const log = aloneLines(lines).map((l): AloneLine => ({ at: l.at, github_app_id: githubAppId(l.data["github_app_id"]), act: l.data["act"] as AloneLine["act"], category: String(l.data["category"]), by: l.by, why: textOr(l.data["why"]), pr_url: textOr(l.data["pr_url"]), record: (l.data["record"] as EarnRecord | null) ?? null }));
   return { repo: repoId(repoDir).key, kinds, say: on.length ? `${on.join(", ")} changes may merge unattended when VERIFIED, free of holds and protected by the matching GitHub App rule.` : "Every change needs a reviewer here.", log };
 }
 
-const aloneLine = (repoDir: string, env: NodeJS.ProcessEnv, by: string | null, data: { act: AloneLine["act"]; category: string; why: string | null; pr_url: string | null; record: EarnRecord | null; rule?: 2; github_app_id?: number; repo?: string }): void => {
+const aloneLine = (repoDir: string, env: NodeJS.ProcessEnv, by: string | null, data: { act: AloneLine["act"]; category: string; why: string | null; pr_url: string | null; record: EarnRecord | null; rule?: 2 | 3; github_app_id?: number; repo?: string; queue?: QueueGrant }): void => {
   appendShip(shipRecordDir(repoDir, env), { id: newShipId(new Date()), kind: "alone", at: new Date().toISOString(), target: null, environment: null, commit: null, by, data: { ...data, ids: actIds(env), trace_id: null } });
 };
 
-export async function allowAlone(repoDir: string, category: string, by: string, env: NodeJS.ProcessEnv = process.env, app?: number): Promise<{ ok: boolean; say: string }> {
+export interface QueueGrant { branch: string; check_app_id: number; policy_source: "external" | "worker"; public_key: string }
+export function queueGrant(repoDir: string, category: string | null, env: NodeJS.ProcessEnv): QueueGrant | null {
+  if (!category) return null;
+  const lines = linesOf(repoDir, env), permit = newestAct(lines, category);
+  if (!permit || !allowedNow(namedIn(repoDir), lines, category) || !appOf(permit, repoId(repoDir).key)) return null;
+  const grant = permit.data.queue as QueueGrant | undefined;
+  if (grant === undefined) return null;
+  if (!grant || !validGrant(grant)) throw new Error("Invalid signed queue permission.");
+  return grant;
+}
+function validGrant(grant: QueueGrant): boolean {
+  return (grant.policy_source === "external" || grant.policy_source === "worker") && !!githubAppId(grant.check_app_id) && typeof grant.branch === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$/.test(grant.branch) &&
+    !grant.branch.includes("..") && grant.branch.split("/").every(p => p && !p.startsWith(".") && !p.endsWith(".lock") && !p.endsWith(".")) &&
+    typeof grant.public_key === "string" && /^[0-9a-f]{64}$/.test(grant.public_key) && !/^0+$/.test(grant.public_key);
+}
+
+export async function allowAlone(repoDir: string, category: string, by: string, env: NodeJS.ProcessEnv = process.env, app?: number, queue?: QueueGrant): Promise<{ ok: boolean; say: string }> {
   const no = (say: string): { ok: boolean; say: string } => ({ ok: false, say });
   const session = sessionProblem(env);
   if (session) return no(session);
   const who = personOf(by, env);
   if (who.startsWith("error:")) return no(who.slice(7));
   if (!(CATEGORIES as readonly string[]).includes(category)) return no(`unknown kind of change: ${category} (there are: ${CATEGORIES.join(", ")})`);
+  if (queue && (!app || !validGrant(queue))) return no("A queue grant needs a branch, policy and verification App IDs, and a public verification key.");
   if (app !== undefined && !githubAppId(app)) return no("Supply a positive GitHub App ID.");
   const kind = category as Category;
   if (NEVER_ALONE.includes(kind)) return no(NEVER_SAY);
@@ -156,10 +176,11 @@ export async function allowAlone(repoDir: string, category: string, by: string, 
   try {
     if (repoId(repoDir).key !== repo) return no("The repository changed while its history was being checked.");
     setCategories(repoDir, [...productionPolicy(repoDir).merge_without_review, kind]);
-    aloneLine(repoDir, env, who, { act: "allow", category: kind, why: null, pr_url: null, record, rule: 2, ...(app ? { github_app_id: app, repo } : {}) });
+    aloneLine(repoDir, env, who, { act: "allow", category: kind, why: null, pr_url: null, record, rule: queue ? 3 : 2, ...(app ? { github_app_id: app, repo } : {}), ...(queue ? { queue } : {}) });
   } catch (e) {
     return no((e as Error).message);
   }
+  if (queue) return { ok: true, say: `${kind} allowed only through the ${queue.branch} merge queue with GitHub App ${app}. ${record.say}` };
   return { ok: true, say: `${kind} allowed. ${app ? `Unattended merging requires GitHub App ${app}.` : "A person merges until a GitHub App ID is signed."} ${record.say}` };
 }
 
@@ -268,7 +289,7 @@ export function customerHold(repoDir: string, base: string, head: string, pin: s
 
 export const RECEIPT_CHANGED = "The verified receipts or the target commit changed. Verify the change again before automatic merge.";
 
-export async function mergeAnswer(p: Place, base: string, head: string, checks?: HeadChecks): Promise<MergeAnswer> {
+export async function mergeAnswer(p: Place, base: string, head: string, checks?: HeadChecks, queueBranch?: string): Promise<MergeAnswer> {
   const from = safeGit(p.repoDir, ["merge-base", base, head]).trim();
   const change = changeOf(p.repoDir, from, head);
   const category = categoryOf(change.files.map((f) => f.path));
@@ -276,6 +297,9 @@ export async function mergeAnswer(p: Place, base: string, head: string, checks?:
   if (from !== safeGit(p.repoDir, ["rev-parse", "--verify", `${base}^{commit}`]).trim()) reasons.push("The branch is behind its target. Update it and verify the result before merging.");
   if (!change.files.length) reasons.push("the change is empty");
   const named = p.policy.merge_without_review;
+  const permit = newestAct(p.lines, category);
+  if (permit?.data.rule === 3 && (!queueBranch || queueGrant(p.repoDir, category, p.env)?.branch !== queueBranch))
+    reasons.push("This permission only covers the signed GitHub merge queue branch.");
   if (NEVER_ALONE.includes(category)) reasons.push(NEVER_SAY);
   else if (!named.includes(category)) reasons.push(`${category} changes need a reviewer: your policy lets ${named.filter((k) => allowedNow(named, p.lines, k)).join(", ") || "no kind of change"} merge without one`);
   else if (olderAllow(newestAct(p.lines, category))) reasons.push(`${category} changes need a reviewer: allowed before reviews were counted. It must earn it again (loki merge policy allow ${category} --by NAME)`);
@@ -368,6 +392,19 @@ function stateOf(repoDir: string, s: ReturnType<typeof deliverSwitch>, now: Date
     Array.isArray(d["target_sha256"]) && decision.data["target_sha256"] === d["target_sha256"][0] &&
     s.lines.indexOf(decision) > s.lines.indexOf(s.last);
   return { on: true, by: s.last.by, targets, until, ...(auto ? { auto_rehearse: { switch_id: s.last.id, decision_id: decision.id, by: decision.by! } } : {}), limit_usd: typeof d["limit_usd"] === "number" ? d["limit_usd"] : null, spent_usd: spent, ...(spends.some((l) => typeof l.data["usd"] !== "number") ? { unmeasured: true as const } : {}) };
+}
+
+/** A signed switch and the current named category permit are prerequisites
+ * for inspecting a previously approved PR. Neither authorizes a queue write. */
+export function queueAuthority(repoDir: string, env: NodeJS.ProcessEnv, r: DeliveryRecord): string | null {
+  const s = deliverSwitch(repoDir, env);
+  if (!s?.last || !r.category || r.repo !== s.repo || !r.head || !r.customer_base ||
+      !r.receipt_pin || !r.status_app_id || !r.targets.length || !r.done.includes(`may:${r.base}:${r.head}`)) return null;
+  const state = stateOf(repoDir, s, new Date());
+  const permit = newestAct(s.lines, r.category);
+  if (!state.on || !state.by || !permit || !allowedNow(namedIn(repoDir), s.lines, r.category) ||
+      appOf(permit, s.repo) !== r.status_app_id || JSON.stringify(state.targets) !== JSON.stringify(r.targets)) return null;
+  return JSON.stringify([s.last.id, permit.id]);
 }
 
 /** The day on the clock of this machine, as the person who reads it counts days. */

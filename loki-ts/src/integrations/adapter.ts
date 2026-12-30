@@ -86,6 +86,23 @@ export interface BranchRules {
   /** Every active check requirement, including duplicates and unbound sources. A name alone never proves the expected sender. */
   status_sources?: { context: string; integration_id: number | null }[];
 }
+/** GitHub's current PR and queue entry. The entry commits are observations,
+ * not proof of a combined group, a successful check or the final branch tip. */
+export interface GitHubQueueState {
+  pullRequestId: string;
+  state: "open" | "merged" | "closed";
+  head: string;
+  base: string;
+  branchTip: string;
+  draft: boolean;
+  reviewDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+  entry: string | null;
+  entryHead: string | null;
+  entryBase: string | null;
+  entryState: "AWAITING_CHECKS" | "LOCKED" | "MERGEABLE" | "QUEUED" | "UNMERGEABLE" | null;
+  mergeCommit: string | null;
+}
+
 export interface SourceControlAdapter {
   readonly system: string;
   /** True for a test double that stands in for a host; never for a real one. */
@@ -120,6 +137,12 @@ export interface SourceControlAdapter {
   reviews(a: HostAsk & { change: string }): Promise<AdapterResult<{ by: string; state: "approved" | "changes" | "comment"; body: string }[]>>;
   mergeState(a: HostAsk & { change: string }): Promise<AdapterResult<{ state: "open" | "merged" | "closed"; head: string | null; merge_commit?: string | null; merged_by?: string | null; armed?: boolean; draft?: boolean; fork?: boolean; /** the branch it merges into */ base?: string | null }>>;
   branchRules(a: HostAsk & { branch: string }): Promise<AdapterResult<BranchRules>>;
+  /** Opt-in GitHub.com operations for signed policy callers only. A mutation
+   * correlation ID is not an idempotency key. Never retry an uncertain reply. */
+  queueState?(a: HostAsk & { change: string; head: string; base: string }): Promise<AdapterResult<GitHubQueueState>>;
+  /** Confirm the exact check producer and revision. For a group, also bind the resulting tree. */
+  queueVerified?(a: HostAsk & { revision: string; app: number; final?: string; member?: { head: string; base: string } }): Promise<AdapterResult<true>>;
+  enqueuePullRequest?(a: HostAsk & { change: string; head: string; base: string; branchTip: string; pullRequestId: string; request: string; recheck: () => Promise<boolean>; authorized: () => boolean }): Promise<AdapterResult<{ entry: string; request: string }>>;
   /** Ask the host to merge the change itself once its own rules are met. head: a full commit; the host must refuse when the head moved. */
   armMerge(a: HostAsk & { change: string; head: string }): Promise<AdapterResult<{ armed: boolean }>>;
   disarmMerge(a: HostAsk & { change: string }): Promise<AdapterResult<{ armed: false }>>;

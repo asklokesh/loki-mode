@@ -67,6 +67,121 @@ its own receipt (VERIFIED, or a test the code already passes); `loki issues watc
 never your checkout; it ends when the pull request is merged or closed, or after 7 days).
 `/merge watch <pr>` runs it from `loki chat`.
 
+## GitHub-managed queue
+
+Use `loki deliver observe main --json` to inspect branch rules on the pinned
+origin. Substitute the target branch for `main`. This is read-only. The separate
+`LOKI_GITHUB_QUEUE_OBSERVE=1` guard can record a signed hold when it finds a
+queue. Removing the setting or restarting leaves that hold in place. Neither
+option grants permission to enqueue. Local rehearsals use a separate path.
+
+### Authorize a queue submission
+
+The delivery worker supports same-repository pull requests on GitHub.com.
+It needs an authenticated `gh`, an active signed delivery switch with matching
+deployment targets, an eligible change category and the approved head receipt.
+The current queue path requires at least one target. Forks,
+worker proofs, unresolved reviews and unrecognized rules require manual review.
+Keep existing review requirements in place.
+
+Before granting permission, confirm that the target requires pull requests,
+a merge queue, `Loki verify` and `Loki merge policy`. Pin each context to its expected
+GitHub App in every rule. Record the App IDs separately. Use the exact
+check name `Loki verify` on both events. A caller-prefixed job needs a
+top-level job with the expected name before enrollment. Confirm the required checks actually
+run on the combined commit. The [queue workflow](verify-pr.md#merge-queues)
+supplies the verification job for supported two-parent groups on the default
+branch. It cannot publish the App's policy decision or sign the evidence below.
+Arrange an independent signer and a policy issuer before enabling delivery.
+By default an external policy App must check the combined revision. An
+administrator can explicitly choose the delivery worker as the policy issuer
+using `--queue-policy-source worker` on the grant below. This does not change
+branch protection or install an App.
+
+Set `LOKI_MERGE_QUEUE_EVIDENCE_DIR` on the delivery machine to an existing
+absolute directory populated by the trusted integration. Protect it from PR
+code and keep the signing key outside the checkout and workers. A person can
+grant queue-only permission for a category that has earned it.
+
+```sh
+loki merge policy allow KIND --by NAME --github-app-id APP_ID \
+  --queue-branch main --queue-check-app-id VERIFY_APP_ID --queue-public-key HEX
+```
+
+Use the numeric policy App ID for `--github-app-id` and the producer of
+`Loki verify` for `--queue-check-app-id`. The verifier needs read access
+to check runs and commits. Loki checks for a single completed success on
+the exact PR head and later on the signed combined revision. Neutral,
+skipped, duplicate or incomplete results block progress. If the final
+commit ID differs, both Git trees must match. Use the independent signer's raw Ed25519 public key
+as 64 lowercase hex digits. This signs a local rule 3 permission. An ordinary
+rule 2 permission cannot enroll a queue. A queue grant cannot authorize direct
+merge. Configure GitHub separately.
+
+### Choose the group policy issuer
+
+Use `--queue-policy-source external` (the default) when a separate App
+already evaluates the combined revision. Otherwise the required policy
+status will remain pending. Do not copy a PR status to the group.
+
+With `--queue-policy-source worker`, the worker must act as the policy App.
+It can report a successful policy status only for a single-member group.
+It checks the two parents against the approved target and PR head, compares
+the source tree with the approved change, checks the pinned verifier's
+result on the group and rechecks the PR, signed permission and receipts.
+It records the group before posting. Inspect an interrupted status write
+on GitHub. Loki will not repeat it automatically.
+
+Queue entries that do not expose the required commits may remain pending.
+Combined verification can inspect multiple PRs, but automatic delivery
+still requires the approved individual tree and target parent. Use a
+one-member queue for this path. Keep other changes under separate review.
+
+### Follow the original request
+
+`loki deliver step --json` advances delivery and **can submit a real request**.
+After checking the PR, rules, receipts, target tip and signed permissions,
+Loki journals a request ID before sending an expected-head enqueue. GitHub
+can move the target after the last read. The mutation ID correlates a reply
+but cannot prove who created a later entry. If the reply is lost, subsequent
+passes look up the original PR. Never resubmit or delete the journal to
+clear uncertainty.
+
+The independent signer must verify the original request and entry, membership
+and successful checks of the combined revision, and the resulting branch
+update. A green PR, queue entry head or merged response alone is insufficient.
+Use the signed delivery journal's `queue_request` record, with `q` equal to
+`data.queue`. Preserve its strings exactly, including the PR number in
+`q.change`, GitHub node ID in `q.github.pull` and original tip in `q.github.tip`.
+Sign the UTF-8 bytes of this compact JSON array.
+
+```js
+JSON.stringify(["loki.github.queue.v1", q.repo, q.change, q.github.pull,
+  q.base, q.github.tip, q.head, q.request, entry, group, final, "verified", observed_at])
+```
+
+Write `<q.request>.json` as a regular, single-link file of at most 8192 bytes.
+Include the GitHub entry ID as `entry`, the combined commit's 40 lowercase
+hex digits as `group`, UTC ISO time with milliseconds and trailing Z as
+`observed_at`, and the 128 lowercase hex digits of `signature`. Loki obtains
+`final` from GitHub's PR merge commit and requires the current target tip to
+equal it. If the branch has advanced, review the actual build separately.
+
+Refresh the file atomically after a fresh independent observation while
+delivery is pending. The timestamp must be at or after the request, no more
+than 15 minutes old and never in the future. Later delivery gates recheck
+the evidence. Preserve the original entry, group and final commit. Missing
+or stale proof holds delivery. The normal customer and rollout checks still apply.
+
+### Stop a pending change
+
+Use `loki merge policy take-back KIND --by NAME --json` to revoke permission
+for that category. Check both `ok` and `reach_complete`. **A maintainer must
+remove a pending entry on GitHub and confirm its removal there.** Revoking
+local permission, withdrawing a status or turning off delivery cannot confirm
+dequeue. Check the PR and target tip for a merge that raced cancellation.
+If it already merged, review that revision before any further deployment.
+
 ## Review queue
 
     loki review queue [--repo owner/repo] [--pubkey FILE] [--limit N] [--json] [--mark]

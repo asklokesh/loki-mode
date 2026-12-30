@@ -99,35 +99,72 @@ export function heldHere(sqlite: Database, queue: boolean, repo: string): boolea
 /** The one start of a brief from the Hub. Queue on: a queue item. Queue off: the same item, held by this computer and started here (LOKI_STARTED_BY names it, so
  *  every reader of the queue and of runs sees it). The item is the claim and is written before the start. begun: null once it began, else why it did not; the
  *  item of a start that never began is removed. A crash in between keeps the claim until settleHere looks. */
-export function startBrief(sqlite: Database, queue: boolean, s: Parameters<typeof enqueueHubBrief>[1]): QueueResult & { begun?: Promise<string | null> } {
-  if (queue) return enqueueHubBrief(sqlite, s);
+export function startBrief(sqlite: Database, queue: boolean, s: Parameters<typeof enqueueHubBrief>[1],
+    claim?: { current(): boolean; accept(item: string): void }): QueueResult & { begun?: Promise<string | null> } {
+  // The decision and a newly created item must commit together. Attaching to
+  // some other open brief cannot satisfy an approval for this proposal.
+  const take = (): QueueResult => {
+    if (!claim) return enqueueHubBrief(sqlite, s);
+    const changed: QueueResult = { status: 409, body: { code: "changed", error: "Review the current proposal and its existing work before starting." } };
+    if (!claim.current()) return changed;
+    const q = enqueueHubBrief(sqlite, s);
+    return q.status === 200 ? changed : q;
+  };
+  if (queue) return claim ? sqlite.transaction(() => {
+    const q = take();
+    if (q.status === 201) claim.accept((q.body.item as { id: string }).id);
+    return q;
+  }).immediate() : enqueueHubBrief(sqlite, s);
   const road = startsHere(sqlite), no = road ? road.why(s.repo) : NO_ROAD;
   if (!road || no) return { status: 409, body: { error: no, code: "not_here" } };
   const at = new Date().toISOString(), drop = (id: string): void => void sqlite.query("delete from queue_items where id = ? and lease_owner = ?").run(id, HERE_OWNER);
   let id = "", trace = "";
   const r = sqlite.transaction((): QueueResult => {
-    const q = enqueueHubBrief(sqlite, s);
+    const q = take();
     if (q.status !== 201) return q;
     id = (q.body.item as { id: string }).id;
     sqlite.query("update queue_items set state = 'leased', lease_owner = ?, leased_at = ?, change_id = ? where id = ?").run(HERE_OWNER, at, hereWork(id), id);
     if (road.busy(s.repo)) { drop(id); id = ""; return { status: 409, body: { error: BUSY_HERE, code: "start_busy" } }; }
     trace = (sqlite.query("select trace_id t from queue_items where id = ?").get(id) as { t: string }).t;
+    claim?.accept(id);
     return { status: 201, body: { item: { id, change_id: hereWork(id) }, deduped: false } };
   }).immediate();
   if (!id) return r;
   const begun = road.start({ work: hereWork(id), repo: s.repo, at, goal: s.brief, trace, opts: s.opts, startedBy: `queue:${id}`, actor: s.by })
-    .then((x) => { if (x.ok) return null; drop(id); return x.error; }, () => null); // a throw says nothing either way: the claim stays
+    .then((x) => {
+      if (x.ok) return null;
+      sqlite.transaction(() => {
+        if (claim) reopenUnstartedFeedback(sqlite, id);
+        drop(id);
+      }).immediate();
+      return x.error;
+    }, () => null); // a throw says nothing either way: the claim stays
   return { ...r, begun };
 }
+/** Only a definite failure to start releases the claim. An ambiguous start
+ * stays linked to its original item. Invalidate the old confirmation on retry. */
+function reopenUnstartedFeedback(sqlite: Database, id: string): void {
+  sqlite.query(`update proposals set state = 'proposed', item_id = null, decided_at = null, decided_by = null,
+    cause = json_set(cause, '$.revision', ?, '$.last_unstarted', ?), updated_at = ?
+    where item_id = ? and kind = 'feedback' and state = 'accepted' and json_valid(cause)`)
+    .run(randomBytes(16).toString("hex"), id, new Date().toISOString(), id);
+}
+
 /** Closes the items of work started here that ended, or never began. The timer's (routes/app.ts). */
 export async function settleHere(sqlite: Database): Promise<void> {
   const road = startsHere(sqlite);
   if (!road) return;
-  for (const q of sqlite.query("select id, repo, change_id w, leased_at at from queue_items where lease_owner = ? and state = 'leased'").all(HERE_OWNER) as { id: string; repo: string; w: string; at: string }[]) {
+  for (const q of sqlite.query(`select id, repo, change_id w, leased_at at, request from queue_items
+    where lease_owner = ? and state = 'leased' and lease_token_sha256 is null and lease_expires_at is null and dedupe_key is null`)
+    .all(HERE_OWNER) as { id: string; repo: string; w: string; at: string; request: string }[]) {
     const say = await road.ended({ work: q.w, repo: q.repo, at: q.at });
     if (say === null) continue;
     const now = new Date().toISOString(), failed = say.startsWith("No run began");
-    sqlite.query("update queue_items set state = ?, finished_at = ?, updated_at = ?, last_error = ? where id = ? and state = 'leased'").run(failed ? "failed" : "done", now, now, failed ? say : null, q.id);
+    sqlite.transaction(() => {
+      const result = sqlite.query("update queue_items set state = ?, finished_at = ?, updated_at = ?, last_error = ? where id = ? and state = 'leased' and lease_owner = ? and lease_token_sha256 is null and lease_expires_at is null and dedupe_key is null")
+        .run(failed ? "failed" : "done", now, now, failed ? say : null, q.id, HERE_OWNER);
+      if (failed && result.changes && q.request.includes("signal:feedback-")) reopenUnstartedFeedback(sqlite, q.id);
+    }).immediate();
   }
 }
 /** An older version queued work of the Hub's own on a Hub whose queue is off, where nothing takes it. Such an item never runs and no longer counts as taken: it
@@ -136,12 +173,15 @@ function dropUntaken(sqlite: Database): void {
   // where a runner ever took an item the queue is somebody's, off by a wrong start perhaps: it is left as it stands
   if (sqlite.query("select 1 x from queue_items where leased_at is not null and ifnull(lease_owner, '') <> ? union select 1 from runner_runs").get(HERE_OWNER)) return;
   const now = new Date().toISOString();
-  const left = sqlite.query("select id, org_id org, json_extract(request, '$.via') via from queue_items where kind = 'start' and state = 'queued' and leased_at is null and json_valid(request)").all() as { id: string; org: string | null; via: string | null }[];
+  const left = sqlite.query("select id, org_id org, json_extract(request, '$.via') via from queue_items where kind = 'start' and state = 'queued' and leased_at is null and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:') and json_valid(request)").all() as { id: string; org: string | null; via: string | null }[];
   for (const q of left) {
     if (!/^(take|repair|finding|signal|playbook|book|point|remark|a2a):|^holes$/.test(q.via ?? "")) continue;
     sqlite.transaction(() => {
-      sqlite.query("update queue_items set state = 'cancelled', finished_at = ?, updated_at = ?, last_error = ?, request = json_set(request, '$.via', ?) where id = ? and state = 'queued'")
+      if (q.via!.startsWith("signal:feedback-") && !sqlite.query("select 1 from queue_items where id = ? and lease_epoch = 0 and attempts = 0").get(q.id)) return;
+      const cancelled = sqlite.query("update queue_items set state = 'cancelled', finished_at = ?, updated_at = ?, last_error = ?, request = json_set(request, '$.via', ?) where id = ? and state = 'queued' and leased_at is null and (dedupe_key is null or substr(dedupe_key,1,12) <> 'provider-op:')")
         .run(now, now, "Never started: the queue of this Hub is off. Start it again.", `was:${q.via}`, q.id);
+      if (!cancelled.changes) return;
+      if (q.via!.startsWith("signal:feedback-")) reopenUnstartedFeedback(sqlite, q.id);
       sqlite.query("update hole_findings set item_id = null, group_key = null where item_id = ?").run(q.id);
       sqlite.query("update scan_findings set state = 'open', item_id = null where item_id = ? and state = 'fixing'").run(q.id);
       sqlite.query("update book_edits set state = 'proposed', item_id = null where item_id = ?").run(q.id);

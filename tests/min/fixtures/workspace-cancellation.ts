@@ -1,11 +1,11 @@
 // No fixture owns a runnable cancellation race across three service histories and two wire formats.
 // From a source checkout with Bun, Git and the local dependencies, run: bash tests/min/workspace.sh --cancellation
 // The script freezes local and joint checks on the base commits, then runs real code in disposable repositories.
-// A local SQLite queue delivers to a separate SQLite order database. No external broker, payment provider, model or deployment.
+// Default SQLite queue, or --broker for isolated Redis Streams. Both use separate SQLite order and billing files. No external services.
 // The real program seal binds measured local test records, not receipts for model runs. All files and the signing key are temporary.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkEnv, runWorkspaceCheck, verifyWorkspace, workspacePolicyHold, type RunCheck } from "../../../loki-ts/src/plan/integrate.ts";
 import { workspaceOf } from "../../../loki-ts/src/plan/orders.ts";
@@ -16,6 +16,7 @@ import { verifyReceipt } from "../../../loki-ts/src/engine10/verify_cmd.ts";
 
 const tmp = realpathSync(process.argv[2]!);
 assert.equal(realpathSync(process.env.HOME!), join(tmp, "home"), "use bash tests/min/workspace.sh --cancellation");
+const redis = process.argv[3] === "--broker";
 const root = join(tmp, "cancel order");
 mkdirSync(root);
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -45,27 +46,79 @@ ${source}
 console.log("PASS ${rule}");
 `;
 
-// A new process opens both durable files after each crash. Dispatch the same message again
-// when the prior worker committed its effect and stopped before acknowledging the delivery.
+// Pin the selected broker adapter inside the tracked assertion. Redis is opt-in
+// and uses a private, relative socket even when the temporary path is long.
+const broker = redis ? `
+const command = (...args) => {
+  const p = Bun.spawnSync(["redis-cli", "-2", "-s", "queue.sock", "--json", ...args],
+    { cwd: file + ".broker", timeout: 1500 });
+  if (p.exitCode !== 0) throw Error("redis-cli failed: " + p.stderr);
+  return JSON.parse(p.stdout.toString());
+};
+const publish = e => command("XADD", "jobs", "*", "event", JSON.stringify(e));
+const take = () => {
+  const consumer = "worker-" + process.env.TICK;
+  // A single worker is active. Its predecessor has exited, so reclaim immediately.
+  const recovered = command("XAUTOCLAIM", "jobs", "delivery", consumer, "0", "0-0", "COUNT", "1")[1][0];
+  const entry = recovered ?? command("XREADGROUP", "GROUP", "delivery", consumer, "COUNT", "1", "STREAMS", "jobs", ">")?.[0]?.[1]?.[0];
+  if (!entry) return null;
+  const [seq, fields] = entry;
+  const attempts = command("XPENDING", "jobs", "delivery", seq, seq, "1")[0][3];
+  return { ...JSON.parse(fields[1]), seq, attempts };
+};
+const ack = seq => {
+  if (command("XACK", "jobs", "delivery", seq) !== 1) throw Error("delivery not acknowledged");
+};
+` : `
+const queue = new Database(file + ".queue");
+const publish = e => queue.query("insert into jobs(event) values(?)").run(JSON.stringify(e)).lastInsertRowid;
+const take = () => {
+  const msg = queue.query("update jobs set attempts=attempts+1 where seq=(select seq from jobs where done=0 order by seq limit 1) returning *").get();
+  return msg && { ...JSON.parse(msg.event), seq: msg.seq, attempts: msg.attempts };
+};
+const ack = seq => {
+  if (queue.query("update jobs set done=1 where seq=? and done=0").run(seq).changes !== 1) throw Error("delivery not acknowledged");
+};
+`;
+
+// A replacement process opens the durable files after the previous worker
+// commits the application effect and exits before acknowledging the message.
 const deliveryWorker = `
 import { Database } from "bun:sqlite";
 const { refund } = await import(process.env.LOKI_WS_DIR_EXAMPLE_ORDERS + "/service.mjs");
 const { consume } = await import(process.env.LOKI_WS_DIR_EXAMPLE_FULFILLMENT + "/service.mjs");
 const file = process.env.CANCELLATION_TRACE;
-const queue = new Database(file + ".queue"), db = new Database(file + ".orders");
+${broker}
+const db = new Database(file + ".orders"), bills = new Database(file + ".billing");
 for (;;) {
-  const msg = queue.query("update jobs set attempts=attempts+1 where seq=(select seq from jobs where done=0 and due<=? order by due,seq limit 1) returning *").get(+process.env.TICK);
+  const msg = take();
   if (!msg) break;
-  const { id, kind, actor } = msg;
-  if (kind === "cancelled") refund(db, id, actor);
-  else {
-    const read = () => db.query("select *, status='ready' as ready from orders where id=?").get(id);
-    await consume({ read, claim: () => read().status === "ready" }, { kind, id, attempt: msg.attempts },
-      key => db.query("update orders set status='shipped', ships=ships+1 where id=?").run(key));
+  const { id, kind, by } = msg;
+  const read = () => db.query("select *, status='ready' as ready from orders where id=?").get(id);
+  if (kind === "cancelled") {
+    const order = read();
+    if (order.status === "cancelled" && order.actor === by) refund(bills, id, by);
+  } else {
+    const claim = () => db.query("update orders set status='shipped' where id=? and status='ready'").run(id).changes === 1;
+    // The shipment is a local effect. Keep the claim and its actual send in one
+    // transaction, including an asynchronous pause between the read and claim.
+    db.exec("begin immediate");
+    try {
+      await consume({ read, claim }, { kind, id, attempt: msg.attempts }, key => {
+        if (key !== id || read().status !== "shipped") throw Error("shipment without claim");
+        db.query("update orders set ships=ships+1 where id=?").run(key);
+      });
+      db.exec("commit");
+    } catch (error) {
+      db.exec("rollback");
+      throw error;
+    }
   }
+  db.query("insert into deliveries values(?,?,?,?)").run(String(msg.seq), id, kind, msg.attempts);
   if (process.env.CRASH === id) process.exit(73);
-  queue.query("update jobs set done=1 where seq=?").run(msg.seq);
+  ack(msg.seq);
 }
+db.close(); bills.close();
 `;
 
 // The entire assertion is inside the tracked shell file so the workspace pins its bytes, including the event schedule.
@@ -103,32 +156,46 @@ for (const [first, second] of [["Lee", "Dana"], ["Dana", "Lee"]]) {
 }
 const { Database } = await import("bun:sqlite");
 const file = process.env.CANCELLATION_TRACE;
-const queue = new Database(file + ".queue"), db = new Database(file + ".orders");
-queue.exec("create table jobs(seq integer primary key, id text, kind text, actor text, due integer, attempts integer default 0, done integer default 0)");
-db.exec("create table orders(id text primary key, status text, actor text, refunds integer default 0, ships integer default 0)");
+${broker}
+${redis ? 'if (command("XGROUP", "CREATE", "jobs", "delivery", "0", "MKSTREAM") !== "OK") throw Error("no consumer group");' :
+  'queue.exec("create table jobs(seq integer primary key, event text, attempts integer default 0, done integer default 0)");'}
+const db = new Database(file + ".orders"), bills = new Database(file + ".billing");
+db.exec("create table orders(id text primary key, status text, actor text, ships integer default 0); create table deliveries(seq text, id text, kind text, attempt integer)");
+bills.exec("create table orders(id text primary key, status text, actor text, refunds integer default 0)");
 const stopped = orders("A"), normal = orders("B");
 const answer = await cancel(stopped, "Lee");
-db.query("insert into orders(id,status,actor) values(?,?,?),('B','ready',null)").run("A", answer.status, answer.by);
-const enqueue = (e, due) => queue.query("insert into jobs(id,kind,actor,due) values(?,?,?,?)").run(e.id, e.kind, e.by ?? null, due);
-enqueue(stopped.events[0], 2); // delayed ready arrives after cancellation
-enqueue(stopped.events[1], 0);
-enqueue(normal.events[0], 1);
-enqueue(stopped.events[1], 2);
-enqueue(normal.events[0], 2);
+for (const store of [db, bills]) store.query("insert into orders(id,status,actor) values(?,?,?),('B','ready',null)").run("A", answer.status, answer.by);
 const run = (tick, crash = "") => {
   const p = Bun.spawnSync([process.execPath,"--no-install","--no-env-file","-e",${JSON.stringify(deliveryWorker)}],
-    { env: { ...process.env, TICK: String(tick), CRASH: crash }, timeout: 2000 });
+    { env: { ...process.env, TICK: String(tick), CRASH: crash }, timeout: 5000 });
   if (p.exitCode !== (crash ? 73 : 0)) throw Error("worker failed: " + p.stderr);
 };
-const effects = () => db.query("select id, refunds, ships from orders order by id").values();
+const effects = () => db.query("select id, status, actor, ships from orders order by id").values().map(
+  row => [...row, bills.query("select refunds from orders where id=?").get(row[0]).refunds]);
+const refunded = ["A","cancelled","Lee",0,1], shipped = ["B","shipped",null,1,0];
+const first = String(publish(stopped.events[1]));
 run(0, "A");
-assert.deepEqual(effects(), [["A",1,0],["B",0,0]]);
+assert.deepEqual(effects(), [refunded,["B","ready",null,0,0]]);
+const second = String(publish(normal.events[0]));
 run(1, "B");
-assert.deepEqual(effects(), [["A",1,0],["B",0,1]]);
+assert.deepEqual(effects(), [refunded,shipped]);
+// Publish the older ready event last, followed by separate copies of both
+// original messages. Their delivery IDs differ from the crash redeliveries.
+const late = String(publish(stopped.events[0]));
+const duplicate = String(publish(stopped.events[1]));
+const ordinary = String(publish(normal.events[0]));
+assert.equal(new Set([first, second, late, duplicate, ordinary]).size, 5);
 run(2);
-assert.deepEqual(queue.query("select attempts,done from jobs order by seq").values(), [[1,1],[2,1],[2,1],[1,1],[1,1]]);
-assert.deepEqual(effects(), [["A",1,0],["B",0,1]]);
-queue.close(); db.close();
+run(3); // An empty restart must do nothing.
+assert.deepEqual(db.query("select * from deliveries order by rowid").values(), [
+  [first,"A","cancelled",1], [first,"A","cancelled",2],
+  [second,"B","ready",1], [second,"B","ready",2],
+  [late,"A","ready",1], [duplicate,"A","cancelled",1], [ordinary,"B","ready",1],
+]);
+${redis ? 'assert.equal(command("XPENDING", "jobs", "delivery")[0], 0);' :
+  'assert.equal(queue.query("select count(*) n from jobs where done=0").get().n, 0); queue.close();'}
+assert.deepEqual(effects(), [refunded,shipped]);
+db.close(); bills.close();
 `)}
 SCENARIO
 `;
@@ -253,7 +320,27 @@ const run: RunCheck = async (cwd, cmd) => {
   failure = undefined;
   const trace = join(root, "trace-" + ++checks + ".json");
   const env = { ...checkEnv(process.env), CANCELLATION_TRACE: trace };
-  const proc = Bun.spawnSync(["sh", "-c", cmd], { cwd, env, timeout: 10000 });
+  // Own the broker outside the proof process so its timeout cannot orphan a server.
+  const dir = trace + ".broker";
+  const useBroker = redis && cmd.includes("cancel.sh");
+  if (useBroker) mkdirSync(dir, { mode: 0o700 });
+  const server = useBroker ? Bun.spawn(["redis-server", "--port", "0", "--unixsocket", "queue.sock",
+    "--unixsocketperm", "600", "--dir", ".", "--save", "", "--appendonly", "yes", "--appendfsync", "always",
+    "--daemonize", "no", "--pidfile", "redis.pid", "--logfile", "redis.log"],
+    { cwd: dir, env, stdin: "ignore", stdout: "ignore", stderr: "ignore" }) : null;
+  let proc: ReturnType<typeof Bun.spawnSync>;
+  try {
+    if (server) {
+      for (let i = 0; i < 100 && server.exitCode === null && !existsSync(join(dir, "queue.sock")); i++) await Bun.sleep(20);
+      if (server.exitCode !== null || !existsSync(join(dir, "queue.sock"))) throw Error("isolated Redis unavailable");
+    }
+    proc = Bun.spawnSync(["sh", "-c", cmd], { cwd, env, timeout: useBroker ? 30000 : 10000 });
+  } finally {
+    if (server) {
+      if (server.exitCode === null) server.kill("SIGTERM");
+      await server.exited;
+    }
+  }
   if (proc.exitCode === 1) failure = JSON.parse(readFileSync(trace, "utf8"));
   return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
 };

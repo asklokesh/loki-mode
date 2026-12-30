@@ -5,6 +5,26 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.117.0 - Check what will merge and what a team can remove
+
+### Getting started and reviewing work
+
+- Run `loki doctor --fix` from home without overwriting personal settings. A blocked project repair now appears in the final result and exit code.
+- See which receipt a dispute belongs to in the Hub. A delayed response cannot silently replace a newer decision.
+- Compare delivery outcomes for the same team, repository, risk, target and environment. Missing evidence leaves gaps visible.
+
+### Pull requests and delivery
+
+- Bind an optional GitHub queue permission to a branch, policy App, verification App and independent signer. Resume an interrupted submission by looking up the original request.
+- Check a combined revision before accepting its result. Worker-issued policy decisions require a single member with the approved parents and tree. Separate signed evidence is required before delivery.
+- Recheck deployment approvals and time windows across services. In a local SQLite rehearsal, keep old columns until delayed work and rollback compatibility are accounted for.
+
+### Operations
+
+- Compare reported container destinations with an independent network log and an approved list. Matching counts cannot establish that every connection was captured.
+- Preview team budgets and retention against a private hold inventory. An explicit application requires a fresh review and can permanently remove eligible records.
+- Reserve a payment handoff before contacting a configured adapter. Uncertain outcomes stay in review until the provider supplies matching evidence. No payment provider is enabled by default.
+
 ## v13.116.0 - Resume work and check what changed
 
 ### Verification and workspaces

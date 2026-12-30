@@ -10,6 +10,7 @@ export const SIGNALS_USAGE = `Usage: loki control signals <command>
                                     report_id, repo, incident, release, text and example (wrong_amount, missing_payment or duplicate_payment).
   list [--json]                     The proposals, most signals first
   accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the text and the expected cost are shown and nothing starts
+                                    For feedback, preview first and include --seen DIGEST with --yes
   reject ID                         Nothing is started
   withdraw ID                       Take back an accept that has not started, or reopen a rejected proposal
   sources [--json]                  The senders, the address to paste into each, and whether a real delivery came
@@ -20,7 +21,7 @@ export const SIGNALS_USAGE = `Usage: loki control signals <command>
   source-remove ID                  Its address refuses every post
 `;
 
-interface Row { id: string; title: string; why: string; state: string; repo: string | null }
+interface Row { feedback?: { incident: string; release: string; team: string; first_decision?: { state: string } }; work?: string; work_run?: string; id: string; title: string; why: string; state: string; repo: string | null }
 const said = (b: Record<string, unknown>, status: number): string => (typeof b["say"] === "string" ? b["say"] : typeof b["error"] === "string" ? b["error"] : status === 0 ? "no Hub answered" : `the Hub answered ${status}`);
 
 export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
@@ -54,7 +55,14 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (r.status !== 200) return fail(said(r.body, r.status));
     if (rest.includes("--json")) { out(JSON.stringify(r.body)); return 0; }
     out(said(r.body, r.status));
-    for (const p of (r.body["proposals"] ?? []) as Row[]) out(`${p.id}  ${p.state}  ${p.title}\n    ${p.why}${p.repo ? ` (${p.repo})` : ""}`);
+    for (const p of (r.body["proposals"] ?? []) as Row[]) {
+      out(`${p.id}  ${p.state}  ${p.title}\n    ${p.why}${p.repo ? ` (${p.repo})` : ""}`);
+      if (p.feedback) {
+        out(`    Team ${p.feedback.team}  Incident ${p.feedback.incident}  Release ${p.feedback.release}`);
+        if (p.feedback.first_decision) out(`    First decision ${p.feedback.first_decision.state}`);
+        if (p.work) out(`    Task ${p.work}  Run ${p.work_run ?? "not recorded"}`);
+      }
+    }
     return 0;
   }
   if (act === "sources" || act === "source-add" || act === "source-test" || act === "source-remove") {
@@ -90,6 +98,11 @@ export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv
     if (shown.status !== 200) return fail(said(shown.body, shown.status));
     seen = String(shown.body["seen"] ?? "");
     out(String(shown.body["brief"] ?? ""));
+    const pos = rest.indexOf("--seen");
+    if (arg.startsWith("feedback-") && (!yes || !/^[0-9a-f]{64}$/.test(seen) || pos < 0 || rest[pos + 1] !== seen)) {
+      out(String(shown.body["expected"] ?? ""));
+      return fail(`Nothing started. Review this example, then repeat with --yes --seen ${seen}`);
+    }
     if (!yes) {
       out(String(shown.body["expected"] ?? ""));
       return fail("Nothing was started. Add --yes to start it.");

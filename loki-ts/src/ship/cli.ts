@@ -19,11 +19,11 @@ import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
 import { imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
-import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
+import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, readShipJournal, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
-import { deployProgram, intakeExpectation, monitorProgram, planProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
+import { deployProgram, hostedPayments, intakeExpectation, monitorProgram, planProgram, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { hubHeaders, hubUrl } from "../util/credential_env.ts";
-import { repoId } from "../util/repo_record.ts";
+import { recordDir, repoId } from "../util/repo_record.ts";
 import { adapterRefusal, DEPLOY_ADAPTERS } from "./adapters/index.ts";
 import { namedSecretValues } from "./secret_stores.ts";
 import { isStep, lifetimeS, listSecrets, openForm, putSecret, removeSecret, runStep, secretsFor, stepSecrets, storeFile, STEPS, type Step } from "./secrets.ts";
@@ -41,6 +41,9 @@ const HELP = `loki deploy: moving a proven build to production
                                                           Trust the exact local fixture and checks reviewed in the target configuration
   loki deploy image sign METADATA --target T --commit FULL_SHA --sha256 RECEIPT_HASH    Sign Git-backed BuildKit metadata on the trusted builder
   loki deploy image import FILE --target T --commit FULL_SHA    Verify and pin a builder statement before preview
+  loki deploy payments FILE --sender T --receiver T --environment E --plan [--json]
+  loki deploy payments FILE --sender T --receiver T --environment E --sha256 BOUNDARY [--json]
+                                                          Inspect signed payment reports for two hosted targets in preview or staging.
   loki deploy expectations FILE [--json]                  Compute the operation digest and, for version 2, the expected outcome digest
   loki deploy program <id> --plan --target T --environment E [--sha256 DIGEST] [--json]     Review signed order, owners and local holds offline.
                                                           Exit 0 means local checks passed only. Nothing moves or acquires authorization.
@@ -85,7 +88,7 @@ Steps: ${STEPS.join(", ")}. A production secret needs --expires, at most 24h, an
 const MERGE_HELP = `loki merge policy: which VERIFIED changes may merge without a reviewer
 
   loki merge policy [--json]                  Each kind, whether it may merge alone, and the record behind it
-  loki merge policy allow KIND... --by NAME [--github-app-id N]   Allow kinds (${CATEGORIES.join(", ")})
+  loki merge policy allow KIND... --by NAME [--github-app-id N] [--queue-branch BRANCH --queue-check-app-id N --queue-public-key HEX [--queue-policy-source external|worker]]   Allow kinds (${CATEGORIES.join(", ")})
   loki merge policy take-back KIND --by NAME [--json]  That kind needs a reviewer again
   loki merge policy none --by NAME [--json]            Every kind needs a reviewer again
     ok reports the policy change. reach_complete reports whether all known requests were reached. Either failure exits 1.
@@ -594,7 +597,7 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
 
 const MONITOR_FLAGS = ["--monitor", "--samples", "--interval", "--auto-rollback"];
 const FLAGS = [...MONITOR_FLAGS, "--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id"];
-export const DEPLOY_WORDS = ["image", "expectations", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
+export const DEPLOY_WORDS = ["image", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
 
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (argv[0] === "image") {
@@ -614,6 +617,49 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       out(JSON.stringify(await imageEvidence(p, target, args.get("--commit")!, file, sign ? args.get("--sha256")! : undefined)));
       return 0;
     } catch (e) { err("loki deploy image: " + (e as Error).message); return 1; }
+  }
+  if (argv[0] === "payments") {
+    if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
+    const file = argv[1], options = argv.slice(2);
+    const flags = ["--dir", "--sender", "--receiver", "--environment", "--sha256", "--plan", "--json"];
+    const a = argsOf(options, flags), e = a.get("--environment"), pin = a.get("--sha256");
+    const from = a.get("--sender"), to = a.get("--receiver");
+    if (!file || file.startsWith("-") || a.bad || a.words.length || options.includes("--") ||
+        options.some(x => x.startsWith("-") && !flags.includes(x.split("=")[0]!)) ||
+        flags.some(k => a.all(k).length > 1) || options.some(x => x.startsWith("--json=")) || !from || !to || from === to ||
+        (e !== "preview" && e !== "staging") || (a.has("--plan") ? pin !== null : !/^[a-f0-9]{64}$/.test(pin ?? "")))
+      return usage("use payments FILE --sender T --receiver T --environment preview|staging with either --plan or --sha256 BOUNDARY");
+    try {
+      byPerson(env);
+      const intake = intakeExpectation(file);
+      if (!intake?.expected_outcomes_sha256) return answerWith(a, false, "A complete private version 2 intake file is required.");
+      const repoDir = a.get("--dir") ?? process.cwd(), record = recordDir(repoId(repoDir), env);
+      const journal = readShipJournal(record);
+      if (!journal.complete) return answerWith(a, false, "The signed deployment history is incomplete.");
+      const p: Place = { repoDir, recordDir: record, policy: productionPolicy(repoDir), lines: journal.lines, env,
+        now: () => new Date(), tell: () => undefined };
+      const monitor = (name: string) => {
+        const target = p.policy.targets.find(t => t.name === name);
+        return target && targetMonitor(p, target, e);
+      };
+      const sender = monitor(from), receiver = monitor(to);
+      const pair = sender && receiver && hostedPayments(p.repoDir, sender, receiver, {
+        expected_operations_sha256: intake.expected_operations_sha256,
+        expected_outcomes_sha256: intake.expected_outcomes_sha256,
+      }, env);
+      if (!pair || !sender?.current() || !receiver?.current())
+        return answerWith(a, false, "Choose two healthy hosted targets with distinct signed monitors and confirmed examples.");
+      const request = { environment: e, sender: from, receiver: to, boundary_sha256: pair.boundary_sha256,
+        not_before: pair.not_before, max_age_s: pair.max_age_s, sender_file: pair.file, receiver_file: pair.receiver_file,
+        expected: intake.count };
+      if (a.has("--plan")) return answerWith(a, true, JSON.stringify(request, null, 2), { request });
+      if (pin !== pair.boundary_sha256) return answerWith(a, false, "The installation or intake changed. Review the payment plan again.");
+      const result = pair.read();
+      if (!result) return answerWith(a, false, "Supply fresh, complete signed reports for this payment boundary.");
+      const ok = result.state === "observed_clear";
+      return answerWith(a, ok, (ok ? "All expected payments matched. " : "Reconcile the outstanding payments. ") +
+        JSON.stringify(result.totals), { boundary_sha256: pin, ...result });
+    } catch { return answerWith(a, false, "The local payment reports or signed deployment history could not be verified."); }
   }
   if (argv[0] === "expectations") {
     if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
@@ -729,7 +775,7 @@ function gh(args: string[], env: NodeJS.ProcessEnv): string {
 }
 
 export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  const a = argsOf(argv, ["--base", "--head", "--pr", "--branch", "--dir", "--by", "--github-app-id"]);
+  const a = argsOf(argv, ["--base", "--head", "--pr", "--branch", "--dir", "--by", "--github-app-id", "--queue-branch", "--queue-public-key", "--queue-check-app-id", "--queue-policy-source"]);
   const verb = a.words[0] ?? "show";
   if (a.bad) return usage(a.bad, "merge policy");
   if (a.has("--help") || verb === "help") {
@@ -740,6 +786,14 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
   const app = raw === null ? undefined : Number(raw);
   if (raw !== null && (!(verb === "allow" || verb === "rule") || a.all("--github-app-id").length !== 1 || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(app)))
     return usage("supply one positive integer --github-app-id on allow or rule", "merge policy");
+  const verifier = a.get("--queue-check-app-id");
+  const source = a.get("--queue-policy-source");
+  if (a.all("--queue-policy-source").length > 1 || (source !== null && source !== "external" && source !== "worker"))
+    return usage("supply --queue-policy-source external or worker once", "merge policy");
+  const queue = source !== null || a.has("--queue-branch") || a.has("--queue-public-key") || verifier !== null;
+  if (queue && (verb !== "allow" || !app || !verifier || !/^[1-9][0-9]*$/.test(verifier) ||
+      !Number.isSafeInteger(Number(verifier)) || a.all("--queue-check-app-id").length !== 1 || a.all("--queue-branch").length !== 1 || a.all("--queue-public-key").length !== 1))
+    return usage("queue-only permission requires allow, --github-app-id, --queue-branch, --queue-check-app-id and --queue-public-key", "merge policy");
   try {
     const dir = a.get("--dir") ?? process.cwd();
     if (verb === "allow" || verb === "none" || verb === "take-back") {
@@ -771,14 +825,14 @@ export async function runMergePolicyCli(argv: readonly string[], env: NodeJS.Pro
       }
       let code = 0;
       for (const kind of new Set(kinds)) {
-        const r = await allowAlone(dir, kind, by, env, app);
+        const r = await allowAlone(dir, kind, by, env, app, queue ? { branch: a.get("--queue-branch")!, check_app_id: Number(verifier), policy_source: source ?? "external", public_key: a.get("--queue-public-key")! } : undefined);
         if (r.ok) out(r.say);
         else {
           err(`loki merge policy: ${r.say}`);
           code = 1;
         }
       }
-      if (code === 0 && app) out(`Preview the required branch rule with loki merge policy rule --github-app-id ${app}. This command does not configure GitHub.`);
+      if (code === 0 && app && !queue) out(`Preview the required branch rule with loki merge policy rule --github-app-id ${app}. This command does not configure GitHub.`);
       return code;
     }
     if (verb === "rule") {

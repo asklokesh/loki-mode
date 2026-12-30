@@ -183,10 +183,18 @@ export interface Now { image_digest?: string; provider_id?: string; template_sha
 export interface Standing extends Now { target: string; environment: Environment; deploy: string; at: string; verified: boolean; rehearsal: boolean; database: string | null }
 
 /** Whether a commit was shipped with a VERIFIED receipt, from the newest deploy line that names it. */
-/** A stand-in request is signed before dispatch, then bound to the entry
+/** A queue observation can only block delivery. A switch change or a lost
+ * local delivery file cannot turn the same PR back into a direct merge. */
+export function queueHold(lines: readonly ReadLine[], change: string): ReadLine | undefined {
+  return lines.findLast(l => l.kind === "deliver" && l.trusted &&
+    l.data.act === "queue_hold" && l.data.change === change);
+}
+
+/** A queue request is signed before dispatch, then bound to the entry
  * and group read from the host. The latest line must match the saved record. */
 export interface QueueRequest {
   repo: string; change: string; base: string; head: string; request: string;
+  github?: { pull: string; tip: string; authority: string; requested_at: string; policy_source?: "external" | "worker" };
   entry?: string; group?: string; final?: string;
 }
 
@@ -196,11 +204,18 @@ export function queueJournal(recordDir: string, request: QueueRequest, append = 
   const line = journal.lines.findLast(l => l.kind === "deliver" && l.data.act === "queue_request" &&
     l.data.repo === request.repo && l.data.change === request.change);
   const prior = line?.data.queue as QueueRequest | undefined;
+  if (line && (!prior || prior.repo !== request.repo || prior.change !== request.change ||
+      prior.head !== line.commit || !prior.request || !prior.base ||
+      (prior.group && !prior.entry) || (!prior.github && prior.entry && !prior.group) || (prior.final && !prior.group)))
+    throw new Error("Invalid queue request journal.");
   if (!append) return prior ?? null;
   if (prior && (prior.request !== request.request || prior.head !== request.head || prior.base !== request.base ||
-    (prior.entry && (prior.entry !== request.entry || prior.group !== request.group)) ||
+    JSON.stringify(prior.github) !== JSON.stringify(request.github) ||
+    (prior.entry && prior.entry !== request.entry) || (prior.group && prior.group !== request.group) ||
     (prior.final && prior.final !== request.final))) throw new Error("Queue request changed.");
-  if (!prior && request.entry) throw new Error("Missing queue request.");
+  if (!prior && (request.entry || request.group || request.final)) throw new Error("Missing queue request.");
+  if ((request.group && !request.entry) || (!request.github && request.entry && !request.group) || (request.final && !prior?.group))
+    throw new Error("Missing queue entry or group.");
   appendShip(recordDir, { id: newShipId(new Date()), kind: "deliver", at: new Date().toISOString(),
     target: null, environment: null, commit: request.head, by: null,
     data: { act: "queue_request", repo: request.repo, change: request.change, queue: request } });
@@ -220,6 +235,8 @@ export const nowOf = (l: ReadLine): Now | null => {
 const withdrawn = (l: ReadLine): boolean => l.trusted && l.kind === "deploy" && l.data["end"] === "withdrawn" &&
   l.data["rehearsal"] === true && l.data["provider"] === "rehearsal" && !nowOf(l) && (
     (l.data["phase_effects"] === true && l.data["phased"] === true && typeof l.data["retained"] === "string" && typeof l.data["program_move"] === "string") ||
+    (typeof l.data["program_move"] === "string" && l.data["reason"] === "program service approval or window changed before activation" &&
+      (l.data["retained"] === null || typeof l.data["retained"] === "string")) ||
     (l.data["program_move"] === undefined && l.data["reason"] === "delivery stopped before activation" &&
       (l.data["retained"] === null || typeof l.data["retained"] === "string")));
 export const isMove = (l: ReadLine): boolean => l.trusted && !withdrawn(l) && (l.kind === "deploy" || l.kind === "rollback" || l.kind === "accept") && l.target !== null && l.environment !== null;

@@ -136,8 +136,8 @@ function compareCases(c: CustomerCoverage, seen: Observation[]) {
 const REPORT = "loki.journey-report/1";
 export interface ReportPin { payment_observed_through?: string; boundary_sha256: string; generation: number; observed_at: string; sha256: string }
 type ReportSite = LiveSite & { provider_id?: string; deploy: string; commit: string; not_before: string };
-export function journeyRequest(repoDir: string, site: ReportSite, max_age_s: number, env: NodeJS.ProcessEnv) {
-  const record = shipRecordDir(repoDir, env), journal = readShipJournal(record);
+export function journeyRequest(repoDir: string, site: ReportSite, max_age_s: number, env: NodeJS.ProcessEnv, record = shipRecordDir(repoDir, env)) {
+  const journal = readShipJournal(record);
   const definitions = readFile(repoDir);
   if (!journal.complete || definitions.bad || !ID.test(site.target) || !COMMIT.test(site.commit) ||
       !Number.isFinite(Date.parse(site.not_before))) return null;

@@ -431,6 +431,91 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
     (await observe([...queue, { type: "pull_request", parameters: { required_approving_review_count: 0, require_code_owner_review: true } }])).state === "review_required", "required reviews remain visible");
   say((await observe([...queue, { type: "unknown" }])).state === "unknown" && (await observe([null])).state === "unknown", "partial or unreadable rules require inspection");
   say(callsSeen.length > 0 && callsSeen.every(a => a.length === 2 && a[0] === "api" && ["repos/o/r", "repos/o/r/rules/branches/main"].includes(a[1]!)), "queue observation makes only read calls");
+  // Only synthetic GraphQL replies. A client mutation ID correlates one
+  // response but cannot identify a later queue entry after a lost reply.
+  const baseTip = "c".repeat(40), request = "request-1", pullRequestId = "PR_7";
+  const bound = { ...ask, env: { GH_HOST: "github.com" }, change: "7", head, base: "main" };
+  const input = { ...bound, pullRequestId, branchTip: baseTip, request, recheck: async () => true, authorized: () => true };
+  const pull = { id: pullRequestId, number: 7, state: "OPEN", headRefOid: head, baseRefName: "main",
+    isDraft: false, isCrossRepository: false, reviewDecision: null, baseRef: { name: "main", target: { oid: baseTip } },
+    mergeCommit: null, mergeQueue: { id: "MQ_1" }, isInMergeQueue: false, mergeQueueEntry: null };
+  const entry = { id: "MQE_1", state: "AWAITING_CHECKS", pullRequest: { id: pullRequestId },
+    baseCommit: { oid: baseTip }, headCommit: { oid: "d".repeat(40) } };
+  const reply = { data: { enqueuePullRequest: { clientMutationId: request, mergeQueueEntry: {
+    id: entry.id, pullRequest: { ...pull, repository: { nameWithOwner: "o/r" } },
+  } } } };
+  const queueCalls: string[][] = [];
+  const queueCallCount = () => queueCalls.length;
+  const fakeQueue = (pr: object, response: unknown = reply, errors?: unknown) => githubAdapter({ gh: async argv => {
+    queueCalls.push([...argv]);
+    if (argv.some(v => v.startsWith("query=mutation"))) {
+      if (response === "lost") throw new Error("disconnected");
+      return { code: 0, stderr: "", stdout: JSON.stringify(response) };
+    }
+    return { code: 0, stderr: "", stdout: JSON.stringify({ errors, data: { repository: { nameWithOwner: "o/r", pullRequest: pr } } }) };
+  } });
+  const groupRevision = "d".repeat(40), finalRevision = "e".repeat(40);
+  const check = { name: "Loki verify", head_sha: groupRevision, status: "completed", conclusion: "success", app: { id: 26 } };
+  const readProof = (checks: unknown[], finalTree = head, count = checks.length, parents = [baseTip, head]) => githubAdapter({ gh: async argv => {
+    const endpoint = argv.at(-1)!;
+    const sha = endpoint.split("/").pop();
+    const body = endpoint === `repos/o/r/commits/${groupRevision}/check-runs?check_name=Loki%20verify&filter=latest&per_page=100`
+      ? { total_count: count, check_runs: checks }
+      : endpoint === `repos/o/r/git/commits/${sha}` ? { sha, parents: parents.map(sha => ({ sha })), tree: { sha: sha === finalRevision ? finalTree : head } } : null;
+    return { code: 0, stderr: "", stdout: JSON.stringify(body) };
+  } }).queueVerified!({ ...bound, revision: groupRevision, final: finalRevision, app: 26, member: { head, base: baseTip } });
+  say((await readProof([check])).ok, "github: the pinned check and matching source trees bind the delivered revision");
+  say(!(await readProof([check], head, 1, [head, baseTip])).ok, "github: reversed parent order cannot prove the approved target");
+  say(!(await readProof([check], head, 1, [groupRevision, head])).ok, "github: a different combined parent needs separate approval");
+  for (const mismatch of [{ conclusion: "neutral" }, { conclusion: "skipped" }, { status: "in_progress" }, { name: "other" },
+      { head_sha: head }, { app: { id: 27 } }, { app: null }]) {
+    say(!(await readProof([{ ...check, ...mismatch }])).ok, "github: no queue approval from an incomplete or unrelated check");
+  }
+  say(!(await readProof([])).ok && !(await readProof([check, check])).ok && !(await readProof([check], head, 2)).ok &&
+    !(await readProof([check], baseTip)).ok, "github: missing, ambiguous, partial or changed group proof blocks promotion");
+  const revoked = await fakeQueue(pull).enqueuePullRequest!({ ...input, authorized: () => false });
+  say(!revoked.ok && queueCallCount() === 1, "github: changed local permission stops submission after the host lookup");
+  queueCalls.length = 0;
+  const stale = await fakeQueue(pull).enqueuePullRequest!({ ...input, recheck: async () => false });
+  let stillAllowed = true;
+  const revokedLate = await fakeQueue(pull).enqueuePullRequest!({ ...input, recheck: async () => { stillAllowed = false; return true; }, authorized: () => stillAllowed });
+  say(!stale.ok && !revokedLate.ok && queueCalls.every(a => a.some(v => v.startsWith("query=query"))),
+    "github: recheck head checks and signed permission together after lookup");
+  queueCalls.length = 0;
+  const queued = { ...pull, isInMergeQueue: true, mergeQueueEntry: entry };
+  const lookup = await fakeQueue(queued).queueState!(bound);
+  const nullable = await fakeQueue({ ...queued, mergeQueueEntry: { ...entry, headCommit: null, baseCommit: null } }).queueState!(bound);
+  say(nullable.ok && nullable.value.entryHead === null && nullable.value.entryBase === null, "github: missing entry commits remain unknown");
+  say(lookup.ok && lookup.value.entry === entry.id && lookup.value.entryHead === entry.headCommit.oid &&
+    lookup.value.entryBase === baseTip && lookup.value.branchTip === baseTip && lookup.value.reviewDecision === null &&
+    !("group" in lookup.value), "github: entry commits are observations, never group proof");
+  const merged = await fakeQueue({ ...pull, state: "MERGED", mergeCommit: { oid: "e".repeat(40) } }).queueState!(bound);
+  say(merged.ok && merged.value.state === "merged" && merged.value.entry === null &&
+    merged.value.mergeCommit !== merged.value.branchTip, "github: a merge commit is distinct from the current branch tip");
+  queueCalls.length = 0;
+  for (const patch of [{ isDraft: true }, { isCrossRepository: true }, { number: 8 }, { id: "PR_8" },
+    { headRefOid: baseTip }, { baseRefName: "other" }, { reviewDecision: "REVIEW_REQUIRED" },
+    { reviewDecision: "CHANGES_REQUESTED" }, { isInMergeQueue: true }, { mergeQueue: null }, queued]) {
+    const got = await fakeQueue({ ...pull, ...patch }).enqueuePullRequest!(input);
+    say(!got.ok, "github: changed or unapproved queue binding refused");
+  }
+  const partial = await fakeQueue(pull, reply, [{ message: "partial" }]).enqueuePullRequest!(input);
+  const moved = await fakeQueue(pull).enqueuePullRequest!({ ...input, branchTip: head });
+  say(!partial.ok && !moved.ok && queueCalls.every(a => a.some(v => v.startsWith("query=query"))),
+    "github: partial, stale and already queued PRs never send a mutation");
+  queueCalls.length = 0;
+  const sentQueue = await fakeQueue(pull).enqueuePullRequest!(input);
+  say(sentQueue.ok && sentQueue.value.entry === entry.id && sentQueue.value.request === request && queueCallCount() === 2 &&
+    queueCalls[1]!.includes("head=" + head) && queueCalls[1]!.includes("pullRequestId=" + pullRequestId) &&
+    queueCalls[1]!.includes("request=" + request) && queueCalls[1]!.some(v => v.includes("expectedHeadOid:$head") && v.includes("jump:false")) &&
+    queueCalls.every(a => a[0] === "api" && a[3] === "graphql"), "github: one expected-head enqueue without a direct merge");
+  for (const wrong of ["lost", {}, { ...reply, errors: [{ message: "partial" }] },
+    { data: { enqueuePullRequest: { ...reply.data.enqueuePullRequest, clientMutationId: "different" } } }]) {
+    queueCalls.length = 0;
+    const result = await fakeQueue(pull, wrong).enqueuePullRequest!(input);
+    say(!result.ok && result.unsure === true && !result.retryable && queueCallCount() === 2,
+      "github: an uncertain enqueue reply is never retried");
+  }
   const queryRules = (rows: unknown[], repo: unknown = { allow_auto_merge: true }) => githubAdapter({ gh: async (argv) =>
     ({ code: 0, stderr: "", stdout: JSON.stringify(argv[1] === "repos/o/r" ? repo : rows) }) }).branchRules({ ...ask, branch: "main" });
   const ids = [314159, 9911, "314159", -1, 0, null, undefined, 2.5, Number.MAX_SAFE_INTEGER + 1];

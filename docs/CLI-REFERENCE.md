@@ -1,13 +1,13 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.116.0. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.117.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
 | --- | --- |
 | `loki start` | Run the autonomous build (a `jira:KEY` or `linear:KEY` ref also writes the outcome back to that ticket, see docs/trackers.md); an interrupted or cancelled run is offered for resume or a fresh start, and --fresh skips the offer |
 | `loki chat` | Interactive chat with the active provider |
-| `loki status` | Show the current run, and what the next loki start will do with an interrupted one |
+| `loki status` | Show run progress and how to resume interrupted work |
 | `loki verify` | Deterministic PR verification |
 | `loki receipt` (alias: `proof`) | Inspect and share proof-of-run receipts |
 | `loki receipt key` | Print the public key that signs receipts (same as loki keys export) |
@@ -20,11 +20,12 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki receipt line` | Say which run, request and acceptance lines a line of code came from |
 | `loki receipt files` | Write the proof as files: the readable page, the signed statement and the pictures |
 | `loki receipt bundle` | Write a self-verifying receipt bundle |
-| `loki stop` | Stop execution immediately, or at the next stage boundary with --graceful |
+| `loki stop` | Stop now or use --graceful to finish the current stage |
 | `loki undo` | Plan or apply an undo of a run |
 | `loki deploy` | Deploy the built product, or put it at a live preview link |
 | `loki deploy environments` | What is in preview, staging and production of each target |
 | `loki deploy image` | Sign or import the image digest of a verified Kubernetes build |
+| `loki deploy payments` | Compare signed payment reports for two hosted targets |
 | `loki deploy expectations` | Calculate the operation and outcome digests for a private intake file |
 | `loki deploy to` | Move a build to preview, staging or production |
 | `loki deploy yes` | Say yes to a target, by a named person |
@@ -41,7 +42,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy watch` | Say what looking after this app is doing now, or turn it on or off (asks the Hub) |
 | `loki deploy previews` | The live previews of this project |
 | `loki deploy down` | Remove a live preview and its database |
-| `loki doctor` | System prerequisites health check; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes) |
+| `loki doctor` | Check setup and explain missing prerequisites; --json, --fix, --requirements, --repo (repo profile with a 0-100 readiness score and fixes) |
 | `loki config` | Manage configuration |
 | `loki config show` | Show config |
 | `loki config list` | List config (alias of show) |
@@ -50,7 +51,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki config path` | Print config path |
 | `loki config set` | Set a value |
 | `loki config get` | Get a value |
-| `loki control` | Dashboard and Control Plane (open, serve, share, service, link, connect, backfill, prune, stop, status, jobs) |
+| `loki control` | Open and manage Loki Hub (open, serve, share, service, link, connect, backfill, prune, stop, status, jobs) |
 | `loki control notify` | Send a test notice through each channel that is set |
 | `loki control open` | Open the dashboard in your browser (starts it when needed) |
 | `loki control serve` | Run the control plane and UI |
@@ -84,6 +85,6 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki control link` | Print a new one-time owner link for this computer's Hub, for set-up or when nothing else lets you in |
 | `loki control connect` | Make this computer use the Hub at an address as you (a code, then Connect in the Hub); connect off forgets it |
 | `loki control unattended` | Opt-in login helper that continues open programs after a reboot or logout |
-| `loki practice` | Build past reviewed changes of this repository from their issue text, stay until it ends, and show how many pass the tests the merged change added, with cost, time and a reason for each |
+| `loki practice` | Replay reviewed changes from issues and report test results. Include cost, time and the reason for each result |
 | `loki practice status` | How far the last practice is, with the result and reason of each change |
 | `loki practice stop` | End the running practice; finished changes keep their result |

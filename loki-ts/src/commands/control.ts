@@ -2,7 +2,7 @@
 // serve runs the bundled service (packages/control-plane/dist/server.js, or the TypeScript source in a checkout) on
 // 127.0.0.1. backfill ships .loki/runs through the same shipper the live hook uses. status probes /health.
 import { spawn as nodeSpawn } from "node:child_process";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { SAFE_BUN_FLAGS } from "../runner/worker_proc.ts";
 import { homedir, hostname, uptime, userInfo } from "node:os";
@@ -14,7 +14,7 @@ import { backfill } from "../../../packages/control-plane/src/shipper/backfill.t
 import { isPgUrl, openDb, openReadOnly, postgresRefusal, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
 import { recordAction } from "../../../packages/control-plane/src/server/audit.ts";
 import { listSinks, putSink, removeSink } from "../../../packages/control-plane/src/server/audit_stream.ts";
-import { exportLines, isFormat, outboundLines } from "../../../packages/control-plane/src/server/audit_export.ts";
+import { compareOutbound, exportLines, isFormat, outboundLines } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { copyStore } from "../../../packages/control-plane/src/db/pg.ts";
 import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
 import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
@@ -57,6 +57,8 @@ Commands:
   audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]
                                  Runs (who or what started each, from a terminal or a job, and the kind of login), actions through the Hub
                                  and policy decisions, oldest first, for your own tools (also: loki audit export)
+  audit export --outbound --org ID --db FILE --since ISO_DATE --until ISO_DATE --network-log FILE --allowlist FILE
+                                 Compare scoped network counts locally. Missing evidence and differences exit 1.
   notify test [--channel NAME] [--json]
                                  Send a test notice through each channel that is set (webhook, email, slack, teams, desktop); exit 0 only when one arrived and none failed
   audit stream add NAME --to https://...|syslog+tls://HOST:PORT | list | remove NAME
@@ -1970,19 +1972,41 @@ function auditStream(args: string[], env: NodeJS.ProcessEnv): number {
   } catch (e) { return err((e as Error).message.split("\n")[0]!); } finally { opened?.sqlite.close(); }
 }
 
+// Independent evidence is local input only. No streams, links or implicit file
+// discovery. Never include a parser diagnostic or file contents in CLI errors.
+function networkFile(path: string): Record<string, unknown> {
+  if (!constants.O_NOFOLLOW || !isAbsolute(path)) throw new Error();
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.nlink !== 1 || st.size < 1 || st.size > 8 * 1024 * 1024) throw new Error();
+    const data = Buffer.alloc(st.size);
+    if (readSync(fd, data, 0, data.length, 0) !== st.size || fstatSync(fd).size !== st.size) throw new Error();
+    const doc = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data));
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new Error();
+    return doc;
+  } finally { closeSync(fd); }
+}
+
 /** `loki control audit export` (#850): from the Hub at LOKI_CONTROL_URL when one is named, else from this machine's store, which is only read. */
 export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (s: string) => void = (s) => void process.stdout.write(s)): Promise<number> {
-  const usage = "Usage: loki audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --outbound --org ID --db FILE [--since ISO_DATE]\n", err = (m: string): number => { process.stderr.write(`loki audit export: ${m}\n`); return 2; };
+  const usage = "Usage: loki audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --outbound --org ID --db FILE [--since ISO_DATE]\n       loki audit export --outbound --org ID --db FILE --since ISO_DATE --until ISO_DATE --network-log FILE --allowlist FILE\n", err = (m: string): number => { process.stderr.write(`loki audit export: ${m}\n`); return 2; };
   if (args[0] === "stream") return auditStream(args.slice(1), env);
   if (args[0] !== "export") { process.stderr.write(`${usage}       loki audit stream add|list|remove\n`); return 2; }
   if (args.length === 2 && (args[1] === "--help" || args[1] === "-h")) { out(usage); return 0; }
   const outbound = args[1] === "--outbound";
-  const rest = args.slice(outbound ? 2 : 1), known = ["--since", "--format", "--org", "--db"];
+  const compareFlags = ["--network-log", "--allowlist", "--until"];
+  const rest = args.slice(outbound ? 2 : 1), known = ["--since", "--format", "--org", "--db", ...(outbound ? compareFlags : [])];
+  const compare = compareFlags.some(f => rest.includes(f));
   for (let i = 0; i < rest.length; i += 2) {
+    if (compare && (!known.includes(rest[i]!) || rest.indexOf(rest[i]!) !== i)) return err("unknown or repeated comparison argument");
     if (!known.includes(rest[i]!)) return err(`unknown argument '${rest[i]}'\n${usage}`.trimEnd());
     if (missingValue(rest, rest[i]!)) return err(`${rest[i]} needs a value`);
   }
   const raw = flag(rest, "--since"), since = raw === undefined ? undefined : parseBefore(raw) ?? null, format = flag(rest, "--format") ?? "jsonl", org = flag(rest, "--org");
+  const until = parseBefore(flag(rest, "--until") ?? ""), log = flag(rest, "--network-log"), policy = flag(rest, "--allowlist");
+  if (compare && (!outbound || !since || !until || since >= until || !log || !policy))
+    return err("comparison requires --outbound, an increasing --since and --until window, --network-log and --allowlist");
   if (since === null) return err(`--since '${raw}' is not a valid ISO 8601 date (use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ)`);
   if (!isFormat(format)) return err("--format must be jsonl or csv");
   if (outbound && (!org || !flag(rest, "--db") || format !== "jsonl" || isPgUrl(flag(rest, "--db")!)))
@@ -2004,6 +2028,10 @@ export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (
   try {
     if (!outbound && !isPgUrl(store)) openDb(store).sqlite.close(); // an older file is brought up to this version first, as starting the Hub would
     sqlite = openReadOnly(store);
+    if (compare) {
+      try { return compareOutbound(sqlite, org!, since!, until!, networkFile(log!), networkFile(policy!), out); }
+      catch { process.stderr.write("loki audit export: comparison unavailable. Check the local files, scope, time window and size. No match established.\n"); return 1; }
+    }
     for (const line of outbound ? outboundLines(sqlite, org!, since) : exportLines(sqlite, { org, since }, format)) out(line);
     return 0;
   } catch (e) { process.stderr.write(`loki audit export: ${(e as Error).message.split("\n")[0]}\n`); return 1; } finally { sqlite?.close(); }

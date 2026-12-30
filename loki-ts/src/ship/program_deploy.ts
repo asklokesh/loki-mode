@@ -24,7 +24,7 @@ import { admitReport, readJourneyReport, type JourneyMonitor, type CustomerCheck
 import { commitOf } from "./change.ts";
 import { programMergeTurn, type ProgramPull } from "./deliver.ts";
 import { ensureSub, recordDir, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
-import { inspectBuild, startPointerMatches, NEEDS, type Prepared, atSetup, busyReason, completed, goesBackTo, installedInRehearsal, linesFor, moveJournal, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, running, yesTo, type MoveEnd, type Place } from "./environments.ts";
+import { inspectBuild, startPointerMatches, NEEDS, type Prepared, atSetup, busyReason, completed, goesBackTo, installedInRehearsal, linesFor, moveJournal, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, running, yesLine, yesTo, type MoveEnd, type Place } from "./environments.ts";
 import { actOf, alive, appendShip, effectBytes, isMove, newShipId, nowOf, personOf, privateReport, readShip, readShipJournal, sessionProblem, settled, shipFile, shipRecordDir, standings, type Environment, type ReadLine } from "./ledger.ts";
 
 export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: MoveEnd | "refused" | "not reached" | "not there" /* a take-back found this build was not there */; say: string[] }
@@ -679,13 +679,14 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
   const a = sender.request, b = receiver.request, keys = { sender: sender.public_key, receiver: receiver.public_key };
   const { expected_operations_sha256: orders, expected_outcomes_sha256: digest } = intake;
   if (!["preview", "staging"].includes(a.environment) || a.environment !== b.environment || a.rehearsal || b.rehearsal ||
-      a.repo !== sha256(repoId(repoDir).key) || keys.sender === keys.receiver || a.boundary_sha256 === b.boundary_sha256 ||
+      a.repo !== sha256(repoId(repoDir).key) || a.repo !== b.repo || a.target === b.target ||
+      keys.sender === keys.receiver || a.boundary_sha256 === b.boundary_sha256 ||
       ![orders, digest, keys.sender, keys.receiver, a.boundary_sha256, b.boundary_sha256].every(digestField) ||
       ![a, b].every(r => Number.isSafeInteger(r.max_age_s) && r.max_age_s > 0 && Number.isFinite(Date.parse(r.not_before)))) return null;
   const boundary_sha256 = sha256(JSON.stringify(["loki-payments-v3", a.boundary_sha256, b.boundary_sha256, orders, digest]));
   const max_age_s = Math.min(a.max_age_s, b.max_age_s);
   const not_before = new Date(Math.max(Date.parse(a.not_before), Date.parse(b.not_before))).toISOString();
-  const home = resolve(env.HOME || homedir()), root = shipRecordDir(repoDir, env);
+  const home = resolve(env.HOME || homedir()), root = recordDir(repoId(repoDir), env);
   const prefix = relative(home, join(root, "journeys", "reports", boundary_sha256));
   const file = prefix + ".sender.json", receiver_file = prefix + ".receiver.json";
   const current = () => sender.current() && receiver.current();
@@ -699,7 +700,8 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
     if (!report.reports_verified || !generation || !observed_at || !payment_observed_through || !hash || !totals) return null;
     let team: string | null = null;
     try { team = productionPolicy(repoDir).team; } catch { /* No accountable team configured. */ }
-    const admitted = admitReport(root, { request: { ...a, boundary_sha256, max_age_s }, current }, { boundary_sha256, generation, observed_at, payment_observed_through, sha256: hash },
+    const stillCurrent = () => current() && read().sha256 === hash && current();
+    const admitted = admitReport(root, { request: { ...a, boundary_sha256, max_age_s }, current: stillCurrent }, { boundary_sha256, generation, observed_at, payment_observed_through, sha256: hash },
       true, { state, totals }, paymentFinding(boundary_sha256, team, affected));
     if (admitted && team && state === "observed_clear") {
       // A cleared payment report is not itself a successful customer check. Resolve only the
@@ -1614,6 +1616,7 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
   }
   if (walk.phases && walk.refused.length) return result(a, walk, { ok: false });
   if (a.environment === "production") for (const why of programHolds(walk.statement)) walk.refused.push(`production needs a VERIFIED program: ${why}`);
+  const owners = new Map<string, ReadLine>();
   for (const s of steps) {
     const p = walk.places.get(s.name);
     if (!p) continue;
@@ -1630,6 +1633,7 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
       const build = { target: a.target, environment: a.environment, commit: s.head };
       const got = await (walk.review ? inspectBuild : prepare)(retryPlace(s, p), build);
       walk.review?.inspected.set(s.name, got);
+      if (t.approvers && got.yes) owners.set(s.name, got.yes);
       for (const why of got.refused) walk.refused.push(`${words(s)}: ${why}`);
     } catch (e) { walk.refused.push(`${words(s)}: ${walk.review ? "the local build or policy could not be checked" : (e as Error).message.split("\n")[0]}`); }
   }
@@ -1639,8 +1643,23 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
   const applied: ProgramStep[] = [];
   const ready = (reserved?: string): string | null => {
     for (const s of steps) {
-      const target = walk.places.get(s.name)?.policy.targets.find(t => t.name === a.target);
-      if (!target || !windowOpen(target)) return `${words(s)}: the change window closed before the program could proceed.`;
+      const p = walk.places.get(s.name);
+      const target = p?.policy.targets.find(t => t.name === a.target);
+      if (!p || !target || !windowOpen(target)) return `${words(s)}: the change window closed before the program could proceed.`;
+      if (!target.approvers && !target.change_windows) continue;
+      // A later member may be waiting on a provider. Recheck the entire service
+      // set, including earlier members, immediately before its activation.
+      try {
+        const fresh = productionPolicy(p.repoDir).targets.find(t => t.name === a.target);
+        if (!fresh || yesTo(fresh).setup !== yesTo(target).setup || !windowOpen(fresh))
+          return `${words(s)}: the target or change window changed during the program.`;
+        if (target.approvers) {
+          const lines = moveJournal(p.recordDir, a.target, true);
+          const yes = lines && yesLine(lines, fresh, a.environment, s.head);
+          if (!yes?.by || !target.approvers.includes(yes.by) || !isDeepStrictEqual(yes, owners.get(s.name)))
+            return `${words(s)}: the service owner's approval changed during the program.`;
+        }
+      } catch { return `${words(s)}: the current target and approval could not be verified.`; }
     }
     if (!walk.workspace) return null;
     const hold = walk.workspace.hold() ?? promotionHold(homeDir, a, walk, env);
@@ -1678,6 +1697,10 @@ async function forward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Wa
   const log = begin(homeDir, a, walk, steps.map((s) => s.name), false, env);
   if (log.busy !== null) { walk.refused.push(log.busy); return result(a, walk, { ok: false, moved: steps.map((s) => stepMove(s, walk, "refused")) }); }
   const moved: ProgramStepMove[] = [];
+  const guarded = steps.some(s => {
+    const target = walk.places.get(s.name)?.policy.targets.find(t => t.name === a.target);
+    return target?.approvers || target?.change_windows;
+  });
   let stopped: ProgramStep | null = null, stay = false;
   // A reservation supersedes the destination's previous owner. Check its report
   // only through the first activation. Preview still serves its original deployment
@@ -1707,8 +1730,9 @@ async function forward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Wa
       continue;
     }
     if (walk.rehearsal) here.p.rehearsalParent = walk.phases ? () => log.owned() && !ready(repoOf(s)) : log.owned;
+    if (guarded) here.p.serviceGate = () => ready(repoOf(s)) === null;
     if (walk.phases?.observations) here.p.rehearsalAdmission = admitted;
-    const r = await moveTo(retryPlace(s, here.p), { target: a.target, environment: a.environment, commit: s.head, program_move: log.id, ...(walk.workspace ? { deliveryOn: () => ready() === null && admitted() } : {}) });
+    const r = await moveTo(retryPlace(s, here.p), { target: a.target, environment: a.environment, commit: s.head, program_move: log.id, ...(walk.workspace || guarded ? { deliveryOn: () => ready() === null && admitted() } : {}) });
     const end = r.refused.length ? "refused" : r.end ?? "failed";
     moved.push(stepMove(s, walk, end, { id: r.id, say: [...r.refused, ...r.say] }));
     if (r.id) own.set(repoOf(s), r.id);
@@ -1723,7 +1747,7 @@ async function forward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Wa
     }
     if (!stopped && applied.length < steps.length && !admitted()) stopped = s;
   }
-  if (walk.workspace) {
+  if (walk.workspace || guarded) {
     const drift = ready();
     if (drift) { walk.refused.push(drift); stopped ??= steps.at(-1)!; }
   }

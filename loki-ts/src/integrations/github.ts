@@ -3,7 +3,7 @@
 // the same pinned origin, token scoping, timeouts and URL checks. The pr stage keeps calling those helpers directly inside util/outbox.ts runOnce,
 // byte for byte as before; this adapter is the interface later lanes (campaigns, delivery) call. An origin on another code host goes through that host's adapter in the stage.
 import { spawn } from "node:child_process";
-import type { AdapterResult, ClosedRow, HostAsk, HostCall, HostCan, HostRemark, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
+import type { AdapterResult, ClosedRow, GitHubQueueState, HostAsk, HostCall, HostCan, HostRemark, Listed, SourceControlAdapter, PipelineAdapter } from "./adapter.ts";
 import { HOST_CALLS, githubAppId, originRefusal, signedBy } from "./adapter.ts";
 import { DEFAULT_PUSH_SH, runPrReady, runPushPr, runReceiptStatus } from "../engine10/stages/pr.ts";
 import { ghHost, loginCommand, slugOnHost } from "../util/code_host.ts";
@@ -40,6 +40,35 @@ interface ThreadComment { body?: unknown; viewerDidAuthor?: unknown; databaseId?
 interface Thread { id?: unknown; isResolved?: unknown; path?: unknown; line?: unknown; startLine?: unknown; diffSide?: unknown; comments?: { nodes?: ThreadComment[]; pageInfo?: { hasNextPage?: unknown } } }
 /** What GitHub answers for a written review. */
 type Written = { html_url?: unknown; user?: { login?: unknown } | null } | null;
+// https://docs.github.com/en/graphql/reference/pulls
+const QUEUE_READ = `query($owner:String!,$name:String!,$number:Int!) {
+  repository(owner:$owner,name:$name) {
+    nameWithOwner
+    pullRequest(number:$number) {
+      id number state headRefOid baseRefName isDraft isCrossRepository reviewDecision
+      baseRef { name target { oid } }
+      mergeCommit { oid }
+      isInMergeQueue mergeQueue { id }
+      mergeQueueEntry { id state pullRequest { id } headCommit { oid } baseCommit { oid } }
+    }
+  }
+}`;
+const QUEUE_SUBMIT = `mutation($pullRequestId:ID!,$head:GitObjectID!,$request:String!) {
+  enqueuePullRequest(input:{pullRequestId:$pullRequestId,expectedHeadOid:$head,clientMutationId:$request,jump:false}) {
+    clientMutationId mergeQueueEntry { id pullRequest { id number headRefOid baseRefName repository { nameWithOwner } } }
+  }
+}`;
+const queueId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_+.=:/-]{1,256}$/.test(v);
+const queueOid = (v: unknown): v is string => typeof v === "string" && COMMIT.test(v) && !/^0+$/.test(v);
+type QueueCommit = { oid?: unknown } | null;
+type QueuePull = {
+  id?: unknown; number?: unknown; state?: unknown; headRefOid?: unknown; baseRefName?: unknown;
+  isDraft?: unknown; isCrossRepository?: unknown; reviewDecision?: unknown;
+  baseRef?: { name?: unknown; target?: QueueCommit }; mergeCommit?: QueueCommit;
+  isInMergeQueue?: unknown; mergeQueue?: { id?: unknown } | null;
+  mergeQueueEntry?: { id?: unknown; state?: unknown; pullRequest?: { id?: unknown }; headCommit?: QueueCommit; baseCommit?: QueueCommit } | null;
+};
+
 const THREADS = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{id isResolved path line startLine diffSide comments(first:100){pageInfo{hasNextPage} nodes{body viewerDidAuthor databaseId createdAt url author{login}}}}}}}}";
 const REPLY = "mutation($thread:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$thread,body:$body}){clientMutationId}}";
 const RESOLVE = "mutation($thread:ID!){resolveReviewThread(input:{threadId:$thread}){clientMutationId}}";
@@ -91,6 +120,47 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
     if (r.code === KILLED || CUT.test(r.stderr)) return { ok: false, reason: `${what} was cut off, so it is not known whether it took effect`, retryable: true, unsure: true };
     const limited = /rate limit|HTTP 429|secondary rate/i.test(r.stderr);
     return fail(`${what} failed (${limited ? "GitHub rate limit" : `gh exit ${r.code}`})`, limited || r.code !== 1);
+  };
+  const queueState: NonNullable<SourceControlAdapter["queueState"]> = async (a) => {
+    const t = target(a);
+    if ("err" in t) return fail(t.err);
+    if (ghHost(t.env) !== "github.com" || !/^[1-9]\d{0,8}$/.test(a.change) || !queueOid(a.head) || !BRANCH.test(a.base))
+      return fail("GitHub queue lookup needs a pinned GitHub.com repository, pull request, full head and branch.");
+    const [owner, name] = t.slug.split("/");
+    const unknown = () => fail("GitHub did not confirm the pull request and its queue entry. Review the host before continuing.");
+    try {
+      const read = await run(["api", "--hostname", "github.com", "graphql", "-f", `query=${QUEUE_READ}`,
+        "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${a.change}`], t.env, "reading the merge queue", 15_000);
+      if (!read.ok) return read;
+      const response = read.json as { errors?: unknown; data?: { repository?: { nameWithOwner?: unknown; pullRequest?: QueuePull } } } | null;
+      const repo = response?.data?.repository, pr = repo?.pullRequest;
+      if (response?.errors !== undefined || typeof repo?.nameWithOwner !== "string" ||
+          repo.nameWithOwner.toLowerCase() !== t.slug.toLowerCase() || !pr || !queueId(pr.id) ||
+          pr.number !== Number(a.change) || pr.headRefOid !== a.head || pr.baseRefName !== a.base ||
+          pr.baseRef?.name !== a.base || !queueOid(pr.baseRef.target?.oid) ||
+          typeof pr.isDraft !== "boolean" || pr.isCrossRepository !== false ||
+          (pr.reviewDecision !== null && pr.reviewDecision !== "APPROVED" && pr.reviewDecision !== "REVIEW_REQUIRED" && pr.reviewDecision !== "CHANGES_REQUESTED") ||
+          (pr.state !== "OPEN" && pr.state !== "MERGED" && pr.state !== "CLOSED")) return unknown();
+      const entry = pr.mergeQueueEntry;
+      if (typeof pr.isInMergeQueue !== "boolean" || pr.isInMergeQueue !== !!entry ||
+          (pr.state === "OPEN" && !queueId(pr.mergeQueue?.id)) || (pr.state !== "OPEN" && entry !== null) ||
+          (pr.state === "MERGED" ? !queueOid(pr.mergeCommit?.oid) : pr.mergeCommit !== null)) return unknown();
+      const value: GitHubQueueState = {
+        pullRequestId: pr.id, state: pr.state === "OPEN" ? "open" : pr.state === "MERGED" ? "merged" : "closed",
+        head: a.head, base: a.base, branchTip: pr.baseRef.target.oid, draft: pr.isDraft, reviewDecision: pr.reviewDecision,
+        entry: null, entryHead: null, entryBase: null, entryState: null,
+        mergeCommit: pr.state === "MERGED" && queueOid(pr.mergeCommit?.oid) ? pr.mergeCommit.oid : null,
+      };
+      if (entry === null) return { ok: true, value };
+      if (!entry || !queueId(entry.id) || entry.pullRequest?.id !== pr.id ||
+          (entry.state !== "AWAITING_CHECKS" && entry.state !== "LOCKED" && entry.state !== "MERGEABLE" &&
+           entry.state !== "QUEUED" && entry.state !== "UNMERGEABLE") ||
+          (entry.headCommit !== null && !queueOid(entry.headCommit?.oid)) ||
+          (entry.baseCommit !== null && !queueOid(entry.baseCommit?.oid))) return unknown();
+      return { ok: true, value: { ...value, entry: entry.id, entryState: entry.state,
+        entryHead: queueOid(entry.headCommit?.oid) ? entry.headCommit.oid : null,
+        entryBase: queueOid(entry.baseCommit?.oid) ? entry.baseCommit.oid : null } };
+    } catch { return unknown(); }
   };
   /** Every review thread of a pull request, page by page, with its head. host: the server of the address asked about; none leaves gh's own.
    *  whole is false when a thread holds more comments than one page, or the paging could not go on. */
@@ -294,6 +364,78 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
         }
       }
       return { ok: true, value: { branch: a.branch, required_statuses: [...statuses], strict_statuses: [...strict], status_sources: sources, pull_request: pull, required_reviews: reviews, auto_merge: allow, merge_queue: queue, review_gate: gate, unexamined_rules: other } };
+    },
+    queueState,
+    async queueVerified(a) {
+      const t = target(a);
+      if ("err" in t) return fail(t.err);
+      const unknown = () => fail("The latest Loki verify result, App or delivered tree could not be confirmed.");
+      if (ghHost(t.env) !== "github.com" || !queueOid(a.revision) || !githubAppId(a.app) ||
+          (a.final !== undefined && !queueOid(a.final))) return unknown();
+      const read = async (path: string) => {
+        const r = await run(["api", "--hostname", "github.com", `repos/${t.slug}/${path}`], t.env, "reading queue evidence", 15_000);
+        return r.ok ? r.json : null;
+      };
+      try {
+        // A skipped or neutral job can satisfy a host requirement. Only a
+        // unique success from the signed producer counts as proof here.
+        const checks = await read(`commits/${a.revision}/check-runs?check_name=Loki%20verify&filter=latest&per_page=100`) as
+          { total_count?: unknown; check_runs?: unknown } | null;
+        if (checks?.total_count !== 1 || !Array.isArray(checks.check_runs) || checks.check_runs.length !== 1) return unknown();
+        const [c] = checks.check_runs;
+        if (c?.name !== "Loki verify" || c.app?.id !== a.app || c.head_sha !== a.revision ||
+            c.status !== "completed" || c.conclusion !== "success") return unknown();
+        if (a.member) {
+          const { head, base } = a.member;
+          if (!queueOid(head) || !queueOid(base) || head === base || head === a.revision || base === a.revision) return unknown();
+          const group = await read(`git/commits/${a.revision}`) as
+            { sha?: unknown; parents?: unknown; tree?: { sha?: unknown } } | null;
+          if (group?.sha !== a.revision || !Array.isArray(group.parents) || group.parents.length !== 2 ||
+              group.parents[0]?.sha !== base || group.parents[1]?.sha !== head || !queueOid(group.tree?.sha)) return unknown();
+          const pr = await read(`git/commits/${head}`) as { sha?: unknown; tree?: { sha?: unknown } } | null;
+          if (pr?.sha !== head || pr.tree?.sha !== group.tree.sha) return unknown();
+        }
+        if (a.final && a.final !== a.revision) {
+          const tree = async (revision: string) => {
+            const obj = await read(`git/commits/${revision}`) as { sha?: unknown; tree?: { sha?: unknown } } | null;
+            return obj?.sha === revision && queueOid(obj.tree?.sha) ? obj.tree.sha : null;
+          };
+          const [group, final] = await Promise.all([tree(a.revision), tree(a.final)]);
+          if (!group || group !== final) return unknown();
+        }
+        return { ok: true, value: true };
+      } catch { return unknown(); }
+    },
+    async enqueuePullRequest(a) {
+      if (!queueId(a.pullRequestId) || typeof a.request !== "string" || !MARKER.test(a.request)) return fail("The queue request identity is invalid.");
+      const current = await queueState(a);
+      if (!current.ok) return fail(current.reason);
+      const pr = current.value;
+      if (pr.pullRequestId !== a.pullRequestId || pr.state !== "open" || pr.draft || pr.entry !== null ||
+          pr.branchTip !== a.branchTip ||
+          pr.reviewDecision === "CHANGES_REQUESTED" || pr.reviewDecision === "REVIEW_REQUIRED")
+        return fail("The pull request changed, requires review or is already queued. Check the host before continuing.");
+      const t = target(a);
+      if ("err" in t) return fail(t.err);
+      if (!a.authorized?.() || !a.recheck || !(await a.recheck().catch(() => false)) || !a.authorized())
+        return fail("The signed queue permission or required checks changed before submission.");
+      const uncertain = () => ({ ok: false as const, retryable: false, unsure: true as const,
+        reason: "GitHub did not confirm the queue request. Inspect the original request before taking further action." });
+      try {
+        const sent = await run(["api", "--hostname", "github.com", "graphql", "-f", `query=${QUEUE_SUBMIT}`,
+          "-f", `pullRequestId=${a.pullRequestId}`, "-f", `head=${a.head}`, "-f", `request=${a.request}`],
+          t.env, "requesting a queue entry", 15_000);
+        if (!sent.ok) return uncertain();
+        const result = sent.json as { errors?: unknown; data?: { enqueuePullRequest?: {
+          clientMutationId?: unknown; mergeQueueEntry?: { id?: unknown; pullRequest?: QueuePull & { repository?: { nameWithOwner?: unknown } } }
+        } } } | null;
+        const payload = result?.data?.enqueuePullRequest, entry = payload?.mergeQueueEntry, pull = entry?.pullRequest;
+        if (result?.errors !== undefined || payload?.clientMutationId !== a.request || !queueId(entry?.id) ||
+            pull?.id !== a.pullRequestId || pull.number !== Number(a.change) || pull.headRefOid !== a.head ||
+            pull.baseRefName !== a.base || typeof pull.repository?.nameWithOwner !== "string" ||
+            pull.repository.nameWithOwner.toLowerCase() !== t.slug.toLowerCase()) return uncertain();
+        return { ok: true, value: { entry: entry.id, request: a.request } };
+      } catch { return uncertain(); }
     },
     /** GitHub's own auto-merge, held to the head that was read. Never --admin, never a force flag, never a merge without --auto. */
     async armMerge(a) {

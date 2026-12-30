@@ -3216,6 +3216,16 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
       for (const old of [undefined, STAND_IN_APP_ID + 1]) {
         eq((await localDeps(dir, process.env, forge.adapter).rules({ ...record, status_app_id: old })).value?.requires_status, false, "no cached status from another or unknown sender");
       }
+      let reads = 0;
+      const github = { ...forge.adapter, system: "github", standIn: false,
+        branchRules: async () => { reads++; return { ok: false as const, reason: "unknown", retryable: true }; } };
+      const observe = (enabled: string) => localDeps(dir, { ...process.env, LOKI_GITHUB_QUEUE_OBSERVE: enabled }, github).queueGuard!;
+      eq(await observe("0")(record), null, "queue observation defaults off");
+      eq(reads, 0, "no optional host lookup");
+      has([await observe("1")({ ...record, status_app_id: record.status_app_id + 1 })], "signed", "changed sender stops before lookup");
+      eq(reads, 0, "a different sender cannot borrow the approval");
+      has([await observe("1")(record)], "unconfirmed", "unknown group evidence blocks the direct path");
+      eq(reads, 1, "one authenticated branch rule read");
       const selected = await envs.verifiedReceipt(dir, place(dir).recordDir, tip);
       const path = join(selected.folder, "receipt.json"), original = readFileSync(path);
       for (const when of ["arm", "post", "before post"] as const) {
@@ -5568,6 +5578,52 @@ await leg("J13k an external installation replaces the monitored build during an 
     rehearsalRoutes.delete("/hello");
     DEPLOY_ADAPTERS.kubernetes = real;
   }
+});
+
+await leg("Payment command pins two current hosted installations and the private intake", async () => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  const keys = [generateKeyPairSync("ed25519"), generateKeyPairSync("ed25519")];
+  const targets = ["orders", "charges"].map((name, i) => ({ ...piped, name,
+    pipeline: { workflow: "deploy.yml", repo: "acme/" + name },
+    journey_monitor: { version: 1, public_key: Buffer.from(keys[i]!.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex"),
+      auto_rollback: false, max_age_s: 120 } }));
+  const dir = addJourney(mkRepo({ targets }), READS_PAGE, productExamples);
+  git(dir, "remote", "add", "origin", "https://github.com/acme/paired-payment.git");
+  yes((await journeys.confirmJourney(dir, "hello", "Dana")).ok, "confirmed examples");
+  const p = place(dir), install = (t: any) => ledger.appendShip(p.recordDir, {
+    id: ledger.newShipId(new Date()), kind: "deploy", at: new Date(Date.now() - 20000).toISOString(),
+    target: t.name, environment: "preview", commit: head(dir), by: "Dana",
+    data: { end: "accepted", rehearsal: false, provider: "pipeline", target_sha256: envs.yesTo(t).setup,
+      now: { commit: head(dir), state: "live", healthy: true, url: URL_ } },
+  });
+  for (const t of p.policy.targets) install(t);
+  const file = join(dir, "intake.json"), row = { id: hash("order"), event_id: hash("event"), currency: "USD", amount_minor: 302 };
+  const outcome_sha256 = hash(JSON.stringify([row.event_id, row.currency, row.amount_minor]));
+  writeFileSync(file, JSON.stringify({ version: 2, role: "intake", complete: true, operations: [{ id: row.id, outcome_sha256 }] }), { mode: 0o600 });
+  const call = (...args: string[]) => said(() => runDeployCli(["payments", file, "--sender", "orders", "--receiver", "charges",
+    "--environment", "preview", "--dir", dir, "--json", ...args]));
+  const before = readFileSync(ledger.shipFile(p.recordDir), "utf8");
+  const plan = await call("--plan");
+  eq(plan.code, 0, plan.out);
+  eq(readFileSync(ledger.shipFile(p.recordDir), "utf8"), before, "read-only plan");
+  const req = JSON.parse(plan.out).request;
+  const check = () => call("--sha256", req.boundary_sha256);
+  eq((await check()).code, 1, "no evidence yet");
+  const observed_at = new Date(Date.now() - 1000).toISOString();
+  for (const [i, role] of ["sender", "receiver"].entries()) {
+    const report = join(HOME, req[role + "_file"]);
+    mkdirSync(join(report, ".."), { recursive: true, mode: 0o700 });
+    const fields = ["loki-payments-v3", role, req.boundary_sha256, 1, observed_at, true, [[row.id, i ? "settled" : null, outcome_sha256]]];
+    const signature = sign(null, Buffer.from(JSON.stringify(fields)), keys[i]!.privateKey).toString("hex");
+    writeFileSync(report, JSON.stringify({ version: 3, role, boundary_sha256: req.boundary_sha256,
+      generation: 1, observed_at, complete: true, operations: [i ? { ...row, status: "settled" } : row], signature }), { mode: 0o600 });
+  }
+  const checked = await check();
+  eq([checked.code, JSON.parse(checked.out).totals?.settled], [0, 1], "matching independent reports");
+  yes(!checked.out.includes(row.id) && !checked.out.includes(row.event_id), "private identifiers stay local");
+  install(p.policy.targets[1]);
+  eq((await check()).code, 1, "another installation invalidates the pin");
 });
 
 for (const scenario of ["monitor", "restore", "changed", "reinstalled"]) await leg(scenario === "monitor"

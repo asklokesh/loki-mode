@@ -18,7 +18,7 @@ import { events, looks, montricsSettings, orgs, runs, scorecards } from "../../d
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
 import { currentActor, viewOf } from "../auth.ts";
-import { address, factsOf, ruleFor, removedRuns } from "../montrics_facts.ts";
+import { address, deliveryBaseline, factsOf, ruleFor, removedRuns } from "../montrics_facts.ts";
 import { lastCheck } from "./drift.ts";
 import { runFileOf } from "../repos.ts";
 import { byLokiVersion } from "./stats.ts";
@@ -66,7 +66,7 @@ function ask(ctx: RouteCtx, c: Context): Asked | Response {
   if (p instanceof Response) return p;
   const view = viewFor(), org = c.req.query("org") || undefined;
   if (org !== undefined && view !== undefined && !view.orgs.includes(org)) return err(c, 404, "no such organisation in your company", "org_not_found");
-  const f = factsOf(db, view, undefined, goalsSeenBy(ctx, c), shipRecords);
+  const f = factsOf(db, view, c.req.query("team") ? Date.now() : undefined, goalsSeenBy(ctx, c), shipRecords);
   const inScope = org ? [org] : view ? [...view.orgs] : [...new Set(f.pieces.map((x) => x.org).filter((o): o is string => !!o))];
   const names = namesOn(db, inScope);
   const scope: Scope = {};
@@ -222,6 +222,7 @@ function page(db: Db, a: Asked, pick: { a?: string; b?: string } = {}) {
     waits: [...waits.values()].sort((x, y) => y.n - x.n || x.on.localeCompare(y.on)),
     deploys: { made: fig("deploys"), taken_back: fig("rollbacks"), held: fig("deploys_held") },
     delivery: { person_acts: fig("person_acts"), opened_to_live: fig("opened_to_live") },
+    ...(s.team ? { delivery_baseline: deliveryBaseline(db, a.view, s, p, f) } : {}),
     time_buckets: BUCKETS.map(([label, lo, hi]) => ({ label, n: times.filter((t) => t >= lo && t < hi).length })),
     removed: gone > 0 ? `${gone} ${gone === 1 ? "run was" : "runs were"} removed from this Hub in this period. The numbers above count what is still here.` : null,
     check: lastCheck(db),

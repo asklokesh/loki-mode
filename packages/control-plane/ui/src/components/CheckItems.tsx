@@ -6,7 +6,7 @@
 import { Button, CopyButton } from "./Controls";
 import { Note, Tag } from "./Status";
 import { useEffect, useState } from "react";
-import { getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RetryRequest, type RunDecisions } from "../api";
+import { getDecisions, markReady, postDecision, sendBack, type CheckItem, type Decision, type DecisionItem, type DecisionRecord, type RunDecisions } from "../api";
 import { diffReading } from "../lib/detail";
 import { adviceOf, advisedGroups, ago, findingOf, groupHolding, holdKindOf, noRunHelps, noRunLine, notRunWhy, type HoldKindGroup, type StartPhase } from "../lib/model";
 
@@ -240,11 +240,19 @@ export function DecisionsView({ dec, checks, busy, msg, onDecide, onReady, onSen
   const shared = sharedStep(rows.map((r) => r.ci));
   const one = ({ row: { it, ci } }: { row: { it: DecisionItem; ci: CheckItem } }) => {
     const line = decisionLine(it, dec.decisions);
+    const previous = dec.decisions.find(d => d.item_id === it.id && d.dispute?.status === "historical");
+    const dispute = it.dispute ?? previous?.dispute;
+    const evidence = dispute?.evidence;
+    const sealPath = `/v1/runs/${encodeURIComponent(dec.source_id)}/${encodeURIComponent(dec.run_id)}/events?after=`;
     return (
       <div className="lk-sect" key={it.id}>
         <div>
           <ItemReading it={ci} full shared={shared} />
           <p className={line.decided ? "lk-text" : "lk-f2 lk-text"}>{line.text}</p>
+          {dispute ? <p className="lk-f3 lk-sm">Dispute {dispute.status} with {whoWord(dispute.owner)}.
+            {evidence && evidence.receipt_sha256 === dec.receipt_sha256 && evidence.href.startsWith(sealPath) && /^\d+&limit=1$/.test(evidence.href.slice(sealPath.length))
+              ? <> <a href={evidence.href}>View the new seal</a></> : null}
+          </p> : null}
           {dec.decidable ? (
             <div className="lk-line">
               <Button active={it.decision === "fair"} disabled={busy} aria-pressed={it.decision === "fair"} onClick={() => onDecide(it.id, "fair")}>It is fair</Button>
@@ -301,9 +309,8 @@ export function Decisions({ source, run, checks, initial, onAbsent, fix = null, 
   const [dec, setDec] = useState<RunDecisions | null>(initial ?? null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ t: string; bad: boolean } | null>(null);
-  const [retry, setRetry] = useState<Record<string, RetryRequest>>({});
   const reload = (): Promise<void> => getDecisions(source, run).then((d) => setDec(d));
-  useEffect(() => { setMsg(null); setRetry({}); reload().catch(() => { setDec(null); onAbsent?.(); }); }, [source, run]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setMsg(null); reload().catch(() => { setDec(null); onAbsent?.(); }); }, [source, run]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!dec) return null;
   const act = async (f: () => Promise<string>): Promise<void> => {
     setBusy(true);
@@ -312,13 +319,18 @@ export function Decisions({ source, run, checks, initial, onAbsent, fix = null, 
     setBusy(false);
   };
   return <DecisionsView dec={dec} checks={checks} busy={busy} msg={msg} fix={fix} primaryFix={primaryFix} start={start}
-    onDecide={(id, d) => void act(async () => { const r = await postDecision(source, run, id, d); if (r.retry) setRetry((o) => ({ ...o, [id]: r.retry! })); return d === "fair" ? "Recorded: it is fair." : `Recorded: not fair. ${r.no_send_back ?? "You can send the work back."}`; })}
-    onAll={() => void act(() => markAllFair(dec.items, (id, d) => postDecision(source, run, id, d)))}
-    onReady={() => void act(async () => { const r = await markReady(source, run); return r.existing ? "This pull request was already marked ready on this receipt." : `The pull request is marked ready for review.${r.comment_posted ? " A comment on it names the accepted items." : ""}`; })}
+    onDecide={(id, d) => void act(async () => {
+      const r = await postDecision(source, run, id, d, undefined, dec.receipt_sha256);
+      if (r.decision.decision !== d) return "The existing decision stands. Review the latest item.";
+      return d === "fair" ? "Recorded: it is fair." : `Recorded: not fair. ${r.no_send_back ?? "You can send the work back."}`;
+    })}
+    onAll={() => void act(() => markAllFair(dec.items, (id, d) => postDecision(source, run, id, d, undefined, dec.receipt_sha256)))}
+    onReady={() => void act(async () => { const r = await markReady(source, run, dec.receipt_sha256); return r.existing ? "This pull request was already marked ready on this receipt." : `The pull request is marked ready for review.${r.comment_posted ? " A comment on it names the accepted items." : ""}`; })}
     onSendBack={(id) => void act(async () => {
-      // The retry request comes with a not_fair decision; after a reload it is asked for again by re-sending the same decision (a no-op on the server).
-      let r = retry[id];
-      if (!r) { const it = dec.items.find((x) => x.id === id); r = (await postDecision(source, run, id, "not_fair", it?.note ?? undefined)).retry as RetryRequest; }
+      // Never reuse a retry offer across a new seal or a later resolution.
+      const it = dec.items.find(x => x.id === id);
+      if (it?.decision !== "not_fair") throw new Error("Refresh this item before sending it back.");
+      const r = (await postDecision(source, run, id, "not_fair", it.note ?? undefined, dec.receipt_sha256)).retry;
       if (!r) throw new Error("The server did not return a retry request for this item, so nothing was sent.");
       const sent = await sendBack(r);
       return `Sent back: a new run started from the same issue or task.${sent.tries_note ? ` ${sent.tries_note}` : ""}`;

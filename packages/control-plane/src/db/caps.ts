@@ -4,6 +4,7 @@
 // The spend is the metering's (usage.ts usageOf): the priced dollars of the runs that started in the month. A run asks before it spends (GET /v1/caps/check,
 // loki-ts e10ext/budget_cap.ts) and may then spend no more than what is left; the queue hands out no work of a project that has reached its cap.
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { and, eq, gte, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { actorOf } from "../../../../loki-ts/src/util/run_identity.ts";
 import { dbOf, type Db } from "./migrate.ts";
@@ -97,39 +98,59 @@ export function teamSpent(db: Db, org: string, team: string, at: Date): { micros
   const ofTeam = sql`lower(${runs.originRepo}) in (select lower(${teamRepos.repo}) from ${teamRepos} where ${teamRepos.orgId} = ${org} and ${teamRepos.teamId} = ${team})`;
   return total(usageOf(db, and(inMonth(org, at), ofTeam)!));
 }
-export function previewTeam(db: Db, org: string, team: string, usd: number, days: number, at = new Date()) {
+function teamFacts(db: Db, org: string, team: string, at: Date) {
   const sqlite = db.$client;
   if (!sqlite.query("select 1 from teams where org_id = ? and id = ?").get(org, team)) return null;
   const repos = sqlite.query("select repo from team_repos where org_id = ? and team_id = ? order by repo")
     .all(org, team) as { repo: string }[];
   const incomplete = !repos.length || repos.some(({ repo }) => !REPO.test(repo) || tenantOf(db, repo) !== org ||
     teamsOfRepo(db, org, repo).length !== 1) || sqlite.query(`
-    with scope as (select lower(repo) from team_repos where org_id = ? and team_id = ?)
+    with scope as (select lower(repo) as repo from team_repos where org_id = ? and team_id = ?)
     select 1 from runs
-    where (org_id is null and lower(origin_repo) in scope)
+    where (org_id is null and lower(trim(origin_repo)) in (select repo from scope))
        or (org_id = ? and nullif(trim(origin_repo), '') is null)
-       or (org_id = ? and lower(origin_repo) in scope and
-          (julianday(started_at) is null or
-           (ended_at is not null and julianday(coalesce(last_event_at, ended_at)) is null)))
+       or (org_id = ? and lower(trim(origin_repo)) in (select repo from scope) and
+          (origin_repo <> trim(origin_repo) or julianday(started_at) is null or
+           (ended_at is not null and (julianday(ended_at) is null or julianday(ended_at) < julianday(started_at))) or
+           (last_event_at is not null and (julianday(last_event_at) is null or julianday(last_event_at) < julianday(started_at)))))
     limit 1`).get(org, team, org, org);
   // The existing cap uses text bounds. A date-only or offset timestamp
   // crossing a month boundary can disagree with the UTC calendar.
   const { since, until } = month(at);
-  const ambiguousMonth = !incomplete && sqlite.query(`
+  const uncertainSpend = !incomplete && sqlite.query(`
     select 1 from runs where org_id = ?
       and lower(origin_repo) in (select lower(repo) from team_repos where org_id = ? and team_id = ?)
-      and (started_at >= ? and started_at < ?) <>
+      and ((started_at >= ? and started_at < ?) <>
           (julianday(started_at) >= julianday(?) and julianday(started_at) < julianday(?))
-    limit 1`).get(org, org, team, since, until, since, until);
-  const spend = incomplete || ambiguousMonth ? null : teamSpent(db, org, team, at);
+        or (started_at >= ? and started_at < ? and
+            (tampered <> 0 or cost_usd is null or cost_usd < 0 or cost_usd > 9007199254 or
+             measured_sessions <> total_sessions)))
+    limit 1`).get(org, org, team, since, until, since, until, since, until);
+  const spend = incomplete || uncertainSpend ? null : teamSpent(db, org, team, at);
+  const priced = spend && Number.isSafeInteger(spend.micros) && !spend.unpriced ? spend : null;
+  return { incomplete, priced, since, repos: repos.map(r => r.repo) };
+}
+
+export function teamProposal(db: Db, org: string, team: string, usd: number, days: number, at = new Date(), inventory?: unknown) {
+  const facts = teamFacts(db, org, team, at);
+  if (!facts) return null;
+  const { incomplete, priced, since, repos } = facts, sqlite = db.$client;
   const cap = Math.round(usd * 1e6);
-  return {
-    org, team, repos: repos.map(r => r.repo), days, usd: cap / 1e6,
-    spent: spend && !spend.unpriced ? spend.micros / 1e6 : null,
-    reached: spend && !spend.unpriced ? spend.micros >= cap : null,
-    aged: incomplete ? null : previewAge(sqlite, org, team, days, at),
-    expiring: null, protected: null,
-  };
+  const { retirement, ...age } = incomplete ? { retirement: null, aged: null, expiring: null, protected: null,
+    expiring_logs: null, protected_logs: null, hold_status: "scope_unavailable" } :
+    previewAge(sqlite, org, team, days, at, repos, inventory);
+  const prior = sqlite.query("select id from actions where org_id = ? and target = ? and kind = 'retention.team_applied' order by id desc limit 1").get(org, team);
+  const pool = sqlite.query("select usd, owner, at from team_pools where org_id = ? and team = ?").get(org, team);
+  const preview_sha256 = retirement && priced ? createHash("sha256").update(JSON.stringify([
+    org, team, repos, days, cap, since, priced.micros, pool, prior, retirement.snapshot,
+  ])).digest("hex") : null;
+  const preview = { org, team, repos, days, usd: cap / 1e6, spent: priced ? priced.micros / 1e6 : null,
+    reached: priced ? priced.micros >= cap : null, ...age, preview_sha256 };
+  return { preview, retirement };
+}
+
+export function previewTeam(db: Db, org: string, team: string, usd: number, days: number, at = new Date(), inventory?: unknown) {
+  return teamProposal(db, org, team, usd, days, at, inventory)?.preview ?? null;
 }
 
 /** The pools a repository draws on: one for each of its teams that has a team_pools row. */
@@ -189,10 +210,15 @@ export function checkCaps(db: Db, who: { person: string | null; repo: string | n
     if (s.unpriced > 0) out.warnings.push(`${s.unpriced} of ${subject}'s runs this month have no price, so the true figure is higher than the one the cap is held against`);
   }
   for (const pool of poolsFor(db, org, who.repo)) {
-    const s = teamSpent(db, org, pool.team, at), rest = pool.micros - s.micros;
+    const s = teamFacts(db, org, pool.team, at)?.priced;
+    if (!s || !Number.isSafeInteger(pool.micros) || pool.micros <= 0) {
+      out.stop ??= `The team ${pool.name} has incomplete spending or repository attribution. Review the shared budget before starting more work.`;
+      left = 0;
+      continue;
+    }
+    const rest = pool.micros - s.micros;
     left = Math.min(left, Math.max(0, rest));
     if (rest <= 0) out.stop ??= `The team ${pool.name} has spent ${money(s.micros)} of its ${money(pool.micros)} shared budget for this month; its owner is ${pool.owner}, work can start again on ${over} or when an admin of ${org} raises it`;
-    if (s.unpriced > 0) out.warnings.push(`${s.unpriced} of the team ${pool.name}'s runs this month have no price, so the true figure is higher than the one the shared budget is held against`);
   }
   if (Number.isFinite(left)) out.left_usd = Math.floor(left / 10_000) / 100;
   return out;

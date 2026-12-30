@@ -2,7 +2,7 @@
 // anything that needs sudo, a system package manager or a network install.
 // Safe = local, reversible, inside the user's own home or project dir.
 
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -14,7 +14,7 @@ import { BUN_FIX, claudeAuthStatusLoggedIn, evaluateClaudeLogin } from "./doctor
 export interface FixResult {
   applied: string[];
   manual: string[];
-  /** Required steps that ran and failed ("<command>: <first stderr line>"). */
+  /** Required fixes that could not be completed. */
   failed: string[];
 }
 
@@ -33,15 +33,16 @@ export interface FixDeps {
   yes?: boolean;
   confirm?: (question: string) => boolean;
   loggedIn?: () => "yes" | "no" | "";
+  json?: boolean;
 }
 
 const PROVIDER_CLIS = PROVIDERS;
 const CLAUDE_INSTALL = ["npm", "install", "-g", "@anthropic-ai/claude-code"] as const;
 const CLAUDE_LOGIN = ["claude", "auth", "login"] as const;
 
-const defaultRunner: StepRunner = (argv) => {
+const defaultRunner = (argv: readonly string[], json = false): StepOutcome => {
   const [cmd, ...args] = argv;
-  const r = spawnSync(cmd!, args, { stdio: ["inherit", "inherit", "pipe"], encoding: "utf8", env: tokenFreeEnv() });
+  const r = spawnSync(cmd!, args, { stdio: json ? ["ignore", "pipe", "pipe"] : ["inherit", "inherit", "pipe"], encoding: "utf8", env: tokenFreeEnv() });
   if (r.error) return { status: null, stderr: String(r.error.message) };
   return { status: r.status, stderr: r.stderr ?? "" };
 };
@@ -80,8 +81,8 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
   const manual: string[] = [];
   const failed: string[] = [];
   const has = deps.has ?? defaultHas;
-  const runner = deps.runner ?? defaultRunner;
-  const tty = deps.tty ?? Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  const runner = deps.runner ?? ((argv) => defaultRunner(argv, deps.json));
+  const tty = !deps.json && (deps.tty ?? Boolean(process.stdin.isTTY && process.stdout.isTTY));
   const yes = deps.yes === true;
   const confirm = deps.confirm ?? defaultConfirm;
 
@@ -98,17 +99,34 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
     return false;
   };
 
-  // 1. Create the state directories Loki writes to.
-  for (const dir of [join(home, ".loki"), join(home, ".config", "loki-mode"), join(cwd, ".loki")]) {
-    if (!existsSync(dir)) {
-      try {
-        mkdirSync(dir, { recursive: true });
-        applied.push(`created ${dir}`);
-      } catch (e) {
-        manual.push(`mkdir -p ${dir}   (${(e as Error).message})`);
-      }
-    }
+  // HOME holds the legacy global config file. It is never a project
+  // settings directory, including when the shell reached HOME via an alias.
+  let inHome: boolean;
+  try { inHome = realpathSync(cwd) === realpathSync(home); }
+  catch {
+    failed.push("Cannot identify the home or project directory. Check HOME and the current folder, then run loki doctor --fix again.");
+    return { applied, manual, failed };
   }
+  const project = join(cwd, ".loki");
+  const ensureDir = (dir: string): boolean => {
+    try {
+      const entry = lstatSync(dir, { throwIfNoEntry: false });
+      if (entry?.isDirectory()) return true;
+      if (entry) {
+        failed.push(`${dir} is not a directory. Back up the existing entry and move it out of that path before retrying loki doctor --fix.`);
+        return false;
+      }
+      mkdirSync(dir, { recursive: true });
+      applied.push(`created ${dir}`);
+      return true;
+    } catch {
+      failed.push(`Cannot create or access ${dir}. Check the parent directory and permissions, then run loki doctor --fix again.`);
+      return false;
+    }
+  };
+  ensureDir(join(home, ".loki"));
+  ensureDir(join(home, ".config", "loki-mode"));
+  const projectReady = !inHome && ensureDir(project);
 
   // 1b. The Loki skill link for Claude Code: create it, or repair a dangling one. Anything else at that path is the person's.
   if (has("claude") || existsSync(join(home, ".claude"))) {
@@ -131,35 +149,27 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
     }
   }
 
-  // 2. Seed project config defaults: first installed provider CLI, claude when none is installed.
-  const seedProvider = PROVIDER_CLIS.find((c) => has(c)) ?? "claude";
-  const cfgDir = join(cwd, ".loki", "config");
+  // 2. Only a project can receive project defaults. Never replace a file
+  // or follow a link at the settings path, even with --yes.
+  const cfgDir = join(project, "config");
   const cfgFile = join(cfgDir, "settings.json");
-  if (!existsSync(cfgFile)) {
+  if (inHome) {
+    manual.push("Skipped project defaults in your home directory. Run loki doctor --fix in the project folder to create them.");
+  } else if (projectReady && ensureDir(cfgDir)) {
     try {
-      mkdirSync(cfgDir, { recursive: true });
-      writeFileSync(cfgFile, JSON.stringify({ provider: seedProvider }, null, 2) + "\n");
-      applied.push(`wrote default config ${cfgFile} (provider=${seedProvider})`);
-    } catch (e) {
-      manual.push(`loki config set provider claude   (${(e as Error).message})`);
-    }
-  } else {
-    try {
-      JSON.parse(readFileSync(cfgFile, "utf8"));
-    } catch {
-      const manualLine = `${cfgFile} is not valid JSON; fix or delete it, then run: loki config set provider claude`;
-      if (!yes && !(tty && confirm(`Back up invalid ${cfgFile} and rewrite defaults?`))) {
-        manual.push(manualLine);
+      const entry = lstatSync(cfgFile, { throwIfNoEntry: false });
+      if (!entry) {
+        const seedProvider = PROVIDER_CLIS.find((c) => has(c)) ?? "claude";
+        writeFileSync(cfgFile, JSON.stringify({ provider: seedProvider }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+        applied.push(`wrote default config ${cfgFile} (provider=${seedProvider})`);
+      } else if (!entry.isFile()) {
+        failed.push(`${cfgFile} must be a regular file. Preserve the existing entry and check the project settings path.`);
       } else {
-        const backup = `${cfgFile}.invalid-${Date.now()}`;
-        try {
-          copyFileSync(cfgFile, backup);
-          writeFileSync(cfgFile, JSON.stringify({ provider: seedProvider }, null, 2) + "\n");
-          applied.push(`backed up invalid ${cfgFile} to ${backup} and rewrote defaults (provider=${seedProvider})`);
-        } catch (e) {
-          manual.push(`${manualLine}   (${(e as Error).message})`);
-        }
+        const settings: unknown = JSON.parse(readFileSync(cfgFile, "utf8"));
+        if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Expected a settings object");
       }
+    } catch {
+      failed.push(`Cannot use ${cfgFile}. Check permissions and JSON syntax, keep a backup, then run loki doctor --fix again.`);
     }
   }
 
@@ -190,14 +200,20 @@ export function applyDoctorFixes(cwd: string = process.cwd(), home: string = hom
 }
 
 export function runDoctorFix(opts: FixDeps & { cwd?: string; home?: string } = {}): number {
-  const { applied, manual, failed } = applyDoctorFixes(opts.cwd, opts.home, opts);
+  const result = applyDoctorFixes(opts.cwd, opts.home, opts);
+  if (opts.json) process.stdout.write(JSON.stringify(result) + "\n");
+  else printDoctorFixes(result, true);
+  return result.failed.length > 0 ? 1 : 0;
+}
+
+export function printDoctorFixes({ applied, manual, failed }: FixResult, standalone = false): void {
   process.stdout.write(`\nloki doctor --fix\n`);
   if (applied.length === 0 && failed.length === 0) process.stdout.write(`  Nothing to fix automatically.\n`);
   for (const a of applied) process.stdout.write(`  fixed: ${a}\n`);
-  for (const f of failed) process.stdout.write(`  failed: ${f}\n`);
+  if (standalone) for (const message of failed) process.stdout.write(`  failed: ${message}\n`);
+  else if (failed.length) process.stdout.write(`  ${failed.length} ${failed.length === 1 ? "fix" : "fixes"} blocked. See the summary below.\n`);
   if (manual.length > 0) {
-    process.stdout.write(`\nRun these yourself (need a package manager, sudo, network or your consent):\n`);
+    process.stdout.write(`\nNext steps:\n`);
     for (const m of manual) process.stdout.write(`  ${m}\n`);
   }
-  return failed.length > 0 ? 1 : 0;
 }

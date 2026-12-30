@@ -5,7 +5,7 @@ import type { EventEnvelope } from "../../../../loki-ts/src/engine10/types.ts";
 import { redactEnvelope } from "../../../../loki-ts/src/util/redact.ts";
 import type { Db } from "../db/migrate.ts";
 import { events, localRepos, runs, sources } from "../db/schema.ts";
-import { pastRetention } from "../db/prune.ts";
+import { pastRetention, retiredStream } from "../db/prune.ts";
 import { outsideItem, tenantOf } from "../db/tenancy.ts";
 import { TEST_RUN_ID, tempRoots, underTemp } from "../db/fixture-cleanup.ts";
 import { rebuildRun } from "./runs.ts";
@@ -49,6 +49,9 @@ export function ingest(db: Db, body: unknown): IngestResult {
     rows.push({ e, json, sha: createHash("sha256").update(json).digest("hex") });
   }
 
+  // Refuse before the ordinary organisation-wide expiry shortcut as well.
+  if (retiredStream(db.$client, sourceId, runId)) return { status: 400, body: { error: "The run, parent or log is no longer retained." } };
+
   // A separate advisory stream preserves the parent run's signed log and never creates a run.
   const queue = runId.startsWith("merge-queue-");
   if (queue) {
@@ -68,6 +71,12 @@ export function ingest(db: Db, body: unknown): IngestResult {
   const now = new Date().toISOString();
   let accepted = 0, duplicate = 0, conflict = 0, removed = false;
   db.transaction((tx) => {
+    // Check inside the same writer transaction as insertion. The marker is
+    // independent of the batch contents, including a partial run or an advisory.
+    if (retiredStream(db.$client, sourceId, runId)) {
+      removed = true;
+      return;
+    }
     if (queue) {
       const parent = runId.slice("merge-queue-".length);
       const held = tx.select({ org: runs.orgId, ended: runs.endedAt, last: runs.lastEventAt }).from(runs)
@@ -88,7 +97,7 @@ export function ingest(db: Db, body: unknown): IngestResult {
     if (accepted > 0 && !queue) rebuildRun(tx as unknown as Db, sourceId, runId);
     if (conflict > 0) tx.update(runs).set({ conflict: 1 }).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).run();
   });
-  if (removed) return { status: 400, body: { error: "The parent run or its log is no longer retained." } };
+  if (removed) return { status: 400, body: { error: "The run, parent or log is no longer retained." } };
   const last = db.select({ m: sql<number | null>`max(${events.seq})` }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId))).get()?.m ?? -1;
   const out = { accepted, duplicate, conflict, last_seq: last };
   return conflict > 0 ? { status: 409, body: { ...out, error: "conflicting content for an existing event id" } } : { status: 200, body: out };

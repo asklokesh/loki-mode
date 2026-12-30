@@ -9,7 +9,11 @@ export interface Cause { build: string | null; live_at: string | null; target: s
 export interface IncidentChoice { id: "take_back" | "repair"; label: string; does: string; path: string; body: Record<string, unknown>; confirm: string | null; instead: string | null }
 export interface Incident { kind: SignalKind; first_at: string; story: string; cause: Cause; choices: IncidentChoice[]; well: { state: "well" | "not yet" | "not measured"; say: string }; again: boolean }
 
-export interface Proposal { incident?: Incident | null; id: string; title: string; why: string; repo: string | null; signals: number; customers: number; sources: string[]; state: string; /** how the accepted work ended; null while it runs */ end: string | null; work: string | null; work_run?: string | null; at: string }
+export interface Feedback {
+  incident: string; release: string; team: string; example: string;
+  first_decision?: { state: string; at: string | null; work: string | null }; last_unstarted?: string;
+}
+export interface Proposal { feedback?: Feedback; work_source?: string | null; incident?: Incident | null; id: string; title: string; why: string; repo: string | null; signals: number; customers: number; sources: string[]; state: string; /** how the accepted work ended; null while it runs */ end: string | null; work: string | null; work_run?: string | null; at: string }
 /** The only way an incident press leaves the page: the server's own path and body. */
 export const pressChoice = <T,>(c: Pick<IncidentChoice, "path" | "body">, more: Record<string, unknown> = {}): Promise<T> => sendJson<T>("POST", c.path, { ...c.body, ...more });
 export interface SignalRow { id: string; source: string; customer: string | null; text: string; at: string; mark: Exclude<PartMark, "not run"> }

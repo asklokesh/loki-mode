@@ -2,7 +2,7 @@
 // with the same key GET /v1/work uses (routes/work.ts groupOf), joins what became of each pull request once, and hands the result to the pure measures module
 // (loki-ts/src/measures), which counts it. Nothing here counts a measure: a figure and the rows behind it come from the same rowsOf call (routes/montrics.ts).
 import { and, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
-import type { CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
+import { compareDelivery, type DeliveryOutcome, type CardParts } from "../../../../loki-ts/src/metrics/scorecard.ts";
 import { settledOf, STAY_DAYS } from "../../../../loki-ts/src/measures/kept.ts";
 import { LOST_AFTER_MS } from "../../../../loki-ts/src/measures/defs.ts";
 import { causeOf, kindOfRun, routingOfRun } from "../../../../loki-ts/src/measures/compute.ts";
@@ -11,10 +11,14 @@ import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import { wideOfChange } from "../../../../loki-ts/src/wide/types.ts";
 import { personOfRun } from "../../../../loki-ts/src/e10ext/runner_report.ts";
 import type { deliveredFact } from "../../../../loki-ts/src/ship/deliver.ts";
-import type { DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
+import { deployEnds, readShipJournal, type DeployEnd } from "../../../../loki-ts/src/ship/ledger.ts";
+import { paymentIncidents } from "../../../../loki-ts/src/ship/after_ship.ts";
+import { recordsHere } from "../../../../loki-ts/src/util/repo_record.ts";
+import { riskOf } from "./risk_reading.ts";
 import { covers, within, type View } from "../db/company.ts";
 import type { Db } from "../db/migrate.ts";
-import { tenantOf } from "../db/tenancy.ts";
+import { holdsOf, tenantOf } from "../db/tenancy.ts";
+import { currentActor } from "./actor.ts";
 import { changes, events, localRepos, orgs, runs, scorecards, teamRepos, teams } from "../db/schema.ts";
 import { readResult } from "./integrity.ts";
 import { ruleOf, type Rule } from "./routes/stats.ts";
@@ -228,6 +232,100 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
     now: iso(now), pieces, deploys, delivered, ship_records: ships.length, read_at: { runs: lastRun || iso(now), prs: [...prs.values()].map((s) => s.checked_at).sort().pop() ?? null },
     late: [...lateBy].map(([what, last]) => ({ what, last })).sort((a, b) => a.what.localeCompare(b.what)), removed_runs: removedRuns(db, view), names,
   };
+}
+
+/** Compare only observed deployment ends with an exact, signed run link. A team
+ * is the current assignment of a repository. Never infer it from a name, an
+ * issue reference, or the latest run of a group containing several attempts. */
+export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, period: Period, facts: Facts) {
+  const team = scope.team;
+  if (!team || scope.person || scope.model || scope.goal || scope.cause || scope.wait) return null;
+  const split = Date.parse(period.from), until = Math.min(Date.parse(period.to), Date.parse(facts.now));
+  const from = split - (until - split);
+  if (!(from >= 0 && split < until)) return null;
+  const groups: { repo: string; target: string; environment: string; risk: string; rows: DeliveryOutcome[] }[] = [];
+  const missing = { links: 0, risk: 0, history: 0 };
+  const visible = db.select().from(teamRepos).where(eq(teamRepos.teamId, team)).all()
+    .filter(t => (!scope.org || t.orgId === scope.org) && (!scope.repo || t.repo.toLowerCase() === scope.repo) &&
+      (!view || covers(view, t.orgId, t.repo)));
+  const orgs = [...new Set(visible.map(t => t.orgId))];
+  if (orgs.length !== 1) return null;
+  const org = orgs[0]!;
+  const actor = currentActor();
+  if (!actor || actor.kind === "service" || (actor.kind === "user" && (actor.orgId !== org ||
+      (!actor.scopes.includes("org:admin") && (!actor.userId || !holdsOf(db, org, actor.userId).includes("team:" + team)))))) return null;
+  const owner = db.select().from(teams).where(and(eq(teams.id, team), eq(teams.orgId, org))).get();
+  if (!owner || !(Date.parse(owner.createdAt) <= from)) return null;
+  const records = recordsHere();
+  const incomplete = removedRuns(db, { orgs: [org], repos: null }) > 0;
+  const assignments = db.select().from(teamRepos).where(eq(teamRepos.orgId, org)).all();
+  for (const assignment of visible) {
+    const repo = assignment.repo.toLowerCase();
+    const owners = assignments.filter(t => t.repo.toLowerCase() === repo);
+    const local = records.filter(r => !r.key.startsWith("local/") && r.key.slice(r.key.indexOf("/") + 1).toLowerCase() === repo);
+    if (owners.length !== 1 || tenantOf(db, repo) !== org || local.length !== 1 ||
+        local[0]!.key.toLowerCase() !== "github.com/" + repo) { missing.history++; continue; }
+    const record = local[0]!, journal = readShipJournal(record.dir);
+    if (!journal.complete) { missing.history++; continue; }
+    let incidents: ReturnType<typeof paymentIncidents>;
+    try {
+      incidents = paymentIncidents(record.dir, record.key);
+      if (JSON.stringify(journal) !== JSON.stringify(readShipJournal(record.dir))) { missing.history++; continue; }
+    } catch { missing.history++; continue; }
+    const ends = deployEnds(journal.lines);
+    const signed = new Set(ends.map(end => end.id));
+    // Change-only observations lack the signed deployment link. A missing
+    // record must not turn the remaining measured rows into a complete trend.
+    missing.links += facts.deploys.filter(d => d.org === org && d.repo === repo && !signed.has(d.id) &&
+      Date.parse(d.at) >= from && Date.parse(d.at) < until).length;
+    const linked = db.select().from(runs).where(and(eq(runs.orgId, org), eq(runs.originRepo, repo))).all();
+    for (const end of ends) {
+      const deployed = Date.parse(end.at);
+      if (!Number.isFinite(deployed)) { missing.history++; continue; }
+      if (deployed < from || deployed >= until) continue;
+      const line = journal.lines.findLast(l => l.id === end.id && l.kind === "deploy");
+      const candidates = linked.filter(r => r.runId === end.run);
+      const r = candidates[0];
+      if (!line?.target || !line.commit || candidates.length !== 1 || !r || r.tampered || !r.endedAt ||
+          r.attested !== 1 || r.sigChecked !== 1 || line.data.verified !== true || !(Date.parse(r.endedAt) <= deployed)) { missing.links++; continue; }
+      const piece = facts.pieces.find(p => p.org === org && p.repo === repo && p.teams.length === 1 && p.teams[0] === team &&
+        p.tries.some(t => t.source_id === r.sourceId && t.run_id === r.runId));
+      if (!piece || piece.distrusted) { missing.links++; continue; }
+      const risk = riskOf(db, r.sourceId, r.runId, null, actor)?.tier;
+      if (!risk) { missing.risk++; continue; }
+      const matches = incidents.filter(i => i.target === line.target && i.environment === end.environment && i.release === line.commit);
+      const sameBuild = journal.lines.filter(l => l.kind === "deploy" && l.data.end !== "started" && l.data.rehearsal !== true &&
+        l.target === line.target && l.environment === end.environment && l.commit === line.commit);
+      const cutoff = deployed < split ? split : until;
+      const failure = matches.length === 1 && matches[0]!.team === team && sameBuild.length === 1 &&
+        Date.parse(matches[0]!.opened) >= deployed && Date.parse(matches[0]!.opened) < cutoff ? matches[0] : undefined;
+      // Later events are not evidence for either earlier window. A shared build
+      // or another team's incident cannot be attributed to this deployment.
+      const ambiguous = matches.length > 0 && !failure || end.acts.some(at => !Number.isFinite(Date.parse(at)) || Date.parse(at) >= cutoff);
+      const failed = ambiguous || end.status === "replaced" ? null :
+        !!failure || end.status !== "live" || line.data.end !== "accepted";
+      const pr = piece.pr;
+      const rework = pr?.state === "merged" && r.prUrl === pr.url && pr.checked_at &&
+        Date.parse(pr.checked_at) >= deployed && Date.parse(pr.checked_at) < cutoff ? pr.fixed : null;
+      const row = { id: end.id, team, repo, risk, started: r.startedAt ? Date.parse(r.startedAt) : null,
+        deployed, failed, rework, incident_at: failure ? Date.parse(failure.opened) : null,
+        verified_recovery: failure?.recovered_at ? Date.parse(failure.recovered_at) : null };
+      let group = groups.find(g => g.repo === repo && g.target === line.target && g.environment === end.environment && g.risk === risk);
+      if (!group) {
+        group = { repo, target: line.target, environment: end.environment, risk, rows: [] };
+        groups.push(group);
+      }
+      group.rows.push(row);
+    }
+  }
+  const comparisons = groups.flatMap(({ repo, target, environment, risk, rows }) => {
+    const result = compareDelivery(team, { team, repo, risk, from, split, until }, rows);
+    if (!result) { missing.history++; return []; }
+    return [{ target, environment, ...result }];
+  });
+  const partial = incomplete || Object.values(missing).some(n => n > 0);
+  return { team, org, from, split, until, missing, partial,
+    comparisons: comparisons.map(c => partial ? { ...c, delta: null } : c) };
 }
 
 /** How many runs of the caller's organisations were removed, within the period when one is given. */

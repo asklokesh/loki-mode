@@ -11,13 +11,15 @@
 import { inOwnFolder } from "../runner/providers.ts";
 import { instructionProblem } from "../util/redact.ts";
 import { mintRunToken } from "../../../packages/control-plane/src/db/tenancy.ts";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { request as postLocal } from "node:http";
+import { agentSeated } from "../util/agent_identity.ts";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { pidGone, processStartTime } from "../util/run_pid.ts";
 import { rawHostId, takeLockFile } from "../util/outbox.ts";
-import { join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { atomicWriteText } from "../util/atomic.ts";
 import { envCredential, ghHost, GITHUB, hostUrl, pageRe, tokenVars } from "../util/code_host.ts";
 import { HANDED_FD_ENV, hubHeaders, namedHub, splitForHandOver } from "../util/credential_env.ts";
@@ -635,7 +637,7 @@ export interface ControlInject {
   owner?: string;
   loginAnswer?: () => { loggedIn: string; method?: string; expiresAt?: string }; // tests: stands in for the provider command line's own sign-in answer
 }
-type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number; held_reason?: string | null; provider_reconciliation?: boolean; not_before?: string | null; ending?: string | null };
+type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number; held_reason?: string | null; provider_reconciliation?: boolean; provider_review?: boolean; not_before?: string | null; ending?: string | null };
 
 export type LookSaid = { answer: string | null; why: string | null; usd: number | null };
 /** The one read-only reader of a look, for the Hub (routes/looks.ts) and for a runner: it leads its own process group, so ending the group ends it. */
@@ -711,8 +713,9 @@ const QUEUE_WORK_FLAGS = ["--no-pr", "--max-total-cost", "--once", "--any-repo"]
 
 /** The Control Plane to use, or the reason there is none. LOKI_CONTROL_URL is the operator's choice, else the shared Hub this computer is connected to; else the running instance this install
  *  recorded (never started or replaced from here). The queue answers only on a server started with LOKI_QUEUE=control. */
-export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch): Promise<Cp | string> {
+export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch, pinned?: string): Promise<Cp | string> {
   let url: string | null = namedHub(env);
+  if (pinned && url !== pinned) return "the configured Hub differs from the approved Hub";
   if (!url) {
     if (env.LOKI_CONTROL === "0") return "LOKI_CONTROL=0 and no LOKI_CONTROL_URL is set";
     try {
@@ -724,7 +727,7 @@ export async function controlPlane(env: NodeJS.ProcessEnv, fetchImpl: typeof fet
   const base = url;
   const headers = (json: boolean): Record<string, string> => ({ ...hubHeaders(env, base), ...(json ? { "content-type": "application/json" } : {}) });
   const call: Cp["call"] = async (method, path, body) => {
-    const r = await fetchImpl(`${base}${path}`, { method, headers: headers(body !== undefined), ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(10_000) });
+    const r = await fetchImpl(`${base}${path}`, { method, ...(pinned ? { redirect: "error" as const } : {}), headers: headers(body !== undefined), ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(10_000) });
     let b: Record<string, unknown> = {};
     try { b = (await r.json()) as Record<string, unknown>; } catch { /* a non-JSON answer reads as an empty body */ }
     return { status: r.status, body: b };
@@ -907,7 +910,8 @@ async function controlList(cp: Cp, d: QueueDeps, json: boolean, repo: string | n
   d.out(`${"ID".padEnd(w)}  ${"AGE".padEnd(aw)}  ${"STATUS".padEnd(sw)}  ITEM\n`);
   for (const r of rows) d.out(`${r.id.padEnd(w)}  ${r.age.padEnd(aw)}  ${r.status.padEnd(sw)}  ${r.item}\n`);
   for (const it of items) {
-    if (it.ending === "held" && it.held_reason) d.out(`${it.ref}: held: ${it.held_reason}  (loki queue unhold ${it.id}${it.provider_reconciliation ? " --reconcile" : ""})\n`);
+    if (it.provider_review && it.state === "leased") d.out(`${it.ref}: lease expired, review the provider receipt (loki queue unhold ${it.id} --reconcile)\n`);
+    else if (it.ending === "held" && it.held_reason) d.out(`${it.ref}: held: ${it.held_reason}  (loki queue unhold ${it.id}${it.provider_reconciliation ? " --reconcile" : ""})\n`);
     else if (it.ending === "not_now" && it.not_before) d.out(`${it.ref}: not now; back about ${it.not_before}\n`);
   }
   const running = rows.filter((r) => r.status === "running").length;
@@ -923,7 +927,7 @@ async function controlUnhold(cp: Cp, rest: readonly string[], d: QueueDeps): Pro
   if (reconcile) {
     const shown = await cp.call("GET", `/v1/queue/items/${encodeURIComponent(id)}`).catch(() => null);
     const item = shown?.body.item as CpItem | undefined;
-    if (shown?.status !== 200 || item?.id !== id || item.provider_reconciliation !== true || item.ending !== "held") {
+    if (shown?.status !== 200 || item?.id !== id || item.provider_reconciliation !== true || (item.ending !== "held" && item.provider_review !== true)) {
       d.err("The Hub did not confirm a held provider operation. No reconciliation requested.\n");
       return 1;
     }
@@ -935,8 +939,12 @@ async function controlUnhold(cp: Cp, rest: readonly string[], d: QueueDeps): Pro
     return 1;
   }
   if (r.status !== 200) { d.err(`loki queue unhold: the Control Plane answered ${r.status === 0 ? "nothing" : `HTTP ${r.status}`}${typeof r.body.error === "string" ? `: ${r.body.error}` : ""}\n`); return 1; }
-  const it = r.body.item as { ref?: string } | undefined;
-  if (reconcile && (r.body.item as { state?: string })?.state !== "done") {
+  const it = r.body.item as { id?: string; ref?: string; state?: string; result?: { outcome?: string } } | undefined;
+  if (reconcile && it?.id === id && it.state === "cancelled" && it.result?.outcome === "permanently_voided") {
+    d.out(`${it.ref ?? id}: provider confirmed permanent void. No settlement. Operation reserved. Do not retry.\n`);
+    return 3;
+  }
+  if (reconcile && (it?.id !== id || it.state !== "done")) {
     d.err("The Hub did not confirm a settled provider receipt. Check the held item.\n");
     return 1;
   }
@@ -1269,7 +1277,7 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
       }
       // This runner has no provider connector. A mismatched Hub must never
       // turn a single-use operation into an ordinary retriable build.
-      if (item.request?.provider_operation_id !== undefined) {
+      if (item.provider_reconciliation || item.request?.provider_operation_id !== undefined || item.request?.provider_payment !== undefined) {
         dropCheckoutLock(d.lokiDir, lockId);
         d.err(`loki queue ${name}: ${item.id} requires provider reconciliation. No work started.\n`);
         last = 1;
@@ -1735,9 +1743,107 @@ export function itemLeaseSec(raw: string | undefined, warn: (s: string) => void)
 const backoffMs = (pollMs: number, n: number): number => Math.min(60_000, pollMs * 2 ** Math.min(n, 10));
 export const itemPollMs = (raw: string | undefined): number => { const n = Number(raw); return Number.isFinite(n) && n >= 0.05 && n <= 3600 ? Math.round(n * 1000) : 5000; };
 
+type PaymentOrder = { account: string; item: string; repo: string; operation: string; amount_minor: number; currency: string };
+type PaymentApproval = PaymentOrder & { hub: string; public_key: string; socket: string; expires_at: string };
+
+// Local operator input only. Neither the queue nor the checkout chooses an adapter
+// or supplies provider credentials. The adapter independently authorizes each order.
+function paymentApproval(file: string, env: NodeJS.ProcessEnv, now: number): PaymentApproval | null {
+  if (agentSeated(env) || !process.getuid || !constants.O_NOFOLLOW || !isAbsolute(file)) return null;
+  const uid = process.getuid();
+  const privateParent = (path: string) => {
+    const dir = lstatSync(dirname(path));
+    return dir.isDirectory() && dir.uid === uid && !(dir.mode & 0o077);
+  };
+  if (!privateParent(file)) return null;
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.uid !== uid || (stat.mode & 0o077) || stat.size > 4096) return null;
+    const a = JSON.parse(readFileSync(fd, "utf8")) as PaymentApproval;
+    if (!a || Object.keys(a).length !== 10 || typeof a.hub !== "string" || a.hub !== env.LOKI_CONTROL_URL ||
+        typeof a.public_key !== "string" || !/^[a-f0-9]{64}$/.test(a.public_key) ||
+        typeof a.account !== "string" || !/^[A-Za-z0-9_-]{1,96}$/.test(a.account) ||
+        typeof a.item !== "string" || !/^q-[a-f0-9-]{36}$/.test(a.item) ||
+        typeof a.repo !== "string" || !/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(a.repo) ||
+        typeof a.operation !== "string" || !/^[a-z0-9][a-z0-9_-]{0,95}$/.test(a.operation) ||
+        !Number.isSafeInteger(a.amount_minor) || a.amount_minor <= 0 || typeof a.currency !== "string" || !/^[A-Z]{3}$/.test(a.currency) ||
+        typeof a.expires_at !== "string" || !(Date.parse(a.expires_at) > now) || new Date(a.expires_at).toISOString() !== a.expires_at ||
+        typeof a.socket !== "string" || !isAbsolute(a.socket) || !privateParent(a.socket)) return null;
+    const hub = new URL(a.hub), socket = lstatSync(a.socket);
+    if (hub.origin !== a.hub || !(hub.protocol === "https:" || (hub.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(hub.hostname))) ||
+        !socket.isSocket() || socket.uid !== uid || (socket.mode & 0o077)) return null;
+    return a;
+  } finally { closeSync(fd); }
+}
+
+function submitPayment(socketPath: string, order: PaymentOrder, stop?: AbortSignal): Promise<boolean> {
+  const payload = JSON.stringify(order);
+  const timeout = AbortSignal.timeout(10_000);
+  return new Promise((done) => {
+    const req = postLocal({ socketPath, method: "POST", path: "/v1/payments", agent: false,
+      signal: stop ? AbortSignal.any([timeout, stop]) : timeout,
+      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload), "Idempotency-Key": order.operation } },
+    (res) => { done(res.statusCode === 202); res.destroy(); });
+    req.once("error", () => done(false));
+    req.end(payload);
+  });
+}
+
+// Never enters the ordinary runner's retry, fallback or checkout recovery paths.
+async function workPayment(rest: readonly string[], d: QueueDeps, ci: ControlInject, env: NodeJS.ProcessEnv): Promise<number> {
+  const file = rest[2];
+  if (rest.length !== 3 || rest[0] !== "--once" || rest[1] !== "--payment" || !file) {
+    d.err("usage: LOKI_QUEUE=control loki queue work --once --payment /absolute/approval.json\n");
+    return 2;
+  }
+  const readApproval = () => {
+    try { return paymentApproval(file, env, d.now().getTime()); } catch { return null; }
+  };
+  const a = readApproval();
+  if (!a || ci.stop?.aborted) { d.err("Payment requires a valid private approval, matching LOKI_CONTROL_URL and private local adapter. No work started.\n"); return 1; }
+  const { account, item, repo, operation, amount_minor, currency } = a;
+  const pin = createHash("sha256").update(JSON.stringify([account, a.public_key])).digest("hex");
+  const approved = () => !ci.stop?.aborted && JSON.stringify(readApproval()) === JSON.stringify(a);
+  const matches = (q: CpItem | undefined) => {
+    const amount = q?.request?.provider_payment as Partial<PaymentOrder> | undefined;
+    return q?.id === item && q.kind === "start" && q.repo === repo && q.provider_reconciliation === true &&
+      q.request?.provider_operation_id === operation && q.request.settlement_pin === pin &&
+      amount?.amount_minor === amount_minor && amount.currency === currency;
+  };
+  try {
+    const cp = await controlPlane(env, ci.fetchImpl ?? fetch, a.hub);
+    if (typeof cp === "string" || !approved()) { d.err("Payment Hub unavailable or approval changed. No lease requested.\n"); return 1; }
+    const pick = await cp.call("POST", "/v1/queue/lease", {
+      owner: "payment-worker", kinds: ["payment"], can: ["provider_operation", "provider_payment_v1"], repo, lease_seconds: 60,
+      payment: { item, operation, amount_minor, currency, pin },
+    });
+    const q = pick.body.item as CpItem | undefined, token = pick.body.lease_token;
+    if (pick.status !== 200 || !matches(q) || q?.state !== "leased" || q.attempts !== 0 || pick.body.lease_epoch !== 1 ||
+        typeof token !== "string" || !token || !approved()) {
+      d.err(`No eligible payment lease confirmed for ${item}. Check its queue status. No adapter call.\n`);
+      return 1;
+    }
+    const hold = await cp.call("POST", `/v1/queue/items/${item}/release`, leased(token, 1, { payment_pin: pin }));
+    const review = hold.body.item as CpItem | undefined;
+    if (hold.status !== 200 || hold.body.dispatch_reserved !== true || !matches(review) || review?.state !== "queued" ||
+        review.attempts !== 1 || !review.provider_review || !approved()) {
+      d.err(`Could not confirm payment reservation for ${item}. Check its queue status. No adapter call.\n`);
+      return 1;
+    }
+    if (await submitPayment(a.socket, { account, item, repo, operation, amount_minor, currency }, ci.stop)) {
+      d.out(`${item} submitted to the adapter. Held for signed settlement. Do not resubmit.\n`);
+      return 0;
+    }
+  } catch { /* An interrupted response is never permission to replay. */ }
+  d.err(`${item} submission unconfirmed. Check the queue and independent provider evidence. Do not resubmit.\n`);
+  return 1;
+}
+
 /** The control-mode `loki queue`, or null to fall through to the file queue (the Control Plane queue did not answer; the reason is printed). */
 async function controlQueue(sub: string | undefined, rest: readonly string[], d: QueueDeps, ci: ControlInject): Promise<number | null> {
   const env = ci.env ?? process.env;
+  if (sub === "work" && rest.includes("--payment")) return workPayment(rest, d, ci, env);
   const cp = await controlPlane(env, ci.fetchImpl ?? fetch);
   if (typeof cp === "string") {
     if (sub === "work") { d.err(`loki queue work: LOKI_QUEUE=control but ${cp}; no worker started\n`); return 1; }

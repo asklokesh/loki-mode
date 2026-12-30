@@ -775,7 +775,7 @@ export function pickImage(headDir: string, changed: readonly string[], env: Node
   // The tests decide: a pull request with one Python test and ten web files needs Python. With no test file, the owner of most changed files does.
   const tests = changed.filter((f) => isTestFile(f) && existsSync(join(headDir, f))), testKind = (f: string): VprKind | null => (f.endsWith(".py") ? "python" : /\.[cm]?[jt]sx?$/.test(f) ? "node" : f.endsWith(".go") ? "go" : null);
   // An independent check runs in the language of its own runner and in the version the base commit states, whatever the pull request adds.
-  const named = (issue?.checks ?? []).map((c) => { const r = reportedCheck(c); return "reason" in r ? null : r.runner === "pytest" ? "python" as const : "node" as const; }).find((k) => k !== null);
+  const named = (issue?.checks ?? []).map((c) => { const r = issueRunner(c); return "reason" in r ? null : r.runner === "pytest" ? "python" as const : "node" as const; }).find((k) => k !== null);
   if (named) votes.set(named, changed.length + 1);
   for (const f of tests.length ? tests : changed) { const k = (tests.length ? testKind(f) : null) ?? ownerKind(headDir, f); if (k) votes.set(k, (votes.get(k) ?? 0) + 1); }
   const kind = votes.size ? (["node", "python", "go"] as const).reduce((a, k) => ((votes.get(k) ?? 0) > (votes.get(a) ?? 0) ? k : a), "node" as VprKind) : ownerKind(headDir, "x");
@@ -1133,6 +1133,22 @@ export const runnerCapabilities = REPORT_RUNNERS.map(({ runner, flags }) => ({
   setup: runner === "pytest" ? "For pytest, declare third-party test dependencies in base requirements or pyproject.toml"
     : runner === "bun" ? "Use bun test with a base Bun lockfile and test dependencies" : `Declare ${runner} in the base package.json and lockfile`,
 }));
+
+/** A recognized word in a path, filter or argument does not identify
+ * the process that wrote the report. Keep the ordinary package launchers
+ * and a single change of directory, but never guess from a shell pipeline. */
+function issueRunner(check: string) {
+  const trimmed = check.trim();
+  const command = trimmed.replace(/^cd\s+(?:"[^"]+"|'[^']+'|[^\s;&|]+)\s*&&\s*/, "")
+    .replace(/^(?:cross-env\s+)?(?:[A-Za-z_]\w*=[^\s;&|<>$()`#\\]+\s+)+/, "")
+    .replace(/^(?:(?:npx|bunx)\s+(?:--no-install\s+|--no\s+)?|(?:(?:pnpm|yarn)\s+(?:exec\s+)?|npm\s+exec\s+(?:--\s+)?)|(?:\.\/)?node_modules\/\.bin\/)/, "");
+  const reported = reportedCheck(command);
+  if ("reason" in reported) return reported;
+  const runner = REPORT_RUNNERS.find(r => r.runner === reported.runner);
+  if (!runner || !new RegExp(`^(?:${runner.find.source})(?=\\s|$)`).test(command) || /[;&|`\r\n]|\$\(/.test(command))
+    return { reason: "Use one supported runner invocation, with an optional repository subdirectory. A runner name in an argument or a compound command is not proof" };
+  return { ...reported, cmd: trimmed.slice(0, trimmed.length - command.length) + reported.cmd };
+}
 
 /** Only a single runner invocation can be asked for a report through npm test. */
 function suiteReport(cmd: string, script: string): string | undefined {
@@ -1985,12 +2001,13 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     const gone = referencedFiles(c, co.baseDir).filter((p) => !existsSync(join(co.headDir, p)) && mine.some((f) => f === p || f.startsWith(`${p}/`)));
     if (gone.length > 0) return np(`test removed by the PR: ${gone.join(", ")}`);
   }
-  const reported = new Map<string, { cmd: string; run: string }>(), booted = new Set<string>();
+  const reported = new Map<string, { cmd: string; run: string; setup: string }>(), booted = new Set<string>();
   for (const c of res.checks) {
-    const rc = reportedCheck(c);
+    const rc = issueRunner(c);
     if ("reason" in rc) return np(`${rc.reason}. Setup: ${runnerCapabilities.map(r => r.setup).join("; ")}`);
     if (rc.boot) booted.add(c);
-    reported.set(c, { cmd: rc.cmd, run: rc.boot ? rc.boot(rc.cmd) : rc.cmd });
+    const setup = runnerCapabilities.find(r => r.runner === rc.runner)!.setup;
+    reported.set(c, { cmd: rc.cmd, run: rc.boot ? rc.boot(rc.cmd) : rc.cmd, setup });
   }
   if (guardedNames.length > 0) return ownTestsPath(`no independent check: the pull request changes files that decide how the tests run, so a passing check is not proof and a person must accept them: ${few(guardedNames)}`);
   // Different hands: what the pull request can reach that would decide its own check. A symlink it adds or changes can stand in for any test file, so it leaves no independent check.
@@ -2026,7 +2043,12 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       if (w.ok || (whole.status === "COMPLETED" && whole.exit_code === 0 && reportShowsPass(whole.report))) return ownTestsPath(`no independent check: the linked issue's check passes only with ${[...(tests.length ? [`test-side files the pull request adds or changes (${few(tests)})`] : []), ...(depFiles.length ? [`package manifests or dependencies it changes (${few(depFiles)})`] : []), ...(old.length ? [`the older files of a branch that is behind its base commit (${few(old)}; update the branch)`] : [])].join(" and ")}, so ${tests.length + depFiles.length > 0 ? "it is the pull request's own proof" : "it does not hold with the base commit's files"}: ${c}`, true);
       return withError({ ...np(w.reason), blocked: w.blocked }, whole);
     }
-    if (!o.ok) return withError({ ...np(o.reason), blocked: o.blocked }, head);
+    if (!o.ok) {
+      const missingReport = !o.blocked && base.status === "COMPLETED" && head.status === "COMPLETED" &&
+        base.exit_code !== 0 && head.exit_code === 0 && (!base.report || !head.report);
+      const reason = missingReport ? `${o.reason}. Setup: ${reported.get(c)!.setup}. Confirm the runner and dependencies on base before retrying.` : o.reason;
+      return withError({ ...np(reason), blocked: o.blocked }, head);
+    }
     if (lh.rec?.reason) return np(`${lh.rec.reason}, so a passing check is not proof: ${c}`);
     const names = reportedFiles(head.report), ran = kept.filter((f) => reportNamesFile(names, f));
     if (ran.length > 0) return ownTestsPath(`no independent check: the linked issue's check ran tests in files the pull request adds or changes (${few(ran)}): ${c}`, true);
@@ -2172,8 +2194,9 @@ function runnerLabels(v: string): string[] | null {
   const l = v.split(",").map((x) => x.trim());
   return l.length <= 10 && l.every((x) => /^[A-Za-z0-9][\w.-]{0,99}$/.test(x)) ? l : null;
 }
-/** Only PR events use the reusable workflow, whose legacy queue job answers neutral. */
+/** New callers route PR events to the reusable workflow and check groups in their own read-only job. */
 export function initWorkflow(version: string, o: { host?: string; runsOn?: string; requireVerified?: boolean; previewPolicy?: boolean; attest?: boolean } = {}): string {
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("initWorkflow: an exact Loki version is required");
   if (o.attest === true) return attestedWorkflow(version, BUN_VERSION, o.requireVerified === true);
   const host = o.host === undefined ? GITHUB : cleanHost(o.host);
   if (host === null) throw new Error("initWorkflow: not a host name");
@@ -2229,6 +2252,7 @@ defaults:
 env:
   LOKI_CONTROL: '0'
   LOKI_TELEMETRY_DISABLED: 'true'
+  LOKI_VPR_QUEUE_HOST: '${host}'
 jobs:
   verify:
     if: github.event_name == 'pull_request'
@@ -2763,6 +2787,10 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
   const { env, out, err } = deps;
   const reject = (why: string) => (err(`loki verify-pr merge-group: ${why}\n`), 1);
   try {
+    // The standalone file is generated for one server. Do not silently
+    // fall back to github.com or accept a different server's event.
+    if (env.LOKI_VPR_QUEUE_HOST !== undefined && (env.LOKI_VPR_QUEUE_HOST !== host ||
+        env.GITHUB_SERVER_URL !== `https://${host}`)) return reject("the configured queue host does not match the workflow server");
     const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"));
     const repo = env.GITHUB_REPOSITORY, g = event.merge_group;
     if (env.GITHUB_EVENT_NAME !== "merge_group" || event.action !== "checks_requested" || !repo || event.repository?.full_name !== repo ||
@@ -2802,10 +2830,18 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
     });
     // No member may supply another's independent check. Use the full diff, never one PR's file list.
     const logins = group.flatMap(m => m.change.logins);
+    // A check written after any member began could have seen the change
+    // it is now asked to prove on the combined revision.
+    let firstCommitAt = group[0]!.change.firstCommitAt;
+    if (group.length > 1) {
+      const first = Math.min(...group.map(m => Date.parse(m.change.firstCommitAt)));
+      if (!Number.isFinite(first)) return reject("the first commit of every member could not be confirmed");
+      firstCommitAt = new Date(first).toISOString();
+    }
     out(`${JSON.stringify({ repo, head, base, members: [...members].reverse() })}\n`);
     for (const { ref, d, meta, change, live } of group) {
       if (!live()) return reject("member moved");
-      d.prMeta = () => ({ ...meta, headSha: head, mergeBase: base, files: undefined, change: { ...change, logins } });
+      d.prMeta = () => ({ ...meta, headSha: head, mergeBase: base, files: undefined, change: { ...change, logins, firstCommitAt } });
       d.current = () => live() && current() ? { head, target: base } : null;
       const result = await judge(ref, d);
       out(`#${ref.number} on ${head}: ${result.verdict}\n`);

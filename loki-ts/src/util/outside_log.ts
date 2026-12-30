@@ -8,7 +8,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync } from "
 import { dirname, join } from "node:path";
 import { redactSecrets } from "./redact.ts";
 import { repoRuns } from "./repo_record.ts";
-import { outsideRoot, type NetworkSummary, type SeatEmit, type SessionEnd, type SessionSeat } from "./safe_types.ts";
+import { outsideRoot, proxyAuthority, type NetworkSummary, type SeatEmit, type SessionEnd, type SessionSeat } from "./safe_types.ts";
 
 export interface OutsideLine { v: 1; n: number; ts: string; run: string; session: string; agent: string; kind: "request" | "command" | "denied"; source: "proxy" | "session" | "guard"; host?: string; port?: number; method?: string; allowed?: boolean; bytes?: number; tool?: string; what?: string; /** a command: how long the session waited on it */ seconds?: number; why?: string; prev: string }
 const ZERO = "0".repeat(64);
@@ -79,6 +79,16 @@ export function recordSession(seat: SessionSeat, end: SessionEnd, emit: SeatEmit
     ...end.denied.map((d) => ({ ...base, ts: new Date().toISOString(), kind: "denied" as const, source: "guard" as const, what: cut(d.what, 200), why: cut(d.why, 200) })),
   ];
   const at = appendOutside(seat.repoDir, seat.runId, add), sum = networkSummary(add.map((a, i) => ({ v: 1, n: i, prev: "", ...a })));
+  // The opt-in audit projection is independent of the top-host summary. Never copy
+  // paths, method, credentials, command text, byte counts or the proxy explanation.
+  if (seat.box === "container" && process.env.LOKI_AUDIT_OUTBOUND === "1") {
+    for (const request of end.requests) {
+      emit("network.decided", {
+        decision: request.allowed ? "allow" : "deny",
+        authority: proxyAuthority(request.host, request.port),
+      });
+    }
+  }
   emit("network.summary", { session_id: seat.sessionId, agent_id: seat.agentId, reached: sum.reached, refused: sum.refused, commands: sum.commands, denied: sum.denied, log_n: at.n, log_sha256: at.head, source: seat.box === "container" ? "proxy" : "none" });
 }
 

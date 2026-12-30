@@ -868,10 +868,15 @@ function targetErrors(t, at) {
       const identifier = v => isText(v) && /^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(v);
       if (t.provider !== 'rehearsal' || !Array.isArray(t.environments) || t.environments.includes('production'))
         errors.push(key + ' requires a local preview or staging rehearsal');
-      if (!isMap(d) || Object.keys(d).length !== 4 || !identifier(d.table) || !identifier(d.column) ||
+      if (!isMap(d) || Object.keys(d).some(k => !['schema', 'partitions', 'table', 'column', 'compatible_schemas'].includes(k)) ||
+          !identifier(d.table) || !identifier(d.column) ||
           /^(sqlite_|loki_queue_)/i.test(d.table) || !isText(d.schema) || !isTextList(d.partitions) ||
           !d.partitions.length || new Set(d.partitions).size !== d.partitions.length)
         errors.push(key + ' requires schema, unique partitions and the previous reader table and column');
+      else if (d.compatible_schemas !== undefined && (!isTextList(d.compatible_schemas) || d.compatible_schemas.length > 32 ||
+          d.compatible_schemas.some(v => v.trim() !== v || v.toLowerCase() === d.schema.trim().toLowerCase()) ||
+          new Set(d.compatible_schemas).size !== d.compatible_schemas.length))
+        errors.push(key + '.compatible_schemas must list up to 32 distinct compatible schemas excluding the retiring schema');
     }
     textMapErrors(db, ['provider', 'project', 'database', 'role'], [], at + '.database').forEach(function (e) { errors.push(e); });
   }

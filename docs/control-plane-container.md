@@ -161,7 +161,81 @@ For lease and completion requests, the client can set `operation_id` to a fresh 
 
 ## Inspect outbound decisions
 
-Run `loki audit export --outbound --org acme --db /data/hub.db` with the actual local SQLite path. The JSON lines report gives the scope and retention limits followed by reported `network.decided` events. A destination is an HTTP or HTTPS origin when available. Paths, query parameters and credentials are omitted. Missing or expired observations leave gaps. Use your network controls for traffic enforcement.
+Set `LOKI_AUDIT_OUTBOUND=1` on the outer worker to include reported container proxy decisions in the run log at session end. This is off by default. The existing Hub ingest and configured audit sinks can receive these records. A missing target stays unknown. A denial can also mean a connection failed. Traffic outside the proxy is not observed.
+
+Run `loki audit export --outbound --org acme --db /data/hub.db` with the actual local SQLite path. The JSON lines report gives the scope and retention limits followed by reported `network.decided` events. A destination is a host and port or an HTTP or HTTPS origin when available. Paths, query parameters and credentials are omitted. Missing or expired observations leave gaps. Use your network controls for traffic enforcement.
+
+### Compare reported destinations with network logs
+
+Use a local read-only SQLite store and an independent log for the same organization and closed time window. Set `LOKI_AUDIT_OUTBOUND=1` on the container worker before measuring. Supply an approved list separately.
+
+```sh
+loki audit export --outbound --org acme --db /data/hub.db --since 2026-12-01 --until 2026-12-02 --network-log /data/network.json --allowlist /data/allowlist.json
+```
+
+Both operator files must be absolute paths to regular single-link UTF-8 JSON files, at most 8 MiB each. Use normalized ISO UTC instants with milliseconds. The window includes since and excludes until. Use exactly the shown fields.
+
+```json
+{"org":"acme","since":"2026-12-01T00:00:00.000Z","until":"2026-12-02T00:00:00.000Z","records":[{"source":"s","run":"order","ts":"2026-12-01T09:05:00.000Z","authority":"api.example.test:443","decision":"allow"},{"source":"s","run":"order","ts":"2026-12-01T09:06:00.000Z","authority":"blocked.example.test:8443","decision":"deny"}]}
+```
+
+```json
+{"org":"acme","since":"2026-12-01T00:00:00.000Z","until":"2026-12-02T00:00:00.000Z","authorities":["api.example.test:443"]}
+```
+
+Normalize the external log independently. Retain exact source and run IDs, canonical lowercase host:port and allow/deny. No wildcard or IPv6 matching. Use separate windows when policy changes. The worker must report network.decided events, e.g. LOKI_AUDIT_OUTBOUND=1 for the container proxy. Counts are per retained source/run, authority and decision. The worker may timestamp at session end. Session boundaries, clock skew and unavailable run history can create gaps. A proxy denial can mean a connection failed. The report excludes unscoped destinations and raw request fields.
+
+Exit 0 means the observed counts agree and neither side reports an allowed destination outside the list. Exit 1 covers differences, missing observations, untrusted or out-of-scope runs, unknown records, open windows, retention risk or an unavailable comparison. Exit 2 means invalid arguments. The summary counts discrepant run and authority pairs, one-sided pairs, unlisted allows and coverage gaps. Reports stop at 50,000 overlapping runs, inspected events or input entries per collection. Narrow the window if necessary.
+
+Matching counts cannot establish that the logs captured every request. Keep enforcing the allowlist on the network and investigate unmatched or missing observations before claiming coverage.
+
+## Preview team retention
+
+Team settings can estimate how many runs and logs would expire under a proposed retention period. A preview never deletes data. The Hub needs a current inventory of holds before it can distinguish protected work from work eligible for expiry.
+
+Set `LOKI_CONTROL_EVIDENCE_HOLDS` to an absolute path on the Hub. Mount a private regular file owned by the Hub account, mode 0600, with one link and a maximum size of 1 MiB. The operator supplies this inventory. The Hub does not check it against an external records system.
+
+Replace the example timestamps with a current UTC interval of at most 24 hours. Include every repository and every retained run in the team, including active runs. Refresh the file whenever a sequence number, hold or assignment changes.
+
+```json
+{
+  "version": 1,
+  "teams": [
+    {
+      "org": "acme",
+      "team": "red",
+      "repos": ["acme/api"],
+      "complete": true,
+      "as_of": "2026-12-30T00:00:00.000Z",
+      "expires_at": "2026-12-30T06:00:00.000Z",
+      "runs": [
+        {"source_id":"s","run_id":"r1","repo":"acme/api","last_seq":24,"held":true},
+        {"source_id":"s","run_id":"r2","repo":"acme/api","last_seq":31,"held":false}
+      ]
+    }
+  ]
+}
+```
+
+`GET /v1/teams/pools?preview=1` reports counts and dates. Only `matched` confirms the inventory covers the current scope. Treat `missing`, `unverified` and `scope_unavailable` as unknown. Check timestamps, duplicates, run identifiers and the latest sequence numbers before relying on an estimate.
+
+### Apply a reviewed team budget and retention period
+
+Use an organization administrator account. In Settings, select a single team, review the budget and expiry counts, then enter the team name to confirm. Applying the proposal **permanently removes eligible local runs and logs**. Back up the Hub before applying. A budget edit alone does not remove records.
+
+API clients must review the exact `preview_sha256` returned for the selected team, budget and duration. For example, request `GET /v1/teams/pools?preview=1&team=red&usd=5&days=30`. A null digest means the proposal cannot be applied. The corresponding request body for `PUT /v1/teams/pools` is
+
+```json
+{"team":"red","owner":"admin@acme.example","usd":5,"days":30,"apply_retention":true,"preview_sha256":"REVIEWED_DIGEST"}
+```
+
+This applies once. The Hub checks scope, budget, holds and the reviewed digest again. Refresh the inventory and preview after any change. Team retention and organization-wide run or event schedules are mutually exclusive. Enrolled repositories remain protected against ordinary manual prune and log removal. Reassignment requires reconciliation. The operator remains responsible for inventory completeness.
+
+## Compare team delivery
+
+Select one team in Montrics to compare the selected period through the current time with the preceding period of equal length. The Hub matches signed GitHub deployment records to verified runs by repository, target, environment and risk. It uses current team assignments. Changes to team membership can affect comparisons of earlier work.
+
+Check sample counts alongside delivery time, failures, payment recovery and rework. Missing evidence or an unmatched period can leave the change blank. A blank value does not mean zero failures. Recovery covers associated payment incidents with signed recovery evidence in the same period.
 
 ## Configuration
 

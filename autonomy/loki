@@ -23,7 +23,7 @@ set -euo pipefail
 
 # Direct invocation of the older launcher must also fail closed on a mixed tour or plan.
 if [[ "${BASH_SOURCE[0]}" = "$0" && ( "${1:-}" = tour || "${1:-}" = deploy ) ]]; then
-    if [[ "$1" = deploy && "${2:-}" = expectations ]]; then exec "$(dirname "${BASH_SOURCE[0]}")/../bin/loki" "$@"; fi
+    if [[ "$1" = deploy && ( "${2:-}" = expectations || "${2:-}" = payments ) ]]; then exec "$(dirname "${BASH_SOURCE[0]}")/../bin/loki" "$@"; fi
     for _arg in "${@:2}"; do
         case "$1:$_arg" in
             deploy:--) if [ "${2:-}" = secrets ] && [ "${3:-}" = run ]; then break; fi ;;
@@ -4218,13 +4218,20 @@ cmd_config_set() {
         config_dir="$LOKI_DIR/config"
     fi
 
-    # Ensure config directory exists
-    mkdir -p "$config_dir"
+    # At HOME the legacy global config is a file. Project settings must
+    # never occupy that path, even if the shell reached HOME through a link.
+    if ! $use_global && { [[ "$LOKI_DIR" -ef "$HOME/.loki" ]] || { [[ "$LOKI_DIR" == ".loki" ]] && [[ . -ef "$HOME" ]]; }; }; then
+        printf '%s\n' "Run loki config set from a project folder. For personal settings use loki config set --global <key> <value>." >&2
+        return 1
+    fi
     local config_store="$config_dir/settings.json"
-
-    # Initialize if not exists
-    if [ ! -f "$config_store" ]; then
-        echo '{}' > "$config_store"
+    if [[ -L "$config_dir" || ( -e "$config_dir" && ! -d "$config_dir" ) ]] || ! mkdir -p "$config_dir"; then
+        printf 'Cannot use %s as a settings directory. Check the path and permissions.\n' "$config_dir" >&2
+        return 1
+    fi
+    if [[ -L "$config_store" || ( -e "$config_store" && ! -f "$config_store" ) ]]; then
+        printf 'Settings must be a regular file at %s.\n' "$config_store" >&2
+        return 1
     fi
 
     # Validate known keys and values
@@ -4294,15 +4301,20 @@ cmd_config_set() {
     esac
 
     # Update JSON config via python (use inline env vars to avoid leaking into environment)
-    LOKI_CFG_FILE="$config_store" LOKI_CFG_KEY="$key" LOKI_CFG_VALUE="$value" \
+    if ! LOKI_CFG_FILE="$config_store" LOKI_CFG_KEY="$key" LOKI_CFG_VALUE="$value" \
     _loki_py << 'SET_CONFIG'
-import json, os
+import json, os, tempfile
 cfg_file = os.environ["LOKI_CFG_FILE"]
 key = os.environ["LOKI_CFG_KEY"]
 value = os.environ["LOKI_CFG_VALUE"]
 
-with open(cfg_file) as f:
-    config = json.load(f)
+try:
+    with open(cfg_file) as f:
+        config = json.load(f)
+except FileNotFoundError:
+    config = {}
+if not isinstance(config, dict):
+    raise SystemExit("Settings must be a JSON object.")
 
 # Handle dotted keys (model.planning -> {"model": {"planning": value}})
 parts = key.split(".")
@@ -4327,9 +4339,20 @@ def coerce_type(v):
 
 current[parts[-1]] = coerce_type(value)
 
-with open(cfg_file, "w") as f:
-    json.dump(config, f, indent=2)
+# Keep the previous settings intact if serialization or the write fails.
+tmp = tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(cfg_file), delete=False)
+try:
+    with tmp:
+        json.dump(config, tmp, indent=2, allow_nan=False)
+    os.replace(tmp.name, cfg_file)
+finally:
+    if os.path.exists(tmp.name):
+        os.unlink(tmp.name)
 SET_CONFIG
+    then
+        printf 'Could not save settings to %s. Check the JSON and permissions.\n' "$config_store" >&2
+        return 1
+    fi
 
     echo -e "${GREEN}Set $key = $value${NC}"
 

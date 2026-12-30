@@ -129,7 +129,7 @@ export interface DatabaseProvider {
    * must re-read under the queue writer lock and honor the veto through commit. */
   drain?: {
     read(p: DatabasePlace, id: string): Promise<DrainEvidence | null>;
-    retire(p: DatabasePlace, id: string, sql: string, accept: (fresh: DrainEvidence) => boolean): Promise<boolean>;
+    retire(p: DatabasePlace, id: string, sql: string, accept: (fresh: DrainEvidence) => boolean, after?: { data: string; catalog: string }): Promise<boolean>;
     reverse(p: DatabasePlace, id: string, sql: string, before: DrainEvidence, after: { data: string; catalog: string }): Promise<boolean>;
   };
   name: string;
@@ -320,9 +320,15 @@ function drainEvidence(db: Sqlite, p: DatabasePlace): DrainEvidence | null {
   if (missing.size !== d.partitions.length || rows.length !== missing.size ||
       rows.some(r => !missing.delete(r.partition) || r.schema_version !== d.schema || r.sealed !== 1 ||
         !Number.isSafeInteger(r.generation) || r.generation < 0)) return null;
-  // No time or status predicate. A future delivery and an expired lease both count.
-  if (db.query(`SELECT 1 FROM loki_queue_jobs j WHERE typeof(j.schema_version) <> 'text' OR trim(j.schema_version) = ''
-      OR j.schema_version = ? OR NOT EXISTS (SELECT 1 FROM loki_queue_partitions p WHERE p.partition = j.partition) LIMIT 1`).get(d.schema)) return null;
+  // Only an explicitly approved compatible schema can remain. A new label
+  // alone does not establish compatibility. Delayed and leased jobs count.
+  const compatible = d.compatible_schemas ?? [];
+  if (!Array.isArray(compatible) || compatible.length > 32 || new Set(compatible).size !== compatible.length ||
+      compatible.some(x => typeof x !== "string" || !x || x !== x.trim() || x.toLowerCase() === d.schema.trim().toLowerCase())) return null;
+  const allowed = compatible.length ? `j.schema_version COLLATE BINARY IN (${compatible.map(() => "?").join(",")})` : "0";
+  if (db.query(`SELECT 1 FROM loki_queue_jobs j WHERE typeof(j.schema_version) <> 'text' OR NOT (${allowed})
+      OR typeof(j.partition) <> 'text' OR NOT EXISTS (SELECT 1 FROM loki_queue_partitions p
+        WHERE p.partition COLLATE BINARY = j.partition) LIMIT 1`).get(...compatible)) return null;
   // Qualify the column so SQLite cannot interpret a missing double-quoted name as a string literal.
   const values = db.query(`SELECT prior."${d.column}" FROM "${d.table}" AS prior`).all();
   if (!values.length) return null;
@@ -336,6 +342,10 @@ export function retirementMatches(p: DatabasePlace, sql: string): boolean {
   const drop = /^\s*ALTER\s+TABLE\s+(\w+)\s+DROP\s+COLUMN\s+(\w+)\s*;?\s*$/i.exec(sql);
   return !!d && !!drop && drop[1] === d.table && drop[2] === d.column;
 }
+
+/** Apply the same transaction restrictions before dropping a column as on rollback. */
+export const reversibleInDrain = (sql: string): boolean => !!sql.trim() &&
+  !/\b(?:commit|rollback|begin|end|savepoint|release|attach|detach|pragma|vacuum)\b/i.test(sql);
 
 /** Pin the live file across the copy, the final write and reversal. Copies
  * deliberately have different identities and compare only their contents. */
@@ -371,16 +381,19 @@ const rehearsalDrain: NonNullable<DatabaseProvider["drain"]> = {
       })();
     } finally { db.close(); }
   },
-  retire: async (p, id, sql, accept) => lockedDrain(p, id, (db, identity) => {
+  retire: async (p, id, sql, accept, after) => lockedDrain(p, id, (db, identity) => {
     if (!retirementMatches(p, sql)) return false;
     const fresh = drainEvidence(db, p);
     if (!fresh || !accept({ ...fresh, file: identity }) || drainFile(p, id).identity !== identity) return false;
+    if (!after || !p.targetCurrent?.()) return false;
     db.run(sql);
-    return true;
+    // Mismatches abort this same SQLite transaction. Do not discover that
+    // the post-state differs only when someone asks to reverse the drop.
+    return digest(sqliteFacts(db)) === after.data && sqliteCatalog(db) === after.catalog && p.targetCurrent() === true;
   }),
   reverse: async (p, id, sql, before, after) => lockedDrain(p, id, (db, identity) => {
     if (identity !== before.file || !p.targetCurrent?.() || digest(sqliteFacts(db)) !== after.data ||
-        sqliteCatalog(db) !== after.catalog || /\b(?:commit|rollback|begin|end|savepoint|release|attach|detach|pragma|vacuum)\b/i.test(sql))
+        sqliteCatalog(db) !== after.catalog || !reversibleInDrain(sql))
       return false;
     db.run(sql);
     const restored = drainEvidence(db, p);

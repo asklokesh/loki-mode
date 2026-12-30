@@ -1,15 +1,33 @@
 // A team's shared monthly budget: one pool, one owner. New file: no route owns a team's shared budget. db/caps.ts holds work to it.
 import type { Database } from "bun:sqlite";
+import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
+import { privateReport } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { repeatedName } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import type { Context } from "hono";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
-import { previewTeam, teamSpent } from "../../db/caps.ts";
+import { previewTeam, teamProposal, teamSpent } from "../../db/caps.ts";
+import { retireTeam } from "../../db/prune.ts";
 import { meterPeriod } from "../../db/usage.ts";
 import { actorLabel } from "../actor.ts";
-import { audit } from "../audit.ts";
-import { currentActor } from "../auth.ts";
+import { audit, recordAction } from "../audit.ts";
+import { browserEnded, currentActor } from "../auth.ts";
+import { tokenScopesNow, viewNow } from "../../db/tenancy.ts";
 import type { RouteCtx } from "./index.ts";
 
 const dollars = (micros: number): number => Math.round(micros / 10_000) / 100;
+
+// Only the Hub operator can choose the private input. A request supplies no
+// hold facts or file names. Re-read each time so replacing the file takes effect.
+function evidenceInventory(): unknown {
+  const file = process.env.LOKI_CONTROL_EVIDENCE_HOLDS;
+  if (!file) return undefined;
+  try {
+    if (!isAbsolute(file) || realpathSync(file) !== file) return null;
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(privateReport(file, 1 << 20));
+    return repeatedName(text) === null ? JSON.parse(text) : null;
+  } catch { return null; }
+}
 
 export function mount(ctx: RouteCtx): void {
   const { app, db } = ctx;
@@ -62,7 +80,8 @@ export function mount(ctx: RouteCtx): void {
     if (!org || !team || !/^\d+(\.\d{1,6})?$/.test(usd ?? "") || amount <= 0 || amount > 1e9 ||
         !/^\d+$/.test(days ?? "") || age < 1 || age > 36500)
       return c.json({ error: "Invalid team, monthly budget or retention days" }, 400);
-    const preview = sqlite.transaction(() => previewTeam(db, org, team, amount, age))();
+    const inventory = evidenceInventory();
+    const preview = sqlite.transaction(() => previewTeam(db, org, team, amount, age, new Date(), inventory))();
     return preview ? c.json({ preview }) : c.json({ error: "Unknown team" }, 404);
   });
   app.put("/v1/teams/pools", async (c) => {
@@ -76,7 +95,7 @@ export function mount(ctx: RouteCtx): void {
         if (v && typeof v === "object" && !Array.isArray(v)) b = v as Record<string, unknown>;
       } catch { b = null; }
     }
-    if (!b) return bad(c, "A JSON object is required.");
+    if (!b || Array.isArray(b)) return bad(c, "A JSON object is required.");
     const org = orgOfCaller(sqlite), team = typeof b["team"] === "string" ? b["team"].trim() : "", usd = b["usd"], who = typeof b["owner"] === "string" ? b["owner"].trim().toLowerCase() : "";
     const found = teamOf(sqlite, org, team);
     if (!found) return bad(c, "There is no such team.", "not_found", 404);
@@ -84,10 +103,56 @@ export function mount(ctx: RouteCtx): void {
     const owner = sqlite.query("select u.id as id from memberships m join users u on u.id = m.user_id where m.org_id = ? and (lower(u.id) = ? or lower(u.email) = ?) order by case when lower(u.id) = ? then 0 else 1 end limit 1").get(org, who, who, who) as { id: string } | null;
     if (!owner) return bad(c, "The owner must be a member of your organisation.", "not_member");
     const micros = Math.round(usd * 1e6);
-    written("team.pool_set", team, org, { usd, owner: owner.id }, () => {
+    if (micros < 1) return bad(c, "The budget must be at least one micro-dollar.");
+    const setPool = () => {
       sqlite.query("insert into team_pools (org_id, team, usd, owner, by, at) values (?, ?, ?, ?, ?, ?) on conflict(org_id, team) do update set usd = excluded.usd, owner = excluded.owner, by = excluded.by, at = excluded.at")
         .run(org, team, micros, owner.id, actorLabel(), new Date().toISOString());
-    });
+    };
+    // The existing cap-only request cannot activate retention. The explicit
+    // action requires another current, complete reading under the write lock.
+    if ("days" in b || "preview_sha256" in b || "apply_retention" in b) {
+      const actor = currentActor(), days = b.days, pin = b.preview_sha256;
+      if (!ctx.tenancy || !actor || actor.kind === "service" ||
+          (actor.kind !== "owner" && (!actor.scopes.includes("org:admin") || actor.repos !== null)))
+        return bad(c, "Organisation administrator required", "admin_required", 403);
+      if (b.apply_retention !== true || typeof days !== "number" || !Number.isInteger(days) || days < 1 || days > 36500 ||
+          typeof pin !== "string" || !/^[a-f0-9]{64}$/.test(pin) || usd !== micros / 1e6 ||
+          Object.keys(b).some(k => !["team", "owner", "usd", "days", "preview_sha256", "apply_retention"].includes(k)))
+        return bad(c, "Supply the exact reviewed team budget, days and preview digest.");
+      try {
+        const applied = sqlite.transaction(() => {
+          const now = new Date();
+          if (orgOfCaller(sqlite) !== org || browserEnded(db, actor)) return null;
+          if (actor.kind !== "owner") {
+            const view = viewNow(db, actor.tokenId, now);
+            if (!view || view.orgs[0] !== org || view.repos !== null ||
+                !tokenScopesNow(db, actor.tokenId, now)?.includes("org:admin") ||
+                !sqlite.query("select 1 from api_tokens where id = ? and user_id = ? and org_id = ?").get(actor.tokenId, actor.userId, org))
+              return null;
+          }
+          const inventory = evidenceInventory();
+          const proposal = teamProposal(db, org, team, usd, days, now, inventory);
+          if (!proposal?.retirement || proposal.preview.preview_sha256 !== pin ||
+              !sqlite.query("select 1 from memberships where org_id = ? and user_id = ?").get(org, owner.id)) return null;
+          const counts = retireTeam(sqlite, proposal.retirement);
+          if (!("hold_expires_at" in proposal.preview) || Date.parse(String(proposal.preview.hold_expires_at)) <= Date.now() ||
+              JSON.stringify(evidenceInventory()) !== JSON.stringify(inventory)) throw new Error("Evidence changed");
+          setPool();
+          for (const repo of proposal.preview.repos) {
+            if (!sqlite.query("select 1 from actions where org_id = ? and kind = 'retention.team_repo' and lower(target) = ?").get(org, repo.toLowerCase()))
+              recordAction(sqlite, { kind: "retention.team_repo", target: repo, org, result: "ok", detail: JSON.stringify({ team }) });
+          }
+          recordAction(sqlite, { kind: "retention.team_applied", target: team, org, result: "ok",
+            detail: JSON.stringify({ days, usd, owner: owner.id, preview_sha256: pin, counts }) });
+          return counts;
+        }).immediate();
+        if (!applied) return c.json({ error: "Team policy or evidence changed. Preview the current scope again.", code: "preview_changed" }, 409);
+        return c.json({ ...answer(sqlite), applied, say: "The reviewed team budget and retention action were applied." });
+      } catch {
+        return c.json({ error: "The team policy could not be applied safely. Check for shared evidence and review the preview.", code: "retention_held" }, 409);
+      }
+    }
+    written("team.pool_set", team, org, { usd, owner: owner.id }, setPool);
     return c.json({ ...answer(sqlite), say: `The team ${found.name} shares $${(micros / 1e6).toFixed(2)} a month, owned by ${owner.id}.` });
   });
 

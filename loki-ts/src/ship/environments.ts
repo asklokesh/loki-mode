@@ -334,6 +334,8 @@ export interface Place {
   expectedBuild?: Place["phaseBuild"];
   /** The approved run and its trace follow the host merge even if a new run checks the same files. */
   deliveryBuild?: NonNullable<Place["phaseBuild"]> & ReturnType<typeof actOf>;
+  /** A guarded program revalidates all service decisions at the write boundary. */
+  serviceGate?: () => boolean;
   rehearsalParent?: () => boolean; pendingPreview?: string; merged?: { release_sha256: string; artifact_sha256: string; commit: string; pr_head: string; receipt_sha256: string; run: string }; repoDir: string; recordDir: string; policy: ProductionPolicy; lines: ReadLine[]; env: NodeJS.ProcessEnv; now: () => Date; tell: (line: string) => void /* what is happening now, for a person who waits */; act?: Partial<ActIds> & { trace_id?: string | null } /* what the move belongs to, when the caller knows: a change across repositories names its goal */ }
 export function placeOf(repoDir: string, env: NodeJS.ProcessEnv = process.env, now: () => Date = () => new Date()): Place {
   const recordDir = shipRecordDir(repoDir, env);
@@ -474,7 +476,7 @@ export function atSetup(lines: readonly ReadLine[], target: TargetSpec, there: S
   const move = lines.findLast((l) => l.trusted && l.id === there.deploy && l.target === target.name && l.environment === there.environment && isMove(l));
   return move?.data["target_sha256"] === yesTo(target).setup;
 }
-/** A torn row can hide a later owner. Only a local rehearsal uses this stricter read.
+/** A torn row can hide a later owner. Use the stricter read when dispatch depends on signed ownership.
  * Older unsigned observations do not move a build or authorize a deployment. */
 export function moveJournal(dir: string, target: string, rehearsal: boolean): ReadLine[] | null {
   if (!rehearsal) return readShip(dir);
@@ -892,15 +894,17 @@ export function targetMonitor(p: Place, t: TargetSpec, environment: Environment)
       !atSetup(p.lines, t, installed) || !liveUrl(t, environment, installed.url)) return null;
   const site = { target: t.name, environment, setup: yesTo(t).setup, deploy: installed.deploy,
     commit: installed.commit, not_before: installed.at, ...(installed.provider_id ? { provider_id: installed.provider_id } : {}) };
-  const request = journeyRequest(p.repoDir, site, monitor.max_age_s, p.env);
+  const request = journeyRequest(p.repoDir, site, monitor.max_age_s, p.env, p.recordDir);
   if (!request) return null;
   const current = () => {
     const journal = readShipJournal(p.recordDir);
     const spec = productionPolicy(p.repoDir).targets.find(x => x.name === t.name);
     if (!journal.complete || !spec || yesTo(spec).setup !== site.setup) return false;
     const now = standing(linesFor(journal.lines, spec), t.name, environment);
-    return now?.deploy === installed.deploy && now.commit === installed.commit && now.state === "live" && now.healthy &&
-      journeyRequest(p.repoDir, site, monitor.max_age_s, p.env)?.boundary_sha256 === request.boundary_sha256;
+    return now?.deploy === installed.deploy && now.provider_id === installed.provider_id && now.at === installed.at &&
+      now.commit === installed.commit && now.state === "live" && now.healthy && !now.rehearsal &&
+      atSetup(journal.lines, spec, now) && !!liveUrl(spec, environment, now.url) &&
+      journeyRequest(p.repoDir, site, monitor.max_age_s, p.env, p.recordDir)?.boundary_sha256 === request.boundary_sha256;
   };
   return current() ? { request, public_key: monitor.public_key, current } : null;
 }
@@ -997,7 +1001,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   // written before anything changes, and again once the data did: a move that is cut off leaves a line that says so, never a gap
   const begun = (): void => void appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null, data: { ...act, ...identity, ...(a.by ? { asked_by: a.by } : {}), end: "started", pid: process.pid, now: { commit: a.commit, state: "unknown", healthy: false, url: null }, verified: receipt !== null, rehearsal: provider.rehearsal, provider: provider.name, data: step ? kept(step) : null } });
   const overtaken = withGate(`${shipFile(p.recordDir)}.gate`, () => { // read again: preparing can take minutes
-    const latest = moveJournal(p.recordDir, a.target, target.provider === "rehearsal" || signedPipeline);
+    const latest = moveJournal(p.recordDir, a.target, target.provider === "rehearsal" || signedPipeline || !!target.approvers || !!target.change_windows);
     if (!latest || p.rehearsalParent?.() === false) return REHEARSAL_CHANGED;
     const other = running(latest, a.target, a.environment, a.program_move);
     if (other) return busyReason(other);
@@ -1029,14 +1033,16 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   } else if (!step || step.applied) {
     p.tell(`${provider.name}: putting ${a.commit.slice(0, 12)} in ${a.environment}`);
     const owns = () => reserved(p, target, a.environment, id, a.commit, "deploy");
-    let observationChanged = false, deliveryStopped = false;
+    let observationChanged = false, deliveryStopped = false, serviceStopped = false;
     const dispatch = (): string | null => {
       try {
         const unchanged = () => {
-          const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal");
+          const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal" || !!target.approvers || !!target.change_windows);
           return latest && !changedSince(asked, latest.filter(l => l.id !== id), target.name);
         };
         if (!unchanged()) return "The deployment policy or approval changed before dispatch.";
+        if (a.program_move && target.provider !== "rehearsal" && p.serviceGate?.() === false)
+          return "The program's deployment approval or change window changed before dispatch.";
         if (!imageCurrent()) return "The signed image changed before dispatch.";
         const refusal = policyRefusal(p.repoDir, a, p.env);
         if (refusal) return refusal;
@@ -1057,6 +1063,8 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       // Programs recheck their own parent and phase admission, including this pending step.
       deliveryStopped = !a.program_move && (a.deliveryOn?.(id) === false || !proofCurrent(id));
       if (deliveryStopped) return false;
+      serviceStopped = !!a.program_move && p.serviceGate?.() === false;
+      if (serviceStopped) return false;
       observationChanged = p.rehearsalAdmission?.() === false;
       if (observationChanged) return false;
       blocked = dispatch();
@@ -1069,19 +1077,21 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     // Retire only our reservation, with the original owner and pointer still intact.
     const phaseStopped = observationChanged && p.phaseBuild && target.phase_effects && a.program_move && p.rehearsalParent &&
       was?.healthy && was.state === "live";
-    const reason = deliveryStopped || blocked ? "delivery stopped before activation" : "application observation changed before activation";
+    const reason = serviceStopped ? "program service approval or window changed before activation" :
+      deliveryStopped || blocked ? "delivery stopped before activation" : "application observation changed before activation";
     if (blocked) deployed = { ok: false, ref: null, url: null, note: blocked };
     const canWithdraw = blocked && provider.rehearsal && !a.program_move;
-    if (!step && (canWithdraw || ((deliveryStopped || phaseStopped) && refusedBeforeWrite(provider, deployed))) &&
+    if (!step && (canWithdraw || ((deliveryStopped || phaseStopped || serviceStopped) && refusedBeforeWrite(provider, deployed))) &&
         withGate(`${shipFile(p.recordDir)}.gate`, () => {
           if (blocked) {
-            const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal");
+            const latest = moveJournal(p.recordDir, target.name, target.provider === "rehearsal" || !!target.approvers || !!target.change_windows);
             if (!latest?.some(l => l.id === id && l.trusted && l.data["end"] === "started" && l.data["pid"] === process.pid)) return false;
           } else if (!owns() || !rehearsalMatches(p, a, was)) return false;
           appendShip(p.recordDir, { id, kind: "deploy", at: stamp(p.now()), target: target.name, environment: a.environment, commit: a.commit, by: got.yes?.by ?? null,
             data: { ...act, rehearsal: true, provider: "rehearsal", end: "withdrawn", retained: was?.deploy ?? null, reason } });
           return true;
         })) return refusedMove([blocked ?? (deliveryStopped ? "Delivery stopped before the local write. The installed build did not change." :
+          serviceStopped ? "A service approval or window changed before activation. Review the program." :
           "The application observation changed before the local write. The previous deployment still owns this service.")]);
     say.push(deployed.note);
     if (deployed.ok) {
