@@ -18,6 +18,9 @@ const holds = (repoDir: string, change: string, build: string): boolean | null =
   return status === 0 ? true : status === 1 ? false : null;
 };
 const liveBuild = (l: ReadLine): string | null => {
+  // Historical attribution has no proof the controller ran this revision at
+  // the time of the operator report.
+  if (l.data.provider === "gitops") return null;
   const n = nowOf(l);
   return isMove(l) && (l.data["end"] === "accepted" || l.data["end"] === "rolled back") && n?.state === "live" && n.healthy === true && sha(n.commit) ? n.commit : null;
 };
@@ -28,7 +31,13 @@ const deployed = (l: ReadLine, commit: string): boolean => l.kind === "deploy" &
 function buildBefore(lines: readonly ReadLine[], target: string | null, commit: string): string | null | undefined {
   const first = lines.findIndex((l) => l.target === target && deployed(l, commit));
   if (first < 0) return undefined;
-  return lines.slice(0, first).filter((l) => l.target === target).map(liveBuild).findLast((c) => !!c && c !== commit) ?? null;
+  const prior = lines.slice(0, first).findLast(l => {
+    if (l.target !== target) return false;
+    if (l.data.provider === "gitops") return nowOf(l)?.state === "live";
+    const build = liveBuild(l);
+    return !!build && build !== commit;
+  });
+  return prior ? liveBuild(prior) : null;
 }
 
 const changeOf = (o: Pick<RunOutcome, "merge_sha" | "final_head" | "delivered_head">): string | null => o.merge_sha ?? o.final_head ?? o.delivered_head;
@@ -40,10 +49,12 @@ export function firstCarried(repoDir: string, shas: readonly string[], build: st
 /** An interrupted, failed or still-held rollback is not a completed outcome. A later acceptance names exactly which rollback finished. */
 function completed(lines: readonly ReadLine[], l: ReadLine, i: number): ReadLine | null {
   if (l.kind === "incident") return l;
+  if (l.data.provider === "gitops") return null;
   const rollback = (r: ReadLine) => (r.kind === "rollback" || r.kind === "deploy") && r.target === l.target;
   if (rollback(l) && l.data["end"] === "rolled back" && (l.data["rolled_back"] as { ok?: boolean } | null)?.ok === true) return l;
   if (l.kind !== "accept" || l.data["end"] !== "accepted") return null;
-  return lines.slice(0, i).findLast((r) => rollback(r) && r.id === l.data["accepts"] && r.data["end"] === "held" && (r.data["rolled_back"] as { to?: string } | null)?.to === l.commit) ?? null;
+  return lines.slice(0, i).findLast((r) => rollback(r) && r.data.provider !== "gitops" && r.id === l.data["accepts"] &&
+    r.data["end"] === "held" && (r.data["rolled_back"] as { to?: string } | null)?.to === l.commit) ?? null;
 }
 
 /** Link a subsequent revert or overlapping edit only when it was observed in a later healthy build on this same target. */
@@ -73,8 +84,11 @@ export function afterDeployOf(repoDir: string, recordDir: string, o: Pick<RunOut
         matches.filter(x => x.id === source.data.deploy && x.environment === source.environment).length !== 1)) return [];
     const target = source.target ?? (new Set(matches.map((m) => m.target)).size === 1 ? matches[0]!.target : null);
     const deploy = target ? matches.findLast((x) => x.target === target && (source.kind === "incident" ? source.data.deploy === x.id : !source.data["rolled_back_deploy"] || source.data["rolled_back_deploy"] === x.id)) : null;
+    if (deploy?.data.provider === "gitops") return [];
+    const prior = source.kind === "incident" && deploy ? liveBefore(earlier, target!, "production", deploy.id) : null;
     const before = source.kind === "incident" && deploy
-      ? liveBefore(earlier, target!, "production", deploy.id)?.commit : buildBefore(earlier, target, build);
+      ? (prior && !earlier.some(row => row.id === prior.deploy && row.data.provider === "gitops") ? prior.commit : null)
+      : buildBefore(earlier, target, build);
     if (!firstCarried(repoDir, [change], build, before)) return [];
     const event: AfterDeployEvent = { kind: source.kind === "incident" ? "incident" : "rollback", at: l.at, id: l.id, environment: l.environment, target,
       commit: build, change_commit: change, deploy_id: deploy?.id ?? null, link: typeof source.data["link"] === "string" ? source.data["link"] : null };
@@ -140,7 +154,8 @@ export function causeOf(repoDir: string, recordDir: string, records: readonly De
     const evidence = ["The sender names this exact deployment.", ...(went >= 0 ? [`It went live ${span(went)} before the first signal.`] : [])];
     const cause: Cause = { build, live_at, target, deploy_id: move.id, environment: "production", named_by: "deployment", changes: [], evidence, say: `${CANNOT} the build that was live is not in this copy of the repository.` };
     if (safeGitSpawn(repoDir, ["cat-file", "-e", `${build}^{commit}`]).status !== 0) return cause;
-    const before = target ? liveBefore(lines, target, "production", move.id)?.commit : null;
+    const prior = target ? liveBefore(lines, target, "production", move.id) : null;
+    const before = prior && !lines.some(row => row.id === prior.deploy && row.data.provider === "gitops") ? prior.commit : null;
     const matched = records.filter((r) => !!target && r.targets.includes(target) && r.merge_commit && firstCarried(repoDir, [r.merge_commit], build, before));
     cause.changes = matched
       .sort((a, b) => (a.merged_at ?? "").localeCompare(b.merged_at ?? "") || a.change.localeCompare(b.change))
@@ -266,6 +281,7 @@ export function paymentIncidents(recordDir: string, repoKey: string, scope?: Pay
         if (!installed || installed.deploy !== deployment || installed.rehearsal || installed.state !== "live" ||
             !installed.healthy || !installed.commit || (i === 0 && installed.commit !== row.release)) return false;
         const move = preceding.findLast(l => l.id === deployment && l.target === target && l.environment === row.environment && isMove(l));
+        if (move?.data.provider === "gitops") return false;
         const setup = move?.data.target_sha256;
         const ids: unknown = watches[i];
         if (!digest(setup) || !Array.isArray(ids) || !ids.length || ids.length > 1024) return false;

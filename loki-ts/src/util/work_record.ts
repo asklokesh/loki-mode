@@ -220,7 +220,15 @@ export function loadWorkRecord(dir: string, ref: WorkRef, now: Date = new Date()
     return folder ? [{ folder, run_id: s.run_id, checkout: s.path, branch: s.branch, started_at: s.started_at, ended_at: end?.ended_at ?? null }] : [];
   }), readOutcomes(dir)) };
   const mine = new Set([w.pr?.head, w.outcome?.delivered_head, w.outcome?.merge_sha].filter(Boolean));
-  const environments = standings(readShip(dir)).map((s) => ({ ...s, of_this_work: mine.has(s.commit) }));
+  const lines = readShip(dir);
+  const environments = standings(lines).map(s => {
+    // No checkout or current target policy is bound to a stored Work record.
+    const gitops = s.state === "live" && lines.some(l => l.trusted && l.target === s.target &&
+      l.environment === s.environment && l.data.provider === "gitops" &&
+      (l.id === s.deploy || (l.kind === "accept" && l.data.accepts === s.deploy)));
+    return gitops ? { ...s, state: "unknown" as const, healthy: false, verified: false, url: null, commit: null, of_this_work: false }
+      : { ...s, of_this_work: mine.has(s.commit) };
+  });
   const tests = testHistoryOf(blindDirOf(dir), w.attempts.map((a) => a.run_id));
   return { ...w, ...(tests.length > 0 ? { tests } : {}), claim: issue ? leaseClaim(dir, issue, now) : null, ...(environments.length ? { environments } : {}) };
 }

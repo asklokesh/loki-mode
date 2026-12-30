@@ -301,7 +301,7 @@ decision_fixtures = {
 }
 single_fixture = dict(rc=0,fail_count=0,interrupted=False,schema="loki.fixture.single-rehearsal/1",scope="offline_fixture",
     item_id="q-2f784087-8636-413e-a320-faad942ca063",request_ref="req-b24e4666-6cbc-44cb-b351-43031e9f8d84",
-    repo="acme/api",program=hashlib.sha256(b"Restore successful order dispatch.").hexdigest()[:16],base="1"*40,head="2"*40,
+    repo="acme/api",host="github.enterprise.test:8443",program=hashlib.sha256(b"Restore successful order dispatch.").hexdigest()[:16],base="1"*40,head="2"*40,
     stages=[dict(environment=e,move=f"ship-20261230T135000Z-{i:06x}",head="2"*40,archive_sha256="3"*64)
             for i,e in enumerate(("preview","staging"),1)],recovery="operator_correction",history_reopened=True,scope_withdrawn=True,
     **dict(zip(("assignment_sha256","expectation_sha256","terminal_result_sha256","protected_sha256","installation_sha256",
@@ -319,7 +319,7 @@ register_cases = {
     "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held"],
     "SCHEMA_RETIREMENT": ["sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"],
     "ROLLOUT_OWNERSHIP": ["t6", "t8", "replica_scale", "sidecar_no_patch"],
-    "GITOPS_MOVE": ["operator_confirmation", "late_authority", "unknown_push"],
+    "GITOPS_MOVE": ["operator_confirmation", "late_authority", "unknown_push", "controller_observation"],
     "GITOPS_RETRY": ["lost_reply", "branch_change", "reauthorized", "same_destination"],
     "HOSTED_PAYMENTS": ["p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"],
     "FEEDBACK": ["redacted_example", "approved_followup", "duplicate_redacted", "rejected_no_run", "approved_incident"],
@@ -2837,8 +2837,11 @@ def retained_portfolio(db):
             dict(boundary_sha256=started["boundary_sha256"]),dict(credit_sha256=started["credit_sha256"]),raw)
     retained_single = portable_single(single_fixture)
     assert retained_single["paths"]["single_rehearsal"]["evidence"] == "fixture_reported"
+    assert retained_single["paths"]["single_rehearsal"]["endpoint_evidence"] == "fixture_reported"
+    assert retained_single["paths"]["single_rehearsal"]["host"] == "github.enterprise.test:8443"
     assert retained_single["readiness"] == assessment["readiness"]
     assert portable_single(dict(single_fixture,missed_sha256="f"*64)) is None
+    assert portable_single(dict(single_fixture,host="github.enterprise.test:9443")) is None
     assert portable_single(None) is None
     assert portable(evidence={}) is None
     assert portable(source=dict(link, receiver=dict(receiver, repository_id=101))) is None

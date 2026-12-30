@@ -54,7 +54,9 @@ function sessionRow(p: Piece, t: Try, result: string, when: string | null): Row 
 }
 function deployRow(d: Deploy, f: Facts): Row {
   const p = pieceAt(f, d.piece_id);
-  return { kind: "deploy", id: d.id, piece_id: d.piece_id, title: p?.title ?? `Deploy to ${d.env ?? "an environment"}`, org: d.org, repo: d.repo, result: d.status === "taken_back" ? "taken back" : d.status === "held" ? "held for a yes" : d.status, tries: 0, n: null, usd: null, priced: true, at: d.at, source_id: d.run?.source_id ?? null, run_id: d.run?.run_id ?? null, trace_id: d.trace_id ?? null, pr_url: null, ms: null };
+  const result = d.status === "unconfirmed" ? "GitOps serving outcome unconfirmed" :
+    d.status === "taken_back" ? "taken back" : d.status === "held" ? "held for a yes" : d.status;
+  return { kind: "deploy", id: d.id, piece_id: d.piece_id, title: p?.title ?? `Deploy to ${d.env ?? "an environment"}`, org: d.org, repo: d.repo, result, tries: 0, n: null, usd: null, priced: true, at: d.at, source_id: d.run?.source_id ?? null, run_id: d.run?.run_id ?? null, trace_id: d.trace_id ?? null, pr_url: null, ms: null };
 }
 
 /** What the outside says of a change, for judging what Loki said of it: metrics/scorecard.ts outsideOf, read from the Hub's facts. "right": it stood as delivered

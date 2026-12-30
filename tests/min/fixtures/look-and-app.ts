@@ -2,7 +2,7 @@
 // Hermetic: a throwaway HOME, a throwaway database and repository, a stand-in `loki` that prints a plan. Prints "PASS <leg>" or "FAIL <leg>: <why>".
 // Usage: HOME=<tmp>/home bun look-and-app.ts <repo root> <tmp dir>
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const [ROOT, T] = process.argv.slice(2) as [string, string];
@@ -24,7 +24,7 @@ const leg = async (name: string, f: () => void | Promise<void>): Promise<void> =
 const bin = join(T, "loki-stand-in");
 mkdirSync(T, { recursive: true });
 writeFileSync(join(T, "plan.json"), "{}");
-writeFileSync(bin, `#!/usr/bin/env bash\necho "$*" >> "${T}/asked"; case "$2" in plan) cat "${T}/plan.json"; [ -f "${T}/next.json" ] && mv "${T}/next.json" "${T}/plan.json"; exit 0;; to) echo "Put build abc1234 in $3."; bun "${T}/moved.ts" "$3" "$7" "$9" ;; program) bun "${T}/program.ts" "$@" ;; rollback) echo "Rollback of staging: the repository was asked"; echo "  merge the change there"; bun "${T}/held.ts"; exit 1 ;; esac\n`);
+writeFileSync(bin, `#!/usr/bin/env bash\necho "$*" >> "${T}/asked"; case "$2" in plan) cat "${T}/plan.json"; [ -f "${T}/next.json" ] && mv "${T}/next.json" "${T}/plan.json"; exit 0;; to) echo "Put build abc1234 in $3."; bun "${T}/moved.ts" "$3" "$7" "$9" ;; program) bun "${T}/program.ts" "$@" ;; rollback) echo "Rollback of staging: the repository was asked"; echo "  merge the change there"; bun "${T}/held.ts" "$@"; exit 1 ;; esac\n`);
 // The real command ends by naming its signed record. Exercise missing, unrelated and unsigned records too.
 writeFileSync(join(T, "moved.ts"), `const { appendShip, shipFile } = await import(${JSON.stringify(join(ROOT, "loki-ts/src/ship/ledger.ts"))}), { recordDir, repoId } = await import(${JSON.stringify(join(ROOT, "loki-ts/src/util/repo_record.ts"))});
 const fs = await import("node:fs"), dir = recordDir(repoId(process.cwd()).key), [environment, commit, who] = process.argv.slice(2);
@@ -233,23 +233,93 @@ await leg("even an unchanged plan cannot move the wrong build or a production bu
   }
 });
 await leg("a move that waits for a person to look is no refusal: the page gets a yes that says what waits, and only a line of this move says so", async () => {
-  const ledger = join(ROOT, "loki-ts/src/ship/ledger.ts"), rec = join(ROOT, "loki-ts/src/util/repo_record.ts"), who = "owner";
-  const held = (unseen: boolean): void => writeFileSync(join(T, "held.ts"), `const { appendShip } = await import(${JSON.stringify(ledger)}), { recordDir, repoId } = await import(${JSON.stringify(rec)});
-const dir = recordDir(repoId(process.cwd()).key);
-(await import("node:fs")).mkdirSync(dir, { recursive: true });
-const id = "ship-back-" + Date.now(), statement = "deploys/" + id + ".json";
-appendShip(dir, { id, kind: "rollback", at: new Date().toISOString(), target: "web", environment: "staging", commit: "abc1234", by: ${JSON.stringify(who)}, data: { statement, end: "held", rolled_back: { ok: false, unseen: ${unseen} } } });
-console.log("  statement: " + dir + "/" + statement);\n`);
-  const take = async (): Promise<[number, unknown, unknown]> => { const r = await at("/v1/ship/rollback", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ repo: repositories(repo, null)[0]!.key, target: "web", environment: "staging", reason: "the app is slow" }) }), j = (await r.json()) as Record<string, unknown>; return [r.status, j["waits"] ?? false, j["say"] ?? j["error"]]; };
-  held(true); eq(await take(), [200, true, "Rollback of staging: the repository was asked. Merge the change there."], "waits for a merge");
-  held(false); eq((await take()).slice(0, 2), [409, false], "one that did not work is still refused");
+  const ledger = join(ROOT, "loki-ts/src/ship/ledger.ts");
+  const { appendShip, gitopsSource, shipFile } = await import(ledger);
+  const { yesTo } = await import(join(ROOT, "loki-ts/src/ship/environments.ts"));
+  const { productionPolicy } = await import(join(ROOT, "loki-ts/src/ship/targets.ts"));
+  const { recordDir } = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
+  const repoKey = repositories(repo, null)[0]!.key, root = recordDir(repoKey), journal = shipFile(root);
+  const before = readFileSync(journal);
+  const expected_deploy = "ship-20261222T100000Z-aaaabc", from = "a".repeat(40), to = "b".repeat(40);
+  const reason = "the app is slow", configuration_commit = "c".repeat(40);
+  const policy = join(repo, ".loki", "policies.json"), policyBefore = existsSync(policy) ? readFileSync(policy) : null;
+  const config = { name: "web", provider: "gitops", environments: ["staging"],
+    gitops: { repo: join(T, "unused-config.git"), path: "web", image: "registry.example.test/web:{commit}", port: 80 } };
+  const source = gitopsSource(repo);
+  if (!source) throw new Error("The fixture checkout cannot be pinned.");
+  let pins = { provider: "gitops", rehearsal: false, target_sha256: "", gitops_source_sha256: source };
+  const held = (unseen: boolean): void => writeFileSync(join(T, "held.ts"), `
+const { appendShip, newShipId, writeStatement } = await import(${JSON.stringify(ledger)});
+const args = process.argv.slice(2), flag = (name) => args[args.indexOf(name) + 1];
+if (flag("--expected-deploy") !== ${JSON.stringify(expected_deploy)}) process.exit(3);
+const root = ${JSON.stringify(root)}, when = new Date(), id = newShipId(when), at = when.toISOString();
+const pins = ${JSON.stringify(pins)}, to = ${JSON.stringify(to)}, from = ${JSON.stringify(from)}, unseen = ${unseen};
+const configuration_commit = ${JSON.stringify(configuration_commit)}, reason = flag("--reason"), by = flag("--by");
+const statement = writeStatement(root, id, { ...pins, id, kind: "rollback", target: "web", destination: "staging", head_sha: from,
+  asked_by: by, reason, finished_at: at, recorded_at: at, rolled_back_deploy: flag("--expected-deploy"), exit_code: unseen ? 0 : 1,
+  rollback_exit: 1, rollback: { ok: false, commit: to, code: { ok: unseen, unseen, configuration_commit } } });
+appendShip(root, { id, at, kind: "rollback", target: "web", environment: "staging", commit: from, by, data: {
+  ...pins, statement: "deploys/" + id + ".json", end: "held", reason, configuration_commit, rolled_back_deploy: flag("--expected-deploy"),
+  now: { commit: to, state: "held", healthy: false, url: null }, rolled_back: { ok: false, to, unseen } } });
+console.log("  statement: " + statement);\n`);
+  const take = async (fields: object = { expected_deploy }): Promise<[number, unknown, unknown]> => {
+    const r = await at("/v1/ship/rollback", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ repo: repoKey, target: "web", environment: "staging", reason, ...fields }) });
+    const j = await r.json() as Record<string, unknown>;
+    return [r.status, j["waits"] ?? false, j["code"] ?? j["say"] ?? j["error"]];
+  };
+  try {
+    mkdirSync(join(repo, ".loki"), { recursive: true });
+    writeFileSync(policy, JSON.stringify({ production: { targets: [config] } }));
+    pins = { ...pins, target_sha256: yesTo(productionPolicy(repo).targets[0]).setup };
+    writeFileSync(journal, "");
+    appendShip(root, { id: expected_deploy, kind: "deploy", at: new Date().toISOString(), target: "web", environment: "staging", commit: from,
+      by: null, data: { ...pins, end: "held", configuration_commit: "e".repeat(40), checks: {},
+        now: { commit: from, state: "held", healthy: false, url: null } } });
+    const original = readFileSync(journal);
+    held(true);
+    const calls = readFileSync(join(T, "asked"), "utf8");
+    for (const pin of [{}, { expected_deploy: "ship-20261222T100000Z-cccccc" }]) {
+      eq(await take(pin), [409, false, "move_changed"], "the selected GitOps target still needs its exact original move");
+      eq([readFileSync(join(T, "asked"), "utf8"), readFileSync(journal).equals(original)], [calls, true], "refusal is before dispatch");
+    }
+    eq(await take(), [200, true, "Rollback of staging: the repository was asked. Merge the change there."], "waits for a merge");
+    const { completed, readShip } = await import(ledger);
+    const reversal = readShip(root).findLast((line: { kind: string }) => line.kind === "rollback");
+    if (!reversal || !completed(readShip(root), reversal.id)) throw new Error("Expected a signed rollback for the displayed move.");
+    const operator = "Dana", reportAt = new Date().toISOString();
+    appendShip(root, { id: "ship-20261222T110000Z-aabbcc", at: reportAt, kind: "accept", target: "web", environment: "staging",
+      commit: to, by: operator, data: { ...pins, end: "accepted", accepts: reversal.id,
+        reason: "Reviewed applied configuration " + configuration_commit, operator_reported_configuration: configuration_commit,
+        now: { commit: to, state: "live", healthy: true, url: "https://fixture.example.test" } } });
+    const history = await at("/v1/ship/history?" + new URLSearchParams({ repo: repoKey }));
+    const view = (await history.json()) as { repos: {
+      repo: string; environments: { environment: string; state: string; commit: string | null; healthy: boolean; url: string | null; controller_verified?: boolean }[];
+      history: { id: string; gitops?: { reported?: { by: string; at: string } } }[];
+    }[] };
+    const scoped = view.repos.find(r => r.repo === repoKey);
+    const stage = scoped?.environments.find(e => e.environment === "staging");
+    const recordedOperator = scoped?.history.find(line => line.id === reversal.id)?.gitops?.reported;
+    eq([history.status, stage?.state, stage?.commit, stage?.healthy, stage?.url, stage?.controller_verified, recordedOperator],
+      [200, "unknown", null, false, null, false, { by: operator, at: reportAt }],
+      "signed human readback remains visible without claiming current serving state");
+    writeFileSync(journal, original);
+    held(false);
+    eq((await take()).slice(0, 2), [409, false], "one that did not work is still refused");
+  } finally {
+    writeFileSync(journal, before);
+    if (policyBefore) writeFileSync(policy, policyBefore);
+    else if (existsSync(policy)) unlinkSync(policy);
+  }
 });
 await leg("Take back is one button for each place with an earlier build, and says which place and build", () => {
-  const here = ["preview", "staging", "production"].map((environment) => ({ target: "web", environment, state: "live", commit: "b".repeat(40), healthy: true, url: null }));
+  const here = ["preview", "staging", "production"].map((environment, i) => ({ target: "web", environment, state: "live",
+    commit: "b".repeat(40), healthy: true, url: null, deploy: `ship-20261222T10000${i}Z-aaaabc` }));
   const backs = (to: (t: string, e: string) => string | null) => doorsOf("r", here as never, true, to)[0]!.actions.filter((a: { id: string }) => a.id === "take_back");
   eq(backs(() => null).length, 0, "nothing to go back to");
   const two = backs((_t, e) => (e === "preview" ? null : "a".repeat(40)));
-  eq(two.map((a: { label: string; body: { environment: string } }) => [a.label, a.body.environment]), [["Take back staging", "staging"], ["Take back live", "production"]], "one for each");
+  eq(two.map((a: { label: string; body: { environment: string; expected_deploy: string } }) => [a.label, a.body.environment, a.body.expected_deploy]),
+    [["Take back staging", "staging", here[1]!.deploy], ["Take back live", "production", here[2]!.deploy]], "one action pinned to each eligible deployment");
   eq(/in staging back to build aaaaaaaaaaaa,/.test(two[0]!.confirm), true, two[0]!.confirm);
 });
 await leg("S9 deploys: a place the app does not have is not offered, a build that is live at the head is not offered again, and each place reads in one of six words with who and how long", () => {
@@ -259,7 +329,7 @@ await leg("S9 deploys: a place the app does not have is not offered, a build tha
     L("s1", "deploy", "2026-12-22T10:00:00.000Z", "staging", sha("a"), { end: "started", pid: 1, now: now(sha("a"), "unknown") }),
     L("s1", "deploy", "2026-12-22T10:00:42.000Z", "staging", sha("a"), { end: "accepted", asked_by: "maren", now: now(sha("a")) }),
     L("p1", "deploy", "2026-12-22T10:05:00.000Z", "production", sha("a"), { end: "accepted", now: now(sha("a")) }),
-    L("p2", "rollback", "2026-12-22T10:10:00.000Z", "production", sha("b"), { end: "rolled back", reason: "slow", now: now(sha("a")) }),
+    L("ship-20261222T101000Z-aaaabc", "rollback", "2026-12-22T10:10:00.000Z", "production", sha("b"), { end: "rolled back", reason: "slow", now: now(sha("a")) }),
     L("v1", "deploy", "2026-12-22T10:20:00.000Z", "preview", sha("c"), { end: "failed", decision: { reason: "health check failed" }, now: { commit: null, state: "unknown", healthy: false, url: null } }),
   ] as never[];
   const standing = ledgerStandings(lines), back = (_t: string, e: string) => (e === "production" ? sha("a") : null), all = () => ["preview", "staging", "production"] as never;

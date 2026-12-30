@@ -128,6 +128,7 @@ export function postgresDatabase(): DatabaseProvider {
     async restore(p, id, snapshot) {
       const next = await copied(p, `${id.slice(0, 50)}_r${mark()}`, snapshot);
       await admin(p, async (sql) => {
+        p.beforeForwardWrite?.();
         await gone(sql, id);
         await sql.unsafe(`ALTER DATABASE ${ident(next)} RENAME TO ${ident(id)}`);
       });

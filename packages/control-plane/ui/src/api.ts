@@ -1159,8 +1159,28 @@ export type WorkDeploymentReference = { repo: string; id: string; target: string
 export const getResult = (source: string, run: string, fresh = false): Promise<{ lines: ResultLines | null; odd: Odd | null; stand_in?: HostAsk | null;
   actions: NeedAction[]; deployment_history?: { source_id: string; run_id: string; deployments: WorkDeploymentReference[] } }> =>
   get(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/result`, { fresh });
+/** Only Live can reconcile an uncertain deployment decision. The separate,
+ * step-scoped /delivery/undo action also uses take_back and stays independent. */
+export function deploymentReview(a: NeedAction) {
+  const { repo, target, environment, expected_deploy, gitops_move } = a.body ?? {};
+  const accept = a.id === "accept";
+  const rollback = a.id === "roll_back" || (a.id === "take_back" && a.path !== "/v1/ship/delivery/undo");
+  let path: string;
+  try { path = new URL(a.path, "https://hub.invalid").pathname; } catch { return null; }
+  if (!accept && !rollback && expected_deploy === undefined && gitops_move === undefined &&
+      !/^\/v1\/ship\/(?:accept|rollback)\/*$/.test(path)) return undefined;
+  if (a.method !== "POST" || !(accept || rollback) || a.path !== (accept ? "/v1/ship/accept" : "/v1/ship/rollback") ||
+      typeof repo !== "string" || !repo.trim() || repo.includes("|") ||
+      typeof target !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(target) ||
+      (environment !== "preview" && environment !== "staging" && environment !== "production") ||
+      typeof expected_deploy !== "string" || !deploymentId.test(expected_deploy) ||
+      (gitops_move !== undefined && gitops_move !== expected_deploy)) return null;
+  return { repo, target, environment, expected_deploy, gitops: gitops_move !== undefined };
+}
 /** Take one action the server offered: POST its path with its body and what the page asked for; resolves with the sentence to show. A LINK is opened by the page, never here. */
 export async function doAction(a: NeedAction, asked: Record<string, string>): Promise<string> {
+  if (deploymentReview(a) !== undefined)
+    throw new Error("Open Live and review the original deployment before deciding.");
   if (a.method === "LINK") return "";
   if (a.method === "POST" && /^\/v1\/work\/[^/]+\/ack$/.test(a.path) && !a.body?.attempt)
     throw new Error("This Hub did not identify the source of the attempt. Open the current work before marking it.");
@@ -1257,7 +1277,8 @@ export const syncKnowledge = (source: string | null): Promise<{ results: unknown
 
 // ---- What was put where, and how it held (server routes/ship.ts, #1016; the records of this machine, so the owner's). ----
 export type ShipEnvironment = "preview" | "staging" | "production";
-export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null; deploy?: string; gitops?: true }
+export const deploymentId = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
+export interface Standing { target: string; environment: ShipEnvironment; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null; at: string; verified: boolean; rehearsal: boolean; database: string | null; deploy?: string; gitops?: true; controller_required?: boolean; controller_verified?: boolean; controller_observed_at?: string; controller_valid_until?: string }
 export interface DeployChecks { health: { status: string; url: string | null; note: string }; /** the app proof's own lines on the live address */ lines?: { run_id: string | null; note: string; lines: { n: number; line: string; state: LineState | "not_run"; reason: string }[] }; scripts: { script: string; ok: boolean; note: string }[]; errors: { state: string; note: string; new_errors?: number | null; allowed?: number | null } }
 /** One line of the ship record. data depends on the kind; every field may be missing on an older line. */
 export interface ShipLine {
@@ -1266,7 +1287,7 @@ export interface ShipLine {
   gitops?: { state: "unconfirmed" } | { state: "attempted"; commit: string } |
     { state: "confirmed"; commit: string; build?: string; reported?: { by: string; at: string } };
   id: string; kind: "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
-  data: { end?: string; verified?: boolean; rehearsal?: boolean; provider?: string; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; /** Loki put the earlier files back and cannot see when they run */ unseen?: boolean; data?: { note?: string } } | null; /** what accepting did to the data that waited for it */ data_back?: { note?: string } | null; reason?: string; class?: string; note?: string; link?: string; deploy?: string; accepts?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
+  data: { end?: string; verified?: boolean; rehearsal?: boolean; provider?: string; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; /** Loki put the earlier files back and cannot see when they run */ unseen?: boolean; data?: { note?: string } } | null; /** what accepting did to the data that waited for it */ data_back?: { note?: string } | null; reason?: string; class?: string; note?: string; link?: string; deploy?: string; accepts?: string; operator_reported_configuration?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
 }
 /** One move or take-back of a change across repositories, as the signed record keeps it (loki-ts/src/ship/program_deploy.ts). A step names the folder it changes; ship is the id of that step's own line. */
 export interface ProgramRow { step: string; ship: string | null; end: string }

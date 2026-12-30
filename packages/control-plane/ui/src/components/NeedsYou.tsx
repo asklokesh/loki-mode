@@ -2,7 +2,8 @@
 // ordered or worded by the browser. A row's button opens it in the side panel (the question card with its answers, or the result, what to do now, the promises, how
 // closely to read a change, and the buttons the server said exist for this viewer, run through doAction).
 import { Fragment, useEffect, useState, type ReactNode } from "react";
-import { actOnGoal, doAction, sendJson, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
+import { actOnGoal, deploymentReview, doAction, sendJson, HttpError, markSeen, NEED_GROUPS, GROUP_WORDS, postDecision, undoSeen, type Need, type NeedAction, type NeedGroup, type NeedsAnswer, type QuestionState, type RiskView } from "../api";
+import { DeploymentReview } from "./AppDoor";
 import { useAct } from "../lib/data";
 import { pulse } from "../lib/pulse";
 import { safeHttpsHref, resultSay, sigUnchecked } from "../lib/model";
@@ -94,7 +95,7 @@ const formKey = (a: NeedAction): string => a.id === "merge_one" ? JSON.stringify
 
 /** A button is drawn only for an action the server listed. One that needs words (ask) or a sentence first (confirm) opens its small form; one the viewer cannot do here
  *  shows the server's sentence in place of the button. main: the server's first action is the one filled button of the screen. */
-export function ActionButtons({ actions, onDone, main = false }: { actions: readonly NeedAction[]; onDone: () => void; main?: boolean }) {
+export function ActionButtons({ actions, onDone, main = false, need }: { actions: readonly NeedAction[]; onDone: () => void; main?: boolean; need?: Pick<Need, "id" | "repo"> }) {
   const [open, setOpen] = useState<string | null>(null);
   const [asked, setAsked] = useState<Record<string, string>>({});
   const { busy, said: msg, act } = useAct(onDone);
@@ -125,13 +126,20 @@ export function ActionButtons({ actions, onDone, main = false }: { actions: read
     const t = setTimeout(() => go(wait.a), BUSY_EVERY_S * 1000);
     return () => clearTimeout(t);
   }, [wait]); // eslint-disable-line react-hooks/exhaustive-deps
-  const cur = actions.find((a) => formKey(a) === open && !a.instead) ?? null;
+  const reviews = actions.map(a => a.instead ? undefined : deploymentReview(a));
+  const first = reviews.findIndex(r => r !== undefined);
+  const review = reviews[first];
+  const agreed = review && reviews.every(r => r === undefined || (r && r.repo === review.repo && r.target === review.target &&
+    r.environment === review.environment && r.expected_deploy === review.expected_deploy && r.gitops === review.gitops)) &&
+    (!need || (need.repo === review.repo && need.id === `deploy:${review.repo}:${review.target}:${review.environment}`));
+  const cur = actions.find((a, i) => reviews[i] === undefined && formKey(a) === open && !a.instead) ?? null;
   const ready = (a: NeedAction): boolean => (a.id !== "put_batch_live" || asked["confirm"] === "production") && a.ask.every((f) => !f.required || (asked[f.name] ?? "").trim() !== "");
   return (
     <div className="lk-field" data-testid="actions">
       <div className="lk-door">
         {actions.map((a, i) => {
           if (a.instead) return actions.findIndex((x) => x.instead === a.instead) === i ? <Note key={a.id}>{a.instead}</Note> : null; // said once for all it stands for
+          if (reviews[i] !== undefined) return i === first ? <DeploymentReview key={a.id} review={agreed ? review : null} /> : null;
           if (merges(a) && !mergeOffer(a)) return null;
           if (a.id === "put_batch_live" && cur === a) return null; // only the confirmed submit can approve this batch
           const kind = main && a.primary ? "main" : "quiet";
@@ -250,7 +258,7 @@ function stoppedStep(n: Need): string {
   if (actions.some((a) => a.id === "start_again" || a.id === "continue" || a.id === "go_on")) return "Review restart";
   return "Inspect stopped work";
 }
-const firstLabel = (n: Need): string => n.actions?.find((a) => !a.instead)?.label ?? (n.kind === "question" ? "Answer" : "Open");
+const firstLabel = (n: Need): string => n.id.startsWith("deploy:") ? "Review deployment" : n.actions?.find((a) => !a.instead)?.label ?? (n.kind === "question" ? "Answer" : "Open");
 
 /** The label and the count of a card, as the list of work shows them (server proof). A record that was changed reads from the run's own lines. */
 function proofFor(n: Need): { label: NonNullable<ReturnType<typeof proofWord>>; proven?: number; total?: number; more: string } | null {
@@ -306,7 +314,9 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {n.members && n.members.length > 1 ? <section className="lk-field"><h3 className="lk-label">The {n.members.length} that stand here</h3><ul className="lk-left">{n.members.map((m) => <li key={m.id}><span>{firstSentence(m.title, 120)}</span>{m.at ? <Time at={m.at} /> : <span />}</li>)}</ul></section> : null}
       {goal && goal.lines.length > 0 ? <Drop n={n} onDone={finish} /> : null}
       {n.wrote ? <section className="lk-field"><h3 className="lk-label">{n.wrote.say}</h3><p className="lk-text">{n.wrote.text}</p></section> : null}
-      {actions.length > 0 ? <ActionButtons key={String(batch?.instead ?? batch?.body?.digest ?? "")} actions={actions} onDone={finish} main /> : null}
+      {actions.length > 0 ? <ActionButtons key={String(batch?.instead ?? batch?.body?.digest ?? "")} actions={actions} onDone={finish} need={n} main /> : null}
+      {!actions.length && n.id.startsWith("deploy:") && n.link.startsWith("#live?") &&
+        new URLSearchParams(n.link.slice(6)).has("expected_deploy") ? <Button href={n.link}>Review deployment in Live</Button> : null}
       {l?.left_raw ? <details><summary>{asked ? "What blocked the run" : "Details"}</summary><pre className="lk-code">{l.left_raw}</pre></details> : null}
       <FactList items={[["Repository", repoName(n.repo)], ["Owner", n.id.startsWith("merge-queue:") && n.owner ? <Person key="owner" name={n.owner} /> : null], ["Asked by", n.asked_by ? <Person key="p" name={n.asked_by} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={n.link}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />
     </SidePanel>

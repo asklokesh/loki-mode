@@ -396,6 +396,7 @@ const rehearsalDatabaseCalls: DatabaseProvider = {
   }),
   facts: async (p, id) => withDb(p, id, sqliteFacts),
   async restore(p, id, snapshot) {
+    p.beforeForwardWrite?.();
     copied(p, snapshot, id);
   },
 };

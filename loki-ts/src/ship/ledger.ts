@@ -3,6 +3,7 @@
 //   ~/.loki/repos/<repo>/ship.jsonl        one signed line per event
 //   ~/.loki/repos/<repo>/deploys/<id>.json the signed statement of one deploy, rollback or acceptance of a held deploy (loki.deploy/1, checked by `loki verify <file>`)
 // A line opens a gate only when its signature holds against a key this machine has: a line somebody typed into the file reads as untrusted.
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
 import { constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { privateReport } from "../util/atomic.ts";
@@ -13,7 +14,7 @@ import type { Obj } from "../engine10/types.ts";
 import { withAccepted, type Acceptance, type SafetyFinding, type SafetyResult } from "../features/app_safety.ts";
 import { traceIdFor, traceIdOfLog } from "../trace/ids.ts";
 import { cleanHost, incidentProviderPin } from "../util/code_host.ts";
-import { DEPLOY_SCHEMA, pubFor, signDeployRecord, signingKeyProblem } from "../util/receipt_signer.ts";
+import { DEPLOY_SCHEMA, parseOnce, signedRecordProblem, pubFor, signDeployRecord, signingKeyProblem } from "../util/receipt_signer.ts";
 import { appendLine, ensureSub, recordDir as recordDirOf, repoId, repoRecord, writeAtomic } from "../util/repo_record.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 
@@ -26,8 +27,8 @@ export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as 
  *  alone: a kind of change was allowed to merge without a reviewer, or that was taken back (ship/merge_policy.ts); it moved nothing.
  *  journey: a named person confirmed, changed or removed a journey of the product (ship/journeys.ts); it moved nothing.
  *  deliver: delivery was turned on, off or paused, or one of its acts on the code host was recorded (ship/merge_policy.ts). */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver"];
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller"];
 
 /** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
 export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
@@ -113,6 +114,18 @@ export function paymentIncidentOrigin(dir: string, host: string, repo: string): 
   } catch { return false; }
 }
 
+/* Portable signing context. Preserve origin port and path case across builder and reviewer checkouts. */
+export function gitopsOrigin(value: string): readonly string[] | null {
+  if (!value || /[\s?#\\]/.test(value)) return null;
+  const url = /^(https?|ssh|git|git\+ssh|ssh\+git):\/\/(?:[^/@]+@)?([^/@]+)\/(.+)$/i.exec(value);
+  const scp = url ? null : /^(?:[^/@:]+@)?([^/@:]+):([^/].*)$/.exec(value);
+  const host = cleanHost(url?.[2] ?? scp?.[1] ?? "");
+  const path = (url?.[3] ?? scp?.[2] ?? "").replace(/\/$/, "").replace(/\.git$/i, "");
+  if (!host || !/^[a-z0-9_][\w.-]*(?:\/[a-z0-9_][\w.-]*){1,3}$/i.test(path) ||
+      path.split("/").some(part => part === "." || part === "..")) return null;
+  return [url?.[1]?.toLowerCase() ?? "ssh", host, path];
+}
+
 /** One exact physical source for a GitOps move. The repository record key alone omits origin ports and cannot distinguish clones. */
 export function gitopsSource(dir: string): string | null {
   try {
@@ -126,26 +139,16 @@ export function gitopsSource(dir: string): string | null {
       if (!stat.isDirectory() || stat.ino <= 0n || stat.birthtimeNs <= 0n) throw new Error("Source identity unavailable");
       return [real, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)];
     };
-    const sanitize = (value: string): readonly string[] | null => {
-      if (!value || /[\s?#\\]/.test(value)) return null;
-      const url = /^(https?|ssh|git|git\+ssh|ssh\+git):\/\/(?:[^/@]+@)?([^/@]+)\/(.+)$/i.exec(value);
-      const scp = url ? null : /^(?:[^/@:]+@)?([^/@:]+):([^/].*)$/.exec(value);
-      const host = cleanHost(url?.[2] ?? scp?.[1] ?? "");
-      const path = (url?.[3] ?? scp?.[2] ?? "").replace(/\/$/, "").replace(/\.git$/i, "");
-      if (!host || !/^[a-z0-9_][\w.-]*(?:\/[a-z0-9_][\w.-]*){1,3}$/i.test(path) ||
-          path.split("/").some(part => part === "." || part === "..")) return null;
-      return [url?.[1]?.toLowerCase() ?? "ssh", host, path];
-    };
     const configured = git("config", "--null", "--get-all", "remote.origin.url");
     let origin: readonly string[] | null = null;
     if (configured.status === 0) {
       const values = configured.stdout.split("\0");
       if (values.length !== 2 || values[1] !== "") return null;
-      origin = sanitize(values[0]!);
+      origin = gitopsOrigin(values[0]!);
       const remote = git("remote", "get-url", "--all", "origin");
       const urls = remote.stdout?.split("\n") ?? [];
       if (!origin || remote.status !== 0 || urls.length !== 2 || urls[1] !== "" ||
-          JSON.stringify(sanitize(urls[0]!)) !== JSON.stringify(origin)) return null;
+          JSON.stringify(gitopsOrigin(urls[0]!)) !== JSON.stringify(origin)) return null;
     } else if (configured.status !== 1 || configured.stdout || configured.stderr || configured.error) return null;
     return createHash("sha256").update(JSON.stringify(["loki.gitops.source/1", identity(location),
       identity(lines[0]), identity(lines[1]), origin])).digest("hex");
@@ -345,12 +348,12 @@ export function standings(lines: readonly ReadLine[]): Standing[] {
 export const settled = <L extends ShipLine & { trusted?: boolean }>(lines: readonly L[]): L[] => {
   const newest = new Map<string, L>();
   for (const l of lines) {
-    if (l.kind === "program_check") continue;
+    if (l.kind === "program_check" || l.kind === "controller") continue;
     const over = newest.get(l.id);
     if (l.trusted !== false && (l.data["end"] !== "started" || !over || over.data["end"] === "started")) newest.set(l.id, l);
   }
   // Observations and delivery decisions never move an environment.
-  return lines.filter((l) => l.kind !== "program_check" && l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
+  return lines.filter((l) => l.kind !== "program_check" && l.kind !== "controller" && l.kind !== "alone" && l.kind !== "journey" && l.kind !== "deliver" && (l.data["end"] !== "started" || (newest.get(l.id) ?? l) === l));
 };
 export const configurationOid = (v: unknown): v is string =>
   typeof v === "string" && /^(?!0+$)(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(v);
@@ -417,7 +420,7 @@ export function gitopsReadback(rows: readonly ReadLine[], source: string | null)
     return s.state === "live" ? !!seen.reported : s.state === "held" && move.data.end === "held" &&
       nowOf(move)?.state === "held" && !reports.has(move.id);
   };
-  return { evidence, confirmation, current, matches: (l: ReadLine) => unique.get(l.id) === l };
+  return { evidence, confirmation, current, report, matches: (l: ReadLine) => unique.get(l.id) === l };
 }
 
 /** The process that wrote the start of a move is still there. */
@@ -432,46 +435,83 @@ export const alive = (pid: unknown): boolean => {
 };
 /** What the places hold now of the builds a change across repositories put there: the state of a build that is still there, or "gone" when another one is there or
  *  it was taken back by itself. `records`: the lines of every ship record of this machine. A step whose record is not here has no entry. */
-export function stepsNow(move: ReadLine, records: readonly (readonly ReadLine[])[]): Record<string, Now["state"] | "gone"> {
+export function stepsNow(move: ReadLine, records: readonly (readonly ReadLine[])[],
+    gitopsCurrent?: (lines: readonly ReadLine[], standing: Standing) => boolean): Record<string, Now["state"] | "gone"> {
   const rows = (Array.isArray(move.data["moved"]) ? move.data["moved"] : []) as { step: string; ship: string | null }[];
   const put = rows.flatMap((r) => {
-    const of = r.ship ? records.find((ls) => ls.some((l) => l.trusted && l.id === r.ship)) : undefined;
+    const candidates = r.ship ? records.filter(ls => ls.some(l => l.trusted && l.id === r.ship && isMove(l))) : [];
+    const of = candidates.length === 1 ? candidates[0] : undefined;
     return of ? [{ step: r.step, of, line: of.findLast((l) => l.trusted && l.id === r.ship)! }] : [];
   });
   return Object.fromEntries(put.map((x) => {
     const there = standings(x.of).find((s) => s.target === x.line.target && s.environment === x.line.environment);
     // a repository that changes in two steps holds its last one, and that one holds the first; a take-back names the build it took off, and what came back is in its `now`
     const holds = put.slice(put.indexOf(x)).some((y) => y.of === x.of && (y.line.kind === "rollback" ? nowOf(y.line)?.commit : y.line.commit) === there?.commit);
+    if (there && holds && there.state === "live" && x.of.some(l => l.trusted && l.id === there.deploy && l.data.provider === "gitops") &&
+        !gitopsCurrent?.(x.of, there)) return [x.step, "unknown"];
     return [x.step, there && holds ? there.state : "gone"];
   }));
 }
 
 /** What became of one build that was put somewhere: live, taken back afterwards, held for a person now, failed, or replaced before anybody accepted it. */
-export interface DeployEnd { id: string; at: string; environment: Environment; status: "live" | "taken_back" | "held" | "failed" | "replaced"; run: string | null; work: string | null; trace_id: string | null; /** when its deploy, acceptance and take-back ended: the same acts told to the Hub another way carry one of these times */ acts: string[] }
+export interface DeployEnd { id: string; at: string; environment: Environment; status: "live" | "taken_back" | "held" | "failed" | "replaced" | "unconfirmed"; run: string | null; work: string | null; trace_id: string | null; /** when its deploy, acceptance and take-back ended: the same acts told to the Hub another way carry one of these times */ acts: string[] }
 /** Every deploy of a repository, oldest first, with what became of it: the one reading that the counts of deploys, take-backs and held ones are made from. A
  *  rehearsal happened to nobody, a line nobody can check says nothing, and a move that has not ended is not one yet: none of them is here. The line of a change
  *  across repositories is not one either: each build it moved has its own line in the record of its own repository. */
 export function deployEnds(lines: readonly ReadLine[]): DeployEnd[] {
-  const real = lines.filter((l) => l.data["rehearsal"] !== true), out: DeployEnd[] = [], here = new Map<string, { d: DeployEnd; commit: string | null }[]>();
+  const real = lines.filter((l) => l.data["rehearsal"] !== true), out: DeployEnd[] = [];
+  const here = new Map<string, { d: DeployEnd; commit: string | null; provider: unknown; gitops: boolean }[]>();
+  const isGitOps = (l: ReadLine) => l.data.provider === "gitops" || l.data.gitops_source_sha256 !== undefined ||
+    l.data.operator_reported_configuration !== undefined;
   for (const l of settled(real)) {
     if (!isMove(l) || l.data["end"] === "started") continue;
     const key = `${l.target} ${l.environment}`, all = here.get(key) ?? [], now = nowOf(l), there = now?.commit === l.commit;
     here.set(key, all);
     if (l.kind === "deploy") {
-      const ids = (l.data["ids"] ?? {}) as Partial<ActIds>, status = l.data["end"] === "accepted" ? "live" : l.data["rolled_back"] && !there ? "taken_back" : there && now?.state === "held" ? "held" : "failed";
+      const gitops = isGitOps(l);
+      const ids = (l.data["ids"] ?? {}) as Partial<ActIds>;
+      // Detached history cannot re-establish which controller key governed
+      // this installation or establish what was serving at its old timestamp.
+      const status = gitops ? "unconfirmed" : l.data["end"] === "accepted" ? "live" :
+        l.data["rolled_back"] && !there ? "taken_back" : there && now?.state === "held" ? "held" : "failed";
       const d: DeployEnd = { id: l.id, at: l.at, environment: l.environment!, status, run: ids.run ?? null, work: ids.work ?? null, trace_id: text(l.data["trace_id"]), acts: [l.at] };
       out.push(d);
-      all.push({ d, commit: l.commit });
+      all.push({ d, commit: l.commit, provider: l.data.provider, gitops });
       continue;
     }
-    const of = all.findLast((x) => x.commit === l.commit && (x.d.status === "live" || x.d.status === "held"))?.d;
-    if (!of) continue;
-    of.status = l.kind === "accept" ? (l.data["end"] === "held" ? "held" : "live") : there ? "held" : "taken_back";
-    of.acts.push(l.at);
+    const link = l.kind === "accept" ? l.data.accepts : l.data.rolled_back_deploy;
+    const sameProvider = (p: unknown) => p === undefined || l.data.provider === undefined || p === l.data.provider;
+    const matching = all.filter(x => x.commit === l.commit && sameProvider(x.provider));
+    if (link === undefined && (isGitOps(l) || matching.some(x => x.gitops))) continue;
+    const scoped = typeof link === "string" ? matching.filter(x => x.d.id === link) : [];
+    const backs = l.kind === "accept" && scoped.length === 0 && typeof link === "string"
+      ? real.filter(x => x.id === link && x.kind === "rollback" && x.data.end !== "started") : [];
+    const back = backs.length === 1 ? backs[0] : undefined;
+    const restored = back?.trusted && back.target === l.target && back.environment === l.environment &&
+      back.data.end === "held" && nowOf(back)?.commit === l.commit && !isGitOps(back) && sameProvider(back.data.provider) &&
+      Date.parse(back.at) <= Date.parse(l.at) && !matching.some(x => x.gitops);
+    const of = link === undefined || restored ? matching.findLast(x => x.d.status === "live" || x.d.status === "held") :
+      scoped.length === 1 ? scoped[0] : undefined;
+    if (!of || of.gitops !== isGitOps(l)) continue;
+    if (of.gitops) {
+      of.d.acts.push(l.at);
+      continue;
+    }
+    if (of.d.status !== "live" && of.d.status !== "held") continue;
+    of.d.status = l.kind === "accept" ? (l.data["end"] === "held" ? "held" : "live") : there ? "held" : "taken_back";
+    of.d.acts.push(l.at);
   }
   // held is what is there now and waits, as Needs you reads it (standings); a build that was held and is not there any more was replaced
-  const held = new Set(standings(real).filter((s) => s.state === "held").flatMap((s) => here.get(`${s.target} ${s.environment}`)?.findLast((x) => x.commit === s.commit)?.d ?? []));
-  for (const d of out) if (held.has(d)) d.status = "held"; else if (d.status === "held") d.status = "replaced";
+  const held = new Set(standings(real).filter(s => s.state === "held").flatMap(s => {
+    const current = real.findLast(l => l.trusted && l.id === s.deploy && l.target === s.target && l.environment === s.environment);
+    if (current && isGitOps(current)) return [];
+    return here.get(`${s.target} ${s.environment}`)?.findLast(x => !x.gitops && x.commit === s.commit &&
+      (current?.data.provider === undefined || x.provider === undefined || current.data.provider === x.provider))?.d ?? [];
+  }));
+  for (const d of out) if (d.status !== "unconfirmed") {
+    if (held.has(d)) d.status = "held";
+    else if (d.status === "held") d.status = "replaced";
+  }
   return out;
 }
 
@@ -507,6 +547,56 @@ export function acceptFinding(dir: string, f: SafetyFinding, a: { by: string; re
   const now = new Date();
   const finding = { id: f.id, check: f.check, where: f.where, plain: f.plain, of: f.of };
   appendShip(shipRecordDir(dir, env), { id: newShipId(now), kind: "accept", at: now.toISOString(), target: null, environment: null, commit: null, by: a.by, data: { app: appOf(dir), finding, reason: a.reason, ...(a.withdraw ? { withdrawn: true } : {}) } });
+}
+
+export const SHIP_ID = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
+/** Reopen only the exact signed statement named by a trusted terminal move. */
+export function moveStatement(root: string, line: ReadLine): Obj | null {
+  const d = line.data;
+  if (!line.trusted || !SHIP_ID.test(line.id) || d.statement !== `deploys/${line.id}.json`) return null;
+  try {
+    const s = parseOnce(effectBytes(root, d.statement, 256 * 1024).toString("utf8"), "deployment statement");
+    if (!isObj(s) || signedRecordProblem(s, "deployment statement") || s.schema !== DEPLOY_SCHEMA ||
+        s.id !== line.id || s.kind !== line.kind || s.head_sha !== line.commit ||
+        s.target !== line.target || s.destination !== line.environment ||
+        s.recorded_at !== line.at || s.finished_at !== line.at ||
+        s.target_sha256 !== d.target_sha256 || s.provider !== d.provider || s.rehearsal !== d.rehearsal ||
+        s.gitops_source_sha256 !== d.gitops_source_sha256 || s.image_receipt_sha256 !== d.image_receipt_sha256) return null;
+    return s;
+  } catch { return null; }
+}
+
+/** A CLI exit and a path are insufficient. The signed statement must confirm the
+ * same decision, build, operator and result as the original and terminal rows. */
+export function decisionStatement(root: string, line: ReadLine, original: ReadLine): boolean {
+  try {
+    const d = line.data, link = line.kind === "accept" ? "accepts" : "rolled_back_deploy";
+    if (!SHIP_ID.test(line.id) || (line.kind !== "accept" && line.kind !== "rollback") ||
+        (original.kind !== "deploy" && original.kind !== "rollback") || d[link] !== original.id ||
+        original.target !== line.target || original.environment !== line.environment ||
+        !line.commit || nowOf(original)?.commit !== line.commit || !line.by ||
+        !d.provider || d.provider !== original.data.provider || d.rehearsal !== original.data.rehearsal ||
+        typeof d.target_sha256 !== "string" || d.target_sha256 !== original.data.target_sha256 ||
+        d.gitops_source_sha256 !== original.data.gitops_source_sha256 ||
+        d.statement !== `deploys/${line.id}.json`) return false;
+    const s = moveStatement(root, line), now = nowOf(line);
+    if (!s || s[link] !== original.id || s.reason !== d.reason || !now?.commit) return false;
+    if (line.kind === "accept") return s.accepted_by === line.by && s.exit_code === 0 && d.end === "accepted" &&
+      s.operator_reported_configuration === d.operator_reported_configuration && now.state === "live" &&
+      (d.image_receipt_sha256 === undefined || (d.image_receipt_sha256 === original.data.image_receipt_sha256 &&
+        s.receipt_sha256 === d.image_receipt_sha256 && now.image_digest === nowOf(original)?.image_digest)) &&
+      now.commit === line.commit && isDeepStrictEqual(s.data_back, d.data_back);
+    const back = s.rollback as { ok?: boolean; commit?: string; code?: Record<string, unknown> } | undefined;
+    const reported = d.rolled_back as { ok?: boolean; to?: string; unseen?: boolean } | undefined;
+    if (s.asked_by !== line.by || s.exit_code !== 0 || back?.code?.ok !== true ||
+        back.commit !== now.commit || reported?.to !== now.commit || back.ok !== reported.ok ||
+        (d.image_receipt_sha256 !== undefined && back.code.image_digest !== now.image_digest) ||
+        back.code.configuration_commit !== d.configuration_commit || back.code.configuration_attempt !== d.configuration_attempt) return false;
+    return d.end === "rolled back"
+      ? now.state === "live" && back.ok === true && s.rollback_exit === 0 && !reported.unseen && !back.code.unseen
+      : d.end === "held" && now.state === "held" && back.ok === false && s.rollback_exit === 1 &&
+        reported.unseen === true && back.code.unseen === true;
+  } catch { return false; }
 }
 
 /** Writes the signed statement of one deploy, rollback or acceptance and returns its path. `loki verify <path>` checks it offline. */

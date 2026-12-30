@@ -37,11 +37,10 @@ import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
-import { alive, effectBytes, ENVIRONMENTS as PLACES, gitopsReadback, gitopsSource, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
-import { parseOnce, signedRecordProblem } from "../../../../../loki-ts/src/util/receipt_signer.ts";
+import { alive, decisionStatement, moveStatement, SHIP_ID, ENVIRONMENTS as PLACES, gitopsReadback, gitopsSource, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { REPO_RE } from "../../../../../loki-ts/src/workspace/select.ts";
-import { atSetup, completed, goesBackTo, moveJournal } from "../../../../../loki-ts/src/ship/environments.ts";
+import { atSetup, completed, controllerObservation, goesBackTo, moveJournal } from "../../../../../loki-ts/src/ship/environments.ts";
 import { addTarget, FIRST_PLACE, firstPlace, productionPolicy } from "../../../../../loki-ts/src/ship/targets.ts";
 import type { Environment } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
@@ -254,43 +253,6 @@ export function shipRecords(): ShipRecord[] {
 }
 
 const TARGET = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const SHIP_ID = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
-/** A CLI exit and a path are insufficient. The signed statement must confirm the
- * same decision, build, operator and result as the original and terminal rows. */
-function decisionStatement(root: string, line: ReadLine, original: ReadLine): boolean {
-  try {
-    const d = line.data, link = line.kind === "accept" ? "accepts" : "rolled_back_deploy";
-    if (!SHIP_ID.test(line.id) || (line.kind !== "accept" && line.kind !== "rollback") ||
-        (original.kind !== "deploy" && original.kind !== "rollback") || d[link] !== original.id ||
-        original.target !== line.target || original.environment !== line.environment ||
-        !line.commit || nowOf(original)?.commit !== line.commit || !line.by ||
-        !d.provider || d.provider !== original.data.provider || d.rehearsal !== original.data.rehearsal ||
-        typeof d.target_sha256 !== "string" || d.target_sha256 !== original.data.target_sha256 ||
-        d.gitops_source_sha256 !== original.data.gitops_source_sha256 ||
-        d.statement !== `deploys/${line.id}.json`) return false;
-    const body = parseOnce(effectBytes(root, d.statement, 256 * 1024).toString("utf8"), "deployment statement");
-    if (!body || typeof body !== "object" || Array.isArray(body)) return false;
-    const s = body as Record<string, unknown>, now = nowOf(line);
-    if (signedRecordProblem(s, "deployment statement") || s.schema !== "loki.deploy/1" ||
-        s.id !== line.id || s.kind !== line.kind || s[link] !== original.id ||
-        s.head_sha !== line.commit || s.target !== line.target || s.destination !== line.environment ||
-        s.recorded_at !== line.at || s.finished_at !== line.at || s.reason !== d.reason ||
-        s.target_sha256 !== d.target_sha256 || s.provider !== d.provider || s.rehearsal !== d.rehearsal ||
-        s.gitops_source_sha256 !== d.gitops_source_sha256 || !now?.commit) return false;
-    if (line.kind === "accept") return s.accepted_by === line.by && s.exit_code === 0 && d.end === "accepted" &&
-      s.operator_reported_configuration === d.operator_reported_configuration && now.state === "live" &&
-      now.commit === line.commit && isDeepStrictEqual(s.data_back, d.data_back);
-    const back = s.rollback as { ok?: boolean; commit?: string; code?: Record<string, unknown> } | undefined;
-    const reported = d.rolled_back as { ok?: boolean; to?: string; unseen?: boolean } | undefined;
-    if (s.asked_by !== line.by || s.exit_code !== 0 || back?.code?.ok !== true ||
-        back.commit !== now.commit || reported?.to !== now.commit || back.ok !== reported.ok ||
-        back.code.configuration_commit !== d.configuration_commit || back.code.configuration_attempt !== d.configuration_attempt) return false;
-    return d.end === "rolled back"
-      ? now.state === "live" && back.ok === true && s.rollback_exit === 0 && !reported.unseen && !back.code.unseen
-      : d.end === "held" && now.state === "held" && back.ok === false && s.rollback_exit === 1 &&
-        reported.unseen === true && back.code.unseen === true;
-  } catch { return false; }
-}
 const ENVIRONMENTS = ["production", "staging", "preview"] as const;
 /** What goes back where in one repository. Targets that cannot be read, or are not set up any more, go back to nothing. */
 export function backToIn(dir: string, lines: ReturnType<typeof readShip>): (target: string, environment: Environment) => string | null {
@@ -588,7 +550,7 @@ const viewOf = (rows: PlanRow[]): PlanView[] => {
 const THIS_MACHINE = "The person who runs this Hub does this from their own machine.";
 const PLACE: Record<string, string> = { preview: "preview", staging: "staging", production: "live" };
 /** The address to open and the moves the record says can be asked, for each target of the standings. backTo: the build a rollback there goes back to, null for none. */
-export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null; /** delivery is on: the one batch card asks, so no button puts a build forward here */ delivers?: boolean; /** the targets that run on the Hub's computer: one has its door before its first build, or nothing could be put there */ local?: readonly string[] } = {}): AppDoor[] {
+export function doorsOf(repo: string, standing: ReturnType<typeof standings>, may: boolean, backTo: (target: string, environment: Environment) => string | null, o: { environmentsOf?: (target: string) => readonly Environment[] | null; head?: string | null; /** delivery is on: the one batch card asks, so no button puts a build forward here */ delivers?: boolean; /** the targets that run on the Hub's computer: one has its door before its first build, or nothing could be put there */ local?: readonly string[]; gitops?: readonly string[] } = {}): AppDoor[] {
   const environmentsOf = o.environmentsOf ?? (() => null), head = o.head ?? null;
   /** "Put it live" is never offered where that very build is live already */
   const liveAtHead = (s: Standing | undefined): boolean => !!head && s?.state === "live" && !!s.commit && (s.commit === head || head.startsWith(s.commit));
@@ -598,7 +560,11 @@ export function doorsOf(repo: string, standing: ReturnType<typeof standings>, ma
     // an address on the Hub's computer is a link only for a viewer who may act here: to anyone else it would be their own computer
     const opens = (url: string): boolean => /^https:\/\//i.test(url) || (may && /^http:\/\/(127\.0\.0\.1|localhost):\d{1,5}(\/|$)/i.test(url));
     const best = (["production", "staging", "preview"] as const).map((e) => ({ e, s: at(e) })).find((x) => x.s?.url && opens(x.s.url));
-    const post = (id: NeedAction["id"], label: string, path: string, environment: string, ask: NeedAction["ask"], confirm: string | null): NeedAction => ({ id, label, primary: false, method: "POST", path, body: { repo, target, environment }, ask, confirm, instead });
+    const post = (id: NeedAction["id"], label: string, path: string, environment: string, ask: NeedAction["ask"], confirm: string | null): NeedAction => ({
+      id, label, primary: false, method: "POST", path, body: { repo, target, environment,
+        ...(id === "take_back" ? { expected_deploy: at(environment)?.deploy,
+          ...(o.gitops?.includes(target) ? { gitops_move: at(environment)?.deploy } : {}) } : {}) }, ask, confirm, instead,
+    });
     const actions: NeedAction[] = [];
     // a place the target does not have is not offered: its plan would be empty and say nothing
     const has = (e: Environment): boolean => environmentsOf(target)?.includes(e) ?? true;
@@ -609,7 +575,7 @@ export function doorsOf(repo: string, standing: ReturnType<typeof standings>, ma
     // one button for each place that has an earlier build to go back to, each saying which place it is about
     for (const there of ["preview", "staging", "production"] as const) {
       const to = at(there)?.state === "live" || at(there)?.state === "held" ? backTo(target, there) : null;
-      if (to) actions.push(post("take_back", `Take back ${PLACE[there]}`, "/v1/ship/rollback", there, [{ name: "reason", label: "Reason", required: true }, ...(there === "production" ? [{ name: "confirm", label: "Type production to confirm", required: true }] : [])], rollbackPrompt(`${target} in ${there}`, `build ${to.slice(0, 12)}`)));
+      if (to && SHIP_ID.test(at(there)?.deploy ?? "")) actions.push(post("take_back", `Take back ${PLACE[there]}`, "/v1/ship/rollback", there, [{ name: "reason", label: "Reason", required: true }, ...(there === "production" ? [{ name: "confirm", label: "Type production to confirm", required: true }] : [])], rollbackPrompt(`${target} in ${there}`, `build ${to.slice(0, 12)}`)));
     }
     return { target, open: best ? { environment: best.e, url: best.s!.url! } : null, actions };
   });
@@ -743,10 +709,8 @@ export function workDeploymentHistory(ctx: RouteCtx, c: Context, source: string,
           data.incident_scope !== undefined || typeof data.provider !== "string" || !data.provider ||
           data.provider === "rehearsal" || data.verified !== true || data.statement !== `deploys/${id}.json`) return [];
       try {
-        const body = parseOnce(effectBytes(root, data.statement, 256 * 1024).toString("utf8"), "deployment statement");
-        if (!body || typeof body !== "object" || Array.isArray(body)) return [];
-        const statement = body as Record<string, unknown>;
-        return !signedRecordProblem(statement, "deployment statement") && statement.schema === "loki.deploy/1" &&
+        const statement = moveStatement(root, line);
+        return statement &&
           statement.kind === "deploy" && statement.id === id && statement.authorizing_run_id === run &&
           statement.target === target && statement.destination === environment && statement.head_sha === commit &&
           statement.provider === data.provider && statement.rehearsal === false && statement.end === "accepted" &&
@@ -1365,8 +1329,8 @@ export function mount(ctx: RouteCtx): void {
       let expectedConfiguration: string | undefined;
       let expectedSource: string | undefined;
       const displayed = b["expected_deploy"];
-      if (displayed !== undefined) {
-        const journal = (kind === "accept" || kind === "rollback") && moveJournal(recordDir(found.key), target, true);
+      if (kind === "accept" || kind === "rollback") {
+        const journal = moveJournal(recordDir(found.key), target, true);
         const here = journal && standings(journal).find(s => s.target === target && s.environment === environment);
         if (typeof displayed !== "string" || !SHIP_ID.test(displayed) || !journal || !here ||
             here.deploy !== displayed || !completed(journal, displayed) || (kind === "accept" && here.state !== "held"))
@@ -1404,6 +1368,8 @@ export function mount(ctx: RouteCtx): void {
               !source || !move || !records?.current(current) || !atSetup(journal, configured, current) ||
               evidence?.state !== "confirmed" || !reason.match(/[0-9a-f]+/gi)?.includes(evidence.commit))
             return refuse(409, { error: "Refresh the original GitOps move. Verify the applied configuration and serving image, then include the full confirmed commit in the reason.", code: "gitops_changed" }, "original GitOps move or confirmation missing", name);
+          if (configured.gitops?.controller_signer && !controllerObservation({ repoDir: folder, recordDir: recordDir(found.key), lines: journal }, configured, current))
+            return refuse(409, { code: "gitops_changed", error: "Import a fresh signed controller report for this exact deployment, then refresh Live." }, "controller proof unavailable", name);
           reviewed = move;
           expectedDeploy = requestedMove;
           expectedConfiguration = evidence.commit;
@@ -1490,6 +1456,9 @@ export function mount(ctx: RouteCtx): void {
       if (!said.ok && !waits && expectedDeploy && (ran.exit === null || (path && !line)))
         return refuse(409, { code: "outcome_unknown", error: "The original decision could not be confirmed. Review its deployment history before another action." }, "decision outcome unknown", name);
       if (waits) said.ok = true;
+      if (kind === "accept" && said.ok && expectedSource) {
+        said.say = "Operator report recorded. Open Live for the latest controller and serving image status.";
+      }
       const ids = (line?.data["ids"] ?? {}) as { run?: string | null; goal?: string | null; work?: string | null };
       audit(ctx.db, { kind: `ship.${kind}`, target: name, result: said.ok ? "ok" : "refused", detail: kind === "to" ? JSON.stringify({ trace_id: typeof line?.data["trace_id"] === "string" ? line.data["trace_id"] : null, source: null, run: ids.run ?? null, goal: ids.goal ?? null, work: ids.work ?? null, session: null, say: `by ${who}; ${said.say}`.slice(0, 400) }) : `by ${who}${via ? ` via ${via}` : ""}; ${said.say}`.slice(0, 500) });
       if (waits) return c.json({ ok: true, waits: true, say: said.say });
@@ -1528,10 +1497,8 @@ export function mount(ctx: RouteCtx): void {
       return read.get(dir)!.lines;
     };
     const words = goalWords(ctx.db, ctx.repoDir);
-    let records: ReturnType<typeof readShip>[] | null = null; // of every repository of this machine: the steps of a change lie in several
     const requested = asked(c);
-    const theirs = repositories(ctx.repoDir, requested).filter(r => {
-      if (requested && INCIDENT_REPO_KEY.test(requested) && r.key !== requested) return false;
+    const allowed = repositories(ctx.repoDir, null).filter(r => {
       if (!reader || reader.kind === "owner") return true;
       // Slug-only grants cannot establish this reader's authority on another
       // host. This history also contains the signed incident source records.
@@ -1539,6 +1506,21 @@ export function mount(ctx: RouteCtx): void {
       const repo = r.key.slice(r.key.indexOf("/") + 1).toLowerCase();
       return publicShipOrigin(r.dir, repo) && tenantOf(ctx.db, repo) === reader.orgId && (reader.repos?.includes(repo) ?? true);
     });
+    const theirs = allowed.filter(r => !requested || r.key === requested ||
+      (!INCIDENT_REPO_KEY.test(requested) && r.key.endsWith(`/${requested}`)));
+    let records: ReturnType<typeof readShip>[] | undefined;
+    const programNow = (move: ReadLine) => {
+      // A multi-repository request is not a grant to read other repositories.
+      records ??= reader && reader.kind !== "owner" ? allowed.map(r => linesIn(recordDir(r.key))) : recordsHere().map(r => linesIn(r.dir));
+      return stepsNow(move, records, (rows, there) => {
+        const repo = allowed.find(r => read.get(recordDir(r.key))?.lines === rows);
+        if (!repo) return false;
+        try {
+          const spec = productionPolicy(repo.dir).targets.find(t => t.name === there.target);
+          return !!spec && !!controllerObservation({ repoDir: repo.dir, recordDir: recordDir(repo.key), lines: [...rows] }, spec, there);
+        } catch { return false; }
+      });
+    };
     const repos = theirs.map(({ key, dir }) => {
       const lines = linesIn(recordDir(key));
       // a change across repositories is not a move of one build, so it has a list of its own: read as one, it would show an empty label and a wrong sentence
@@ -1549,11 +1531,13 @@ export function mount(ctx: RouteCtx): void {
       const programs = changes.map((l) => {
         const { observations, phase_health: _probes, monitoring: _sample, ...data } = l.data;
         const effects_required = l.trusted && data.rehearsal === true && Array.isArray(observations);
-        return { ...l, data, phase_health: recordedHealth(l), monitoring: monitoringOf(l, monitoring.get(l)), effects_required: effects_required || undefined, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key.startsWith("local/") ? dir : key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: stepsNow(l, (records ??= recordsHere().map((r) => linesIn(r.dir)))) } : {}) };
+        return { ...l, data, phase_health: recordedHealth(l), monitoring: monitoringOf(l, monitoring.get(l)), effects_required: effects_required || undefined, goal_words: words(String(l.data["program"])), ...stepNames(Array.isArray(l.data["order"]) ? (l.data["order"] as string[]) : [], basename(key.startsWith("local/") ? dir : key)), who: whoOf(l), took_s: tookOf(lines, l), running: l.data["end"] === "started" && alive(l.data["pid"]), ...([...newest.values()].includes(l.id) ? { now: programNow(l) } : {}) };
       });
-      let gitopsTargets: string[] = [];
-      try { gitopsTargets = productionPolicy(dir).targets.filter(t => t.provider === "gitops").map(t => t.name); }
+      let gitopsSpecs: ReturnType<typeof productionPolicy>["targets"][number][] = [];
+      try { gitopsSpecs = productionPolicy(dir).targets.filter(t => t.provider === "gitops"); }
       catch { /* Signed history can still identify GitOps when current policy is unavailable. */ }
+      const gitopsTargets = gitopsSpecs.map(t => t.name);
+      const observed = new Map<string, NonNullable<ReturnType<typeof controllerObservation>>>();
       const gitopsHistory = all.filter(l => l.trusted && l.data["provider"] === "gitops" && (l.kind === "deploy" || l.kind === "rollback"));
       const source = (gitopsTargets.length || gitopsHistory.length) && read.get(recordDir(key))?.wellFormed ? gitopsSource(dir) : null;
       const gitopsRecords = gitopsReadback(lines, source);
@@ -1564,11 +1548,16 @@ export function mount(ctx: RouteCtx): void {
         const actual = current.length === 1 ? current[0] : undefined;
         const isGitOps = current.length > 0 || gitopsTargets.includes(s.target);
         if (!isGitOps || s.rehearsal || !s.commit) return s;
-        if (actual && gitopsRecords.current(s)) return s;
+        const target = gitopsSpecs.find(t => t.name === s.target);
+        if (actual && target && atSetup(lines, target, s) && gitopsRecords.current(s)) {
+          const observation = controllerObservation({ repoDir: dir, recordDir: recordDir(key), lines }, target, s);
+          if (observation) observed.set(s.deploy, observation);
+          if (s.state === "held" || (s.state === "live" && observation)) return s;
+        }
         unknownSource.add(placeKey(s.target, s.environment));
         return { ...s, state: "unknown" as const, commit: null, healthy: false, url: null, verified: false };
       });
-      const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir) })
+      const envsOf = environmentsIn(dir), door = doorsOf(key, here, ownerHere(ctx, c), backToIn(dir, lines), { environmentsOf: envsOf, head: headOf(dir), delivers: deliverState(dir).on, local: localIn(dir), gitops: gitopsTargets })
         .map(d => ({ ...d, actions: d.actions.filter(a => !unknownSource.has(placeKey(d.target, a.body?.["environment"] as Environment))) }));
       // a repository with no code host is known by a hash, so a person is told the name of its folder
       const publicOrigin = key.startsWith("github.com/") && publicShipOrigin(dir, key.slice("github.com/".length));
@@ -1592,9 +1581,12 @@ export function mount(ctx: RouteCtx): void {
       });
       const matrix = matrixOf(lines, here, door, envsOf).map(m => ({ ...m, cells: m.cells.map(cell =>
         unknownSource.has(placeKey(m.target, cell.environment)) ? { ...cell, state: "unknown" as const, commit: null,
-          healthy: false, url: null, taken_off: null, acts: [], say: "The original GitOps checkout or applied configuration could not be confirmed." } : cell) }));
+          healthy: false, url: null, taken_off: null, acts: [], say: "Check the GitOps checkout, applied configuration and serving image. Live requires a fresh signed controller report." } : cell) }));
       return { repo: key, ...(key.startsWith("local/") ? { name: basename(dir) } : {}),
-        environments: here.map(s => ({ ...s, ...(gitopsTargets.includes(s.target) ? { gitops: true } : {}) })),
+        environments: here.map(s => ({ ...s, ...(gitopsTargets.includes(s.target) ||
+          gitopsHistory.some(l => l.id === s.deploy) ? { gitops: true,
+            controller_required: gitopsSpecs.some(t => t.name === s.target && !!t.gitops?.controller_signer),
+            ...(observed.get(s.deploy) ?? { controller_verified: false }) } : {}) })),
         matrix, door, history, programs };
     });
     // can_decide: this viewer may accept, roll back and move a change here, by the one rule every button of the Hub goes by (work.ts ownerHere)

@@ -1919,6 +1919,7 @@ original application checkout. Replace `web` with your target name.
 | Push unconfirmed | Keep the move on hold. Compare the attempted commit with the configuration branch and the controller's history before requesting another move. |
 | Configuration confirmed in Git | In Argo CD or Flux, check the applied configuration commit and the image serving traffic. Check the agreed customer result too. |
 | Operator confirmation | Read the operator and time. The signed report records what the operator says they saw. Verify applied configuration and the serving image independently if you need current controller evidence. Customer measurements have their own signed evidence. |
+| Controller observation | A fresh, matching signed report records the applied configuration and serving image at the observation time. Customer results still require their own evidence. |
 
 For a held, confirmed change, review the exact move ID, target and environment
 in Live. Include the full configuration commit in the acceptance reason.
@@ -1950,6 +1951,55 @@ after preparing the files and before a retry on a new branch tip. The read and
 push destinations must match. Git, the approval service and the database do
 not share a transaction. A withdrawal cannot recall an update already sent.
 
+#### Import a GitOps controller observation
+
+For a GitOps target that uses signed controller observations, set all three
+fields under `gitops`: `image_signer`, `controller_signer`, and `controller_id`.
+Use distinct, nonzero Ed25519 public keys as 64 lowercase hex characters.
+The controller key must also be separate from the Hub's trusted receipt keys.
+Use a stable controller and cluster identifier of 1 to 96 characters, starting
+with a letter or digit and containing only letters, digits, periods,
+underscores, colons, or hyphens. Use a fixed lowercase
+`registry/path:{commit}` image template and at least one replica. Omitted
+`replicas` defaults to one. Reapprove the target after changing its setup.
+
+Use the signed BuildKit metadata workflow with the GitOps target. Sign and import the exact image digest with
+`loki deploy image sign` and `loki deploy image import` before moving the build.
+Keep the original VERIFIED receipt and signed image statement for rollback.
+The GitOps adapter writes the image as `registry/path:commit@sha256:digest`. [Signed BuildKit metadata workflow](#signed-kubernetes-images)
+
+From the original checkout, request and import evidence for the same current
+move. Set `MOVE_ID` to the deployment or rollback ID shown in history.
+
+```bash
+loki deploy controller request --target web --environment staging --expected-deploy "$MOVE_ID" > controller-request.json
+loki deploy controller import observation.json --target web --environment staging --expected-deploy "$MOVE_ID"
+```
+
+The request includes a digest of the expected checkout, target and environment,
+move, configuration commit, image, workload and replica count. Your trusted
+controller-side process must read the actual workload and sign an observation
+with the configured controller key. Use the Loki signed-record envelope with
+`schema` set to `loki.gitops.observation/1`. Its payload contains
+`request_sha256`, `observed_at` (UTC with milliseconds),
+`applied_configuration_commit`, `serving_image_digest`, `generation`,
+`observed_generation`, `replicas`, `updated_replicas`, `ready_replicas`,
+`available_replicas`, and `healthy`. Supply a regular JSON file of at most
+8 KiB with exactly those fields and the envelope's `signature`. Keep both private keys in their own
+signing processes. These CLI commands read and record local evidence.
+They make no cluster request and do not accept or promote a move.
+
+Import can succeed with `recorded: true` and `controller_verified: false`.
+This retains a genuine conflicting observation, such as healthy replicas
+serving a different image. A newer mismatch supersedes a positive report.
+A matching observation must be dated at or after deployment and be less than
+five minutes old. Its observed generation must equal the nonzero workload
+generation, and all four replica counts must equal the configured replica count.
+Use `loki deploy environments --json` to check `controller_verified` and
+`controller_valid_until`. An unconfigured target can retain a human acceptance
+in history. That record supplies no controller verification for Live or
+promotion.
+
 **GitOps recovery after a migration**
 
 If a configuration push fails after a migration, the cluster may still be using the new schema.
@@ -1971,7 +2021,9 @@ available only while the report is fresh and matches the Hub's latest recorded
 revision. If the link is unconfirmed or points to an earlier revision, stop the
 preview and reopen it for the current revision. Promotion has its own checks.
 
-**Signed Kubernetes images.** To require a digest pin in every environment, including preview,
+#### Signed Kubernetes images
+
+To require a digest pin in every environment, including preview,
 set `kubernetes.image_signer` on a Kubernetes target to the trusted builder's raw Ed25519
 public key (64 lowercase hex digits, nonzero). Use an image such as
 `registry.example.com:5000/team/web:{commit}` with a lowercase registry and repository path.

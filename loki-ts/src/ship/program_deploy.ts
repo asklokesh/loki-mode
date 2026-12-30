@@ -28,7 +28,7 @@ import { admitReport, paymentJournalLines, readJourneyReport, type JourneyMonito
 import { commitOf } from "./change.ts";
 import { programMergeTurn, type ProgramPull } from "./deliver.ts";
 import { ensureSub, recordDir, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
-import { inspectBuild, startPointerMatches, NEEDS, type Prepared, atSetup, busyReason, completed, goesBackTo, installedInRehearsal, linesFor, moveJournal, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, running, yesLine, yesTo, type MoveEnd, type Place } from "./environments.ts";
+import { inspectBuild, startPointerMatches, NEEDS, type Prepared, atSetup, busyReason, completed, controllerObservation, goesBackTo, installedInRehearsal, linesFor, moveJournal, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, running, yesLine, yesTo, type MoveEnd, type Place } from "./environments.ts";
 import { actOf, alive, appendShip, effectBytes, isEnvironment, isMove, newShipId, nowOf, paymentDeployScope, paymentIncidentOrigin, personOf, privateReport, readShip, readShipJournal, sessionProblem, settled, shipFile, shipRecordDir, standings, type Environment, type ReadLine } from "./ledger.ts";
 
 export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: MoveEnd | "refused" | "not reached" | "not there" /* a take-back found this build was not there */; say: string[] }
@@ -918,7 +918,9 @@ function checkMode(home: string, a: Ask, walk: Walk, env: NodeJS.ProcessEnv): vo
 function heldAt(p: Place, a: Ask) {
   const t = p.policy.targets.find((x) => x.name === a.target);
   const lines = t ? linesFor(p.lines, t) : p.lines;
-  const now = standings(lines).find((x) => x.target === a.target && x.environment === a.environment);
+  const site = standings(lines).find((x) => x.target === a.target && x.environment === a.environment);
+  const now = t?.provider === "gitops" && site?.state === "live" && !controllerObservation(p, t, site)
+    ? { ...site, state: "unknown" as const, healthy: false, verified: false, url: null } : site;
   return { now, matches: !!(t && now && atSetup(lines, t, now)), lines };
 }
 
@@ -2548,13 +2550,19 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
       const p = walk.places.get(s.name);
       const target = p?.policy.targets.find(t => t.name === a.target);
       if (!p || !target || !windowOpen(target)) return `${words(s)}: the change window closed before the program could proceed.`;
-      if (!target.approvers && !target.change_windows) continue;
+      const before = NEEDS[a.environment];
+      if (target.provider !== "gitops" && !target.approvers && !target.change_windows) continue;
       // A later member may be waiting on a provider. Recheck the entire service
       // set, including earlier members, immediately before its activation.
       try {
         const fresh = productionPolicy(p.repoDir).targets.find(t => t.name === a.target);
         if (!fresh || yesTo(fresh).setup !== yesTo(target).setup || !windowOpen(fresh))
           return `${words(s)}: the target or change window changed during the program.`;
+        if (target.provider === "gitops" && before) {
+          const earlier = heldAt(placeIn(s, { ...a, environment: before }, walk, env), { ...a, environment: before });
+          if (!earlier.matches || earlier.now?.state !== "live" || !earlier.now.healthy)
+            return `${words(s)}: confirm the serving revision with the GitOps controller in ${before} before continuing.`;
+        }
         if (target.approvers) {
           const lines = moveJournal(p.recordDir, a.target, true);
           const yes = lines && yesLine(lines, fresh, a.environment, s.head);
@@ -2634,7 +2642,7 @@ async function forward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, walk: Wa
   const moved: ProgramStepMove[] = [];
   const guarded = !!walk.statement.expectation_sha256 || steps.some(s => {
     const target = walk.places.get(s.name)?.policy.targets.find(t => t.name === a.target);
-    return target?.approvers || target?.change_windows;
+    return target?.approvers || target?.change_windows || target?.provider === "gitops";
   });
   let stopped: ProgramStep | null = null, stay = false;
   // A reservation supersedes the destination's previous owner. Check its report

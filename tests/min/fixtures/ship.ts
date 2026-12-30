@@ -2796,6 +2796,186 @@ await leg("Q2 a gitops deploy waits for a person: the address that answers may s
     yes(text.includes(why), `${why}: ${text}`);
   }
 });
+await leg("Q2a accepted GitOps needs a fresh independent controller report for the signed builder image", async () => {
+  const { signDeployRecord } = await import(src("util/receipt_signer.ts"));
+  const builder = generateKeyPairSync("ed25519"), controller = generateKeyPairSync("ed25519");
+  const pub = (key: typeof builder) => Buffer.from(key.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  const config = join(T, "gitops-controller.git"), key = join(T, "gitops-builder.pem");
+  mkdirSync(config);
+  git(config, "init", "-q", "--bare", "-b", "main");
+  writeFileSync(key, builder.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+  const image = "registry.example.test/fixture/web:{commit}", pin = "sha256:" + "e".repeat(64);
+  const origin = "https://github.com:8443/example/gitops-controller-fixture.git";
+  const dir = mkRepo({ targets: [target({ provider: "gitops", gitops: {
+    repo: config, path: "web/{environment}", namespace: "web-{environment}", image, port: 80, replicas: 1,
+    image_signer: pub(builder), controller_signer: pub(controller), controller_id: "fixture:cluster",
+  } })] });
+  git(dir, "remote", "add", "origin", origin);
+  const commit = head(dir), metadata = join(T, "gitops-metadata.json"), imageDoc = join(T, "gitops-image.json");
+  const run = (...args: string[]) => said(() => runDeployCli([...args, "--target", "web", "--dir", dir]));
+  const receipt = JSON.parse(readFileSync(join(dir, ".loki", "runs", seal(dir), "receipt.json"), "utf8")).receipt_sha256;
+  const builderMetadata = (uri: string, revision = commit, digest = pin) => writeFileSync(metadata, JSON.stringify({
+    "image.name": image.replace("{commit}", revision),
+    "containerimage.digest": digest, "containerimage.descriptor": { digest },
+    "buildx.build.provenance": { invocation: { configSource: { uri: uri + "#" + revision, digest: { sha1: revision } } } } }));
+  const priorKey = process.env.LOKI_RECEIPT_SIGNING_KEY_FILE;
+  try {
+    process.env.LOKI_RECEIPT_SIGNING_KEY_FILE = key;
+    builderMetadata(origin.replace(":8443", ":9443"));
+    const foreignPort = await run("image", "sign", metadata, "--commit", commit, "--sha256", receipt);
+    yes(foreignPort.code !== 0, "a slug and revision match cannot replace the BuildKit origin port");
+    builderMetadata(origin);
+    const signed = await run("image", "sign", metadata, "--commit", commit, "--sha256", receipt);
+    eq(signed.code, 0, signed.err);
+    writeFileSync(imageDoc, signed.out, { mode: 0o600 });
+  } finally {
+    if (priorKey === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY_FILE;
+    else process.env.LOKI_RECEIPT_SIGNING_KEY_FILE = priorKey;
+  }
+  const missing = await envs.moveTo(envs.placeOf(dir), { target: "web", environment: "preview", commit });
+  yes(!missing.ok && missing.refused.length && !missing.id && git(config, "for-each-ref") === "", "missing builder evidence prevents dispatch");
+  const imported = await run("image", "import", imageDoc, "--commit", commit);
+  eq(imported.code, 0, imported.err);
+  const opened = await envs.moveTo(envs.placeOf(dir), { target: "web", environment: "preview", commit });
+  if (!opened.id || opened.end !== "held") throw new Error("The configured GitOps move did not wait for controller evidence.");
+  const deployment = JSON.parse(git(config, "show", "main:web/preview/deployment.yaml"));
+  eq(deployment.spec.template.spec.containers[0].image, image.replace("{commit}", commit) + "@" + pin,
+    "Git configuration renders the signed builder digest");
+  const flags = ["--environment", "preview", "--expected-deploy", opened.id];
+  const requestArgs = ["controller", "request", ...flags, "--target", "web", "--dir", dir];
+  const request = spawnSync(process.execPath, ["--no-install", "--no-env-file", "--config=/dev/null", src("cli.ts"), "deploy", ...requestArgs],
+    { cwd: dir, encoding: "utf8", env: { ...process.env, LOKI_NO_BROWSER: "1" } });
+  eq(request.status, 0, request.stderr || "the public deploy controller entry returns a request");
+  const challenge = JSON.parse(request.stdout);
+  const routed = await said(() => runDeploy(requestArgs, { ...process.env }));
+  eq(routed.code, 0, routed.err);
+  eq(JSON.parse(routed.out), challenge, "the deploy dispatcher reopens the identical controller request");
+  const configuration = git(config, "rev-parse", "refs/heads/main");
+  eq([challenge.request?.configuration_commit, challenge.request?.image_digest], [configuration, pin], "request pins the exact held configuration and image");
+  yes(/^[a-f0-9]{64}$/.test(challenge.request_sha256), "the challenge includes a bounded request digest");
+  const accept = () => run("accept", "--by", "Dana", "--reason", "Checked the controller " + configuration, ...flags);
+  const stage = () => envs.prepare(envs.placeOf(dir), { target: "web", environment: "staging", commit }, { judge: false });
+  const report = (d: Record<string, unknown> = {}) => ({
+    schema: "loki.gitops.observation/1", request_sha256: challenge.request_sha256, observed_at: new Date().toISOString(),
+    applied_configuration_commit: configuration, serving_image_digest: pin, generation: 1, observed_generation: 1,
+    replicas: 1, updated_replicas: 1, ready_replicas: 1, available_replicas: 1, healthy: true, ...d,
+  });
+  const observation = join(T, "gitops-controller-observation.json");
+  const post = async (body: ReturnType<typeof report>, signer = controller.privateKey, destination = flags) => {
+    const signed = signDeployRecord(body, signer);
+    if (!signed) throw new Error("The fixture could not sign a controller observation.");
+    writeFileSync(observation, JSON.stringify(signed), { mode: 0o600 });
+    return run("controller", "import", observation, ...destination);
+  };
+  const retained = async (body: ReturnType<typeof report>, verified: boolean) => {
+    const result = await post(body);
+    eq(result.code, 0, result.err);
+    const parsed = JSON.parse(result.out);
+    eq([parsed.recorded, parsed.controller_verified], [true, verified], "exact report retains the correct controller verdict");
+  };
+  yes((await accept()).code !== 0, "the operator report alone cannot accept a controller-pinned move");
+  yes((await post(report(), builder.privateKey)).code !== 0, "the image builder cannot sign a controller report");
+  yes((await post(report({ request_sha256: "8".repeat(64) }))).code !== 0, "a signed report for another request is refused");
+  yes((await post(report({ observed_at: new Date(Date.now() - 301_000).toISOString() }))).code !== 0, "an expired report is refused at import");
+  const wrong = report({ serving_image_digest: "sha256:" + "a".repeat(64) });
+  await retained(wrong, false);
+  yes((await accept()).code !== 0 && now(dir, "preview")?.state === "held", "healthy replicas on the wrong image keep the move held");
+  await Bun.sleep(2);
+  const good = report();
+  await retained(good, true);
+  const conflicting = { ...good, applied_configuration_commit: configuration === "c".repeat(40) ? "d".repeat(40) : "c".repeat(40) };
+  await retained(conflicting, false);
+  yes((await accept()).code !== 0, "the same healthy image cannot confirm a different applied configuration");
+  await retained(good, false);
+  await retained(good, false);
+  yes((await accept()).code !== 0, "repeating a positive report at the disputed instant cannot clear the hold");
+  await Bun.sleep(2);
+  const resolved = report();
+  await retained(resolved, true);
+  if (!opened.statement) throw new Error("The deployment did not persist its signed statement.");
+  const savedStatement = opened.statement + ".saved";
+  renameSync(opened.statement, savedStatement);
+  try {
+    yes((await accept()).code !== 0, "an exact controller observation cannot replace the deployment statement");
+    yes((await run("controller", "request", ...flags)).code !== 0, "a missing original statement cannot mint new controller requests");
+  } finally { renameSync(savedStatement, opened.statement); }
+  const accepted = await accept();
+  eq([accepted.code, now(dir, "preview")?.state], [0, "live"], accepted.err || "a fresh exact controller report permits acceptance");
+  eq((await stage()).refused, [], "a current signed controller report qualifies the accepted preview for staging");
+  const original = envs.placeOf(dir);
+  const operator = original.lines.findLast(l => l.kind === "accept" && l.data.accepts === opened.id && l.data.end === "accepted");
+  if (!operator) throw new Error("The operator did not leave an acceptance.");
+  const operatorFile = join(original.recordDir, "deploys", operator.id + ".json");
+  renameSync(operatorFile, operatorFile + ".saved");
+  try {
+    cpSync(opened.statement, operatorFile);
+    yes((await stage()).refused.length, "a signed statement for a different action cannot replace the exact operator acceptance");
+  } finally { renameSync(operatorFile + ".saved", operatorFile); }
+  const RealDate = Date;
+  try {
+    globalThis.Date = new Proxy(RealDate, {
+      construct: (C, args) => Reflect.construct(C, args.length ? args : [RealDate.now() + 301_000]),
+      get: (C, prop) => prop === "now" ? () => RealDate.now() + 301_000 : Reflect.get(C, prop),
+    });
+    yes((await stage()).refused.length, "expiration blocks staging without another report");
+  } finally { globalThis.Date = RealDate; }
+  await Bun.sleep(2);
+  await retained(report({ serving_image_digest: wrong.serving_image_digest }), false);
+  yes((await post(resolved)).code !== 0, "older positive evidence cannot replace the newer mismatch");
+  yes((await stage()).refused.length, "the latest healthy but wrong image blocks staging");
+  eq(git(config, "rev-parse", "refs/heads/main"), configuration, "readback and promotion holds write no new configuration");
+
+  // The rollback takes back one signed build and requests observation of a
+  // different signed build and configuration at the same installed target.
+  await Bun.sleep(2);
+  await retained(report(), true);
+  const successor = put(dir, { "app.js": "// controller rollback successor\n" });
+  const successorPin = "sha256:" + "f".repeat(64);
+  const successorReceipt = JSON.parse(readFileSync(join(dir, ".loki", "runs", seal(dir), "receipt.json"), "utf8")).receipt_sha256;
+  try {
+    process.env.LOKI_RECEIPT_SIGNING_KEY_FILE = key;
+    builderMetadata(origin, successor, successorPin);
+    const signed = await run("image", "sign", metadata, "--commit", successor, "--sha256", successorReceipt);
+    eq(signed.code, 0, signed.err);
+    writeFileSync(imageDoc, signed.out, { mode: 0o600 });
+  } finally {
+    if (priorKey === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY_FILE;
+    else process.env.LOKI_RECEIPT_SIGNING_KEY_FILE = priorKey;
+  }
+  const successorImport = await run("image", "import", imageDoc, "--commit", successor);
+  eq(successorImport.code, 0, successorImport.err);
+  const next = await envs.moveTo(envs.placeOf(dir), { target: "web", environment: "preview", commit: successor });
+  if (!next.id || next.end !== "held") throw new Error("The successor did not wait for controller evidence.");
+  const nextFlags = ["--environment", "preview", "--expected-deploy", next.id];
+  const nextRequest = await run("controller", "request", ...nextFlags);
+  eq(nextRequest.code, 0, nextRequest.err);
+  const nextChallenge = JSON.parse(nextRequest.out), nextConfiguration = git(config, "rev-parse", "refs/heads/main");
+  const reportFor = (request_sha256: string, applied_configuration_commit: string, serving_image_digest: string) =>
+    report({ request_sha256, applied_configuration_commit, serving_image_digest });
+  eq((await post(reportFor(nextChallenge.request_sha256, nextConfiguration, successorPin), controller.privateKey, nextFlags)).code, 0, "record the successor image");
+  eq((await run("accept", "--by", "Dana", "--reason", "Checked " + nextConfiguration, ...nextFlags)).code, 0, "accept the observed successor");
+  const back = await envs.rollBack(envs.placeOf(dir), { target: "web", environment: "preview", by: "Dana",
+    reason: "Restore the original signed build", expectedDeploy: next.id });
+  if (!back.id || back.end !== "held" || !back.statement) throw new Error("The rollback did not wait for controller evidence.");
+  const result = JSON.parse(readFileSync(back.statement, "utf8"));
+  eq([result.head_sha, result.rolled_back_deploy, result.rollback?.commit], [successor, next.id, commit],
+    "the signed rollback identifies both the build taken back and its destination");
+  const backFlags = ["--environment", "preview", "--expected-deploy", back.id];
+  const backRequest = await run("controller", "request", ...backFlags);
+  eq(backRequest.code, 0, backRequest.err);
+  const backChallenge = JSON.parse(backRequest.out), restoredConfiguration = git(config, "rev-parse", "refs/heads/main");
+  eq([backChallenge.request.deployment, backChallenge.request.commit, backChallenge.request.receipt_sha256,
+    backChallenge.request.image_digest, backChallenge.request.configuration_commit],
+    [back.id, commit, receipt, pin, restoredConfiguration], "the controller request is scoped to the earlier signed image on the rollback configuration");
+  const stillSuccessor = await post(reportFor(backChallenge.request_sha256, restoredConfiguration, successorPin), controller.privateKey, backFlags);
+  eq([stillSuccessor.code, JSON.parse(stillSuccessor.out).controller_verified], [0, false], "the rollback cannot certify the image being taken back");
+  await Bun.sleep(2);
+  const restored = await post(reportFor(backChallenge.request_sha256, restoredConfiguration, pin), controller.privateKey, backFlags);
+  eq([restored.code, JSON.parse(restored.out).controller_verified], [0, true], "an exact observation confirms the rollback destination");
+  const acceptRollback = await run("accept", "--by", "Dana", "--reason", "Checked " + restoredConfiguration, ...backFlags);
+  eq([acceptRollback.code, now(dir, "preview")?.state, now(dir, "preview")?.commit], [0, "live", commit], "accept only the observed earlier signed build");
+});
+
 /** A gitops target whose database is a stand-in of a provider that is not the rehearsal: the same calls, under a name of its own. */
 const { DATABASE_ADAPTERS } = await import(src("ship/adapters/index.ts"));
 const gitopsWithData = async (what: string, extra: Target = {}): Promise<{ dir: string; config: string; standIn: { run: unknown } }> => {

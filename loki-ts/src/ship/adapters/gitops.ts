@@ -9,7 +9,10 @@ import { runStep } from "../secrets.ts";
 import type { DeployProvider, DeployRequest, DeployResult } from "../providers.ts";
 import type { OpenPlan, Said } from "./command.ts";
 
-export interface GitopsSpec { repo: string; branch?: string; path: string; image: string; port: number; namespace?: string; host?: string; gateway?: string; replicas?: number } // image holds {commit}; path, namespace and host may hold {environment}
+export interface GitopsSpec {
+  repo: string; branch?: string; path: string; image: string; port: number; namespace?: string; host?: string; gateway?: string; replicas?: number;
+  image_signer?: string; controller_signer?: string; controller_id?: string;
+} // image holds {commit}; path, namespace and host may hold {environment}
 
 const NO_WAIT = 2_147_483_647;
 const MANAGED = { "app.kubernetes.io/managed-by": "loki" };
@@ -25,15 +28,27 @@ const NOTE_AFTER = "your team's own Argo CD or Flux then applies them";
 const NOTE = "Check the applied revision and serving image in Argo CD or Flux before accepting this deployment.";
 const NO_IDENTITY = "git has no name and email on this machine, so Loki cannot commit the files; set them with git config --global user.name and user.email, then try again";
 
+function imageReference(r: DeployRequest, g: GitopsSpec, removing = false): { image: string } | { error: string } {
+  const image = g.image.replaceAll("{environment}", r.environment).replaceAll("{commit}", r.commit);
+  if (g.image_signer === undefined && g.controller_signer === undefined && g.controller_id === undefined) return { image };
+  const key = (value: unknown) => typeof value === "string" && /^(?!0{64}$)[a-f0-9]{64}$/.test(value);
+  if (!key(g.image_signer) || !key(g.controller_signer) || g.image_signer === g.controller_signer ||
+      typeof g.controller_id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(g.controller_id))
+    return { error: "GitOps requires a complete builder and controller identity." };
+  if (removing) return { image };
+  if (!r.image_digest || !/^sha256:(?!0{64}$)[a-f0-9]{64}$/.test(r.image_digest))
+    return { error: "Import the signed builder evidence for this GitOps build before planning or moving it." };
+  return { image: `${image}@${r.image_digest}` };
+}
+
 interface Files { dir: string; files: Record<string, string> } // path inside the repository -> text
-function render(r: DeployRequest, g: GitopsSpec): Files {
+function render(r: DeployRequest, g: GitopsSpec, image: string): Files {
   const here = (s: string): string => s.replaceAll("{environment}", r.environment);
   const name = r.target.name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
   const namespace = here(g.namespace ?? "default");
   const labels = { "app.kubernetes.io/name": name, ...MANAGED, "loki/target": r.target.name, "loki/environment": r.environment, "loki/commit": r.commit };
   const selector = { "app.kubernetes.io/name": name };
   const meta = { name, namespace, labels };
-  const image = here(g.image).replaceAll("{commit}", r.commit);
   const dir = here(g.path).replace(/^\/+|\/+$/g, "");
   const out: Record<string, unknown> = {
     "deployment.yaml": { apiVersion: "apps/v1", kind: "Deployment", metadata: meta, spec: { replicas: g.replicas ?? 1, selector: { matchLabels: selector }, template: { metadata: { labels }, spec: { containers: [{ name, image, ports: [{ containerPort: g.port }] }] } } } },
@@ -166,11 +181,13 @@ const readOr = (p: string): string | null => { try { return readFileSync(p, "utf
 async function plan(r: DeployRequest): Promise<OpenPlan> {
   const g = specOf(r);
   if (!g) return { ok: false, changes: [], note: `target ${r.target.name} names no gitops block in .loki/policies.json` };
+  const image = imageReference(r, g);
+  if ("error" in image) return { ok: false, changes: [], note: image.error };
   const own = `${r.target.name}.${r.environment}.plan-${randomBytes(6).toString("hex")}`;
   try {
     const c = await copy(r, g, own);
     if (typeof c === "string") return { ok: false, changes: [], note: c };
-    const f = render(r, g);
+    const f = render(r, g, image.image);
     const stop = await stops(c.git, c.wc, f, g);
     if (stop) return { ok: false, changes: [], note: stop };
     const changes: string[] = [];
@@ -212,9 +229,11 @@ const deployConfiguration = (r: DeployRequest) => send(r, "committed", `loki: de
 export function refusedBeforePush(provider: DeployProvider, result: DeployResult): boolean {
   return provider === gitopsDeploy && provider.deploy === deployConfiguration && result === beforePush;
 }
-async function send(r: DeployRequest, did: string, message: string, change: (wc: string, f: Files) => { add: string[]; drop: string[] }): Promise<Said> {
+async function send(r: DeployRequest, did: string, message: string, change: (wc: string, f: Files) => { add: string[]; drop: string[] }, removing = false): Promise<Said> {
   const g = specOf(r);
   if (!g) return no(`target ${r.target.name} names no gitops block in .loki/policies.json`);
+  const image = imageReference(r, g, removing);
+  if ("error" in image) return no(image.error);
   const here = { ok: true, unseen: true as const, ref: r.id, url: r.target.url?.[r.environment] ?? null };
   const unsure = (sha: string) => no(`Loki does not know whether commit ${sha.slice(0, 12)} arrived. Check the configuration branch and running build before retrying. ${NOTE}`, { unsure: true, configuration_attempt: sha });
   let prior: Rejected | undefined;
@@ -229,7 +248,7 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
     const c = await copy(r, g, `${r.target.name}.${r.environment}`);
     if (typeof c === "string") return failed(c);
     const { wc, git, branch, base, start } = c, ref = `refs/heads/${branch}`;
-    const f = render(r, g);
+    const f = render(r, g, image.image);
     if (prior && !(await unrelated(git, prior, base, f.dir))) return unsure(prior.sha);
     const who = await identity(r, git);
     if (!who) return failed(NO_IDENTITY);
@@ -304,7 +323,7 @@ async function remove(r: DeployRequest): Promise<Said> {
     let names: string[] = [];
     try { names = readdirSync(join(wc, f.dir)); } catch { /* no folder yet */ }
     return { add: [], drop: names.map((n) => join(f.dir, n)).filter((p) => carriesLabel(readOr(join(wc, p)) ?? "")) };
-  });
+  }, true);
 }
 
 export const gitopsDeploy = {

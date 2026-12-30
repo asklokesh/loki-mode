@@ -17,7 +17,7 @@ import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step,
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { controllerEvidence, controllerObservation, imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -42,6 +42,9 @@ const HELP = `loki deploy: moving a proven build to production
                                                           Trust the exact local fixture and checks reviewed in the target configuration
   loki deploy image sign METADATA --target T --commit FULL_SHA --sha256 RECEIPT_HASH    Sign Git-backed BuildKit metadata on the trusted builder
   loki deploy image import FILE --target T --commit FULL_SHA    Verify and pin a builder statement before preview
+  loki deploy controller request --target T --environment E --expected-deploy ID
+  loki deploy controller import FILE --target T --environment E --expected-deploy ID
+      Bind a signed serving observation to one GitOps move. No cluster connection. Check controller_verified in the result.
   loki deploy payments FILE --sender T --receiver T --environment E --plan [--expected-outcomes-sha256 DIGEST] [--json]
   loki deploy payments FILE --sender T --receiver T --environment E --sha256 BOUNDARY [--expected-outcomes-sha256 DIGEST] [--json]
                                                           Inspect signed reports in preview or staging. Supply the original intake digest
@@ -201,15 +204,17 @@ function environmentsCmd(p: Place, a: Args): number {
   const rows = p.policy.targets.flatMap((t) => t.environments.map((e) => {
     const last = now.find((s) => s.target === t.name && s.environment === e);
     const current = last?.commit ? atSetup(p.lines, t, last) : null;
-    if (last?.commit && !last.rehearsal && (t.provider === "gitops" || gitopsIds.has(last.deploy)) &&
-        !(read ??= gitopsHere(p)).current(last)) {
-      return { ...last, state: "unknown", commit: null, healthy: false, verified: false, url: null,
+    const gitops = last?.commit && !last.rehearsal && (t.provider === "gitops" || gitopsIds.has(last.deploy));
+    const observation = gitops && last ? controllerObservation(p, t, last) : null;
+    if (gitops && last && (!(read ??= gitopsHere(p)).current(last) || (last.state === "live" && !observation))) {
+      return { ...last, state: "unknown", commit: null, healthy: false, verified: false, url: null, controller_verified: false,
         current_target: current, database_status: databaseStatus(p.lines, t, e),
         problem: "GitOps deployment unconfirmed. Review the original checkout, deployment history and controller before another action." };
     }
     const lost = t.provider === "rehearsal" && current !== false && last?.state !== "unknown" && !rehearsalMatches(p, { target: t.name, environment: e }, last, false);
     return { ...(last ?? { target: t.name, environment: e, commit: null, state: "empty", healthy: false, url: null, deploy: null, at: null, verified: false, rehearsal: t.provider === "rehearsal", database: null }),
       ...(lost ? { state: "unknown", healthy: false, problem: REHEARSAL_CHANGED } : {}),
+      ...(gitops ? observation ?? { controller_verified: false } : {}),
       current_target: current, database_status: databaseStatus(p.lines, t, e) };
   }));
   if (a.has("--json")) {
@@ -223,7 +228,7 @@ function environmentsCmd(p: Place, a: Args): number {
     const db = r.database_status ? `, database${r.database ? ` ${r.database}` : ""} (${r.database_status.replace("_", " ")})` : "";
     if (r.problem) {
       const where = r.rehearsal ? `last recorded ${short(r.commit)} (rehearsal)` : "unknown";
-      out(`${r.target} ${r.environment}: ${where}${db}. ${r.problem}`);
+      out(`${r.target} ${r.environment}: ${where}${db}. ${r.problem}${!r.rehearsal && r.deploy ? "  deployment " + r.deploy : ""}`);
       continue;
     }
     const deployment = r.commit && r.deploy ? `  deployment ${r.deploy}` : "";
@@ -257,7 +262,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
       const provider = DEPLOY_ADAPTERS[t.provider]!;
       if (!provider.plan) { no("this target cannot say what would change", { unsupported: true }); continue; }
       try {
-        const pinned = t.kubernetes?.image_signer ? await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false }) : null;
+        const pinned = t.kubernetes?.image_signer || t.gitops?.image_signer ? await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false }) : null;
         if (pinned && !pinned.image_digest) { no(pinned.refused.join(" ")); continue; }
         const place = { recordDir: p.recordDir, target: t.name, environment: e };
         const secrets = t.secrets_from || existsSync(storeFile(place, env)) ? stepSecrets(place, t, "deploy", env, p.now()) : {};
@@ -268,6 +273,7 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
         const got = await provider.plan({ id: prior?.commit === c ? prior.deploy : "plan", ...(prior ? { expectedDeployment: prior } : {}),
           image_digest: pinned?.image_digest, repoDir: p.repoDir, recordDir: p.recordDir, target: t, environment: e, commit: c, secrets, env });
         const there = now?.commit === c && now.state === "live" && now.healthy && atSetup(p.lines, t, now) && rehearsalMatches(p, row, now) &&
+          (t.provider !== "gitops" || !!controllerObservation(p, t, now)) &&
           (!pinned || now.image_digest === pinned.image_digest) &&
           ((t.provider !== "kubernetes" && !pinned) || (got.ok && await providerMatches(p, t, e, c, now.provider_id ?? now.deploy, now)));
         const gate = pinned ?? (there && !phaseRefusal(p, t, row, c) ? null : await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false }));
@@ -667,7 +673,7 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
 
 const MONITOR_FLAGS = ["--monitor", "--samples", "--interval", "--auto-rollback"];
 const FLAGS = [...MONITOR_FLAGS, "--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id", "--deploy", "--expected-deploy"];
-export const DEPLOY_WORDS = ["image", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch", "outcome"] as const;
+export const DEPLOY_WORDS = ["image", "controller", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch", "outcome"] as const;
 
 async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (argv.length === 1 && ["-h", "--help"].includes(argv[0]!)) { out(HELP); return 0; }
@@ -753,6 +759,26 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
 
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
   if (argv[0] === "outcome") return await outcomeCmd(argv.slice(1), env);
+  if (argv[0] === "controller") {
+    if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
+    const importing = argv[1] === "import", file = importing ? argv[2] : undefined;
+    const flags = ["--target", "--environment", "--expected-deploy", "--dir"];
+    const options = argv.slice(importing ? 3 : 2), args = argsOf(options, flags);
+    const at = args.get("--environment"), id = args.get("--expected-deploy");
+    if ((!importing && argv[1] !== "request") || (importing && (!file || file.startsWith("-"))) ||
+        args.bad || args.words.length || options.includes("--") || flags.some(k => args.all(k).length > 1) ||
+        !isEnvironment(at) || !args.get("--target") || !id || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(id))
+      return usage("use controller request or controller import FILE with --target, --environment and --expected-deploy");
+    try {
+      byPerson(env);
+      const p = placeOf(args.get("--dir") ?? process.cwd(), env);
+      const target = p.policy.targets.find(t => t.name === args.get("--target"));
+      if (target?.provider !== "gitops" || !target.gitops?.controller_signer)
+        return usage("choose a GitOps target with image_signer, controller_signer and controller_id");
+      out(JSON.stringify(controllerEvidence(p, target, at, id, file)));
+      return 0;
+    } catch { err("loki deploy controller: could not confirm the original move or its signed controller observation. Review the move, keys, scope and timestamp."); return 1; }
+  }
   if (argv[0] === "image") {
     if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
     const sign = argv[1] === "sign", file = argv[2];
@@ -766,7 +792,8 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       byPerson(env);
       const p = placeOf(args.get("--dir") ?? process.cwd(), env);
       const target = p.policy.targets.find(t => t.name === args.get("--target"));
-      if (!target?.kubernetes?.image_signer && !target?.pipeline?.image_signer) return usage("choose a Kubernetes or pipeline target with image_signer configured");
+      if (!target?.kubernetes?.image_signer && !target?.pipeline?.image_signer && !target?.gitops?.image_signer)
+        return usage("choose a Kubernetes, pipeline or GitOps target with image_signer configured");
       out(JSON.stringify(await imageEvidence(p, target, args.get("--commit")!, file, sign ? args.get("--sha256")! : undefined)));
       return 0;
     } catch (e) { err("loki deploy image: " + (e as Error).message); return 1; }

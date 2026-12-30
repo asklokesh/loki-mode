@@ -169,7 +169,7 @@ REGISTER_CASES = {
     "SCHEMA_WRITE_AUTHORITY": ("prewrite_holds", "prefix_held", "single_use_move", "uncertain_commit_held"),
     "SCHEMA_RETIREMENT": ("sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"),
     "ROLLOUT_OWNERSHIP": ("t6", "t8", "replica_scale", "sidecar_no_patch"),
-    "GITOPS_MOVE": ("operator_confirmation", "late_authority", "unknown_push"),
+    "GITOPS_MOVE": ("operator_confirmation", "late_authority", "unknown_push", "controller_observation"),
     "GITOPS_RETRY": ("lost_reply", "branch_change", "reauthorized", "same_destination"),
     "HOSTED_PAYMENTS": ("p50", "p51", "swapped_two_failed", "expired_refused", "unsettled_held", "partial_unknown", "duplicate_outstanding"),
     "FEEDBACK": ("redacted_example", "approved_followup", "duplicate_redacted", "rejected_no_run", "approved_incident"),
@@ -791,12 +791,13 @@ def single_rehearsal_report(row):
     try:
         pins = ("assignment_sha256","expectation_sha256","terminal_result_sha256","protected_sha256",
                 "installation_sha256","boundary_sha256","missed_sha256","recovered_sha256")
-        if (set(row) != {"rc","fail_count","interrupted","schema","scope","item_id","request_ref","repo","program",
+        if (set(row) != {"rc","fail_count","interrupted","schema","scope","item_id","request_ref","repo","host","program",
                          "base","head","stages","recovery","history_reopened","scope_withdrawn",*pins} or
                 not exact([row["rc"],row["fail_count"],row["interrupted"],row["history_reopened"],row["scope_withdrawn"]],
                           [0,0,False,True,True]) or
                 row["schema"] != "loki.fixture.single-rehearsal/1" or row["scope"] != "offline_fixture" or
                 row["recovery"] != "operator_correction" or row["repo"] != "acme/api" or
+                row["host"] != "github.enterprise.test:8443" or
                 row["request_ref"] != "req-b24e4666-6cbc-44cb-b351-43031e9f8d84" or
                 row["program"] != sha(b"Restore successful order dispatch.")[:16] or
                 not re.fullmatch(r"q-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", row["item_id"]) or
@@ -812,6 +813,7 @@ def single_rehearsal_report(row):
                 stages[0]["archive_sha256"] != stages[1]["archive_sha256"]):
             return None
         return dict(scope="offline_fixture", evidence="fixture_reported", repo=row["repo"], item=row["item_id"],
+                    host=row["host"], endpoint_evidence="fixture_reported",
                     program=row["program"], base=row["base"], head=row["head"], stages=stages,
                     **{k:row[k] for k in pins}, outcome="reported_miss_correction_and_recovery")
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):

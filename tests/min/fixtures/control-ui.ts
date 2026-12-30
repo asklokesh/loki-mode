@@ -2389,10 +2389,37 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
       const t = plain(needs(answer([]), "", { state: "answered", by: "ana", at: "2026-12-20", say: "This question was answered by ana on 2026-12-20." }));
       ok(t.includes("This question was answered by ana on 2026-12-20.") && t.includes("Nothing needs you."), t);
     });
-    await leg("frame D16: the door shows Open your app and a put button only when the server listed it; the plan says one line per change and how it was tried; not run is never a pass", () => {
-      const door = { target: "web", open: { environment: "staging", url: "https://stg.example.com" }, actions: [act("put_staging", { label: "Put it in staging" }), act("put_live", { label: "Put it live", ask: [{ name: "confirm", label: "Type production to confirm", required: true }] }), act("take_back", { label: "Take back staging", body: { environment: "staging" } }), act("take_back", { label: "Take back live", body: { environment: "production" } })] };
+    await leg("frame D16: the door shows Open your app and a put button only when the server listed it; the plan says one line per change and how it was tried; not run is never a pass", async () => {
+      const api = await import(join(ui, "api.ts")), original = globalThis.fetch;
+      const expected_deploy = "ship-20261222T100000Z-aabbcc", sent: unknown[] = [];
+      globalThis.fetch = Object.assign(async (_path: unknown, init?: RequestInit) => {
+        sent.push(JSON.parse(String(init?.body))); return Response.json({ ok: true, say: "Recorded" });
+      }, original);
+      try {
+        for (const kind of ["accept", "rollback"]) {
+          const body = { repo: "github.com/acme/api", target: "web", environment: "staging" };
+          const offered = (pin?: string) => ({ ...act(kind === "accept" ? "accept" : "roll_back"),
+            path: "/v1/ship/" + kind, body: { ...body, expected_deploy: pin } });
+          const before = sent.length;
+          const gitops = offered(expected_deploy);
+          for (const [action, asked] of [[offered(), {}], [offered("wrong"), {}], [offered(expected_deploy), { expected_deploy }],
+            [offered(expected_deploy), { reason: "Reviewed this build" }],
+            [{ ...gitops, body: { ...gitops.body, gitops_move: expected_deploy } }, {}]]) {
+            const why = await api.doAction(action, asked).catch((e: Error) => e.message);
+            ok(why.includes("Open Live") && sent.length === before, "only Live can send a deployment decision, including an exact offer");
+          }
+        }
+        await api.doAction(act("take_back", { path: "/v1/ship/delivery/undo", body: { repo: "github.com/acme/api", change: "change-a", step: 1 } }), {});
+        eq(sent, [{ repo: "github.com/acme/api", change: "change-a", step: 1 }], "the separate change-level undo still works");
+      } finally { globalThis.fetch = original; }
+      const repo = "github.com/acme/api", takeBack = (environment: string, label: string, extra = {}) =>
+        act("take_back", { label, path: "/v1/ship/rollback", body: { repo, target: "web", environment, expected_deploy, ...extra } });
+      const door = { target: "web", open: { environment: "staging", url: "https://stg.example.com" }, actions: [act("put_staging", { label: "Put it in staging" }), act("put_live", { label: "Put it live", ask: [{ name: "confirm", label: "Type production to confirm", required: true }] }), takeBack("staging", "Take back staging"), takeBack("production", "Take back live")] };
+      const link = draw(ad.DoorActions, { repo, door: { ...door, actions: [takeBack("staging", "Take back staging", { gitops_move: expected_deploy })] } });
+      ok(link.includes('href="#live?') && link.includes("at=staging") && link.includes("expected_deploy=" + expected_deploy) && plain(link).includes("Review GitOps in Live for staging") &&
+        !link.includes("Take back staging"), "generic GitOps requests open the original review in Live");
       const t = plain(draw(ad.AppDoor, { repo: "github.com/acme/api", door }));
-      ok(t.includes("Open your app") && t.includes("Put it in staging") && t.includes("Put it live") && t.includes("Take back staging") && t.includes("Take back live") && !t.includes(ad.NOT_THIS), t);
+      ok(t.includes("Open your app") && t.includes("Put it in staging") && t.includes("Put it live") && t.includes("Review in Live for staging") && t.includes("Review in Live for production") && !t.includes(ad.NOT_THIS), t);
       ok(plain(draw(ad.AppDoor, { repo: "r", door, notThis: true })).includes("not this change"), "on the page of a run it says the app is not this change");
       const no = plain(draw(ad.AppDoor, { repo: "r", door: { target: "web", open: null, actions: [act("put_live", { instead: "The person who runs this Hub decides this." })] } }));
       ok(!no.includes("Open your app") && !no.includes("Put live") && no.includes("The person who runs this Hub decides this."), no);
@@ -4057,18 +4084,35 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
         const partial = "b".repeat(40), confirmed = "c".repeat(40);
         const first = "ship-20261222T100000Z-aabbcc", final = "ship-20261222T110000Z-ddeeff", replacement = "ship-20261222T120000Z-aabbff";
         const at = "2026-12-22T11:00:00.000Z";
+        const reportId = "ship-20261222T111000Z-ccddee", reportedAt = "2026-12-22T11:10:00.000Z";
         let held = false, replaced = false, posted: unknown, rollback: unknown, submissions = 0;
+        let report: "started" | "accepted" | "legacy" | "mismatch" | "observed" | null = null;
+        let controllerRequired = false, heldObservation: "expiring" | "fresh" | null = null;
         try {
+          await p.clock.install({ time: new Date("2026-12-22T11:12:00.000Z") });
           await p.route("**/v1/ship/history", route => {
             const deploy = replaced ? replacement : held ? final : first;
+            const reported = !!report && report !== "started", observed = report === "observed" || report === "mismatch";
+            const live = replaced || report === "legacy" || observed;
             return route.fulfill({ json: { can_decide: true, repos: [{ repo, history: [{
               id: deploy, kind: "deploy", target, environment, commit: build, at, by: "owner", trusted: true,
-              data: { end: replaced ? "accepted" : held ? "held" : "started", provider: "gitops" },
-              gitops: held ? { state: "confirmed", commit: confirmed, build } : { state: "attempted", commit: partial },
-            }], environments: [{ target, environment, commit: held ? build : null, state: replaced ? "live" : held ? "held" : "unknown",
-              healthy: false, url: null, at, deploy, verified: true, rehearsal: false, database: null, gitops: true }],
+              data: { end: replaced ? "accepted" : held ? "held" : "started", provider: replaced ? "kubernetes" : "gitops" },
+              gitops: replaced ? undefined : held ? { state: "confirmed", commit: confirmed, build,
+                ...(reported ? { reported: { by: "Dana", at: reportedAt } } : {}) } : { state: "attempted", commit: partial },
+            }, ...(report ? [{ id: reportId, kind: "accept", target, environment, commit: build, at: reportedAt, by: "Dana",
+              trusted: true, data: { end: reported ? "accepted" : "started", provider: "gitops", accepts: final,
+                ...(reported ? { operator_reported_configuration: report === "mismatch" ? partial : confirmed } : {}) } }] : [])],
+            environments: [{ target, environment, commit: live || (held && !report) ? build : null,
+              state: live ? "live" : held && !report ? "held" : "unknown",
+              healthy: live, url: null, at, deploy, verified: true, rehearsal: false, database: null,
+              ...(!replaced ? { gitops: true, controller_required: controllerRequired,
+                ...(report === "legacy" ? {} : { controller_verified: observed || (!!heldObservation && !report) }),
+                ...(heldObservation === "expiring" && !report ?
+                  { controller_observed_at: "2026-12-22T11:07:30.000Z", controller_valid_until: "2026-12-22T11:12:30.000Z" } :
+                  observed || (heldObservation === "fresh" && !report) ?
+                    { controller_observed_at: "2026-12-22T11:11:00.000Z", controller_valid_until: "2026-12-22T11:16:00.000Z" } : {}) } : {}) }],
               door: [{ target, open: null, actions: [{ id: "take_back", label: "Take back staging", method: "POST", path: "/v1/ship/rollback",
-                body: { repo, target, environment }, ask: [{ name: "reason", label: "Reason", required: true }] }] }],
+                body: { repo, target, environment, expected_deploy: deploy }, ask: [{ name: "reason", label: "Reason", required: true }] }] }],
             }] } });
           });
           await p.route("**/v1/ship/rollback", async route => {
@@ -4085,12 +4129,36 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment })}`);
           const place = p.getByTestId("place").filter({ has: p.getByRole("heading", { name: "Staging", exact: true }) });
           const accept = place.getByRole("button", { name: "Accept this build" });
-          await place.getByText(partial, { exact: true }).waitFor();
+          const facts = place.getByRole("region", { name: "GitOps configuration" });
+          await facts.getByText(partial, { exact: true }).waitFor();
           eq(await accept.count(), 0, "an attempted revision offers no acceptance action");
           held = true;
           await p.evaluate(() => window.dispatchEvent(new Event("loki-hub-changed")));
-          await place.getByText(confirmed, { exact: true }).waitFor();
-          await place.getByText("The applied configuration and serving image are unconfirmed.", { exact: false }).waitFor();
+          await facts.getByText(confirmed, { exact: true }).waitFor();
+          await facts.getByText("The applied configuration and serving image are unconfirmed.", { exact: false }).waitFor();
+          await place.getByText(final, { exact: true }).waitFor();
+          await accept.waitFor();
+          controllerRequired = true;
+          await p.evaluate(() => window.dispatchEvent(new Event("loki-hub-changed")));
+          const controllerHelp = place.getByRole("region", { name: "Controller report required" });
+          await controllerHelp.getByText("A fresh signed controller report is required for this move.", { exact: false }).waitFor();
+          eq(await accept.count(), 0, "a recorded Git commit alone cannot accept a controller-pinned move");
+          await controllerHelp.getByText("Request and import the controller report").press("Enter");
+          await controllerHelp.getByText(`loki deploy controller request --target orders --environment staging --expected-deploy ${final}`, { exact: true }).waitFor();
+          await controllerHelp.getByText(`loki deploy controller import observation.json --target orders --environment staging --expected-deploy ${final}`, { exact: true }).waitFor();
+          heldObservation = "expiring";
+          await controllerHelp.getByRole("button", { name: "Refresh controller evidence" }).press("Enter");
+          await accept.waitFor();
+          await accept.press("Enter");
+          await place.getByRole("textbox", { name: "Reason" }).fill("Checked " + confirmed);
+          await p.clock.fastForward(31_000);
+          await controllerHelp.waitFor();
+          eq([await accept.count(), await place.getByRole("textbox", { name: "Reason" }).count(), submissions],
+            [0, 0, 0], "expiration closes the held acceptance form without sending it");
+          heldObservation = "fresh";
+          await p.evaluate(() => window.dispatchEvent(new Event("loki-hub-changed")));
+          await facts.getByText("A signed controller report matched the applied configuration", { exact: false }).waitFor();
+          await accept.waitFor();
           await place.getByRole("button", { name: "Take back", exact: true }).press("Enter");
           await place.getByRole("textbox", { name: "Reason" }).fill("Review staged order");
           await place.getByRole("button", { name: "Take back in staging", exact: true }).press("Enter");
@@ -4105,8 +4173,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await reason.fill(`Checked applied configuration ${confirmed} and the serving image`);
           await submit.press("Enter");
           await place.getByText("Refresh the original GitOps move.", { exact: true }).waitFor();
-          eq(posted, { repo, target, environment, reason: `Checked applied configuration ${confirmed} and the serving image`,
-            expected_deploy: final, gitops_move: final }, "the owner action carries the exact original move");
+          eq(posted, { repo, target, environment, expected_deploy: final,
+            reason: `Checked applied configuration ${confirmed} and the serving image`, gitops_move: final }, "the owner action carries the exact original move");
           await submit.press("Enter");
           const hold = place.getByText("The previous decision is unconfirmed.", { exact: false });
           await hold.waitFor();
@@ -4122,23 +4190,66 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(fields.length, 1, "exactly one pending decision is retained");
           eq([/^loki\.deploy-decision\.v1\.[a-f0-9]{64}$/.test(fields[0]![0]), fields[0]![1]], [true, "pending"],
             "the pending browser record contains only an opaque scoped key");
+          report = "started";
+          await p.reload();
+          await place.getByText("Record of this place (2)").click();
+          await place.getByText("Acceptance unfinished", { exact: true }).waitFor();
+          eq(await place.getByText("Accepted by a person", { exact: true }).count(), 0, "unfinished reversal is never accepted");
+          for (const outcome of ["accepted", "legacy"] as const) {
+            report = outcome;
+            await p.reload();
+            const link = place.getByRole("link", { name: "Review signed operator report " + reportId });
+            await link.waitFor();
+            await facts.getByText("Dana signed an operator report", { exact: false }).waitFor();
+            await place.getByText("Controller state is unconfirmed.", { exact: false }).first().waitFor();
+            eq([await place.getByTestId("deploy-mark").getAttribute("data-mark"), await accept.count(),
+              await place.getByText("had a VERIFIED receipt", { exact: false }).count(), submissions],
+              ["Unknown", 0, 0, 2], "operator report stays distinct from controller observation and cannot resend a request");
+            await link.press("Enter");
+            await p.getByRole("region", { name: "Selected history record" }).getByText("Operator report", { exact: true }).waitFor();
+            await p.goBack();
+            await hold.waitFor();
+          }
+          report = "mismatch";
+          await p.reload();
+          await place.getByText("Controller state is unconfirmed.", { exact: false }).first().waitFor();
+          eq(await place.getByRole("link", { name: /Review signed operator report/ }).count(), 0,
+            "a controller observation for a different operator report earns no live status");
+          report = "observed";
+          await p.reload();
+          await place.getByText("Controller observed at 2026-12-22T11:11:00.000Z", { exact: false }).waitFor();
+          eq(await place.getByTestId("deploy-mark").getAttribute("data-mark"), "Live", "the Hub confirms this operator report and controller window");
+          await p.clock.fastForward(301_000);
+          await place.getByText("Controller state is unconfirmed.", { exact: false }).first().waitFor();
+          eq([await place.getByTestId("deploy-mark").getAttribute("data-mark"), await accept.count(), submissions],
+            ["Unknown", 0, 2], "the open panel drops expired evidence without sending a decision");
+          await hold.waitFor();
+          report = null;
           replaced = true;
           await refreshEvidence.press("Enter");
           const door = p.getByRole("region", { name: "Moves" });
+          const reviewUrl = (expected_deploy: string) => `${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment, expected_deploy })}`;
+          await door.getByRole("button", { name: "Take back staging" }).waitFor();
+          for (const link of [reviewUrl(final), reviewUrl(replacement) + "&expected_deploy=" + replacement]) {
+            await p.goto(link);
+            await p.getByText("Deployment review unavailable", { exact: true }).waitFor();
+            eq([await door.count(), await accept.count(), submissions], [0, 0, 2], "a stale or ambiguous link cannot act on the replacement");
+          }
+          await p.goto(reviewUrl(replacement));
           await door.getByRole("button", { name: "Take back staging" }).press("Enter");
           await door.getByRole("textbox", { name: "Reason" }).fill("Review replacement");
           await door.locator("form").getByRole("button", { name: "Take back staging" }).press("Enter");
           await door.getByText("Review current deployment.", { exact: true }).waitFor();
           eq(rollback, { repo, target, environment, expected_deploy: replacement, reason: "Review replacement" },
             "the app door carries the currently displayed deployment pin");
-          await p.addInitScript(() => {
+          await p.reload();
+          await p.evaluate(() => {
             const set = Storage.prototype.setItem;
             Storage.prototype.setItem = function (key, value) {
               if (this === sessionStorage && key.startsWith("loki.deploy-decision.v1.")) throw new Error("Storage denied");
               return set.call(this, key, value);
             };
           });
-          await p.reload();
           await door.getByRole("button", { name: "Take back staging" }).press("Enter");
           await door.getByRole("textbox", { name: "Reason" }).fill("Blocked browser storage");
           await door.locator("form").getByRole("button", { name: "Take back staging" }).press("Enter");
@@ -4146,6 +4257,21 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq([await door.getByRole("button", { name: "Take back staging" }).count(), rollback],
             [0, { repo, target, environment, expected_deploy: replacement, reason: "Review replacement" }],
             "blocked storage prevents dispatch and then removes the action");
+          let incomplete = 0;
+          await p.route("**/v1/ship/rollback", route => {
+            incomplete++;
+            return route.fulfill({ status: 200, json: { ok: true } });
+          });
+          await p.reload();
+          await door.getByRole("button", { name: "Take back staging" }).press("Enter");
+          await door.getByRole("textbox", { name: "Reason" }).fill("Review after storage recovery");
+          await door.locator("form").getByRole("button", { name: "Take back staging" }).press("Enter");
+          const uncertain = door.getByText("The previous decision is unconfirmed.", { exact: false });
+          await uncertain.waitFor();
+          await p.reload();
+          await uncertain.waitFor();
+          eq([incomplete, await door.getByRole("button", { name: "Take back staging" }).count()], [1, 0],
+            "an incomplete success reply preserves the scoped hold without a second dispatch");
         } finally { await p.close(); }
       });
       await leg("payment incident History pins the deployment, revision and team disposition on a phone", async () => {

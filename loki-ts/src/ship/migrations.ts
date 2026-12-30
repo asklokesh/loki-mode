@@ -276,7 +276,7 @@ const goneRows = (had: DatabaseFacts, now: DatabaseFacts): string[] => Object.ke
 });
 
 /** A snapshot fallback requires a current match against recorded facts. Concurrent writers must be paused separately. */
-export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: DataStep): Promise<DataBack> {
+export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: DataStep, check?: () => string | null): Promise<DataBack> {
   if (!step.applied) return { ok: true, how: "none", note: NO_MIGRATION };
   const drain = step.proof.drain;
   if ((!!drain !== !!p.target.database?.drain) || (drain && (!db.drain || !p.targetCurrent?.())))
@@ -303,7 +303,9 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
   const untouched = step.proof.after !== undefined && digest(had) === step.proof.after;
   const catalogRestored = async (): Promise<boolean> => !db.catalog || step.proof.catalog?.before === await db.catalog(p, step.database);
   const copy = untouched ? "" : `; the data as it was before this rollback is kept as ${await db.snapshot(p, step.database)}`;
-  const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations)) : null;
+  const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations), check ? { check } : undefined) : null;
+  // A refused reversal cannot grant permission to overwrite the database from the snapshot.
+  if (failed?.aborted && check) return { ok: false, how: "none", note: failed.note };
   if (!step.proof.proven) return { ok: false, how: "none", note: "The reversal was never proven." };
   if (failed && !failed.aborted) return { ok: false, how: "none", note: `${failed.note}. The reversal outcome is unconfirmed. Review the database before any further changes${copy}` };
   if (!failed) {
@@ -321,7 +323,12 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
       (db.catalog && (await db.catalog(p, step.snapshot) !== step.proof.catalog?.before || await db.catalog(p, step.database) !== step.proof.catalog?.after)) ||
       digest(await db.facts(p, step.database)) !== step.proof.after)
     return { ok: false, how: "none", note: `${reason}. The snapshot or database changed during rollback. Review them before recovery.` };
-  await db.restore(p, step.database, step.snapshot);
+  const refusal = check?.();
+  if (refusal) return { ok: false, how: "none", note: refusal };
+  await db.restore(check ? { ...p, beforeForwardWrite() {
+    const why = check();
+    if (why) throw new DatabaseRunFailure("aborted", why);
+  } } : p, step.database, step.snapshot);
   const same = digest(await db.facts(p, step.database)) === digest(before) && await catalogRestored();
   return { ok: same, how: "snapshot", note: same ? `${reason}. The snapshot was restored and matched the recorded checks` : `${reason}. Loki could not verify the database after attempting to restore the snapshot. Check it before resuming` };
 }

@@ -24,7 +24,9 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki undo` | Plan or apply an undo of a run |
 | `loki deploy` | Deploy the built product, or put it at a live preview link |
 | `loki deploy environments` | What is in preview, staging and production of each target |
-| `loki deploy image` | Sign or import the image digest of a verified Kubernetes build |
+| `loki deploy image` | Sign or import a verified build's image digest for a configured Kubernetes, pipeline, or GitOps target |
+| `loki deploy controller request` | Print the local GitOps observation request for an exact target, environment, and `--expected-deploy` move |
+| `loki deploy controller import FILE` | Record a locally supplied signed GitOps observation for that same move. Check `controller_verified` in the reply. [GitOps controller observations](DEPLOYMENT.md#import-a-gitops-controller-observation) |
 | `loki deploy payments` | [Compare signed payment reports against the approved intake with --expected-outcomes-sha256](DEPLOYMENT.md#reconcile-a-payment-batch) |
 | `loki deploy expectations` | Calculate the operation and outcome digests for a private intake file |
 | `loki deploy to` | Move a build to preview, staging or production |
@@ -32,11 +34,11 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy program` | Plan, deploy across repositories, monitor a local rehearsal or roll back in reverse |
 | `loki deploy holds` | What a named person must answer for in a change |
 | `loki deploy approve` | Answer a hold, as the approver named for it |
-| `loki deploy accept` | Take a build that is held in an environment, by a named person with a reason |
+| `loki deploy accept` | Accept a held build with a named operator and reason. Use `--expected-deploy` to pin the move under review. |
 | `loki deploy secrets` | Values a deploy needs, kept outside every agent session |
 | `loki deploy plan` | What a deploy would change; it changes nothing |
 | `loki deploy database` | Create the database of an environment |
-| `loki deploy rollback` | Try to restore the previous healthy build, then reverse any migrations Loki applied |
+| `loki deploy rollback` | Try to restore the previous healthy build. Use `--expected-deploy` to pin the current move. GitOps waits for acceptance before reversing pending migrations. |
 | `loki deploy incident` | Link an incident to the build that caused it |
 | `loki deploy history` | Every deploy, check and rollback |
 | `loki deploy watch` | Say what looking after this app is doing now, or turn it on or off (asks the Hub) |

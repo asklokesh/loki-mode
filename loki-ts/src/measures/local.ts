@@ -119,9 +119,14 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
   const steps: RunStep[] = [], runTimes = new Map<string, RunTime>();
   for (const p of facts.pieces.filter((x) => delivered.has(x.id))) {
     const merged = p.pr?.merged_at ?? null;
-    const live = merged === null ? [] : facts.deploys.filter((d) => d.piece_id === p.id && d.status === "live" && Date.parse(d.at) >= Date.parse(merged)).map((d) => d.at).sort();
+    const afterMerge = merged === null ? [] : facts.deploys.filter(d => d.piece_id === p.id && Date.parse(d.at) >= Date.parse(merged));
+    const live = afterMerge.filter(d => d.status === "live").map(d => d.at).sort();
+    // A known later deployment cannot establish first-live time if an
+    // earlier GitOps attempt may already have served the same change.
+    const firstLive = live[0] ?? null;
+    const unresolved = firstLive && afterMerge.some(d => d.status === "unconfirmed" && Date.parse(d.at) <= Date.parse(firstLive));
     const runs = p.tries.map((t) => `${t.source_id}/${t.run_id}`);
-    pieces.push({ id: p.id, asked_at: null, started_at: p.tries[0]?.started_at ?? null, ended_at: p.tries[p.tries.length - 1]?.ended_at ?? null, merged_at: merged, live_at: live[0] ?? null, runs });
+    pieces.push({ id: p.id, asked_at: null, started_at: p.tries[0]?.started_at ?? null, ended_at: p.tries[p.tries.length - 1]?.ended_at ?? null, merged_at: merged, live_at: unresolved ? null : firstLive, runs });
     for (const t of p.tries) {
       const dir = dirs.get(t.run_id);
       if (!dir) continue;

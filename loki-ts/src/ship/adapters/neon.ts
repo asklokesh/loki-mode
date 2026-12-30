@@ -88,6 +88,7 @@ export function neonDatabase(base: string = NEON_API): DatabaseProvider {
     },
     facts: (p, id) => withSql(p, id, postgresFacts),
     async restore(p, id, snapshot) {
+      p.beforeForwardWrite?.();
       await neonCall(p, base)("POST", `/projects/${settingsOf(p).project}/branches/${encodeURIComponent(id)}/restore`, { source_branch_id: snapshot, preserve_under_name: fresh(p, "before-restore") });
     },
   };

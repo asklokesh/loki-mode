@@ -615,7 +615,8 @@ for f in ship ship-program ship-adapters ship-open-targets deliver-line; do
             _min_enterprise_gate GITOPS_MOVE "$rc" "$res" \
                 "operator_confirmation|PASS Q2 a gitops deploy waits for a person: the address that answers may still be the build before it, so nothing moves on by itself" \
                 "late_authority|PASS Q3b GitOps rechecks the original queue and window after local preparation before sending" \
-                "unknown_push|PASS Q4 an unconfirmed GitOps push keeps the migration until explicit recovery, and a failed reversal stays held"
+                "unknown_push|PASS Q4 an unconfirmed GitOps push keeps the migration until explicit recovery, and a failed reversal stays held" \
+                "controller_observation|PASS Q2a accepted GitOps needs a fresh independent controller report for the signed builder image"
             _min_enterprise_gate SCHEMA_WRITE_AUTHORITY "$rc" "$res" \
                 "prewrite_holds|PASS M1b authority lost during migration proof preserves the original installation and data" \
                 "prefix_held|PASS M1c a later live migration rechecks authority and reverses only the applied prefix" \

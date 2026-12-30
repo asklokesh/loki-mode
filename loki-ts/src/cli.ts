@@ -566,7 +566,7 @@ if (direct === "tour" && options.some(a => a === "--delivery" || a.startsWith("-
     process.exit(1);
   }
 }
-if (direct === "deploy" && (options[0] === "image" || options[0] === "expectations" || options[0] === "payments" || options.some((a, i) => (a === "--plan" || a.startsWith("--plan=")) &&
+if (direct === "deploy" && (options[0] === "image" || options[0] === "controller" || options[0] === "expectations" || options[0] === "payments" || options.some((a, i) => (a === "--plan" || a.startsWith("--plan=")) &&
     !(options[0] === "secrets" && options[1] === "run" && options.slice(0, i).includes("--"))))) {
   process.env["GIT_OPTIONAL_LOCKS"] = "0";
   process.env["GIT_ALLOW_PROTOCOL"] = "";

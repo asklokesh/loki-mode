@@ -1211,6 +1211,9 @@ export function requestedOutcomeHistory(sqlite: Database, item: string,
     if (!retainedReview(sqlite, row.operation, held.binding, held.review_sha256) ||
         held.move_id !== receipt.move_id || held.review_sha256 !== receipt.review_sha256) return;
     if (!exactRehearsalEvents(rehearsalEvents(sqlite, org, item, row.operation, latest.id), receipt, held.reconciled === true)) return;
+    const delivery = requestedRehearsalStages(sqlite, item, pin, progress);
+    if (!delivery?.stages.some(stage => stage.environment === boundary.environment &&
+        stage.receipt_sha256 === historyHash(receipt))) return;
     const sample = historicalRehearsalWindow(boundary, agreement, report, row.admitted_at);
     const pointer: ObservationPin = { generation: sample.generation, boundary_sha256: boundary.boundary_sha256,
       sha256: sample.evidence_sha256, record: row.record, admitted_at: row.admitted_at };

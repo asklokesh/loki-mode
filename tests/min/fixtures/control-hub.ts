@@ -1152,6 +1152,8 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
   } }));
   try {
     mkdirSync(journal, { recursive: true });
+    const quote = (s: string) => "'" + s.replaceAll("'", "'\"'\"'") + "'";
+    writeFileSync(shim, `#!/bin/sh\nprintf invoked > ${quote(marker)}\nexit 42\n`, { mode: 0o700 });
     const target_sha256 = "c".repeat(64);
     const seed = (id: string, environment: "preview" | "staging") => appendShip(journal, { id, kind: "deploy",
       at: ts(), target: "web", environment, commit, by: null, data: { end: "held",
@@ -1163,17 +1165,23 @@ await leg("Ship decisions pin the displayed move and confirm the action-specific
     setProvider("gitops");
     for (const [kind, fields, code] of [
       ["accept", { expected_deploy: earlier }, "move_changed"],
+      ["rollback", {}, "move_changed"],
       ["rollback", { expected_deploy: other }, "move_changed"],
+      ["rollback", { expected_deploy: [current] }, "move_changed"],
       ["accept", { expected_deploy: current }, "gitops_changed"],
       ["accept", { expected_deploy: current, gitops_move: earlier }, "gitops_changed"],
     ] as const) {
       const refused = await callMove(kind, fields);
-      eq([refused.status, refused.json.code], [409, code], "equivalent commits and another destination cannot replace an exact move");
+      eq([refused.status, refused.json.code, existsSync(marker)], [409, code, false],
+        "absent, malformed or foreign pins fail before dispatch");
     }
     setProvider("rehearsal");
+    for (const kind of ["accept", "rollback"] as const) {
+      const refused = await callMove(kind, {});
+      eq([refused.status, refused.json.code, existsSync(marker)], [409, "move_changed", false], "a local decision needs the displayed deployment before invoking the CLI");
+    }
     const before = readFileSync(join(journal, "ship.jsonl"));
     const child = join(dir, "ship-result.ts");
-    const quote = (s: string) => "'" + s.replaceAll("'", "'\"'\"'") + "'";
     writeFileSync(shim, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(child)} "$@"\n`, { mode: 0o700 });
     const destinationCommit = "b".repeat(40);
     for (const [n, variant, status] of [[3, "journal-link", 409], [4, "missing-statement", 409],

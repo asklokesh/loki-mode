@@ -149,6 +149,8 @@ function productionOf(repoDir: string, env: NodeJS.ProcessEnv, now: number): Res
     if (!deploys.length) return () => undefined;
     const pending = new Set(latest.filter(l => isMove(l) && l.data["end"] === "started").map(l => l.target));
     const ends = new Map(deployEnds(lines).map(d => [d.id, d]));
+    if (ends.size && [...ends.values()].every(d => d.status === "unconfirmed")) return run =>
+      deploys.some(d => (d.data.ids as Partial<ActIds> | undefined)?.run === run) ? "unknown" : undefined;
     const incidents = paymentIncidents(dir, id.key);
     if (!isDeepStrictEqual(journal, readShipJournal(dir))) return () => "unknown";
     const byRun = new Map<string, Production>();

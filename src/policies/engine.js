@@ -767,8 +767,19 @@ function kubernetesErrors(k, environments, at) {
 }
 
 function gitopsErrors(g, environments, at) {
-  const errors = textMapErrors(g, ['repo', 'branch', 'path', 'image', 'port', 'namespace', 'host', 'gateway', 'replicas'], ['repo', 'path', 'image', 'port'], at);
+  const pins = ['image_signer', 'controller_signer', 'controller_id'];
+  const errors = textMapErrors(g, ['repo', 'branch', 'path', 'image', 'port', 'namespace', 'host', 'gateway', 'replicas', ...pins], ['repo', 'path', 'image', 'port'], at);
   if (!isMap(g)) return errors;
+  if (pins.some(key => g[key] !== undefined)) {
+    if (![g.image_signer, g.controller_signer].every(key => typeof key === 'string' && /^(?!0{64}$)[a-f0-9]{64}$/.test(key)) ||
+        g.image_signer === g.controller_signer || typeof g.controller_id !== 'string' ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/.test(g.controller_id))
+      errors.push(at + ' requires distinct nonzero Ed25519 image_signer and controller_signer keys and a controller_id of 1 to 96 safe characters');
+    if (!signedImageTemplate(g.image))
+      errors.push(at + '.image must be a fixed lowercase registry/path:{commit} for signed controller observations');
+    if (g.replicas !== undefined && (!Number.isSafeInteger(g.replicas) || g.replicas < 1))
+      errors.push(at + '.replicas must be at least 1 for signed controller observations');
+  }
   if (isText(g.image) && g.image.indexOf('{commit}') === -1) errors.push(at + '.image must hold {commit}, so each build has an image of its own');
   if (g.port !== undefined && !(typeof g.port === 'number' && Number.isInteger(g.port) && g.port >= 1 && g.port <= 65535)) errors.push(at + '.port must be a whole number from 1 to 65535');
   if (g.replicas !== undefined && !(typeof g.replicas === 'number' && Number.isInteger(g.replicas) && g.replicas >= 0)) errors.push(at + '.replicas must be a whole number');
@@ -857,7 +868,12 @@ function targetErrors(t, at) {
       errors.push(at + '.kubernetes.image_signer requires provider kubernetes');
     errors.push(...kubernetesErrors(t.kubernetes, t.environments, at + '.kubernetes'));
   }
-  if (t.gitops !== undefined) gitopsErrors(t.gitops, t.environments, at + '.gitops').forEach(function (e) { errors.push(e); });
+  if (t.gitops !== undefined) {
+    gitopsErrors(t.gitops, t.environments, at + '.gitops').forEach(function (e) { errors.push(e); });
+    if (isMap(t.gitops) && t.provider !== 'gitops' &&
+        ['image_signer', 'controller_signer', 'controller_id'].some(key => t.gitops[key] !== undefined))
+      errors.push(at + '.gitops controller observation requires provider gitops');
+  }
   else if (t.provider === 'gitops') errors.push(at + '.gitops is required: it names the repo, the path, the image (with {commit} in it) and the port');
   if (t.command !== undefined) commandErrors(t.command, at + '.command').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'command') errors.push(at + '.command is required: it lists the deploy and rollback commands');

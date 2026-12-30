@@ -113,6 +113,32 @@ const in5 = (id: string): string => rows(id, {}, P, five).map((r: any) => r.id).
 leg("M9b the five endings: each is counted where it belongs, a held one never as not delivered", in5("finished_no_pr") === "done" && in5("not_delivered") === "failed" && in5("not_now") === "not_now" && in5("waiting") === "held,unknown", ["finished_no_pr", "not_delivered", "not_now", "waiting"].map(in5));
 leg("M10 finished with no pull request 2, running 1, lost 1", fig("finished_no_pr").n === 2 && fig("running").n === 1 && fig("lost").n === 1, [fig("finished_no_pr").n, fig("running").n, fig("lost").n]);
 leg("M11 deploys 3, taken back 1, held 1", fig("deploys").n === 3 && fig("rollbacks").n === 1 && fig("deploys_held").n === 1, [fig("deploys").n, fig("rollbacks").n, fig("deploys_held").n]);
+{
+  const { deployEnds } = await import(join(root, "loki-ts/src/ship/ledger.ts"));
+  const build = "a".repeat(40), other = "b".repeat(40);
+  const row = (id: string, kind: "deploy" | "accept" | "rollback", provider: string, data: Record<string, unknown>) =>
+    ({ v: 1, id, kind, at: "2026-12-20T09:00:00.000Z", target: "web", environment: "production", commit: build, by: "operator",
+      trusted: true, data: { provider, ...data } });
+  const live = { commit: build, state: "live", healthy: true };
+  const after = { commit: other, state: "live", healthy: true };
+  const ordinary = row("ordinary", "deploy", "command", { end: "accepted", now: live });
+  const gitops = row("gitops", "deploy", "gitops", { end: "held", checks: {}, now: { ...live, state: "held" } });
+  const accept = row("said", "accept", "gitops", { end: "accepted", accepts: "gitops", now: live });
+  const back = row("back", "rollback", "gitops", { end: "rolled back", rolled_back_deploy: "gitops", now: after });
+  const foreign = row("foreign", "rollback", "gitops", { end: "rolled back", rolled_back_deploy: "ordinary", now: after });
+  const mismatched = row("other-provider", "rollback", "command", { end: "rolled back", rolled_back_deploy: "gitops", now: after });
+  const owned = row("owned", "rollback", "command", { end: "rolled back", rolled_back_deploy: "ordinary", now: after });
+  const history = deployEnds([ordinary, gitops, accept, back, foreign, mismatched]);
+  const view = { ...facts, deploys: history.map((d: { id: string; at: string; status: string }) =>
+    ({ ...d, piece_id: null, org: null, repo: null, env: "production" })) };
+  leg("M11a detached GitOps keeps its recorded attempt without a live or rollback outcome",
+    JSON.stringify(history.map((x: { status: string }) => x.status)) === JSON.stringify(["live", "unconfirmed"]) &&
+    rows("deploys", {}, P, view).some((r: { id: string; result: string }) => r.id === "gitops" && r.result === "GitOps serving outcome unconfirmed") &&
+    rows("deploys", {}, P, view).length === 2 && rows("rollbacks", {}, P, view).length === 0 &&
+    rows("deploys_held", {}, P, view).length === 0 &&
+    deployEnds([ordinary, gitops, owned]).find((x: { id: string }) => x.id === "ordinary")?.status === "taken_back",
+    history);
+}
 const byRepo = C.split(facts, {}, P, "repo", addr);
 leg("M12 two spellings of one repository are one row", byRepo.filter((r: any) => r.key.toLowerCase() === "acme/api").length === 1 && byRepo.every((r: any) => r.key === r.key.toLowerCase()) && byRepo.find((r: any) => r.key === "acme/api").delivered.n === 2, byRepo.map((r: any) => r.key));
 leg("M13 the split rows add up to the whole", byRepo.reduce((n: number, r: any) => n + r.delivered.n, 0) === 6 && Math.round(byRepo.reduce((n: number, r: any) => n + (r.spent.value ?? 0), 0) * 100) / 100 === 35.65, byRepo.map((r: any) => [r.key, r.delivered.n, r.spent.value]));

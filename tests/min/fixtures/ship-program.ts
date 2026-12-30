@@ -3596,16 +3596,17 @@ await leg("GitOps history separates push attempts, confirmed Git commits and ope
   ledger.appendShip(root, { ...common, id: move, kind: "deploy", data: { ...provider, end: "started", configuration_attempt: superseded } });
   ledger.appendShip(root, { ...common, id: move, kind: "deploy", data: { ...provider, end: "held", configuration_commit: confirmed,
     now: { commit: build, state: "held", healthy: false, url: null }, checks: {} } });
-  const environments = async (state: "held" | "live" | "unknown", why: string) => {
+  const environments = async (state: "held" | "unknown", why: string) => {
     const flags = ["environments", "--dir", dir];
     const machine = await said(() => runDeployCli([...flags, "--json"]));
     const row = JSON.parse(machine.out).targets.find((v: { target: string; environment: string }) => v.target === target && v.environment === environment);
     eq([machine.code, row?.state, row?.commit, row?.healthy, row?.deploy],
-      [0, state, state === "unknown" ? null : build, state === "live", move], why);
+      [0, state, state === "unknown" ? null : build, false, move], why);
     const text = await said(() => runDeployCli(flags));
     yes(text.code === 0 && (state === "unknown"
       ? text.out.includes("GitOps deployment unconfirmed") && !text.out.includes(build.slice(0, 12))
       : text.out.includes("deployment " + move) && text.out.includes(state)), why + " in the operator view");
+    return row;
   };
   await environments("held", "a confirmed push awaits controller review");
   const file = ledger.shipFile(root), held = readFileSync(file);
@@ -3642,7 +3643,8 @@ await leg("GitOps history separates push attempts, confirmed Git commits and ope
   const machine = await said(() => runDeployCli([...args, "--json"]));
   eq(JSON.parse(machine.out), ledger.settled(ledger.readShip(root)), "human output leaves the JSON journal view intact");
   const signed = readFileSync(ledger.shipFile(root));
-  await environments("live", "one matching operator report confirms the original deployment");
+  const reported = await environments("unknown", "an operator report alone cannot confirm the serving controller");
+  eq(reported.controller_verified, false, "the controller still needs its own matching observation");
   try {
     duplicateLast(signed);
     await environments("unknown", "a repeated signed acceptance is ambiguous");

@@ -27,7 +27,7 @@ import { processStartTime, runOwnerAlive } from "../util/run_pid.ts";
 import { safeGit } from "../util/safe_git.ts";
 import { declaredNames } from "../util/check_result.ts";
 import { liveUrl } from "./after_deploy.ts";
-import { canObserveOwner, providerMatches, workerScope, type WorkerReceipt, NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, targetMonitor, rehearsalMatches, rollBack, mergeEvidence, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
+import { canObserveOwner, controllerObservation, providerMatches, workerScope, type WorkerReceipt, NEEDS, actAt, atSetup, goesBackTo, linesFor, moveTo, placeOf, targetMonitor, rehearsalMatches, rollBack, mergeEvidence, verifiedReceipt, yesLine, yesTo, type Place } from "./environments.ts";
 import { judgeOff } from "../features/opus_consult.ts";
 import { productionPolicy, distinctRehearsals, type TargetSpec } from "./targets.ts";
 import { appendShip, liveBefore, newShipId, privateReport, queueHold, queueJournal, type QueueRequest, readShipJournal, shipFile, shipRecordDir, standings, type Environment, type Standing } from "./ledger.ts";
@@ -86,7 +86,11 @@ const holds = (repoDir: string, big: string, small: string): boolean | null => {
   return tryGit(repoDir, "merge-base", "--is-ancestor", small, big) !== null;
 };
 /** What is in a place, as the record counts for the target the way it is set up now: a rehearsal put nothing in a real place. */
-const thereIn = (p: Place, t: TargetSpec, environment: Environment): Standing | undefined => standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === environment && atSetup(p.lines, t, s));
+const thereIn = (p: Pick<Place, "repoDir" | "recordDir" | "lines">, t: TargetSpec, environment: Environment): Standing | undefined => {
+  const there = standings(linesFor(p.lines, t)).find(s => s.target === t.name && s.environment === environment && atSetup(p.lines, t, s));
+  return t.provider === "gitops" && there?.state === "live" && !controllerObservation(p, t, there)
+    ? { ...there, state: "unknown", healthy: false, verified: false, url: null } : there;
+};
 /** The place runs this commit: this very build, or a later healthy one that contains it. One yes for a batch covers every change in the build it names. */
 const carries = (repoDir: string, there: Standing | undefined, commit: string): boolean =>
   there?.state === "live" && !!there.commit && (there.commit === commit || (there.healthy && holds(repoDir, there.commit, commit) === true));
@@ -295,6 +299,7 @@ async function journeysLive(repoDir: string, env: NodeJS.ProcessEnv, first = fal
  *  there while it was live, and it never passed on this build or one that holds it. */
 function blamable(repoDir: string, env: NodeJS.ProcessEnv, p: Place, t: TargetSpec, environment: Environment, build: string, failing: string[], dropped: ReadonlySet<string>): LiveFail {
   const not = (why: string): LiveFail => ({ target: t.name, environment, build, ids: [], why });
+  if (t.provider === "gitops") return not("The earlier controller-observed revision cannot be confirmed for this comparison.");
   const current = thereIn(p, t, environment);
   const prior = current?.commit === build ? liveBefore(linesFor(p.lines, t), t.name, environment, current.deploy) : null;
   const before = prior?.commit;
@@ -1681,6 +1686,9 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         if (!t) return no(`no target ${target} is set up in .loki/policies.json`);
         if (!t.environments.includes(environment)) return unsupported(`${target} has no ${environment}.`);
         const there = thereIn(p, t, environment);
+        if (t.provider === "gitops" && there?.state === "unknown" &&
+            standings(linesFor(p.lines, t)).some(s => s.deploy === there.deploy && s.state === "live"))
+          return no("The earlier GitOps operator report needs current controller evidence before another automatic delivery.");
         const needsYes = environment === "production" && !yesLine(p.lines, t, "production", commit);
         const local = needsYes && delivery ? rehearsalGrant(p, delivery, target, commit) : null;
         if (needsYes && !local) return no(`production needs a yes for ${target} and build ${commit.slice(0, 12)} from a named person`);
@@ -1734,11 +1742,20 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         const before = NEEDS[environment];
         const observed: string[] = [];
         const original = lastSwitch(p.lines)?.id;
+        // The previous environment is not covered by the destination's
+        // reservation. Reopen its controller observation before each effect.
+        const predecessorObserved = (): boolean => {
+          if (!before || t.provider !== "gitops") return true;
+          const fresh = placeOf(repoDir, env), spec = fresh.policy.targets.find(s => s.name === target);
+          const prior = spec && thereIn(fresh, spec, before);
+          return !!spec && yesTo(spec).setup === yesTo(t).setup && prior?.state === "live" && prior.healthy;
+        };
         let stillDeployed: (() => boolean) | undefined;
         const deliveryOn = (reservation?: string) => !!original && deliverState(repoDir, env, new Date(), original).targets.includes(target) &&
           (!!delivery || !readRecords(record).unreadable) &&
-          queueLocalCurrent() && !customer() && (!stillDeployed || stillDeployed()) &&
+          queueLocalCurrent() && !customer() && predecessorObserved() && (!stillDeployed || stillDeployed()) &&
           (!live || live.every(d => stillObserved(d, false, d.target === target && d.environment === environment ? reservation : undefined)));
+        if (!predecessorObserved()) return no(`Confirm the serving revision with the GitOps controller in ${before} before continuing.`);
         if (!deliveryOn()) return no("Review delivery status. This target is no longer enabled.");
         if (before && delivery?.customer_pin && t.provider === "rehearsal") {
           const prior = thereIn(p, t, before), url = t.url?.[before];
@@ -2496,8 +2513,10 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
   const answered = answeredFor(repoDir, env);
   // Unreadable policy omits the list. An empty list is an explicit, readable repository with no destinations.
   let available: DeliveryView["available_targets"];
+  let targets: TargetSpec[] | undefined;
   try {
-    available = productionPolicy(repoDir).targets.map((t) => ({ name: t.name, target_sha256: yesTo(t).setup, rehearsal: t.provider === "rehearsal" }));
+    targets = productionPolicy(repoDir).targets;
+    available = targets.map((t) => ({ name: t.name, target_sha256: yesTo(t).setup, rehearsal: t.provider === "rehearsal" }));
   } catch { /* the operator must repair the policy before enabling delivery */ }
   const automatic = new Set<string>();
   let batches: DeliveryView["batches"] = [];
@@ -2516,6 +2535,22 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
       return changes.length ? [{ target: t.name, commit: there.commit, target_sha256: yesTo(t).setup, rehearsal: there.rehearsal, changes, approvers: p.policy.approvers.map((x) => x.name), say: there.rehearsal ? `The staging rehearsal of ${t.name} passed. A named approval is required for the production rehearsal.` : changes.length === 1 ? `1 change is on staging of ${t.name} and waits for a yes.` : `${changes.length} changes are on staging of ${t.name} and wait for a yes.` }] : [];
     });
   }
+  const journal = readShipJournal(record);
+  const current = { repoDir, recordDir: record, lines: journal.lines };
+  const missingController = (r: DeliveryRecord): boolean => {
+    if (!["live", "watching", "stayed"].includes(r.state) || !r.merge_commit) return false;
+    const where = placedOn(r, "production").length ? "production" : "staging";
+    return placedOn(r, where).some(target => {
+      const spec = targets?.find(t => t.name === target);
+      const gitops = spec?.provider === "gitops" || current.lines.some(l => l.trusted &&
+        l.target === target && l.environment === where && l.data.provider === "gitops");
+      if (!gitops) return false;
+      if (!journal.complete || spec?.provider !== "gitops") return true;
+      const there = thereIn(current, spec, where);
+      return there?.state !== "live" || there.commit !== r.merge_commit;
+    });
+  };
+  const unconfirmed = new Set(records.filter(missingController).map(r => r.change));
   return {
     repo: repoId(repoDir).key,
     state,
@@ -2523,12 +2558,16 @@ export function deliveryAsks(repoDir: string, env: NodeJS.ProcessEnv = process.e
     ...(hold ? { hold } : {}),
     ...(records.unreadable ? { unreadable: records.unreadable } : {}),
     ...(available ? { available_targets: available } : {}),
-    changes: records.map((r) => ({ change: r.change, pr_url: r.pr_url, title: r.title, state: r.state,
-      ...(automatic.has(r.change) ? { auto_rehearse: true, say: AUTO_REHEARSAL } : { say: stateSay(r) }),
-      waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, head: r.head, armed_head: r.armed_head, merge_commit: r.merge_commit, merged_at: r.merged_at, live_at: r.live_at, rehearsal: rehearsalOnly(r), steps: r.steps.map((s) => ({ ...s, can_undo: !s.undone && undoOf(r, s.n) !== null })) })),
+    changes: records.map(r => {
+      const held = unconfirmed.has(r.change);
+      const say = held ? "The signed GitOps operator report is retained. Confirm the serving revision with the controller." : stateSay(r);
+      return { change: r.change, pr_url: r.pr_url, title: r.title, state: held ? "merged" as const : r.state,
+        ...(automatic.has(r.change) ? { auto_rehearse: true, say: AUTO_REHEARSAL } : { say }),
+        waits: r.waits, run_id: r.run_id, trace_id: r.trace_id, head: r.head, armed_head: r.armed_head, merge_commit: r.merge_commit, merged_at: r.merged_at, live_at: held ? null : r.live_at, rehearsal: rehearsalOnly(r), steps: r.steps.map((s) => ({ ...s, can_undo: !held && !s.undone && undoOf(r, s.n) !== null })) };
+    }),
     batches,
     taken_back: records.filter((r) => r.state === "taken_back" || notAllBack({ state: r.state, say: r.waits })).map((r) => ({ change: r.change, pr_url: r.pr_url, at: r.ended_at ?? r.opened_at, say: stateSay(r), revert_url: revertUrl(record, r.change), answered: (r.state === "taken_back" && !!r.steps.at(-1)?.by) /* a person took it back themselves */ || answered(r.change, r.ended_at ?? r.opened_at) })),
-    failing: records.flatMap((r) => { const f = liveFails(r); return f ? [{ change: r.change, pr_url: r.pr_url, ...f, merged_at: r.merged_at ?? "" }] : []; }).sort((a, b) => b.merged_at.localeCompare(a.merged_at)).slice(0, 1).map(({ merged_at: _, ...f }) => f),
+    failing: records.flatMap((r) => { const f = liveFails(r); return f && !unconfirmed.has(r.change) ? [{ change: r.change, pr_url: r.pr_url, ...f, merged_at: r.merged_at ?? "" }] : []; }).sort((a, b) => b.merged_at.localeCompare(a.merged_at)).slice(0, 1).map(({ merged_at: _, ...f }) => f),
     can: state.on ? ["off"] : hold ? [] : ["on"],
   };
 }

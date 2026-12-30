@@ -3723,6 +3723,21 @@ fi
               "only the stage with complete signed and owner receipt evidence remains visible");
           } finally { undo_lost_single_authority(); }
         }
+        const stageJournal = join(recordDir, "ship.jsonl");
+        const stageMove = receipt.move_id;
+        const journalBytes = readFileSync(stageJournal, "utf8");
+        const filtered = journalBytes.trimEnd().split("\n").filter(line => {
+          const entry = JSON.parse(line);
+          return entry.id !== stageMove || entry.kind !== "program" || entry.data?.end === "started";
+        }).join("\n") + "\n";
+        ok(filtered !== journalBytes, "withhold the signed staging terminal while keeping observer and SQL records");
+        try {
+          writeFileSync(stageJournal, filtered);
+          const held = publicRow(await readRequest());
+          const evidence = held?.rehearsal_delivery as { stages?: { environment: string }[] } | undefined;
+          eq([held?.item_id, evidence?.stages?.map(s => s.environment), held?.outcome_history, held?.rehearsal_evidence],
+            [item, ["preview"], undefined, undefined], "the requester cannot see restoration without the exact signed staging parent");
+        } finally { writeFileSync(stageJournal, journalBytes); }
         const reopenedOperator = createApp({ ...opts, loopbackOnly: false });
         try {
           const retained = await call(reopenedOperator, "GET", original, { tok: person });
@@ -3748,7 +3763,7 @@ fi
           "rehearsal leaves the original base unchanged and the approved commit on its private program branch");
         if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") out.push("SINGLE_REHEARSAL " + JSON.stringify({
           schema: "loki.fixture.single-rehearsal/1", scope: "offline_fixture", item_id: item, request_ref: requestRef,
-          repo, program, base: primaryHead, head: output.integrated_head, assignment_sha256, expectation_sha256: outcome_id,
+          repo, host: goalHost, program, base: primaryHead, head: output.integrated_head, assignment_sha256, expectation_sha256: outcome_id,
           terminal_result_sha256: digest(row.result), protected_sha256: protectedDigest, stages,
           installation_sha256: due.installation_sha256, boundary_sha256: due.boundary_sha256,
           missed_sha256: first.sha256, recovered_sha256: fresh.sha256,

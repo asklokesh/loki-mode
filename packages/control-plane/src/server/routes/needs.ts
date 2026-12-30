@@ -236,11 +236,14 @@ export function needsOfDeploys(repo: string, lines: readonly ReadLine[]): Need[]
     const held = lines.findLast((l) => l.trusted && l.id === x.deploy);
     const reason = text((held?.data["decision"] as { reason?: unknown } | null | undefined)?.reason);
     const unseen = (held?.data["rolled_back"] as { unseen?: boolean } | null | undefined)?.unseen;
-    const body = { repo, target: x.target, environment: x.environment }, ask = [{ name: "reason", label: "Reason", required: true }];
+    const body = { repo, target: x.target, environment: x.environment, expected_deploy: x.deploy };
+    const ask = [{ name: "reason", label: "Reason", required: true }];
+    const gitops = held?.data.provider === "gitops";
+    const review = `#live?${new URLSearchParams({ repo, open: repo + "|" + x.target, at: x.environment, expected_deploy: x.deploy })}`;
     return {
-      id: `deploy:${repo}:${x.target}:${x.environment}`, kind: "hold", title: `${x.target} in ${x.environment}`, repo, at: x.at, link: `#deploys?repo=${encodeURIComponent(repo)}`,
-      why: unseen ? "Check which build is running before accepting the rollback. Acceptance may reverse pending migrations." : `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
-      actions: [
+      id: `deploy:${repo}:${x.target}:${x.environment}`, kind: "hold", title: `${x.target} in ${x.environment}`, repo, at: x.at, link: review,
+      why: gitops ? "Open Live to review the original GitOps deployment. A push alone cannot confirm what is serving." : unseen ? "Check which build is running before accepting the rollback. Acceptance may reverse pending migrations." : `A build is there and nobody has accepted it.${reason ? ` ${sentence(reason)}` : ""}`, run: null, question: null, items: [], pr_url: null, goal: null, lines: null, odd: null, steps: [], app: null, risk: null,
+      actions: gitops ? [] : [
         { id: "accept", label: "Accept it", primary: true, method: "POST", path: "/v1/ship/accept", body, ask, confirm: null, instead: null },
         { id: "roll_back", label: "Take back", primary: false, method: "POST", path: "/v1/ship/rollback", body, ask: x.environment === "production" ? [...ask, { name: "confirm", label: "Type production to confirm", required: true }] : ask, confirm: rollbackPrompt(`${x.target} in ${x.environment}`), instead: null },
       ],

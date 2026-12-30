@@ -4,7 +4,7 @@
 // belongs to, through the same command the terminal runs (lib/ship.ts); anyone else reads who decides and the command. How delivered work stood is on Montrics.
 import { rollbackPrompt } from "../../../../../loki-ts/src/cli/registry";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { authToken, base, get, getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
+import { authToken, base, deploymentId, deploymentReview, get, getShipHistory, HttpError, sendJson, type DeployChecks, type NoPlace, type ShipEnvironment, type ShipLine, type ShipProgram, type ShipRepo, type Standing } from "../api";
 import { useAct } from "../lib/data";
 import { ago, day, safeHttpsHref } from "../lib/model";
 import { hubGet } from "../lib/pages";
@@ -34,7 +34,12 @@ export const PlaceWord = ({ word }: { word: Stand }) => <span data-testid="deplo
 /** One plain sentence for what is in an environment now. */
 function standingLine(x: Standing): string {
   if (x.state === "empty") return "No build is recorded for this environment.";
-  if (x.gitops && x.state === "held") return "This GitOps move waits for the owner to confirm what the controller applied and which image is serving.";
+  if (x.gitops && x.state === "held") return x.controller_required && controllerFresh(x)
+    ? "A matching controller report is current. This GitOps move still needs owner acceptance."
+    : "This GitOps move waits for the owner to confirm what the controller applied and which image is serving.";
+  if (x.gitops && x.state === "live" && x.controller_verified)
+    return `Controller observed at ${x.controller_observed_at}. This records the serving image at that time. Customer outcomes require separate evidence.`;
+  if (x.gitops || x.controller_verified === false) return "Controller state is unconfirmed. Check the applied revision in Argo CD or Flux and the image serving traffic.";
   if (x.state === "held") return "A build is there and nobody has accepted it.";
   if (x.state === "unknown") return "A deploy was cut off or failed there, so nobody knows what it runs.";
   return x.healthy ? "It answered at the last recorded check." : "A build was accepted. A successful health check is pending.";
@@ -49,7 +54,7 @@ function gitopsOf(l: ShipLine | undefined): ShipLine["gitops"] {
   if (fact.state === "confirmed" && l.data.end === "started") return;
   return configOid(fact.commit) ? fact : undefined;
 }
-function GitOpsFacts({ fact }: { fact: NonNullable<ShipLine["gitops"]> }) {
+function GitOpsFacts({ fact, observation }: { fact: NonNullable<ShipLine["gitops"]>; observation?: Standing }) {
   const status = fact.state === "attempted" ? "Attempted configuration commit" : "Configuration commit confirmed in Git";
   const reported = fact.state === "confirmed" && fact.reported && typeof fact.reported.by === "string" &&
     fact.reported.by && Number.isFinite(Date.parse(fact.reported.at)) ? fact.reported : null;
@@ -60,8 +65,10 @@ function GitOpsFacts({ fact }: { fact: NonNullable<ShipLine["gitops"]> }) {
         <code className="lk-long">{fact.commit}</code><CopyButton small text={fact.commit} what="configuration commit" />
       </div></div>}
     {fact.state === "attempted" ? <p>The push is unconfirmed. Compare the configuration branch, the controller’s applied revision and serving image, and any recorded database changes before taking another action.</p> : null}
-    {reported ? <p>{reported.by} recorded operator confirmation on <Time at={reported.at} ago={false} />. Serving state has no independent confirmation from this record.</p> :
+    {observation ? <p>A signed controller report matched the applied configuration and serving image at <Time at={observation.controller_observed_at} ago={false} />.
+      The report expires at <Time at={observation.controller_valid_until} ago={false} />.</p> :
       <p>The applied configuration and serving image are unconfirmed. Check both in Argo CD or Flux.</p>}
+    {reported ? <p>{reported.by} signed an operator report on <Time at={reported.at} ago={false} />.</p> : null}
   </section>;
 }
 
@@ -77,6 +84,8 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
   const end = l.data.end;
   if (gitopsOf(l)?.state === "attempted") return { word: "Push unconfirmed", mark: "Unknown", weight: "look" };
   if (gitopsOf(l)?.state === "unconfirmed") return { word: "Configuration unconfirmed", mark: "Unknown", weight: "look" };
+  if (l.kind === "deploy" && l.data.provider === "gitops" && end === "accepted")
+    return { word: "Controller unconfirmed", mark: "Unknown", weight: "look" };
   if (l.kind === "rollback" && end === "started") return { word: "Rollback incomplete", mark: "Moving", weight: "look" };
   if (l.kind === "rollback") return end === "rolled back" ? { word: "Taken back", mark: "Taken back", weight: "quiet" } : end === "held" && l.data.rolled_back?.unseen ? { word: "Waits for you", mark: "Held", weight: "look" } : { word: end === "held" ? "Take-back on hold" : "Take-back failed", mark: end === "held" ? "Held" : "Failed", weight: "look" };
   if (l.kind === "deploy") {
@@ -85,7 +94,10 @@ function wordOf(l: ShipLine): { word: string; mark: Stand | null; weight?: Weigh
     if (end === "held") return { word: "Held", mark: "Held", weight: "look" };
     return end === "started" ? { word: "Not finished", mark: "Moving", weight: "look" } : { word: "Failed", mark: "Failed", weight: "look" };
   }
+  if (l.kind === "accept" && end === "started") return { word: "Acceptance unfinished", mark: null, weight: "look" };
   if (l.kind === "accept" && end === "held") return { word: "Still held", mark: "Held", weight: "look" };
+  if (l.kind === "accept" && l.data.provider === "gitops")
+    return { word: end === "accepted" && configOid(l.data.operator_reported_configuration) ? "Operator report" : "Report unconfirmed", mark: null, weight: "look" };
   if (l.kind === "accept") return l.data.withdrawn ? { word: "Acceptance taken back", mark: null, weight: "look" } : { word: "Accepted by a person", mark: null };
   const other = { yes: "Yes given", approval: "Approved", database: "Database", incident: "Incident", program: "Change" }[l.kind];
   return { word: other, mark: null, weight: l.kind === "incident" ? "look" : undefined };
@@ -96,7 +108,13 @@ function sayOf(l: ShipLine): string {
   if (l.kind === "yes") return d.via ? `${l.by ?? "A named approver"}, a named approver, said yes, from ${d.via}, on ${stamp(l.at)}.` : `A yes for this build${by}, on ${stamp(l.at)}.`;
   if (l.kind === "approval") return `${ended(`approved ${(d.class ?? "a change").replace(/-/g, " ")}${by}`)}${d.note ? ` ${ended(d.note)}` : ""}`;
   if (l.kind === "accept" && d.finding) return `${ended(`${d.withdrawn ? "no longer accepted" : "a safety finding was accepted"}${by}: ${d.finding.plain ?? "not named"}`)}${d.reason ? ` The reason: ${ended(d.reason)}` : ""}`;
+  if (l.kind === "accept" && d.end === "started") return "Acceptance did not finish. Reconcile the migration records and database before retrying.";
   if (l.kind === "accept" && d.end === "held") return ended(`asked to accept${by}, and it stays on hold: ${d.reason ?? "no reason was recorded"}`);
+  if (l.kind === "accept" && d.provider === "gitops")
+    return d.end === "accepted" && configOid(d.operator_reported_configuration)
+      ? `Operator report${by} for configuration ${d.operator_reported_configuration}. Controller state is unconfirmed.`
+      : "The original operator report could not be confirmed. Review the signed record and controller history.";
+  if (d.provider === "gitops" && d.end === "accepted") return "The signed Git record cannot establish which image is serving.";
   if (l.kind === "accept") return `${ended(`accepted${by}: ${d.reason ?? "no reason was recorded"}`)}${d.held_for ? ` It was held because: ${ended(d.held_for)}` : ""}`;
   if (l.kind === "database") return `A database was made${by}.`;
   if (l.kind === "incident") return d.deploy ? `An incident was recorded against deployment ${d.deploy}${by}.` : `An incident was recorded${by}. Its exact deployment is unknown.`;
@@ -149,7 +167,7 @@ function Line({ l }: { l: ShipLine }) {
       {l.trusted ? <p>{sayOf(l)}</p> : null}
       {gitops ? <GitOpsFacts fact={gitops} /> : null}
       {link ? <div className="lk-line"><Button small icon="ext" href={link} target="_blank" rel="noopener noreferrer">Open the incident</Button></div> : null}
-      {l.trusted && l.data.checks ? <Checks c={l.data.checks} /> : null}
+      {l.trusted && l.data.checks?.health && Array.isArray(l.data.checks.scripts) && l.data.checks.errors ? <Checks c={l.data.checks} /> : null}
       {l.trusted && data.map((x) => <p key={x} className="lk-f2">Data: {ended(x)}</p>)}
       {l.trusted ? null : <Note>This line is not signed by this computer, so nothing relies on it.</Note>}
       <details><summary>Details</summary><pre className="lk-code">{details}</pre></details>
@@ -193,6 +211,8 @@ function useDecisionFences(a: App, enabled: boolean): (environment: ShipEnvironm
     return { state: "ready", key, reserve: async () => {
       const address = location.hash;
       if (await keyFor(environment) !== key || token !== authToken() || hub !== base() || address !== location.hash) return;
+      const now = a.cells[environment].now;
+      if (now?.gitops && now.state === "live" && !controllerFresh(now)) return;
       try {
         if (sessionStorage.getItem(key) !== null) return;
         sessionStorage.setItem(key, "pending");
@@ -208,9 +228,9 @@ function useDecisionFences(a: App, enabled: boolean): (environment: ShipEnvironm
     } };
   };
 }
-function Decide({ repo, target, environment, move, onDone, gitops, fence, rollbackLabel }: {
+function Decide({ repo, target, environment, move, onDone, gitops, fence, rollbackLabel, controller }: {
   repo: string; target: string; environment: ShipEnvironment; move?: string; onDone: () => void; gitops?: GitOpsDecision;
-  fence: DecisionFence; rollbackLabel?: string;
+  fence: DecisionFence; rollbackLabel?: string; controller?: Standing;
 }) {
   const [kind, setKind] = useState<"accept" | "rollback" | null>(null);
   const [reason, setReason] = useState("");
@@ -222,8 +242,9 @@ function Decide({ repo, target, environment, move, onDone, gitops, fence, rollba
   }, [busy, fence.state]);
   const needsName = kind === "rollback" && environment === "production";
   const confirmed = typeof gitops === "object" ? gitops : undefined;
+  const canAccept = !controller || controllerFresh(controller);
   const ready = reason.trim().length > 0 && (!needsName || typed === environment) &&
-    (kind !== "accept" || !gitops || (!!confirmed && reason.match(/[0-9a-f]+/gi)?.includes(confirmed.commit)));
+    (kind !== "accept" || (canAccept && (!gitops || (!!confirmed && reason.match(/[0-9a-f]+/gi)?.includes(confirmed.commit)))));
   const send = (): void => {
     if (!kind || !ready || !move || !deploymentId.test(move) || fence.state !== "ready") return;
     const body = { repo, target, environment, expected_deploy: move, reason: reason.trim(), ...(needsName ? { confirm: typed } : {}),
@@ -231,6 +252,10 @@ function Decide({ repo, target, environment, move, onDone, gitops, fence, rollba
     void act(async () => {
       const release = await fence.reserve();
       if (!release) throw new Error("The original decision could not be reserved. Refresh the deployment evidence.");
+      if (kind === "accept" && controller && !controllerFresh(controller)) {
+        release();
+        throw new Error("The controller report expired. Import a fresh report and refresh deployment evidence.");
+      }
       submitted.current = true;
       try {
         const answer = await (kind === "accept" ? acceptDeploy(body) : rollBackDeploy(body));
@@ -253,16 +278,16 @@ function Decide({ repo, target, environment, move, onDone, gitops, fence, rollba
   </div>;
   if (fence.state !== "ready") return <p role="status">{fence.state === "reading"
     ? "Checking for a previous decision."
-    : "Decision controls are unavailable. Reopen the deployment from the owner’s local Hub in a browser that permits session storage."}</p>;
-  if (gitops === "unconfirmed") return <p role="status">The original GitOps configuration could not be confirmed. Review the source checkout and controller before acting.</p>;
+    : "Decision controls are unavailable. Reopen the deployment from the owner’s local Hub with Web Crypto and session storage enabled. Check the original move ID before acting."}</p>;
+  if (gitops === "unconfirmed") return <p role="status">The original GitOps configuration could not be confirmed. Review the source checkout, applied revision in Argo CD or Flux and serving image before acting.</p>;
   return (
     <div className="lk-sect" data-testid="decide">
       {/* on a phone the two are stacked, never side by side */}
       <div className={phone ? "lk-field" : "lk-line"}>
-        {!rollbackLabel ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button> : null}
+        {!rollbackLabel && canAccept ? <Button full={phone} active={kind === "accept"} aria-expanded={kind === "accept"} onClick={() => setKind(kind === "accept" ? null : "accept")}>Accept this build</Button> : null}
         <Button kind="harm" aria-expanded={kind === "rollback"} onClick={() => setKind(kind === "rollback" ? null : "rollback")}>{rollbackLabel ?? "Take back"}</Button>
       </div>
-      {kind ? (
+      {kind && (kind !== "accept" || canAccept) ? (
         <form className="lk-sect" onSubmit={(e) => { e.preventDefault(); send(); }}>
           <p>{kind === "accept" ? "Accepting lets this build stay and may run pending rollback migrations. Your name and reason are signed into the record." : rollbackPrompt(`${target} in ${environment}`)}</p>
           {kind === "accept" && confirmed ? <p>Check the applied configuration and serving image in Argo CD or Flux, then include the complete configuration commit in your reason.</p> : null}
@@ -277,18 +302,53 @@ function Decide({ repo, target, environment, move, onDone, gitops, fence, rollba
 }
 
 /* ---------- the matrix ---------- */
-interface Cell { mark: Stand; commit: string | null; at: string | null; url: string | null; now: Standing | undefined }
+interface Cell { mark: Stand; commit: string | null; at: string | null; url: string | null; now: Standing | undefined; report?: ShipLine | null }
 interface App { id: string; repo: ShipRepo; name: string; cells: Record<ShipEnvironment, Cell> }
 const appId = (repo: string, target: string): string => `${repo}|${target}`;
 const placeLines = (r: ShipRepo, target: string, env: ShipEnvironment): ShipLine[] => r.history.filter((l) => l.target === target && l.environment === env);
 
+function controllerFresh(s: Standing): boolean {
+  if (typeof s.controller_observed_at !== "string" || typeof s.controller_valid_until !== "string") return false;
+  const observed = Date.parse(s.controller_observed_at), until = Date.parse(s.controller_valid_until), now = Date.now();
+  return s.controller_verified === true && observed <= now && now < until && until - observed <= 300_000 &&
+    new Date(observed).toISOString() === s.controller_observed_at && new Date(until).toISOString() === s.controller_valid_until;
+}
+
+function operatorReport(lines: ShipLine[], id?: string): ShipLine | null {
+  if (!id || !deploymentId.test(id)) return null;
+  const original = onlyMatch(lines, l => l.id === id);
+  const fact = gitopsOf(original ?? undefined);
+  if (!original || original.data.provider !== "gitops" || original.data.end !== "held" ||
+      fact?.state !== "confirmed" || !configOid(fact.build) ||
+      (original.kind === "deploy" ? original.commit : original.data.rolled_back?.to) !== fact.build ||
+      !fact.reported?.by || !Number.isFinite(Date.parse(fact.reported.at))) return null;
+  const reports = lines.filter(l => l.kind === "accept" && l.data.accepts === id);
+  if (reports.some(l => l.data.end === "started")) return null;
+  const report = onlyMatch(reports, l => l.data.end === "accepted");
+  return report?.trusted && report.data.provider === "gitops" && !report.data.withdrawn && deploymentId.test(report.id) &&
+    report.data.operator_reported_configuration === fact.commit && report.commit === fact.build &&
+    report.by === fact.reported.by && report.at === fact.reported.at ? report : null;
+}
+
 /** What one place holds now. Failed, Moving and Taken back are read from the newest line of the place when the standing does not say them. */
 function cellOf(r: ShipRepo, target: string, env: ShipEnvironment): Cell {
-  const now = r.environments.find((e) => e.target === target && e.environment === env);
-  const history = placeLines(r, target, env).filter((l) => l.kind === "deploy" || l.kind === "rollback");
+  const standing = r.environments.find((e) => e.target === target && e.environment === env);
+  const lines = placeLines(r, target, env);
+  const history = lines.filter((l) => l.kind === "deploy" || l.kind === "rollback");
+  // An older Hub may call an operator-confirmed GitOps move live. A signed
+  // report alone cannot establish what the controller currently serves.
+  const gitops = standing?.gitops || standing?.controller_verified !== undefined ||
+    history.some(l => l.trusted && l.id === standing?.deploy && (l.gitops || l.data.provider === "gitops"));
+  const report = gitops ? operatorReport(lines, standing?.deploy) : null;
+  const fresh = !!standing?.gitops && controllerFresh(standing);
+  const observed = fresh && standing?.state === "live" && report && report.commit === standing.commit;
+  const now = standing && gitops && !standing.rehearsal && standing.state !== "empty" && !observed
+    ? { ...standing, gitops: true as const, controller_verified: standing.state === "held" && fresh && !report, verified: false, healthy: false, url: null,
+        ...(standing.state === "held" && !report ? {} : { state: "unknown" as const, commit: null }) }
+    : standing;
   const move = history.filter((l) => l.trusted).sort((a, b) => a.at.localeCompare(b.at)).pop();
   const back = move?.data.end === "rolled back";
-  const base = { commit: now?.commit ?? move?.commit ?? null, at: now?.at ?? move?.at ?? null, url: now?.url ?? null, now };
+  const base = { commit: now?.commit ?? move?.commit ?? null, at: now?.at ?? move?.at ?? null, url: now?.url ?? null, now, report };
   if (now?.state === "unknown" && !now.commit)
     return { ...base, mark: "Unknown", commit: null, url: null };
   if (now?.rehearsal ?? move?.data.rehearsal) return { ...base, mark: "Rehearsal", url: null };
@@ -329,10 +389,11 @@ function cellMenu(a: App, env: ShipEnvironment, c: Cell, canDecide: boolean, ope
   const url = appHref(c.url), items: MenuItem[] = [];
   if (url) items.push({ label: "Open the app", icon: "ext", href: url });
   if (c.mark === "Held" && canDecide) items.push({ label: "Accept this build", icon: "check", onSelect: () => open(env) });
-  if (c.mark !== "Live" && c.mark !== "Held" && c.mark !== "Moving") {
+  if (c.mark !== "Live" && c.mark !== "Held" && c.mark !== "Moving" && !(c.now?.gitops && c.mark === "Unknown")) {
     if (env === "preview" && acts.has("put_staging")) items.push({ label: "Start it on this computer", icon: "ship", onSelect: () => open(env) });
     if (env === "staging" && acts.has("put_staging")) items.push({ label: "Put live in staging", icon: "ship", onSelect: () => open(env) });
-    if (env === "production" && acts.has("put_live")) items.push({ label: "Put live in production", icon: "ship", onSelect: () => open(env) });
+    if (env === "production" && acts.has("put_live") && (!a.cells.staging.now?.gitops || a.cells.staging.mark === "Live"))
+      items.push({ label: "Put live in production", icon: "ship", onSelect: () => open(env) });
   }
   items.push({ label: "See its record", icon: "list", onSelect: () => open(env) });
   if ((c.mark === "Live" || c.mark === "Held") && acts.has("take_back")) items.push("line", { label: "Take back", icon: "back", harm: true, onSelect: () => open(env) });
@@ -401,23 +462,47 @@ function Place({ a, env, canDecide, onDecided, first, historical, fence }: { a: 
   const original = moves.length === 1 ? moves[0] : undefined;
   const gitops = gitopsOf(original);
   const isGitOps = c.now?.gitops || moves.some(l => l.gitops !== undefined || l.data.provider === "gitops");
-  const decision = gitops?.state === "confirmed" && original?.data.end === "held" && configOid(gitops.build) && gitops.build === c.now?.commit
+  const report = c.report;
+  const observation = c.now && controllerFresh(c.now) ? c.now : undefined;
+  const requiresController = c.now?.controller_required === true && isGitOps;
+  const interrupted = lines.some(l => l.kind === "accept" && l.data.accepts === c.now?.deploy && l.data.end === "started");
+  const decision = gitops?.state === "confirmed" && !gitops.reported && !interrupted && original?.data.end === "held" && configOid(gitops.build) && gitops.build === c.now?.commit
     ? { move: original.id, commit: gitops.commit }
     : isGitOps ? "unconfirmed" as const : undefined;
+  const controllerFlags = requiresController && !interrupted && original && gitops?.state === "confirmed" &&
+    deploymentId.test(original.id) && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(a.name)
+    ? `--target ${a.name} --environment ${env} --expected-deploy ${original.id}` : undefined;
   const SHOWN = 5;
   return (
     <section className="lk-sect" aria-label={`${cap(env)} of ${a.name}`} data-testid="place" data-first={first || undefined}>
       <div className="lk-line"><h2>{cap(env)}</h2><PlaceWord word={c.mark} /></div>
       {c.mark === "Rehearsal" ? <p className="lk-f2">Build {short(c.commit)} was rehearsed on this computer. This does not confirm a deployment.</p> :
-        c.now ? <p className="lk-f2">{standingLine(c.now)}{c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
+        c.now ? <p className="lk-f2">{standingLine(c.now)}{!isGitOps && c.now.commit && (c.now.state === "live" || c.now.state === "held") ? <> Build <span className="lk-mono" title={c.now.commit}>{short(c.now.commit)}</span> {c.now.verified ? "had a VERIFIED receipt" : "had no VERIFIED receipt"} on {day(c.now.at)}.</> : null}</p> :
         <p className="lk-f2">{c.mark === "Never" ? "Nothing has been put here through this Hub." : "The current build could not be confirmed."}</p>}
+      {c.now?.deploy && deploymentId.test(c.now.deploy) && c.now.state !== "empty" ?
+        <p className="lk-long">Deployment <code>{c.now.deploy}</code> <CopyButton small text={c.now.deploy} what="deployment ID" /></p> : null}
       {isGitOps ? <>
-        <GitOpsFacts fact={gitops ?? { state: "unconfirmed" }} />
+        <GitOpsFacts fact={gitops?.state === "confirmed" && !report
+          ? { state: "confirmed", commit: gitops.commit } : gitops ?? { state: "unconfirmed" }} observation={observation} />
+        {!observation && controllerFlags && !historical ? <section className="lk-field" aria-label="Controller report required">
+          <p role="status">A fresh signed controller report is required for this move. Ask the controller owner for a matching report.</p>
+          {canDecide ? <details><summary className="lk-tap">Request and import the controller report</summary>
+            <p>Run these commands from the original checkout. Import the report from the controller owner, then refresh Live.</p>
+            <code className="lk-long">{`loki deploy controller request ${controllerFlags}`}</code>
+            <code className="lk-long">{`loki deploy controller import observation.json ${controllerFlags}`}</code>
+            <p><Button small onClick={onDecided}>Refresh controller evidence</Button></p>
+          </details> : null}
+        </section> : null}
+        {interrupted ? <p role="status">Acceptance did not finish. Reconcile the signed migration records with the database before acting.</p> : null}
+        {gitops?.state === "confirmed" && configOid(gitops.build) ? <p className="lk-long">Recorded build <code>{gitops.build}</code></p> : null}
+        {report ? <p><a className="lk-link lk-long" href={withQuery("#live/history", { repo: a.repo.repo, open: `app:${a.repo.repo}|${report.id}`, at: env })}>
+          Review signed operator report {report.id}</a></p> : null}
         {original?.data.data?.note ? <p className="lk-f2">Data: {ended(original.data.data.note)}</p> : null}
       </> : c.now && <Recovery now={c.now} lines={lines} />}
       {current && paymentScope(a.repo.repo, current) ? <p><a className="lk-link" href={paymentHistoryHref(a.repo.repo, current)}>Payment incidents for this deployment</a></p> : null}
       {c.mark === "Held" || (canDecide && c.mark !== "Live" && fence.state === "held") ? (canDecide ? <Decide key={JSON.stringify([c.now?.deploy, decision, fence.key])} repo={a.repo.repo}
-        target={a.name} environment={env} move={c.now?.deploy} onDone={onDecided} gitops={decision} fence={fence} />
+        target={a.name} environment={env} move={c.now?.deploy} onDone={onDecided} gitops={decision} fence={fence}
+        controller={requiresController ? c.now : undefined} />
         : <details><summary>Who decides this</summary><p className="lk-f2 lk-sm">{decision
           ? "Ask the Hub owner to review this original GitOps move." :
           <Say text={`The person who runs this Hub decides this: \`loki deploy accept --target ${a.name} --environment ${env}\``} />}</p></details>) : null}
@@ -437,7 +522,6 @@ function Place({ a, env, canDecide, onDecided, first, historical, fence }: { a: 
 type Incident = { id: string; deploy_id?: string; target: string; environment: string; release: string; opened: string; recovered_at?: string; team: string; orders?: string[];
   deadline?: string; acknowledged_at?: string | null; escalated_at?: string | null; overdue?: boolean };
 const incidentId = /^[a-f0-9]{64}$/;
-const deploymentId = /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/;
 function paymentScope(repo: string, record: ShipLine): string | null {
   if (!paymentRepoKey.test(repo)) return null;
   const exact = record.incident_repo;
@@ -582,7 +666,13 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
     if (!env) return !at && act.id !== "take_back";
     const move = a.cells[env].now?.deploy;
     if (at && env !== at) return false;
-    if (act.id === "take_back") return !!move && deploymentId.test(move) && a.cells[env].mark === "Live";
+    if (act.id === "take_back") {
+      const review = deploymentReview(act);
+      return !!review && review.repo === a.repo.repo && review.target === a.name && review.environment === env &&
+        review.expected_deploy === move && review.gitops === (a.cells[env].now?.gitops === true) && a.cells[env].mark === "Live";
+    }
+    if (act.id === "put_live" && a.cells.staging.now?.gitops && a.cells.staging.mark !== "Live") return false;
+    if (a.cells[env].now?.gitops && a.cells[env].mark === "Unknown") return false;
     return !canDecide || !move || (a.cells[env].mark !== "Held" && fenceFor(env).state === "ready");
   }) ?? [];
   const door = appDoor && { ...appDoor, actions: actions.filter(act => act.id !== "take_back") };
@@ -603,7 +693,7 @@ function AppPanel({ a, at, record, incident, historical, canDecide, onDecided, o
         {at && !historical ? <Button small onClick={onAllPlaces}>See every environment for this app</Button> : null}
         {record ? (
           <section className="lk-sect" aria-label="Selected history record">
-            <h2>Recorded {record.kind === "rollback" ? "rollback" : record.kind === "accept" ? "acceptance" : record.kind === "incident" ? "incident" : "deployment"} in {record.environment}</h2>
+            <h2>Recorded {record.kind === "rollback" ? "rollback" : record.kind === "accept" ? "decision" : record.kind === "incident" ? "incident" : "deployment"} in {record.environment}</h2>
             <div role="list"><Line l={record} /></div>
             {record.trusted && record.kind === "deploy" ? <>
               {a.repo.history.filter(l => l.kind === "incident" && l.trusted && l.target === record.target && l.environment === record.environment && l.commit === record.commit && l.data.deploy === record.id).map(l => <Line key={l.id} l={l} />)}
@@ -751,7 +841,19 @@ export function DeploysView({ repos, filter, err, onRetry, canDecide = false, on
   const [placed, setPlaced] = useState("");
   const [sort, setSort] = useState<{ key: SortKey; dir: "asc" | "desc" }>({ key: "when", dir: "desc" });
   const [q, setQ] = useState(""), [result, setResult] = useState<string[]>([]), [env, setEnv] = useState<string[]>([]);
-  const apps = useMemo(() => (repos ? appsOf(repos) : []), [repos]);
+  const [expired, setExpired] = useState(0);
+  const apps = useMemo(() => (repos ? appsOf(repos) : []), [repos, expired]);
+  useEffect(() => {
+    let deadline = Infinity;
+    for (const app of apps) for (const env of ENVS) {
+      const s = app.cells[env].now;
+      if (s?.gitops && s.controller_verified && (s.state === "live" || s.state === "held"))
+        deadline = Math.min(deadline, Date.parse(s.controller_valid_until ?? ""));
+    }
+    if (!Number.isFinite(deadline)) return;
+    const timer = setTimeout(() => setExpired(n => n + 1), Math.max(1, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [apps]);
   const changes = useMemo(() => (repos ?? []).flatMap((r) => changesOf(r.programs ?? []).map((c) => ({ repo: r.repo, c }))), [repos]);
   const past = useMemo(() => (repos ? pastOf(repos) : []), [repos]);
   const mergedWork = <Button kind="main" icon="work" href={href.state("delivered", filter ? { repo: filter } : undefined)}>Review merged work</Button>;
@@ -878,10 +980,12 @@ export function Deploys() {
   const [again, setAgain] = useState(0);
   const pageHeading = useRef<HTMLDivElement>(null);
   const token = authToken(), hub = base();
-  type HistoryRead = { token: typeof token; hub: string; request: number };
+  const selectors = new URLSearchParams((globalThis.location?.hash ?? "").split("?").slice(1).join("?"));
+  const review = selectors.has("expected_deploy") ? selectors.toString() : null;
+  type HistoryRead = { token: typeof token; hub: string; request: number; review: string | null };
   const [read, setRead] = useState<(HistoryRead & { history: Awaited<ReturnType<typeof getShipHistory>> }) |
     (HistoryRead & { error: NonNullable<DeploysViewProps["err"]> })>();
-  const fresh = read?.request === again && read.token === token && read.hub === hub ? read : undefined;
+  const fresh = read?.request === again && read.token === token && read.hub === hub && read.review === review ? read : undefined;
   const history = fresh && "history" in fresh ? fresh.history : null;
   const err = fresh && "error" in fresh ? fresh.error : null;
   const repos = history?.repos ?? null, noPlace = history?.no_place ?? [];
@@ -905,21 +1009,39 @@ export function Deploys() {
   useEffect(() => {
     let live = true;
     const current = () => live && token === authToken() && hub === base();
-    const scope = { token, hub, request: again };
+    const scope = { token, hub, request: again, review };
     get<Awaited<ReturnType<typeof getShipHistory>>>("/v1/ship/history", { fresh: true }).then(value => {
       if (current()) setRead({ ...scope, history: value });
     }, (e: unknown) => {
       if (current()) setRead({ ...scope, error: { status: e instanceof HttpError ? e.status : 0, message: (e as Error).message } });
     });
     return () => { live = false; };
-  }, [again, token, hub]);
+  }, [again, token, hub, review]);
   // the held count is part of Needs you: the rest of the page reads it again
   const decided = useCallback((): void => { window.dispatchEvent(new Event("loki-hub-changed")); }, []);
   const onOpen = useCallback((id: string | null, at?: ShipEnvironment | null): void => setQuery({ ...route.query, open: id, app: null,
-    incident: null, incident_repo: null, head: null, target: null, at: id ? at ?? null : null }), [route.query]);
+    incident: null, incident_repo: null, head: null, target: null, expected_deploy: null, at: id ? at ?? null : null }), [route.query]);
   const scoped = repos && filter ? repos.filter(r => repoMatches(r.repo, filter)) : repos;
   const appScope = filter && app && scoped?.length === 1 ? appId(scoped[0]!.repo, app) : null;
-  const selected = route.query?.["open"], selectors = new URLSearchParams((globalThis.location?.hash ?? "").split("?").slice(1).join("?"));
+  const selected = route.query?.["open"];
+  // A generic action can select a record, never authorize a replacement.
+  if (review && history) {
+    const expected = route.query?.["expected_deploy"], at = route.query?.["at"];
+    const repo = scoped?.length === 1 && scoped[0]?.repo === filter ? scoped[0] : null;
+    const place = repo && onlyMatch(repo.environments, s => appId(repo.repo, s.target) === selected && s.environment === at);
+    const record = repo && onlyMatch(repo.history, l => l.id === expected);
+    const fields = ["repo", "open", "at", "expected_deploy"];
+    if (route.tab === "history" || [...selectors.keys()].some(k => !fields.includes(k)) ||
+        fields.some(k => selectors.getAll(k).length !== 1 || !route.query?.[k] || selectors.get(k) !== route.query[k]) ||
+        !expected || !deploymentId.test(expected) || !place || place.deploy !== expected ||
+        !record?.trusted || (record.kind !== "deploy" && record.kind !== "rollback") ||
+        record.target !== place.target || record.environment !== place.environment) {
+      return <div className="lk-scroll lk-pad"><Empty icon="ship" title="Deployment review unavailable"
+        action={<Button href={href.hub("deploys")}>Open Live</Button>} center>
+        The current signed record does not match this deployment link. Review the original move in Live before acting.
+      </Empty></div>;
+    }
+  }
   const incidentLink = selectors.has("incident") || selectors.has("incident_repo");
   const conflictingIncident = incidentLink && (route.tab !== "history" || selectors.has("app") ||
     ["repo", "open", "at"].some(key => selectors.getAll(key).length !== 1 || !route.query?.[key]) ||

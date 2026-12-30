@@ -280,8 +280,18 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
         told.set(key, matches);
       }
     }
-    for (const d of s.delivered) delivered.push({ ...d, org, repo: s.repo,
-      piece_id: s.repo && d.run_id ? oneRun(org, s.repo, d.run_id)?.piece ?? null : null });
+    const unconfirmed = s.ends.filter(d => d.status === "unconfirmed");
+    const unresolvedRuns = new Set(unconfirmed.flatMap(d => d.run ? [d.run] : []));
+    const unresolvedPieces = new Set(unconfirmed.flatMap(d => {
+      const piece = !d.run && d.work && s.repo ? onePiece(org, s.repo, d.work) : null;
+      return piece ? [piece] : [];
+    }));
+    for (const d of s.delivered) {
+      const piece_id = s.repo && d.run_id ? oneRun(org, s.repo, d.run_id)?.piece ?? null : null;
+      const unresolved = (d.run_id !== null && unresolvedRuns.has(d.run_id)) || (piece_id !== null && unresolvedPieces.has(piece_id));
+      delivered.push({ ...d, org, repo: s.repo, piece_id,
+        ...(unresolved ? { live_at: null, taken_back: false } : {}) });
+    }
     for (const d of s.ends) {
       const run = s.repo && d.run ? oneRun(org, s.repo, d.run, d.trace_id) : undefined;
       const piece = run?.piece ?? (!d.run && s.repo && d.work ? onePiece(org, s.repo, d.work) : null);
@@ -404,7 +414,8 @@ export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, p
       const sameScope = incidents.filter(i => i.target === line.target && i.environment === end.environment && i.release === line.commit);
       const matches = sameScope.filter(i => i.deploy_id === line.id);
       const cutoff = deployed < split ? split : until;
-      const failures = matches.filter(i => i.team === team &&
+      const unconfirmed = end.status === "unconfirmed";
+      const failures = unconfirmed ? [] : matches.filter(i => i.team === team &&
         Date.parse(i.opened) >= deployed && Date.parse(i.opened) < cutoff);
       // A legacy match supplies no deployment ID. Its possible overlap leaves
       // the outcome unknown; another deployment with the same build is distinct.
@@ -412,7 +423,7 @@ export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, p
         end.acts.some(at => !Number.isFinite(Date.parse(at)) || Date.parse(at) >= cutoff);
       // Several confirmed incidents still affect just one deployment. Recovery
       // stays unknown until every incident attributed to it is confirmed closed.
-      const failed = failures.length > 0 ? true : ambiguous || end.status === "replaced" ? null :
+      const failed = failures.length > 0 ? true : ambiguous || unconfirmed || end.status === "replaced" ? null :
         end.status !== "live" || line.data.end !== "accepted";
       const incidentAt = failures.length ? Math.min(...failures.map(i => Date.parse(i.opened))) : null;
       const recoveredAt = !ambiguous && failures.length && failures.every(i => i.recovered_at)
@@ -420,7 +431,7 @@ export function deliveryBaseline(db: Db, view: View | undefined, scope: Scope, p
       const pr = piece.pr;
       const rework = pr?.state === "merged" && r.prUrl === pr.url && pr.checked_at &&
         Date.parse(pr.checked_at) >= deployed && Date.parse(pr.checked_at) < cutoff ? pr.fixed : null;
-      const row = { id: end.id, team, repo, risk, started: r.startedAt ? Date.parse(r.startedAt) : null,
+      const row = { id: end.id, team, repo, risk, started: !unconfirmed && r.startedAt ? Date.parse(r.startedAt) : null,
         deployed, failed, rework, incident_at: incidentAt, verified_recovery: recoveredAt };
       let group = groups.find(g => g.repo === repo && g.target === line.target && g.environment === end.environment && g.risk === risk);
       if (!group) {

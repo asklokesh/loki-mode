@@ -361,11 +361,29 @@ await leg("959: a goal gives one entry for each question, each line Loki propose
   eq(asks.map((n: any) => [n.kind, n.question?.summary ?? n.why]), [["question", "Which tax rate applies?"], ["approval", "Loki proposes to leave a line out: The export has a PDF. Its reason: No PDF library is allowed."], ["question", "Who may export?"]], "three asks");
   eq(needsOfGoal(goalRow({ waiting_for: { reason: "login" } }), () => null).map((n: any) => [n.kind, n.why]), [["hold", "Sign in to your AI provider again, then it goes on."]], "a hold");
   eq(needsOfGoal(goalRow({ plan_waits: true, asked_at: { plan: "2026-12-20T09:00:00Z" } }), () => null).map((n: any) => [n.kind, n.at]), [["hold", "2026-12-20T09:00:00Z"]], "since when it waits");
-  const line = { v: 1, id: "ship-1", kind: "deploy", at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "c", by: "ana", trusted: true, data: { end: "held", now: { commit: "c", state: "held", healthy: true, url: null }, decision: { action: "hold", reason: "the error count could not be read" } } };
+  const line = { v: 1, id: "ship-20261220T100000Z-aaaabc", kind: "deploy", at: "2026-12-20T10:00:00Z", target: "web", environment: "production", commit: "c", by: "ana", trusted: true, data: { end: "held", now: { commit: "c", state: "held", healthy: true, url: null }, decision: { action: "hold", reason: "the error count could not be read" } } };
   eq(needsOfDeploys("acme/shop", [line]).map((n: any) => [n.kind, n.title, n.why]), [["hold", "web in production", "A build is there and nobody has accepted it. The error count could not be read."]], "a held deploy");
-  const action = needsOfDeploys("acme/shop", [line])[0].actions.find((a: any) => a.id === "roll_back");
+  const decisions = needsOfDeploys("acme/shop", [line])[0].actions;
+  const { ActionButtons } = await view("NeedsYou.tsx");
+  const review = (actions: unknown[], repo = "acme/shop") => draw(ActionButtons, {
+    actions, onDone: () => undefined, need: { id: "deploy:acme/shop:web:production", repo },
+  });
+  const destination = review(decisions);
+  const gitops = needsOfDeploys("acme/shop", [{ ...line, data: { ...line.data, provider: "gitops" } }])[0];
+  eq([gitops.actions, gitops.link], [[], needsOfDeploys("acme/shop", [line])[0].link], "GitOps review uses the same scoped destination without inline decisions");
+  ok(destination.includes(gitops.link.replaceAll("&", "&amp;")), "the review button and server-provided full page open the exact same move");
+  eq((destination.match(/href="#live\?/g) ?? []).length, 1, "both deployment decisions share one review");
+  ok(destination.includes("expected_deploy=" + line.id) && destination.includes("open=acme%2Fshop%7Cweb") &&
+    destination.includes("at=production") && text(destination).includes("Review in Live for production") &&
+    !destination.includes("<form") && !destination.includes("Accept it"), "the review names the original move without an inline decision");
+  for (const invalid of [review(decisions, "elsewhere/shop"), ...[undefined, "ship-20261220T100000Z-bbbbbb"].map(expected_deploy =>
+    review([decisions[0], { ...decisions[1], body: { ...decisions[1].body, expected_deploy } }]))])
+    ok(!invalid.includes('href="#live?') && text(invalid).includes("could not be confirmed"), "conflicting or missing scope offers no decision");
+  const action = decisions.find((a: any) => a.id === "roll_back");
+  eq(decisions.map((candidate: any) => candidate.body.expected_deploy), [line.id, line.id], "both held decisions pin the displayed deployment");
   const { doorsOf } = await import(join(CP, "server/routes/ship.ts"));
-  const door = doorsOf("acme/shop", [{ ...line, state: "held" }], true, () => "a".repeat(40))[0].actions.find((a: any) => a.id === "take_back");
+  const door = doorsOf("acme/shop", [{ ...line, deploy: line.id, state: "held" }], true, () => "a".repeat(40))[0].actions.find((a: any) => a.id === "take_back");
+  eq(door.body.expected_deploy, line.id, "take back pins the displayed deployment");
   for (const candidate of [action, door]) {
     eq(candidate.ask.map((a: any) => [a.name, a.required]), [["reason", true], ["confirm", true]], "rollback still asks for a reason and production confirmation");
     for (const phrase of ["web in production", "migrations", "later writes", "queued jobs", "actions already sent"]) ok(candidate.confirm.includes(phrase), candidate.confirm);
