@@ -193,6 +193,49 @@ export async function checkPreviewWrites(repo: string, commit: string, approved:
   }
 }
 
+/** The operator controls the monitor and limits. The host supplies only the candidate URL.
+ * Counts refer to production orders assigned to the two builds over one fixed interval. */
+interface TrialPolicy { url: string; target: string; prior: string; min_orders: number; window_s: number; max_exposure_bps: number; max_increase_bps: number }
+export function trialPolicy(raw: string, target: string): TrialPolicy | null {
+  try {
+    const p = JSON.parse(raw) as TrialPolicy, url = new URL(p.url);
+    const int = (n: number, least: number, most: number) => Number.isSafeInteger(n) && n >= least && n <= most;
+    return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash &&
+      p.target === target && typeof p.prior === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(p.prior) &&
+      int(p.min_orders, 1, Number.MAX_SAFE_INTEGER) && int(p.window_s, 1, 3600) &&
+      int(p.max_exposure_bps, 1, 9999) && int(p.max_increase_bps, 0, 9999) ? p : null;
+  } catch { return null; }
+}
+interface Sample { commit: string; http: number; orders: number; failed: number; start: string; end: string }
+export async function observeTrial(policy: TrialPolicy, candidate: string, preview: string) {
+  const { target, prior, min_orders, max_exposure_bps, max_increase_bps } = policy;
+  const t = Date.now(), start = new Date(t).toISOString(), end = new Date(t + policy.window_s * 1000).toISOString();
+  const facts = { target, prior, start, end, min_orders, max_exposure_bps, max_increase_bps };
+  const hold = (reason: string) => ({ ...facts, ok: false, reason });
+  try {
+    if (candidate === prior || new URL(preview).protocol !== "https:") return hold("Distinct builds and a secure trial URL are required.");
+    const url = new URL(policy.url);
+    url.search = new URLSearchParams({ target, start, end, candidate, prior }).toString();
+    await sleep(policy.window_s * 1000);
+    if (Date.now() < Date.parse(end)) return hold("The observation window is incomplete.");
+    const r = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(15000), cache: "no-store" });
+    if (!r.ok) return hold("The trial monitor is unavailable.");
+    const report = await r.json() as { target: string; preview: string; production: boolean; trial: Sample; control: Sample };
+    const valid = (s: Sample, commit: string) => s?.commit === commit && s.start === start && s.end === end &&
+      Number.isInteger(s.http) && s.http >= 200 && s.http < 300 && Number.isSafeInteger(s.orders) && s.orders >= 1 &&
+      Number.isSafeInteger(s.failed) && s.failed >= 0 && s.failed <= s.orders;
+    const a = report.trial, b = report.control;
+    if (report.production !== true || report.target !== target || report.preview !== preview || !valid(a, candidate) || !valid(b, prior))
+      return hold("The monitor did not confirm both healthy production cohorts in the same window.");
+    const result = { ...facts, trial_orders: a.orders, trial_failed: a.failed, control_orders: b.orders, control_failed: b.failed };
+    const n = BigInt(a.orders), m = BigInt(b.orders);
+    const reason = n * 10000n > BigInt(max_exposure_bps) * (n + m) ? "Trial exposure exceeds the limit."
+      : Math.min(a.orders, b.orders) < min_orders ? "Too few orders in one or both cohorts."
+      : (BigInt(a.failed) * m - BigInt(b.failed) * n) * 10000n > BigInt(max_increase_bps) * n * m ? "Trial failed order rate exceeds the allowed increase." : "";
+    return { ...result, ok: !reason, reason: reason || "Trial outcomes are within the approved limits." };
+  } catch { return hold("The trial monitor returned no usable comparison."); }
+}
+
 /** One reading of the company's error count: a JSON answer and the field in it (dots go deeper). Null when it cannot be read as a whole number. */
 async function errorCount(spec: ErrorsSpec, secrets: Record<string, string>): Promise<number | null> {
   const token = secrets["MONITOR_TOKEN"];

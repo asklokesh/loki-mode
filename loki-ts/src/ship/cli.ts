@@ -610,7 +610,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
       byPerson(env);
       const p = placeOf(args.get("--dir") ?? process.cwd(), env);
       const target = p.policy.targets.find(t => t.name === args.get("--target"));
-      if (!target?.kubernetes?.image_signer) return usage("choose a Kubernetes target with image_signer configured");
+      if (!target?.kubernetes?.image_signer && !target?.pipeline?.image_signer) return usage("choose a Kubernetes or pipeline target with image_signer configured");
       out(JSON.stringify(await imageEvidence(p, target, args.get("--commit")!, file, sign ? args.get("--sha256")! : undefined)));
       return 0;
     } catch (e) { err("loki deploy image: " + (e as Error).message); return 1; }

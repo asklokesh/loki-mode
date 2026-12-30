@@ -1,6 +1,6 @@
 // local_repos: the server-side map from source_id to a real repo path. Filled only by local discovery (never by /v1/ingest);
 // the path never leaves the server. The API exposes display names only.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { currentActor } from "./actor.ts";
 import { localPreflight } from "../../../../loki-ts/src/commands/onboard.ts";
 import { ownerOrg, tenantOf } from "../db/tenancy.ts";
@@ -957,6 +957,9 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
     }
     return p;
   };
+  // One-use selection references live only in this Hub. They confer no access
+  // without the same owner check and a fresh read of both revisions.
+  const handoffs = new Map<string, { id: string; expires: number; pins: string; retried?: boolean; busy?: boolean }>();
   // Match verify-pr's pinned read. The PR's base.sha is not necessarily the live target tip.
   act.get("/v1/verify-pr/preview", async (c) => {
     const no = refuse(c); if (no) return no;
@@ -973,6 +976,13 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
       return c.json({ error: "Repository access denied." }, 403);
     }
     if (preflight && actor?.kind !== "owner") return c.json({ error: "A local owner must check this machine." }, 403);
+    const claim = c.req.header("x-loki-verify-handoff"), key = repo.toLowerCase() + "#" + pr;
+    const stale = () => c.json({ error: "The local selection expired or changed. Preview the pull request again." }, 409);
+    if (claim !== undefined && (!preflight || !/^[a-f0-9]{32}$/.test(claim))) return stale();
+    const selected = handoffs.get(key);
+    if (claim && (!selected || selected.id !== claim || selected.expires <= now() || selected.busy)) return stale();
+    if (claim && selected) selected.busy = true;
+    else if (actor?.kind === "owner") handoffs.delete(key);
     const unavailable = () => c.json({ error: "Could not confirm an open pull request against the default branch. Check repository access and refresh." }, 502);
     const readGitHub = (path: string, filter: string) => gh(["api", "--hostname", "github.com", "--method", "GET", path, "--jq", filter]);
     try {
@@ -991,12 +1001,31 @@ export function mountVerifyPr(act: Hono, db: Db, peerIsLoopback: (c: Context) =>
         return c.json({ error: "The head or base changed. Preview the pull request again." }, 409);
       }
       const preview = { repo, number: p.number, head: p.head, base: target, branch: p.branch, files: p.files };
+      const pins = JSON.stringify([repo, p.number, p.head, target, p.branch, p.source]);
+      if (claim && selected?.pins !== pins) return stale();
       if (!preflight) return c.json(preview);
       // Only the owner's explicit recheck probes the local tools. It never
       // starts verification, fetches an image or reads a remote Docker context.
       const { ready, missing_tools, docker_daemon } = await localPreflight(!!Bun.which("git"));
-      return c.json({ ...preview, preflight: { ready, missing_tools, docker_daemon } });
+      const tools = { ready, missing_tools, docker_daemon };
+      if (claim && selected) {
+        if (handoffs.get(key) !== selected || selected.expires <= now()) return stale();
+        if (!ready && !selected.retried) {
+          selected.retried = true;
+          selected.busy = false;
+          return c.json({ ...preview, preflight: tools, retry: true });
+        }
+        if (ready) return c.json({ ...preview, preflight: tools, claimed: true, source: p.source });
+      }
+      if (!ready) return c.json({ ...preview, preflight: tools });
+      const id = randomBytes(16).toString("hex");
+      while (handoffs.size >= MEMO_MAX) handoffs.delete(handoffs.keys().next().value!);
+      handoffs.set(key, { id, expires: now() + 10 * 60_000, pins });
+      return c.json({ ...preview, preflight: tools, handoff: id });
     } catch { return unavailable(); }
+    finally {
+      if (claim && selected?.busy && handoffs.get(key) === selected) handoffs.delete(key);
+    }
   });
   if (proofs) act.get("/v1/verify-pr/proof", async (c) => {
     const no = refuse(c); if (no) return no;

@@ -141,6 +141,10 @@ loki status
 - `after` orders dependent repositories. Separate pull requests can merge at different times. Check the stated order, compatibility during the transition and recovery in reverse order.
 - `loki workspace infer <name>` suggests `after:` entries from root package.json, go.mod and pyproject.toml dependencies and client generator configurations. Suggestions cite a manifest dependency or a file and line. The command checks for cycles and leaves loki.yaml unchanged.
 
+### Which checks repeat after a restart?
+
+A saved workspace can reuse a completed check when its goal, work order, inputs, examples, command and reachable dependency revisions still match. If a service is rebuilt, Loki reopens work that depended on its previous result. Missing records require fresh checks. The final workspace check and proof still apply. Keep the original workspace and its local records when resuming.
+
 ### Preview downstream work
 
 Run `loki workspace impact shop acme/pricing` before changing a service. Each numbered step lists repositories to check together, repository-wide CODEOWNERS hints and the reason for each dependency. Later steps include indirect consumers. Add `--json` to read the proposed steps, revision hints, unconfirmed checkouts and review leads in another tool. A configured order can express a precaution even when no runtime call exists.

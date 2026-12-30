@@ -19,7 +19,7 @@ import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import type { Db } from "../../db/migrate.ts";
 import { tenantOf } from "../../db/tenancy.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
 import { commandFailed } from "../error_words.ts";
 import { changes, prOutcomes, workIndex } from "../../db/schema.ts";
 import { stoppedFor } from "../stopper.ts";
@@ -59,7 +59,7 @@ import { getLine, lineId, runOfFiring, turnOff, turnOn, upsertLine } from "../..
 import { problemsOf, setClosing, type ProblemRow, type ProblemState } from "../../db/problems.ts";
 import { readResult } from "../integrity.ts";
 import { closingCheck, readCount } from "../../../../../loki-ts/src/ship/after_deploy.ts";
-import { liveSince } from "../../../../../loki-ts/src/ship/after_ship.ts";
+import { liveSince, paymentIncidents } from "../../../../../loki-ts/src/ship/after_ship.ts";
 import { LINES_DIR, readLine, slug, writeLine, type LineSpec } from "../../../../../loki-ts/src/lines/line_file.ts";
 import { orgOfKey, outsideOrg } from "../lines_keeper.ts";
 import type { ShipRecord } from "../montrics_facts.ts";
@@ -783,6 +783,52 @@ function mountDelivery(ctx: RouteCtx): void {
       ...(control ? { rehearsal_control: control } : {}) };
   });
   read("/v1/ship/journeys", (dir) => journeysFor(deliveryIo.journeysState(dir), deliveryRole()));
+
+  // A named team is bound at report admission. A caller cannot choose a team,
+  // installation or deadline, and a later policy change cannot transfer a hold.
+  const incidents = (c: Context, repo: string, action?: "ack" | "escalate", id?: string) => {
+    const actor = currentActor(), org = tenantOf(ctx.db, repo), db = ctx.db.$client;
+    const deny = () => c.json({ error: "This incident belongs to another team." }, 403);
+    if (!ctx.peerIsLoopback(c) || !sameOrigin(c) || !actor || !deliveryRole().person || !org ||
+        !REPO_NAME.test(repo) || !inOrg(repo) || (actor.kind !== "owner" && actor.repos !== null && !actor.repos.includes(repo.toLowerCase()))) return deny();
+    if (action && (actor.kind !== "user" || !deliveryRole().write || !actor.userId)) return deny();
+    const found = slugDir(ctx, repo);
+    if (!found || found.copy) return c.json({ error: NO_COPY }, 409);
+    try {
+      const team = productionPolicy(found.dir).team;
+      const member = actor.kind === "user" && db.query(`select 1 from team_members m
+        join team_repos r on r.org_id = m.org_id and r.team_id = m.team_id
+        join memberships u on u.org_id = m.org_id and u.user_id = m.user_id
+        where m.org_id = ? and m.team_id = ? and m.user_id = ? and r.repo = ?`).get(org, team, actor.userId, repo.toLowerCase());
+      if (actor.kind !== "owner" && !member) return deny();
+      const rows = paymentIncidents(recordDir(found.key), found.key).filter(row => row.team === team);
+      return db.transaction(() => {
+        const status = (row: typeof rows[number]) => {
+          const flags = db.query("select kind, actor, ts from actions where org_id = ? and target = ? and kind in ('incident.ack','incident.escalate') and result = 'ok' order by id")
+            .all(org, row.id) as { kind: string; actor: string; ts: string }[];
+          const ack = flags.find(x => x.kind === "incident.ack"), escalation = flags.find(x => x.kind === "incident.escalate");
+          return { ...row, acknowledged_by: ack?.actor ?? null, acknowledged_at: ack?.ts ?? null,
+            escalated_at: escalation?.ts ?? null, overdue: !row.recovered_at && !ack && Date.now() >= Date.parse(row.deadline) };
+        };
+        if (!action) return c.json({ repo, incidents: rows.map(status) });
+        const row = rows.find(x => x.id === id);
+        if (!row || !member) return deny();
+        const state = status(row);
+        if (row.recovered_at || (action === "ack" ? state.acknowledged_at : state.escalated_at)) return c.json({ changed: false, incident: state });
+        if (action === "escalate" && !state.overdue) return c.json({ error: "This incident is not overdue." }, 409);
+        recordAction(db, { org, actor: actorLabel(), kind: "incident." + action, target: row.id, result: "ok", detail: row.team });
+        return c.json({ changed: true, incident: status(row) });
+      })();
+    } catch { return c.json({ error: "The signed incident history could not be confirmed." }, 409); }
+  };
+  ctx.app.get("/v1/ship/incidents", c => incidents(c, c.req.query("repo") ?? ""));
+  for (const action of ["ack", "escalate"] as const) ctx.app.post("/v1/ship/incidents/" + action, async c => {
+    if (!c.req.header("content-type")?.toLowerCase().startsWith("application/json")) return c.json({ error: "Use JSON." }, 400);
+    const body = await c.req.json().catch(() => null);
+    if (typeof body?.repo !== "string" || typeof body?.id !== "string" || !/^[0-9a-f]{64}$/.test(body.id))
+      return c.json({ error: "Supply the repository and incident ID." }, 400);
+    return incidents(c, body.repo, action, body.id);
+  });
 
   /** commands: the loki commands to run one after another for this body, or the sentence that says what is wrong with it.
    *  gate: a reason this body may not be acted on now; with a gate the act leaves an intent row before it and an ok or failed row after it. */

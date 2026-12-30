@@ -1,7 +1,7 @@
 // No fixture owns a runnable cancellation race across three service histories and two wire formats.
 // From a source checkout with Bun, Git and the local dependencies, run: bash tests/min/workspace.sh --cancellation
 // The script freezes local and joint checks on the base commits, then runs real code in disposable repositories.
-// Inputs, service implementations and delivery schedules are examples. No model, network, real queue, database or deployment.
+// A local SQLite queue delivers to a separate SQLite order database. No external broker, payment provider, model or deployment.
 // The real program seal binds measured local test records, not receipts for model runs. All files and the signing key are temporary.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -45,6 +45,29 @@ ${source}
 console.log("PASS ${rule}");
 `;
 
+// A new process opens both durable files after each crash. Dispatch the same message again
+// when the prior worker committed its effect and stopped before acknowledging the delivery.
+const deliveryWorker = `
+import { Database } from "bun:sqlite";
+const { refund } = await import(process.env.LOKI_WS_DIR_EXAMPLE_ORDERS + "/service.mjs");
+const { consume } = await import(process.env.LOKI_WS_DIR_EXAMPLE_FULFILLMENT + "/service.mjs");
+const file = process.env.CANCELLATION_TRACE;
+const queue = new Database(file + ".queue"), db = new Database(file + ".orders");
+for (;;) {
+  const msg = queue.query("update jobs set attempts=attempts+1 where seq=(select seq from jobs where done=0 and due<=? order by due,seq limit 1) returning *").get(+process.env.TICK);
+  if (!msg) break;
+  const { id, kind, actor } = msg;
+  if (kind === "cancelled") refund(db, id, actor);
+  else {
+    const read = () => db.query("select *, status='ready' as ready from orders where id=?").get(id);
+    await consume({ read, claim: () => read().status === "ready" }, { kind, id, attempt: msg.attempts },
+      key => db.query("update orders set status='shipped', ships=ships+1 where id=?").run(key));
+  }
+  if (process.env.CRASH === id) process.exit(73);
+  queue.query("update jobs set done=1 where seq=?").run(msg.seq);
+}
+`;
+
 // The entire assertion is inside the tracked shell file so the workspace pins its bytes, including the event schedule.
 const joint = `set -eu
 exec bun --no-install --no-env-file - <<'SCENARIO'
@@ -78,6 +101,34 @@ for (const [first, second] of [["Lee", "Dana"], ["Dana", "Lee"]]) {
   assert.deepEqual(await cancel(live, first), { status: "shipped", by: null });
   assert.deepEqual(live.events, [{ kind: "ready", id: "B", attempt: 1 }, { kind: "shipped", id: "B" }]);
 }
+const { Database } = await import("bun:sqlite");
+const file = process.env.CANCELLATION_TRACE;
+const queue = new Database(file + ".queue"), db = new Database(file + ".orders");
+queue.exec("create table jobs(seq integer primary key, id text, kind text, actor text, due integer, attempts integer default 0, done integer default 0)");
+db.exec("create table orders(id text primary key, status text, actor text, refunds integer default 0, ships integer default 0)");
+const stopped = orders("A"), normal = orders("B");
+const answer = await cancel(stopped, "Lee");
+db.query("insert into orders(id,status,actor) values(?,?,?),('B','ready',null)").run("A", answer.status, answer.by);
+const enqueue = (e, due) => queue.query("insert into jobs(id,kind,actor,due) values(?,?,?,?)").run(e.id, e.kind, e.by ?? null, due);
+enqueue(stopped.events[0], 2); // delayed ready arrives after cancellation
+enqueue(stopped.events[1], 0);
+enqueue(normal.events[0], 1);
+enqueue(stopped.events[1], 2);
+enqueue(normal.events[0], 2);
+const run = (tick, crash = "") => {
+  const p = Bun.spawnSync([process.execPath,"--no-install","--no-env-file","-e",${JSON.stringify(deliveryWorker)}],
+    { env: { ...process.env, TICK: String(tick), CRASH: crash }, timeout: 2000 });
+  if (p.exitCode !== (crash ? 73 : 0)) throw Error("worker failed: " + p.stderr);
+};
+const effects = () => db.query("select id, refunds, ships from orders order by id").values();
+run(0, "A");
+assert.deepEqual(effects(), [["A",1,0],["B",0,0]]);
+run(1, "B");
+assert.deepEqual(effects(), [["A",1,0],["B",0,1]]);
+run(2);
+assert.deepEqual(queue.query("select attempts,done from jobs order by seq").values(), [[1,1],[2,1],[2,1],[1,1],[1,1]]);
+assert.deepEqual(effects(), [["A",1,0],["B",0,1]]);
+queue.close(); db.close();
 `)}
 SCENARIO
 `;
@@ -101,6 +152,9 @@ SCENARIO
 
 // A synchronous claim or cancellation is the serialization point of this in-memory order. The shared event is a snapshot.
 const api = (version: "old" | "expand" | "final") => `
+export function refund(db, id, actor) {
+  ${version === "old" ? "return;" : `db.query("update orders set refunds=refunds+1 where id=? and status='cancelled' and actor=? and refunds=0").run(id, actor);`}
+}
 export function orders(id) {
   let status = "ready", by = null;
   const events = [{ kind: "ready", id, attempt: 1 }];
@@ -159,7 +213,12 @@ const db = orders("A");
 await db.cancel("Lee"); await db.cancel("Dana");
 assert.equal(db.read().by, "Lee");
 assert.equal(db.events.length, 2);
-assert.equal(db.claim(), false);`);
+assert.equal(db.claim(), false);
+const { Database } = await import("bun:sqlite"), bills = new Database(":memory:");
+bills.exec("create table orders(id text,status text,actor text,refunds integer); insert into orders values('A','cancelled','Lee',0)");
+const { refund } = await import("./service.mjs");
+refund(bills, "A", "Lee"); refund(bills, "A", "Lee");
+assert.equal(bills.query("select refunds from orders").get().refunds, 1);`);
 const retireTest = known("retire ready", `
 const { orders } = await import("./service.mjs");
 assert.equal("ready" in orders("A").read(), false);`);

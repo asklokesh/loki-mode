@@ -9,7 +9,7 @@ import type { DeployProvider, DeployRequest, DeployResult } from "./providers.ts
 import { runStep } from "./secrets.ts";
 
 export const PIPELINE_TOKEN = "PIPELINE_TOKEN";
-interface Run { databaseId: number; status: string; conclusion: string | null; displayTitle: string; url: string }
+interface Run { headBranch?: string; attempt?: number; databaseId: number; status: string; conclusion: string | null; displayTitle: string; url: string }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const failed = (note: string, run?: Run): DeployResult => ({ ok: false, ref: run ? String(run.databaseId) : null, url: null, note });
@@ -18,6 +18,14 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
   const spec = r.target.pipeline;
   const repo = spec?.repo ?? originRepo(r.repoDir);
   if (!spec || !repo) return failed("the target names no pipeline workflow, or this repository has no GitHub remote");
+  const signed = !!spec.image_signer;
+  let run: Run | undefined;
+  const unknown = (): DeployResult => ({ ...failed("Could not confirm one matching pipeline invocation. Reconcile the original deployment before continuing.", run), unsure: true });
+  if ((r.resumePipeline && !signed) || (signed && (!spec.ref || !spec.repo || !r.image_digest ||
+      !/^sha256:[a-f0-9]{64}$/.test(r.image_digest) || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(r.id)))) return unknown();
+  // Scope the bounded inventory to this dispatch day and later. IDs carry UTC dates.
+  const since = [r.id.slice(5, 9), r.id.slice(9, 11), r.id.slice(11, 13)].join("-");
+  const title = [action, r.target.name, r.environment, r.commit, r.image_digest, r.id].join(" ");
   const guarded = action === "rollback" && spec.guarded_rollback === true;
   const expected = guarded ? r.expectedDeployment : undefined;
   if (guarded && (!expected || typeof expected.commit !== "string" || !/^(?!0+$)[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(expected.commit) ||
@@ -30,34 +38,44 @@ async function throughPipeline(r: DeployRequest, action: "deploy" | "rollback"):
   try {
     // The workflow checks both values at the provider write, including when the same commit was installed again.
     const inputs = { environment: r.environment, commit: r.commit, action,
-      ...(expected ? { expected_commit: expected.commit, expected_loki_id: expected.deploy } : {}), loki_id: r.id };
-    const start = await gh(["workflow", "run", spec.workflow, "--repo", repo, ...(spec.ref ? ["--ref", spec.ref] : []), ...Object.entries(inputs).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
-    if (start.code !== 0) return { ...failed(`the pipeline did not start: ${(start.stderr || start.stdout).trim().split("\n")[0]!.slice(0, 200)}`),
-      ...(guarded ? { unsure: true } : {}) };
+      ...(expected ? { expected_commit: expected.commit, expected_loki_id: expected.deploy } : {}),
+      ...(signed ? { loki_target: r.target.name, image_digest: r.image_digest! } : {}), loki_id: r.id };
+    if (!r.resumePipeline) {
+      const start = await gh(["workflow", "run", spec.workflow, "--repo", repo, ...(spec.ref ? ["--ref", spec.ref] : []), ...Object.entries(inputs).flatMap(([k, v]) => ["-f", `${k}=${v}`])]);
+      // A failed acknowledgment can follow a successful dispatch. Only the original invocation may be watched.
+      if (start.code !== 0) return signed ? unknown() : { ...failed(`the pipeline did not start: ${(start.stderr || start.stdout).trim().split("\n")[0]!.slice(0, 200)}`),
+        ...(guarded ? { unsure: true } : {}) };
+    }
     const every = (spec.poll_s ?? 10) * 1000;
     const watch = (spec.watch_s ?? 1800) * 1000;
     const until = Date.now() + watch;
     const findBy = Date.now() + Math.min(180_000, watch);
-    let run: Run | undefined;
     for (;;) {
-      const list = await gh(["run", "list", "--repo", repo, "--workflow", spec.workflow, "--event", "workflow_dispatch", "--limit", "30", "--json", "databaseId,status,conclusion,displayTitle,url"]);
+      const list = await gh(["run", "list", "--repo", repo, "--workflow", spec.workflow, "--event", "workflow_dispatch",
+        ...(signed ? ["--branch", spec.ref!, "--created", ">=" + since] : []), "--limit", signed ? "100" : "30", "--json",
+        "databaseId,status,conclusion,displayTitle,url" + (signed ? ",headBranch,attempt" : "")]);
       let matches: Run[] = [];
       try {
-        if (list.code === 0) matches = (JSON.parse(list.stdout) as Run[]).filter(x =>
-          typeof x?.displayTitle === "string" && x.displayTitle.split(/\s+/).includes(r.id));
-      } catch { /* an unreadable response proves no result */ }
+        const rows = list.code === 0 ? JSON.parse(list.stdout) as Run[] : null;
+        // A full page can hide a duplicate. Never attach on a partial inventory.
+        if (signed && (!Array.isArray(rows) || rows.length >= 100 || rows.some(x => typeof x?.displayTitle !== "string"))) return unknown();
+        matches = rows?.filter(x => typeof x?.displayTitle === "string" && x.displayTitle.split(/\s+/).includes(r.id)) ?? [];
+      } catch { if (signed) return unknown(); }
       const mine = matches[0];
+      if (signed && (mine ? mine.displayTitle !== title || mine.headBranch !== spec.ref || mine.attempt !== 1 ||
+          (r.pipelineRun && String(mine.databaseId) !== r.pipelineRun) : r.resumePipeline || run)) return unknown();
       if (mine && (matches.length !== 1 || !Number.isSafeInteger(mine.databaseId) || mine.databaseId <= 0 ||
           (run && run.databaseId !== mine.databaseId)))
-        return { ...failed(`The workflow did not identify a unique run for ${r.id}. Check the deployment before continuing.`), unsure: true };
+        return { ...failed(`The workflow did not identify a unique run for ${r.id}. Check the deployment before continuing.`, run), unsure: true };
       run = mine ?? run;
       if (run?.status === "completed") break;
       if (!run && Date.now() >= findBy) return { ...failed(`the pipeline was started, but none of its runs names ${r.id}: put \${{ inputs.loki_id }} in the workflow's run-name. What it did is not known`), unsure: true };
       if (Date.now() >= until) return { ...failed("the pipeline was still running when the watch ended: what it did is not known", run), unsure: true };
       await sleep(every);
     }
+    if (signed && !["success", "failure"].includes(run.conclusion ?? "")) return unknown();
     const ok = run.conclusion === "success";
-    return { ok, ref: String(run.databaseId), url: r.target.url?.[r.environment] ?? null, ...(guarded && !ok ? { unsure: true } : {}),
+    return { ok, ...(signed && ok ? { image_digest: r.image_digest } : {}), ref: String(run.databaseId), url: r.target.url?.[r.environment] ?? null, ...(guarded && !ok ? { unsure: true } : {}),
       note: `the pipeline ${spec.workflow} ended ${run.conclusion ?? "with no result"} (${run.url})` };
   } finally {
     rmSync(emptyConfig, { recursive: true, force: true });

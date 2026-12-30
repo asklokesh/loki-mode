@@ -159,6 +159,7 @@ export function VerifySetupView({ selectedPr, repo, st, noAction, onNoAction, on
 interface PullPreview {
   repo: string; number: number; head: string; base: string; branch: string; files: number;
   preflight?: { ready: boolean; missing_tools: string[]; docker_daemon: string };
+  handoff?: string;
 }
 
 export function previewCommand({ repo, number, head, base }: PullPreview): string {
@@ -169,15 +170,18 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
   const [pr, setPr] = useState(selectedPr ?? ""), [preview, setPreview] = useState<PullPreview | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<ReactNode>(null);
   const [command, setCommand] = useState("");
+  const [manual, setManual] = useState(false);
   const [retried, setRetried] = useState(false);
   const blocked = preview?.preflight?.ready === false;
+  const shown = preview?.handoff && !manual ? command + " --from-hub=" + preview.handoff : command;
   const read = async (pins?: PullPreview) => {
     if (busy || (pins && blocked && retried)) return;
     setRetried(!!pins && blocked);
     setBusy(true);
     setError(null);
     setCommand("");
-    setPreview(null);
+    setManual(false);
+    if (!pins) setPreview(null);
     const query = new URLSearchParams({ repo, pr });
     if (pins) {
       query.set("head", pins.head);
@@ -186,7 +190,9 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
     }
     try {
       const p = await hubGet<PullPreview>(`/v1/verify-pr/preview?${query}`, { fresh: true });
-      if (p.repo !== repo || String(p.number) !== pr || ![p.head, p.base].every(s => /^[0-9a-f]{40}$/.test(s)) ||
+      if (p.repo !== repo || !/^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/.test(repo) || !Number.isSafeInteger(p.number) ||
+          String(p.number) !== pr || ![p.head, p.base].every(s => /^[0-9a-f]{40}$/.test(s)) ||
+          (p.handoff !== undefined && (typeof p.handoff !== "string" || !/^[0-9a-f]{32}$/.test(p.handoff))) ||
           (pins && (pins.head !== p.head || pins.base !== p.base || pins.branch !== p.branch))) {
         throw new Error("Could not confirm the selected pull request. Preview it again.");
       }
@@ -198,7 +204,10 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
       }
       setPreview(p);
       if (pins && setup?.ready) setCommand(previewCommand(p));
-    } catch (e) { setError(setupError(e, location.hostname)); }
+    } catch (e) {
+      if (!(e instanceof HttpError && e.status === 502)) setPreview(null);
+      setError(setupError(e, location.hostname));
+    }
     finally { setBusy(false); }
   };
   return (
@@ -220,7 +229,12 @@ function Preview({ repo, selectedPr }: { repo: string; selectedPr?: string }) {
         {!blocked || !retried ? <Button type="button" disabled={busy} onClick={() => void read(preview)}>
           {blocked ? "Retry local setup and recheck revisions" : "Recheck revisions for local verification"}
         </Button> : null}
-        {command && <><pre className="lk-code lk-long">{command}</pre><CopyButton text={command} /></>}
+        {command && <>
+          {preview.handoff && <p className="lk-text">{manual ? "Run the pinned command directly." : "Run this once in a terminal on the Hub computer within ten minutes."}</p>}
+          <pre className="lk-code lk-long">{shown}</pre>
+          <CopyButton text={shown} />
+          {preview.handoff && <Button type="button" onClick={() => setManual(!manual)}>{manual ? "Use local Hub selection" : "Use manual command"}</Button>}
+        </>}
       </>}
     </form>
   );

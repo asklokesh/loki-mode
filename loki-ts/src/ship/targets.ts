@@ -13,7 +13,7 @@ import type { GitopsSpec } from "./adapters/gitops.ts";
 import type { LocalSpec } from "./adapters/local.ts";
 import type { Step } from "./secrets.ts";
 
-export interface PipelineSpec { workflow: string; ref?: string; repo?: string; watch_s?: number; poll_s?: number; guarded_rollback?: true }
+export interface PipelineSpec { workflow: string; image?: string; image_signer?: string; ref?: string; repo?: string; watch_s?: number; poll_s?: number; guarded_rollback?: true }
 export interface DrainSpec { schema: string; partitions: string[]; table: string; column: string }
 export interface DatabaseSpec { drain?: DrainSpec; provider: string /* a name of DATABASE_ADAPTERS (adapters/index.ts); the open default is postgres */; project?: string; database?: string; role?: string }
 export interface KubernetesSpec { namespace: string; deployment: string; container?: string; image: string /* holds {commit}; {environment} is allowed in unsigned images */; image_signer?: string /* raw Ed25519 public key in lowercase hex */; context?: string; rollout_s?: number }

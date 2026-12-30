@@ -160,6 +160,7 @@ export class PgDatabase {
   }
   private raw(sql: string, args: unknown[], timeout = ANSWER_MS): { rows: unknown[][]; names: string[]; n: number } {
     if (this.closed) throw new Error(`the database at ${this.filename} is closed`); // as a closed file says: its thread is gone, and waiting for it held the whole process
+    if (this.depth && !this.active) throw new Error("Database session lost inside a transaction.");
     const id = ++this.asked, until = performance.now() + timeout;
     const { port } = this.active ??= this.connect();
     port.postMessage({ id, sql, args: args.map((x) => (x === undefined ? null : x)), inTx: this.depth > 0 });
@@ -185,15 +186,27 @@ export class PgDatabase {
   transaction<A extends unknown[], T>(f: (...a: A) => T): ((...a: A) => T) & Record<"deferred" | "immediate" | "exclusive", (...a: A) => T> {
     const run = (...a: A): T => {
       const inner = this.depth > 0, point = `loki_${this.depth}`;
-      this.raw(inner ? `savepoint ${point}` : "begin", []);
+      // A lost BEGIN reply may leave a transaction open on the old session.
+      try { this.raw(inner ? `savepoint ${point}` : "begin", []); }
+      catch (e) { this.disconnect(); throw e; }
       this.depth++;
       try {
         if (!inner) this.raw(`select pg_advisory_xact_lock(${WRITER_LOCK})`, []);
         const out = f(...a);
-        this.raw(inner ? `release savepoint ${point}` : "commit", []);
+        if (inner) this.raw(`release savepoint ${point}`, []);
+        else {
+          try { this.raw("commit", []); }
+          catch (cause) {
+            this.disconnect();
+            throw Object.assign(new Error("Commit outcome unknown. Reconcile before retrying.", { cause }), { code: "commit_unknown" });
+          }
+        }
         return out;
       } catch (e) {
-        try { this.raw(inner ? `rollback to savepoint ${point}` : "rollback", []); } catch { /* the connection is gone, and with it the transaction */ }
+        if (this.active) {
+          try { this.raw(inner ? `rollback to savepoint ${point}` : "rollback", []); }
+          catch { this.disconnect(); }
+        }
         throw e;
       } finally { this.depth--; }
     };

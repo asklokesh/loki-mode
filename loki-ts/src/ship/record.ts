@@ -85,6 +85,7 @@ export interface DeployFacts {
   envKeys: string[]; envSource: string; domain: string; domainStatus: string; tlsStatus: string; tlsNotAfter: string; domainProvenance: string; liveBinding: string;
   /** The lines of the build's app proof on the live address (after_deploy.ts runLines); absent when the build has no app proof. */
   lines?: LinesResult;
+  cohort?: Awaited<ReturnType<typeof import("./after_deploy.ts").observeTrial>>;
   /** A live preview's own facts (ship/adapters/hosted_preview.ts): written only for --destination preview. */
   preview?: PreviewFacts;
 }
@@ -105,6 +106,7 @@ export function writeDeployRecord(dir: string, f: DeployFacts, env: NodeJS.Proce
     health_url_source: f.healthUrlSource, env_keys: [...f.envKeys].sort(), env_source: f.envSource, domain: f.domain, domain_status: f.domainStatus,
     tls_status: f.tlsStatus || "unchecked", tls_not_after: f.tlsNotAfter, domain_provenance: f.domainProvenance, live_binding: f.liveBinding || "unchecked",
     health_http_code: /^[0-9]+$/.test(f.healthHttpCode) ? Number(f.healthHttpCode) : null,
+    ...(f.cohort ? { cohort: f.cohort } : {}),
     ...(f.lines ? { app_proof_lines: f.lines } : {}),
     ...(f.preview ? { preview: f.preview } : {}),
   };

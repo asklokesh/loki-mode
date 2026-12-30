@@ -367,6 +367,65 @@ const cwd = join(T, "cliwd"); mkdirSync(cwd); process.chdir(cwd);
   chk("LOKI_WORKSPACES=0 disables the command with exit 2", off.rc === 2 && off.out.includes("disabled"), off);
 }
 const git = (dir: string, ...a: string[]): string => { const r = Bun.spawnSync(["git", "-C", dir, ...a]); if (r.exitCode !== 0) throw new Error(`git ${a.join(" ")}: ${r.stderr}`); return r.stdout.toString().trim(); };
+// Two independent services and a downstream client resume from the persisted goal.
+{
+  const rg = await import(join(ROOT, "loki-ts/src/plan/record.ts"));
+  const dir = (name: string) => join(T, "restart-" + name), head = (name: string) => git(dir(name), "rev-parse", "HEAD");
+  const goal = "resume services", names = ["api", "docs", "web"];
+  for (const name of names) {
+    mkdirSync(dir(name)); git(dir(name), "init", "-q", "-b", "main");
+    git(dir(name), "commit", "--allow-empty", "-qm", name);
+  }
+  let p = rg.openProgram(dir("api"), goal);
+  p.rec.workspace = { name: "shop", revision: "a".repeat(64), members: {}, home: "api" };
+  p.rec.calls = [{ from: "web", to: "api", kind: "call", name: "quote" }];
+  const w = rg.addProgramWave(p, names.map(id => ({ id, title: id, slice: id, depends_on: id === "web" ? ["api"] : [] })));
+  for (const id of names) {
+    Object.assign(w.parts[id], { repo: id, commands: [{ cmd: id, cwd: "." }] });
+    rg.startPart(p, id, { run_id: id, worktree: dir(id) });
+    if (id !== "web") rg.finishPart(dir(id), p, id, { run_id: id, verdict: "VERIFIED", rc: 0, head_sha: head(id), receipt: id }, "HEAD");
+  }
+  const calls: string[] = [];
+  const check = (red = "") => integ.checkOrders(p.rec, (x: any) => dir(x.repo), {
+    install: async () => {}, runCheck: async (_: string, cmd: string) => { calls.push(cmd); return { exitCode: cmd === red ? 1 : 0 }; },
+  }, (x: any) => rg.checkInputs(p.rec, x, head));
+  await check();
+  rg.writeProgram(p.path, p.rec);
+  p = rg.readProgram(dir("api"), goal);
+  const recover = () => rg.recoverProgram(dir("api"), p, "HEAD", (x: any) => ({ repoDir: dir(x.repo), target: "HEAD" }));
+  const recovered = recover();
+  chk("restart keeps both parallel results and the unfinished client run", recovered.done.join() === "api,docs" && recovered.inFlight[0]?.run_id === "web");
+  rg.finishPart(dir("web"), p, "web", { run_id: "web", verdict: "VERIFIED", rc: 0, head_sha: head("web"), receipt: "web" }, "HEAD");
+  await check();
+  chk("restart checks only the newly finished service", calls.join() === "api,docs,web", calls);
+  calls.length = 0;
+  writeFileSync(join(dir("api"), "change"), "new");
+  git(dir("api"), "add", "change"); git(dir("api"), "commit", "-qm", "changed contract");
+  const failed = await check("web");
+  chk("a changed dependency rechecks only itself and its consumer and blocks integration on failure",
+    calls.join() === "api,web" && failed.failed.has(p.rec.waves[0].parts.web), calls);
+  calls.length = 0;
+  await check(); await check();
+  chk("retry reuses passing branches exactly once", calls.join() === "web", calls);
+  calls.length = 0;
+  p.rec.calls[0].name = "quote-v2";
+  await check();
+  chk("a revised call rechecks only its consumer", calls.join() === "web", calls);
+  calls.length = 0;
+  p.rec.waves[0].parts.api.commands[0].cmd = "new-api";
+  await check();
+  chk("a revised check rechecks its downstream result", calls.join() === "new-api,web", calls);
+  calls.length = 0;
+  p.rec.waves[0].parts.web.lines = rg.addAcceptance(p, 1, [{ text: "quote today" }]);
+  await check();
+  calls.length = 0;
+  p.rec.acceptance[0].text = "quote tomorrow";
+  await check();
+  chk("revised goal words invalidate only the responsible service", calls.join() === "web", calls);
+  p.rec.waves[0].parts.api.result.head_sha = "0".repeat(40);
+  const lost = recover();
+  chk("a lost dependency removes the consumer from completed work", lost.lost.join() === "api,web" && lost.done.join() === "docs", lost);
+}
 // Impact is a read-only downstream preview, even when the configured order lists consumers first.
 {
   const billing = join(T, "impact-billing");

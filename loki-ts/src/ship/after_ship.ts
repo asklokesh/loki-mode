@@ -1,10 +1,11 @@
 // Which changes a rolled back build, an incident or a signal belongs to (#772). A build carries every change merged since the build before it, so a change is linked
 // to the first production build that held it by git ancestry. A deployment timeline alone cannot establish the cause of a signal.
+import { createHash } from "node:crypto";
 import { maskForModel } from "../util/redact.ts";
 import { safeGitSpawn } from "../util/safe_git.ts";
 import type { AfterDeployEvent, RunOutcome } from "../util/repo_record.ts";
 import { pressable, type DeliverStateName, type DeliveryRecord } from "./deliver.ts";
-import { isMove, nowOf, readShip, settled, type ReadLine } from "./ledger.ts";
+import { isMove, nowOf, readShip, readShipJournal, settled, type ReadLine } from "./ledger.ts";
 
 const sha = (s: unknown): s is string => typeof s === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s);
 const holds = (repoDir: string, change: string, build: string): boolean | null => {
@@ -157,4 +158,71 @@ export function causeOf(repoDir: string, recordDir: string, records: readonly De
   } catch {
     return noCause();
   }
+}
+
+
+/** Only opaque references enter the signed journal. The boundary binds both
+ * installations and the intake. A repeated order is stable only within it. */
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const digest = (x: unknown): x is string => typeof x === "string" && /^[a-f0-9]{64}$/.test(x);
+export function paymentFinding(boundary: string, team: string | null, orders: readonly string[]) {
+  if (!team || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(team) || !orders.length) return;
+  return { team, orders: [...new Set(orders.map(id => hash(["payment-order", boundary, id])))].sort() };
+}
+
+export interface PaymentIncident {
+  recovered_at?: string;
+  id: string; release: string; outcome: "payment_reconciliation"; team: string; target: string; environment: string; opened: string; deadline: string; orders: string[];
+}
+
+/** Historical incidents remain visible after recovery. A different installation
+ * has its own boundary and deadline. Never infer an owner from a later policy. */
+export function paymentIncidents(recordDir: string, repoKey: string): PaymentIncident[] {
+  const journal = readShipJournal(recordDir);
+  if (!journal.complete) throw new Error("The incident journal could not be verified.");
+  const incidents = new Map<string, PaymentIncident>();
+  const failures = new Map<string, ReadLine>(), reports = new Map<string, ReadLine>(), watched = new Map<string, ReadLine>();
+  for (const line of journal.lines) {
+    const { act, boundary_sha256: boundary, payment_failure: finding, observed_at: at } = line.data;
+    if (line.kind !== "journey" || line.by !== null) continue;
+    if (act === "watched") watched.set(line.id, line);
+    if (act === "reported" && digest(boundary)) reports.set(boundary, line);
+    if (act === "payment_recovered" && digest(boundary)) {
+      const row = incidents.get(hash(["payment-reconciliation", repoKey, boundary]));
+      // A signed recovery can be replayed or its supporting records can be removed.
+      // Require the latest failure, later settlement and both signed sets of customer checks.
+      const failure = failures.get(boundary), settled = reports.get(boundary);
+      const { checks, watches } = line.data;
+      if (!row || !failure || !settled || row.team !== line.data.team || row.target !== line.target ||
+          row.environment !== line.environment || row.release !== line.commit || failure.id !== line.data.failure ||
+          settled.commit !== row.release || settled.target !== row.target || settled.environment !== row.environment ||
+          settled.data.payment_failure || !digest(line.data.sha256) || settled.data.sha256 !== line.data.sha256 ||
+          !(Date.parse(String(settled.data.observed_at)) > Date.parse(String(failure.data.payment_observed_through))) ||
+          !(Number(settled.data.generation) > Number(failure.data.generation)) ||
+          !Array.isArray(checks) || checks.length !== 2 || !checks.every(digest) || checks[0] === checks[1] ||
+          !Array.isArray(watches) || watches.length !== 2) continue;
+      const shown = watches.every((ids, i) => Array.isArray(ids) && ids.length && ids.every(id => {
+        const pass = watched.get(id), pin = pass?.data.report as { sha256?: string; observed_at?: string } | undefined;
+        return pass?.environment === row.environment && pass.data.ok === true && pin?.sha256 === checks[i] &&
+          Date.parse(String(pin?.observed_at)) >= Date.parse(String(settled.data.payment_observed_through));
+      }));
+      if (shown) row.recovered_at ??= line.at;
+      continue;
+    }
+    if (act !== "reported" || !finding) continue;
+    const { team, orders } = finding as { team: string; orders: string[] };
+    if (!digest(boundary) || !digest(line.data.sha256) || !line.target || !line.environment || !sha(line.commit) ||
+        typeof at !== "string" || !Number.isFinite(Date.parse(at)) || typeof team !== "string" || !/^[a-z0-9][a-z0-9-]{0,39}$/.test(team) ||
+        !Array.isArray(orders) || !orders.length || orders.length > 256 || !orders.every(digest))
+      throw new Error("The signed payment finding is incomplete.");
+    const id = hash(["payment-reconciliation", repoKey, boundary]);
+    failures.set(boundary, line);
+    const prior = incidents.get(id);
+    if (prior && (prior.release !== line.commit || prior.team !== team || prior.target !== line.target || prior.environment !== line.environment))
+      throw new Error("The incident owner or installation changed.");
+    const opened = prior?.opened ?? at;
+    incidents.set(id, { id, release: line.commit, outcome: "payment_reconciliation", team, target: line.target, environment: line.environment, opened,
+      deadline: new Date(Date.parse(opened) + 3600000).toISOString(), orders: [...new Set([...(prior?.orders ?? []), ...orders])].sort() });
+  }
+  return [...incidents.values()];
 }

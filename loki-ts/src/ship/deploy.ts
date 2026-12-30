@@ -19,7 +19,7 @@ import { maskValues } from "./secrets.ts";
 import { sessionProblem, type Environment } from "./ledger.ts";
 import { offSentence, partOff } from "../util/parts_off.ts";
 import { BOLD, clearProvenance, domainStep, GREEN, loadEnvFile, NC, probeHealth, probeLiveBinding, recordOnChange, RED, writeDeployRecord, writeProvenance, YELLOW } from "./record.ts";
-import type { LineAfter, LinesResult } from "./after_deploy.ts";
+import { observeTrial, trialPolicy, type LineAfter, type LinesResult } from "./after_deploy.ts";
 import type { PreviewResult } from "./adapters/hosted_preview.ts";
 
 export interface DeployOpts {
@@ -253,8 +253,16 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
     envVerb = envFileVerb(command, o.envFile, envPairs)!;
   }
   const { before: envPreArgv, beforeText: envPreDisp, argsText: envDisp } = envVerb;
-  const { reasons, auth: selected } = await gate(dir, command, o.destination, env, to);
   const target = targetOf(command, o.destination);
+  const raw = (!o.destination || o.destination === "production") ? env.LOKI_CANARY_COHORT : undefined;
+  const policy = raw === undefined ? null : trialPolicy(raw, to?.target ?? target);
+  if (raw !== undefined && (!policy || !staged?.promote)) {
+    err("REFUSED: LOKI_CANARY_COHORT requires valid limits for this target and --canary with a separate promotion step.");
+    return refusedExecute();
+  }
+  const destination = policy ? "production" : o.destination;
+  const { reasons, auth: selected } = await gate(dir, command, destination, env, to);
+  if (policy && selected.kind === "ok" && selected.anchor === policy.prior) reasons.push("The prior build must differ from the trial.");
   if (!to && !targetYes(dir, target, env)) { // a target on the allow list came through moveTo: the list, and for production a named person's yes for the build, is its yes
     const what = `This deploy runs ${execCmd} with your own login at that host, for the commit the receipt proves.`;
     if (reasons.length || !(await askTargetYes(dir, target, what, env))) reasons.push(noYes(target));
@@ -262,7 +270,7 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
   // A prompt or a policy check can outlive its evidence. Never switch to a different build on the way to the provider.
   let auth = selected;
   if (!reasons.length) {
-    const current = await gate(dir, command, o.destination, env, to);
+    const current = await gate(dir, command, destination, env, to);
     auth = current.auth;
     reasons.push(...current.reasons);
     if (selected.kind !== "ok" || auth.kind !== "ok" || selected.anchor !== auth.anchor ||
@@ -328,6 +336,7 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
   let deployedUrl = "", healthSrc = healthUrl ? "flag" : "";
   let healthStatus = "unchecked", rbAttempted = false, rbExit: number | null = null, hcode = "", postRb = "unchecked";
   let autoRollback = o.autoRollback;
+  let cohort: Awaited<ReturnType<typeof observeTrial>> | undefined;
   const promote = staged?.promote ?? null;
   if (promote) {
     // Staged: a preview deploy, probe the preview URL, promote only when healthy. Nothing reaches production before the probe.
@@ -343,11 +352,33 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
       hcode = h.code;
       if (h.ok) {
         healthStatus = "healthy";
-        const go = promote(purl);
-        out(`Promoting: ${go.join(" ")}`);
-        execDisp = `${execDisp}; ${go.join(" ")}`;
-        const prc = io.run(go);
-        if (prc !== 0) rc = prc;
+        if (policy) {
+          cohort = await observeTrial(policy, anchor, purl);
+          // The trial can last an hour. The initial preview probe no longer describes the release.
+          if (cohort.ok) {
+            const latest = await probeHealth(purl, o.healthMatch, env);
+            hcode = latest.code;
+            if (!latest.ok) {
+              healthStatus = "FAILED_HEALTH";
+              cohort = { ...cohort, ok: false, reason: "Preview health changed during the trial." };
+            } else if (provRoot && (!provWritten || await probeLiveBinding(dir, purl, anchor, env) !== 0)) {
+              cohort = { ...cohort, ok: false, reason: "Could not confirm the trial build at the preview URL." };
+            }
+          }
+          if (cohort.ok) {
+            const check = await gate(dir, command, destination, env, to);
+            if (check.reasons.length || check.auth.kind !== "ok" || check.auth.anchor !== anchor || check.auth.receiptSha !== receiptSha ||
+                check.auth.path !== rp || env.LOKI_CANARY_COHORT !== raw || (!to && !targetYes(dir, target, env)))
+              cohort = { ...cohort, ok: false, reason: "Authorization changed during the trial." };
+          }
+          if (!cohort.ok) { rc = 7; err(`Trial NOT promoted. ${cohort.reason}`); }
+        }
+        if (rc === 0) {
+          const go = promote(purl);
+          out(`Promoting: ${go.join(" ")}`);
+          execDisp = `${execDisp}; ${go.join(" ")}`;
+          rc = io.run(go);
+        }
       } else {
         healthStatus = "FAILED_HEALTH";
         err("  The canary was NOT promoted. Production is unchanged.");
@@ -434,7 +465,7 @@ export async function execute(dir: string, type: string, o: DeployOpts, env: Nod
   const rec = writeDeployRecord(dir, {
     command: execDisp, exitCode: rc, runId: runId || "unknown", anchor: anchor || "unknown", healthStatus, healthUrl, rollbackAttempted: rbAttempted, rollbackExit: rbExit,
     receiptSha, startedAt, finishedAt: nowZ(), target: command.split(" ")[0]!, canary: o.canary, postRollbackHealth: postRb, healthHttpCode: hcode, healthMatch: o.healthMatch,
-    treeSha, destination: o.destination, deployedUrl, healthUrlSource: healthSrc, envKeys: envPairs.map((p) => p[0]), envSource: o.envFile, domain: o.domain,
+    treeSha, destination, ...(cohort ? { cohort } : {}), deployedUrl, healthUrlSource: healthSrc, envKeys: envPairs.map((p) => p[0]), envSource: o.envFile, domain: o.domain,
     domainStatus: dom.status, tlsStatus: dom.tls, tlsNotAfter: dom.notAfter, domainProvenance: dom.provenance, liveBinding, ...(lines ? { lines } : {}),
   }, env);
   out("");

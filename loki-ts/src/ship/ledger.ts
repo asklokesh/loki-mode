@@ -183,6 +183,30 @@ export interface Now { image_digest?: string; provider_id?: string; template_sha
 export interface Standing extends Now { target: string; environment: Environment; deploy: string; at: string; verified: boolean; rehearsal: boolean; database: string | null }
 
 /** Whether a commit was shipped with a VERIFIED receipt, from the newest deploy line that names it. */
+/** A stand-in request is signed before dispatch, then bound to the entry
+ * and group read from the host. The latest line must match the saved record. */
+export interface QueueRequest {
+  repo: string; change: string; base: string; head: string; request: string;
+  entry?: string; group?: string; final?: string;
+}
+
+export function queueJournal(recordDir: string, request: QueueRequest, append = false): QueueRequest | null {
+  const journal = readShipJournal(recordDir);
+  if (!journal.complete) throw new Error("Queue journal unavailable.");
+  const line = journal.lines.findLast(l => l.kind === "deliver" && l.data.act === "queue_request" &&
+    l.data.repo === request.repo && l.data.change === request.change);
+  const prior = line?.data.queue as QueueRequest | undefined;
+  if (!append) return prior ?? null;
+  if (prior && (prior.request !== request.request || prior.head !== request.head || prior.base !== request.base ||
+    (prior.entry && (prior.entry !== request.entry || prior.group !== request.group)) ||
+    (prior.final && prior.final !== request.final))) throw new Error("Queue request changed.");
+  if (!prior && request.entry) throw new Error("Missing queue request.");
+  appendShip(recordDir, { id: newShipId(new Date()), kind: "deliver", at: new Date().toISOString(),
+    target: null, environment: null, commit: request.head, by: null,
+    data: { act: "queue_request", repo: request.repo, change: request.change, queue: request } });
+  return request;
+}
+
 const shippedVerified = (lines: readonly ReadLine[], commit: string | null): boolean => lines.findLast((l) => l.trusted && l.kind === "deploy" && l.commit === commit)?.data["verified"] === true;
 export const nowOf = (l: ReadLine): Now | null => {
   const n = l.data["now"] as Now | undefined;

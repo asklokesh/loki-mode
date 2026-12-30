@@ -1296,6 +1296,24 @@ machine's key. They show who said it on this machine; they do not show that a se
 person looked. An agent session is refused both commands. That holds for a session that keeps to its rules; a program that runs as you, outside a
 container, could still use your key.
 
+### Compare customer outcomes before promotion
+
+For a staged CLI deployment with a separate promotion step, use `--canary` and set `LOKI_CANARY_COHORT` to JSON such as the following. The example allows at most 10 percent exposure and a failure rate increase of at most 0.2 percentage points. Replace the target, prior commit and trusted monitor.
+
+```json
+{"target":"vercel-production","url":"https://monitor.example/trial","prior":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","window_s":60,"min_orders":100,"max_exposure_bps":1000,"max_increase_bps":20}
+```
+
+Your infrastructure must route and cap the trial traffic. The CLI measures reported exposure after the window. It cannot enforce a traffic split. The HTTPS monitor receives a GET with `target`, `start`, `end`, `candidate` and `prior`. Return the target, the exact preview URL as `preview`, `production: true` and two records named `trial` and `control`. Each needs the exact start and end timestamps, commit, HTTP status as `http`, total `orders` and `failed` count. Both records must reach the minimum.
+
+A healthy HTTP response alone is insufficient. The comparison must pass, the preview must still respond, supported build identity must verify and approval must still hold. On refusal, check actual traffic and restore routing separately.
+
+### Follow a payment incident
+
+Map the repository to the responsible team in Hub tenancy and set the team in repository policy. Read `GET /v1/ship/incidents?repo=owner/name`. Authorized team members can post `repo` and incident `id` to `/v1/ship/incidents/ack` or `/v1/ship/incidents/escalate`. Escalation records a team action. It sends no external notification. Confirm the latest failure, settlement and both customer observations on the same staging installation before treating a payment incident as recovered.
+
+To propose a follow-up with consent, use `loki control signals feedback FILE.json`. Include `kind` set to `customer_feedback`, `consent` set to true, `report_id`, `repo`, `incident`, `release`, `text` and `example` (wrong_amount, missing_payment or duplicate_payment). Keep customer data out of the file. A reviewer must confirm the specific proposal before it enters the queue.
+
 ### Your own pipeline
 
 With `pipeline`, your workflow performs the deployment. Loki sends `environment`, `commit`,
@@ -1332,6 +1350,34 @@ enforce it. Leave the flag out for existing four-input workflows and review roll
 Adding the flag changes the reviewed target configuration. Reconfirm the target and establish
 a new healthy baseline. If the result is uncertain, inspect the active installation and workflow
 history before taking further action. Delivery holds the reversal and any follow-up revert.
+
+#### Resume a signed pipeline deployment
+
+For a pipeline target without a database, set `pipeline.repo`, `workflow` (a filename),
+`ref` (a branch), `image` (for example `registry.example.com/shop/web:{commit}`)
+and `image_signer` (the trusted builder's raw Ed25519 public key in lowercase hex).
+Sign and import the image with `loki deploy image sign` and `loki deploy image import`
+for this target before preview. Reapprove the changed target.
+
+Declare two extra required string inputs, `loki_target` and `image_digest`. Use the exact
+run name below, including the spaces.
+
+```yaml
+run-name: ${{ inputs.action }} ${{ inputs.loki_target }} ${{ inputs.environment }} ${{ inputs.commit }} ${{ inputs.image_digest }} ${{ inputs.loki_id }}
+```
+
+The workflow must deploy by digest, check the active installation before reporting
+success, and enforce the expected installation for guarded rollback. A matching run
+name identifies an invocation. It cannot independently establish what is installed.
+
+After a lost reply, repeat the original deploy command with the same signed journal.
+Loki checks authorization again and watches the original invocation without starting
+another workflow. A missing or ambiguous match, changed target, different image, rerun
+or a full page of 100 runs on that workflow and branch since the UTC dispatch day
+requires reconciliation. A crash before sending can also leave a pending request
+with no run. Inspect the workflow history and actual installation with the operator.
+This recovery covers forward deployment only. Reconcile interrupted reversals
+separately. Existing workflows without signed images retain the original behavior.
 
 ### Where it deploys and which database
 

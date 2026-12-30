@@ -7,6 +7,20 @@ OUT="$(cd "$ROOT/loki-ts" && bun -e '
 const { chooseBuilder } = await import("./src/measures/choose.ts"), { resolveClaudeModel } = await import("./src/util/claude_model.ts");
 const row = (model, kept, settled, usd) => ({ model, kind: "all changes", settled, kept, kept_text: `${kept} of ${settled} (${Math.round((kept / settled) * 100)}%)`, cost_per_kept: `$${usd}`, cost_per_kept_usd: settled >= 10 ? usd : null, enough: settled >= 10 });
 const usual = "sonnet", id = resolveClaudeModel(usual), low = resolveClaudeModel("haiku");
+const cohort = { version: 1, repo: "o/r", kind: "docs", observed_at: "2026-01-01T00:00:00Z", expires_at: "2026-01-10T00:00:00Z" };
+const observations = usd => Array.from({ length: 10 }, (_, n) => ({ task: String(n), revision: "a".repeat(64), coverage: "b".repeat(64), built: true, repaired: false, usd }));
+const compare = (change, extra = {}) => {
+  const report = { ...cohort, baseline: { model: usual, rows: observations(2) }, peer: { model: low, rows: observations(1) } };
+  change(report);
+  const c = chooseBuilder({ on: true, pinned: null, usual, runnable: [low, id], never: [], repoRows: [], orgRows: [], kind: "docs",
+    cohort: { report, repo: "o/r", now: Date.parse("2026-01-05") }, ...extra });
+  return c.model === low && c.chosen ? "cheap" : "usual";
+};
+console.log("cohort=" + [compare(() => {}), compare(c => c.peer.rows[0].repaired = true), compare(c => c.peer.rows[0].usd = null),
+  compare(c => c.baseline.rows[0].usd = 0), compare(c => c.peer.rows[0].coverage = "c".repeat(64)),
+  compare(c => c.peer.rows[0].revision = "c".repeat(64)), compare(c => c.peer.rows.pop()), compare(c => c.peer.rows[0].built = false),
+  compare(c => c.expires_at = "2026-01-05"), compare(c => c.version = 2), compare(() => {}, { never: [low] }),
+  compare(() => {}, { pinned: { model: usual, by: "person" } })].join(" "));
 const ask = (repoRows, orgRows = [], u = usual) => { const c = chooseBuilder({ on: true, pinned: null, usual: u, runnable: [low, id], never: [], repoRows, orgRows }); return `${c.from} ${c.chosen} ${c.model === u || c.model === id ? "usual" : c.model === low ? "cheap" : c.model} | ${c.because}`; };
 const cheap = (k, n = 10) => row(low, k, n, 0.1), dear = (k, n = 10) => row(id, k, n, 1);
 console.log("worse=" + ask([cheap(1), dear(9)]));
@@ -35,6 +49,7 @@ console.log("match=" + JSON.stringify(kindMatch([{ predicted: "docs", kind: "doc
 ' 2>&1)"
 
 has() { if grep -qF -- "$1" <<< "$OUT"; then ok "$2"; else bad "$2: $OUT"; fi; }
+has "cohort=cheap usual usual usual usual usual usual usual usual usual usual usual" "only a comparable complete current cohort can pass every floor"
 has "worse=repository true usual |" "1 of 10 cheaper does not beat 9 of 10 usual"
 has "equal=repository true cheap |" "an equal share at a lower cost is picked"
 has "few=usual false usual | the usual model has fewer than 10 settled changes here to compare with" "too few usual changes: stay, and say so"

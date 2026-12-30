@@ -2521,13 +2521,14 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   const outcome = (r: typeof a) => hash(JSON.stringify([r.event_id, r.currency, r.amount_minor]));
   const pins = { expected_operations_sha256: hash(a.id + "\n" + b.id + "\n"),
     expected_outcomes_sha256: hash([a, b].map(r => r.id + " " + outcome(r) + "\n").join("")) };
+  writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ scope: { team: "billing" }, production: { targets: [] } }));
   const pair = hostedPayments(dir, left, right, pins);
   eq(hostedPayments(dir, left, { ...right, public_key: sender.raw }, pins), null, "distinct sources");
   mkdirSync(join(HOME, pair.file, ".."), { recursive: true, mode: 0o700 });
   let generation = 1;
-  const put = (received: typeof a[], sent = [a, b], date = at(30 - generation), signer = receiver, boundary = pair.boundary_sha256) => {
+  const put = (received: typeof a[], sent = [a, b], sentAt = at(30 - generation), signer = receiver, boundary = pair.boundary_sha256, receivedAt = sentAt) => {
     for (const role of ["sender", "receiver"]) {
-      const from = role === "sender", rows = from ? sent : received;
+      const from = role === "sender", rows = from ? sent : received, date = from ? sentAt : receivedAt;
       const operations = from ? rows : rows.map(r => ({ ...r, status: "settled" }));
       const signature = (from ? sender : signer).sign(["loki-payments-v3", role, boundary, generation, date, true,
         rows.map(r => [r.id, from ? null : "settled", outcome(r)])]);
@@ -2539,6 +2540,10 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   const swapped = [{ ...a, amount_minor: b.amount_minor }, { ...b, amount_minor: a.amount_minor }];
   const mismatch = put(swapped);
   eq([mismatch?.state, mismatch?.totals.failed], ["outstanding", 2], "equal total hides neither discrepancy");
+  const { paymentIncidents } = await import(src("ship/after_ship.ts"));
+  const incidents = () => paymentIncidents(ledger.shipRecordDir(dir), repoId(dir).key);
+  eq(incidents().map(x => [x.team, x.orders.length]), [["billing", 2]], "signed payment observations route both affected orders");
+  yes(!JSON.stringify(incidents()).includes(a.id) && !JSON.stringify(incidents()).includes(b.id), "only opaque incident references");
   eq(put([a, b]), null, "cannot rewrite the same generation");
   generation++;
   eq(put(swapped, swapped), null, "both sources still answer to intake");
@@ -2559,6 +2564,51 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
   eq(put([b, a]), null, "superseded deployment");
   live = true;
   eq(pair.read()?.state, "observed_clear", "fresh matching reports in different order");
+  eq(incidents().map(x => x.orders.length), [2], "repeated alerts keep one incident and two distinct references");
+  const recovered = () => incidents()[0]?.recovered_at;
+  yes(!recovered(), "settlement alone cannot close the incident");
+  const customer = (monitor: any, key: typeof sender, age: number) => {
+    const r = monitor.request;
+    Object.assign(r, { file: pair.file + "." + r.target, setup: hash(r.target),
+      checks: [{ id: "total", confirmation: hash("total"), values: ["order"] }] });
+    const schema = "loki.journey-report/1", observed_at = at(age), readings = [["total", "order", 200, hash("302")]];
+    const fields = [schema, r.boundary_sha256, generation, observed_at, true, readings];
+    const report = { generation, observed_at, boundary_sha256: r.boundary_sha256 };
+    writeFileSync(join(HOME, r.file), JSON.stringify({ schema, ...report, readings, complete: true, signature: key.sign(fields) }), { mode: 0o600 });
+    ledger.appendShip(ledger.shipRecordDir(dir), { id: ledger.newShipId(new Date()), kind: "journey", at: new Date().toISOString(),
+      target: r.target, environment: r.environment, commit: r.commit, by: null, data: { act: "watched", id: "total",
+        setup: r.setup, deploy: r.deploy, confirmation: hash("total"), ok: true, report: { ...report, sha256: hash(JSON.stringify(fields)) } } });
+  };
+  customer(left, sender, 10); customer(right, receiver, 40);
+  pair.read(); yes(!recovered(), "a stale customer pass cannot close the incident");
+  customer(right, receiver, 10);
+  live = false; pair.read(); yes(!recovered(), "an installation change blocks closure");
+  live = true;
+  generation++;
+  put([a]); yes(!recovered(), "an unresolved charge prevents closure");
+  generation++;
+  customer(left, sender, 14); customer(right, receiver, 14);
+  put([a,b], [a,b], at(23), receiver, pair.boundary_sha256, at(11)); yes(!recovered(), "both customer passes must cover the settlement");
+  customer(left, sender, 9); customer(right, receiver, 9);
+  pair.read(); yes(!!recovered(), "fresh customer passes and all charges settled");
+  generation++;
+  put([a,b]); pair.read();
+  const root = ledger.shipRecordDir(dir);
+  const closed = ledger.readShipJournal(root).lines.filter((l: any) => l.data.act === "payment_recovered");
+  eq(closed.length, 1, "one signed recovery");
+  const file = ledger.shipFile(root), history = readFileSync(file, "utf8");
+  const records = history.trim().split("\n");
+  for (const id of [closed[0].data.watches[1][0], closed[0].data.failure]) {
+    writeFileSync(file, records.filter(r => JSON.parse(r).id !== id).join("\n") + "\n");
+    yes(!recovered(), "removed evidence cannot sustain recovery");
+  }
+  writeFileSync(file, history);
+  generation++;
+  put([a]); yes(!recovered(), "new failure reopens");
+  const replay = records.find(r => JSON.parse(r).id === closed[0].id)!;
+  writeFileSync(file, readFileSync(file, "utf8") + replay + "\n");
+  yes(!recovered(), "replaying an earlier recovery cannot close a new failure");
+
 });
 
 good.stop(true);

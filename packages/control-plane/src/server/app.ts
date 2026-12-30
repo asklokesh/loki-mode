@@ -245,6 +245,9 @@ export function createApp(opts: { prProofSource?: PrProofSource; dbPath: string;
     let body: unknown;
     try { body = JSON.parse(text); } catch { return c.json({ error: "invalid JSON" }, 400); }
     const a = currentActor();
+    const stream = (body as { run_id?: unknown } | null)?.run_id;
+    if (a && a.kind !== "owner" && typeof stream === "string" && stream.startsWith("merge-queue-"))
+      return c.json({ error: "Queue observations require the Hub owner." }, 403);
     if (opts.tenancy && a && a.kind !== "owner" && a.item && strayRun(db, a.item, body)) return c.json({ error: "this run token is for another organisation's work", code: "run_not_in_org" }, 403);
     const r = ingest(db, body);
     return c.json(r.body, r.status);

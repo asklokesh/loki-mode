@@ -37,7 +37,7 @@ import { exampleHash, applyAnswers, applyChanges, ask, freezeLines, frozenProble
 import { inScope, scopesOverlap, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
 import { validOrderContext } from "../util/context_pack.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
-import { pinnedScript, checkEnv, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
+import { pinnedScript, checkEnv, checkOrders, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
 import { draftExamples, planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
 import * as rg from "./record.ts";
 import type * as R from "./record.ts";
@@ -523,6 +523,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (why) throw new Error(why);
       return c.intWt;
     };
+    const checkInputs = (x: R.ProgramPart) => rg.checkInputs(p!.rec, x, (name) => {
+      const r = name === "." ? p!.rec : p!.rec.repos?.[name];
+      const dir = name === "." ? o.repoDir : p!.rec.repos?.[name]?.path ?? ws?.repos.find(m => m.name === name)?.dir;
+      return dir ? g(dir, ["rev-parse", "--verify", "-q", r?.branch ? `refs/heads/${r.branch}^{commit}` : "HEAD^{commit}"]) : "";
+    });
     const landWhere = (x: R.ProgramPart): { repoDir: string; target: string } => { const r = x.repo ? p!.rec.repos?.[x.repo] : null; return r?.branch ? { repoDir: r.path, target: `refs/heads/${r.branch}` } : { repoDir: o.repoDir, target: progRef }; };
     const known = (): { name: string; path: string; after?: string[] }[] => { const m = new Map<string, string>(Object.entries(p!.rec.repos ?? {}).filter(([k]) => co.contractOf(k) === null).map(([k, v]) => [k, v.path])); for (const r of ws?.repos ?? []) if (!m.has(r.name)) m.set(r.name, r.dir); for (const x of named) { const nm = basename(x); if (![...m.values()].includes(x) && !m.has(nm)) m.set(nm, x); } return [...m].map(([name, path]) => ({ name, path, ...(ws?.repos.find((r) => r.name === name)?.after.length ? { after: ws.repos.find((r) => r.name === name)!.after } : {}) })); };
     const partsDir = p.path.replace(/\.json$/, ".parts"); // each part's issue file (its goal lines, word for word), named by part id, beside the record
@@ -757,6 +762,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       x.merge = { state: "merged", at, tree: m.tree }; landedSince = true;
       Object.assign(x, { commands: cmds, checked_on: m.tree });
       rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: "VERIFIED", rc: 0, head_sha: head, receipt }, c.ref);
+      if (ws && cmds.length) x.checked_inputs = checkInputs(x);
       for (const lid of green) { const l = p!.rec.acceptance.find((a) => a.id === lid); if (l && l.state !== "dropped") { rg.proveLine(p!, lid, { part: x.id, receipt }); l.proven_on = spans(lid) ? null : { tree: m.tree, base: null }; } } // a line that needs other repositories is shown green only by the closing check, with them side by side // proven only by its check on the merged tree
       if (met.length && !green.length) d.out(`loki: program ${progId}: part ${x.id} landed but kept no proof script, so ${met.map((r) => r.id).join(", ")} ${met.length === 1 ? "is" : "are"} not proven on the merged tree and will end open\n`);
       rg.writeProgram(p!.path, p!.rec);
@@ -1097,7 +1103,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         if (first && !depth) { depth = await planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p.rec), job: p.rec.reading?.job ?? null, repos: known().map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, judgeEnv); say(`plan depth: ${depth.level} (${depth.reason})`); }
         say(`planning round ${n}; a model reads the repository${first ? " and writes the product plan, the technical plan and the work orders" : " and what the last round left open"}, which can take several minutes`);
         const calls = await co.programCalls(o.repoDir, known(), env).catch((): Edge[] => co.unavailableCalls(known()));
-        if (known().length) p.rec.calls = calls;
+        if (known().length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], calls) : calls;
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
           program: { wave: n, recordPath: p.path, first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
             earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing && !x.withdrawn).map((x) => ({ id: x.id, repo: co.contractOf(x.repo ?? ".") ?? x.repo ?? "." })), technical: p.rec.plan?.technical ?? null,
@@ -1184,28 +1190,38 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             const members = all.flatMap((c) => c.name && co.contractOf(c.name) === null ? [{ name: c.name, path: c.intWt }] : []);
             record.calls = co.joinCalls(record.calls ?? [], await co.programCalls(intWt, members, env).catch(() => co.unavailableCalls(members)));
           };
+          let ordersChecked: Awaited<ReturnType<typeof checkOrders>> | undefined;
           if (ws && snapshot) {
             // Use the same dependencies and step order as the statement. The final read below can
             // still add an edge. A changed order then holds the statement rather than reusing checks.
             const orderedChecks = ws.config.integration?.compatibility || snapshot.some((m) => m.expanded);
-            if (orderedChecks) await readCalls(p.rec);
-            if (draft && (wanted() !== "running" || !reviewMatches(p.rec))) return EXIT_WAIT;
-            const result = await verifyWorkspace(ws, snapshot, rg.programWorktreeRoot(p), runCheck, async (dir, source) => {
-              const rows = await landDeps(dir, source, [], `workspace-${n}`);
-              if (rows.some((r) => r.result !== "pass")) throw new Error("workspace dependency setup failed");
-            }, orderedChecks ? programOrder(p.rec).changed : [], draft ? p.rec.examples : undefined);
-            wsRun = result.check;
-            observed = { ...result.evidence, pull_requests: !o.noPr };
-            p.rec.workspace_result = observed;
-            if (draft && (wanted() !== "running" || !reviewMatches(p.rec))) return EXIT_WAIT;
-            if (draft && (!wsRun || wsRun.exitCode !== 0)) return hold(observed.held ?? "customer examples did not pass");
-            if (wsRun) {
-              const names = snapshot.map((m) => `${m.id}@${m.head.slice(0, 12)}`).join(", ");
-              if (wsRun.exitCode !== 0 || wsRun.silent) wsSaid = `the workspace check was held: ${oneLineText(wsRun.tail)} (${names})`;
-              say(wsSaid || `the workspace check passed on ${names} (${result.evidence.observations.length} observations)`);
+            await readCalls(p.rec);
+            ordersChecked = await checkOrders(p.rec, x => cOf(x).intWt, {
+              runCheck, install: async tree => { await landDeps(tree, tree, [], `close-${n}`); },
+            }, checkInputs);
+            if (ordersChecked.failed.size) {
+              observed = undefined;
+              delete p.rec.workspace_result;
+              say("workspace integration waits for failing service checks");
+            } else {
+              if (draft && (wanted() !== "running" || !reviewMatches(p.rec))) return EXIT_WAIT;
+              const result = await verifyWorkspace(ws, snapshot, rg.programWorktreeRoot(p), runCheck, async (dir, source) => {
+                const rows = await landDeps(dir, source, [], `workspace-${n}`);
+                if (rows.some((r) => r.result !== "pass")) throw new Error("workspace dependency setup failed");
+              }, orderedChecks ? programOrder(p.rec).changed : [], draft ? p.rec.examples : undefined);
+              wsRun = result.check;
+              observed = { ...result.evidence, pull_requests: !o.noPr };
+              p.rec.workspace_result = observed;
+              if (draft && (wanted() !== "running" || !reviewMatches(p.rec))) return EXIT_WAIT;
+              if (draft && (!wsRun || wsRun.exitCode !== 0)) return hold(observed.held ?? "customer examples did not pass");
+              if (wsRun) {
+                const names = snapshot.map((m) => `${m.id}@${m.head.slice(0, 12)}`).join(", ");
+                if (wsRun.exitCode !== 0 || wsRun.silent) wsSaid = `the workspace check was held: ${oneLineText(wsRun.tail)} (${names})`;
+                say(wsSaid || `the workspace check passed on ${names} (${result.evidence.observations.length} observations)`);
+              }
             }
           }
-          wave = await closeOnFinal(o.repoDir, intWt, p, n, { reprove, runCheck, install: async (tree) => { await landDeps(tree, tree, [], `close-${n}`).catch(() => []); } }, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x: R.ProgramPart) => cOf(x).intWt, nameOf: (x: R.ProgramPart) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined, wsRun);
+          wave = await closeOnFinal(o.repoDir, intWt, p, n, { reprove, runCheck, install: async (tree) => { await landDeps(tree, tree, [], `close-${n}`).catch(() => []); } }, all.length > 1 || p.rec.acceptance.some((l) => (l.needs ?? []).length) ? { treeOf: (x: R.ProgramPart) => cOf(x).intWt, nameOf: (x: R.ProgramPart) => cOf(x).name ?? ".", trees: Object.fromEntries(all.map((c) => [c.name ?? ".", c.intWt])) } : undefined, wsRun, ordersChecked);
           checkWorkspace();
           if (snapshot && JSON.stringify(snapshot) !== JSON.stringify(workspaceVector())) throw new Error("workspace commits moved during the closing check");
           if (wsSaid) Object.values(wave.parts)[0]!.note = wsSaid;

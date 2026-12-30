@@ -247,7 +247,7 @@ const sealFor = (n: Need) => { const p = proofFor(n); return <Mark state="waitin
 const wordFor = (n: Need) => { const p = (n.repeats ?? 1) > 1 ? null : proofFor(n); return p ? <LabelWord label={p.label} proven={p.proven} total={p.total} /> : null; };
 
 /** The server's sentence on a card Loki takes itself. */
-const factsOf = (n: Need): string => [repoName(n.repo), (n.by_itself ?? n.short ?? firstSentence(n.why, 60)).replace(/^stopped, /, "")].filter(Boolean).join(" \u00b7 "); // its group or its title says that it stopped
+const factsOf = (n: Need): string => [repoName(n.repo), n.id.startsWith("merge-queue:") ? n.owner : null, (n.by_itself ?? n.short ?? firstSentence(n.why, 60)).replace(/^stopped, /, "")].filter(Boolean).join(" \u00b7 "); // its group or its title says that it stopped
 
 /** What a need is waiting for, drawn in the side panel: its question, its result and what to do now, its items, its promises, its reading and the buttons the server listed. */
 function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /** reads the list again: one of several things in the panel was done */ again: () => void; onClose: () => void }) {
@@ -291,7 +291,7 @@ function Panel({ n, finish, again, onClose }: { n: Need; finish: () => void; /**
       {n.wrote ? <section className="lk-field"><h3 className="lk-label">{n.wrote.say}</h3><p className="lk-text">{n.wrote.text}</p></section> : null}
       {actions.length > 0 ? <ActionButtons key={String(batch?.instead ?? batch?.body?.digest ?? "")} actions={actions} onDone={finish} main /> : null}
       {l?.left_raw ? <details><summary>{asked ? "What blocked the run" : "Details"}</summary><pre className="lk-code">{l.left_raw}</pre></details> : null}
-      <FactList items={[["Repository", repoName(n.repo)], ["Asked by", n.asked_by ? <Person key="p" name={n.asked_by} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={n.link}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />
+      <FactList items={[["Repository", repoName(n.repo)], ["Owner", n.id.startsWith("merge-queue:") && n.owner ? <Person key="owner" name={n.owner} /> : null], ["Asked by", n.asked_by ? <Person key="p" name={n.asked_by} /> : null], ["Updated", n.at ? <Time key="u" at={n.at} /> : null], ["Changes", n.id.startsWith("delivery:") && n.repo ? <a key="ch" href={n.link}>See which</a> : null], ["Pull request", n.pr_url && safeHttpsHref(n.pr_url) ? <a key="pr" href={safeHttpsHref(n.pr_url)!} target="_blank" rel="noopener noreferrer">Open</a> : null]]} />
     </SidePanel>
   );
 }

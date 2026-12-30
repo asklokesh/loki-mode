@@ -18,13 +18,15 @@ import "../../../../../loki-ts/src/integrations/signal_intercom.ts";
 import "../../../../../loki-ts/src/integrations/signal_posthog.ts";
 import "../../../../../loki-ts/src/integrations/signal_zendesk.ts";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
-import { causeOf, type Cause } from "../../../../../loki-ts/src/ship/after_ship.ts";
+import { causeOf, paymentIncidents, type Cause } from "../../../../../loki-ts/src/ship/after_ship.ts";
 import { pressable, readRecords, stateSay, type DeliveryRecord } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { shipRecordDir } from "../../../../../loki-ts/src/ship/ledger.ts";
 import { maskForModel } from "../../../../../loki-ts/src/util/redact.ts";
 import { dbOf } from "../../db/migrate.ts";
 import { tenantOf } from "../../db/tenancy.ts";
 import { actorLabel } from "../actor.ts";
+import { isAgentActor } from "../agent_actor.ts";
+import { recordDir } from "../../../../../loki-ts/src/util/repo_record.ts";
 import { syncWork } from "../work_index.ts";
 import { audit, recordAction } from "../audit.ts";
 import { currentActor, personKey } from "../auth.ts";
@@ -247,7 +249,7 @@ export function mount(ctx: RouteCtx): void {
     const records = recordsNow();
     const proposals = rows.map((p) => {
       const all = by.get(p.id) ?? [], mine = all.filter((s) => s.state !== RESOLVED);
-      return { incident: incidentOf(p, org, all, records), id: p.id, title: p.title, why: p.why, repo: p.repo, place: p.repo ? null : PLACE, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, end: ran(p) ? endOfProposal(p, org) : null, work: p.item_id, work_run: p.item_id ? (sqlite.query("select run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${p.item_id}`, org, org) as { run_id: string } | null)?.run_id ?? null : null, at: p.at };
+      return { ...(p.kind === "feedback" ? { feedback: JSON.parse(p.cause ?? "null") } : {}), incident: incidentOf(p, org, all, records), id: p.id, title: p.title, why: p.why, repo: p.repo, place: p.repo ? null : PLACE, signals: mine.length, customers: new Set(mine.flatMap((s) => (s.customer ? [s.customer] : []))).size, sources: [...new Set(mine.map((s) => s.source))], state: p.state, end: ran(p) ? endOfProposal(p, org) : null, work: p.item_id, work_run: p.item_id ? (sqlite.query("select run_id from runs where started_by = ? and coalesce(org_id, ?) = ? order by started_at desc limit 1").get(`queue:${p.item_id}`, org, org) as { run_id: string } | null)?.run_id ?? null : null, at: p.at };
     }).sort((a, b) => Number(!!b.incident) - Number(!!a.incident) || b.signals - a.signals || b.customers - a.customers || b.at.localeCompare(a.at));
     const a = currentActor(), waiting = proposals.filter((p) => p.state === "proposed").length;
     return c.json({
@@ -381,10 +383,55 @@ export function mount(ctx: RouteCtx): void {
     return { ok: true, added, repeated, proposals: made, resolved_unknown: resolvedUnknown, unplaced, say: `${count(added, "signal")} taken, ${repeated} already counted, ${count(made, "new proposal")}.${lost}`, can: {} };
   };
 
+  // Customer text, names and report IDs never enter the proposal or the brief.
+  // Only the reviewed example and the signed incident's release are retained.
+  const examples = {
+    wrong_amount: "Swap amounts on two synthetic orders with the same total. Both discrepancies must be reported.",
+    missing_payment: "Omit one synthetic order from the receiver report. The missing payment must remain outstanding.",
+    duplicate_payment: "Replay one synthetic payment twice. The receiver must report the duplicate without counting it twice.",
+  };
+  const feedback = (c: Context, org: string, raw: Record<string, unknown>) => {
+    const { consent, repo, report_id, incident, release, example, text } = raw;
+    const bad = () => c.json({ code: "bad_feedback", error: "Supply consent, a report ID, repository, incident, release and supported example." }, 400);
+    if (consent !== true || typeof repo !== "string" || !REPO.test(repo) || typeof report_id !== "string" ||
+        !/^[A-Za-z0-9._-]{1,128}$/.test(report_id) || typeof incident !== "string" || !/^[a-f0-9]{64}$/.test(incident) ||
+        typeof release !== "string" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(release) ||
+        typeof example !== "string" || !Object.hasOwn(examples, example) || typeof text !== "string" || !text.trim() || text.length > TEXT_MAX) return bad();
+    const a = currentActor();
+    if (!a || tenantOf(db, repo) !== org || (a.kind !== "owner" && a.repos && !a.repos.includes(repo.toLowerCase())))
+      return c.json({ error: "Repository access denied." }, 403);
+    const found = slugDir(ctx, repo);
+    if (!found || found.copy) return c.json({ error: "The signed release is unavailable." }, 409);
+    try {
+      const row = paymentIncidents(recordDir(found.key), found.key).find(row => row.id === incident && row.release === release);
+      if (!row) return c.json({ error: "The incident and release could not be confirmed together." }, 409);
+      const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+      const id = "feedback-" + hash([org, repo.toLowerCase(), report_id]);
+      const cause = JSON.stringify({ incident, release, example: examples[example as keyof typeof examples], team: row.team });
+      const now = new Date().toISOString();
+      return sqlite.transaction(() => {
+        const added = sqlite.query("insert into proposals (id, org_id, repo, title, why, state, at, updated_at, kind, cause) values (?, ?, ?, ?, ?, 'proposed', ?, ?, 'feedback', ?) on conflict(id) do nothing")
+          .run(id, org, repo, "Customer regression example", examples[example as keyof typeof examples], now, now, cause).changes;
+        const saved = sqlite.query("select cause from proposals where id = ? and org_id = ?").get(id, org) as { cause: string } | null;
+        if (saved?.cause !== cause) return c.json({ error: "This report already has a different proposal." }, 409);
+        if (added) act("proposal.feedback", id, org, { incident, release });
+        return c.json({ id, added, repeated: 1 - added, say: added ? "A redacted example awaits review." : "The report already has a proposal." });
+      })();
+    } catch { return c.json({ error: "The signed incident could not be read." }, 409); }
+  };
+
   ctx.app.post("/v1/signals", async (c) => {
     const org = orgNow(), no = off(c, org);
     if (no) return no;
-    const read = SOURCES["plain"]!.read(await c.req.text(), c.req.header("content-type") ?? "application/json");
+    const body = await c.req.text(), type = c.req.header("content-type") ?? "application/json";
+    if (type.toLowerCase().startsWith("application/json")) {
+      let value;
+      try { value = JSON.parse(body); } catch { /* The ordinary parser reports invalid JSON. */ }
+      if (value?.kind === "customer_feedback") return feedback(c, org, value);
+      if (Array.isArray(value) && value.some(entry => entry?.kind === "customer_feedback"))
+        return c.json({ code: "bad_feedback", error: "Submit one consented report as a JSON object." }, 400);
+    }
+    const read = SOURCES["plain"]!.read(body, type);
     if (!Array.isArray(read)) return c.json({ error: read.error, code: "bad_signals" }, 400);
     return c.json(take(org, read, (source) => STAND_IN.test(source)));
   });
@@ -521,6 +568,9 @@ export function mount(ctx: RouteCtx): void {
     const id = c.req.param("id");
     const p = sqlite.query("select * from proposals where id = ? and org_id = ?").get(id, org) as PRow | null;
     if (!p) return c.json({ error: "No such proposal.", code: "not_found" }, 404);
+    if (p.kind === "feedback" && (!a || isAgentActor(a) || !deliveryRole().act || !p.repo ||
+        (a.kind !== "owner" && a.repos !== null && !a.repos.includes(p.repo.toLowerCase()))))
+      return c.json({ error: "A person must review the example." }, 403);
     const set = (state: string, repo: string | null, item: string | null): void => {
       const now = new Date().toISOString();
       sqlite.query("update proposals set state = ?, repo = ?, item_id = ?, decided_by = ?, decided_at = ?, updated_at = ? where id = ?").run(state, repo, item, actorLabel(), now, now, id);
@@ -544,7 +594,7 @@ export function mount(ctx: RouteCtx): void {
         }
       } else if (p.state !== "rejected") return wrong(`There is nothing to take back: this proposal is ${p.state}.`);
       // an incident keeps its repository: without it the claim of its one repair would not be asked
-      set("proposed", p.kind === "incident" ? p.repo : null, null);
+      set("proposed", p.kind === "incident" || p.kind === "feedback" ? p.repo : null, null);
       act("proposal.withdraw", id, org, { work: p.item_id });
       return answer(c, org, "Taken back. The proposal waits for a person again.");
     }
@@ -555,6 +605,7 @@ export function mount(ctx: RouteCtx): void {
     if (a && a.kind !== "owner" && (tenantOf(db, repo) !== a.orgId || (a.repos !== null && !a.repos.includes(repo)))) return c.json({ error: `${repo} is not a repository of your organisation`, code: "repo_not_in_org" }, 403);
     const changes = causeFrom(p)?.changes, one = changes?.length === 1 ? changes[0]! : null;
     if (p.kind === "incident" && p.repo && repo.toLowerCase() !== p.repo.toLowerCase()) return c.json({ error: `This incident belongs to ${p.repo}.`, code: "bad_repo" }, 400);
+    if (p.kind === "feedback" && p.repo?.toLowerCase() !== repo.toLowerCase()) return wrong("Review this example in its original repository.");
     if (!canStart(sqlite, !!ctx.queue)) return wrong("The queue of this Hub is off, so work cannot start from here.", "queue_off");
     let repair: { dir: string; extra: string; brief: string; live: boolean } | null = null;
     if (one && p.repo) {
@@ -569,7 +620,21 @@ export function mount(ctx: RouteCtx): void {
       const live = rec.state !== "taken_back";
       repair = { dir, extra, live, brief: repairBrief(p.repo, one.change, rec.title, stateSay(rec), live, extra, { dir, env: process.env, rec }) };
     }
-    const { brief, seen } = repair ? markOf(repair.brief) : briefOf(id, org);
+    let proposed = repair ? markOf(repair.brief) : briefOf(id, org);
+    if (p.kind === "feedback") {
+      const foundExample = Object.values(examples);
+      const found = slugDir(ctx, repo);
+      try {
+        const link = JSON.parse(p.cause ?? "null");
+        if (!found || found.copy || tenantOf(db, repo) !== org || !link || !foundExample.includes(link.example) ||
+            !paymentIncidents(recordDir(found.key), found.key).some(x =>
+            x.id === link.incident && x.release === link.release && x.team === link.team)) throw new Error();
+        // Identical examples can belong to different reports. Pin the review to this exact proposal.
+        proposed = markOf(`Propose a regression test for incident ${link.incident} on release ${link.release}. ${link.example} Show the failure before the correction and the pass afterward.`);
+        proposed.seen = createHash("sha256").update(JSON.stringify([org, repo.toLowerCase(), id, link.team, proposed.brief])).digest("hex");
+      } catch { return wrong("The incident or release changed. Review the evidence again.", "changed"); }
+    }
+    const { brief, seen } = proposed;
     if (b.yes !== true) return answer(c, org, "Nothing was started. Read the text and the expected cost, then confirm.", { brief, seen, expected: expectedFor(db, org, repo, brief).text });
     if (b.seen !== seen) return wrong("The text of this proposal is not the one you were shown. Read it again, then confirm.", "changed");
     if (repair && one && p.repo) {

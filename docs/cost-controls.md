@@ -2,6 +2,12 @@
 
 Loki can limit further work using the prices reported by your provider. Your provider bills you directly. Treat a local limit as a spending control. In-flight work and missing prices can leave the eventual invoice above the amount shown.
 
+## Require evidence for a model suggestion
+
+Set `LOKI_MODEL_COHORT` to a local JSON comparison to limit which Hub suggestions can replace the usual model. Use version 1, the repository and task kind, observation and expiry times, and two model records named `baseline` and `peer`. Match at least ten distinct tasks by revision and coverage, including repairs and retries in the cost. The peer must build at least as many tasks, require no more repairs and cost less per successful build. Existing model restrictions still apply.
+
+The operator supplies and validates the observations. An incomplete, expired or mismatched comparison leaves the usual model in place. This feature does not buy model runs or upload the comparison.
+
 ## The caps
 
 There are two, and neither is set by default:

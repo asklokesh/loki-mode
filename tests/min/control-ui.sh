@@ -634,6 +634,18 @@ console.log([j(r.promiseView([{ type: "stage.skipped", stage: "plan", data: { pr
 
 # ---- Release 11.250.0 Hub fixtures (verify in the Hub): each driver prints PASS/FAIL lines; a driver that does not exist yet is skipped with a line ----
 # control-scale.ts: endpoint lists, the remote knowledge service, companies, push events, company figures and two people on one run.
+# Help must not require a live Hub, a database, or a token.
+if signal_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" control signals --help)" && grep -q 'feedback FILE.json' <<<"$signal_help"; then
+    ok "signals help describes consented feedback"
+else
+    bad "signals help failed"
+fi
+if audit_help="$(LOKI_CONTROL=1 bash "$ROOT/autonomy/loki" audit export --help)" && grep -q -- '--outbound' <<<"$audit_help"; then
+    ok "audit export help includes outbound reporting"
+else
+    bad "audit export help failed"
+fi
+
 # control-verify-routes.ts: GET /v1/verify-pr/checks and /setup (stubbed gh). control-checks.ts: the Pull request checks page. control-setup.ts: the Loki verify setup card and the network card. control-pages.ts: the pages of 13.x, from the public proof page to moves. control-montrics.ts: the Montrics numbers, their rows, the drift check and the trace.
 for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics"; do
     tag="${spec%%:*}"; rest="${spec#*:}"; fx="${rest%%:*}"; dir="${rest#*:}"

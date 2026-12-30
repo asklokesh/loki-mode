@@ -4,11 +4,53 @@ import { resolveClaudeModel } from "../util/claude_model.ts";
 import type { LevelRow } from "./compute.ts";
 import { ALL_CHANGES, KEPT_MIN } from "./kept.ts";
 
-export interface ChooseIn { on: boolean; pinned: { model: string; by: "person" | "project" } | null; usual: string; runnable: readonly string[]; never: readonly string[]; repoRows: readonly LevelRow[]; orgRows: readonly LevelRow[]; /** the kind predicted before the start; null or absent: not known */ kind?: string | null; /** in how many stored runs the predicted kind was the kind the run made */ agreement?: KindMatch; /** this repository's practice builds; absent: none */ practice?: readonly PracticeBuild[] }
+export interface ChooseIn { cohort?: { report: unknown; repo: string; now: number }; on: boolean; pinned: { model: string; by: "person" | "project" } | null; usual: string; runnable: readonly string[]; never: readonly string[]; repoRows: readonly LevelRow[]; orgRows: readonly LevelRow[]; /** the kind predicted before the start; null or absent: not known */ kind?: string | null; /** in how many stored runs the predicted kind was the kind the run made */ agreement?: KindMatch; /** this repository's practice builds; absent: none */ practice?: readonly PracticeBuild[] }
 export interface KindMatch { matched: number; of: number }
 /** One past change built again by one model (`loki practice`): whether the merged change's tests passed on it. */
 export interface PracticeBuild { change: number; model: string; built: boolean; usd: number | null }
 export interface Choice { model: string; chosen: boolean; from: "pin" | "repository" | "practice" | "organization" | "usual" | "off"; because: string; /** the predicted kind, kept on the run to be compared with what it changed */ kind?: string }
+
+/** Operator-reviewed aggregate observations. No example content reaches the
+ * chooser. Cost includes retries and repairs. Unknown fields cannot win. */
+interface Observation {
+  task: string; revision: string; coverage: string; built: boolean; repaired: boolean; usd: number;
+}
+interface Cohort {
+  version: 1; repo: string; kind: string; observed_at: string; expires_at: string;
+  baseline: { model: string; rows: Observation[] }; peer: { model: string; rows: Observation[] };
+}
+
+function comparable(i: ChooseIn, usable: (m: string) => boolean): Choice {
+  const fallback = (because: string): Choice => ({ model: i.usual, chosen: false, from: "usual", because });
+  const { report, repo, now } = i.cohort!;
+  const c = report as Cohort | null;
+  const invalid = () => fallback("the comparison is missing, expired or incomplete, so the usual model is used");
+  if (!c || c.version !== 1 || !repo || c.repo !== repo || !i.kind || c.kind !== i.kind ||
+      c.baseline?.model !== i.usual || typeof c.peer?.model !== "string" || !usable(c.peer.model) ||
+      resolveClaudeModel(c.peer.model) === resolveClaudeModel(i.usual)) return invalid();
+  const start = Date.parse(c.observed_at), end = Date.parse(c.expires_at);
+  if (!(start <= now && now < end && end - start <= 30 * 86400000)) return invalid();
+  const a = c.baseline.rows, b = c.peer.rows;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length < KEPT_MIN || a.length > 1000 || a.length !== b.length) return invalid();
+  const key = (row: Observation) => {
+    if (!row || typeof row.task !== "string" || !/^[a-zA-Z0-9_.-]{1,80}$/.test(row.task) ||
+        ![row.revision, row.coverage].every(x => typeof x === "string" && /^[a-f0-9]{64}$/.test(x)) ||
+        typeof row.built !== "boolean" || typeof row.repaired !== "boolean" || !Number.isFinite(row.usd) || row.usd <= 0)
+      return null;
+    return JSON.stringify([row.task, row.revision, row.coverage]);
+  };
+  const keys = new Set(a.map(key));
+  if (keys.has(null) || keys.size !== a.length || new Set(a.map(x => x.task)).size !== a.length ||
+      b.some(x => !keys.delete(key(x))) || keys.size) return invalid();
+  const totals = (rows: Observation[]) => ({ built: rows.filter(x => x.built).length,
+    repaired: rows.filter(x => x.repaired).length, cost: rows.reduce((n, x) => n + x.usd, 0) });
+  const usual = totals(a), peer = totals(b);
+  if (!usual.built || !Number.isFinite(usual.cost) || !Number.isFinite(peer.cost)) return invalid();
+  if (peer.built < usual.built || peer.repaired > usual.repaired || peer.cost / peer.built >= usual.cost / usual.built)
+    return fallback("the peer did not meet the build, repair and cost floors on the same tasks");
+  return { model: c.peer.model, from: "practice", chosen: true,
+    because: `on ${a.length} matched tasks it built ${peer.built} versus ${usual.built}, needed ${peer.repaired} versus ${usual.repaired} repairs and cost less per build` };
+}
 
 /** The predicted kind is used only when it matched in at least 8 of 10 stored runs, out of no fewer than the floor. */
 export const kindAgrees = (a: KindMatch | undefined): boolean => !!a && a.of >= KEPT_MIN && a.matched * 10 >= a.of * 8;
@@ -33,6 +75,7 @@ function decide(i: ChooseIn): Choice {
   const all = (rows: readonly LevelRow[]): LevelRow[] => rows.filter((r) => r.kind === ALL_CHANGES);
   const kind = i.kind && kindAgrees(i.agreement) ? i.kind : null;
   const usable = (m: string): boolean => runnable.has(resolveClaudeModel(m)) && !barred(m);
+  if (i.cohort) return comparable(i, usable);
   const scopes = [
     ...(kind ? [{ from: "repository", of: kind, rows: i.repoRows.filter((r) => r.kind === kind) }] as const : []),
     { from: "repository", of: null, rows: all(i.repoRows) },

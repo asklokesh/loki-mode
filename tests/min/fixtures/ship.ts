@@ -1495,6 +1495,62 @@ await leg("P2 a pipeline that fails, or whose run cannot be found, is never read
   } finally { rmSync(runs, { force: true }); }
 });
 
+await leg("P2r a signed pipeline resumes the original dispatch after a dropped reply without issuing a second one", async () => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const builder = generateKeyPairSync("ed25519"), key = join(HOME, "pipeline-builder.pem");
+  writeFileSync(key, builder.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+  const image_signer = Buffer.from(builder.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  const pipeline = { ...piped.pipeline as Target, ref: "main", image: "registry.example.com/shop/web:{commit}", image_signer };
+  const dir = mkRepo({ targets: [target({ provider: "pipeline", pipeline })] });
+  const origin = "https://github.com/example/pipeline-shop.git", pin = "sha256:" + "a".repeat(64);
+  git(dir, "remote", "add", "origin", origin);
+  const commit = head(dir), receipt = JSON.parse(readFileSync(join(dir, ".loki", "runs", seal(dir), "receipt.json"), "utf8")).receipt_sha256;
+  const metadata = join(T, "pipeline-metadata.json"), doc = join(T, "pipeline-image.json");
+  writeFileSync(metadata, JSON.stringify({ "image.name": pipeline.image.replace("{commit}", commit),
+    "containerimage.digest": pin, "containerimage.descriptor": { digest: pin },
+    "buildx.build.provenance": { invocation: { configSource: { uri: origin + "#" + commit, digest: { sha1: commit } } } } }));
+  const image = (...args: string[]) => said(() => runDeployCli(["image", ...args, "--target", "web", "--commit", commit, "--dir", dir]));
+  process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"] = key;
+  try {
+    const signed = await image("sign", metadata, "--sha256", receipt);
+    eq(signed.code, 0, signed.err);
+    writeFileSync(doc, signed.out);
+  } finally { delete process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"]; }
+  const imported = await image("import", doc);
+  eq(imported.code, 0, imported.err);
+  secrets.putSecret(box(dir), { name: "PIPELINE_TOKEN", value: CANARY, steps: ["deploy"], by: "Dana", lifetime_s: null });
+  const log = join(HOME, "gh.log"), runs = join(HOME, "gh.runs"), ack = join(HOME, "gh.start");
+  const starts = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(l => l.startsWith("workflow run ")) : [];
+  const before = starts().length;
+  try {
+    writeFileSync(ack, "1");
+    const lost = await move(dir, "preview");
+    const invocation = readFileSync(join(HOME, "gh.id"), "utf8").trim();
+    yes(!lost.ok && lost.unsure && lost.id === invocation, JSON.stringify(lost));
+    const history = place(dir).lines.filter((l: any) => l.id === invocation);
+    yes(history.length === 2 && history.every((l: any) => l.trusted && l.data.pipeline_pending === invocation &&
+      l.data.pipeline_digest === pin), "start and interrupted result keep the signed request");
+    yes(starts().at(-1)?.includes("-f loki_target=web -f image_digest=" + pin), "dispatch inputs");
+    const exact = { databaseId: 72, headBranch: "main", attempt: 1, status: "completed", conclusion: "success",
+      displayTitle: ["deploy", "web", "preview", commit, pin, invocation].join(" "), url: "https://github.com/acme/shop/actions/runs/72" };
+    for (const candidates of [[], [exact, { ...exact, databaseId: 73 }], [{ ...exact, attempt: 2 }], [{ ...exact, headBranch: "other" }],
+      [exact, ...Array.from({ length: 99 }, (_, i) => ({ ...exact, databaseId: 100 + i, displayTitle: "different invocation" }))],
+      [{ ...exact, displayTitle: exact.displayTitle.replace(pin, "sha256:" + "c".repeat(64)) }],
+      [{ ...exact, displayTitle: exact.displayTitle.replace("web", "other") }]]) {
+      writeFileSync(runs, JSON.stringify(candidates));
+      const held = await move(dir, "preview");
+      yes(!held.ok && held.unsure, JSON.stringify(held));
+      eq(starts().length, before + 1, "no redispatch on ambiguous observation");
+    }
+    writeFileSync(runs, JSON.stringify([exact]));
+    const resumed = await move(dir, "preview");
+    eq(resumed.end, "accepted", JSON.stringify(resumed));
+    const state = now(dir, "preview");
+    eq([state.provider_id, state.image_digest, starts().length], [invocation, pin, before + 1], "original installation survives retry");
+    eq(JSON.parse(readFileSync(resumed.statement, "utf8")).provider_ref, "72", "attached to the exact run");
+  } finally { rmSync(runs, { force: true }); rmSync(ack, { force: true }); }
+});
+
 await leg("P3 once a target has a real provider, its rehearsals open no gate, are no base for a change and are nothing to go back to", async () => {
   const dir = mkRepo({ targets: [target()], approvers });
   put(dir, PLANTED["payments"]!);

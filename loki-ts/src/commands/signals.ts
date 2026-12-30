@@ -6,6 +6,8 @@ import { hubHeaders } from "../util/credential_env.ts";
 
 export const SIGNALS_USAGE = `Usage: loki control signals <command>
   send FILE.json|FILE.csv           Send signals to the Hub (a token of the intake role). Needed in each row: id, source, text. Optional: customer, count, at, kind (error, alert, slow or complaint), key, release, state (firing or resolved), measure_name, measure_value, measure_unit
+  feedback FILE.json                Submit one consented customer report with kind customer_feedback, consent true,
+                                    report_id, repo, incident, release, text and example (wrong_amount, missing_payment or duplicate_payment).
   list [--json]                     The proposals, most signals first
   accept ID --repo OWNER/NAME --yes Start the work (a person only). Without --yes the text and the expected cost are shown and nothing starts
   reject ID                         Nothing is started
@@ -23,14 +25,24 @@ const said = (b: Record<string, unknown>, status: number): string => (typeof b["
 
 export async function signalsCmd(rest: readonly string[], env: NodeJS.ProcessEnv, o: { url: string }): Promise<number> {
   const out = (s: string): void => { process.stdout.write(`${s}\n`); }, fail = (s: string, code = 1): number => { process.stderr.write(`${s}\n`); return code; };
+  if (rest.length === 1 && (rest[0] === "--help" || rest[0] === "-h")) { out(SIGNALS_USAGE); return 0; }
   const [act, arg] = rest;
   const hub = hubOf(o.url, env);
-  if (act === "send") {
+  if (act === "send" || act === "feedback") {
     if (!arg) return fail(SIGNALS_USAGE, 2);
     let body: string;
     try { body = readFileSync(arg, "utf8"); } catch { return fail(`could not read ${arg}`); }
+    if (act === "feedback") {
+      try {
+        const value = JSON.parse(body);
+        if (rest.length !== 2 || value?.kind !== "customer_feedback" || value.consent !== true) return fail("A consented customer feedback report is required.", 2);
+        const { kind, consent, report_id, repo, incident, release, example, text } = value;
+        body = JSON.stringify({ kind, consent, report_id, repo, incident, release, example,
+          text: typeof text === "string" && text.trim() ? "[redacted]" : "" });
+      } catch { return fail("A JSON feedback report is required.", 2); }
+    }
     try {
-      const r = await fetch(`${o.url}/v1/signals`, { method: "POST", headers: { ...hubHeaders(env, o.url), "content-type": arg.toLowerCase().endsWith(".csv") ? "text/csv" : "application/json" }, body });
+      const r = await fetch(`${o.url}/v1/signals`, { method: "POST", headers: { ...hubHeaders(env, o.url), "content-type": act === "send" && arg.toLowerCase().endsWith(".csv") ? "text/csv" : "application/json" }, body });
       const b = (await r.json().catch(() => ({}))) as Record<string, unknown>;
       if (!r.ok) return fail(said(b, r.status));
       out(said(b, r.status));

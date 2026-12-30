@@ -831,7 +831,15 @@ function targetErrors(t, at) {
       pipeline = { ...pipeline };
       delete pipeline.guarded_rollback;
     }
-    errors.push(...textMapErrors(pipeline, ['workflow', 'ref', 'repo', 'watch_s', 'poll_s'], ['workflow'], at + '.pipeline'));
+    if (isMap(pipeline) && (pipeline.image !== undefined || pipeline.image_signer !== undefined)) {
+      if (t.provider !== 'pipeline' || t.database !== undefined || !signedImageTemplate(pipeline.image) ||
+          typeof pipeline.image_signer !== 'string' || !/^(?!0{64}$)[a-f0-9]{64}$/.test(pipeline.image_signer) ||
+          !isText(pipeline.repo) || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(pipeline.repo) ||
+          !isText(pipeline.ref) || !/^[A-Za-z0-9][A-Za-z0-9_./-]*$/.test(pipeline.ref) ||
+          !isText(pipeline.workflow) || !/^[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml$/.test(pipeline.workflow))
+        errors.push(at + '.pipeline requires an image template, signing key, repo, branch ref, workflow filename and no database for signed rollouts');
+    }
+    errors.push(...textMapErrors(pipeline, ['workflow', 'ref', 'repo', 'watch_s', 'poll_s', 'image', 'image_signer'], ['workflow'], at + '.pipeline'));
   }
   else if (t.provider === 'pipeline') errors.push(at + '.pipeline is required: it names the workflow file of your own pipeline');
   if (t.kubernetes !== undefined) textMapErrors(t.kubernetes, ['namespace', 'deployment', 'container', 'image', 'image_signer', 'context', 'rollout_s'], ['namespace', 'deployment', 'image'], at + '.kubernetes').forEach(function (e) { errors.push(e); });

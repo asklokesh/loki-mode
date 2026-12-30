@@ -24,6 +24,101 @@ if (got?.say !== "1 person wrote on this pull request since Loki last answered."
 if (got.text !== "writer: Rename this.") throw new Error(`words: ${got.text}`);
 console.log("PASS the Needs you card counts and shows only people with write access, the newest words first, and nobody who wrote on the issue only");
 
+// Feed the group command's opt-in output into the normal event ingestion route.
+{
+  const [root, dir] = [process.argv[2]!, process.argv[3]!], server = join(root, "packages/control-plane/src/server");
+  const { createApp } = await import(join(server, "app.ts"));
+  const { verifyGroup } = await import(join(root, "loki-ts/src/commands/verify_pr.ts"));
+  const { writeFileSync } = await import("node:fs");
+  const token = "owner-token-for-queue-review";
+  const hub = createApp({ dbPath: join(dir, "queue-review.db"), token, repoDir: dir, ghImpl: async () => { throw new Error("unexpected host read"); } });
+  const headers = { host: "localhost", authorization: "Bearer " + token, "content-type": "application/json" };
+  const repo = "o/r", run = "queue-case", change = "cancel", url = "https://github.com/o/r/pull/7";
+  const [base, revision, first, replacement, latest] = [..."abcde"].map(c => c.repeat(40));
+  const ref = "refs/heads/gh-readonly-queue/main/pr-7";
+  const post = async (events: { run: string }[]) => {
+    const response = await hub.app.request("/v1/ingest", { method: "POST", headers, body: JSON.stringify({ source: "s", run_id: events[0]!.run, events }) });
+    if (!response.ok) throw new Error(await response.text());
+  };
+  const read = async (query = "") => {
+    const result = await (await hub.app.request("/v1/needs" + query, { headers })).json();
+    return result.queue.filter((n: { id: string }) => n.id.startsWith("merge-queue:"));
+  };
+  const observe = async (head: string, seq: number, owner: string, review_required: boolean) => {
+    const file = join(dir, "group.json"), lines: string[] = [];
+    writeFileSync(file, JSON.stringify({ action: "checks_requested", repository: { full_name: repo, default_branch: "main" },
+      merge_group: { head_sha: head, head_ref: ref, base_sha: base, base_ref: "refs/heads/main" } }));
+    const env = { GITHUB_EVENT_PATH: file, GITHUB_EVENT_NAME: "merge_group", GITHUB_REPOSITORY: repo, GITHUB_REF: ref, GITHUB_SHA: head,
+      LOKI_MERGE_QUEUE_ROUTES: JSON.stringify({ 7: { run, change, seq, owner, review_required } }) };
+    const code = await verifyGroup("github.com", { env, out: s => lines.push(s), err: () => {},
+      prMeta: () => ({ headSha: revision, baseSha: base, targetSha: base, files: ["one"], change: { logins: ["dev"] } }),
+      pinnedCurrent: () => ({ repo, number: 7, state: "open", merged: false, head: revision, target: base, branch: "main", defaultBranch: "main" }) },
+      path => path.includes("/git/ref/") ? { sha: path.endsWith("/heads/main") ? base : head }
+        : path.includes("/git/commits/") ? [base, revision] : [{ number: 7, state: "open", head: revision, base: "main" }],
+      async pr => ({ pr, head, base, merge: { head, target: base, state: "same" }, blocked: false, source: "issue",
+        proof: { candidates: [{ id: "t", reading: "old-test", author: "old", before: "assertion", standin: "not needed",
+          after: "pass", statement: null, rests_on: null, kept_lines_ran: null }] }, verdict: "VERIFIED" }) as never);
+    const event = lines.map(s => { try { return JSON.parse(s); } catch { return null; } }).find(x => x?.type === "merge_queue.observed");
+    if (code !== 0 || !event) throw new Error("queue observation missing");
+    return event;
+  };
+  try {
+    await post([{ v: 1, run, seq: 1, ts: new Date().toISOString(), stage: null, type: "run.started", data: { origin_repo: repo, change_id: change } },
+      { v: 1, run, seq: 2, ts: new Date().toISOString(), stage: null, type: "pr.opened", data: { url } }]);
+    const original = await observe(first!, 1, "alice", true);
+    const bad = await hub.app.request("/v1/ingest", { method: "POST", headers,
+      body: JSON.stringify({ source: "s", run_id: run, events: [{ ...original, run, seq: 3 }] }) });
+    if (bad.status !== 400) throw new Error("advisory event entered the parent log");
+    await post([original, original, { ...original, seq: 2 }]);
+    if (hub.db.$client.query("select count(*) n from runs").get().n !== 1 ||
+        hub.db.$client.query("select count(*) n from events where run_id = ?").get(run).n !== 2)
+      throw new Error("advisory stream changed the parent run");
+    if ((await read()).length) throw new Error("missing head evidence showed a review");
+    const db = hub.db.$client;
+    const now = new Date().toISOString();
+    db.query("insert into pr_outcomes (pr_url, repo, state, head_sha, checked_at) values (?, ?, 'open', ?, ?)").run(url, repo, revision, now);
+    const [card, extra] = await read();
+    if (!card || extra || card.owner !== "alice" || card.pr_url !== url || card.actions.length || card.group !== "review" ||
+        !card.why.includes("require review") || (await read("?person=bob")).length || (await read("?repo=o/other")).length)
+      throw new Error("queue hold scope or action");
+    db.query("update work_index set asked_by = 'bob', waiting_on = 'review', state = 'waiting' where latest_run = ?").run(run);
+    const filtered = await (await hub.app.request("/v1/needs?person=bob", { headers })).json();
+    if (!filtered.queue.some((item: { id: string }) => !item.id.startsWith("merge-queue:")))
+      throw new Error("another person's advisory hid the original review");
+    db.query("update pr_outcomes set head_sha = ? where pr_url = ?").run(base, url);
+    if ((await read()).length) throw new Error("moved head showed stale advice");
+    db.query("update pr_outcomes set head_sha = ? where pr_url = ?").run(revision, url);
+    await post([await observe(replacement!, 3, "bob", true), original]);
+    const next = await read();
+    if (next.length !== 1 || next[0].id === card.id || next[0].owner !== "bob" || !next[0].title.includes(replacement!.slice(0, 12))) throw new Error("stale guidance");
+    hub.db.$client.query("insert into pr_state (pr_url, state, checked_at) values (?, ?, ?)").run(url, "closed", new Date().toISOString());
+    if ((await read()).length) throw new Error("closed pull request retained guidance");
+    hub.db.$client.query("update pr_state set state = 'open' where pr_url = ?").run(url);
+    db.query("update pr_outcomes set checked_at = ? where pr_url = ?").run(new Date().toISOString(), url);
+    if ((await read()).length !== 1) throw new Error("refreshed head did not restore advice");
+    await post([await observe(latest!, 4, "bob", false)]);
+    if ((await read()).length) throw new Error("clear retained a hold");
+    const { removeRun, applyRetention, setRetention } = await import(join(root, "packages/control-plane/src/db/prune.ts"));
+    const removed = removeRun(db, "s", run);
+    if (removed?.events !== 6 || db.query("select count(*) n from events where source_id = ?").get("s").n !== 0)
+      throw new Error("removing the parent left advisory events or missed their count");
+    const parent = "retention-check";
+    const at = new Date().toISOString();
+    await post([{ v: 1, run: parent, seq: 1, ts: at, stage: null, type: "run.started", data: { origin_repo: repo } }]);
+    await post([{ ...original, run: "merge-queue-" + parent }]);
+    const org = "review-team";
+    const { createOrg } = await import(join(root, "packages/control-plane/src/db/tenancy.ts"));
+    createOrg(hub.db, { id: org });
+    db.query("update runs set ended_at = ?, last_event_at = ?, org_id = ? where run_id = ?").run(at, at, org, parent);
+    setRetention(db, org, { events: 1 }, "owner");
+    const dropped = applyRetention(db, new Date(Date.now() + 2 * 86400000));
+    if (dropped.find((r: { kind: string }) => r.kind === "events")?.removed.events !== 2 ||
+        db.query("select count(*) n from events where source_id = ?").get("s").n !== 0)
+      throw new Error("event retention left advisory events");
+    console.log("PASS merge queue observations route to one owner and retire replaced group revisions without an override");
+  } finally { hub.close(); }
+}
+
 // Which cards are read at all: the run names its pull request itself, so the issue must be of that repository and a member only gets one of theirs.
 process.on("exit", (code) => { if (code !== 0) console.log("FAIL only a pull request this person may see is read with the Hub's sign-in"); });
 // The host's checks are read for every card with a pull request this person may see, whatever started the work.

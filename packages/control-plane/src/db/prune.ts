@@ -39,6 +39,13 @@ function where(f: PruneFilter): { sql: string; args: string[] } {
 
 const n = (sqlite: Database, sql: string, ...args: string[]): number => (sqlite.query(sql).get(...args) as { n: number }).n;
 
+// Advisory queue observations use a separate stream so they cannot affect
+// the signed parent log. Their retention follows that parent.
+const runEvents = "source_id = ? and (run_id = ? or (run_id = ? and type = 'merge_queue.observed'))";
+export function dropRunEvents(sqlite: Database, source: string, run: string): number {
+  return sqlite.query(`delete from events where ${runEvents} returning 1 x`).all(source, run, "merge-queue-" + run).length;
+}
+
 /** What deleting these runs would remove: runs, their events, and sources that would be left holding nothing. */
 function countFor(sqlite: Database, keys: Key[]): PruneCounts {
   const bySource = new Map<string, string[]>();
@@ -46,7 +53,7 @@ function countFor(sqlite: Database, keys: Key[]): PruneCounts {
   let events = 0, sources = 0;
   for (const [src, runIds] of bySource) {
     let ev = 0;
-    for (const r of runIds) ev += n(sqlite, "select count(*) n from events where source_id = ? and run_id = ?", src, r);
+    for (const r of runIds) ev += n(sqlite, `select count(*) n from events where ${runEvents}`, src, r, "merge-queue-" + r);
     events += ev;
     const runsLeft = n(sqlite, "select count(*) n from runs where source_id = ?", src) - runIds.length;
     const eventsLeft = n(sqlite, "select count(*) n from events where source_id = ?", src) - ev;
@@ -87,7 +94,7 @@ const refoldChanges = (sqlite: Database, ids: Set<string>): void => { const db =
 function dropRuns(sqlite: Database, keys: Key[]): void {
   const ids = changeIdsOf(sqlite, keys);
   for (const k of keys) {
-    sqlite.query("delete from events where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
+    dropRunEvents(sqlite, k.source_id, k.run_id);
     sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
     dropRunSide(sqlite, k);
   }
@@ -161,7 +168,7 @@ export function setRetention(sqlite: Database, org: string, b: Record<string, un
 }
 /** The moment before which a kind is removed: `days` days ago. A record exactly that old is kept. */
 const cutoff = (days: number, now: Date): string => new Date(now.getTime() - days * DAY_MS).toISOString();
-const agedLogs = "select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(last_event_at) < julianday(?) and exists (select 1 from events e where e.source_id = r.source_id and e.run_id = r.run_id)";
+const agedLogs = "select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(last_event_at) < julianday(?) and exists (select 1 from events e where e.source_id = r.source_id and (e.run_id = r.run_id or (e.run_id = 'merge-queue-' || r.run_id and e.type = 'merge_queue.observed')))";
 // Age alone cannot establish eligibility: the store has no evidence hold register.
 export function previewAge(sqlite: Database, org: string, team: string, days: number, now: Date) {
   const before = cutoff(days, now);
@@ -197,7 +204,7 @@ export function applyRetention(sqlite: Database, now = new Date(), home: string 
         if (keys.length) { const c = countFor(sqlite, keys); removed = { runs: c.runs, events: c.events }; dropRuns(sqlite, keys); gone = keys; }
       } else if (kind === "events") {
         const keys = doomed(agedLogs, org, before);
-        for (const k of keys) removed.events = (removed.events ?? 0) + drop("delete from events where source_id = ? and run_id = ?", k.source_id, k.run_id);
+        for (const k of keys) removed.events = (removed.events ?? 0) + dropRunEvents(sqlite, k.source_id, k.run_id);
         if (keys.length) removed.logs = keys.length;
       } else if (kind === "audit") {
         removed = { actions: drop(`delete from actions where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_ACTIONS} and not (${LIVE_LEAVE})`, org, before, now.toISOString()), audit: drop(`delete from audit where org_id = ? and julianday(ts) < julianday(?) and ${KEPT_AUDIT}`, org, before) };

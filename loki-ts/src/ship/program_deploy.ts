@@ -19,12 +19,13 @@ import { redactSecrets, UNSAFE_TERMINAL_CHARS_RE } from "../util/redact.ts";
 import { windowOpen, productionPolicy, simpleRehearsal, loopbackRehearsal, type ReportKeys, type TargetSpec } from "./targets.ts";
 import { safeGit, safeGitSpawn } from "../util/safe_git.ts";
 import { healthUrl, probeHealth } from "./after_deploy.ts";
-import { admitReport, type JourneyMonitor, type CustomerCheck, type CustomerSample } from "./journeys.ts";
+import { paymentFinding } from "./after_ship.ts";
+import { admitReport, readJourneyReport, type JourneyMonitor, type CustomerCheck, type CustomerSample } from "./journeys.ts";
 import { commitOf } from "./change.ts";
 import { programMergeTurn, type ProgramPull } from "./deliver.ts";
 import { ensureSub, recordDir, repoId, withGate, writeAtomic } from "../util/repo_record.ts";
 import { inspectBuild, startPointerMatches, NEEDS, type Prepared, atSetup, busyReason, completed, goesBackTo, installedInRehearsal, linesFor, moveJournal, moveTo, placeOf, prepare, REHEARSAL_CHANGED, rehearsalMatches, rollBack, running, yesTo, type MoveEnd, type Place } from "./environments.ts";
-import { actOf, alive, appendShip, effectBytes, isMove, newShipId, nowOf, personOf, privateReport, readShip, sessionProblem, settled, shipFile, shipRecordDir, standings, type Environment, type ReadLine } from "./ledger.ts";
+import { actOf, alive, appendShip, effectBytes, isMove, newShipId, nowOf, personOf, privateReport, readShip, readShipJournal, sessionProblem, settled, shipFile, shipRecordDir, standings, type Environment, type ReadLine } from "./ledger.ts";
 
 export interface ProgramStepMove { step: string; repo_dir: string; commit: string; ship_id: string | null; end: MoveEnd | "refused" | "not reached" | "not there" /* a take-back found this build was not there */; say: string[] }
 interface PhaseHealth {
@@ -584,7 +585,7 @@ function heldAt(p: Place, a: Ask) {
 /** The application, under the operator's control, reports an observation after a whole
  * local move. This never runs a check or grants a service any authority. */
 interface Observation {
-  outcome_pinned?: true; reports_verified?: true;
+  outcome_pinned?: true; reports_verified?: true; payment_observed_through?: string;
   environment: Environment; file: string; receiver_file?: string; expected_operations_sha256?: string; source: "operator_report" | "operation_pair"; state: "waiting" | "outstanding" | "observed_clear"; reason: string;
   move_id?: string; boundary_sha256?: string; not_before?: string; max_age_s: number;
   sha256?: string; generation?: number; observed_at?: string;
@@ -631,7 +632,7 @@ export function intakeExpectation(file: string) {
   } catch { return null; }
 }
 
-function matchEffects(expected: Map<string, string | null>, received: unknown): Observation["totals"] {
+function matchEffects(expected: Map<string, string | null>, received: unknown, affected?: string[]): Observation["totals"] {
   if (!Array.isArray(received) || received.length > 512) return;
   type State = "settled" | "pending" | "failed" | "unknown" | "duplicate";
   const effects = new Map<string, State>();
@@ -646,7 +647,11 @@ function matchEffects(expected: Map<string, string | null>, received: unknown): 
     effects.set(row.id, effects.has(row.id) ? "duplicate" : status);
   }
   const counts = { expected: expected.size, settled: 0, pending: 0, failed: 0, duplicate: 0, unknown: 0 };
-  for (const id of expected.keys()) counts[effects.get(id) ?? "unknown"]++;
+  for (const id of expected.keys()) {
+    const state = effects.get(id) ?? "unknown";
+    counts[state]++;
+    if (state !== "settled") affected?.push(id);
+  }
   return counts;
 }
 
@@ -685,13 +690,55 @@ export function hostedPayments(repoDir: string, sender: JourneyMonitor, receiver
   const file = prefix + ".sender.json", receiver_file = prefix + ".receiver.json";
   const current = () => sender.current() && receiver.current();
   return { boundary_sha256, file, receiver_file, not_before, max_age_s, read() {
-    const report = readEffects(home, { environment: a.environment, source: "operation_pair", state: "waiting", reason: "",
+    const affected: string[] = [];
+    const read = (affected?: string[]) => readEffects(home, { environment: a.environment, source: "operation_pair", state: "waiting", reason: "",
       file, receiver_file, boundary_sha256, not_before, max_age_s, expected_operations_sha256: orders, outcome_pinned: true },
-      [], { digest, keys }, true);
-    const { generation, observed_at, sha256: hash, totals, state } = report;
-    if (!report.reports_verified || !generation || !observed_at || !hash || !totals) return null;
-    return admitReport(root, { request: { ...a, boundary_sha256, max_age_s }, current }, { boundary_sha256, generation, observed_at, sha256: hash },
-      true, { state, totals });
+      [], { digest, keys }, true, affected);
+    const report = read(affected);
+    const { generation, observed_at, payment_observed_through, sha256: hash, totals, state } = report;
+    if (!report.reports_verified || !generation || !observed_at || !payment_observed_through || !hash || !totals) return null;
+    let team: string | null = null;
+    try { team = productionPolicy(repoDir).team; } catch { /* No accountable team configured. */ }
+    const admitted = admitReport(root, { request: { ...a, boundary_sha256, max_age_s }, current }, { boundary_sha256, generation, observed_at, payment_observed_through, sha256: hash },
+      true, { state, totals }, paymentFinding(boundary_sha256, team, affected));
+    if (admitted && team && state === "observed_clear") {
+      // A cleared payment report is not itself a successful customer check. Resolve only the
+      // latest failure on this installation after both independently watched services pass.
+      withGate(shipFile(root) + ".gate", () => {
+        const journal = readShipJournal(root);
+        if (!journal.complete || !current() || productionPolicy(repoDir).team !== team || a.repo !== b.repo) return;
+        const history = journal.lines.filter(l => l.kind === "journey" && l.by === null && l.data.boundary_sha256 === boundary_sha256);
+        const last = history.at(-1), failure = history.findLast(l => l.data.payment_failure);
+        if (!failure || history.some(l => l.data.act === "payment_recovered" && l.data.failure === failure.id) ||
+            last?.data.act !== "reported" || last.data.sha256 !== hash ||
+            (failure.data.payment_failure as { team: string }).team !== team ||
+            !(Date.parse(observed_at) > Date.parse(String(failure.data.payment_observed_through)))) return;
+        const checks: string[] = [], watches: string[][] = [];
+        for (const monitor of [sender, receiver]) {
+          const site = monitor.request;
+          const report = readJourneyReport(repoDir, monitor, env);
+          if (!report || !site.checks.length || Date.parse(report.pin.observed_at) < Date.parse(payment_observed_through)) return;
+          const ids: string[] = [];
+          for (const c of site.checks) {
+            const watched = journal.lines.findLast(l => l.kind === "journey" && l.by === null && l.data.act === "watched" &&
+              l.target === site.target && l.environment === site.environment && l.commit === site.commit && l.data.deploy === site.deploy &&
+              l.data.setup === site.setup && l.data.id === c.id && l.data.confirmation === c.confirmation);
+            if (watched?.data.ok !== true || (watched.data.report as { sha256?: string } | undefined)?.sha256 !== report.pin.sha256) return;
+            ids.push(watched.id);
+          }
+          watches.push(ids);
+          checks.push(report.pin.sha256);
+        }
+        // Recheck both customer files and both signed effects under the same journal gate.
+        if (![sender, receiver].every((m, i) => readJourneyReport(repoDir, m, env)?.pin.sha256 === checks[i]) ||
+            !current() || productionPolicy(repoDir).team !== team || read().sha256 !== hash) return;
+        const now = new Date();
+        appendShip(root, { id: newShipId(now), kind: "journey", at: now.toISOString(), target: a.target,
+          environment: a.environment, commit: a.commit, by: null,
+          data: { act: "payment_recovered", boundary_sha256, team, checks, watches, sha256: hash, failure: failure.id } });
+      });
+    }
+    return admitted;
   } };
 }
 
@@ -706,7 +753,7 @@ function signedOutcome(report: { version: number; role: string; boundary_sha256:
   return verify(null, Buffer.from(message), key, Buffer.from(report.signature, "hex"));
 }
 
-function readEffects(root: string, bound: Observation, journal: readonly ReadLine[], policy: Phases["outcomePolicy"], payments = false): Observation {
+function readEffects(root: string, bound: Observation, journal: readonly ReadLine[], policy: Phases["outcomePolicy"], payments = false, affected?: string[]): Observation {
   const { environment, file, receiver_file, max_age_s, boundary_sha256, not_before, source } = bound;
   const paired = source === "operation_pair";
   const pin = bound.expected_operations_sha256;
@@ -763,7 +810,7 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
       if (!ids) return invalid;
       if (pin !== undefined && operationDigest(ids) !== pin)
         return { ...b, reason: "The sender report differs from the operations fixed before rollout. Check for omitted or unexpected orders." };
-      totals = matchEffects(ids, other.operations);
+      totals = matchEffects(ids, other.operations, affected);
       if (!totals) return invalid;
       if (policy) {
         if (!signedOutcome(v, policy.keys.sender) || !signedOutcome(other, policy.keys.receiver))
@@ -786,7 +833,9 @@ function readEffects(root: string, bound: Observation, journal: readonly ReadLin
     const clear = totals.settled === totals.expected;
     const success = policy ? "Both signatures verified. Each expected operation has one settled result matching intake." :
       paired ? "Each expected operation has one settled effect in the receiver report." : "The operator's application reported all expected effects settled.";
-    return { ...b, ...(policy ? { reports_verified: true as const } : {}), sha256: digest, generation: v.generation, observed_at: new Date(oldest).toISOString(), totals,
+    // The older observation determines expiry. Both customer checks must follow the newer observation.
+    return { ...b, ...(payments ? { payment_observed_through: new Date(Math.max(Date.parse(v.observed_at), Date.parse(other.observed_at))).toISOString() } : {}),
+      ...(policy ? { reports_verified: true as const } : {}), sha256: digest, generation: v.generation, observed_at: new Date(oldest).toISOString(), totals,
       state: clear ? "observed_clear" : "outstanding", reason: clear ? success :
         "Reconcile outstanding effects with the receiver and observe again. No message was retried." };
   } catch { return invalid; }

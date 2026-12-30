@@ -5,6 +5,26 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.116.0 - Resume work and check what changed
+
+### Verification and workspaces
+
+- Copy a one-use verification command from the local Hub. Restore Docker and retry on the same two revisions. A changed revision needs a new preview.
+- Resume a saved workspace plan. Changes to a dependency invalidate affected results before integration. Final checks still run.
+- Route reported merge queue exceptions to the responsible reviewer in the Hub. The cards are advisory and cannot approve a merge.
+
+### Delivery and recovery
+
+- Reconnect a signed pipeline deployment to its original workflow after a lost reply. An ambiguous match stops the retry.
+- Compare failed orders across two builds before promoting a staged trial. Configure your own monitor and traffic limit. A small sample, a worse result beyond the limit or a failed final health check stops promotion.
+- Assign a payment incident to a team, record its response and connect customer feedback to the affected release. Recovery checks require fresh observations on the same hosted staging installation.
+
+### Private operations
+
+- Restrict a repository to registered workers in its region. Use an operation ID to reconcile a lost queue response without issuing a second lease.
+- Export the network decisions workers reported for your organization. This report cannot detect unreported traffic.
+- Require comparable task results before accepting a Hub model suggestion. Supply the observations locally.
+
 ## v13.115.0 - Recover a check and review changes before they run
 
 ### Pull request verification

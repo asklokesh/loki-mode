@@ -83,6 +83,56 @@ function row(name: string, expected: unknown, got: unknown): void {
   console.log(`${e === g ? "PASS" : "FAIL"} ${name}: expected ${e} got ${g}`);
 }
 
+{
+  const { mkdirSync } = await import("node:fs");
+  const recordDir = join(process.argv[3]!, "queue-rehearsal");
+  mkdirSync(recordDir, { recursive: true });
+  const w = world(), r = fresh(), revision = "b".repeat(40);
+  r.head = "a".repeat(40);
+  r.state = "answered";
+  r.done = [line.mayKey(r)];
+  w.look = { ...w.look, head: r.head, base: r.base } as typeof w.look;
+  let entry: any, visible = false, authorized = true;
+  w.deps.rehearsalQueue = {
+    system: "stand-in", recordDir, authorized: () => authorized,
+    submit: async (request: any) => {
+      w.acts.push("enqueue");
+      entry = { ...request, entry: "q1", group: "c".repeat(40) };
+      throw new Error("lost response");
+    },
+    lookup: async () => visible ? structuredClone(entry) : null,
+  };
+  const restart = () => line.step(structuredClone(w.saved), w.deps);
+  await line.step(r, w.deps);
+  // A stale delivery file must not resubmit even without its local request field.
+  w.saved = structuredClone(r);
+  await restart();
+  visible = true;
+  const recovered = await restart();
+  row("queue restart observes exactly one entry", [["enqueue"], "q1", entry.group], [w.acts, recovered.queue_request?.entry, recovered.queue_request?.group]);
+  w.look = { ...w.look, state: "merged", merge_commit: revision, base: r.base } as typeof w.look;
+  await restart();
+  entry.final = revision;
+  entry.branch_tip = "d".repeat(40);
+  await restart();
+  entry.branch_tip = revision;
+  authorized = false;
+  await restart();
+  authorized = true;
+  const group = entry.group;
+  entry.group = "e".repeat(40);
+  await restart();
+  row("unknown final, different branch tip, revoked grant and replaced group hold", ["enqueue"], w.acts);
+  entry.group = group;
+  await restart();
+  entry.branch_tip = undefined;
+  await restart();
+  row("lost branch confirmation after merge blocks deployment", ["enqueue"], w.acts);
+  entry.branch_tip = revision;
+  await restart();
+  row("only the confirmed final revision can deploy", ["enqueue","deploy_preview"], w.acts);
+}
+
 for (const armed_head of ["aaa", null]) {
   const w = world();
   w.on = false;

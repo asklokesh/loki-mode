@@ -32,6 +32,12 @@ Both routes use your signed-in `gh`, Git and a running Docker engine. Allow netw
 container images and [dependency installation](#what-runs-where). The install container receives no registry token.
 Private dependencies can block verification even when you can read the repository.
 
+### Continue from a local Hub preview
+
+After previewing an open pull request as the local owner, copy the command containing `--from-hub`. Run it on the Hub computer within ten minutes. The CLI claims the selection, checks setup and confirms the source and target revisions. The browser cannot start verification on the host. If Docker stopped before the claim, restore it and retry once within the original time limit. A consumed or expired selection requires a fresh preview.
+
+Choose **Use manual command** for the plain command with explicit revision pins. Both paths require Docker. Neither publishes a check on its own.
+
 ## What the result means
 
 | Result | Exit | What happened |
@@ -377,7 +383,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.115.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.116.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -388,7 +394,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.115.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.116.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:
@@ -602,3 +608,7 @@ writes a file the tests load, nothing from those runs counts: every check runs a
 | `loki verify-pr reseal <pr>` | Run again and write `loki-receipt-status.json` (the `loki/receipt` commit status). |
 | `loki verify-pr reseal --from FILE [--post] [--head SHA] [--require-verified] [--preview-policy]` | Turn a saved result into the check without running anything; `--post` posts it. |
 | `loki verify-pr respond <pr>` | Same as `loki address`: answer review comments on a pull request Loki opened. |
+
+### Send a queue exception to a reviewer
+
+For `loki verify-pr merge-group`, set `LOKI_MERGE_QUEUE_ROUTES` to a JSON map keyed by pull request number. For example, `{"7":{"run":"queue-case","change":"cancel","seq":1,"owner":"alice","review_required":true}}` names a parent run, change, next sequence, reviewer and separately observed rule. The Hub owner must import the emitted `merge_queue.observed` event through `/v1/ingest` with the parent source and the event's own run ID. The separate stream leaves the original receipt intact. Update it when the host changes. Review advice cannot merge a change or replace host approval.

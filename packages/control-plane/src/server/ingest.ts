@@ -49,14 +49,34 @@ export function ingest(db: Db, body: unknown): IngestResult {
     rows.push({ e, json, sha: createHash("sha256").update(json).digest("hex") });
   }
 
+  // A separate advisory stream preserves the parent run's signed log and never creates a run.
+  const queue = runId.startsWith("merge-queue-");
+  if (queue) {
+    const parent = runId.slice("merge-queue-".length);
+    if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(parent) || rows.some(r => r.e.type !== "merge_queue.observed") ||
+        !db.select({ id: runs.runId }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, parent))).get() ||
+        db.select({ id: runs.runId }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get())
+      return { status: 400, body: { error: "Queue observations require an existing parent run and a dedicated stream." } };
+  } else if (rows.some(r => r.e.type === "merge_queue.observed")) {
+    return { status: 400, body: { error: "Send queue observations on their own stream." } };
+  }
   // #992: a runner that still holds an old log must not bring back what retention removed; the run's own end says how old it is
   const known = db.select({ org: runs.orgId, ended: runs.endedAt }).from(runs).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).get();
   const repo = rows.find((r) => r.e.type === "run.started")?.e.data.origin_repo, over = known ? known.ended !== null : rows.some((r) => r.e.type === "run.completed");
   if (over && rows.length > 0 && pastRetention(db.$client, known ? known.org : tenantOf(db, typeof repo === "string" ? repo : null), rows.map((r) => r.e.ts).reduce((a, b) => (a > b ? a : b)))) return { status: 200, body: { accepted: 0, duplicate: 0, conflict: 0, last_seq: Math.max(...rows.map((r) => r.e.seq)), expired: rows.length } };
 
   const now = new Date().toISOString();
-  let accepted = 0, duplicate = 0, conflict = 0;
+  let accepted = 0, duplicate = 0, conflict = 0, removed = false;
   db.transaction((tx) => {
+    if (queue) {
+      const parent = runId.slice("merge-queue-".length);
+      const held = tx.select({ org: runs.orgId, ended: runs.endedAt, last: runs.lastEventAt }).from(runs)
+        .where(and(eq(runs.sourceId, sourceId), eq(runs.runId, parent))).get();
+      if (!held || (held.ended && held.last && pastRetention(db.$client, held.org, held.last))) {
+        removed = true;
+        return;
+      }
+    }
     tx.insert(sources).values({ id: sourceId, firstSeen: now, lastSeen: now }).onConflictDoUpdate({ target: sources.id, set: { lastSeen: now } }).run();
     for (const { e, sha } of rows) {
       const prior = tx.select({ sha: events.lineSha256 }).from(events)
@@ -65,9 +85,10 @@ export function ingest(db: Db, body: unknown): IngestResult {
       tx.insert(events).values({ sourceId, runId, seq: e.seq, ts: e.ts, type: e.type, stage: e.stage, data: e.data, lineSha256: sha, receivedAt: now }).run();
       accepted++;
     }
-    if (accepted > 0) rebuildRun(tx as unknown as Db, sourceId, runId);
+    if (accepted > 0 && !queue) rebuildRun(tx as unknown as Db, sourceId, runId);
     if (conflict > 0) tx.update(runs).set({ conflict: 1 }).where(and(eq(runs.sourceId, sourceId), eq(runs.runId, runId))).run();
   });
+  if (removed) return { status: 400, body: { error: "The parent run or its log is no longer retained." } };
   const last = db.select({ m: sql<number | null>`max(${events.seq})` }).from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId))).get()?.m ?? -1;
   const out = { accepted, duplicate, conflict, last_seq: last };
   return conflict > 0 ? { status: 409, body: { ...out, error: "conflicting content for an existing event id" } } : { status: 200, body: out };

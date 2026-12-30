@@ -51,9 +51,9 @@ import { stoppedFor } from "../stopper.ts";
 import { closedNothing } from "./backlog.ts";
 import { wideNeeds } from "./wide.ts";
 import { cannotStartAgain, goalPieces, goalWaits, goalsSeenBy, listWork, mayStart, ownerHere, ownView, pausedRuns, refusedRuns, saidOf, SIGN_IN_COMMAND, checkReads, checksFor, checkSay, type AppRef, type Odd, type PrChecks } from "./work.ts";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { within } from "../../db/company.ts";
-import { prOutcomes, workAcks, workIndex } from "../../db/schema.ts";
+import { events, runs, prOutcomes, prState, workAcks, workIndex } from "../../db/schema.ts";
 import { audit } from "../audit.ts";
 import { actorLabel } from "../actor.ts";
 import { proofMissing, proofSaid, refreshRuns, sigOf, syncWork, waitingRows, type IndexRow, type SigState } from "../work_index.ts";
@@ -441,7 +441,7 @@ export const groupOfPiece = (r: Pick<IndexRow, "harm" | "waitingOn">): NeedGroup
 export function groupOfNeed(n: Need): NeedGroup {
   if (n.kind === "question") return "questions";
   if (n.id.startsWith("job:")) return "stopped";
-  if (n.id.startsWith("delivery:review:")) return "review";
+  if (n.id.startsWith("delivery:review:") || n.id.startsWith("merge-queue:")) return "review";
   if (n.id.startsWith("delivery:")) return n.kind === "hold" ? "harm" : "yes";
   if (n.id.startsWith("hole:")) return n.kind === "hold" ? "harm" : "yes";
   if (n.id.startsWith("goal:")) return n.kind === "hold" && !n.id.endsWith(":plan") ? "stopped" : "yes";
@@ -493,6 +493,46 @@ export interface NeedsFilter { repo?: string; person?: string }
 // a card may hold the repository with its host (github.com/owner/name): one rule for both forms, as the counts of the Work list have (routes/work.ts)
 const sameRepo = (have: string | null, want: string): boolean => { const h = (have ?? "").toLowerCase(), w = want.toLowerCase(); return h === w || h.endsWith(`/${w}`); };
 
+/** Only the newest observation on the latest attempt can speak for a change.
+ * A replacement, clear or unreadable observation retires the previous advice.
+ * Neither the event nor its owner grants permission or supplies a link. */
+function queueReviews(ctx: RouteCtx, view: ReturnType<typeof ownView>) {
+  const rows = ctx.db.select({ work: workIndex.id, repo: runs.originRepo, change: runs.changeId, url: runs.prUrl,
+    state: prOutcomes.state, current: prState.state, revision: prOutcomes.headSha, checked: prOutcomes.checkedAt,
+    statusChecked: prState.checkedAt, at: events.ts, data: events.data })
+    .from(events)
+    .innerJoin(runs, and(eq(events.sourceId, runs.sourceId), eq(events.runId, sql`'merge-queue-' || ${runs.runId}`)))
+    .innerJoin(workIndex, and(eq(workIndex.latestSource, runs.sourceId), eq(workIndex.latestRun, runs.runId)))
+    .leftJoin(prOutcomes, eq(prOutcomes.prUrl, runs.prUrl))
+    .leftJoin(prState, eq(prState.prUrl, runs.prUrl))
+    .where(and(eq(events.type, "merge_queue.observed"), eq(runs.tampered, 0), eq(runs.conflict, 0),
+      view ? within(view, runs.orgId, runs.originRepo) : undefined))
+    .orderBy(desc(events.seq)).all();
+  const latest = new Set<string>(), reviews = new Map<string, Need>();
+  for (const r of rows) {
+    if (latest.has(r.work)) continue;
+    latest.add(r.work);
+    const d = r.data as Record<string, unknown> | null;
+    const repo = r.repo?.replace(/^github\.com\//i, "");
+    const pr = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d{0,8})$/.exec(r.url ?? "");
+    if (!d || !repo || !r.change || !pr || pr[1]!.split("/").some(x => x === "." || x === "..") || pr[1]!.toLowerCase() !== repo.toLowerCase() ||
+        typeof d.repo !== "string" || d.repo.toLowerCase() !== repo.toLowerCase() || d.change_id !== r.change || d.number !== Number(pr[2]) ||
+        r.state !== "open" || (r.current && r.current !== "open") || !r.revision || r.revision !== d.revision ||
+        !r.checked || !Number.isFinite(Date.parse(r.checked)) ||
+        (r.statusChecked && !(Date.parse(r.statusChecked) <= Date.parse(r.checked))) ||
+        ![d.revision, d.group_revision].every(v => typeof v === "string" && /^[0-9a-f]{40}$/.test(v) && !/^0+$/.test(v)) ||
+        typeof d.owner !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/.test(d.owner) || redactSecrets(d.owner) !== d.owner) continue;
+    const why = d.state === "review_required" ? "Branch rules require review. Request the required review on GitHub." :
+      d.state === "proof_required" ? "The combined revision lacks independent proof. Inspect the failed check on GitHub." : null;
+    if (!why) continue;
+    const id = "merge-queue:" + createHash("sha256").update(JSON.stringify([repo.toLowerCase(), r.change, d.group_revision])).digest("hex");
+    reviews.set(r.work, { id, repo, owner: d.owner, title: `Merge queue for #${pr[2]} at ${String(d.group_revision).slice(0, 12)}`,
+      kind: "hold", at: r.at, why, link: `#work/${encodeURIComponent(r.change)}`, pr_url: r.url, actions: [], run: null,
+      items: [], lines: null, odd: null, steps: [], question: null, goal: null, app: null, risk: null });
+  }
+  return reviews;
+}
+
 /** What waits on this person, in the one order, over the whole queue: the server decides it, never a page. The badge, the six groups and the count that Montrics reads all come from here.
  *  Groups in order: harm, questions, waiting for a yes, ready to review, stopped, and what waited more than 14 days (folded shut). Inside a group: oldest first for the first two; for a yes, what
  *  goes on by itself soonest, then oldest; for a change, riskiest then oldest; newest first for the last two. Pieces of work with the same cause in one repository stand in one row with a count. */
@@ -500,10 +540,16 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
   const { db } = ctx, actor = currentActor(), canAct = ownerHere(ctx, c), view = ownView();
   syncWork(db);
   const slots: NeedSlot[] = [];
+  const reviews = queueReviews(ctx, view);
+  for (const [work, n] of reviews) {
+    if ((f.repo && !sameRepo(n.repo, f.repo)) || (f.person && f.person.toLowerCase() !== n.owner?.toLowerCase()))
+      reviews.delete(work);
+  }
   // the pieces of work, from the index; a paused run is the watch's own hold, below
   const one = new Map<string, NeedSlot>();
   const folded = f.person ? [] : goalPieces(goalsSeenBy(ctx, c)); // the goal's cards below stand for its parts
   for (const r of waitingRows(db, { view, repo: f.repo, person: f.person, folded }).filter((x) => x.waitingOn !== "paused").sort((a, b) => b.stateSince.localeCompare(a.stateSince) || a.id.localeCompare(b.id))) {
+    if (reviews.has(r.id) && r.waitingOn === "review" && !r.harm) continue;
     const old = now - Date.parse(r.stateSince) > OLD_MS, group: NeedGroup = old && !r.harm ? "old" : groupOfPiece(r);
     const slot: NeedSlot = { id: r.id, group, at: r.stateSince, due: r.dueAt, risk: r.riskRank, repo: r.originRepo, by: r.askedBy, cause: r.cause, repeats: 1, starts: r.attempts, members: [{ id: r.id, title: r.title, at: r.stateSince, run_id: r.latestRun }], row: r, need: null };
     const key = group === "stopped" && r.cause ? `${group}|${(r.originRepo ?? "").toLowerCase()}|${r.cause}` : null, held = key ? one.get(key) : undefined;
@@ -529,6 +575,10 @@ export function needsQueue(ctx: RouteCtx, c: Parameters<RouteCtx["peerIsLoopback
       const at = n.at, old = at !== null && now - Date.parse(at) > OLD_MS;
       slots.push({ id: n.id, group: old ? "old" : groupOfNeed(n), at, due, risk: 3, repo: n.repo, by: null, cause: null, repeats: 1, starts: 1, members: [{ id: n.id, title: n.title, at }], row: null, need: { ...n, short: shortOfNeed(n, now, due) } });
     }
+  }
+  for (const n of reviews.values()) {
+    slots.push({ id: n.id, group: "review", at: n.at, due: null, risk: 3, repo: n.repo, by: null, cause: null,
+      repeats: 1, starts: 1, members: [{ id: n.id, title: n.title, at: n.at }], row: null, need: n });
   }
   for (const [id, say] of byItself(ctx, slots)) slots.find((s) => s.id === id)!.self = say;
   afterRestart(ctx, slots);
@@ -842,7 +892,7 @@ export function mount(ctx: RouteCtx): void {
       const row = s.row, ask = row?.askedBy ?? null, sig: SigState = row ? sigOf(db, row.latestSource, row.latestRun) : "not_checked", missing = row ? proofMissing(db, row) : undefined;
       out.push({
         ...n, group: s.group, cause_key: s.cause ? `${(s.repo ?? "").toLowerCase()}|${s.cause}` : null, repeats: s.repeats, ...(s.repeats > 1 ? { members: s.members, title: stoppedTitle(s), short: shortText(shortOfRow(row!, sig)) } : {}),
-        asked_by: ask, owner: ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? shortText(shortOfRow(row, sig)) : n.short ?? shortOfRow(row, sig, missing),
+        asked_by: ask, owner: n.owner ?? ask, stale: s.group === "old", due_at: s.due, ...(row ? { short: s.repeats > 1 ? shortText(shortOfRow(row, sig)) : n.short ?? shortOfRow(row, sig, missing),
           // the proof the list of work shows; a card without the run's lines carries none
           ...(n.lines && s.repeats < 2 ? { proof: { label: row.proofLabel, proven: row.proofProven, total: row.proofTotal, sig, ...(missing !== undefined ? { missing } : {}) } } : {}), promises: row.waitingOn === "review" || row.waitingOn === "decide" || row.state === "ready" ? { proven: row.proofProven, total: row.proofTotal } : null } : {}),
       });

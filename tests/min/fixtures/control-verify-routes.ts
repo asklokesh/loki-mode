@@ -13,7 +13,7 @@
 //   P11 drop the gh limiter: V11 red. P12 checkoutOf compares the folder name, not the origin: S4 red. P13 branch rule back to the old regexp: S5 red.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const ROOT = process.argv[2]!, T = realpathSync(process.argv[3]!);
 process.env.LOKI_WORKSPACE_FILE = join(T, "workspace.json");
@@ -162,7 +162,8 @@ await leg("V5c a stopped Docker keeps the selection and one explicit recheck rec
   let tip = base;
   const t = mk(async args => ({ code: 0, stdout: args[5]!.includes("/pulls/") ? JSON.stringify(pull) : tip, stderr: "" }));
   const path = `/v1/verify-pr/preview?repo=${repo}&pr=7`, pinned = `${path}&head=${head}&base=${base}&preflight=1`;
-  const docker = join(T, "docker"), calls = join(T, "docker.calls"), ready = join(T, "docker.ready");
+  const scratch = mkdtempSync(join(T, "preflight-"));
+  const docker = join(scratch, "docker"), calls = join(scratch, "docker.calls"), ready = join(scratch, "docker.ready");
   writeFileSync(docker, `#!/bin/sh
 printf '%s\n' "$*" >> "${calls}"
 [ "$*" = 'info --format {{.ServerVersion}}' ] && [ -f "${ready}" ] || exit 1
@@ -181,6 +182,47 @@ echo 27.1.0
     writeFileSync(ready, "");
     const retry = await call(t, pinned);
     eq([retry.json.head, retry.json.base, retry.json.preflight?.ready], [head, base, true], "manual retry");
+    const id = retry.json.handoff;
+    ok(/^[a-f0-9]{32}$/.test(id), "selection offered after recovery");
+    const oldFetch = globalThis.fetch;
+    const env = { LOKI_CONTROL_HUB_URL: "http://127.0.0.1:12345", LOKI_CONTROL_TOKEN: "owner" };
+    const args = [repo + "#7", "--json", "--expect-head", head, "--expect-base", base, "--from-hub=" + id];
+    let reads = 0, checks = 0, stdout = "";
+    globalThis.fetch = (async (u: string, init: RequestInit) => {
+      reads++;
+      eq(init.redirect, "error", "never follow redirects");
+      const headers = new Headers(init.headers);
+      eq(headers.get("authorization"), "Bearer owner", "local token");
+      headers.set("host", "127.0.0.1");
+      return t.app.fetch(new Request(u, { headers }), { requestIP: () => ({ address: "127.0.0.1" }) });
+    }) as typeof fetch;
+    const invoke = (e: typeof env & Record<string, string>, argv = args) => vp.runVerifyPr(argv, { env: e,
+      out: (text: string) => { stdout += text; }, err: () => {}, pinnedCurrent: () => { checks++; return { ...pull, target: "c".repeat(40) }; },
+      prMeta: () => { throw new Error("stale selection reached checkout metadata"); } });
+    try {
+      eq(await invoke({ ...env, LOKI_CONTROL_URL: "https://remote.invalid" }), 2, "remote URL refused");
+      eq(await invoke({ ...env, LOKI_E10_STAGE: "implement" }), 2, "agent refused");
+      eq([reads, checks], [0, 0], "no remote calls or work");
+      rmSync(ready);
+      eq(await invoke(env), 2, "stopped Docker after handoff");
+      eq([reads, checks], [1, 0], "no work during setup");
+      writeFileSync(ready, "");
+      eq(await invoke(env), 2, "verifier refuses moved target after claim");
+      eq([reads, checks, JSON.parse(stdout).decision.outcome], [2, 1, "stale"], "fresh pinned verifier");
+      eq(await invoke(env), 2, "one-use reference refused on replay");
+      eq([reads, checks], [3, 1], "no second check");
+      stdout = "";
+      eq(await invoke(env, args.slice(0, -1)), 2, "manual fallback keeps the same pins");
+      eq([reads, checks], [3, 2], "manual fallback skips only the Hub");
+      const again = (await call(t, pinned)).json.handoff;
+      const fresh = [...args.slice(0, -1), "--from-hub=" + again];
+      let fetched = false;
+      const code = await vp.runVerifyPr(fresh, { env, out: () => {}, err: () => {},
+        pinnedCurrent: () => ({ ...pull, target: base }),
+        prMeta: () => ({ headSha: head, baseSha: base, targetSha: base, cloneUrl: "fixture", issueRefs: [] }),
+        checkout: () => { fetched = true; throw new Error("fixture checkout stopped"); } });
+      eq([code, fetched], [2, true], "matching pins reach the existing verifier's checkout seam");
+    } finally { globalThis.fetch = oldFetch; }
     tip = "c".repeat(40);
     eq((await call(t, pinned)).status, 409, "changed target requires a fresh preview");
     tip = base;
@@ -189,7 +231,7 @@ echo 27.1.0
     pull.head = head;
     process.env.DOCKER_HOST = "tcp://example.invalid:2375";
     eq((await call(t, pinned)).json.preflight?.docker_daemon, "unsupported_context", "no remote probe");
-    eq(readFileSync(calls, "utf8").trim().split("\n"), Array(2).fill("info --format {{.ServerVersion}}"), "only two local read probes");
+    eq(readFileSync(calls, "utf8").trim().split("\n"), Array(6).fill("info --format {{.ServerVersion}}"), "setup, recheck and successful claims only");
   } finally {
     for (const name of ["LOKI_VPR_DOCKER", "DOCKER_HOST", "DOCKER_CONTEXT"]) {
       if (saved[name] === undefined) delete process.env[name];

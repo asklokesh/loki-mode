@@ -21,6 +21,35 @@ import { sameOrigin } from "./session_control.ts";
 import { readRunnerBaseId, runnerName } from "../../../../../loki-ts/src/e10ext/runner_report.ts";
 import { kidOf } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 
+/** Regional enrollment belongs to the authenticated worker token. Runner
+ * reports and their display names or pools cannot grant placement. */
+export interface WorkerRegion { region: string; workers: string[]; repos: string[] }
+export function placement(value: unknown): WorkerRegion[] | null {
+  if (!Array.isArray(value) || value.length > 32) return null;
+  const workers = new Set<string>(), repos = new Set<string>(), regions = new Set<string>();
+  for (const p of value) {
+    if (!p || typeof p !== "object" || Object.keys(p).length !== 3 || typeof p.region !== "string" ||
+        !/^[a-z0-9][a-z0-9-]{0,39}$/.test(p.region) || regions.has(p.region) ||
+        !Array.isArray(p.workers) || !Array.isArray(p.repos) || !p.repos.length ||
+        p.workers.length > 100 || p.repos.length > 100) return null;
+    regions.add(p.region);
+    for (const id of p.workers) {
+      if (typeof id !== "string" || !/^[a-f0-9]{12}$/.test(id) || workers.has(id)) return null;
+      workers.add(id);
+    }
+    for (const repo of p.repos) {
+      if (typeof repo !== "string" || !/^[a-z0-9][a-z0-9_.-]*\/[a-z0-9_.-]+$/.test(repo) || repos.has(repo)) return null;
+      repos.add(repo);
+    }
+  }
+  return value;
+}
+
+export function liveWorker(sqlite: Database, org: string, id: string, now: Date): boolean {
+  return !!sqlite.query(`select 1 from api_tokens where org_id = ? and id = ? and role = 'worker'
+    and user_id is null and revoked_at is null and (expires_at is null or expires_at > ?)`).get(org, id, now.toISOString());
+}
+
 /** live: heard within 3 report intervals (the CLI and the worker report every 60 s). quiet: heard within a day. gone: older; only gone can be forgotten (forget, and forgetGone by itself). */
 export const LIVE_MS = 3 * 60_000;
 export const GONE_MS = 24 * 60 * 60_000;

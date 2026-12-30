@@ -64,6 +64,9 @@ export function provenanceRoot(dir: string, type: string): string {
 // ---------- the interfaces of the deploy step ----------
 
 export interface DeployRequest {
+  /** Signed pending invocation. An interrupted pipeline may only be observed. */
+  resumePipeline?: true;
+  pipelineRun?: string;
   /** Installation to replace. A guarded provider must compare both values at the write. */
   expectedDeployment?: { commit: string; deploy: string; image_digest?: string; template_sha256?: string };
   /** Admitted template of the installation being checked by owns. */

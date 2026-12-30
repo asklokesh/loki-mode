@@ -239,6 +239,68 @@ await leg("roles: a bad value, an unknown role or a non-object is a 400 and spaw
   eq((await post({ target: "acme/api#1", repo: ROOT, roles: "opus" })).status, 400, "string");
   eq(calls.length, n, "spawn count");
 });
+await leg("signed payment incidents route to their team, group distinct orders and escalate once", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, realpathSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { execFileSync } = await import("node:child_process");
+  const { generateKeyPairSync } = await import("node:crypto");
+  const ten = await import(join(ROOT, "packages/control-plane/src/db/tenancy.ts"));
+  const { shipRecordDir, appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { paymentFinding } = await import(join(ROOT, "loki-ts/src/ship/after_ship.ts"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "payments-"))), repo = "acme/payments", orgId = "acme";
+  execFileSync("git", ["init", "-q", dir]);
+  execFileSync("git", ["-C", dir, "remote", "add", "origin", "https://github.com/acme/payments.git"]);
+  mkdirSync(join(dir, ".loki"));
+  writeFileSync(join(dir, ".loki/policies.json"), JSON.stringify({ scope: { team: "billing" }, production: { targets: [] } }));
+  const hub = createApp({ dbPath: join(dir, "control.db"), repoDir: dir, token: "own", loopbackOnly: true, tenancy: true });
+  const key = process.env.LOKI_RECEIPT_SIGNING_KEY;
+  try {
+    process.env.LOKI_RECEIPT_SIGNING_KEY = String(generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }));
+    ten.createOrg(hub.db, { id: orgId });
+    ten.addProjectRepos(hub.db, { orgId, repos: [repo] });
+    const token = (teamId: string, userId: string) => {
+      ten.createTeam(hub.db, { orgId, id: teamId });
+      ten.addTeamRepos(hub.db, { orgId, teamId, repos: [repo] });
+      ten.createUser(hub.db, { id: userId });
+      ten.setMembership(hub.db, { orgId, userId, role: "member" });
+      ten.addTeamMember(hub.db, { orgId, teamId, userId });
+      return ten.createToken(hub.db, { orgId, userId, name: userId }).token;
+    };
+    const alice = token("billing", "alice"), other = token("search", "bob");
+    const boundary = "a".repeat(64), first = "b".repeat(64), second = "c".repeat(64);
+    const observed_at = new Date(Date.now() - 7200000).toISOString(), root = shipRecordDir(dir);
+    for (const [i, order] of [first, second, first].entries()) {
+      const now = new Date();
+      appendShip(root, { id: newShipId(now), kind: "journey", at: now.toISOString(), environment: "staging",
+        target: "orders", commit: "d".repeat(40), by: null, data: { act: "reported", generation: i + 1,
+          observed_at, sha256: String(i + 1).repeat(64), boundary_sha256: boundary, payment_failure: paymentFinding(boundary, "billing", [order]) } });
+    }
+    const read = (who: string, action = "", id = "") => hub.app.fetch(new Request("http://127.0.0.1/v1/ship/incidents" + (action ? "/" + action : "?repo=" + repo),
+      { headers: { host: "127.0.0.1", authorization: "Bearer " + who, "content-type": "application/json" },
+        ...(action ? { method: "POST", body: JSON.stringify({ repo, id }) } : {}) }), { requestIP: () => ({ address: "127.0.0.1" }) });
+    const response = await read(alice);
+    eq(response.status, 200, "team view");
+    const { incidents } = await response.json(), [incident] = incidents;
+    eq([incidents.length, incident.team, incident.orders.length, incident.overdue], [1, "billing", 2, true], "one overdue incident");
+    ok0(!JSON.stringify(incidents).includes(first) && !JSON.stringify(incidents).includes(second), "no raw orders");
+    eq((await read(other, "ack", incident.id)).status, 403, "other team");
+    const act = async (action: string) => (await (await read(alice, action, incident.id)).json()).changed;
+    eq([await act("escalate"), await act("escalate"), await act("ack"), await act("ack")], [true, false, true, false], "once per action");
+    eq((await (await read(alice)).json()).incidents[0].overdue, false, "acknowledged");
+    const next = "e".repeat(64), now = new Date();
+    appendShip(root, { id: newShipId(now), kind: "journey", at: now.toISOString(), environment: "staging",
+      target: "orders", commit: "d".repeat(40), by: null, data: { act: "reported", generation: 1,
+        observed_at: now.toISOString(), sha256: "f".repeat(64), boundary_sha256: next, payment_failure: paymentFinding(next, "billing", [first]) } });
+    const fresh = (await (await read(alice)).json()).incidents;
+    eq([fresh.length, fresh[1].acknowledged_at, fresh[1].overdue], [2, null, false], "new installation has its own deadline");
+    eq((await read(alice, "escalate", fresh[1].id)).status, 409, "early escalation refused");
+    ok0(fresh[1].orders[0] !== incident.orders[0] && fresh[1].orders[0] !== incident.orders[1], "no cross-installation correlation");
+  } finally {
+    hub.close();
+    if (key === undefined) delete process.env.LOKI_RECEIPT_SIGNING_KEY;
+    else process.env.LOKI_RECEIPT_SIGNING_KEY = key;
+  }
+});
 await leg("workspace review previews cancellation dependencies without queuing work and invalidates changed revisions", async () => {
   const { mkdtempSync, realpathSync, mkdirSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -2015,6 +2077,14 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
     const needs = (a: unknown, open = "", told: unknown = null): string => { const loc = (globalThis as unknown as { location: { hash: string } }).location; loc.hash = open ? `#needs?open=${encodeURIComponent(open)}` : ""; try { return draw(ne.NeedsView, { a, error: null, loading: false, onRetry: noop, onDone: noop, told }); } finally { loc.hash = ""; } };
     const panel = (h: string): string => h.slice(h.indexOf('class="lk-panel'));
     const answer = (changes: unknown[]) => ({ changes, items: [], total: changes.length, next_cursor: null, can: { answer: true }, others: 0 });
+    await leg("merge queue reviews show the owner, rule and host link without an override", () => {
+      const id = "merge-queue:one", card = { ...need(id, null), run: null, group: "review", kind: "hold",
+        owner: "alice", why: "Branch rules require review. Request the required review on GitHub.",
+        pr_url: "https://github.com/acme/api/pull/7", actions: [] };
+      const h = panel(needs({ ...answer([]), queue: [card] }, id)), t = plain(h);
+      ok(t.includes("alice") && t.includes(card.why) && h.includes('href="https://github.com/acme/api/pull/7"') &&
+        !/Pass anyway|Approve|Merge it/.test(t), "missing review guidance or override");
+    });
     await leg("frame D15: Ready to review is one group of what waits on a person; a change says its tier, why, where to look first, what was not looked at, the record of its kind and a way to say Loki read it wrong, and keeps the buttons of its need; a routine one says so; nothing offers approve or merge", () => {
       const low = need("b", risk({ tier: "low", reading: "routine", not_checked: [], wrong_call: act("wrong_call", { instead: "A person says whether Loki read this change wrongly." }) })), a = answer([need("a", risk()), low]);
       const list = plain(needs(a)), h = panel(needs(a, "a")), t = plain(h);

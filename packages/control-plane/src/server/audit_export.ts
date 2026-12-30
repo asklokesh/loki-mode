@@ -2,6 +2,7 @@
 // through the Hub; and policy decisions. New file: audit.ts writes the rows and routes/audit.ts pages them; the export route, `loki audit export` and the
 // stream to a sink (audit_stream.ts) all send these same records.
 import { createHash } from "node:crypto";
+import { getRetention } from "../db/prune.ts";
 import { readCell } from "../db/unreadable.ts";
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import type { Database } from "bun:sqlite";
@@ -50,6 +51,46 @@ const decided = (at: string): Reader => reader(`${RUN_ID} || '/' || seq id, ts, 
     const d = readCell(r.data, true) as Record<string, unknown>, said = (v: unknown): string | null => (typeof v === "string" ? v : null);
     return { type: "policy", ts: r.ts, org: r.org, id: r.id, actor: r.actor, action: said(d.action) ?? "policy.decided", target: said(d.subject) ?? said(d.change_id), result: said(d.decision), detail: said(d.reason), repo: r.repo };
   });
+/** Worker observations, not an inventory of all traffic. Never export the
+ * original URL, headers, request body, actor claims or decision explanation. */
+function destination(value: unknown): string | null {
+  if (typeof value !== "string" || value.length > 4096 || /[\s\x00-\x1f\x7f\\]/.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.hostname.length > 253 ||
+        !/^[a-z0-9.\-]+$/.test(url.hostname)) return null;
+    return url.origin;
+  } catch { return null; }
+}
+
+const network = (at: string): Reader => reader(`${RUN_ID} || '/' || seq id, ts, org_id org, data`,
+  "(select e.source_id, e.run_id, e.seq, e.ts, e.received_at, e.data, r.org_id from events e join runs r on r.source_id = e.source_id and r.run_id = e.run_id where e.type = 'network.decided') observed where 1 = 1",
+  at, `${RUN_ID} || '/' || ${numbered("seq")}`, (r) => {
+    let data: Record<string, unknown> | null = null;
+    try { data = readCell(r.data, true) as Record<string, unknown> | null; } catch { /* no raw fields */ }
+    const result = data?.decision === "allow" ? "allowed" : data?.decision === "deny" ? "blocked" : "unknown";
+    return { type: "network", action: "network.decided", id: r.id, ts: r.ts, org: r.org,
+      target: destination(data?.destination), result };
+  });
+
+export function* outboundLines(sqlite: Database, org: string, since?: string): Generator<string> {
+  if (!sqlite.query("select 1 from orgs where id = ?").get(org)) throw new Error("Unknown organisation.");
+  const retention = getRetention(sqlite, org);
+  yield JSON.stringify({ type: "coverage", org, since: since ?? null, retention_days: { runs: retention.runs, events: retention.events },
+    scope: "Recorded network.decided events joined to retained runs only.",
+    blind_spots: ["Unreported requests, missing runs and expired logs are invisible.", "A decision does not prove a connection or enforcement.",
+      "Only HTTP and HTTPS origins are shown. Unknown or unsupported destinations have a null target.",
+      "External sink retention and cluster network enforcement are unknown."] }) + "\n";
+  const read = network("ts");
+  let after: Mark = [since ?? "", ""];
+  for (;;) {
+    const page = read(sqlite, { org, after, limit: PAGE });
+    for (const item of page) yield JSON.stringify(item.record) + "\n";
+    if (page.length < PAGE) break;
+    after = page.at(-1)!.mark;
+  }
+}
+
 export const SOURCES: readonly Source[] = [
   { name: "run.start", happened: reader(RUN, "runs where 1 = 1", "started_at", RUN_ID, runStart), arrived: reader(RUN, runsWith("run.started"), "received_at", RUN_ID, runStart) },
   { name: "run.end", happened: reader(RUN, "runs where 1 = 1", "ended_at", RUN_ID, runEnd), arrived: reader(RUN, runsWith("run.completed"), "received_at", RUN_ID, runEnd) },
@@ -57,6 +98,7 @@ export const SOURCES: readonly Source[] = [
   // what the command line removed; a run removed through the Hub is an action already
   { name: "removal", ...same(reader("id, ts, org_id org, actor, action, detail", "audit where action not like 'fixture.cleanup%' and action != 'run.remove'", "ts", numbered("id"), (r) => ({ type: "action", ts: r.ts, org: r.org, id: `removal/${r.id}`, actor: r.actor, action: r.action, result: "ok", detail: r.detail }))) },
   { name: "policy", happened: decided("ts"), arrived: decided("received_at") },
+  { name: "network", happened: network("ts"), arrived: network("received_at") },
 ];
 
 const csvCell = (v: string | number | null): string => {

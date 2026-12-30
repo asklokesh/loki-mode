@@ -4,7 +4,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { audit } from "./prune.ts";
+import { audit, dropRunEvents } from "./prune.ts";
 
 export const FIXTURE_REPO = "acme/widget";
 const DONE = "fixture.cleanup.v2.done"; // v2 (R2, A3b/A3f): also origin_repo-null test rows, runs in HOME or a non-repo dir, and FAILED runs with no run dir
@@ -47,7 +47,7 @@ export function cleanupLeakedFixtures(sqlite: Database, rootsOverride?: string[]
     for (const k of doomed) {
       const ev = (sqlite.query("select count(*) n from events where source_id = ? and run_id = ?").get(k.source_id, k.run_id) as { n: number }).n;
       audit(sqlite, "fixture.cleanup", "service:loki-hub", { source_id: k.source_id, run_id: k.run_id, origin_repo: k.origin_repo, events: ev });
-      sqlite.query("delete from events where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
+      dropRunEvents(sqlite, k.source_id, k.run_id);
       sqlite.query("delete from runs where source_id = ? and run_id = ?").run(k.source_id, k.run_id);
       touched.add(k.source_id);
       removed++;

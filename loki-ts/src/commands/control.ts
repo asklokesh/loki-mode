@@ -14,7 +14,7 @@ import { backfill } from "../../../packages/control-plane/src/shipper/backfill.t
 import { isPgUrl, openDb, openReadOnly, postgresRefusal, storeLabel, storeRefusal } from "../../../packages/control-plane/src/db/migrate.ts";
 import { recordAction } from "../../../packages/control-plane/src/server/audit.ts";
 import { listSinks, putSink, removeSink } from "../../../packages/control-plane/src/server/audit_stream.ts";
-import { exportLines, isFormat } from "../../../packages/control-plane/src/server/audit_export.ts";
+import { exportLines, isFormat, outboundLines } from "../../../packages/control-plane/src/server/audit_export.ts";
 import { copyStore } from "../../../packages/control-plane/src/db/pg.ts";
 import { parseBefore, pruneRuns, type PruneFilter } from "../../../packages/control-plane/src/db/prune.ts";
 import { ensureOwnerTenant, runTenancyCommand, tenancyOn, TENANCY_USAGE } from "../../../packages/control-plane/src/db/tenancy.ts";
@@ -98,6 +98,7 @@ Commands:
                                  Saved ways of doing a piece of work
   tools list | add <name> <address> [--key-ref NAME] | rule <name> <tool> allow|refuse | test <name> | call <name> <tool> --args JSON | calls [--run ID] | remove <name>
                                  The company's tools that runs may call
+  signals feedback FILE.json        Propose a follow-up for a consented payment incident report
   signals send <file.json|file.csv> | list | accept ID --repo R --yes | reject ID | withdraw ID
   signals sources | source-add KIND NAME --secret ENV [--repo R --label L] | source-test ID | source-remove ID
                                  Signals from other systems and the proposals made from them
@@ -1971,10 +1972,12 @@ function auditStream(args: string[], env: NodeJS.ProcessEnv): number {
 
 /** `loki control audit export` (#850): from the Hub at LOKI_CONTROL_URL when one is named, else from this machine's store, which is only read. */
 export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (s: string) => void = (s) => void process.stdout.write(s)): Promise<number> {
-  const usage = "Usage: loki audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]\n", err = (m: string): number => { process.stderr.write(`loki audit export: ${m}\n`); return 2; };
+  const usage = "Usage: loki audit export [--since ISO_DATE] [--format jsonl|csv] [--org ID] [--db STORE]\n       loki audit export --outbound --org ID --db FILE [--since ISO_DATE]\n", err = (m: string): number => { process.stderr.write(`loki audit export: ${m}\n`); return 2; };
   if (args[0] === "stream") return auditStream(args.slice(1), env);
   if (args[0] !== "export") { process.stderr.write(`${usage}       loki audit stream add|list|remove\n`); return 2; }
-  const rest = args.slice(1), known = ["--since", "--format", "--org", "--db"];
+  if (args.length === 2 && (args[1] === "--help" || args[1] === "-h")) { out(usage); return 0; }
+  const outbound = args[1] === "--outbound";
+  const rest = args.slice(outbound ? 2 : 1), known = ["--since", "--format", "--org", "--db"];
   for (let i = 0; i < rest.length; i += 2) {
     if (!known.includes(rest[i]!)) return err(`unknown argument '${rest[i]}'\n${usage}`.trimEnd());
     if (missingValue(rest, rest[i]!)) return err(`${rest[i]} needs a value`);
@@ -1982,6 +1985,8 @@ export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (
   const raw = flag(rest, "--since"), since = raw === undefined ? undefined : parseBefore(raw) ?? null, format = flag(rest, "--format") ?? "jsonl", org = flag(rest, "--org");
   if (since === null) return err(`--since '${raw}' is not a valid ISO 8601 date (use YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ)`);
   if (!isFormat(format)) return err("--format must be jsonl or csv");
+  if (outbound && (!org || !flag(rest, "--db") || format !== "jsonl" || isPgUrl(flag(rest, "--db")!)))
+    return err("outbound reporting needs --org and a local SQLite --db file in JSONL format");
   if (env.LOKI_CONTROL_URL && flag(rest, "--db") === undefined) {
     const url = baseUrl(env), q = new URLSearchParams({ format, ...(since ? { since } : {}), ...(org ? { org } : {}) });
     try {
@@ -1997,9 +2002,9 @@ export async function auditExport(args: string[], env: NodeJS.ProcessEnv, out: (
   if (!isPgUrl(store) && !existsSync(store)) { process.stderr.write(`loki audit export: no Hub store at ${store}; nothing was exported\n`); return 1; }
   let sqlite: ReturnType<typeof openReadOnly> | undefined;
   try {
-    if (!isPgUrl(store)) openDb(store).sqlite.close(); // an older file is brought up to this version first, as starting the Hub would
+    if (!outbound && !isPgUrl(store)) openDb(store).sqlite.close(); // an older file is brought up to this version first, as starting the Hub would
     sqlite = openReadOnly(store);
-    for (const line of exportLines(sqlite, { org, since }, format)) out(line);
+    for (const line of outbound ? outboundLines(sqlite, org!, since) : exportLines(sqlite, { org, since }, format)) out(line);
     return 0;
   } catch (e) { process.stderr.write(`loki audit export: ${(e as Error).message.split("\n")[0]}\n`); return 1; } finally { sqlite?.close(); }
 }

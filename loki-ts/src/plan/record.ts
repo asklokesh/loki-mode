@@ -57,6 +57,8 @@ export interface ProgramPart { id: string; title: string; slice: string; depends
   inputs?: OrderInput[]; hands_over?: string[];
   /** #967: the checks its receipt recorded as passed, each with the folder it ran in, and the tree they were last run on together with everything before it. */
   commands?: import("./integrate.ts").OrderCommand[]; checked_on?: string | null;
+  /** A workspace command is reusable only with the same declared inputs and their current revisions. */
+  checked_inputs?: string | null;
   /** #968: the context pack its last attempt started with: sha256 of the pack file beside the record. */
   pack?: { sha256: string; file: string } | null;
   /** What each attempt cost, in order; null: not measured. `usd` above is the sum, or null when one attempt was not measured. */
@@ -309,17 +311,60 @@ export function finishPart(repoDir: string, p: Program, id: string, r: PartResul
   x.state = r.verdict === "VERIFIED" && partLanded(repoDir, r.head_sha, target) ? "done" : "held";
   writeProgram(p.path, p.rec);
 }
+/** Keep the scope local to the order and its upstream services. A missing revision disables
+ * reuse. This key never substitutes for re-proving goal lines or running the workspace check. */
+export function checkInputs(rec: ProgramRecord, order: ProgramPart, revision: (name: string) => string): string | null {
+  if (!rec.workspace) return null;
+  const orders = new Set([order]), names = new Set<string>(), inputs: unknown[] = [];
+  for (const x of orders) {
+    const name = x.repo ?? ".";
+    names.add(name);
+    const lines = (x.lines ?? []).map(id => rec.acceptance.find(l => l.id === id));
+    if (lines.some(l => !l)) return null;
+    for (const line of lines) for (const need of line?.needs ?? []) names.add(need);
+    inputs.push([x.id, name, x.depends_on, x.inputs, x.commands, x.result, lines.map(l => [l?.id, l?.text, l?.needs])]);
+    for (const id of [...x.depends_on, ...(x.inputs ?? []).map(i => i.from)]) {
+      const dep = findPart(rec, id);
+      if (!dep || dep.state !== "done") return null;
+      orders.add(dep);
+    }
+  }
+  for (const name of names) {
+    const rev = revision(name);
+    if (!rev) return null;
+    const calls = (rec.calls ?? []).filter(c => c.from === (contractOf(name) ?? name));
+    for (const c of calls) if (c.to) names.add(c.to);
+    inputs.push([name, rev, calls]);
+  }
+  return sha256(JSON.stringify([rec.spec_sha256, rec.workspace.revision, rec.examples?.approved_sha256, inputs]));
+}
 /** Resume (a new process on this checkout): a done part whose commit is no longer in target is lost (a history rewrite), never counted VERIFIED, and
  *  the lines it proved are open again; a started part is in flight (resume its run_id in its worktree); held, lost and planned parts are for the planner. */
 export function recoverProgram(repoDir: string, p: Program, target: string, where?: (x: ProgramPart) => { repoDir: string; target: string }): { done: string[]; inFlight: { id: string; run_id: string | null; worktree: string | null }[]; toPlan: string[]; lost: string[] } {
   const res = { done: [] as string[], inFlight: [] as { id: string; run_id: string | null; worktree: string | null }[], toPlan: [] as string[], lost: [] as string[] };
   const latest = new Set<ProgramPart>(p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => findPart(p.rec, x.id)!));
+  const lose = (x: ProgramPart, reason: string) => {
+    x.state = "lost"; x.note = reason; res.lost.push(x.id);
+    x.checked_on = null; x.checked_inputs = null;
+    for (const l of p.rec.acceptance) if (l.state === "proven" && l.proven_by?.part === x.id)
+      Object.assign(l, { state: "open", proven_by: null, proven_on: null, proven_across: null });
+  };
   for (const x of latest) {
     const at = where ? where(x) : { repoDir, target }; // fleet lane 10: a part of another repository is measured against that repository's program branch
     if (x.state === "done" && !(x.result?.verdict === "VERIFIED" && partLanded(at.repoDir, x.result.head_sha, at.target))) {
-      x.state = "lost"; x.note = `its commit ${x.result?.head_sha ?? "(none recorded)"} is not in ${at.target}`; res.lost.push(x.id);
-      for (const l of p.rec.acceptance) if (l.state === "proven" && l.proven_by?.part === x.id) { l.state = "open"; l.proven_by = null; }
+      lose(x, `its commit ${x.result?.head_sha ?? "(none recorded)"} is not in ${at.target}`);
     }
+  }
+  // A history rewrite takes away the basis for a downstream result even when its own commit survived.
+  if (p.rec.workspace) {
+    const blocked = new Set([...latest].filter(x => x.state === "lost").map(x => x.id));
+    for (const id of blocked) for (const x of latest) {
+      if (x.state !== "done" || !(x.depends_on.includes(id) || x.inputs?.some(i => i.from === id))) continue;
+      lose(x, `dependency ${id} was lost`); blocked.add(x.id);
+    }
+    if (res.lost.length) delete p.rec.workspace_result;
+  }
+  for (const x of latest) {
     if (x.state === "done") res.done.push(x.id);
     else if (x.state === "started") res.inFlight.push({ id: x.id, run_id: x.run_id, worktree: x.worktree });
     else res.toPlan.push(x.id);

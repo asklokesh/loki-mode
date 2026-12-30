@@ -291,13 +291,46 @@ export async function judgeFault(o: { judgeDir: string; repoDir: string; order: 
 
 // ---------- the closing check ----------
 export interface CloseDeps { reprove: (repoDir: string, runDir: string) => Promise<ProofRerun | null>; runCheck: RunCheck; install: (tree: string) => Promise<void> }
+/** Run stale order checks before workspace integration. Keep every failure for the closing receipt. */
+export async function checkOrders(rec: R.ProgramRecord, treeOf: (x: R.ProgramPart) => string,
+  d: Pick<CloseDeps, "install" | "runCheck">, inputs?: (x: R.ProgramPart) => string | null) {
+  const failed = new Map<R.ProgramPart, string>();
+  // #967: every landed order's own commands, each in the folder it was recorded in, on the final tree. An order last checked on this very tree is not run again.
+  const commands: { order: string; cmd: string; cwd: string; exit: number }[] = [];
+  const ran = new Map<string, CommandRun>(), installed = new Set<string>();
+  for (const x of rec.waves.flatMap((w) => Object.values(w.parts))) {
+    if (x.closing || x.state !== "done" || !x.commands?.length) continue;
+    const td = treeOf(x), keyInputs = inputs?.(x);
+    let at = "";
+    try { at = safeGit(td, ["rev-parse", "HEAD^{tree}"]).trim(); } catch { /* cannot reuse */ }
+    if (at && x.checked_on === at && (!rec.workspace || (keyInputs && keyInputs === x.checked_inputs))) continue;
+    if (!installed.has(td)) { installed.add(td); await d.install(td); }
+    let red: CommandRun | null = null;
+    for (const c of x.commands) {
+      const key = JSON.stringify([td, c.cwd, c.argv ?? c.cmd, c.refused]), r = ran.get(key) ?? await runCommand(td, c, d.runCheck);
+      ran.set(key, r);
+      commands.push({ order: x.id, cmd: c.cmd, cwd: c.cwd, ...(c.argv ? { argv: c.argv } : {}), exit: r.silent && !r.exitCode ? 1 : r.exitCode });
+      if ((r.silent || r.exitCode !== 0) && !red) red = r;
+    }
+    if (!red) {
+      x.checked_on = at || null;
+      if (rec.workspace) x.checked_inputs = keyInputs ?? null;
+      continue;
+    }
+    x.checked_on = null;
+    x.checked_inputs = null;
+    const why = `${redLine(red)} on the final tree`;
+    failed.set(x, why);
+  }
+  return { commands, failed };
+}
 const relPath = (repoDir: string, p: string): string => { const r = relative(repoDir, p); return r.startsWith("..") ? p : r; };
 /** B5, the closing check: on the one final tree (the integration worktree at the program tip, the target base already merged in), Loki re-runs the kept
  *  proof script of every part that proved a goal line (engine10/proof_rerun.ts rerunProof) and reads that line's item. A line stays proven only when its item
  *  has a passing check and no failing one there, and is then bound to that tree; any other line reopens. No session runs. The result is written beside the
  *  record (<record>.close-<n>.json) and is the closing part's receipt; it reads VERIFIED only when every goal line that is not dropped is green. */
 export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Program, n: number, d: CloseDeps,
-  multi?: { treeOf: (x: R.ProgramPart) => string; nameOf: (x: R.ProgramPart) => string; trees: Record<string, string> }, wsRun?: CommandRun | null): Promise<R.RecordWave> {
+  multi?: { treeOf: (x: R.ProgramPart) => string; nameOf: (x: R.ProgramPart) => string; trees: Record<string, string> }, wsRun?: CommandRun | null, checked?: Awaited<ReturnType<typeof checkOrders>>): Promise<R.RecordWave> {
   // Fleet lane 10: with several repositories each line is re-proved on the final tree of the repository its proving part changed; a line that needs
   // several repositories (needs) only in a workspace that holds each of their final trees side by side, under its checkout folder name, with the proving
   // part's repository as the working folder. A repository the line needs that has no final tree here leaves it open: proven in one is not proven.
@@ -336,23 +369,8 @@ export async function closeOnFinal(repoDir: string, treeDir: string, p: R.Progra
   }
   for (const m of made) { try { safeGit(m.from, ["worktree", "remove", "--force", m.wt]); } catch { /* removed with its folder below */ } }
   for (const r of spans) rmSync(r, { recursive: true, force: true });
-  // #967: every landed order's own commands, each in the folder it was recorded in, on the final tree. An order last checked on this very tree is not run again.
-  const commands: { order: string; cmd: string; cwd: string; exit: number }[] = [];
-  const ran = new Map<string, CommandRun>(), installed = new Set<string>();
-  for (const x of p.rec.waves.flatMap((w) => Object.values(w.parts))) {
-    if (x.closing || x.state !== "done" || !x.commands?.length) continue;
-    const td = multi ? multi.treeOf(x) : treeDir, at = sha(td, "HEAD^{tree}");
-    if (at && x.checked_on === at) continue;
-    if (!installed.has(td)) { installed.add(td); await d.install(td); }
-    let red: CommandRun | null = null;
-    for (const c of x.commands) {
-      const key = JSON.stringify([td, c.cwd, c.argv ?? c.cmd, c.refused]), r = ran.get(key) ?? await runCommand(td, c, d.runCheck);
-      ran.set(key, r);
-      commands.push({ order: x.id, cmd: c.cmd, cwd: c.cwd, ...(c.argv ? { argv: c.argv } : {}), exit: r.silent && !r.exitCode ? 1 : r.exitCode });
-      if ((r.silent || r.exitCode !== 0) && !red) red = r;
-    }
-    if (!red) { x.checked_on = at || null; continue; }
-    const why = `${redLine(red)} on the final tree`;
+  const { commands, failed } = checked ?? await checkOrders(p.rec, x => multi ? multi.treeOf(x) : treeDir, d);
+  for (const [x, why] of failed) {
     x.note = why;
     for (const l of p.rec.acceptance) if (l.state === "proven" && l.proven_by?.part === x.id) Object.assign(l, { state: "open", proven_by: null, proven_on: null, ...(multi ? { proven_across: null } : {}) });
     for (const row of rows) if (row["part"] === x.id) Object.assign(row, { green: false, why });

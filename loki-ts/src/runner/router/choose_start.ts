@@ -3,7 +3,7 @@
 import { catalogModelIds, catalogTierRank, roleModel } from "../../util/claude_model.ts";
 import { hubHeaders, namedHub } from "../../util/credential_env.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../../util/engine_origin.ts";
-import type { Choice } from "../../measures/choose.ts";
+import { chooseBuilder, type Choice } from "../../measures/choose.ts";
 import { cachedRepoMap, repoCacheDir, repoKey } from "../../engine10/cache.ts";
 import { buildRepoMap } from "../../engine10/repomap.ts";
 import { safeGit } from "../../util/safe_git.ts";
@@ -98,6 +98,17 @@ export async function chooseAtStart(o: { env: Env; provider: string; repoDir: st
   // the Hub's word is checked here: only a model this run offered, and never one that checks its work
   if (!body.runnable.some((m) => sameModel(m, choice.model))) return stay("the Hub named a model this run may not use, so the usual model is used");
   if (Object.values(policy.checker).some((c) => c.model !== "" && sameModel(c.model, choice.model))) return stay("the Hub named a model that checks this run, so the usual model is used");
+  // An explicitly supplied local comparison is an additional gate, not a
+  // substitute for Hub policy. Never send the report to the Hub.
+  const raw = env.LOKI_MODEL_COHORT;
+  if (raw !== undefined) {
+    let report: unknown;
+    try { report = raw.length <= 512_000 ? JSON.parse(raw) : null; } catch { report = null; }
+    const compared = chooseBuilder({ on: true, pinned, usual, runnable: body.runnable, never: [], repoRows: [], orgRows: [],
+      kind: o.task ? predictedKind(o.task, o.repoDir) : null, cohort: { report, repo, now: Date.now() } });
+    if (!compared.chosen || !sameModel(compared.model, choice.model)) return stay(compared.chosen ? "the Hub suggestion differs from the reviewed peer" : compared.because);
+    choice = compared;
+  }
   // the chosen model first and the usual one next, so the path for a model that stalls or stops answering falls back to it and writes that down
   const build = [choice.model, usual, ...policy.build.slice(1).filter((m) => !sameModel(m, choice.model) && !sameModel(m, usual))];
   const next: ModelPolicy = { ...policy, build, chosen: choice };

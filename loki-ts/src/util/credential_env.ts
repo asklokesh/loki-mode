@@ -345,7 +345,7 @@ export function keptToken(file: string): string {
 }
 const hubAt = (u: unknown): string => String(u ?? "").trim().replace(/\/+$/, ""), LOOPBACK_HUB = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):(\d+)$/i;
 /** The addresses of the Hubs this person started on this machine: the one that started this run, and the running ones recorded under ~/.loki/control. */
-const ownHubs = (env: NodeJS.ProcessEnv): string[] => [hubAt(env["LOKI_CONTROL_HUB_URL"]), ...["instance.json", "instance.throwaway.json"].map((n) => {
+export const ownHubs = (env: NodeJS.ProcessEnv): string[] => [hubAt(env["LOKI_CONTROL_HUB_URL"]), ...["instance.json", "instance.throwaway.json"].map((n) => {
   try { const r = JSON.parse(readFileSync(join(dirname(hubTokenFile(env)), n), "utf8")) as { pid?: unknown; url?: unknown }; return Number.isInteger(r.pid) && process.kill(r.pid as number, 0) ? hubAt(r.url) : ""; } catch { return ""; }
 })].filter((u) => LOOPBACK_HUB.test(u));
 /** Where a call to `url` goes: the recorded address when `url` is this person's own Hub under another loopback name, else `url` itself. localhost can also

@@ -134,7 +134,7 @@ function compareCases(c: CustomerCoverage, seen: Observation[]) {
 }
 
 const REPORT = "loki.journey-report/1";
-export interface ReportPin { boundary_sha256: string; generation: number; observed_at: string; sha256: string }
+export interface ReportPin { payment_observed_through?: string; boundary_sha256: string; generation: number; observed_at: string; sha256: string }
 type ReportSite = LiveSite & { provider_id?: string; deploy: string; commit: string; not_before: string };
 export function journeyRequest(repoDir: string, site: ReportSite, max_age_s: number, env: NodeJS.ProcessEnv) {
   const record = shipRecordDir(repoDir, env), journal = readShipJournal(record);
@@ -199,7 +199,7 @@ export function readJourneyReport(repoDir: string, monitor: JourneyMonitor, env:
 }
 
 export function admitReport<T>(root: string, monitor: Pick<JourneyMonitor, "request" | "current">,
-    pin: ReportPin, record: boolean, result: T): T | null {
+    pin: ReportPin, record: boolean, result: T, payment_failure?: ReturnType<typeof import("./after_ship.ts").paymentFinding>): T | null {
   try {
     const { request } = monitor;
     const check = () => {
@@ -214,7 +214,7 @@ export function admitReport<T>(root: string, monitor: Pick<JourneyMonitor, "requ
       if (record && previous?.data["sha256"] !== pin.sha256) {
         const now = new Date();
         appendShip(root, { id: newShipId(now), kind: "journey", at: now.toISOString(), target: request.target,
-          environment: request.environment, commit: request.commit, by: null, data: { act: "reported", ...pin } });
+          environment: request.environment, commit: request.commit, by: null, data: { act: "reported", ...pin, ...(payment_failure ? { payment_failure } : {}) } });
       }
       return result;
     };

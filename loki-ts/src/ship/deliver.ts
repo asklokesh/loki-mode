@@ -6,10 +6,10 @@ import { lstatSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { AdapterResult } from "../integrations/adapter.ts";
-import { readShipJournal, type ActIds, type Environment, type ReadLine } from "./ledger.ts";
+import { queueJournal, readShipJournal, type QueueRequest, type ActIds, type Environment, type ReadLine } from "./ledger.ts";
 import { STAY_DAYS } from "../measures/kept.ts";
 import { askGrant, type Act, type GrantAnswer } from "../util/grants.ts";
-import { createExclusive, writeAtomic } from "../util/repo_record.ts";
+import { createExclusive, withGate, writeAtomic } from "../util/repo_record.ts";
 
 export const DELIVER_STATES = ["opened", "answering", "up_to_date", "answered", "armed", "waiting_for_merge", "merged", "preview", "staging", "waiting_for_yes", "live", "watching", "stayed", "taken_back", "stopped"] as const;
 export type DeliverStateName = (typeof DELIVER_STATES)[number];
@@ -19,7 +19,7 @@ export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
 /** press: a person's own undo of step n, and the process that does it. Loki finishes it when that process died. */
 export interface DeliverIntent { attempt?: string; key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
-export interface DeliveryRecord { v: 1; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
+export interface DeliveryRecord { v: 1; queue_request?: QueueRequest; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
@@ -28,7 +28,17 @@ export interface LiveLook { signature?: unknown; confirmed_at?: string; deployme
 /** A journey that fails in one place of the live app. ids: the failing journeys this build can be blamed for; none, and `why` says why not. */
 export interface LiveFail { scope?: string; target: string; environment: Environment; build: string; ids: string[]; why: string | null; /** every one of the ids failed on a closed connection, none on a wrong answer */ dropped?: true }
 export interface JourneysAsked { deployments?: WatchedDeployment[]; checks?: string; may: boolean; reasons: string[]; fails?: LiveFail[]; /** when the journeys ran: a kept answer keeps its time, so it stays one look */ looked_at?: string }
+/** Injected by local rehearsals only. No live adapter implements this. */
+interface QueueRehearsal {
+  system: "stand-in";
+  recordDir: string;
+  authorized(r: DeliveryRecord): boolean;
+  submit(request: QueueRequest): Promise<void>;
+  lookup(request: QueueRequest): Promise<(QueueRequest & { branch_tip?: string }) | null>;
+}
+
 export interface DeliverDeps {
+  rehearsalQueue?: QueueRehearsal;
   now(): Date;
   /** The person's leave for a preview deploy of a goal; askGrant when absent. */
   grant?(a: Act): Promise<GrantAnswer>;
@@ -809,6 +819,65 @@ async function rulesStill(r: DeliveryRecord, deps: DeliverDeps, before: string):
   });
 }
 
+/** An intent with an unknown outcome is lookup-only. No missing or stale
+ * host response can authorize another submission or a deployment. */
+async function queueStep(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
+  const host = deps.rehearsalQueue;
+  const wait = "Confirm this queue request and its final branch revision before delivery.";
+  if (!host || host.system !== "stand-in" || !r.head || !/^[a-f0-9]{40}$/.test(r.head) || !deps.state().on || !host.authorized(r) ||
+      !r.done.includes(mayKey(r))) return hold(r, deps, before, wait);
+  const request: QueueRequest = { repo: r.repo, change: r.change, head: r.head, base: r.base, request: randomUUID() };
+  const prior = queueJournal(host.recordDir, request);
+  if (prior && (prior.head !== r.head || prior.base !== r.base || prior.repo !== r.repo || prior.change !== r.change ||
+      (r.queue_request && r.queue_request.request !== prior.request))) return hold(r, deps, before, wait);
+  if (!prior) {
+    if (r.queue_request || r.intent || r.state !== "answered" || !deps.mergeTurn(r)) return hold(r, deps, before, wait);
+    const current = await hostRead(() => deps.look(r));
+    if (!current.ok || current.value.state !== "open" || current.value.head !== r.head || current.value.base !== r.base ||
+        current.value.behind || current.value.open_remarks || current.value.checks !== "green" || current.value.armed ||
+        !host.authorized(r) || !deps.state().on) return hold(r, deps, before, wait);
+    const won = withGate(join(host.recordDir, "queue-request.gate"), () => {
+      if (queueJournal(host.recordDir, request)) return false;
+      queueJournal(host.recordDir, request, true);
+      return true;
+    });
+    if (!won) return hold(r, deps, before, wait);
+    r.queue_request = request;
+    deps.save(r);
+    try { await host.submit(structuredClone(request)); }
+    catch { return hold(r, deps, before, wait); }
+  }
+  const pinned = prior ?? request;
+  r.queue_request = pinned;
+  const observed = await host.lookup(structuredClone(pinned)).catch(() => null);
+  if (!observed || !host.authorized(r) || !deps.state().on ||
+      observed.request !== pinned.request || observed.repo !== r.repo || observed.base !== r.base ||
+      observed.head !== r.head || observed.change !== r.change || typeof observed.entry !== "string" ||
+      !/^[a-zA-Z0-9_-]{1,128}$/.test(observed.entry) || typeof observed.group !== "string" ||
+      !/^[a-f0-9]{40}$/.test(observed.group) || (pinned.entry && (pinned.entry !== observed.entry || pinned.group !== observed.group)))
+    return hold(r, deps, before, wait);
+  if (!pinned.entry) {
+    r.queue_request = { ...pinned, entry: observed.entry, group: observed.group };
+    withGate(join(host.recordDir, "queue-request.gate"), () => queueJournal(host.recordDir, r.queue_request!, true));
+    deps.save(r);
+  }
+  if (!observed.final || !/^[a-f0-9]{40}$/.test(observed.final) || observed.branch_tip !== observed.final ||
+      (pinned.final && pinned.final !== observed.final)) return hold(r, deps, before, wait);
+  const seen = await hostRead(() => deps.look(r));
+  if (!seen.ok || seen.value.state !== "merged" || seen.value.head !== r.head || seen.value.base !== r.base ||
+      seen.value.merge_commit !== observed.final || !host.authorized(r) || !deps.state().on) return hold(r, deps, before, wait);
+  if (!pinned.final) {
+    r.queue_request = { ...r.queue_request, final: observed.final };
+    withGate(join(host.recordDir, "queue-request.gate"), () => queueJournal(host.recordDir, r.queue_request!, true));
+  }
+  if (r.state !== "merged") return merged(r, deps, before, seen.value);
+  if (r.merge_commit !== observed.final) return hold(r, deps, before, wait);
+  const seal = await deps.sealed(observed.final);
+  if (!seal.ok || !seal.value.verified || !host.authorized(r) || !deps.state().on || !r.targets.length)
+    return hold(r, deps, before, wait);
+  return deployTo(r, deps, before, "preview");
+}
+
 async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
   const head = r.head;
   if (r.done.includes(offKey(r))) return move(r, deps, before, "waiting_for_merge", { waits: HOST_DISARMED });
@@ -1166,6 +1235,10 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
   if (ended(r)) return r;
   if (r.intent?.press && deps.state().on) return r; // a person's own undo, finished by undoStep
   const before = stateSay(r);
+  if ((r.queue_request || deps.rehearsalQueue) && ["answered", "armed", "waiting_for_merge", "merged"].includes(r.state)) {
+    if (r.withdraw_status || r.intent) return hold(r, deps, before, "Review the existing delivery intent before proceeding.");
+    return queueStep(r, deps, before);
+  }
   if (r.withdraw_status || (r.intent?.act === "post_answer" && deps.withdrawStatus))
     return withdrawPending(r, deps, before, r.withdraw_reason ?? "The merge status could not be confirmed. A person reviews this change.");
   if (!deps.state().on) return switchedOff(r, deps, before);

@@ -147,6 +147,22 @@ it runs; add `loki control backfill` (from the checkout) as a last step to ship
 anything the run could not send. Do not set `LOKI_CONTROL=0` there: it turns the
 shipping off. The CI runner must reach the Hub's address.
 
+## Keep a repository on approved workers
+
+The owner can send the following body to `POST /v1/queue/settings`. Replace the example IDs with existing repositories and worker service token IDs in the same organization. Never put token values in this list.
+
+```json
+{"org":"acme","regions":[{"region":"east","repos":["acme/orders"],"workers":["east-worker-id"]}]}
+```
+
+Each repository and worker can appear in only one region. Preserve other regions when replacing the list. Finish open work before changing a repository's placement. An empty worker list holds restricted work. Placement depends on your provisioning system assigning each token to the correct physical pool. The Hub does not determine a machine's location.
+
+For lease and completion requests, the client can set `operation_id` to a fresh 16 to 128 character identifier using letters, digits, underscores or hyphens. Use a different ID for each action. Retry with the original ID and identical body after a lost reply. A repeated lease can return HTTP 409 with `lease_ack_lost`. Wait for reconciliation or lease expiry. A second token is never returned by that replay. Completion replay requires the same worker, epoch, lease token, payload and retained record.
+
+## Inspect outbound decisions
+
+Run `loki audit export --outbound --org acme --db /data/hub.db` with the actual local SQLite path. The JSON lines report gives the scope and retention limits followed by reported `network.decided` events. A destination is an HTTP or HTTPS origin when available. Paths, query parameters and credentials are omitted. Missing or expired observations leave gaps. Use your network controls for traffic enforcement.
+
 ## Configuration
 
 | Variable | Default in image | Meaning |

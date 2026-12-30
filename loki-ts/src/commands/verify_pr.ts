@@ -7,6 +7,7 @@
 // Exit codes align with `loki verify`: 0 VERIFIED, 5 TESTED, 2 NOT PROVEN because the sandbox was blocked/usage, 3 NOT PROVEN
 // because no proof exists to run, 4 NOT PROVEN because the proof ran and failed.
 import { EXIT } from "../engine10/output.ts";
+import { makeEvent } from "../engine10/events.ts";
 import { LABEL_DEFINITION_VERSION } from "../engine10/types.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -31,7 +32,8 @@ import { type Candidate, type Defect, DEFECT_OPEN_LEAD, label, notCounted, parts
 import { addedByPr, type BaseFailure, baseFailures, type ChangeAuthors, type CheckSource, checkFiles, checkNamesFile, cleanLine, extractChecks, extractTestFences, failureLine, firstErrorOf, judgeF2p, judgeOwnTests, MAX_CMD, missingCases, missingName, parseReport, type ParsedReport, passingCases, type RequiredCases, referencedFiles, reportedCheck, reportedFiles, taskChecks, type Gaps, NOT_MEASURED, reportNamesFile, reportShowsPass, REPORT_TOKEN, sameSilence, suiteAlreadyFailing, testCode, testName, type SandboxResult, type TestFence, type TextVersion, usableLines } from "../contrib/verify_pr_f2p.ts";
 import { holeProof } from "../supply/hole_proof.ts";
 import { depFilesAt, isDepFile, type LockText } from "../supply/lock_read.ts";
-import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX } from "../util/credential_env.ts";
+import { GITHUB_TOKEN_VARS, SENTINEL_PREFIX, ownHubs, hubHeaders, hubUrl } from "../util/credential_env.ts";
+import { agentSeated } from "../util/agent_identity.ts";
 import { REPO_ROOT } from "../util/paths.ts";
 import { proofOnPrOn, publishProof } from "../util/receipt_surface.ts";
 import { safeGit, safeGitSpawn, tokenFreeEnv } from "../util/safe_git.ts";
@@ -437,6 +439,7 @@ export function parsePrRef(s: string, host: string | null = ghHost()): PrRef | n
 /** The environment of every gh call here: pinned to the pull request's server, whatever server gh would pick by itself. */
 function ghEnv(env: NodeJS.ProcessEnv, host: string): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env, GH_HOST: host };
+  delete out.LOKI_CONTROL_TOKEN;
   if (tokenVars(host, env).length === 0) for (const k of ["GH_TOKEN", "GITHUB_TOKEN"]) delete out[k];
   return out;
 }
@@ -2465,6 +2468,12 @@ commits uses it. GH_HOST names a GitHub Enterprise Server (its token: GH_ENTERPR
                                        (a refused post is a warning); --require-verified exits 1 and makes the check a failure
                                        unless the result is VERIFIED and the pull request targets the default branch.
                                        --preview-policy prints what that rule would hold without enforcing it.
+       loki verify-pr merge-group      Check the combined GitHub queue revision. Set LOKI_MERGE_QUEUE_ROUTES
+                                       to a JSON map keyed by PR number for optional advisory events on stdout.
+                                       Each entry needs run, change, seq, owner and review_required.
+                                       Import each event under its parent source and the event's own run ID.
+       loki verify-pr <owner/repo#N> --json --expect-head SHA --expect-base SHA [--from-hub=ID]
+                                       Run against exactly these revisions. A local Hub selection works once.
 Docs: docs/verify-pr.md
 `;
 
@@ -2633,10 +2642,38 @@ function claimWorker(arg: string, env: NodeJS.ProcessEnv): string | null {
   } catch { return null; }
 }
 
+/** Only an explicit local invocation claims a selection. The Hub supplies no
+ * executable input. Every argument comes from the user's pinned command. */
+async function claimSelection(env: NodeJS.ProcessEnv, ref: PrRef, head: string, base: string, id: string): Promise<{ branch: string; source: string } | "setup" | null> {
+  if (ref.host || agentSeated(env) || env.LOKI_E10_STAGE || env.LOKI_CONTROL === "0") return null;
+  const hubs = [...new Set(ownHubs(env))];
+  const url = env.LOKI_CONTROL_URL ? hubUrl(env, env.LOKI_CONTROL_URL) : hubs.length === 1 ? hubs[0]! : "";
+  if (!hubs.includes(url) || !/^http:\/\/(?:127\.0\.0\.1|\[::1\]):[1-9]\d{0,4}$/.test(url)) return null;
+  const headers = hubHeaders(env, url);
+  if (!headers.authorization) return null;
+  const query = new URLSearchParams({ repo: ref.repo, pr: String(ref.number), head, base, preflight: "1" });
+  try {
+    const response = await fetch(url + "/v1/verify-pr/preview?" + query, {
+      headers: { ...headers, "x-loki-verify-handoff": id }, redirect: "error", signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) return null;
+    const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+    const p: unknown = await response.json();
+    if (!record(p) || !record(p.preflight) || p.repo !== ref.repo || p.number !== ref.number || p.head !== head || p.base !== base) return null;
+    if (p.retry === true && p.preflight.ready === false && p.claimed === undefined) return "setup";
+    if (p.claimed !== true || p.preflight?.ready !== true || p.preflight.docker_daemon !== "running" || !Array.isArray(p.preflight.missing_tools) ||
+        p.preflight.missing_tools.length !== 0 || typeof p.branch !== "string" || !isBranchName(p.branch)) return null;
+    if (typeof p.source !== "string" || !isBranchName(p.source)) return null;
+    return { branch: p.branch, source: p.source };
+  } catch { return null; }
+}
+
 /** A pinned run has no other verbs, reports or publication options. Never substitute a newer pair for the requested one. */
 async function runPinned(args: readonly string[], inject: Partial<VerifyPrDeps>, env: NodeJS.ProcessEnv, out: VerifyPrDeps["out"], err: VerifyPrDeps["err"]): Promise<number> {
   const rest = [...args], host = ghHost(env);
   const worker = rest.at(-1)?.startsWith("--mcp-worker=") ? rest.pop() : undefined;
+  const handoff = /^--from-hub=([a-f0-9]{32})$/.exec(rest.at(-1) ?? "")?.[1];
+  if (handoff) rest.pop();
   const pin = (name: string): string | undefined => {
     const i = rest.indexOf(name);
     if (i < 0) return;
@@ -2647,10 +2684,13 @@ async function runPinned(args: readonly string[], inject: Partial<VerifyPrDeps>,
   const json = rest.indexOf("--json");
   if (json >= 0) rest.splice(json, 1);
   const ref = rest.length === 1 && host ? parsePrRef(rest[0]!, host) : null;
-  if (!head || !target || json < 0 || !ref || !Number.isSafeInteger(ref.number) || ref.number <= 0 ||
+  if ((worker && handoff) || !head || !target || json < 0 || !ref || !Number.isSafeInteger(ref.number) || ref.number <= 0 ||
       (rest[0] !== `${ref.repo}#${ref.number}` && rest[0] !== `https://${ref.host ?? GITHUB}/${ref.repo}/pull/${ref.number}`)) {
     return (err("Usage: loki verify-pr <owner/repo#N> --json --expect-head SHA --expect-base SHA (both full lowercase commit IDs)\n"), 2);
   }
+  const selection = handoff ? await claimSelection(env, ref, head, target, handoff) : null;
+  if (selection === "setup") return (err("Local setup is incomplete. Restore Git, gh or Docker and retry this command once.\n"), 2);
+  if (handoff && !selection) return (err("Could not confirm the local Hub selection. Preview the pull request again.\n"), 2);
   const deps = realDeps(ref, { outDir: "", env, out, err }, inject);
   const read = deps.pinnedCurrent ?? ((r: PrRef) => pinnedCurrent(r, env));
   let first: PullState | undefined;
@@ -2658,7 +2698,7 @@ async function runPinned(args: readonly string[], inject: Partial<VerifyPrDeps>,
     const now = read(ref);
     if (!now || !now.target) throw new PrBlocked("could not confirm the pinned pull request and its live target tip", "revision_unavailable");
     if (now.repo?.toLowerCase() !== ref.repo.toLowerCase() || now.number !== ref.number || now.state !== "open" || now.merged !== false ||
-        !now.branch || !now.source || now.branch !== now.defaultBranch || (first && (first.branch !== now.branch || first.source !== now.source))) {
+        !now.branch || !now.source || now.branch !== now.defaultBranch || (selection && (now.branch !== selection.branch || now.source !== selection.source)) || (first && (first.branch !== now.branch || first.source !== now.source))) {
       throw new PrBlocked("the pinned pull request must remain open with the same source and default target branches", "revision_changed");
     }
     if (now.head !== head || now.target !== target) throw new PrBlocked("the pull request head or live target tip differs from the pinned commits", "revision_changed");
@@ -2694,6 +2734,26 @@ async function runPinned(args: readonly string[], inject: Partial<VerifyPrDeps>,
   });
   out(resultRecord(result, { head, base: target }));
   return exitCodeFor(result);
+}
+
+/** Opt-in advisory events for an operator to import through /v1/ingest.
+ * The caller supplies the parent run, next sequence, change and responsible
+ * login. A review flag records a separately observed branch rule. */
+function queueObservations(raw: string | undefined, repo: string, head: string, members: Map<number, string>, failed: number | null, out: (s: string) => void) {
+  if (!raw || raw.length > 32768) return;
+  try {
+    const routes = JSON.parse(raw);
+    for (const [number, revision] of members) {
+      const route = routes?.[number];
+      if (!route || !Number.isSafeInteger(route.seq) || route.seq < 1 ||
+          ![route.run, route.change].every(v => typeof v === "string" && /^[a-zA-Z0-9._:-]{1,128}$/.test(v)) ||
+          typeof route.owner !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9-]{0,38}$/.test(route.owner) ||
+          typeof route.review_required !== "boolean") continue;
+      const state = failed === number ? "proof_required" : route.review_required ? "review_required" : failed === null ? "clear" : "unchecked";
+      const data = { repo, change_id: route.change, number, revision, group_revision: head, owner: route.owner, state };
+      out(JSON.stringify(makeEvent("merge-queue-" + route.run, route.seq, "merge_queue.observed", null, data)) + "\n");
+    }
+  } catch { /* Routing cannot change the group check. */ }
 }
 
 /** Only a complete chain of two-parent merges back to the event base identifies every member.
@@ -2750,10 +2810,15 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
       const result = await judge(ref, d);
       out(`#${ref.number} on ${head}: ${result.verdict}\n`);
       if (result.verdict !== "VERIFIED" || result.merge?.state !== "same" ||
-          pinnedSummary(resultRecord(result), exitCodeFor(result), { pr: `${repo}#${ref.number}`, host, head, base })?.verdict !== "VERIFIED")
+          pinnedSummary(resultRecord(result), exitCodeFor(result), { pr: `${repo}#${ref.number}`, host, head, base })?.verdict !== "VERIFIED") {
+        if (env.LOKI_MERGE_QUEUE_ROUTES && host === GITHUB && group.every(m => m.live()) && current())
+          queueObservations(env.LOKI_MERGE_QUEUE_ROUTES, repo, head, members, ref.number, out);
         return reject(`#${ref.number} lacks independent proof on the combined revision`);
+      }
     }
-    return group.every(m => m.live()) && current() ? 0 : reject("queue revisions changed");
+    if (!group.every(m => m.live()) || !current()) return reject("queue revisions changed");
+    if (host === GITHUB) queueObservations(env.LOKI_MERGE_QUEUE_ROUTES, repo, head, members, null, out);
+    return 0;
   } catch { return reject("could not confirm the group or complete its checks"); }
 }
 
@@ -2761,7 +2826,7 @@ export async function runVerifyPr(args: readonly string[], inject: Partial<Verif
   const env = inject.env ?? process.env;
   const out = inject.out ?? ((s: string) => void process.stdout.write(s));
   const err = inject.err ?? ((s: string) => void process.stderr.write(s));
-  if (args.some((arg) => /^--(?:expect-head|expect-base|mcp-worker)(?:=|$)/.test(arg))) return runPinned(args, inject, env, out, err);
+  if (args.some((arg) => /^--(?:expect-head|expect-base|mcp-worker|from-hub)(?:=|$)/.test(arg))) return runPinned(args, inject, env, out, err);
   if (args.includes("--help") || args.includes("-h")) return (out(USAGE), 0);
   if (args[0] === "respond") return runAddress(args.slice(1), out, err);
   if (args[0] === "attest") return runAttest(args.slice(1), out, err, env);
