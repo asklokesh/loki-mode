@@ -830,6 +830,40 @@ def hub_postgres_report(row):
         return None
 
 
+def enterprise_mapping():
+    return [(f"enterprise-{i:02}", [f"enterprise-{i:02}/repo-{j:03}" for j in range(1, 14 if i <= 12 else 13)])
+            for i in range(1, 25)]
+
+
+def matrix_user(i):
+    actors = {0: "enterprise-scope-admin", 24: "enterprise-request-owner", 96: "enterprise-revoked-operator"}
+    return actors.get(i, f"enterprise-user-{i+1:03}")
+
+
+def matrix_role(i):
+    return "operator" if i == 96 else ("admin", "operator", "member", "viewer")[(i // 24) % 4]
+
+
+def access_matrix_digest():
+    """Reconstruct the grants independently of the two fixture reports."""
+    groups = enterprise_mapping()
+    visible, detail = [], []
+    for i in range(100):
+        org, repos = groups[i % 24]
+        role = matrix_role(i)
+        if role == "member":
+            repos = repos[6:] if i % 2 else repos[:6]
+        elif role == "viewer":
+            repos = repos[:1]
+        visible.append((org, matrix_user(i), role, repos))
+    for i, (org, repos) in enumerate(groups):
+        if i >= 12:
+            visible.append((org, matrix_user(i - 12), "viewer", repos[6:]))
+        for repo in repos:
+            detail.append((repo, matrix_user(24 + i), 200, matrix_user(24 + (i + 1) % 24), 404))
+    return sha(encoded([visible, detail]))
+
+
 def repository_coverage(trace, checks, handoff, group, writers, linked_complete, inventory_size, single=None):
     """Summarize corroborated paths without deriving qualification from inventory."""
     base = dict(status="unavailable", correct_eligible=None, incorrect_eligible=None,
@@ -837,7 +871,7 @@ def repository_coverage(trace, checks, handoff, group, writers, linked_complete,
     result = dict(schema="loki.enterprise-repository-coverage/1", scope="offline_simulation",
                   inventory=dict(expected=inventory_size, registered=None, users_at_intake=None,
                                  active_memberships=None, organisations=None, teams=None),
-                  readiness=dict(static_manifest_observed=None, static_manifest_unread=None,
+                  permissions=None, readiness=dict(static_manifest_observed=None, static_manifest_unread=None,
                                  runnable_ready=None, runnable_unread=None, manifest=None),
                   paths=dict(first_verification=None, rebuilt_group=None, paired_issue=None, two_writer=None, single_rehearsal=None),
                   independent_decisions=base)
@@ -845,9 +879,13 @@ def repository_coverage(trace, checks, handoff, group, writers, linked_complete,
     manifest = trace.get("static_manifest_identity")
     if (checks.get("inventory") is True and isinstance(manifest, dict) and
             digest(trace.get("matrix_sha256")) and digest(trace.get("readiness_probe_sha256")) and
+            inventory_size == 300 and trace.get("access_matrix_sha256") == access_matrix_digest() and
             exact([trace.get(k) for k in keys], [100, 99, 24, inventory_size, 48]) and
             exact([trace.get(k) for k in ("static_manifest_observed", "static_manifest_unread", "runnable_ready", "runnable_unread")],
                   [1, inventory_size - 1, 0, inventory_size])):
+        result["permissions"] = dict(scope="simulated_hub_routes", scoped_lists=112, listed_repository_decisions=112 * inventory_size,
+                                     operator_detail_reads=inventory_size, foreign_operator_refusals=inventory_size,
+                                     sha256=trace["access_matrix_sha256"])
         result["inventory"].update({k: trace[k] for k in keys if k != "repositories"}, registered=trace["repositories"])
         result["readiness"].update({k: trace[k] for k in (
             "static_manifest_observed", "static_manifest_unread", "runnable_ready", "runnable_unread")}, manifest=manifest)
@@ -891,6 +929,9 @@ def retained_repository_coverage(row, revision, archive, link, merge, handoff, g
                 not exact(row.get("single_rehearsal"),single)):
             return None
         computed = repository_coverage(trace, checks, handoff, group, writers, lifecycle["blocked_link"] is None, 300, single)
+        if lifecycle["blocked_link"] is None and (checks.get("inventory") is not True or
+                not computed["permissions"] or not computed["paths"]["paired_issue"]):
+            return None
         if not exact(row["repository_coverage"], computed):
             return None
         def queue_id(value):
@@ -906,6 +947,9 @@ def retained_repository_coverage(row, revision, archive, link, merge, handoff, g
                     entry["org"] == entry["repo"].split("/")[0] and entry["project"] == "checkout" and
                     all(type(entry[k]) is int and 0 < entry[k] < 2**53 for k in ("repository_id", "installation_id")))
         manifest = computed["readiness"]["manifest"]
+        if checks.get("inventory") is True and (not manifest or trace.get("matrix_sha256") != sha(encoded(link["matrix"])) or
+                link["matrix"].get("access_matrix_sha256") != computed["permissions"]["sha256"]):
+            return None
         if manifest and (set(manifest) != {"host", "org", "project", "repo", "repository_id", "installation_id", "revision", "probe_sha256"} or
                 not in_scope(manifest, link) or not digest(manifest["revision"], 40) or
                 manifest["revision"] != link["readiness_inspection"]["revision"] or
@@ -3306,11 +3350,9 @@ def portfolio_proof(db, link, tenant, inventory):
     mapping = [(org, [repo for repo in inventory if repo.startswith(org + "/")]) for org in orgs]
     projects = [(org, "checkout", repo) for org, repos in mapping for repo in repos]
     teams = [(org, "core" if i < 6 else "operations", repo) for org, repos in mapping for i, repo in enumerate(repos)]
-    actors = {0: "enterprise-scope-admin", 24: "enterprise-request-owner", 96: "enterprise-revoked-operator"}
-    person = lambda i: actors.get(i, f"enterprise-user-{i+1:03}")
-    initial = sorted((orgs[i % 24], person(i),
-                      "operator" if i == 96 else ("admin", "operator", "member", "viewer")[(i // 24) % 4])
-                     for i in range(100))
+    expect(mapping == enterprise_mapping(), "unexpected repository membership")
+    person = matrix_user
+    initial = sorted((orgs[i % 24], person(i), matrix_role(i)) for i in range(100))
     def token(org, user, name):
         rows = db.execute("select created_at, revoked_at from api_tokens where org_id=? and user_id=? and name=?",
                           (org, user, name)).fetchall()
@@ -3343,7 +3385,7 @@ def portfolio_proof(db, link, tenant, inventory):
            token(transition_org, transition_user, transition_user)[1] is None,
            "retained direct revocation or role transition changed")
     expected = dict(marker=matrix["marker"], company=company, org=orgs[0], project="checkout", repo=inventory[0],
-                    inventory_sha256=sha("\n".join(inventory).encode()), organisation_mapping_sha256=sha(encoded(mapping)),
+                    access_matrix_sha256=access_matrix_digest(), inventory_sha256=sha("\n".join(inventory).encode()), organisation_mapping_sha256=sha(encoded(mapping)),
                     project_mapping_sha256=sha(encoded(projects)), roles_sha256=sha(encoded(initial)),
                     access_history_sha256=sha(encoded([history, (individual_org, individual, revoked), transitions])))
     expect(exact(matrix, dict(expected, audit_id=matrix["audit_id"])) and
@@ -3368,10 +3410,10 @@ def portfolio_proof(db, link, tenant, inventory):
     expect(db.execute(f"select org_id,source_id,run_id,origin_repo from runs where source_id in ({run_params}) order by origin_repo",
                       sources).fetchall() == admitted_runs, "linked installation lost an original repository run")
     active = db.execute("select org_id, user_id, role from memberships join orgs on orgs.id=org_id where owner=0 order by org_id,user_id").fetchall()
-    expect(active == [r for r in initial if r[1] != actors[96]] and
+    expect(active == [r for r in initial if r[1] != person(96)] and
            db.execute("select user_id, role from company_members where company_id=?", (company,)).fetchall() ==
            [("enterprise-user-026", "viewer")] and
-           db.execute("select scope,subject from member_scopes where org_id=? and user_id=?", (orgs[0], actors[24])).fetchall() ==
+           db.execute("select scope,subject from member_scopes where org_id=? and user_id=?", (orgs[0], person(24))).fetchall() ==
            [("repository", inventory[0])], "retained role, revocation or project scope differs")
     peer = link["receiver"]
     receiver_hash = sha(encoded(["loki.goal.receiver/1", link["host"], inventory[1], "refs/heads/main", peer["head"]]))
@@ -3383,12 +3425,12 @@ def portfolio_proof(db, link, tenant, inventory):
     viewer = "enterprise-user-073"
     authorization = link["receiver_authorization"]
     expect(type(authorization["grant_id"]) is int and authorization["grant_id"] > int(link["approval"]["id"]) and
-           exact(authorization, dict(actor=viewer, role="viewer", grant_id=authorization["grant_id"], granted_by=actors[0],
+           exact(authorization, dict(actor=viewer, role="viewer", grant_id=authorization["grant_id"], granted_by=person(0),
              scope="repository_read_only", read_status=200, start_status=403)) and
            db.execute("select scope,subject from member_scopes where org_id=? and user_id=?", (link["org"], viewer)).fetchall() ==
            [("repository", peer["repo"])] and
            db.execute("select id,actor from actions where org_id=? and kind='member.scope' and target=? and result='ok' order by id desc limit 1",
-                      (link["org"], viewer)).fetchone() == (authorization["grant_id"], f"user:{actors[0]}@{link['org']}"),
+                      (link["org"], viewer)).fetchone() == (authorization["grant_id"], f"user:{person(0)}@{link['org']}"),
            "missing separate read-only receiver grant")
     action = db.execute("select id,actor,org_id,result,detail from actions where kind='goal.receiver_scope' and target=?",
                         (link["queue_item_id"],)).fetchall()
@@ -3405,7 +3447,8 @@ def portfolio_proof(db, link, tenant, inventory):
     expect(exact(report(contract), dict(schema="loki.enterprise-receiver-contract/1", repository=peer["repo"],
            expected_amount=100, quoted_amount=97, cancelled_may_ship=False, ready_may_ship=True)), "retained receiver contract differs")
     probe_sha256 = readiness_intake_proof(db, link, tenant, len(projects), admission[0][0])
-    return dict(matrix_sha256=sha(encoded(matrix)), users_at_intake=len(initial), active_memberships=len(active),
+    return dict(matrix_sha256=sha(encoded(matrix)), access_matrix_sha256=matrix["access_matrix_sha256"],
+                users_at_intake=len(initial), active_memberships=len(active),
                 organisations=len(orgs), repositories=len(projects), teams=len(orgs) * 2,
                 **{key: link["readiness_inspection"][key] for key in
                    ("static_manifest_observed","static_manifest_unread","runnable_ready","runnable_unread")},
@@ -3768,7 +3811,7 @@ if __name__ == "__main__":
         and handoff.get("exit_code") == 4 and handoff.get("verdict") == "NOT PROVEN" \
         and isinstance(handoff.get("hold"), dict) and handoff["hold"].get("exit_code") == 2
     tenancy = evidence("ENTERPRISE_TENANCY")
-    inventory = [f"enterprise-{i:02}/repo-{j:03}" for i in range(1, 25) for j in range(1, 14 if i <= 12 else 13)]
+    inventory = [repo for _, repos in enterprise_mapping() for repo in repos]
     inventory_sha256 = hashlib.sha256("\n".join(inventory).encode()).hexdigest()
     orgs = sorted({repo.split("/")[0] for repo in inventory})
     mapping = [[org, [repo for repo in inventory if repo.startswith(org + "/")]] for org in orgs]

@@ -138,7 +138,7 @@ const matrixPerson = (i: number, retained: boolean) => ({
 });
 // Both processes reconstruct the original inventory before the intake narrows
 // two operators and removes one. The Hub's own tenant is outside this company.
-const matrixRecord = async (db: App["db"], create: boolean) => {
+const matrixRecord = async (db: App["db"], create: boolean, observedAccess?: string) => {
   const sql = db.$client, orgs = matrixOrgs(), org = orgs[0]!.id, repo = orgs[0]!.repos[0]!.name;
   const groups = orgs.map(o => [o.id, o.repos.map(r => r.name)] as const);
   const projects = sql.query("select org_id, project_id, repo from project_repos order by org_id, project_id, repo").values();
@@ -192,7 +192,10 @@ const matrixRecord = async (db: App["db"], create: boolean) => {
   const row = entries[0];
   const marker = create ? randomUUID() : JSON.parse(row.detail).marker;
   ok(typeof marker === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(marker), "matrix marker");
-  const record = { marker, company, org, project: checkout, repo,
+  const access_matrix_sha256 = create ? observedAccess : JSON.parse(row.detail).access_matrix_sha256;
+  if (typeof access_matrix_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(access_matrix_sha256))
+    throw new Error("missing original repository access matrix");
+  const record = { marker, company, org, project: checkout, repo, access_matrix_sha256,
     inventory_sha256: sha256(groups.flatMap(([, names]) => names).join("\n")),
     organisation_mapping_sha256: sha256(JSON.stringify(groups)),
     project_mapping_sha256: sha256(JSON.stringify(projects)), roles_sha256: sha256(JSON.stringify(roles)),
@@ -3113,6 +3116,8 @@ if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
     const checked = { identity: 0, list: 0, detail: 0, permission: 0, isolated: 0, revoked: 0 };
     const access_controls = { same_person_foreign_refused: 0, role_review: [] as number[] };
     const operatorRepos = new Map<string, string[]>();
+    const visibility: [string, string, string, string[]][] = [];
+    const detailReads: [string, string, number, string, number][] = [];
     let ownOrgReads = 0, ownOrgEmpty = 0, foreignOrgRefusals = 0, observedRows = 0;
     const name = (repo: typeof orgs[number]["repos"][number]) => `${repo.source}/${repo.run}`;
     const path = (repo: typeof orgs[number]["repos"][number]) => `/v1/runs/${name(repo)}`;
@@ -3158,14 +3163,29 @@ if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
         const listed = await ask(hub, "GET", "/v1/runs", { tok });
         const runIds = (listed.json.runs as { source_id: string; run_id: string }[]).map(r => `${r.source_id}/${r.run_id}`).sort();
         eq([listed.status, listed.json.total, runIds], [200, visible.length, visible.map(name).sort()], "exact repository visibility");
+        const repositoryNames = (listed.json.runs as { origin_repo: string }[]).map(r => r.origin_repo).sort();
+        eq(repositoryNames, visible.map(r => r.name).sort(), "list visibility matches the actor's complete repository grant");
+        visibility.push([org.id, userId, role, repositoryNames]);
         if (role === "operator") {
-          const repositoryNames = (listed.json.runs as { origin_repo: string }[]).map(r => r.origin_repo).sort();
           eq(repositoryNames, org.repos.map(r => r.name).sort(), `operator repository inventory for ${org.id}`);
           const prior = operatorRepos.get(org.id);
           if (prior) {
             ok(userId === matrixActors.revoked && org.id === orgs[0]!.id, "only the revocation control repeats an operator inventory");
             eq(repositoryNames, prior, "the second operator sees the same registered inventory before restriction");
           } else {
+            // One owning and one foreign operator per repository. A list result
+            // alone cannot establish that the detail endpoint applies the same scope.
+            const neighbour = orgs[(orgs.indexOf(org) + 1) % orgs.length]!;
+            const peer = people.find(p => p.org === neighbour && p.role === "operator")!;
+            for (const repository of org.repos) {
+              const local = await ask(hub, "GET", path(repository), { tok });
+              const hidden = await ask(hub, "GET", path(repository), { tok: peer.token.token });
+              eq([local.status, local.json.source_id, local.json.run_id, local.json.origin_repo],
+                [200, repository.source, repository.run, repository.name], "operator reads the exact registered run");
+              eq([hidden.status, hidden.json.code, hidden.json.source_id, hidden.json.origin_repo],
+                [404, "run_not_found", undefined, undefined], "foreign operator cannot open that run");
+              detailReads.push([repository.name, userId, local.status, peer.userId, hidden.status]);
+            }
             operatorRepos.set(org.id, repositoryNames);
             const ownReady = await ask(hub, "GET", `/v1/org/ready?org=${org.id}&owner=${org.id}`, { tok });
             const ownRows = ownReady.json.rows as unknown[];
@@ -3272,7 +3292,9 @@ if (process.env.LOKI_ENTERPRISE_SIMULATION === "1") {
         company_viewer_status: viewer.status, company_nonmember_status: nonmember.status, readiness: viewer.json.readiness,
       };
       eq([people.length, orgs.length, repoCount, checked.identity, checked.revoked], [100, 24, 300, 112, 13], "enterprise matrix coverage");
-      const matrix = portfolioDir ? await matrixRecord(hub.db, true) : undefined;
+      eq([visibility.length, detailReads.map(r => r[0])], [112, registered], "every scoped list and both detail outcomes for every registered repository");
+      const accessDigest = sha256(JSON.stringify([visibility, detailReads]));
+      const matrix = portfolioDir ? await matrixRecord(hub.db, true, accessDigest) : undefined;
       if (matrix) eq([matrix.inventory_sha256, matrix.organisation_mapping_sha256],
         [portfolio.inventory_sha256, portfolio.organisation_mapping_sha256], "retained project and operator inventories agree");
       const readiness_scope = { schema: "loki.enterprise-readiness/1", scope: "offline_simulation",

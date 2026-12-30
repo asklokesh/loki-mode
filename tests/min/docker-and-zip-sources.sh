@@ -2613,8 +2613,17 @@ def retained_portfolio(db):
     transitions = [(i, audit_time, f"user:{people[2]}@{transition_org}") for i in (13,14)]
     for i, ts, actor in transitions:
         db.execute("insert into actions values (?,?,?,?,'ok',null,'member.set',?)", (i,actor,transition_org,transition_user,ts))
+    lists = []
+    for i, (user, role) in enumerate(zip(people, roles)):
+        org_id, repos = groups[i % 24]
+        visible = repos[:1] if role == "viewer" else repos if role != "member" else repos[6:] if i % 2 else repos[:6]
+        lists.append([org_id, user, role, visible])
+    lists.extend([org_id, people[i], "viewer", repos[6:]] for i, (org_id, repos) in enumerate(groups[12:]))
+    details = [[repo, people[24+i], 200, people[24+(i+1)%24], 404] for i, (_, repos) in enumerate(groups) for repo in repos]
+    observed_access = hashed([lists, details])
     marker = dict(marker="12345678-1234-4321-9234-123456789abc", company=company, org=groups[0][0], project="checkout",
-                  repo=inventory[0], inventory_sha256=assessor.sha("\n".join(inventory).encode()),
+                  repo=inventory[0], access_matrix_sha256=observed_access,
+                  inventory_sha256=assessor.sha("\n".join(inventory).encode()),
                   organisation_mapping_sha256=hashed(groups), project_mapping_sha256=hashed(projects), roles_sha256=hashed(initial),
                   access_history_sha256=hashed([access_history, (individual_org,individual,revoked), transitions]))
     db.execute("insert into actions values (30,'fixture:enterprise-matrix',?,?,'ok',?,'enterprise.matrix',null)",
@@ -2689,7 +2698,7 @@ def retained_portfolio(db):
         dict(**scope, repository_id=101, installation_id=31, role="writer"),
         dict(**{k: receiver[k] for k in ("host","org","project","repo","repository_id","installation_id","head","tree")},
              role="read_only_receiver")]
-    assert retained == dict(matrix_sha256=hashed(matrix), users_at_intake=100,
+    assert retained == dict(matrix_sha256=hashed(matrix), access_matrix_sha256=observed_access, users_at_intake=100,
         active_memberships=99, organisations=24, repositories=300, teams=48,
         static_manifest_observed=1, static_manifest_unread=299, runnable_ready=0, runnable_unread=300,
         receiver_sha256=receiver_hash, readiness_probe_sha256=assessor.sha(probe_raw),
@@ -2699,12 +2708,15 @@ def retained_portfolio(db):
     part = coverage(inventory=True)
     assert part["inventory"] == dict(expected=300, registered=300, users_at_intake=100,
         active_memberships=99, organisations=24, teams=48)
+    assert part["permissions"] == dict(scope="simulated_hub_routes", scoped_lists=112, listed_repository_decisions=33600,
+                                        operator_detail_reads=300, foreign_operator_refusals=300, sha256=observed_access)
     assert part["readiness"] == dict(static_manifest_observed=1, static_manifest_unread=299,
         runnable_ready=0, runnable_unread=300, manifest=static)
     assert all(path is None for path in part["paths"].values())
     assert part["independent_decisions"] == dict(status="unavailable", correct_eligible=None,
         incorrect_eligible=None, false_approvals=None, false_holds=None, undecided=None)
-    for trace in ({}, dict(retained, static_manifest_observed=True), dict(retained, runnable_ready=300)):
+    for trace in ({}, dict(retained, static_manifest_observed=True), dict(retained, runnable_ready=300),
+                  dict(retained, access_matrix_sha256=hashed([lists, details[:-1]]))):
         unavailable = coverage(trace=trace, inventory=True)
         assert unavailable["inventory"]["registered"] is None and unavailable["readiness"]["manifest"] is None
     assert coverage()["inventory"]["registered"] is None
@@ -2738,6 +2750,13 @@ def retained_portfolio(db):
         return assessor.retained_repository_coverage(case, candidate, binding or {}, source, merged, {}, {}, {}, evidence,
             dict(boundary_sha256=started["boundary_sha256"]), dict(credit_sha256=started["credit_sha256"]))
     assert portable()["candidate"] == dict(revision=candidate, distribution=None)
+    # Matching omissions in the check and reconstructed coverage cannot certify a full lifecycle.
+    for partial_checks in ({}, {"inventory": False}, {"inventory": 1}):
+        partial = assessor.repository_coverage(started, partial_checks, {}, {}, {}, True, len(inventory))
+        assert portable(case=dict(row, checks=partial_checks, repository_coverage=partial)) is None
+    short = dict(started, paired_repository_identities=paired[:1])
+    assert portable(case=dict(row, lifecycle=dict(row["lifecycle"], trace=short),
+                              repository_coverage=coverage(trace=short, inventory=True, complete=True))) is None
     with_single = dict(row, checks=dict(row["checks"],single_rehearsal=True), single_rehearsal=single_fixture,
         repository_coverage=assessor.repository_coverage(started,dict(inventory=True,single_rehearsal=True),
             {},{},{},True,300,single_fixture))
@@ -2764,6 +2783,13 @@ def retained_portfolio(db):
     reject("permission matrix not retained through intake", assessor.portfolio_proof, db, intake, dict(tenant,matrix=altered), inventory)
     reject("matrix disagrees with the installed inventory", assessor.portfolio_proof, db,
            dict(intake,matrix=altered), dict(tenant,matrix=altered), inventory)
+    # Identical claims in the two inputs cannot hide missing reads or substituted access.
+    for altered_access in (hashed([lists, details[:-1]]), hashed([lists[::-1], details]),
+                           hashed([lists, [details[0][:-1]+[200]] + details[1:]])):
+        forged_access = dict(matrix, access_matrix_sha256=altered_access)
+        reject("matrix disagrees with the installed inventory", assessor.portfolio_proof, db,
+               dict(intake,matrix=forged_access), dict(tenant,matrix=forged_access), inventory)
+        assert portable(source=dict(link, matrix=forged_access)) is None
     forged_history = dict(matrix, access_history_sha256="e"*64)
     reject("matrix disagrees with the installed inventory", assessor.portfolio_proof, db,
            dict(intake,matrix=forged_history), dict(tenant,matrix=forged_history), inventory)

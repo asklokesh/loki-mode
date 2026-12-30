@@ -232,6 +232,7 @@ if raw:
         trace = lifecycle.get("trace") or {}
         trace_ids = {}
         identities = (("trace_id", 32), ("merged_commit", 40), ("request_sha256", 64), ("expectation_sha256", 64), ("matrix_sha256", 64),
+                          ("access_matrix_sha256", 64),
                           ("paired_intake_sha256", 64), ("owner_start_sha256", 64), ("assignment_sha256", 64), ("hub_plan_sha256", 64), ("consent_sha256", 64),
                           ("program_sha256", 64), ("plan_sha256", 64), ("plan_revision", 64), ("plan_record_sha256", 64),
                           ("engine_receipt_sha256", 64), ("member_head", 40), ("program_composite_sha256", 64),
@@ -349,6 +350,7 @@ if raw:
                       for k in marker_fields if k != "ENTERPRISE_WRITER_REHEARSAL") and
                   row["checks"].get("supplemental_roster") is True and
                   row["checks"].get("bundle_and_runtime") is True and row["checks"].get("candidate_bound") is True and
+                  row["checks"].get("inventory") is True and
                   row["checks"].get("scoped_writer_rehearsal") is True and writer_evidence_ok and
                   len(hub_bytes) == 3 and hub_bytes["ui"] == rebuilt_ui and
                   row["checks"].get("app_runtime") is True and app_receipt is not None and

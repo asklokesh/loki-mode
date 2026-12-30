@@ -827,7 +827,13 @@ loopback cluster. It constructs the address locally and ignores inherited
 database URLs. It compares source and build
 identities before and after. Its synthetic company has 100 users, 24
 organizations, 48 teams and 300 repositories on a simulated GitHub Enterprise
-API. Readiness starts unknown for all 300 repositories. Each organization
+API. The planned permission check compares each of 112 scoped session lists
+(100 primary and 12 secondary) with all 300 registered repositories. That
+makes 33,600 visibility decisions derived from lists. It also requests each
+repository's run twice, once as its operator and once as a foreign operator.
+The assessor reconstructs both sets of expected results and compares the
+digest with the retained Hub audit. These are simulated access checks.
+Readiness starts unknown for all 300 repositories. Each organization
 operator must be able to read their own readiness list and must be denied
 another organization's list. Company access needs a separate grant. One
 authorized inspection must retain the exact manifest revision, scope grant
