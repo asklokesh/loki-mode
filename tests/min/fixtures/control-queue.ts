@@ -1255,6 +1255,7 @@ fi
     out: text => { if (text.startsWith("\nProgram prog-")) beforeAccount?.(); },
     read: async () => ({ lines: writerRoster ? [acceptance, peerAcceptance] : [acceptance], reading: { source: "goal", job: null, assumptions: [] }, questions: [] }),
     plan: (o) => planRound({ ...o, sessions: { run: async (q) => {
+      eq(o.env?.LOKI_LOCAL_HUB_RUN_ORIGIN, undefined, "the planner does not receive the local part attribution stamp");
       const proposal = {
         product: { for_whom: "order operators", parts: [{ name: "Order dispatch", must_do: [acceptance], lines: ["L1"] },
           ...(writerRoster ? [{ name: "Fulfillment", must_do: [peerAcceptance], lines: ["L2"] }] : [])], not_included: [] },
@@ -1289,6 +1290,10 @@ fi
       ok(++dispatches <= (writerRoster ? 2 : 1), "only the owner-authorized writer orders dispatch");
       const cwd = o.cwd!, runId = o.env!.LOKI_E10_PRESET_RUN_ID!;
       const { LOKI_TRACE_ID, LOKI_CHANGE_ID, LOKI_STARTED_BY, LOKI_GOAL_ID } = o.env!;
+      ok(/^queue:q-/.test(LOKI_STARTED_BY ?? ""), "the local assigned part names its exact queue item");
+      eq([o.env!.LOKI_LOCAL_HUB_RUN_ORIGIN, o.env!.LOKI_CONTROL_URL, o.env!.LOKI_CONTROL_HUB_URL],
+        [LOKI_STARTED_BY?.slice("queue:".length), undefined, undefined],
+        "authenticated assignment passes its item-bound local origin marker without routing changes");
       if (LOKI_TRACE_ID && LOKI_CHANGE_ID && LOKI_STARTED_BY && LOKI_GOAL_ID)
         observedPart = { run_id: runId, trace_id: LOKI_TRACE_ID, change_id: LOKI_CHANGE_ID, started_by: LOKI_STARTED_BY, goal_id: LOKI_GOAL_ID };
       const issue = JSON.parse(readFileSync(o.env!.LOKI_E10_ISSUE_JSON!, "utf8"));

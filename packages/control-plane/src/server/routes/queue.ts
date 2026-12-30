@@ -39,7 +39,7 @@ import { actRefusal } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
 import { canStart, goalWorkspaceCheckoutPin, goalWorkspaceIdentity, inspectRetainedGoalOutput, originOk, planningCheckpoint, retainedGoalCheckouts, retainedGoalOutputCurrent, retainedPairedOutput, retainedReceiverBytesMatch, startBrief, type WorkerOutput } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
-import { checkMany, runFlags, type RunOpts } from "../spawn.ts";
+import { checkMany, retainedIssueRun, runFlags, type LocalIssueBatchPin, type RunOpts } from "../spawn.ts";
 import { resolveRepo } from "../repos.ts";
 import { loadEvents } from "../runs.ts";
 import { githubRepoFromUrl, readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
@@ -147,6 +147,7 @@ type StartReceipt = {
   goal_expectation?: OutcomeExpectation;
   update_result?: "updated" | "not_updated" | "up_to_date";
   issue_batch?: { issues: { number: number; status: "started" | "queued" | "skipped" | "refused"; reason: null; code: null; item_id?: string }[]; poll?: string };
+  issue_local?: LocalIssueBatchPin & { org: string | null };
 };
 type StartReceiptScope = readonly ["playbook" | "change_update" | "issue_batch", string];
 export const issueBatchScope = ["issue_batch", "v1"] as const;
@@ -813,7 +814,34 @@ function readStartReceipt(ctx: RouteCtx, c: Context): Response {
   if (repo && (!receipt.repo || normRepo(receipt.repo) !== repo || !receipt.issue_batch || !["local", "queued"].includes(receipt.mode))) return missing();
   if (actor.kind === "user" && receipt.repo &&
       (tenantOf(ctx.db, receipt.repo) !== actor.orgId || (actor.repos !== null && !actor.repos.includes(receipt.repo.toLowerCase())))) return missing();
-  const { repo: _repo, goal_request: _goalRequest, goal_assignment: _goalAssignment, goal_expectation: _goalExpectation, ...result } = receipt;
+  const { repo: _repo, goal_request: _goalRequest, goal_assignment: _goalAssignment, goal_expectation: _goalExpectation,
+    issue_local: local, ...result } = receipt;
+  if (repo && receipt.mode === "local" && receipt.state === "accepted" && local) {
+    const batch = receipt.issue_batch;
+    const watch = /^\/v1\/start-requests\/(rq-[0-9]{14}-[a-f0-9]{8})$/.exec(batch?.poll ?? "")?.[1];
+    const original = resolveRepo(ctx.db, repo);
+    const issue_runs: { number: number; state: "exact"; source_id: string; run_id: string }[] = [];
+    if (watch && original?.dir && original.key === "github.com/" + repo && local.host === "github.com" &&
+        local.org === (tenantOf(ctx.db, repo) ?? null) && Array.isArray(batch?.issues) && batch.issues.length <= 100) {
+      try {
+        const rows = sqlite.query(`select e.source_id, e.run_id, lower(json_extract(e.data,'$.issue_ref')) as issue
+          from events e join runs r on r.source_id=e.source_id and r.run_id=e.run_id
+          where r.org_id is ? and lower(r.origin_repo)=? and coalesce(r.tampered,0)=0
+            and e.seq=0 and e.type='run.started' and json_extract(e.data,'$.hub_issue_request')=?
+            and json_extract(e.data,'$.origin_host')=? and lower(json_extract(e.data,'$.origin_repo'))=? limit 201`)
+          .all(local.org, repo, watch, local.host, repo) as { source_id: string; run_id: string; issue: string }[];
+        if (rows.length < 201) for (const { number, status } of batch.issues) {
+          if (status !== "started" || !Number.isSafeInteger(number) || number <= 0 ||
+              batch.issues.filter(i => i.number === number).length !== 1) continue;
+          const exact = rows.filter(r => r.issue === `${repo}#${number}`);
+          const candidate = exact.length === 1 ? exact[0] : undefined;
+          if (candidate && retainedIssueRun(original.dir, local, repo, watch, number, candidate.source_id, candidate.run_id))
+            issue_runs.push({ number, state: "exact", source_id: candidate.source_id, run_id: candidate.run_id });
+        }
+      } catch { /* A retained acceptance can be shown without a confirmed run. */ }
+    }
+    return c.json({ ...result, issue_runs }, 200, headers);
+  }
   if (receipt.mode === "remote" && receipt.state === "recorded" && receipt.repo && receipt.work_id && receipt.item_id) {
     const repo = normRepo(receipt.repo);
     // Local execution pins both these values before launch. No date or title is part of the join.

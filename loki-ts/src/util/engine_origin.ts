@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { atomicWriteText } from "./atomic.ts";
-import { hostUrl, slugOnHost } from "./code_host.ts";
+import { cleanHost, hostUrl, linkLocal, slugOnHost } from "./code_host.ts";
+import { remoteAddress } from "../integrations/host_names.ts";
 import { safeGit } from "./safe_git.ts";
 import { run, type ShellOpts, type ShellResult } from "./shell.ts";
 
@@ -56,6 +57,21 @@ export function readOriginUrl(repoDir: string): string | null {
 }
 /** owner/repo of a remote on github.com, or on the server GH_HOST names (code_host.ts); null for any other. */
 export const githubRepoFromUrl = (url: string | null): string | null => slugOnHost(url);
+/** An HTTPS authority observed on the same original remote as the run's repository. */
+export function runOriginHost(repoDir: string, origin: string | null, repo: string | null): string | null {
+  if (!origin || !repo || !/^[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/i.test(repo)) return null;
+  try {
+    const remote = remoteAddress(origin), host = remote && cleanHost(remote.host);
+    if (!remote?.web || remote.scheme !== "https" || !host || linkLocal(host) || new URL(origin).host !== host ||
+        remote.path.toLowerCase() !== repo.toLowerCase()) return null;
+    const configured = safeGit(repoDir, ["config", "--null", "--get-all", "remote.origin.url"], { timeout: 1_000 }).split("\0");
+    if (configured.length !== 2 || configured[0] !== origin ||
+        safeGit(repoDir, ["remote", "get-url", "origin"], { timeout: 1_000 }).trim() !== origin) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
 async function sh(argv: readonly string[], opts: ShellOpts): Promise<ShellResult> { try { return await run(argv, opts); } catch { return { stdout: "", stderr: "", exitCode: 127 }; } } // run() throws when argv[0] does not resolve; treated as a failed read
 export type PublishMode = "pr" | "fork_pr" | "fork_branch" | "branch" | "local_branch";
 export interface PublishPlan { mode: PublishMode; reason: string | null; warning: string | null; compare: string | null }

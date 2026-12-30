@@ -28,7 +28,7 @@ import { ownerOrg, tenantOf } from "../../db/tenancy.ts";
 import { currentActor } from "../actor.ts";
 import { stoppedFor } from "../stopper.ts";
 import { syncWork } from "../work_index.ts";
-import { checkMany, childEnv, hubEnv, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, runFlags, type RunOpts } from "../spawn.ts";
+import { checkMany, childEnv, hubEnv, localIssueBatchPin, makeAppFolder, planMany, planStart, registryRepos, runCheck, spawnStart, START_BODY_MAX, spawnWatched, startAnswer, StartRequests, runFlags, type RunOpts, type LocalIssueBatchPin } from "../spawn.ts";
 import { addRepo, cloneGh, defaultGh, issueKey, liveLease, openLokiPrs, rememberRepo, repoPathsByName, resolveRepo, startFolder, makeRemote, originHasBranch, runFolderOf, webUrl } from "../repos.ts";
 import { isAgentActor } from "../agent_actor.ts";
 import { readOriginUrl } from "../../../../../loki-ts/src/util/engine_origin.ts";
@@ -1179,7 +1179,8 @@ function mountWorkerInbox(ctx: RouteCtx, submit: (c: Context, body: object, take
         ...(a.workspace_sha256 || a.receiver_sha256 ? { LOKI_WORKSPACES: process.env.LOKI_WORKSPACES, LOKI_KNOWLEDGE_HOME: "0" } : {}),
         LOKI_NO_BROWSER: "1", LOKI_TRACE_ID: a.trace_id, LOKI_STARTED_BY: "queue:" + a.item,
         LOKI_PROVIDER: bound.provider, ...(bound.model ? { LOKI_MODEL_OVERRIDE: bound.model } : {}) };
-      const worker = { checkout, bin: ctx.startBin ?? "loki", goal: bound.goal, provider: bound.provider, env, signal: cancel.signal, inject: ctx.localGoalInject };
+      const worker = { checkout, bin: ctx.startBin ?? "loki", goal: bound.goal, provider: bound.provider, env, signal: cancel.signal,
+        inject: { ...ctx.localGoalInject, localHubOriginItem: a.item } };
       slot = { bound, worker, cancel, running: false, uncertain: false };
       slots.set(key,slot);
     }
@@ -1667,8 +1668,10 @@ export function mount(ctx: RouteCtx): void {
     const claim = reserveStartReceipt(ctx.sqlite, client, issueBatchScope);
     if ("refused" in claim) return c.json(claim.refused.body, claim.refused.status);
     const clientEcho = typeof client === "string" ? { client_request_id: client.toLowerCase() } : {};
-    const retain = (state: "accepted" | "refused", poll?: string): void => keepStartReceipt(ctx.sqlite, claim.id,
-      { mode: "local", state, repo: scope, issue_batch: { issues: answers.map(({ number, status }) => ({ number, status, reason: null, code: null })), ...(poll ? { poll } : {}) } });
+    const retain = (state: "accepted" | "refused", poll?: string, issue_local?: LocalIssueBatchPin & { org: string | null }): void =>
+      keepStartReceipt(ctx.sqlite, claim.id, { mode: "local", state, repo: scope,
+        issue_batch: { issues: answers.map(({ number, status }) => ({ number, status, reason: null, code: null })), ...(poll ? { poll } : {}) },
+        ...(issue_local ? { issue_local } : {}) });
     if (go.length === 0) {
       each((a) => a.status, (a) => a.reason ?? "");
       retain("refused");
@@ -1676,6 +1679,8 @@ export function mount(ctx: RouteCtx): void {
     }
     const plan = planMany({ ...(body as object), numbers: go }, [known.dir!], ctx.startBin);
     if (!plan.ok) return refuse(400, plan.error, target);
+    const localPin = claim.id ? localIssueBatchPin(known.dir!, plan.cwd, scope) : null;
+    const issueLocal = localPin ? { ...localPin, org: tenantOf(db, scope) ?? null } : undefined;
     const keys = go.map((n) => issueKey(known.key, n));
     for (const k of keys) inflight.add(k);
     const req = requests.open({ kind: "run.start_issues", target, cwd: plan.cwd, recordDir: known.dir, issues: go, opts: { ...(m.b.per_run_usd === null ? {} : { budget: m.b.per_run_usd }), ...(tries === undefined ? {} : { tries }) } });
@@ -1699,7 +1704,7 @@ export function mount(ctx: RouteCtx): void {
     let batch: string | null = `hub-${new Date().toISOString().replace(/[-:.]/g, "").slice(0, 15)}-${randomBytes(3).toString("hex")}`;
     try { writeBatch(known.dir!, { id: batch, numbers: go, per_run_usd: m.b.per_run_usd, parallel: m.b.parallel, pid: v.pid, pid_start: processStartTime(v.pid) ?? "", created_at: new Date().toISOString(), where: m.b.where, checkout: m.b.checkout, ...(many.env.LOKI_E10_ATTEMPTS === undefined ? {} : { tries: Number(many.env.LOKI_E10_ATTEMPTS) }) }); } catch { batch = null; }
     each((a) => a.status, (a) => (a.status === "started" ? `pid ${v.pid}; request ${req.id}; batch ${batch ?? "not written"}; ${shown}` : a.reason ?? ""));
-    retain("accepted", `/v1/start-requests/${v.id}`);
+    retain("accepted", `/v1/start-requests/${v.id}`, issueLocal);
     const x = startAnswer(v, { batch, issues: answers, issue_runs: v.issue_runs ?? [], ...clientEcho });
     return c.json(x.body, x.status);
   });

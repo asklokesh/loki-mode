@@ -2,12 +2,14 @@
 import { commandFailed } from "./error_words.ts";
 import { initEmptyRepo } from "../../../../loki-ts/src/util/first_run_repo.ts";
 import { spawn, execFile, execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fchmodSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, closeSync, existsSync, fchmodSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { agentModelVar, LOOP_PROVIDER, REMOVED_PROVIDERS, removedProviderMessage, VALID_PROVIDERS } from "../../../../loki-ts/src/runner/types.ts";
-import { listRuns as listRecordRuns, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
+import { findRun, keptRun, listRuns as listRecordRuns, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
+import { readOriginUrl, runOriginHost } from "../../../../loki-ts/src/util/engine_origin.ts";
+import { parseOnce } from "../../../../loki-ts/src/util/receipt_signer.ts";
 import { redactSecrets } from "../../../../loki-ts/src/util/redact.ts";
 import { HUB_URL_ENV, isLoopbackHttp } from "../shipper/discover.ts";
 import { sourceId as shipSourceId } from "../shipper/ship.ts";
@@ -359,6 +361,66 @@ export type IssueRunReference = { number: number; state: "pending" | "missing" |
 export interface StartView { id: string; kind: string; state: StartState; run_id: string | null; source_id: string | null; runs: { run_id: string; source_id: string }[]; issue_runs?: IssueRunReference[]; reason: string | null; /** what the command printed, when reason is not all of it */ command_said?: string; exit: number | null; pid: number; command: string; created_at: string; ended_at: string | null; tail: string[]; note: { status: string; reason: string | null } | null }
 export const START_WATCH_MS = 4000, START_FIND_MS = 15 * 60_000, START_KEEP = 200;
 export const ISSUE_OF = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
+
+export type LocalIssueBatchPin = {
+  host: "github.com"; record_sha256: string;
+  checkout?: { source: string; sha256: string };
+};
+function issueFolderPin(dir: string): string {
+  const real = realpathSync(dir), s = statSync(real, { bigint: true });
+  if (real !== dir || !s.isDirectory() || s.ino <= 0n || s.birthtimeNs <= 0n) throw new Error("Issue folder identity unavailable");
+  return createHash("sha256").update(JSON.stringify([real, String(s.dev), String(s.ino), String(s.birthtimeNs)])).digest("hex");
+}
+export function localIssueBatchPin(record: string, checkout: string, repo: string): LocalIssueBatchPin | null {
+  try {
+    const recordFile = join(record, "record.json");
+    if (realpathSync(recordFile) !== recordFile) return null;
+    const meta: unknown = parseOnce(readFileSync(recordFile, "utf8"), "issue repository record");
+    if (!meta || typeof meta !== "object" || !("id" in meta) || meta.id !== "github.com/" + repo) return null;
+    const record_sha256 = issueFolderPin(record);
+    if (checkout === record) return { host: "github.com", record_sha256 };
+    if (runOriginHost(checkout, readOriginUrl(checkout), repo) !== "github.com") return null;
+    return { host: "github.com", record_sha256, checkout: { source: shipSourceId(checkout), sha256: issueFolderPin(checkout) } };
+  } catch { return null; }
+}
+
+/** A stored event and an independent local record must identify the same original issue start. */
+export function retainedIssueRun(record: string, pin: LocalIssueBatchPin, repo: string, watch: string,
+    number: number, source: string, run: string): boolean {
+  if (!/^[a-f0-9]{16}$/.test(source) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(run) || run.includes("..")) return false;
+  try {
+    const found = findRun(source, run);
+    if (!found || found.dir !== record || found.start.issue !== number || found.start.source_id !== source ||
+        found.start.kind !== (pin.checkout ? "user" : "managed") ||
+        (!pin.checkout && !found.start.path.startsWith(join(record, "worktrees") + sep))) return false;
+    const current = localIssueBatchPin(record, pin.checkout ? found.start.path : record, repo);
+    if (!current || current.host !== pin.host || current.record_sha256 !== pin.record_sha256 ||
+        current.checkout?.source !== pin.checkout?.source || current.checkout?.sha256 !== pin.checkout?.sha256 ||
+        (pin.checkout && source !== pin.checkout.source)) return false;
+    const copy = keptRun(source, run), dir = join(found.start.path, ".loki", "runs", run);
+    const paths = [dir, ...(copy === join(record, "runs", run) ? [copy] : [])];
+    return paths.some(folder => {
+      const path = join(folder, "events.jsonl");
+      try {
+        if (realpathSync(path) !== path) return false;
+        const fd = openSync(path, "r");
+        try {
+          const stat = fstatSync(fd);
+          if (!stat.isFile() || stat.nlink !== 1) return false;
+          const bytes = Buffer.alloc(64 * 1024), n = readSync(fd, bytes, 0, bytes.length, 0), newline = bytes.subarray(0, n).indexOf(10);
+          if (newline < 0) return false;
+          const e = parseOnce(bytes.subarray(0, newline).toString("utf8"), "original issue run") as {
+            seq?: unknown; type?: unknown; run?: unknown; data?: Record<string, unknown>;
+          } | null;
+          return e?.seq === 0 && e.type === "run.started" && e.run === run &&
+            e.data?.hub_issue_request === watch && e.data.origin_host === pin.host &&
+            typeof e.data.origin_repo === "string" && e.data.origin_repo.toLowerCase() === repo &&
+            typeof e.data.issue_ref === "string" && e.data.issue_ref.toLowerCase() === `${repo}#${number}`;
+        } finally { closeSync(fd); }
+      } catch { return false; }
+    });
+  } catch { return false; }
+}
 
 /** The child env that points a run at the Hub the click came from (discover.ts HUB_URL_ENV), when that Hub is on a loopback http address, and
  *  (RELEASE C) LOKI_STARTED_BY=hub:<who clicked>, which the run records on run.started (e10ext/runner_report.ts startedBy). */

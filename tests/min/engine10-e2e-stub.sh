@@ -4787,6 +4787,67 @@ cp_wait; CPA="$(cp_pid)"; CPN="$(ls "$HOME/.loki/control" 2>/dev/null | grep -c 
 cp_stop
 # ---- end #743 ----
 
+# Exercise the supervisor's actual log writer in isolation. The no-op worker
+# produces no receipt. Only the start and resume events are under review.
+if (cd "$ROOT" && env -i HOME="$T/run-origin" TMPDIR="$T" PATH="$FIX/bin:$PATH" GH_HOST=ghe.example.test:8443 \
+    GIT_ALLOW_PROTOCOL=file GIT_CONFIG_NOSYSTEM=1 LOKI_CLAUDE_CLI="$FIX/bin/claude" LOKI_PREFLIGHT_PROBE=0 \
+    LOKI_ISOLATION=none LOKI_E10_RUNGS=0 LOKI_CONTROL=1 LOKI_CONTROL_AUTOSTART=0 \
+    bun --no-install --no-env-file --config=/dev/null - <<'ORIGIN'
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { mock } from "bun:test";
+globalThis.fetch = async () => { throw new Error("offline origin fixture"); };
+mock.module("./loki-ts/src/e10ext/ship_hook.ts", () => ({ startShip: async () => {} }));
+const control = await import("./loki-ts/src/commands/control.ts");
+mock.module("./loki-ts/src/commands/control.ts", () => ({ ...control, startKeeping: () => () => {} }));
+const { runSupervisor, eventsRelPath } = await import("./loki-ts/src/engine10/supervisor.ts");
+const repoDir = join(process.env.HOME, "repo"), host = process.env.GH_HOST;
+mkdirSync(repoDir, { recursive: true });
+const git = (...args) => execFileSync("git", args, { cwd: repoDir, stdio: "ignore" });
+git("init", "-q", "-b", "main");
+git("config", "user.name", "fixture");
+git("config", "user.email", "fixture@example.invalid");
+git("commit", "--allow-empty", "-qm", "base");
+git("remote", "add", "origin", "https://" + host + "/acme/api.git");
+const item = "q-01234567-89ab-4cde-8fab-0123456789ab", local = "http://127.0.0.1:9000", remote = "https://hub.example.test";
+async function supervise(suffix, extra, localHubOriginItem, prior) {
+  const runId = "e10-20261230T010203Z-" + suffix;
+  const env = { ...process.env, LOKI_STARTED_BY: "queue:" + item, ...extra };
+  const started = prior ?? { task_source: "text", provider: "claude", origin_host: "supplied.invalid" };
+  const result = await runSupervisor({ repoDir, runId, env, localHubOriginItem, started, resume: !!prior,
+    workerArgv: ["/bin/sh", "-c", 'test -z "$LOKI_LOCAL_HUB_RUN_ORIGIN"'] });
+  assert.equal(result.workerExit, 0);
+  assert.equal(result.tampered, false);
+  const events = readFileSync(join(repoDir, eventsRelPath(runId)), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.deepEqual(events.filter(e => e.type === "run.started").map(e => e.seq), [0]);
+  assert.equal(events[0].data.origin_repo, "acme/api");
+  return events;
+}
+const assigned = await supervise("0001", { LOKI_LOCAL_HUB_RUN_ORIGIN: item }, item);
+assert.equal(assigned[0].data.origin_host, host);
+assert.equal(JSON.stringify(assigned[0].data).includes("https://" + host), false);
+assert.equal((await supervise("0002", { LOKI_QUEUE: "control", LOKI_CONTROL_URL: local }))[0].data.origin_host, host);
+assert.equal((await supervise("0003", { LOKI_STARTED_BY: "hub:owner", LOKI_CONTROL_HUB_URL: local }))[0].data.origin_host, host);
+for (const events of [
+  await supervise("0004", { LOKI_QUEUE: "control", LOKI_CONTROL_URL: remote }),
+  await supervise("0005", { LOKI_CONTROL_URL: remote, LOKI_CONTROL_HUB_URL: local }, item),
+  await supervise("0006", { LOKI_QUEUE: "control", LOKI_CONTROL_URL: local, LOKI_CONTROL_HUB_URL: remote }),
+  await supervise("0007", {}, item.slice(0, -1) + "c"),
+]) assert.equal(Object.hasOwn(events[0].data, "origin_host"), false);
+process.env.GH_HOST = "replacement.example.test";
+git("remote", "set-url", "origin", "https://" + process.env.GH_HOST + "/acme/api.git");
+const resumed = await supervise("0001", {}, item, assigned[0].data);
+assert.deepEqual(resumed[0], assigned[0]);
+const restarts = resumed.filter(e => e.type === "run.resumed");
+assert.equal(restarts.length, 1);
+assert.equal(restarts[0].data.origin_repo, "acme/api");
+assert.equal(Object.hasOwn(restarts[0].data, "origin_host"), false);
+ORIGIN
+); then ok "Supervisor records the original HTTPS host only on the first local Hub or queue start"
+else bad "Supervisor origin host was missing, conflicted with local scope, leaked to the worker or changed on resume"; fi
+
 # RM2 begin: a run starts from the fetched target, and one folder holds one run (#745). Source-level cells: they import loki-ts/src, so no bundle is needed.
 RM2D="$(mktemp -d "$T/rm2.XXXXXX")"; RM2_PIDS=""
 cat > "$RM2D/rm2.ts" <<TS

@@ -2,7 +2,7 @@
 // one run per picked issue (POST /v1/repos/start-issues). New file beside Repo.tsx: the card has its own loading, selection and result state, and
 // Repo.tsx stays the page that lays the cards out. IssuesView is pure in its props so a test draws it from fixed data; IssuesCard loads and posts.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { authToken, base, getIssueStartReceipt, getQueuedIssueRun, getRepoIssues, getStartRequest, getWorkCaps, HttpError, newRequestId, probeWhoami, startIssues, type IssueAnswer, type IssueRunReference, type IssuesResponse, type WhoAmI, type WorkCaps } from "../api";
+import { authToken, base, getIssueStartReceipt, getQueuedIssueRun, getRepoIssues, getStartRequest, getWorkCaps, HttpError, newRequestId, probeWhoami, startIssues, type IssueAnswer, type IssueRunReference, type IssueStartReceipt, type IssuesResponse, type WhoAmI, type WorkCaps } from "../api";
 import { ago, canDo, startQueueLine } from "../lib/model";
 import { Field, Button, Radio, Select, TextField, Tip } from "./Controls";
 import { BacklogGroups } from "./BacklogGroups";
@@ -13,12 +13,13 @@ import { usd } from "../lib/pages";
 import { answerText, capWords, costLine, ISSUES_AT_ONCE, issueBlock, keepSelected, outcomeText, PARALLEL_DEFAULT, PARALLEL_MAX, selectable, selectFirst, startBar, startBody, type StartForm } from "../lib/issues";
 
 export interface IssuesState { data: IssuesResponse | null; err: string | null; loading: boolean }
-export interface StartOutcome { ok: boolean; text: string; issues: IssueAnswer[]; references?: IssueRunReference[]; poll?: string; cap?: string }
+export interface StartOutcome { ok: boolean; text: string; issues: IssueAnswer[]; references?: IssueRunReference[]; poll?: string; cap?: string; retained?: boolean; referencesHeld?: boolean }
 
 const runKey = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const requestKey = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 type PendingIssues = { id: string; selection: string };
 type IssueInbox = { key: string; repo: string; current(): boolean };
+const recentKey = (inbox: IssueInbox): string => inbox.key + ".accepted.github.com";
 const canonicalRepo = (value: string): string | null => {
   const slug = value.trim().toLowerCase().replace(/^github\.com\//, "").replace(/\.git$/, "");
   return /^[a-z0-9][a-z0-9._-]*\/[a-z0-9._-]+$/.test(slug) && !slug.endsWith("/.") && !slug.endsWith("/..") ? slug : null;
@@ -46,7 +47,8 @@ function startReference(value: unknown): PendingIssues {
 }
 
 /** Each transaction serializes reads, reservations and exact-ID clears across browser tabs. */
-function issueInboxRecord(inbox: IssueInbox, edit?: (saved: PendingIssues | null) => PendingIssues | null): Promise<PendingIssues | null> {
+function issueInboxRecord(inbox: IssueInbox, edit?: (saved: PendingIssues | null) => PendingIssues | null,
+    mode?: "read-accepted" | "retain-on-clear"): Promise<PendingIssues | null> {
   return new Promise((resolve, reject) => {
     if (!globalThis.indexedDB || !inbox.current()) { reject(new Error("The issue start inbox is unavailable for this sign-in.")); return; }
     const open = indexedDB.open("loki-start-requests", 1);
@@ -61,7 +63,7 @@ function issueInboxRecord(inbox: IssueInbox, edit?: (saved: PendingIssues | null
       let tx: IDBTransaction;
       try { tx = db.transaction("pending", "readwrite", { durability: "strict" }); }
       catch { db.close(); unavailable(); return; }
-      const table = tx.objectStore("pending"), read = table.get(inbox.key);
+      const table = tx.objectStore("pending"), read = table.get(mode === "read-accepted" ? recentKey(inbox) : inbox.key);
       let next: PendingIssues | null = null, changed = false, legacy: string | null = null;
       tx.onabort = () => { db.close(); unavailable(); };
       tx.oncomplete = () => {
@@ -76,6 +78,10 @@ function issueInboxRecord(inbox: IssueInbox, edit?: (saved: PendingIssues | null
         try {
           if (!inbox.current()) throw new Error("The Hub sign-in changed.");
           const raw: unknown = read.result;
+          if (mode === "read-accepted") {
+            next = raw === undefined ? null : startReference(raw);
+            return;
+          }
           const previous = raw as { closed?: unknown } | undefined;
           const closed = typeof previous?.closed === "string" && requestKey.test(previous.closed) ? previous.closed : null;
           const shared = raw === undefined || closed ? null : startReference(raw);
@@ -86,7 +92,10 @@ function issueInboxRecord(inbox: IssueInbox, edit?: (saved: PendingIssues | null
           const saved = shared ?? (raw === undefined ? old : null);
           next = edit ? edit(saved) : saved;
           changed = next !== saved || (raw === undefined && !!next);
-          if (changed) table.put(next ?? { closed: saved!.id }, inbox.key);
+          if (changed) {
+            if (!next && saved && mode === "retain-on-clear") table.put(saved, recentKey(inbox));
+            table.put(next ?? { closed: saved!.id }, inbox.key);
+          }
         } catch (error) { reject(error); tx.abort(); }
       };
     };
@@ -119,6 +128,40 @@ export function issueAnswersMatch(numbers: readonly number[], issues: readonly I
   if (!Array.isArray(issues) || issues.length !== numbers.length) return false;
   const remaining = new Set(numbers);
   return issues.every(i => !!i && ["started", "queued", "skipped", "refused"].includes(i.status) && remaining.delete(i.number));
+}
+
+export async function originalIssueBatch(receipt: IssueStartReceipt, selection: string): Promise<StartOutcome> {
+  if (receipt.state !== "accepted" && receipt.state !== "refused")
+    throw new Error("The Hub has no conclusive result for the original issue start.");
+  const { issues, poll } = receipt.issue_batch ?? {};
+  const numbers = Array.isArray(issues) ? issues.map(i => i?.number) : [];
+  if (!issues || !numbers.length || numbers.some(n => !Number.isSafeInteger(n) || n <= 0) || !issueAnswersMatch(numbers, issues) ||
+      await issueSelection(numbers) !== selection ||
+      (receipt.state === "accepted") !== issues.some(i => i.status === "started" || i.status === "queued"))
+    throw new Error("The retained receipt did not match the original issue selection.");
+  if (receipt.mode === "queued" ? issues.some(i => i.status === "started" || (i.status === "queued" && (!i.item_id || !/^q-[a-f0-9-]{36}$/.test(i.item_id)))) :
+      receipt.mode !== "local" || issues.some(i => i.status === "queued"))
+    throw new Error("The retained receipt did not identify the original issue items.");
+  const localWatch = receipt.mode === "local" && typeof poll === "string" &&
+    /^\/v1\/start-requests\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(poll) && !poll.includes("..");
+  const hasRetainedRuns = Object.hasOwn(receipt, "issue_runs");
+  const reported = receipt.issue_runs;
+  const started = issues.filter(i => i.status === "started");
+  const exact = hasRetainedRuns && receipt.mode === "local" && receipt.state === "accepted" && Array.isArray(reported) &&
+    reported.length <= started.length && reported.every(ref => ref?.state === "exact" &&
+      Object.keys(ref).sort().join(",") === "number,run_id,source_id,state")
+    ? scopedIssueReferences(started, reported) : undefined;
+  const clean = exact && exact.length === reported?.length && exact.every(ref => ref.state === "exact");
+  return { ok: receipt.state === "accepted", issues, ...(localWatch && !hasRetainedRuns ? { poll } : {}),
+    references: clean ? exact : [], ...(hasRetainedRuns && !clean ? { referencesHeld: true } : {}),
+    ...(receipt.state === "accepted" ? { retained: true } : {}),
+    text: receipt.state === "accepted" ? "The Hub confirmed acceptance of the original issue batch." : "The Hub recorded that none of the selected issues started." };
+}
+
+export async function reopenAcceptedIssueBatch(repo: string, saved: PendingIssues): Promise<StartOutcome> {
+  const batch = await originalIssueBatch(await getIssueStartReceipt(saved.id, repo), saved.selection);
+  if (!batch.ok) throw new Error("The accepted issue batch could not be confirmed.");
+  return batch;
 }
 
 function exactIssueSummary(outcome: StartOutcome): string {
@@ -230,10 +273,11 @@ export function IssuesView(p: IssuesViewProps) {
               : a.status === "queued" && a.item_id ? <>Queue item <code>{a.item_id}</code>. A run reference has not been reported here.</>
               : a.status === "started" ? "No exact run reference was returned." : null}</p>;
           })}
-          {(p.outcome.poll || p.outcome.issues.some((a) => a.status === "queued" && a.item_id)) && p.onReadReferences ? <Button small busy={p.readingReferences} onClick={p.onReadReferences}>Refresh run references</Button> : null}
-          {p.referenceError ? <ErrorNote what={p.referenceError} /> : null}
+          {p.outcome.referencesHeld ? <Note tone="warn">The retained run references could not be confirmed. Refresh or review this repository’s work.</Note> : null}
+          {(p.outcome.retained || p.outcome.poll || p.outcome.issues.some((a) => a.status === "queued" && a.item_id)) && p.onReadReferences ? <Button small busy={p.readingReferences} onClick={p.onReadReferences}>Refresh run references</Button> : null}
         </section>
       ) : null}
+      {p.referenceError ? <ErrorNote what={p.referenceError} /> : null}
     </section>
   );
 }
@@ -251,11 +295,13 @@ export function IssuesCard({ repo }: { repo: string }) {
   const [storageReady, setStorageReady] = useState(false);
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false), checkingRef = useRef(false);
-  const [outcome, setOutcome] = useState<StartOutcome | null>(null);
+  const [recentRead, setRecentRead] = useState(0);
+  const [outcome, setOutcome] = useState<(StartOutcome & { scope: IssueInbox; requestId: string; selection: string }) | null>(null);
   const [readingReferences, setReadingReferences] = useState(false), [referenceError, setReferenceError] = useState<string | null>(null);
   const readingRef = useRef(false);
   const [caps, setCaps] = useState<WorkCaps | null>(null);
-  const seq = useRef(0), scopeGeneration = useRef(0), alive = useRef(true);
+  const seq = useRef(0), scopeGeneration = useRef(0), actionGeneration = useRef(0), alive = useRef(true);
+  const seenRecent = useRef<{ key: string; id: string | null } | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const load = useCallback((): void => {
     const my = ++seq.current;
@@ -276,6 +322,10 @@ export function IssuesCard({ repo }: { repo: string }) {
   const repoScope = requestedRepo ?? resolvedRepo;
   const mismatchedRepo = !!(requestedRepo && resolvedRepo && requestedRepo !== resolvedRepo);
   const activeInbox = !mismatchedRepo && inbox?.repo === repoScope && inbox.current() ? inbox : null;
+  // The server's two-part repository route names GitHub.com even when its issue list is unavailable.
+  const hostedRepo = activeInbox &&
+    (st.data ? typeof st.data.key === "string" && st.data.key.toLowerCase() === `github.com/${activeInbox.repo}` : requestedRepo === activeInbox.repo)
+    ? activeInbox : null;
   useEffect(() => {
     if (!repoScope || mismatchedRepo) return;
     let live = true;
@@ -297,97 +347,141 @@ export function IssuesCard({ repo }: { repo: string }) {
       }, (e: Error) => {
         if (live && thisRead === turn && activeInbox.current()) { setStorageReady(false); setRecoveryError(e.message); }
       });
+      void issueInboxRecord(activeInbox, undefined, "read-accepted").then(saved => {
+        if (live && thisRead === turn && activeInbox.current() &&
+            seenRecent.current?.key === activeInbox.key && seenRecent.current.id !== (saved?.id ?? null)) {
+          seenRecent.current = { key: activeInbox.key, id: saved?.id ?? null };
+          setOutcome(old => old?.scope === activeInbox && old.ok && old.requestId !== saved?.id ? null : old);
+          setRecentRead(n => n + 1);
+        }
+      }, () => {
+        if (live && thisRead === turn && activeInbox.current())
+          setOutcome(old => old?.scope === activeInbox && old.ok ? null : old);
+      });
     };
     if (typeof BroadcastChannel === "function") {
-      try { channel = new BroadcastChannel(activeInbox.key); channel.onmessage = e => { if (e.data === "refresh") refresh(); }; }
+      try {
+        channel = new BroadcastChannel(activeInbox.key);
+        channel.onmessage = e => { if (e.data === "refresh") { refresh(); setRecentRead(n => n + 1); } };
+      }
       catch { /* Focus and visibility still refresh the shared record. */ }
     }
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    const reveal = () => {
+      refresh();
+      if (document.visibilityState === "visible") setRecentRead(n => n + 1);
+    };
+    window.addEventListener("focus", reveal);
+    document.addEventListener("visibilitychange", reveal);
     const fallback = setInterval(refresh, 15_000);
     refresh();
     return () => {
       live = false; channel?.close(); clearInterval(fallback);
-      window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", reveal);
+      document.removeEventListener("visibilitychange", reveal);
     };
   }, [activeInbox]);
-  const clear = async (scope: IssueInbox, id: string): Promise<boolean> => {
-    const saved = await issueInboxRecord(scope, old => old?.id === id ? null : old);
+  useEffect(() => {
+    if (!hostedRepo) return;
+    let live = true;
+    const generation = scopeGeneration.current;
+    const action = actionGeneration.current;
+    const current = () => live && hostedRepo.current() && generation === scopeGeneration.current && action === actionGeneration.current;
+    setOutcome(old => old?.scope === hostedRepo && old.ok ? null : old);
+    void (async () => {
+      const saved = await issueInboxRecord(hostedRepo, undefined, "read-accepted");
+      if (!current()) return;
+      seenRecent.current = { key: hostedRepo.key, id: saved?.id ?? null };
+      if (!saved) return;
+      const batch = await reopenAcceptedIssueBatch(hostedRepo.repo, saved);
+      const latest = await issueInboxRecord(hostedRepo, undefined, "read-accepted");
+      if (!current() || latest?.id !== saved.id || latest.selection !== saved.selection || starting.current || checkingRef.current) return;
+      setOutcome({ ...batch, scope: hostedRepo, requestId: saved.id, selection: saved.selection });
+      setReferenceError(null);
+    })().catch(() => {
+      if (current() && !starting.current && !checkingRef.current) {
+        setReferenceError("The last accepted issue batch could not be reopened. Check your access or review this repository’s work.");
+      }
+    });
+    return () => { live = false; };
+  }, [hostedRepo, recentRead]);
+  const clear = async (scope: IssueInbox, id: string, accepted = false): Promise<boolean> => {
+    let matched = false;
+    const saved = await issueInboxRecord(scope, old => {
+      matched = old?.id === id;
+      return matched ? null : old;
+    }, accepted ? "retain-on-clear" : undefined);
+    if (matched && accepted) seenRecent.current = { key: scope.key, id };
     if (scope.current() && alive.current) setPending(saved);
-    return saved === null;
+    return matched && saved === null;
   };
   const readPending = (): void => {
-    const scope = activeInbox;
+    const scope = hostedRepo;
     if (!scope || !pending || checkingRef.current || starting.current) return;
+    actionGeneration.current++;
     checkingRef.current = true; setChecking(true); setRecoveryError(null);
     const generation = scopeGeneration.current;
     const current = () => scope.current() && alive.current && generation === scopeGeneration.current;
     void (async () => {
       if ((await issueInboxRecord(scope))?.id !== pending.id || !current()) return;
-      const receipt = await getIssueStartReceipt(pending.id, scope.repo);
+      const batch = await originalIssueBatch(await getIssueStartReceipt(pending.id, scope.repo), pending.selection);
       if ((await issueInboxRecord(scope))?.id !== pending.id || !current()) return;
-      if (receipt.state !== "accepted" && receipt.state !== "refused") throw new Error("The Hub has no conclusive result for the original start. Review the repository’s work; this request stays held.");
-      const batch = receipt.issue_batch, issues = batch?.issues;
-      const numbers = Array.isArray(issues) ? issues.map(i => i.number) : [];
-      if (!issues || !numbers.length || numbers.some(n => !Number.isSafeInteger(n) || n <= 0) || !issueAnswersMatch(numbers, issues) ||
-          await issueSelection(numbers) !== pending.selection ||
-          (receipt.state === "accepted") !== issues.some(i => i.status === "started" || i.status === "queued"))
-        throw new Error("The retained receipt did not match the original issue selection.");
-      const started = issues.filter(i => i.status === "started"), queued = issues.filter(i => i.status === "queued");
-      if ((receipt.mode === "queued" && (started.length || queued.some(i => !i.item_id || !/^q-[a-f0-9-]{36}$/.test(i.item_id)))) ||
-          (receipt.mode === "local" && queued.length) || !["queued", "local"].includes(receipt.mode))
-        throw new Error("The retained receipt did not identify the original issue items.");
-      let references: IssueRunReference[] = [];
-      if (started.length) {
-        const poll = batch.poll;
-        if (!poll) throw new Error("The Hub accepted the original local start but has no confirmed run references. This request stays held.");
-        const watch = await getStartRequest(poll, true);
-        if ((await issueInboxRecord(scope))?.id !== pending.id || !current()) return;
-        if (watch.kind !== "run.start_issues" || poll !== `/v1/start-requests/${watch.id}`)
-          throw new Error("The Hub returned a different local start record. This request stays held.");
-        references = scopedIssueReferences(started, watch.issue_runs ?? []);
-        if (references.filter(r => r.state === "exact").length !== started.length) {
-          setOutcome({ ok: true, issues, poll, references, text: "The Hub accepted the original local start." });
-          throw new Error("Some runs for the original local start are unconfirmed. Check repository work; this request stays held.");
-        }
-      }
-      if (!current() || !await clear(scope, pending.id) || !current()) return;
-      setOutcome({ ok: receipt.state === "accepted", issues, poll: batch.poll, references,
-        text: receipt.state === "accepted" ? "The Hub confirmed acceptance of the original issue batch." : "The Hub recorded that none of the selected issues started." });
+      if (!current() || !await clear(scope, pending.id, batch.ok) || !current()) return;
+      setOutcome({ ...batch, scope, requestId: pending.id, selection: pending.selection });
       setForm(f => ({ ...f, selected: [] }));
       load();
     })().catch((e: unknown) => {
-      if (current()) setRecoveryError(e instanceof HttpError ? "The original receipt is unavailable to this sign-in. Review repository work before taking further action; this request stays held." : (e as Error).message);
+      if (current()) setRecoveryError(e instanceof HttpError ? "The original receipt is unavailable to this sign-in. Review repository work before taking further action; this request stays held." : `${(e as Error).message} This request stays held.`);
     }).finally(() => { checkingRef.current = false; if (alive.current) setChecking(false); });
   };
   const readReferences = (): void => {
-    if (!outcome || readingRef.current || starting.current) return;
+    if (!outcome || outcome.scope !== hostedRepo || readingRef.current || starting.current) return;
+    const scope = outcome.scope;
     const generation = scopeGeneration.current;
-    const poll = outcome.poll;
-    const local = outcome.issues.filter(issue => issue.status === "started");
-    const reads: Promise<IssueRunReference[]>[] = poll && local.length ? [getStartRequest(poll, true).then((r) => {
-      if (poll !== "/v1/start-requests/" + r.id || r.kind !== "run.start_issues") throw new Error("The Hub returned a different issue start request.");
-      return scopedIssueReferences(local, r.issue_runs ?? []);
-    })] : [];
-    for (const issue of outcome.issues) {
-      if (issue.status !== "queued" || !issue.item_id) continue;
-      reads.push(getQueuedIssueRun(issue.item_id).then((r) => r?.number === issue.number ? [r] : []));
-    }
+    const current = () => alive.current && scope.current() && scopeGeneration.current === generation;
+    const sameRequest = async () => {
+      if (!outcome.retained) return true;
+      const saved = await issueInboxRecord(scope, undefined, "read-accepted");
+      return saved?.id === outcome.requestId && saved.selection === outcome.selection;
+    };
     const checking = { ...outcome, references: [] };
     readingRef.current = true;
     setOutcome(checking); setReadingReferences(true); setReferenceError(null);
-    void Promise.allSettled(reads).then((results) => {
-      if (!alive.current || scopeGeneration.current !== generation) return;
-      const refs = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
-      setOutcome((o) => o === checking ? { ...o, references: scopedIssueReferences(o.issues, refs) } : o);
+    void (async () => {
+      if (!await sameRequest()) throw new Error("The retained issue request changed.");
+      if (!current()) return;
+      const batch = outcome.retained ? await reopenAcceptedIssueBatch(scope.repo, { id: outcome.requestId, selection: outcome.selection }) : outcome;
+      if (!current()) return;
+      if (batch.issues.length !== outcome.issues.length || batch.issues.some(issue => !outcome.issues.some(original =>
+        original.number === issue.number && original.status === issue.status && original.item_id === issue.item_id)))
+        throw new Error("The retained receipt returned different issue items.");
+      const poll = batch.poll;
+      const local = batch.issues.filter(issue => issue.status === "started");
+      const reads: Promise<IssueRunReference[]>[] = poll && local.length ? [getStartRequest(poll, true).then((r) => {
+        if (poll !== "/v1/start-requests/" + r.id || r.kind !== "run.start_issues") throw new Error("The Hub returned a different issue start request.");
+        return scopedIssueReferences(local, r.issue_runs ?? []);
+      })] : [];
+      for (const issue of batch.issues) {
+        if (issue.status !== "queued" || !issue.item_id) continue;
+        reads.push(getQueuedIssueRun(issue.item_id).then((r) => r?.number === issue.number ? [r] : []));
+      }
+      const results = await Promise.allSettled(reads);
+      if (!await sameRequest()) throw new Error("The retained issue request changed.");
+      if (!current()) return;
+      const refs = [...(outcome.retained ? batch.references ?? [] : []),
+        ...results.flatMap(result => result.status === "fulfilled" ? result.value : [])];
+      setOutcome(o => o === checking ? { ...o, referencesHeld: batch.referencesHeld, references: scopedIssueReferences(batch.issues, refs) } : o);
       if (results.some((result) => result.status === "rejected")) setReferenceError("Some run references could not be refreshed. Check access or try again.");
+    })().catch(() => {
+      if (!current()) return;
+      setOutcome(o => o === checking ? null : o);
+      setReferenceError("The original issue receipt could not be confirmed. Review this repository’s work.");
     }).finally(() => { readingRef.current = false; if (alive.current) setReadingReferences(false); });
   };
   const start = async (): Promise<void> => {
-    const scope = activeInbox;
+    const scope = hostedRepo;
     const body = startBody(repo, form, st.data ? st.data.prs_checked : true, listBlock(st, caps));
     if (!scope || !storageReady || pending || mismatchedRepo || !body || starting.current || readingRef.current || checkingRef.current) return;
+    actionGeneration.current++;
     const generation = scopeGeneration.current;
     starting.current = true;
     setBusy(true); setOutcome(null); setReferenceError(null);
@@ -407,10 +501,11 @@ export function IssuesCard({ repo }: { repo: string }) {
       if (!current()) return;
       if (!r || typeof r.ok !== "boolean" || (r.client_request_id !== undefined && r.client_request_id !== request.id) || !issueAnswersMatch(body.numbers, r.issues) ||
           r.ok !== r.issues.some(i => i.status === "started" || i.status === "queued")) throw new Error("The Hub did not confirm the selected issues.");
-      if (!await clear(scope, request.id) || !current()) return;
+      if (!await clear(scope, request.id, r.ok && r.client_request_id === request.id) || !current()) return;
       const cap = capWords(body.per_run_usd, body.numbers.length, usd);
-      setOutcome({ ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error, cap), issues: r.issues,
-        ...(r.ok ? { references: scopedIssueReferences(r.issues.filter(issue => issue.status === "started"), r.issue_runs ?? []), poll: r.poll, cap } : {}) });
+      setOutcome({ scope, requestId: request.id, selection: request.selection, ok: r.ok, text: outcomeText(r.ok, r.issues, r.ok ? undefined : r.error, cap), issues: r.issues,
+        ...(r.ok ? { references: scopedIssueReferences(r.issues.filter(issue => issue.status === "started"), r.issue_runs ?? []), poll: r.poll, cap,
+          retained: r.client_request_id === request.id } : {}) });
       if (r.ok) setForm((f) => ({ ...f, selected: [] }));
     } catch (e: unknown) {
       if (!current()) return;
@@ -433,12 +528,13 @@ export function IssuesCard({ repo }: { repo: string }) {
     }
   };
   return (
-    <IssuesView repo={repo} st={st} form={form} busy={busy} outcome={outcome} caps={caps}
-      recovery={{ pending: !!activeInbox && !!pending, locked: !activeInbox || !storageReady, checking, error: recoveryError, onRead: readPending }}
+    <IssuesView repo={repo} st={st} form={form} busy={busy} outcome={outcome?.scope === hostedRepo ? outcome : null} caps={caps}
+      recovery={{ pending: !!hostedRepo && !!pending, locked: !hostedRepo || !storageReady, checking, error: recoveryError, onRead: readPending }}
       onReadReferences={readReferences} readingReferences={readingReferences} referenceError={referenceError}
       onToggle={(n) => setForm((f) => ({ ...f, selected: f.selected.includes(n) ? f.selected.filter((x) => x !== n) : [...f.selected, n] }))}
       onAll={() => setForm((f) => ({ ...f, selected: st.data ? selectFirst(st.data.issues) : [] }))}
       onClear={() => setForm((f) => ({ ...f, selected: [] }))}
-      onForm={(q) => setForm((f) => ({ ...f, ...q }))} onStart={() => void start()} onRefresh={load} />
+      onForm={(q) => setForm((f) => ({ ...f, ...q }))} onStart={() => void start()}
+      onRefresh={() => { load(); setRecentRead(n => n + 1); }} />
   );
 }

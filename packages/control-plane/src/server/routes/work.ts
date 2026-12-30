@@ -5,7 +5,7 @@
 // checked by tenancyGuard through runInOrg). /v1/work counts every run in scope and pages the list by cursor, with a fixed number of queries per request, never one per run.
 import { and, asc, desc, eq, inArray, like, sql, type SQL } from "drizzle-orm";
 import type { Context } from "hono";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { basename, join, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -353,14 +353,37 @@ function cannotStartNow(ctx: RouteCtx, at: { source_id: string; run_id: string }
   if (runBaseOf(ctx.db, at.source_id, at.run_id)?.kind === "checkout" && !hubQueues(ctx, true)) return null;
   return runFolderOf(ctx.db, at.source_id, at.run_id) ? "This task ran in Loki's own copy of the repository, and this computer has no other folder of it. Start the task again from New work." : notLocalSentence("retry");
 }
-const issueKeyOf = (r: Row): string | null => (r.issueRef ? (canonicalIssueRef(r.issueRef, r.originRepo) ?? r.issueRef.toLowerCase()) : null);
+const workHash = (identity: unknown): string => createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+const originHostOf = (r: Row): string | null => r.originHost;
+const issueAlias = (ref: string): string => `issue:scope-${workHash(ref)}:`;
+function ackKeys(id: string, change: string, issue: string | null, repo: string | null): string[] {
+  const prior = issue && (canonicalIssueRef(issue, repo) ?? issue.toLowerCase());
+  return [id, `change:${change}`, ...(prior ? [`issue:${prior}`] : [])];
+}
+/** Persisted host plus exact tenant and origin scope. A legacy slug records no host. */
+const issueScope = (r: Row): { id: string; host: string | null; repositoryIssue: boolean } | null => {
+  const ref = r.issueRef?.trim(), origin = r.originRepo?.toLowerCase() ?? null, host = originHostOf(r);
+  if (!ref || r.conflict) return null;
+  const url = /^https?:\/\/([a-z0-9.-]+(?::\d+)?)\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)(?:[/?#].*)?$/i.exec(ref);
+  let urlHost: string | null = null;
+  if (url) {
+    try { urlHost = new URL(ref).host.toLowerCase().replace(/^www\.(?=github\.com$)/, ""); }
+    catch { return null; }
+  }
+  if (urlHost && host && urlHost !== host) return null;
+  const issue = url ? `${url[2]!.toLowerCase()}#${url[3]}` : canonicalIssueRef(ref, origin);
+  if (!issue) return null;
+  const namedRepo = /^([\w.-]+\/[\w.-]+)#\d+$/.exec(issue)?.[1];
+  if (origin && namedRepo && origin !== namedRepo) return null;
+  return { id: issueAlias(issue) + workHash([r.orgId, origin, host, urlHost && !host ? urlHost : null, host ? null : r.sourceId]),
+    host, repositoryIssue: !!namedRepo };
+};
 /** True when the change id of a run is the id of another run of the same source: the run is a retry of that one (routes/control.ts retry of a task given in words). */
 export type IsRun = (source: string, changeId: string) => boolean;
 /** One piece of work: every attempt at one issue (any spelling of its reference), else the first run of a task given in words with every retry of it, else every run of one
  *  change id, else the run alone. The key of a retry is the key of its first run, so starting it again moves the same piece on. */
 export const groupOf = (r: Row, isRun: IsRun): string => {
-  const i = issueKeyOf(r);
-  if (i) return `issue:${i}`;
+  if (r.issueRef) return issueScope(r)?.id ?? `run:${keyOf(r)}`;
   if (!r.changeId || r.changeId === r.runId) return `run:${keyOf(r)}`;
   return isRun(r.sourceId, r.changeId) ? `run:${r.sourceId}/${r.changeId}` : `change:${r.changeId}`;
 };
@@ -378,8 +401,10 @@ export function pointIsRun(db: Db): IsRun {
 const ADDRESS_TASK = /^(?:Address [^\n]{0,400}? on the branch|A check fails on the head commit of the branch|The branch) loki\/([A-Za-z0-9][A-Za-z0-9._-]{0,127}?)(?=[.:]?(?:\s|$))/;
 export const addressBase = (task: unknown): string | null => (typeof task === "string" ? ADDRESS_TASK.exec(task)?.[1] ?? null : null);
 /** The piece of a branch whose first run this store does not hold. */
-export const addressPiece = (repo: string | null, base: string): string => `address:${(repo ?? "").toLowerCase()}/${base}`;
-const sameHome = (a: Row, b: Row): boolean => a.orgId === b.orgId && (a.originRepo ?? "").toLowerCase() === (b.originRepo ?? "").toLowerCase();
+export const addressPiece = (r: Row, base: string): string =>
+  `address:${workHash([r.orgId, r.originRepo?.toLowerCase() ?? null, originHostOf(r), originHostOf(r) ? null : r.sourceId, base])}`;
+const sameHome = (a: Row, b: Row): boolean => a.orgId === b.orgId && originHostOf(a) === originHostOf(b) &&
+  (!!originHostOf(a) || a.sourceId === b.sourceId) && (a.originRepo ?? "").toLowerCase() === (b.originRepo ?? "").toLowerCase();
 /** Every address start of one pull request is an attempt of the piece that owns it (the run of the branch), not a piece of its own; only within one organisation
  *  and repository. Without that run here, the starts of one branch are one piece among themselves. Returns the runs that are address starts. */
 function foldAddressStarts(db: Db, groups: Map<string, Row[]>, rows: Row[], isRun: IsRun): Set<string> {
@@ -393,9 +418,9 @@ function foldAddressStarts(db: Db, groups: Map<string, Row[]>, rows: Row[], isRu
   if (bases.size) for (const r of rows) byRun.set(r.runId, [...(byRun.get(r.runId) ?? []), r]);
   for (const [g, list] of bases.size ? [...groups] : []) {
     const first = list[0]!, base = list.map((r) => bases.get(keyOf(r))).find((b) => !!b);
-    if (g.startsWith("issue:") || !base) continue;
-    const owner = byRun.get(base)?.find((o) => !bases.has(keyOf(o)) && sameHome(o, first));
-    const into = owner ? groupOf(owner, isRun) : addressPiece(first.originRepo, base);
+    if (g.startsWith("issue:") || !base || list.some(r => !sameHome(r, first))) continue;
+    const owners = byRun.get(base)?.filter((o) => !bases.has(keyOf(o)) && sameHome(o, first)) ?? [];
+    const into = owners.length === 1 ? groupOf(owners[0]!, isRun) : addressPiece(first, base);
     if (into === g) continue;
     groups.set(into, [...(groups.get(into) ?? []), ...list].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "") || a.sourceId.localeCompare(b.sourceId) || a.runId.localeCompare(b.runId)));
     groups.delete(g);
@@ -527,7 +552,8 @@ export function standReader(db: Db, now = Date.now()): (a: { id: string; latest:
     const answered = !!r.endedAt && a.verdict.toUpperCase().startsWith("SPEC_CONFLICT") && answerStands(db, r.sourceId, r.runId, now);
     const queue = queueEnd(r), w = withQueue(r.endedAt ? waitingOf({ verdict: a.verdict, pr: a.pr, hasPr: a.hasPr, outcome: a.outcome, app: !!made, distrusted, answered, words: !r.issueRef, checks: checksFor(db, r.orgId, a.prUrl) }) : null, queue, a.pr);
     const doing = doingOf({ ended: !!r.endedAt, answered: answered && w.bucket === "running", paused: false, queue: w.later ?? (w.waiting?.on === queue?.ending ? queue : null) });
-    const ack = w.waiting ? acks.get(a.id) ?? acks.get(`change:${r.changeId}`) : undefined; // a mark given while a retry was still a piece of its own is kept under its change id
+    const ack = w.waiting ? ackKeys(a.id, changeOf(r), r.issueRef, r.originRepo)
+      .map(key => acks.get(key)).find(mark => mark?.sourceId === r.sourceId && mark.runId === r.runId) : undefined;
     if (ack && ack.runId === r.runId && ack.sourceId === r.sourceId) return { ...read, bucket: "history", waiting: null, later: w.later, queue, ack: { by: ack.actor, at: ack.at }, answered, doing };
     return { ...read, ...w, queue, ack: null, answered, doing };
   };
@@ -612,7 +638,7 @@ export function listWork(db: Db, q: WorkQuery) {
   );
   // Every run in scope is read, so a count is a count of the store and never of a sample, and the newest attempt of a piece of work is the newest even when
   // a person, model or runner filter would not keep it. The filters choose pieces afterwards. The lookups below run once for all groups, in chunks.
-  const rows = q.only ? runsOfPieces(db, q.only) : db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all();
+  const rows = q.only ? runsOfPieces(db, q.only, where) : db.select().from(runs).where(where).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all();
   const { groups, by, items, titles, readTitles, prs, prOf, pausedBy, refusedBy, doing, verdictOf } = derive(db, q, rows, q.only ? pointIsRun(db) : undefined);
   const damaged = damagedRuns(db.$client), whole = items.filter((w) => !w.list.some((r) => damaged.has(keyOf(r)))); // a piece with an unreadable record is left out
   const hiddenItems = whole.filter((w) => w.hidden), shown = q.include_hidden ? whole : whole.filter((w) => !w.hidden);
@@ -682,11 +708,14 @@ export function listWork(db: Db, q: WorkQuery) {
   const work = page.map((w) => {
     const queue = w.queue && (w.waiting?.on === w.queue.ending || (w.queue.ending === "not_now" && w.bucket === "running")) ? w.queue : null;
     const latest = w.latest, shown = w.shown, lp = parseRun(latest), l = label(shown, w.doing), costs = w.list.map((r) => r.costUsd), prRun = prOf(w.list), pr = prRun?.prUrl ? prs.get(prRun.prUrl) : undefined;
+    const issueAttempt = w.list.find(r => r.issueRef);
+    const issue = issueAttempt ? issueScope(issueAttempt) : null;
     // a list row needs the run's words only to say why Loki's own turn would not help; delivery and the story are read where they are shown
     const story = (): ResultLines | null => (q.slim ? resultLines(db, shown.sourceId, shown.runId, pr?.state ?? null) : storyOf(db, { shown: { source: shown.sourceId, run: shown.runId }, later: shown === latest ? null : { source: latest.sourceId, run: latest.runId, at: latest.endedAt, verdict: verdictOf(latest) }, pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, merged_at: pr?.merged_at ?? null } : null }));
     const lines = latest.endedAt && !w.doing && (!q.slim || w.waiting?.why === LOKIS_TURN) ? afterMark(afterQueue(story(), queue), w.trust === "not_trusted") : null;
     return {
       id: w.id, change_id: changeOf(latest), issue_ref: latest.issueRef, title: titleFor(w), origin_repo: w.list.map((r) => r.originRepo).find((o) => !!o) ?? null,
+      ...(issue?.repositoryIssue ? { issue_host: issue.host } : {}),
       label: l.label, reason: l.reason, lowered: parseRun(shown).lowered, holds: l.holds, bucket: w.bucket, waiting: w.waiting?.why === LOKIS_TURN && lines && !lines.can_rerun ? { on: w.waiting.on, why: goalSentence(lines.next) } : w.waiting, queue, ack: w.ack, odd: w.odd, app: w.app, trust: w.trust, lines, attempts: w.list.length,
       cost_usd_total: costs.every((c) => typeof c === "number") ? r6((costs as number[]).reduce((a, b) => a + b, 0)) : null,
       pr: prRun?.prUrl ? { url: prRun.prUrl, state: pr?.state ?? null, draft: pr?.draft ?? parseRun(prRun).pr_draft, checked_at: pr?.checked_at ?? null } : null,
@@ -791,7 +820,7 @@ export const uniqueAckRun = (db: Db, run: string): boolean =>
 
 function removeAck(db: Db, work: NonNullable<ReturnType<typeof pieceFor>>, by: string, at: string): boolean {
   const { source_id, run_id } = work.latest;
-  const removed = db.delete(workAcks).where(and(inArray(workAcks.workId, [work.id, `change:${work.change_id}`]),
+  const removed = db.delete(workAcks).where(and(inArray(workAcks.workId, ackKeys(work.id, work.change_id, work.issue_ref, work.origin_repo)),
     eq(workAcks.sourceId, source_id), eq(workAcks.runId, run_id), eq(workAcks.actor, by), eq(workAcks.at, at))).returning().all();
   if (!removed.length) return false;
   audit(db, { kind: "work.unack", target: work.id, result: "ok", detail: JSON.stringify({ source_id, run_id }) });
@@ -862,12 +891,21 @@ function workGoalAssignment(ctx: RouteCtx, attempt: { source_id: string; run_id:
 /** One piece of work as the list shows it, by its id, its change id or the id of any of its attempts, found through the work index so no request reads every run. The reader's scope applies. */
 export function pieceFor(db: Db, id: string, view: View | undefined): ReturnType<typeof listWork>["work"][number] | undefined {
   syncWork(db);
-  const byRun = (where: SQL | undefined) => db.select({ w: workRuns.workId }).from(workRuns).innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId))).where(where).limit(1).get();
-  const found = [
-    db.select().from(workIndex).where(eq(workIndex.id, id)).get(), db.select().from(workIndex).where(eq(workIndex.changeId, id)).get(),
-    ...[byRun(eq(runs.changeId, id))?.w, db.select({ w: workRuns.workId }).from(workRuns).where(eq(workRuns.runId, id)).get()?.w].map((w) => (w ? db.select().from(workIndex).where(eq(workIndex.id, w)).get() : undefined)),
-  ].find((r) => !!r && (!view || covers(view, r.orgId, r.originRepo)));
-  return found ? listWork(db, { include_hidden: true, only: [found.id] }).work[0] : undefined;
+  const scope = view ? within(view, workIndex.orgId, workIndex.originRepo) : undefined;
+  const direct = db.select({ id: workIndex.id }).from(workIndex).where(and(scope, eq(workIndex.id, id))).get();
+  const exactRun = /^run:([^/]+)\/([^/]+)$/.exec(id);
+  const byAttempt = (where: SQL | undefined) => db.selectDistinct({ id: workRuns.workId }).from(workRuns)
+    .innerJoin(runs, and(eq(runs.sourceId, workRuns.sourceId), eq(runs.runId, workRuns.runId)))
+    .innerJoin(workIndex, eq(workIndex.id, workRuns.workId))
+    .where(and(scope, view ? within(view, runs.orgId, runs.originRepo) : undefined, where)).limit(2).all();
+  const alias = id.startsWith("issue:") ? issueAlias(id.slice("issue:".length)) : null;
+  const candidates = exactRun ? byAttempt(and(eq(runs.sourceId, exactRun[1]!), eq(runs.runId, exactRun[2]!)))
+    : direct ? [direct]
+    : alias ? db.select({ id: workIndex.id }).from(workIndex).where(and(scope, like(workIndex.id, alias + "%"))).limit(2).all()
+    : byAttempt(sql`${runs.changeId} = ${id} or ${runs.runId} = ${id}`);
+  if (candidates.length !== 1) return undefined;
+  const piece = candidates[0]!.id;
+  return listWork(db, { include_hidden: true, only: [piece], view }).work.find(w => w.id === piece);
 }
 /** The story of one attempt read by itself: its own pull request, else the merged one of its work. */
 function ownStory(db: Db, source: string, run: string, piece: { url: string; state: string | null } | null): ResultLines | null {
@@ -952,7 +990,8 @@ export function mount(ctx: RouteCtx): void {
     if (q.format === "csv") return c.text(workCsv(everyRow(db, ask), (r) => { const at = toldBy(db, r); return sigOf(db, at.source_id, at.run_id); }, (r) => proofMissing(db, r, toldBy(db, r))), 200, { "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="work.csv"' });
     const a = queryIndex(db, { ...ask, limit: q.limit ? Number(q.limit) : undefined, cursor: q.cursor || undefined });
     const full = q.full === "1";
-    const page = new Map(listWork(db, { include_hidden: true, only: a.rows.map((r) => r.id), limit: Math.max(a.rows.length, 1), slim: !full }).work.map((w) => [w.id, w]));
+    const page = new Map(listWork(db, { include_hidden: true, only: a.rows.map((r) => r.id), view: asked.view,
+      limit: Math.max(a.rows.length, 1), slim: !full }).work.map((w) => [w.id, w]));
     const work = a.rows.flatMap((r) => { const w = page.get(r.id); return w ? [{ ...(full ? w : listRow(w)), title: r.title, ...indexed(r, sigOf(db, w.shown.source_id, w.shown.run_id), proofMissing(db, r, w.shown)) }] : []; });
     const first = !q.cursor, checking = first && readPrs(c);
     return c.json({ checking, states: a.states, total: a.total, next_cursor: a.next_cursor, hidden: { count: a.hidden }, work, ...(first ? { facets: indexFacets(db, asked.view) } : {}), caps: capsOf(c, null) });
@@ -1008,7 +1047,7 @@ export function mount(ctx: RouteCtx): void {
     const no = actRefusal(db, "see", id);
     if (no) return c.json(no.body, no.status);
     const view = ownView(), w = pieceFor(db, id, view);
-    if (!w || (exact && w.id !== id) || !canReadAckAttempt(db, w, view))
+    if (!w || !canReadAckAttempt(db, w, view))
       return c.json({ error: "No work with this id on this Hub.", code: "work_not_found" }, 404);
     if (w.latest.run_id !== seen || (exact && w.latest.source_id !== source)) return c.json({ error: "The current attempt changed. Review it first.", code: "newer_attempt", run_id: w.latest.run_id }, 409);
     if (!exact && !uniqueAckRun(db, seen)) return c.json({ error: "This attempt id has more than one source. Refresh the Hub before marking it.", code: "ambiguous_attempt" }, 409);
@@ -1109,8 +1148,10 @@ export function mount(ctx: RouteCtx): void {
     const row = db.select().from(workIndex).where(eq(workIndex.id, w.id)).get(); // the page shows the state and the proof the lists show
     const said = saidOf(ctx, w);
     const goal_assignment_link = !asked.view ? workGoalAssignment(ctx, w.shown) : undefined;
-    if (goal_assignment_link) c.header("Cache-Control", "no-store");
+    const resolved_issue_alias = id.startsWith("issue:") && !id.startsWith("issue:scope-") && id !== w.id ? id : undefined;
+    if (goal_assignment_link || resolved_issue_alias) c.header("Cache-Control", "no-store");
     return c.json({ work: row ? { ...said, ...indexed(row, sigOf(db, w.shown.source_id, w.shown.run_id), proofMissing(db, row, w.shown)) } : said, checking: readPrs(c), caps: capsOf(c, w.shown),
+      ...(resolved_issue_alias ? { resolved_issue_alias } : {}),
       ...(goal_assignment_link ? { goal_assignment_link } : {}) });
   });
   // The four lines of a finished run as the engine words them, whose turn it is, anything odd about it, and the buttons this viewer may press for it.
@@ -1118,7 +1159,7 @@ export function mount(ctx: RouteCtx): void {
     const source = c.req.param("source"), run = c.req.param("run"), a = currentActor();
     if (a && a.kind !== "owner" && !runInOrg(db, source, run, a)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
     if (!runDetail(db, source, run)) return c.json({ error: "run not found", code: "run_not_found" }, 404);
-    const w = pieceFor(db, run, ownView());
+    const w = pieceFor(db, `run:${source}/${run}`, ownView());
     // the newest attempt and the one the work is told by read the story of the whole work; an older attempt reads its own, and that the work was merged when it was
     const isRun = (x: { source_id: string; run_id: string } | undefined): boolean => x?.source_id === source && x.run_id === run;
     const mine = w && (isRun(w.latest) || isRun(w.shown)) ? w : null;

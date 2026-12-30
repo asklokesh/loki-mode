@@ -17,7 +17,7 @@ import { permissionPolicyMode } from "../providers/claude_flags.ts"; import { ad
 import { basename, dirname, join, relative, resolve, sep } from "node:path"; import { writeRunState } from "../util/seal_drift.ts";
 import { receiptNumbers, resumeModelInputs } from "../util/run_outputs.ts";
 import { loadSpecFile, specRequest, specTaskText, type LoadedSpec } from "../util/spec_file.ts";
-import { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker } from "../util/engine_origin.ts";
+import { eventsRelPath, githubRepoFromUrl, readOriginUrl, runOriginHost, writeEngineMarker } from "../util/engine_origin.ts";
 import { cleanHost, ghHost, loginCommand } from "../util/code_host.ts";
 export { eventsRelPath, githubRepoFromUrl, readOriginUrl, writeEngineMarker }; // re-exported: callers and tests import these from here
 import { withholdGithubTokens } from "../runner/github_token.ts"; import { closeProcView } from "../util/credential_env.ts"; import { outcomesOn, refreshOutcomes } from "../util/receipt_record.ts"; import { unsignedNote } from "../util/receipt_signer.ts"; import { saidByWorker } from "../runner/crash.ts"; import { ALIVE_BEAT_MS, claimFolder, folderBusyLine, readAliveBeat, RUN_OWNER_ENV, writeAliveBeat, writeRunPid } from "../util/run_pid.ts";
@@ -120,6 +120,8 @@ export type PrStep = (p: {
 }) => Promise<PrOutcome | null>;
 export type StatusStep = (r?: RunResult) => Promise<{ argv: string[]; ok: boolean; skipped?: boolean } | null>; // FV-gh-steer-3: upserts the one comment Loki keeps on the issue: that it is working, or the result
 export interface SupervisorOptions {
+  /** Private assignment provenance, removed from the process environment at CLI intake. */
+  localHubOriginItem?: string;
   runId: string;
   repoDir: string;
   workerArgv: string[]; // argv of the worker process, e.g. [bun, cli, "engine10", "worker", ...] (wired by E-12)
@@ -218,19 +220,34 @@ export async function runSupervisor(opts: SupervisorOptions): Promise<Supervisor
     ? (await import("../util/repo_record.ts")).parseRemote(origin) : null;
   const source = queueOrigin ? (await import("../../../packages/control-plane/src/shipper/ship.ts")).runSource(aliveDir, opts.repoDir) : null;
   const originRepo = githubRepoFromUrl(origin), issueRefStarted = opts.started?.["issue_ref"];
+  const by = env.LOKI_STARTED_BY ?? "";
+  const queueStart = /^queue:(q-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(by);
+  const assignedHere = !!queueStart && opts.localHubOriginItem === queueStart[1];
+  const localHubMarker = by.startsWith("hub:") ? env.LOKI_CONTROL_HUB_URL
+    : env.LOKI_QUEUE === "control" && queueStart ? env.LOKI_CONTROL_URL : undefined;
+  let originHost: string | null = null;
+  if (!opts.resume && (localHubMarker || assignedHere) && (env.LOKI_CONTROL ?? process.env.LOKI_CONTROL) !== "0") {
+    const { isLoopbackHttp } = await import("../../../packages/control-plane/src/shipper/discover.ts");
+    if ((!localHubMarker || isLoopbackHttp(localHubMarker)) &&
+        (!env.LOKI_CONTROL_URL || isLoopbackHttp(env.LOKI_CONTROL_URL)) &&
+        (!env.LOKI_CONTROL_HUB_URL || isLoopbackHttp(env.LOKI_CONTROL_HUB_URL)))
+      originHost = runOriginHost(opts.repoDir, origin, originRepo);
+  }
   const workerEnv: NodeJS.ProcessEnv = { ...env }; withholdGithubTokens(workerEnv); delete workerEnv["LOKI_OPENED_PRS_FILE"]; /* a session, of a resumed run too, never adds a pull request to the ones this start follows */ // withholdGithubTokens mutates its argument: always a copy, never env itself
   for (const k of outer.outerOnlyEnv) delete workerEnv[k]; // only this process sends a trace: the worker, and so the checks it runs from the changed repository, never hold the collector's address or login
   workerEnv["PYTHONDONTWRITEBYTECODE"] = "1"; // builder, prover, checks and proof scripts write no bytecode cache, as the base-worktree runs already do not
   delete workerEnv["LOKI_CONTROL_TOKEN"]; // #955: a session could read what the worker was started with. A run whose sessions have a wall asks the Hub which hosts are allowed, so its worker gets the token over a pipe (holdHubToken)
+  delete workerEnv["LOKI_LOCAL_HUB_RUN_ORIGIN"];
   const hubToken = env["LOKI_CONTROL_TOKEN"], handed = hubToken && sessionExecutor(env, typeof startedProvider === "string" ? startedProvider : "claude") !== "process" ? { LOKI_CONTROL_TOKEN: hubToken } : null;
   await closeProcView(); // this process holds the GitHub token and the Hub's: no session of the run may read them from its /proc entry
   if (opts.resume) for (const f of [RESULT_FILE, "receipt-addendum-1.json", ADVICE_FILE]) rmSync(join(aliveDir, f), { force: true }); // what the earlier end said is over: the run goes on, and its new end says it again
   // ONE VERSION PER RUN: each part names the version that does it; a resume by another one than the run began with says so.
   const began = opts.resume ? opts.started?.["loki_version"] : undefined, otherVersion = typeof began === "string" && began !== getVersion() ? began : null, unkept = env[COPY_FAILED_ENV] ?? process.env[COPY_FAILED_ENV];
-  const { engine_note: _note, began_on_version: _began, ...carried } = opts.started ?? {}; // a resume carries the first start's data, never these two
+  const { engine_note: _note, began_on_version: _began, origin_host: _host, ...carried } = opts.started ?? {}; // origin_host comes only from the original checkout
   if (otherVersion) process.stderr.write(`loki: this run began on Loki ${otherVersion} and goes on with ${getVersion()}\n`);
   log.append(opts.resume ? "run.resumed" : "run.started", null, { ...carried, loki_version: getVersion(), ...(otherVersion ? { began_on_version: otherVersion } : {}), ...(unkept ? { engine_note: `this run uses the installed files, a kept copy could not be made (${unkept}): installing another version while it works would mix the two` } : {}), ...ranUnder(opts.repoDir, typeof startedProvider === "string" ? startedProvider : "claude", workerEnv, typeof opts.started?.["model"] === "string" ? opts.started["model"] : undefined), ...(opts.resume ? { phase: "stage", ...(lastAlive ? { last_alive_ts: new Date(lastAlive).toISOString() } : {}) } : ((b) => (b ? { start_branch: b } : {}))(currentBranch(opts.repoDir))), origin_repo: originRepo,
     ...(queueOrigin ? { queue_repo: queueOrigin.key, queue_source: source } : {}),
+    ...(originHost ? { origin_host: originHost } : {}),
     ...{ trace_id: opts.resume ? (traceIdOfLog(readEvents(log.path)) ?? traceIdFor(process.env, opts.runId)) : traceIdFor(process.env, opts.runId) }, // always: every run has a trace id, collector or not; a resume reads the first line's, never works it out again
     ...(opts.resume ? {} : { change_id: changeIdFor({ env, issueRef: typeof issueRefStarted === "string" ? issueRefStarted : null, originRepo, runId: opts.runId }) }), // A1 CHANGE GRAPH: the Change this run belongs to (run.started only; a resume keeps the first)
   });
@@ -696,6 +713,8 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   // The Hub supplies this binding to its local program driver only. No provider or subprocess needs it.
   const hubRequest = process.env.LOKI_HUB_GOAL_REQUEST;
   delete process.env.LOKI_HUB_GOAL_REQUEST;
+  const localHubOriginItem = process.env.LOKI_LOCAL_HUB_RUN_ORIGIN;
+  delete process.env.LOKI_LOCAL_HUB_RUN_ORIGIN;
   startFirstRunClock();
   const gone = await import("../commands/start.ts"); // one line per removed setting, then no child sees the name again
   for (const l of gone.removedSettingLines([], process.env)) process.stderr.write(`${l}\n`);
@@ -1013,7 +1032,7 @@ export async function main(args: string[], noGoalCode = 64): Promise<number> { /
   let refusedAs: PreflightBlocker = "other"; // AN-08
   recS?.start(`loki/${runId}`);
   const res = await runSupervisor({
-    runId, repoDir, env, capS, capCeilingS: sized?.ceilingS, talks: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: olg.publishNote("gh_unauthenticated", undefined, localGh).replace(/^publish: /, "") } : localReason === "host_not_ready" ? { noPrReason: localSay } : {}),
+    runId, repoDir, env, localHubOriginItem, capS, capCeilingS: sized?.ceilingS, talks: !json && !quiet, ...(localReason === "gh_unauthenticated" ? { noPrReason: olg.publishNote("gh_unauthenticated", undefined, localGh).replace(/^publish: /, "") } : localReason === "host_not_ready" ? { noPrReason: localSay } : {}),
     workerArgv: [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "worker", runId, provider, model, deep ? "deep" : "fast"], deepArgv: noPr ? undefined : [process.execPath, ...SAFE_BUN_FLAGS, resolve(process.argv[1]!), "engine10", "deep-worker", runId, provider, model], status: statusStep,
     started: {
       task_source: isIssue ? "issue" : "text", issue_ref: isIssue ? task : null, road, ...(baseUnread ? { base_unread: baseUnread } : {}), ...(localReason ? { no_pr: localReason } : {}), ...(costEst ? { quote: JSON.parse(costEst) as unknown } : {}), ...(isIssue ? {} : { title: taskTitle(task, modelTitle) }), road_reason: roadReason(road, task, { spec: spec !== null, sealPatch: sealPatch !== null, provider }), provider, model, deep, cap_s: capS, cap_ceiling_s: sized?.ceilingS ?? capS, max_cost_usd: cap.usd, // CLEAN-TITLE: the title

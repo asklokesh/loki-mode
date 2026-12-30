@@ -17,6 +17,7 @@ import { tenantOf } from "../db/tenancy.ts";
 import { PUBLISH_ARGV } from "./spawn.ts";
 import { changeAt } from "../../../../loki-ts/src/integrations/host_names.ts";
 import { readOriginUrl } from "../../../../loki-ts/src/util/engine_origin.ts";
+import { cleanHost, linkLocal } from "../../../../loki-ts/src/util/code_host.ts";
 import { keptRun } from "../../../../loki-ts/src/util/repo_record.ts";
 import { readingLines, type TaskReading } from "../../../../loki-ts/src/util/intent_card.ts";
 import { realpathSync } from "node:fs";
@@ -24,6 +25,17 @@ import { clipWords, taskTitle, firstSentence } from "../../../../loki-ts/src/uti
 import { within, type View } from "../db/company.ts";
 
 const str = (x: unknown): string | null => (typeof x === "string" ? x : null);
+
+// A resume can run in another checkout. Only the initial line can pair a
+// repository with its original host, independent of this Hub's GH_HOST.
+function recordedOriginHost(start: EventEnvelope | null): string | null {
+  if (start?.seq !== 0 || start.type !== "run.started") return null;
+  const { origin_host: host, origin_repo: repo } = start.data;
+  if (typeof host !== "string" || host.length > 259 || cleanHost(host) !== host || linkLocal(host) ||
+      typeof repo !== "string" || !/^[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/i.test(repo)) return null;
+  try { return new URL("https://" + host).host === host ? host : null; }
+  catch { return null; }
+}
 
 export function loadEvents(db: Db, sourceId: string, runId: string): EventEnvelope[] {
   return db.select().from(events).where(and(eq(events.sourceId, sourceId), eq(events.runId, runId))).orderBy(asc(events.seq)).all()
@@ -73,7 +85,8 @@ export function projectRun(evs: EventEnvelope[], sourceId: string, runId: string
   const doneUsd = !tampered && typeof done.cost_usd === "number" && Number.isFinite(done.cost_usd) && done.cost_usd >= 0 ? done.cost_usd : null;
   const row = {
     sourceId, runId,
-    originRepo: str(sd.origin_repo), issueRef: str(sd.issue_ref), taskSource: str(sd.task_source),
+    originRepo: str(sd.origin_repo), originHost: tampered ? null : recordedOriginHost(f.run.started),
+    issueRef: str(sd.issue_ref), taskSource: str(sd.task_source),
     provider: str(sd.provider), model: str(sd.model), groupId: str(sd.group_id), unitId: str(sd.unit_id),
     startedAt: f.run.started?.ts ?? evs[0]?.ts ?? null, endedAt: end?.ts ?? null,
     verdict: end ? f.run.verdict : null,

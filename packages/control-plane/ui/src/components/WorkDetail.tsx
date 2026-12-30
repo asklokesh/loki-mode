@@ -174,24 +174,22 @@ function RunDetailRead({ row, source, run, section, tick, onGone, assignmentBack
     return () => { live = false; };
   }, [source, run, running, known, version]);
 
-  // The piece of work this run belongs to (the Attempts tab, the newer-attempt banner, the caps): the work page passes it; the pinned run page reads
-  // it by the run's change id (GET /v1/work/:id).
-  const changeId = current?.change_id ?? null;
-  const workKey = JSON.stringify([changeId ?? run, version]);
+  // A pinned run requests its piece by exact source and run, including after a retry.
+  const attemptId = `run:${source}/${run}`;
+  const workKey = JSON.stringify([attemptId, version]);
   const associationHere = association?.of === workKey ? association : null;
   useEffect(() => {
     if (workView || !known) return;
     let live = true;
-    getWorkItem(changeId ?? run, true).then((w) => {
+    getWorkItem(attemptId, true).then((w) => {
       if (!live) return;
-      const matches = matchesWorkRoute(w.work, changeId ?? run) &&
-        [w.work.latest, w.work.shown, ...w.work.runs].some(a => a?.source_id === source && a.run_id === run);
+      const matches = [w.work.latest, w.work.shown, ...w.work.runs].some(a => a?.source_id === source && a.run_id === run);
       setAssociationDenied(matches ? undefined : workKey);
       setAssociation(matches ? { of: workKey, work: w.work, caps: w.checking ? null : w.caps ?? null,
         goalAssignment: w.checking ? undefined : w.goal_assignment_link } : null);
     }).catch(error => { if (live) { setAssociation(null); setAssociationDenied(isRefusal(error) ? workKey : undefined); } });
     return () => { live = false; };
-  }, [source, run, known, changeId, workKey, !!workView, tick]);
+  }, [source, run, known, attemptId, workKey, !!workView, tick]);
 
   // "Follow it" can be faster than the run's first events: a run started here moments ago is on its way, not missing.
   const fresh = err !== null && err === missingSentence("run_not_found") && started?.run?.source_id === source && started.run.run_id === run && Date.now() - started.at < JUST_STARTED_MS;
@@ -268,7 +266,9 @@ function WorkPageRead({ id, section, tick, rows, onGone }: WorkPageProps) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     getWorkItem(id, true).then((x) => {
       if (!live) return;
-      if (!matchesWorkRoute(x.work, id)) {
+      const resolvedIssue = id.startsWith("issue:") && !id.startsWith("issue:scope-") &&
+        x.work.id.startsWith("issue:scope-") && "resolved_issue_alias" in x && x.resolved_issue_alias === id;
+      if (!matchesWorkRoute(x.work, id) && !resolvedIssue) {
         setW(null); setRefused(true); setErr("The Hub returned a different piece of work.");
         return;
       }
@@ -641,7 +641,13 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const toLeft = to(opened ? "open" : "overview");
   const stopPart = (button: boolean): ReactNode => <StopRun key={`${r.source_id}/${r.run_id}`} source={r.source_id} run={r.run_id} button={button} open={stopOpen} onOpen={setStopOpen} onChanged={onChanged} />;
   const seeOnly = over || !!deliveryHoldWhy || !!deliveryFailure || (!!delivering && current?.state !== "waiting_for_merge") || !!shipping.err || deliveryPending || !canActHere;
-  const liveRepo = r.origin_repo || (r.issue_ref && /^[^/\s]+\/[^#\s]+#\d+$/.test(r.issue_ref) ? repoName(r) : null);
+  const issueHost = work && "issue_host" in work ? work.issue_host : undefined;
+  const originSlug = r.origin_repo?.toLowerCase() ?? null;
+  const liveRepo = r.issue_ref || work?.issue_ref
+    ? typeof issueHost === "string" && /^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?$/.test(issueHost) &&
+      originSlug && /^[\w.-]+\/[\w.-]+$/.test(originSlug) && originSlug === work?.origin_repo?.toLowerCase()
+      ? `${issueHost}/${originSlug}` : null
+    : r.origin_repo;
   const liveHref = liveRepo && app ? withQuery(href.hub("deploys"), { repo: liveRepo, app: app.name }) : null;
   const headButton = headMain ? <ActionBtn key={actionKey(headMain)} a={headMain} primary onChanged={onChanged} openHref={toLeft} sw={sw} onRetry={retry} />
     : stoppable && stopC.ok ? stopPart(true)
@@ -685,6 +691,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const facts = (
     <>
       {r.issue_ref ? <span>{r.issue_ref}</span> : null}
+      {r.issue_ref && (issueHost === null || typeof issueHost === "string") ? <span>{issueHost ?? "Code host unconfirmed"}</span> : null}
       {work?.asked_by || r.actor ? <span>Asked by {work?.asked_by ?? r.actor}</span> : null}
       {branch ? <span className="lk-line" data-work-branch=""><span className="lk-mono lk-long" title="Branch">{branch}</span><CopyButton text={branch} label="Copy the branch" small iconOnly /></span> : null}
       {running ? <>{elapsed ? <span>{elapsed} so far</span> : null}<Priced why={unpricedWhy(r)}>{spend?.now.replace(/ so far\.$/, " spent").replace(/\.$/, "") ?? spentPhrase(r)}</Priced></> : <span>{r.ended_at ? `finished ${ago(r.ended_at)}` : ago(r.started_at ?? r.last_event_at)}</span>}

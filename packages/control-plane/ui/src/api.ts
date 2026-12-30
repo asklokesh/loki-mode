@@ -1096,6 +1096,8 @@ export interface IssueAnswer { number: number; status: "started" | "skipped" | "
 export type StartIssuesResult = { ok: true; client_request_id?: string; pid?: number; command?: string; batch?: string | null; poll?: string; issue_runs?: IssueRunReference[]; issues: IssueAnswer[] } | { ok: false; client_request_id?: string; error: string; issues: IssueAnswer[] };
 export type IssueStartReceipt = { state: "unconfirmed" } | {
   state: "accepted" | "refused"; mode: "local" | "queued"; issue_batch: { issues: IssueAnswer[]; poll?: string };
+  /** Accepted local receipts may link exact retained runs independently of the process watch. */
+  issue_runs?: IssueRunReference[];
 };
 export const getIssueStartReceipt = (id: string, repo: string): Promise<IssueStartReceipt> =>
   get(`/v1/start-receipts/${encodeURIComponent(id)}?issues=${encodeURIComponent(repo)}`, { fresh: true });

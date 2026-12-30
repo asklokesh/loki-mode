@@ -33,6 +33,7 @@ export const runs = sqliteTable("runs", {
   sourceId: text("source_id").notNull(),
   runId: text("run_id").notNull(),
   originRepo: text("origin_repo"),
+  originHost: text("origin_host"), // Original Git authority at run start. Older runs have no recorded host.
   issueRef: text("issue_ref"),
   taskSource: text("task_source"),
   provider: text("provider"),

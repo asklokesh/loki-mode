@@ -30,7 +30,7 @@ const database = (): string => {
   return `${PG}/${name}`;
 };
 const TOKEN = "store-suite-owner-token", J = { "content-type": "application/json", authorization: `Bearer ${TOKEN}` };
-const ev = (run: string, seq: number, type = seq === 0 ? "run.started" : "stage.started") => ({ v: 1, seq, ts: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), run, type, stage: null, data: seq === 0 ? { origin_repo: "acme/api", provider: "claude" } : { n: seq } });
+const ev = (run: string, seq: number, type = seq === 0 ? "run.started" : "stage.started") => ({ v: 1, seq, ts: new Date(Date.UTC(2026, 11, 1, 0, 0, seq)).toISOString(), run, type, stage: null, data: seq === 0 ? { origin_repo: "acme/api", provider: "claude", ...(run === "run-0" ? { origin_host: "ghe.example.test:8443" } : {}) } : { n: seq } });
 
 await leg("two Hub servers on one database, both written to at once: no event is lost, none is kept twice, and every run's row is up to date", async () => {
   const store = database(), dir = join(T, "two"), env = { PATH: process.env.PATH ?? "", HOME: dir, TMPDIR: dir, LOKI_NO_UPDATE_CHECK: "1", LOKI_TELEMETRY_DISABLED: "true", PORT: "0", LOKI_CONTROL_DB: store, LOKI_CONTROL_REQUIRE_POSTGRES: "1", LOKI_CONTROL_TOKEN: TOKEN, LOKI_QUEUE: "control", LOKI_QUEUE_MAX_ACTIVE: "100", LOKI_QUEUE_MAX_ACTIVE_PER_REPO: "100", LOKI_CONTROL: "0" };
@@ -52,6 +52,8 @@ await leg("two Hub servers on one database, both written to at once: no event is
     const db = openReadOnly(store);
     eq(db.query("select count(*) n, count(distinct run_id) r from events where source_id = 'src'").get(), { n: RUNS * BATCHES * PER, r: RUNS }, "events in the store");
     eq(db.query("select run_id from runs where source_id = 'src' and last_seq != ?").all(BATCHES * PER - 1), [], "rows that missed the last event");
+    eq(db.query("select run_id, origin_host from runs where source_id='src' and origin_host is not null").all(),
+      [{ run_id: "run-0", origin_host: "ghe.example.test:8443" }], "both servers preserve the exact original host and leave legacy rows unqualified");
     for (const u of urls) eq(((await (await fetch(`${u}/v1/runs?limit=200`, { headers: J })).json()) as { total: number }).total, RUNS, "each server shows every run");
     // read, then write: 60 items leased through both servers by 8 workers, never one item to two of them
     await Promise.all(Array.from({ length: 60 }, (_, i) => post(i, "/v1/queue/items", { kind: "start", ref: `acme/api#${i + 1}`, repo: "acme/api" })));

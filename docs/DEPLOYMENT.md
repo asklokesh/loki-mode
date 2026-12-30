@@ -756,9 +756,13 @@ LOKI_QUEUE=control LOKI_CONTROL_URL=http://127.0.0.1:47821 \
 
 The machine owner opens **Work → Goal assignments**, reviews acceptance, approves the original plan and outcome agreement with **Go**, then reviews continuation of that same assignment. Acceptance allows planning. Go approves the reviewed plan. Continuation lets the worker build within that approval. The CLI keeps the lease and reads the result. One checkout is the default. A signed composite binds the approved plan, agreement and integrated head before the queue item can commit.
 
+For local run attribution, the Hub internally stamps the assigned part with its original queue item. The run can record the HTTPS Git origin's hostname and port when a single origin matches the repository. SSH, conflicting origins and remote Hub starts leave this field unknown. This stamp requires no user setting and does not change where the run connects. The repository host becomes part of the stored run event. Sending that log to another Hub through backfill also sends this field. Choose only a destination authorized to receive repository metadata.
+
 The worker waits for up to 15 minutes per invocation. It renews a 120-second lease. On interruption, run the same command with the original item, worker identity and checkout. The CLI reads the assignment before requesting work. While the original lease is live, it can reconnect to that lease, replacing the previous process's handle. It preserves the request, approval, plan and worker epoch. After an interrupted finish the Hub can read back the original completion. Neither path starts a second build.
 
 If the CLI requests reconciliation, open **Goal assignments** as machine owner. To find an older item, paste its complete queue item ID from the original request or worker receipt and choose **Find assignment**. A direct link uses `#goal/assignments?item=q-<uuid>`. If the Hub cannot confirm the retained record, refresh the evidence before taking action. Compare the queue item, original requester, plan and checkout. Keep the queue and program records intact.
+
+For an ordinary completed assignment, choose **Review original worker result**. The Hub checks the saved item, assignment and output again. A worker finish alone says nothing about verification, deployment or the customer result. When trusted output is missing after the worker stops, follow the original assignment into owner review. Avoid restarting the job while its effects remain unknown.
 
 If `loki queue list` shows an expired lease or holds the item for original-worker
 review, use **Check original queue item** in the Hub. It reads the existing queue
@@ -1880,13 +1884,24 @@ The default deploy target is Kubernetes and the default database is Postgres, bo
 
 | `provider` of a target | What it does |
 |---|---|
-| `kubernetes` | Updates a named container using a conditional patch and checks the rollout with `kubectl`. Set `kubernetes.namespace`, `deployment`, and `image` with `{commit}`. Optional fields are `container`, `context` and `rollout_s`. For multiple environments, include `{environment}` in the namespace, deployment or context. Store the kubeconfig with the deploy step. | A first deployment requires an unmarked workload. If a marker already exists, reconcile the active deployment record. Loki compares the observed pod template with the API response before confirming the rollout.
+| `kubernetes` | Updates a named container using a conditional patch and checks the rollout with `kubectl`. Set `kubernetes.namespace`, `deployment`, and `image` with `{commit}`. Optional fields are `container`, `context` and `rollout_s`. For multiple environments, include `{environment}` in the namespace, deployment or context. Store the kubeconfig with the deploy step. A first deployment requires an unmarked workload. If a marker already exists, reconcile the active deployment record. Loki compares the observed pod template with the API response before confirming the rollout.
 | `gitops` | Commits plain Kubernetes files to a repository, and the Argo CD or Flux you run applies them; Loki changes nothing in the cluster. Needs a `gitops` block: `repo`, `path`, `image` (with `{commit}` in it), `port`, and optionally `branch`, `namespace`, `host`, `gateway`, `replicas`. A target with more than one environment holds `{environment}` in its path and namespace, and in its host when it has one. Loki cannot see when the new build runs, so every such deploy waits for a person: look, then `loki deploy accept`. A rollback puts the earlier files back and waits the same way; data the deploy changed goes back when a person accepts that rollback, not before, because the new build may still be running on it. Each environment has its own copy to work in, so two may be deployed at once. A file of that name that does not carry the Loki label, a link, or a file git ignores is never replaced: the deploy stops and names it. |
 | `command` | Runs commands of your own, each a list of the program and its arguments, with no shell. Needs a `command` block with `deploy` and `rollback`, and optionally `plan`, `health` and `remove`; `{commit}`, `{environment}` and `{target}` are filled in. `health` runs after each deploy and each rollback, as often as `LOKI_DEPLOY_HEALTH_ATTEMPTS` allows; when it keeps failing, the build is held or taken back like any build that does not answer. No command of Loki calls `remove` yet. |
 | `local` | Runs the build on this machine. Needs a `local` block with `start` (the program and its arguments) and `port`, and holds one environment. The link works on this machine only. |
 | `pipeline` | Starts a workflow of your own pipeline and watches it. |
 | `cli` | Runs your host's own command line tool in this folder (below). |
 | `rehearsal` | Writes the simulated deployment locally. Configured checks and secret sources still run. `rehearsal/faults.json` in the repository record (`fail`, `slow_ms`, `forget`) makes it fail, wait and lose what it kept. |
+
+**One approval for a deployment with multiple database changes**
+
+A deployment can require separate approvals for different policy rules. For each rule, Loki uses the approval once,
+at the first live write. Testing a migration on a copy consumes no approval. Before each later migration and before
+dispatching the release, Loki checks the original decision, its expiry, the target and the change window. An approval
+for the environment or for a queued merge remains a separate requirement.
+
+If authority changes, inspect the recorded deployment and database state. A known aborted write allows reversal of
+the steps that already committed. When Loki cannot confirm a commit, it holds the deployment for reconciliation.
+Restarting a deployment requires a fresh decision. No in-memory permission transfers to another attempt.
 
 **GitOps recovery after a migration**
 

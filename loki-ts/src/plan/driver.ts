@@ -75,6 +75,8 @@ export interface ProgramDeps {
   assignmentCurrent?: (request: R.HubGoalRequest) => boolean;
   /** Retain verified output in the assigning Hub while the same live grant is still available. */
   retainAssignedOutput?: (request: R.HubGoalRequest) => Promise<boolean>;
+  /** Set by the direct local Hub worker route for run provenance only. */
+  localHubOriginItem?: string;
   plan: (o: PlanRoundOpts) => Promise<RoundPlan>;
   /** How the goal's lines are read before the first plan (plan/planner.ts readGoal), and how deep a model wants the plan. */
   read?: (o: { repoDir: string; runDir: string; runId: string; goal: string; env?: NodeJS.ProcessEnv }) => Promise<GoalRead>;
@@ -1093,7 +1095,12 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (!assignmentCurrent()) return pause({ part: x.id, kind: "wait", held: true, line: assignmentHold });
       liveParts.set(x.id, { wt, runId, controller });
       let r: RunResult; const since = Date.now() - 1000;
-      try { r = await d.runner(x.slice, { pr: false, cwd: wt, signal, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...c.childEnv, ...(shares.has(x.id) ? { LOKI_PROGRAM_PART_LIMIT: String(shares.get(x.id)) } : {}), [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
+      const partEnv = { ...c.childEnv };
+      // Internal supervisor stamp, scoped to this assigned part only. The planner and integration environment never receive it.
+      delete partEnv.LOKI_LOCAL_HUB_RUN_ORIGIN;
+      if (linked?.assignment && d.localHubOriginItem && partEnv.LOKI_STARTED_BY === "queue:" + d.localHubOriginItem)
+        partEnv.LOKI_LOCAL_HUB_RUN_ORIGIN = d.localHubOriginItem;
+      try { r = await d.runner(x.slice, { pr: false, cwd: wt, signal, logName: `program-${key}-${x.id}-${x.attempt}`, env: { ...partEnv, ...(shares.has(x.id) ? { LOKI_PROGRAM_PART_LIMIT: String(shares.get(x.id)) } : {}), [PRESET_RUN_ENV]: runId, LOKI_E10_ISSUE_JSON: file } }); } catch (err) { r = { rc: 1, output: `runner threw: ${err instanceof Error ? err.message : String(err)}` }; }
       liveParts.delete(x.id);
       if (cap > 0 && (typeof r.costUsd !== "number" || !Number.isFinite(r.costUsd) || r.costUsd < 0 || r.partial)) freezeSpend(`part ${x.id} did not report a complete cost`);
       const allocation = shares.get(x.id);

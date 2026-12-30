@@ -118,6 +118,34 @@ const repoFor = (t: App, source: string, run: string, receiptExtra: Record<strin
 };
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
+await leg("ingest retains only the original repository host across resume, retries and late batches", async () => {
+  const t = mk(), source = "origin-source", run = "origin-pinned", host = "ghe.example.test:8443";
+  const original = ev(run, 0, "run.started", { origin_repo: "Acme/API", origin_host: host });
+  const send = async (event: ReturnType<typeof ev>) => (await t.app.fetch(new Request("http://127.0.0.1/v1/ingest", {
+    method: "POST", headers: { host: "127.0.0.1", "content-type": "application/json" },
+    body: JSON.stringify({ source, run_id: event.run, events: [event] }),
+  }), LOOP)).status;
+  const read = (id: string) => t.db.$client.query("select origin_host from runs where source_id=? and run_id=?").get(source, id);
+  try {
+    eq(await send(ev(run, 1, "run.resumed", { origin_repo: "Acme/API", origin_host: "other.example.test" })), 200, "late start batch");
+    eq(read(run), { origin_host: null }, "the resume cannot supply the missing start identity");
+    eq([await send(original), await send(original), read(run)], [200, 200, { origin_host: host }], "the original start pins its exact port once");
+    eq(await send({ ...original, data: { ...original.data, origin_host: "other.example.test" } }), 409, "conflicting original refused");
+    eq(read(run), { origin_host: host }, "the first accepted start cannot be rewritten");
+    eq(await send(ev(run, 2, "run.started", original.data)), 200, "a second start remains in the log");
+    eq(read(run), { origin_host: null }, "an ambiguous start cannot qualify the run");
+    const inputs = [undefined, 13, "https://ghe.example.test", "user@ghe.example.test", "ghe.example.test/path",
+      "GHE.example.test", "ghe.example.test:65536", "ghe.example.test:443", "169.254.1.1"];
+    for (const [i, origin_host] of inputs.entries()) {
+      const id = "origin-invalid-" + i;
+      await put(t, source, id, { repo: "acme/api", started: { origin_host }, end: { origin_host: host } });
+      eq(read(id), { origin_host: null }, "no fallback from a completion, environment or malformed authority");
+    }
+    await put(t, source, "origin-incomplete", { started: { origin_host: host } });
+    eq(read("origin-incomplete"), { origin_host: null }, "a host without its repository is not a binding");
+  } finally { t.close(); }
+});
+
 await leg("shutdown: each Hub cancels every interval it opened and none of another Hub's", () => {
   const start = globalThis.setInterval, stop = globalThis.clearInterval, active = new Set<unknown>();
   // Record only intervals started during synchronous app construction, keeping the real timers and handles.
@@ -196,6 +224,49 @@ await leg("a run with no issue ref is its own piece of work, even with the same 
   const r = await call(t, "/v1/work");
   eq(r.json.work.map((w: any) => [w.id, w.attempts, w.issue_ref]), [["run:s1/w-t2", 1, null], ["run:s1/w-t1", 1, null]], "two items");
   t.close();
+});
+
+await leg("issue work keeps exact attempts across retries, host changes and index rebuild", async () => {
+  const t = mk();
+  try {
+    const origin = "acme/api", issue = origin + "#73", change_id = "chg-shared";
+    const add = (source: string, run: string, origin_host?: string, ref = issue) =>
+      put(t, source, run, { repo: origin, issue: ref, started: { change_id, ...(origin_host ? { origin_host } : {}) } });
+    const read = (id: string) => call(t, "/v1/work/" + encodeURIComponent(id));
+    await add("original", "same-run", "github.com");
+    const first = (await read("run:original/same-run")).json.work;
+    const oldLink = await read("issue:" + issue);
+    eq([oldLink.json.work.id, oldLink.json.resolved_issue_alias], [first.id, "issue:" + issue],
+      "a unique old link retains an explicit server match");
+    await add("runner", "retry-run", "github.com", "https://github.com/acme/api/issues/73");
+    await add("foreign", "same-run", "github.enterprise.test");
+    await add("legacy", "older-run");
+    await add("legacy-other", "older-other-run");
+    const retry = (await read("run:original/same-run")).json.work;
+    const other = (await read("run:foreign/same-run")).json.work;
+    const legacy = (await read("run:legacy/older-run")).json.work;
+    const legacyOther = (await read("run:legacy-other/older-other-run")).json.work;
+    eq([retry.id, retry.issue_host, retry.runs.map((r: any) => r.run_id)], [first.id, "github.com", ["retry-run", "same-run"]],
+      "same hosted issue keeps its original work ID and both attempts");
+    eq([other.issue_host, other.attempts, legacy.issue_host, legacy.attempts], ["github.enterprise.test", 1, null, 1],
+      "a matching slug is split by persisted host and legacy host is unknown");
+    ok(legacy.id !== legacyOther.id && legacyOther.attempts === 1 && legacyOther.issue_host === null,
+      "the same unconfirmed host cannot fold attempts from different sources");
+    eq([(await read(change_id)).status, (await read("same-run")).status, (await read("issue:" + issue)).status], [404, 404, 404],
+      "ambiguous change, run and legacy issue aliases never select one piece");
+    await add("other-tenant", "other-attempt", "github.com");
+    ten.createOrg(t.db, { id: "other-work-tenant" });
+    t.db.$client.query("update runs set org_id=? where source_id=? and run_id=?")
+      .run("other-work-tenant", "other-tenant", "other-attempt");
+    const idx = await import(join(CP, "server/work_index.ts"));
+    idx.rebuildWork(t.db);
+    eq([(await read(retry.id)).json.work.attempts, (await read(other.id)).json.work.latest.source_id], [2, "foreign"],
+      "index rebuild retains both exact links");
+    const view = { orgs: ["other-work-tenant"], repos: [origin] };
+    const tenantWork = work.pieceFor(t.db, change_id, view);
+    eq([tenantWork?.latest.source_id, tenantWork?.attempts, work.pieceFor(t.db, retry.id, view)], ["other-tenant", 1, undefined],
+      "the shared host, slug and change alias cannot reveal another tenant's attempt");
+  } finally { t.close(); }
 });
 
 // E1: red if titleOf goes back to t.slice(0, 139) / intake's slice(0, 72) without the task's first line (the title ends "... design and up").
@@ -559,7 +630,6 @@ await leg("tenancy: a scoped token sees only its organisation's work and runners
 // (stop, steer and ready on a run whose folder is only in the record), /v1/work across case. gh and spawn are stubs; startBin names no real file;
 // the records live under the throwaway HOME the suite sets ($T/hub); a sleep child stands in for a live run and is killed by its pid.
 const { spawn } = await import("node:child_process");
-const { existsSync, readdirSync, statSync } = await import("node:fs");
 if (!process.env.HOME || !realpathSync(process.env.HOME).startsWith(T)) { out.push("FAIL record legs: HOME is not a throwaway directory under the temp dir; refusing to write records"); for (const l of out) process.stdout.write(`${l}\n`); process.exit(0); }
 process.env.LOKI_RECORD_LOOKUP = "0"; // no gh api call when a record is created
 const RR = await import(join(ROOT, "loki-ts/src/util/repo_record.ts"));
@@ -581,8 +651,8 @@ const ghStub = async (argv: string[]) => {
 type Spawned = { argv: string[]; cwd: string; env: Record<string, string>; exit: () => void };
 const spawned: Spawned[] = [];
 const spawnStub = async (argv: string[], cwd: string, onExit: () => void = () => {}, env: Record<string, string> = {}, o: { logFile?: string } = {}) => { spawned.push({ argv, cwd, env, exit: onExit, log: o.logFile }); return { pid: 4_000_000 + spawned.length }; };
-const mkHub = () => {
-  const dir = join(T, `app-${++n}`); mkdirSync(join(dir, "repo"), { recursive: true });
+const mkHub = (dir = join(T, `app-${++n}`)) => {
+  mkdirSync(join(dir, "repo"), { recursive: true });
   git(join(dir, "repo"), "init", "-q");
   return createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: true, startBin: BIN, spawnImpl: spawnStub as never, checkImpl: (async () => ({ exit: 0, output: "" })) as never, ghImpl: ghStub });
 };
@@ -708,18 +778,51 @@ await leg("B3 start-issues: exact argv, cwd and env: one issue takes --isolation
 });
 
 await leg("B3 issue batch: a lost local start response can reopen the original dispatch without spawning again", async () => {
-  const t = mkHub(), before = spawned.length, request_id = "cc5db205-878f-4a80-a797-cce1752b101a";
+  const dir = join(T, "reopened-issue-batch");
+  let t = mkHub(dir);
+  const before = spawned.length, request_id = "cc5db205-878f-4a80-a797-cce1752b101a";
   const path = `/v1/start-receipts/${request_id}`, body = { repo: "acme/api", numbers: [18, 19], request_id };
+  let ended = false;
   try {
     const accepted = await post(t, "/v1/repos/start-issues", { body });
     eq([accepted.status, accepted.json.client_request_id, spawned.length - before], [200, request_id, 1], "one exact tracked local issue request");
     const held = await call(t, `${path}?issues=acme%2Fapi`);
     eq([held.status, held.json.mode, held.json.state, held.json.issue_batch?.poll, held.json.issue_batch?.issues.map((i: any) => i.number)],
       [200, "local", "accepted", accepted.json.poll, [18, 19]], "transport acceptance contains the original issue set and process locator");
+    eq(held.json.issue_runs, [], "accepted dispatch alone has no confirmed run");
     eq([(await call(t, path)).status, (await call(t, `${path}?issues=acme%2Fother`)).status], [404, 404], "other receipt namespace and repository cannot see this batch");
     const replay = await post(t, "/v1/repos/start-issues", { body: { ...body, numbers: [20] } });
     eq([replay.status, replay.json.code, spawned.length - before], [409, "start_request_reserved", 1], "changing the selected issues does not replay the original request");
-  } finally { for (const s of spawned.slice(before)) s.exit(); t.close(); }
+    const locate = async (run: string, number: number, host: string, watch: string) => {
+      const checkout = join(rec.dir, "worktrees", run), source = ship.sourceId(checkout);
+      const folder = join(checkout, ".loki", "runs", run);
+      mkdirSync(folder, { recursive: true });
+      const seeded = { repo: "acme/api", issue: `acme/api#${number}`, running: true,
+        started: { origin_host: host, hub_issue_request: watch } };
+      RR.appendRun(rec.dir, { ev: "start", run_id: run, host_id: "h-issue-batch", source_id: source, path: checkout,
+        kind: "managed", issue: number, branch: "loki/" + run, started_at: ts() });
+      writeFileSync(join(folder, "events.jsonl"), runEvents(run, seeded).map(e => JSON.stringify(e)).join("\n") + "\n");
+      await put(t, source, run, seeded);
+      return { source_id: source, run_id: run };
+    };
+    const watch = accepted.json.request_id;
+    const exact = await locate("issue-batch-18", 18, "github.com", watch);
+    await locate("foreign-batch-19", 19, "ghe.example.test:8443", watch);
+    await locate("unrelated-batch-18", 18, "github.com", "rq-20261230000000-abcdef00");
+    spawned[before]!.exit();
+    ended = true;
+    t.close();
+    t = mkHub(dir);
+    eq((await call(t, accepted.json.poll)).status, 404, "a restarted Hub has no in-memory start");
+    const readAgain = () => call(t, `${path}?issues=acme%2Fapi`);
+    const after = await readAgain();
+    eq(after.json.issue_runs, [{ number: 18, state: "exact", source_id: exact.source_id, run_id: exact.run_id }],
+      "only the original issue, code host, local checkout and ingested run agree");
+    ok(!after.text.includes("issue_local") && !after.text.includes(rec.dir), "private original path and custody data stay server-side");
+    await locate("duplicate-batch-18", 18, "github.com", watch);
+    eq((await readAgain()).json.issue_runs, [], "ambiguous original runs stay held");
+    eq(spawned.length - before, 1, "readback cannot spawn a replacement");
+  } finally { if (!ended) for (const s of spawned.slice(before)) s.exit(); t.close(); }
 });
 
 await leg("B3 start-issues: a leased issue is refused (409 when nothing starts), a covered one skipped, the rest start; gh unable to list pull requests refuses all", async () => {

@@ -562,8 +562,10 @@ export function resultSay(l: { done: string; left: string }): string {
 }
 
 /** The address of a piece of work: its work page when the server gave a change id, else its latest run's page. */
-export const workHref = (w: { change_id?: string; latest: { source_id: string; run_id: string } }): string =>
-  w.change_id ? `#work/${encodeURIComponent(w.change_id)}` : `#run/${encodeURIComponent(w.latest.source_id)}/${encodeURIComponent(w.latest.run_id)}`;
+export const workHref = (w: { id?: string; issue_ref?: string | null; change_id?: string; latest: { source_id: string; run_id: string } }): string => {
+  const id = w.id?.startsWith("issue:scope-") ? w.id : w.issue_ref ? undefined : w.change_id;
+  return id ? `#work/${encodeURIComponent(id)}` : `#run/${encodeURIComponent(w.latest.source_id)}/${encodeURIComponent(w.latest.run_id)}`;
+};
 // ---- Goals (a long goal run as a program): what the frame needs of one, read from GET /v1/programs (lib/data.ts readGoals). The Goals page draws the rest. ----
 /** One goal as GET /v1/programs sends it: `loki status --json`'s program object, plus the repository it was read in and its change id. Only what the frame reads is typed. */
 export interface GoalRow {

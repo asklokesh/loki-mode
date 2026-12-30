@@ -1840,6 +1840,57 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
       ok(!ri.issueAnswersMatch([11, 12], [issue, issue]) && !ri.issueAnswersMatch([11, 13], [issue, other]) && !ri.issueAnswersMatch([11, 12], [issue]), "duplicate, foreign and missing outcomes cannot bind the start");
     });
 
+    await leg("repo issues: reopening an accepted batch reads only its original receipt and leaves other issues startable", async () => {
+      const { createHash } = await import("node:crypto");
+      const id = "12345678-1234-4321-9234-123456789abc", selection = createHash("sha256").update("[11]").digest("hex");
+      const item = "q-ff8a65d0-5a55-4d3a-bf7e-af6d089521f6";
+      const accepted = { state: "accepted", mode: "queued", issue_batch: {
+        issues: [{ number: 11, status: "queued", reason: null, code: null, item_id: item }],
+      } };
+      sent = [];
+      answer = () => json(accepted);
+      const outcome = await ri.reopenAcceptedIssueBatch("acme/api", { id, selection });
+      const h = view({ outcome, form: form({ selected: [12] }), onReadReferences: noop });
+      ok(h.includes(item) && h.includes("Refresh run references") && !h.includes("Open the run for issue"), "accepted queue work waits for the exact worker run");
+      ok(!startBtnOff(h, "Start 1 issue"), "an unrelated new selection is allowed");
+      answer = () => json({ error: "No start receipt for this sign-in.", code: "start_receipt_missing" }, 404);
+      let denied = false;
+      await ri.reopenAcceptedIssueBatch("acme/api", { id, selection }).catch(() => { denied = true; });
+      const held = view({ outcome: null, referenceError: "The last accepted issue batch could not be reopened." });
+      ok(denied && held.includes("could not be reopened") && !held.includes(item) && !held.includes("Refresh run references"), "denied read has no actionable references");
+      answer = () => json({ ...accepted, issue_batch: { issues: [{ ...accepted.issue_batch.issues[0], number: 12 }] } });
+      let mismatch = false;
+      await ri.reopenAcceptedIssueBatch("acme/api", { id, selection }).catch(() => { mismatch = true; });
+      ok(mismatch, "another valid issue cannot replace the saved selection");
+      eq(sent.map(s => [s.method, s.path, s.body]), Array.from({ length: 3 }, () => ["GET", `/v1/start-receipts/${id}?issues=acme%2Fapi`, null]),
+        "reopen, denial and mismatch never issue another start request");
+    });
+
+    await leg("repo issues: a retained local run survives a lost process watch and malformed references stay held", async () => {
+      const { createHash } = await import("node:crypto");
+      const id = "12345678-1234-4321-9234-123456789abc", selection = createHash("sha256").update("[11]").digest("hex");
+      const batch = { state: "accepted" as const, mode: "local" as const, issue_batch: {
+        issues: [{ number: 11, status: "started" as const, reason: null, code: null }], poll: "/v1/start-requests/old-watch",
+      } };
+      const run = { number: 11, state: "exact" as const, source_id: "original-source", run_id: "original-run" };
+      sent = [];
+      answer = () => json({ ...batch, issue_runs: [run] });
+      const reopened = await ri.reopenAcceptedIssueBatch("acme/api", { id, selection });
+      eq([reopened.references, reopened.poll], [[run], undefined], "the authoritative receipt replaces the stale process watch");
+      ok(view({ outcome: reopened }).includes("#run/original-source/original-run"), "the exact original run is discoverable after reload");
+      for (const issue_runs of [[{ ...run, number: 12 }], [run, run], [{ ...run, source_id: "../foreign" }], [{ ...run, extra: true }]]) {
+        const held = await ri.originalIssueBatch({ ...batch, issue_runs }, selection);
+        eq([held.references, held.referencesHeld, held.poll], [[], true, undefined], "malformed receipts never fall back to the watch");
+        ok(!view({ outcome: held }).includes("Open the run for issue"), "held receipt has no run action");
+      }
+      const empty = await ri.originalIssueBatch({ ...batch, issue_runs: [] }, selection);
+      eq([empty.references, empty.referencesHeld, empty.poll], [[], undefined, undefined], "authoritative empty result stays pending without a fallback");
+      const legacy = await ri.originalIssueBatch(batch, selection);
+      eq(legacy.poll, "/v1/start-requests/old-watch", "an older receipt can still read its original live watch");
+      eq(sent.map(s => [s.method, s.path]), [["GET", `/v1/start-receipts/${id}?issues=acme%2Fapi`]],
+        "the exact restart path performs only an authenticated receipt read");
+    });
+
     // Plants (each turned its leg red, then restored): the button for the next rows is gone (R1); the setup card above the totals again (R1); the sidebar lists every repository (R2).
     await leg("R1 a repository page has three tabs, one sentence and no tiles", () => {
       const w = (n: number) => ({ id: `w${n}`, change_id: `c${n}`, title: `Piece ${n}`, issue_ref: `acme/api#${n}`, label: "VERIFIED", attempts: 1, cost_usd_total: 1, latest: { source_id: "s", run_id: `r${n}`, started_at: "2026-12-09T00:00:00Z", cost_usd: 1, pr_url: null } });

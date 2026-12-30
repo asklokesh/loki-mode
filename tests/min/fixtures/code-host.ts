@@ -16,6 +16,7 @@ import { forgejoAdapter } from "../../../loki-ts/src/integrations/forgejo.ts";
 import { gitlabAdapter } from "../../../loki-ts/src/integrations/gitlab.ts";
 import { hostNames, hostOf, hostSystem, nameHost } from "../../../loki-ts/src/integrations/host_names.ts";
 import { askHost, otherHostFor } from "../../../loki-ts/src/integrations/other_hosts.ts";
+import { runOriginHost } from "../../../loki-ts/src/util/engine_origin.ts";
 
 // A local answerer for each REST host on 127.0.0.1, with a bare repository the branch is pushed into over http. It answers 401, 500,
 // a slow answer, a cut answer or a redirect to the other answerer when asked, and counts what reaches the other one. Not a part: it has no result file of its own.
@@ -200,6 +201,17 @@ try { nameHost("Git.Example.com", "gitlab", { HOME: homeDir }); nameHost("code.e
 let badName = ""; try { nameHost("https://x/y", "gitlab", { HOME: homeDir }); } catch (e) { badName = (e as Error).message; }
 say(JSON.stringify(hostNames({ HOME: homeDir })) === JSON.stringify({ "git.example.com": "gitlab", "code.example.org": "forgejo" }) && hostNames({ HOME: homeDir, LOKI_CODE_HOSTS: "git.example.com=forgejo" })["git.example.com"] === "forgejo" && otherHostFor("https://git.example.com/a/b", { HOME: homeDir })?.system === "gitlab" && badName !== "", "hosts: nameHost writes the file, the environment wins over it, a bad host is refused in a plain sentence");
 say(otherHostFor("https://github.com/o/r.git", { HOME: homeDir, LOKI_CODE_HOSTS: "github.com=gitlab" }) === null && !("github.com" in hostNames({ HOME: homeDir, LOKI_CODE_HOSTS: "github.com=gitlab" })), "hosts: github.com cannot be named for another system");
+const runRepo = join(homeDir, "run-repo"), original = "https://fake:fixture@Git.Example.com:8443/Acme/Api.git";
+gitOut(["init", "--quiet", runRepo]);
+gitOut(["remote", "add", "origin", original], runRepo);
+say(runOriginHost(runRepo, original, "acme/api") === "git.example.com:8443" &&
+  runOriginHost(runRepo, original, "acme/other") === null,
+  "hosts: run evidence uses only the observed HTTPS host and port of the exact repository");
+gitOut(["config", "--add", "remote.origin.url", "https://other.example.com/Acme/Api.git"], runRepo);
+say(runOriginHost(runRepo, original, "Acme/Api") === null, "hosts: conflicting configured origins with the same slug stay unknown");
+const sshOrigin = "ssh://git@git.example.com:8443/Acme/Api.git";
+gitOut(["config", "--replace-all", "remote.origin.url", sshOrigin], runRepo);
+say(runOriginHost(runRepo, sshOrigin, "Acme/Api") === null, "hosts: an SSH port cannot establish the HTTPS origin");
 rmSync(homeDir, { recursive: true, force: true });
 {
   const probeDir = mkdtempSync(join(process.env["LOKI_RUN_TMP"] || tmpdir(), "loki-host-probe.")), g = hostStandIn("gitlab", join(probeDir, "g"), "s"), f = hostStandIn("forgejo", join(probeDir, "f"), "s");

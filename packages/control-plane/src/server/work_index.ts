@@ -22,9 +22,9 @@ import { dirHeld, resultLines, shownOf, type ResultLines } from "./result_lines.
 import { DISPLAY_TYPES, displayFor, readReceipts, rereadOf, titleOf, underReceipt } from "./runs.ts";
 import { goalOfChange } from "./routes/programs.ts";
 import { folderSources, unnamedFolders } from "./routes/workspace.ts";
-import { addressBase, addressPiece, derive, eventsOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
+import { addressBase, addressPiece, derive, eventsOf, groupOf, keyOf, pointIsRun, type IsRun, type Item, type Row } from "./routes/work.ts";
 
-export const INDEX_VERSION = "7"; // 7: address starts fold into the piece that owns the pull request, a stopped run reads Stopped, titles are one short sentence; stored rows are made again
+export const INDEX_VERSION = "8"; // 8: issue and address work is partitioned by its original tenant, repository and host
 export const STATES = ["queued", "running", "waiting", "ready", "merged", "closed"] as const;
 export type WorkState = (typeof STATES)[number];
 export const CLOSED_BECAUSE = ["stopped", "done", "given_up", "pr_closed", "seen"] as const;
@@ -217,13 +217,17 @@ function around(db: Db, keys: readonly { s: string; r: string }[]): { rows: Row[
     if (!r) continue;
     add([r]);
     if (r.changeId) { add(db.select().from(runs).where(eq(runs.changeId, r.changeId)).all()); add(db.select().from(runs).where(and(eq(runs.sourceId, r.sourceId), eq(runs.runId, r.changeId))).all()); }
-    if (r.issueRef) { add(db.select().from(runs).where(eq(runs.issueRef, r.issueRef)).all()); continue; }
+    if (r.issueRef) {
+      piece(groupOf(r, () => false));
+      add(db.select().from(runs).where(eq(runs.issueRef, r.issueRef)).all());
+      continue;
+    }
     // a start that answers a pull request folds into the piece of the run whose branch it names (routes/work.ts foldAddressStarts)
     const intake = db.select({ data: events.data }).from(events).where(and(eq(events.sourceId, r.sourceId), eq(events.runId, r.runId), eq(events.type, "stage.completed"), eq(events.stage, "intake"))).limit(1).get()?.data as Record<string, unknown> | undefined;
     const base = addressBase(intake?.["task"]);
     if (!base) continue;
     for (const o of db.select().from(runs).where(eq(runs.runId, base)).all()) { add([o]); pieceOf(o.sourceId, o.runId); }
-    piece(addressPiece(r.originRepo, base));
+    piece(addressPiece(r, base));
   }
   return { rows: [...rows.values()].sort((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? "") || a.sourceId.localeCompare(b.sourceId) || a.runId.localeCompare(b.runId)), before };
 }
@@ -427,6 +431,6 @@ export function indexFacets(db: Db, view: View | undefined) {
 }
 
 /** The runs of these pieces, as listWork reads them, in one query. */
-export const runsOfPieces = (db: Db, ids: readonly string[]): Row[] =>
-  ids.length ? db.select().from(runs).innerJoin(workRuns, and(eq(workRuns.sourceId, runs.sourceId), eq(workRuns.runId, runs.runId))).where(inArray(workRuns.workId, [...ids])).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all().map((x) => x.runs) : [];
+export const runsOfPieces = (db: Db, ids: readonly string[], scope?: SQL): Row[] =>
+  ids.length ? db.select().from(runs).innerJoin(workRuns, and(eq(workRuns.sourceId, runs.sourceId), eq(workRuns.runId, runs.runId))).where(and(inArray(workRuns.workId, [...ids]), scope)).orderBy(desc(runs.startedAt), asc(runs.sourceId), asc(runs.runId)).all().map((x) => x.runs) : [];
 
