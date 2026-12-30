@@ -4260,7 +4260,7 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           let incomplete = 0;
           await p.route("**/v1/ship/rollback", route => {
             incomplete++;
-            return route.fulfill({ status: 200, json: { ok: true } });
+            return route.fulfill({ status: 200, json: { ok: true, say: "The command returned." } });
           });
           await p.reload();
           await door.getByRole("button", { name: "Take back staging" }).press("Enter");
@@ -4272,6 +4272,69 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await uncertain.waitFor();
           eq([incomplete, await door.getByRole("button", { name: "Take back staging" }).count()], [1, 0],
             "an incomplete success reply preserves the scoped hold without a second dispatch");
+        } finally { await p.close(); }
+      });
+      await leg("A pinned rollback acknowledgment survives refreshed deployment history", async () => {
+        const p = await b.newPage();
+        const repo = "github.com/acme/orders", target = "web", environment = "staging";
+        const expected_deploy = "ship-20261221T090001Z-aaaabb", result_deploy = "ship-20261221T090002Z-aaaacc";
+        const at = "2026-12-21T09:00:00.000Z", commit = "a".repeat(40);
+        let calls = 0, wrongLink = true;
+        try {
+          await p.route("**/v1/ship/history", route => route.fulfill({ json: { can_decide: true, repos: [{
+            repo, environments: [{ target, environment, deploy: calls ? result_deploy : expected_deploy,
+              state: calls ? "held" : "live", healthy: !calls, commit, at }],
+            history: [{ id: expected_deploy, target, environment, commit, at, kind: "deploy", trusted: true, data: { end: "accepted" } },
+              ...(calls ? [{ id: result_deploy, target, environment, commit, at, kind: "rollback", trusted: true,
+                data: { end: "held", rolled_back_deploy: wrongLink ? result_deploy : expected_deploy } }] : [])],
+            door: [{ target, actions: [{ id: "take_back", label: "Take back staging", method: "POST", path: "/v1/ship/rollback",
+              body: { repo, target, environment, expected_deploy }, ask: [{ name: "reason", label: "Reason", required: true }] }] }],
+          }] } }));
+          await p.route("**/v1/ship/rollback", route => {
+            calls++;
+            return route.fulfill({ json: { ok: true, waits: true, expected_deploy, result_deploy,
+              say: "The rollback is recorded and waits for review." } });
+          });
+          const reviewAddress = `${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: environment, expected_deploy })}`;
+          await p.goto(reviewAddress);
+          const moves = p.getByRole("region", { name: "Moves" });
+          await moves.getByRole("button", { name: "Take back staging" }).press("Enter");
+          await moves.getByRole("textbox", { name: "Reason" }).fill("This review is about to close.");
+          await p.evaluate(() => {
+            const original = SubtleCrypto.prototype.digest;
+            SubtleCrypto.prototype.digest = async function (...args) {
+              SubtleCrypto.prototype.digest = original;
+              await new Promise<void>(resolve => {
+                window.addEventListener("release-decision-digest", () => resolve(), { once: true });
+                document.documentElement.dataset.decisionDigest = "pending";
+              });
+              try { return await original.apply(this, args); }
+              finally { document.documentElement.dataset.decisionDigest = "done"; }
+            };
+          });
+          await moves.locator("form").getByRole("button", { name: "Take back staging" }).press("Enter");
+          await p.locator("html[data-decision-digest=pending]").waitFor();
+          await p.evaluate(() => {
+            location.hash = "#live/history";
+            window.dispatchEvent(new Event("release-decision-digest"));
+          });
+          await p.locator("html[data-decision-digest=done]").waitFor();
+          await moves.waitFor({ state: "hidden" });
+          eq(calls, 0, "a route change while reserving cannot dispatch a rollback");
+          await p.goto(reviewAddress);
+          await moves.getByRole("button", { name: "Take back staging" }).press("Enter");
+          await moves.getByRole("textbox", { name: "Reason" }).fill("Review the earlier build.");
+          await moves.locator("form").getByRole("button", { name: "Take back staging" }).press("Enter");
+          await p.getByText("Original deployment is no longer selected", { exact: true }).waitFor();
+          const acknowledgment = p.getByLabel("Recorded deployment decision");
+          await acknowledgment.getByRole("status").getByText("The rollback is recorded and waits for review.").waitFor();
+          eq([await acknowledgment.evaluate(el => el === document.activeElement),
+            await acknowledgment.getByRole("link").count(), calls], [true, 0, 1], "a mismatched history link does not become an action");
+          wrongLink = false;
+          await p.evaluate(() => window.dispatchEvent(new Event("loki-hub-changed")));
+          await acknowledgment.getByRole("link", { name: "Review the recorded rollback" }).press("Enter");
+          await p.getByRole("region", { name: "Selected history record" }).waitFor();
+          eq([await p.getByRole("button", { name: "Accept this build" }).count(), calls], [0, 1], "the result link only opens signed history");
         } finally { await p.close(); }
       });
       await leg("payment incident History pins the deployment, revision and team disposition on a phone", async () => {

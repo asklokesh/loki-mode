@@ -19,7 +19,7 @@ import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
 import { controllerEvidence, controllerObservation, imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
-import { appendShip, ENVIRONMENTS, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
+import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
 import { deployProgram, historicalProgramMeasurement, hostedPayments, intakeExpectation, monitorProgram, planProgram, programMeasurement, rollBackProgram, type ProgramMove } from "./program_deploy.ts";
 import { repeatedName } from "../util/receipt_signer.ts";
@@ -67,15 +67,15 @@ const HELP = `loki deploy: moving a proven build to production
     Reporting a repair leaves promotion on hold until an independent window meets the target.
   loki deploy holds [--target T | --base B] [--commit C]  What a named person must answer for in a change
   loki deploy approve <class> [--commit C] --by NAME      Answer a hold, as the approver named for it
-  loki deploy accept --target T --environment E --by NAME --reason TEXT [--expected-deploy ID]
+  loki deploy accept --target T --environment E --by NAME --reason TEXT --expected-deploy ID
       Review the held build first. For GitOps, check the applied revision and serving image in the controller,
       then include the full confirmed configuration commit in the reason.
   loki deploy secrets form|set|list|remove|run            Values a step needs, kept outside every agent session
   loki deploy database rebind --target T --environment E --id DB --commit FULL_SHA --sha256 DIGEST --by NAME
                                                           Confirm an existing local rehearsal database against a signed migration and healthy baseline
   loki deploy database create --target T --environment E --by NAME
-  loki deploy rollback --target T --environment E --by NAME --reason TEXT [--expected-deploy ID] [--classification policy|defect|unknown]
-      For accept and rollback, --expected-deploy pins the deployment ID shown by loki deploy environments.
+  loki deploy rollback --target T --environment E --by NAME --reason TEXT --expected-deploy ID [--classification policy|defect|unknown]
+      Review loki deploy environments --json first. Both decisions require the deployment ID you reviewed.
       ${ROLLBACK_ACTION}.
       ${ROLLBACK_LIMITS}
       Classification defaults to unknown.
@@ -767,7 +767,7 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
     const at = args.get("--environment"), id = args.get("--expected-deploy");
     if ((!importing && argv[1] !== "request") || (importing && (!file || file.startsWith("-"))) ||
         args.bad || args.words.length || options.includes("--") || flags.some(k => args.all(k).length > 1) ||
-        !isEnvironment(at) || !args.get("--target") || !id || !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(id))
+        !isEnvironment(at) || !args.get("--target") || !id || !SHIP_ID.test(id))
       return usage("use controller request or controller import FILE with --target, --environment and --expected-deploy");
     try {
       byPerson(env);
@@ -889,9 +889,10 @@ export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessE
   if (!rebind && a.has("--sha256") && verb !== "yes" && verb !== "watch" && verb !== "program") return usage("--sha256 is only valid for a target, program or job approval");
   if (a.has("--deploy") && verb !== "incident") return usage("--deploy is only valid for incident");
   const expectedDeploy = a.get("--expected-deploy") ?? undefined;
-  if (a.has("--expected-deploy") && ((verb !== "accept" && verb !== "rollback") || a.all("--expected-deploy").length !== 1 ||
-      !/^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(expectedDeploy ?? "")))
-    return usage("The expected deployment must identify one original deployment to accept or roll back.");
+  if (verb === "accept" || verb === "rollback") {
+    if (a.all("--expected-deploy").length !== 1 || !expectedDeploy || !SHIP_ID.test(expectedDeploy))
+      return usage("Review loki deploy environments --json first. Supply --expected-deploy with the exact deployment ID you reviewed.");
+  } else if (a.has("--expected-deploy")) return usage("--expected-deploy is only valid for accept or rollback.");
   if (a.has("--classification") && verb !== "rollback") return usage("--classification is only valid for rollback");
   if (!verb || (a.has("--help") && verb !== "secrets") || (a.has("--plan") && a.has("-h"))) {
     out(HELP);

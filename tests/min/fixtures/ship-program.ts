@@ -2826,8 +2826,10 @@ for (const pair of [false, true]) await leg(pair ? "P47 mismatched operation IDs
     await m.held("staging", "pending preview");
     await checked(api.dir, "to", "staging", "--commit", api.head);
     await checked(caller.dir, "to", "staging", "--commit", caller.head);
-    await checked(caller.dir, "rollback", "--environment", "preview", "--by", "Dana", "--reason", "single service");
-    await checked(api.dir, "accept", "--environment", "preview", "--by", "Dana", "--reason", "single service");
+    const deployment = (dir: string) => ledger.standings(envs.placeOf(dir).lines).find((s: { environment: string }) =>
+      s.environment === "preview")?.deploy ?? "ship-20261222T100000Z-000001";
+    await checked(caller.dir, "rollback", "--environment", "preview", "--expected-deploy", deployment(caller.dir), "--by", "Dana", "--reason", "single service");
+    await checked(api.dir, "accept", "--environment", "preview", "--expected-deploy", deployment(api.dir), "--by", "Dana", "--reason", "single service");
     const planned = await said(() => runDeployCli(["plan", "staging", "--target", "web", "--commit", api.head, "--dir", api.dir, "--json"]));
     yes(JSON.parse(planned.out).plans[0].blocked.join(" ").includes("signed phased program"), "the direct plan explains the hold");
     put(2, 0);
@@ -3572,6 +3574,95 @@ await leg("P51 hosted payment reports reconcile each order against both live rel
       opened_at: opened?.opened, recovered_at: restored?.recovered_at, recovery_record: recovery!.id,
     }));
   } finally { provider.stop(true); }
+});
+
+await leg("GitOps delivery and an ordinary program cannot finish with expired reused serving evidence", async () => {
+  const { RunBuilder, runIdOf, writeRun } = await import(join(ROOT, "tests/min/fixtures/improve/runs.ts"));
+  const { computeReceiptHash } = await import(src("engine10/verify_cmd.ts"));
+  const { proofBlock } = await import(src("util/label_gate.ts"));
+  const { loadSigningKey, signReceipt, signDeployRecord } = await import(src("util/receipt_signer.ts"));
+  const { deliverOn } = await import(src("ship/merge_policy.ts")), { localDeps } = await import(src("ship/deliver_local.ts"));
+  const builder = generateKeyPairSync("ed25519"), controller = generateKeyPairSync("ed25519");
+  const pub = (k: typeof builder) => Buffer.from(k.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  const config = join(T, "reused-gitops.git"), image = "registry.example.test/team/web:{commit}", pin = "sha256:" + "d".repeat(64);
+  mkdirSync(config);
+  git(config, "init", "--bare", "-b", "main");
+  const target = { name: "web", environments: ["preview"], url: { preview: GOOD }, health_path: "/health" };
+  const root = await mkRepo("reused-gitops", 1, JSON.stringify({ production: { targets: [{ ...target, provider: "gitops",
+    gitops: { repo: config, path: "web", image, port: 80, image_signer: pub(builder), controller_signer: pub(controller), controller_id: "fixture" },
+  }] } }), false);
+  const origin = "https://github.com/example/reused-gitops.git", head = root.heads[0]!;
+  git(root.dir, "remote", "add", "origin", origin);
+  git(root.dir, "config", "protocol.https.allow", "never");
+  git(root.dir, "config", "user.name", "Fixture");
+  git(root.dir, "config", "user.email", "fixture@example.invalid");
+  const tree = git(root.dir, "rev-parse", head + "^{tree}"), run_id = runIdOf(1, "ab91");
+  const goal = "Keep the observed serving image", goal_sha256 = createHash("sha256").update(goal).digest("hex");
+  const log = new RunBuilder(run_id).started().intake(goal_sha256, { task: goal, base_sha: root.before });
+  const eventsHash = () => createHash("sha256").update(log.events.map(e => JSON.stringify(e)).join("\n") + "\n").digest("hex");
+  const proof = proofBlock([{ id: "check.sh", reading: "old-test", author: "old", before: "assertion", standin: "not needed",
+    after: "pass", statement: { text: "grep -q build app.js", line: 1 }, rests_on: { kept: ["app.js"], invented: [] }, kept_lines_ran: null }], { defects: [], tree });
+  const build = { schema: "loki.v10.receipt/1", run_id, base_sha: root.before, head_sha: head, tree, proof, verdict: "VERIFIED",
+    events_sha256: eventsHash(), time: { stages: {} } };
+  const receipt_sha256 = computeReceiptHash(build), verification = signReceipt(run_id, receipt_sha256), kid = verification.kid;
+  log.add("receipt.sealed", "seal", { verdict: "VERIFIED", signed: true, kid, receipt_sha256, path: `.loki/runs/${run_id}/receipt.json` });
+  log.completed("VERIFIED");
+  const events_sha256 = eventsHash();
+  log.add("log.sealed", null, { tampered: false, kid, events_sha256,
+    sig: signReport(null, Buffer.from(events_sha256 + ":false"), loadSigningKey(false)!).toString("base64url") });
+  writeRun(join(root.dir, ".loki", "runs"), run_id, { events: log.events, receiptRaw: JSON.stringify({ ...build, receipt_sha256, verification }) });
+  const p = () => envs.placeOf(root.dir), spec = () => p().policy.targets[0];
+  const doc = join(T, "reused-builder.json");
+  writeFileSync(doc, JSON.stringify(signDeployRecord({ schema: "loki.image/1", repo: "github.com/example/reused-gitops",
+    application_origin: ledger.gitopsOrigin(origin), commit: head, tree, target: "web", target_sha256: envs.yesTo(spec()).setup,
+    image: image.replace("{commit}", head), receipt_sha256, image_digest: pin }, builder.privateKey)), { mode: 0o600 });
+  await envs.imageEvidence(p(), spec(), head, doc);
+  const moved = await envs.moveTo(p(), { target: "web", environment: "preview", commit: head });
+  if (!moved.id || moved.end !== "held") throw new Error("Expected a held GitOps deployment.");
+  const request = envs.controllerEvidence(p(), spec(), "preview", moved.id);
+  if (!("request" in request) || !request.request) throw new Error("Expected the signed controller challenge.");
+  const controllerFile = join(T, "reused-controller.json"), configuration = request.request.configuration_commit;
+  writeFileSync(controllerFile, JSON.stringify(signDeployRecord({ schema: "loki.gitops.observation/1", request_sha256: request.request_sha256,
+    observed_at: new Date().toISOString(), applied_configuration_commit: configuration, serving_image_digest: pin,
+    generation: 1, observed_generation: 1, replicas: 1, updated_replicas: 1, ready_replicas: 1, available_replicas: 1, healthy: true },
+  controller.privateKey)), { mode: 0o600 });
+  eq(envs.controllerEvidence(p(), spec(), "preview", moved.id, controllerFile).controller_verified, true, "exact serving observation");
+  const accepted = await envs.acceptHeld(p(), { target: "web", environment: "preview", expectedDeploy: moved.id, by: "Dana", reason: "Checked " + configuration });
+  yes(accepted.ok && (await deliverOn(root.dir, { by: "Dana", targets: ["web"] })).ok, "the exact installation can be reused");
+  const deps = localDeps(root.dir);
+  yes((await deps.deploy("preview", "web", head)).ok, "delivery reuses the fresh observed installation without a second push");
+  const RealDate = Date;
+  let offset = 0, probes = 0;
+  const peer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => {
+    probes++;
+    offset = 301_000;
+    return new Response("ok");
+  } });
+  try {
+    globalThis.Date = new Proxy(RealDate, {
+      construct: (C, args) => Reflect.construct(C, args.length ? args : [RealDate.now() + offset]),
+      get: (C, prop) => prop === "now" ? () => RealDate.now() + offset : Reflect.get(C, prop),
+    });
+    const pending = deps.deploy("preview", "web", head);
+    offset = 301_000;
+    const expired = await pending;
+    yes(!expired.ok && expired.reason.includes("controller report changed while delivery was checked"), "expiry after the initial read holds automatic reuse");
+    offset = 0;
+    const caller = await mkRepo("reused-gitops-peer", 1, JSON.stringify({ production: { targets: [{ ...target, provider: "command",
+      url: { preview: `http://127.0.0.1:${peer.port}` }, command: { deploy: ["true"], rollback: ["true"] },
+    }] } }), false);
+    const program = "reuse-gitops", dir = join(root.dir, ".loki", "milestones");
+    mkdirSync(join(dir, program + ".composite"), { recursive: true });
+    writeFileSync(join(dir, program + ".json"), JSON.stringify({ repos: { caller: { path: caller.dir } } }));
+    const statement = sealProgramComposite({ run_id: program, goal_sha256, steps: [step(".", head), step("caller", caller.heads[0]!)],
+      rollback_order: ["caller", "."], calls: [], interface_tests: [] });
+    writeFileSync(join(dir, program + ".composite", "composite.json"), JSON.stringify(statement));
+    const result = await deployProgram(root.dir, { program, target: "web", environment: "preview", by: "Dana" });
+    const parent = p().lines.findLast((line: { kind: string }) => line.kind === "program");
+    yes(probes > 0 && result.moved[0]?.ship_id === moved.id && !result.ok && parent?.data.ok === false,
+      "expiry during the later service prevents terminal success without repeating the reused deployment");
+    eq(git(config, "rev-parse", "main"), configuration, "the reused configuration never pushes a second commit");
+  } finally { globalThis.Date = RealDate; peer.stop(true); }
 });
 
 await leg("GitOps history separates push attempts, confirmed Git commits and operator confirmation", async () => {

@@ -267,7 +267,7 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
 
 const otherColumns = (before: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys({ ...before, ...now }).filter((t) => before[t]?.schema !== now[t]?.schema);
 
-export interface DataBack { ok: boolean; how: "reversal" | "snapshot" | "none"; note: string; waits?: string[] /* the deploys whose data goes back only when a person accepts the rollback */ }
+export interface DataBack { ok: boolean; blocked_before_write?: true; how: "reversal" | "snapshot" | "none"; note: string; waits?: string[] /* the deploys whose data goes back only when a person accepts the rollback */ }
 export const NO_MIGRATION = "no migration was recorded for reversal";
 /** What went away with a reversal: a table the deploy had added, with its rows, or rows of a table that stays. */
 const goneRows = (had: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys(had).sort().flatMap((t) => {
@@ -305,7 +305,8 @@ export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: 
   const copy = untouched ? "" : `; the data as it was before this rollback is kept as ${await db.snapshot(p, step.database)}`;
   const failed = step.proof.proven ? await runAll(db, p, step.database, backward(step.migrations), check ? { check } : undefined) : null;
   // A refused reversal cannot grant permission to overwrite the database from the snapshot.
-  if (failed?.aborted && check) return { ok: false, how: "none", note: failed.note };
+  if (failed?.aborted && check) return { ok: false, how: "none", note: failed.note,
+    ...(failed.ran === 0 ? { blocked_before_write: true as const } : {}) };
   if (!step.proof.proven) return { ok: false, how: "none", note: "The reversal was never proven." };
   if (failed && !failed.aborted) return { ok: false, how: "none", note: `${failed.note}. The reversal outcome is unconfirmed. Review the database before any further changes${copy}` };
   if (!failed) {

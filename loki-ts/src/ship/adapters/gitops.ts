@@ -266,8 +266,11 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
     if (diff.ok) {
       if (!base || !(await holds(git, base, add, drop))) return failed(`${bare(g.repo)} does not hold these files and git found nothing to commit, so nothing was changed; look at the repository's own git settings`);
       try {
+        // A read-only no-op still needs the exact branch after refreshing
+        // remote approval. A change during either read cannot confirm this base.
         if ((guard?.refresh && await guard.refresh() !== true) || !await sameDestination(git, destination(r, g)) ||
-            !await sameBranch(git, ref, base) || (guard && guard.current(null, base) !== true)) return unconfirmed();
+            !await sameBranch(git, ref, base) || (guard?.refresh && await guard.refresh() !== true) ||
+            (guard && guard.current(null, base) !== true)) return unconfirmed();
       } catch { return unconfirmed(); }
       return { ...here, configuration_commit: base, note: `Configuration commit ${base} already holds these files for ${r.commit.slice(0, 12)} in ${r.environment}. ${NOTE}` };
     }
@@ -284,12 +287,13 @@ async function send(r: DeployRequest, did: string, message: string, change: (wc:
     // No asynchronous preparation between the last local check and the send.
     // A rejected ref update must pass the same checks again on its new base.
     try {
-      const permitted = !guard?.refresh || await guard.refresh() === true;
       if (!await sameDestination(git, destination(r, g))) return failed("The GitOps read and push destinations must both match the configured repository.");
       if (guard && !await sameBranch(git, ref, base)) return unconfirmed();
-      if (!permitted || (guard && guard.current(sha, base) !== true)) return denied();
+      if ((guard?.refresh && await guard.refresh() !== true) || (guard && guard.current(sha, base) !== true)) return denied();
     } catch { return unconfirmed(); }
-    const pushed = await git("push", "--porcelain", "origin", update);
+    // Use the approved destination itself. An async queue read must not let
+    // a new push URL on the local alias redirect this operation.
+    const pushed = await git("push", "--porcelain", "--", destination(r, g), update);
     const rows = pushed.out.split("\n").filter(s => s[1] === "\t");
     const flag = rows.length === 1 && rows[0]!.split("\t")[1] === update ? rows[0]![0] : undefined;
     if (pushed.ok && (flag === " " || flag === "*" || flag === "=")) return { ...here, configuration_commit: sha, note: `${did} ${r.commit.slice(0, 12)} in ${r.environment}: configuration commit ${sha} pushed to ${bare(g.repo)}. ${NOTE}` };

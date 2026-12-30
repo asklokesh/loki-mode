@@ -1528,7 +1528,7 @@ report never grants permission to merge, deploy to production or reverse a trans
    Only an operator authorized for production should run `loki deploy to production --target web --commit "$BASE"`.
    Confirm the healthy revision and `current_target: true` in each environment. A rehearsal establishes a rehearsal baseline only.
 5. Repeat the sequence with the new candidate. Loki can now take the candidate back to the earlier healthy build under the same configuration
-   with `loki deploy rollback --target web --environment production --by Dana --reason "candidate failed"`.
+   with `loki deploy rollback --target web --environment production --expected-deploy "$MOVE_ID" --by Dana --reason "candidate failed"`. Set `MOVE_ID` from the original deployment you reviewed.
    Verify the restored revision, health and data. If the rollout is held, inspect the actual environment before using `loki deploy accept`.
    A request with no eligible rollback destination leaves the current deployment unchanged.
 
@@ -1956,7 +1956,9 @@ not share a transaction. A withdrawal cannot recall an update already sent.
 For a GitOps target that uses signed controller observations, set all three
 fields under `gitops`: `image_signer`, `controller_signer`, and `controller_id`.
 Use distinct, nonzero Ed25519 public keys as 64 lowercase hex characters.
-The controller key must also be separate from the Hub's trusted receipt keys.
+The controller key must also be separate from the Hub's current and retired signing keys
+and the repository's trusted worker keys. Resolve any malformed `receipts.trusted_keys`
+entries before importing a report.
 Use a stable controller and cluster identifier of 1 to 96 characters, starting
 with a letter or digit and containing only letters, digits, periods,
 underscores, colons, or hyphens. Use a fixed lowercase
@@ -1965,7 +1967,7 @@ underscores, colons, or hyphens. Use a fixed lowercase
 
 Use the signed BuildKit metadata workflow with the GitOps target. Sign and import the exact image digest with
 `loki deploy image sign` and `loki deploy image import` before moving the build.
-Keep the original VERIFIED receipt and signed image statement for rollback.
+Builder and deployment checkouts must agree on the source protocol, host, port and case-sensitive path. Credentials are excluded from that identity. Keep the original VERIFIED receipt, deployment record and signed image statement for rollback.
 The GitOps adapter writes the image as `registry/path:commit@sha256:digest`. [Signed BuildKit metadata workflow](#signed-kubernetes-images)
 
 From the original checkout, request and import evidence for the same current
@@ -2287,10 +2289,10 @@ Node permissions reduce ambient access. They do not sandbox adversarial code. Ne
 without independent review. This check exercises a fixture on disposable data. It proves neither database integration nor the behavior of a live
 service. This permission grants no database or production approval.
 
-A build that is held waits for a person. When you looked at it and it is good enough, accept it with a reason, and the next environment opens:
+Review the held build in `loki deploy environments --json`. Set `MOVE_ID` to the exact `deploy` value for its target and environment. Accept and rollback require that ID. A changed ID requires a new review. Other checks, including controller evidence for GitOps, still apply after acceptance.
 
 ```bash
-loki deploy accept --target web --environment staging --by Dana --reason "the total is right, the script reads an old label"
+loki deploy accept --target web --environment staging --expected-deploy "$MOVE_ID" --by Dana --reason "the total is right, the script reads an old label"
 ```
 
 The app is asked once more, and one that does not answer is not accepted. The deploy's own statement stays as it was; the acceptance is signed by itself and
@@ -2312,7 +2314,7 @@ and database before allowing a restore. Those checks do not lock out writers or 
 Check queued jobs and any actions already sent to other systems separately. For example, restoring an earlier worker cannot recall a
 shipment and may still send a queued instruction. Resolve conflicting jobs and verify the records, external actions and app before resuming.
 
-Use `loki deploy rollback --target web --environment production --by Dana --reason "slow"` only after reviewing the current state and recovery point.
+Use `loki deploy rollback --target web --environment production --expected-deploy "$MOVE_ID" --by Dana --reason "slow"` only after reviewing the current state and recovery point.
 Use `--classification policy` for a policy reversal or `--classification defect` to record a reported defect. The default is `unknown`. A rollback
 still counts against merge eligibility regardless of classification. A failed or unfinished rollback counts as completed only if a later signed
 acceptance confirms the earlier build.

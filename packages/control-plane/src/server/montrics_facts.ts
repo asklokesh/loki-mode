@@ -10,8 +10,8 @@ import type { Delivered, Deploy, Facts, MeasureId, Period, Piece, Pr, Scope, Try
 import { currentLabel } from "../../../../loki-ts/src/engine10/types.ts";
 import { wideOfChange } from "../../../../loki-ts/src/wide/types.ts";
 import { personOfRun } from "../../../../loki-ts/src/e10ext/runner_report.ts";
-import type { deliveredFact } from "../../../../loki-ts/src/ship/deliver.ts";
-import { deployEnds, readShipJournal, type DeployEnd, type ReadLine } from "../../../../loki-ts/src/ship/ledger.ts";
+import { deliveredFact, placedOn, type DeliveryRecord } from "../../../../loki-ts/src/ship/deliver.ts";
+import { deployEnds, isMove, readShipJournal, type DeployEnd, type ReadLine } from "../../../../loki-ts/src/ship/ledger.ts";
 import { paymentIncidents } from "../../../../loki-ts/src/ship/after_ship.ts";
 import { recordsHere, registeredCheckouts, repoId } from "../../../../loki-ts/src/util/repo_record.ts";
 import { riskOf } from "./risk_reading.ts";
@@ -83,7 +83,7 @@ export interface ShipRecord {
 }
 
 /** One signed deployment identity must resolve before it contributes to a cohort. */
-export function observedDeployEnds(lines: readonly ReadLine[]) {
+export function observedDeployEnds(lines: readonly ReadLine[], records: readonly DeliveryRecord[] = []) {
   const localOnly = (line: ReadLine) => line.data.scope === "offline_simulation" || line.data.scope === "rehearsal" ||
     line.data.rehearsal === true || line.data.provider === "rehearsal";
   const real = lines.filter(line => !localOnly(line));
@@ -93,7 +93,32 @@ export function observedDeployEnds(lines: readonly ReadLine[]) {
   const candidates = deployEnds(real);
   for (const end of candidates) counts.set(end.id, (counts.get(end.id) ?? 0) + 1);
   for (const id of localActs) if (counts.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1);
-  return { real, localActs, ends: candidates.filter(end => counts.get(end.id) === 1),
+  // Delivery records retain the exact production targets and merged commit,
+  // but not the ship ID once the intent has finished. Compare before flattening.
+  const uncertain = new Set(candidates.filter(d => d.status === "unconfirmed" && d.environment === "production")
+    .map(d => JSON.stringify([d.id, d.at])));
+  const attempts = real.filter(l => l.kind === "deploy" && l.environment === "production" && isMove(l) &&
+    l.data.end !== "started" && uncertain.has(JSON.stringify([l.id, l.at])));
+  const delivered = records.map(r => {
+    const fact = deliveredFact(r);
+    if (!fact.live_at || !attempts.length) return fact;
+    const start = Date.parse(r.merged_at ?? r.opened_at), end = Date.parse(fact.live_at);
+    const placements = placedOn(r, "production");
+    const targets = (placements.length ? placements : r.targets).filter(t =>
+      !r.done.includes(`no_production:${t}`) && !r.done.includes(`rehearsal:production:${t}:${r.merge_commit}`));
+    // A later attempt cannot change a past first-live time. The explicit
+    // take-back belongs to the delivery and is independent of that timestamp.
+    if (attempts.some(l => {
+      const at = Date.parse(l.at);
+      if (at < start || at > end || (r.targets.length && !targets.includes(l.target!))) return false;
+      const ids = l.data.ids as Partial<DeliveryRecord["ids"]> | undefined;
+      const pins = [[r.merge_commit, l.commit], [r.run_id ?? r.ids?.run, ids?.run],
+        [r.ids?.work, ids?.work], [r.trace_id, l.data.trace_id]].filter(([a, b]) => a && b);
+      return pins.length > 0 && pins.every(([a, b]) => a === b);
+    })) fact.live_at = null;
+    return fact;
+  });
+  return { real, localActs, delivered, ends: candidates.filter(end => counts.get(end.id) === 1),
     ambiguousEnds: candidates.filter(end => counts.get(end.id) !== 1) };
 }
 export type MontricsFacts = Facts & {
@@ -280,17 +305,9 @@ function build(db: Db, view: View | undefined, now: number, goals: readonly Stan
         told.set(key, matches);
       }
     }
-    const unconfirmed = s.ends.filter(d => d.status === "unconfirmed");
-    const unresolvedRuns = new Set(unconfirmed.flatMap(d => d.run ? [d.run] : []));
-    const unresolvedPieces = new Set(unconfirmed.flatMap(d => {
-      const piece = !d.run && d.work && s.repo ? onePiece(org, s.repo, d.work) : null;
-      return piece ? [piece] : [];
-    }));
     for (const d of s.delivered) {
       const piece_id = s.repo && d.run_id ? oneRun(org, s.repo, d.run_id)?.piece ?? null : null;
-      const unresolved = (d.run_id !== null && unresolvedRuns.has(d.run_id)) || (piece_id !== null && unresolvedPieces.has(piece_id));
-      delivered.push({ ...d, org, repo: s.repo, piece_id,
-        ...(unresolved ? { live_at: null, taken_back: false } : {}) });
+      delivered.push({ ...d, org, repo: s.repo, piece_id });
     }
     for (const d of s.ends) {
       const run = s.repo && d.run ? oneRun(org, s.repo, d.run, d.trace_id) : undefined;

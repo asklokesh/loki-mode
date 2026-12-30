@@ -47,7 +47,7 @@ import { safeGit } from "../../../../../loki-ts/src/util/safe_git.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
 import { approvedSlugOnHost, cleanHost, currentIncidentProvider } from "../../../../../loki-ts/src/util/code_host.ts";
 import { recordDir, recordsHere, registeredCheckouts, repoId } from "../../../../../loki-ts/src/util/repo_record.ts";
-import { deliveredFact, readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
+import { readRecords, UNREADABLE_DELIVERIES } from "../../../../../loki-ts/src/ship/deliver.ts";
 import { deliveryAsks, deliveryOf, type DeliveryAsks } from "../../../../../loki-ts/src/ship/deliver_local.ts";
 import { journeysState, type JourneysState } from "../../../../../loki-ts/src/ship/journeys.ts";
 import { deliverState, rehearsalControl } from "../../../../../loki-ts/src/ship/merge_policy.ts";
@@ -247,8 +247,8 @@ export function shipRecords(): ShipRecord[] {
       hosts.get(repo)?.size !== 1) || journal.lines.some(l => l.data.incident_scope !== undefined) || history.some(r => r.repo !== key);
     const state = holdsScope ? "repository_scope" : !journal.complete || history.unreadable ? "journal_unconfirmed" : local ? "local" : "public";
     if (state === "repository_scope" || state === "journal_unconfirmed") return { key, repo, state, observed, ends: [], delivered: [] };
-    const { ends, ambiguousEnds, localActs } = observedDeployEnds(journal.lines);
-    return { key, repo, state, observed, ends, ambiguousEnds, localActs, delivered: history.map(deliveredFact) };
+    const { ends, ambiguousEnds, localActs, delivered } = observedDeployEnds(journal.lines, history);
+    return { key, repo, state, observed, ends, ambiguousEnds, localActs, delivered };
   });
 }
 
@@ -1461,8 +1461,12 @@ export function mount(ctx: RouteCtx): void {
       }
       const ids = (line?.data["ids"] ?? {}) as { run?: string | null; goal?: string | null; work?: string | null };
       audit(ctx.db, { kind: `ship.${kind}`, target: name, result: said.ok ? "ok" : "refused", detail: kind === "to" ? JSON.stringify({ trace_id: typeof line?.data["trace_id"] === "string" ? line.data["trace_id"] : null, source: null, run: ids.run ?? null, goal: ids.goal ?? null, work: ids.work ?? null, session: null, say: `by ${who}; ${said.say}`.slice(0, 400) }) : `by ${who}${via ? ` via ${via}` : ""}; ${said.say}`.slice(0, 500) });
-      if (waits) return c.json({ ok: true, waits: true, say: said.say });
-      if (said.ok) return c.json({ ok: true, say: kind === "to" ? line?.data["rehearsal"] === true ? `The rehearsal in ${environment} went through. Nothing left this machine.` : `It is ${environment === "production" ? "live" : `in ${environment}`} now.` : said.say, ...(kind === "to" ? { details: said.say } : {}) });
+      // The response acknowledges this one action. A rollback creates a new
+      // move that must be explicitly opened before any further decision.
+      const decision = expectedDeploy && line && (kind === "rollback" || kind === "accept")
+        ? { expected_deploy: expectedDeploy, result_deploy: line.id } : {};
+      if (waits) return c.json({ ok: true, waits: true, say: said.say, ...decision });
+      if (said.ok) return c.json({ ok: true, ...decision, say: kind === "to" ? line?.data["rehearsal"] === true ? `The rehearsal in ${environment} went through. Nothing left this machine.` : `It is ${environment === "production" ? "live" : `in ${environment}`} now.` : said.say, ...(kind === "to" ? { details: said.say } : {}) });
       if (kind === "yes" && /not a named approver/i.test(said.say)) return c.json({ error: said.say, code: "not_an_approver" }, 403);
       return c.json({ error: said.say, command: shown, ...(said.command_said ? { command_said: said.command_said } : {}) }, 409);
     });

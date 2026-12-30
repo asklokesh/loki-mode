@@ -2560,7 +2560,7 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
           return `${words(s)}: the target or change window changed during the program.`;
         if (target.provider === "gitops" && before) {
           const earlier = heldAt(placeIn(s, { ...a, environment: before }, walk, env), { ...a, environment: before });
-          if (!earlier.matches || earlier.now?.state !== "live" || !earlier.now.healthy)
+          if (!earlier.matches || earlier.now?.state !== "live" || !earlier.now.healthy || earlier.now.commit !== s.head)
             return `${words(s)}: confirm the serving revision with the GitOps controller in ${before} before continuing.`;
         }
         if (target.approvers) {
@@ -2571,11 +2571,14 @@ async function checkForward(homeDir: string, a: Ask, env: NodeJS.ProcessEnv, wal
         }
       } catch { return `${words(s)}: the current target and approval could not be verified.`; }
     }
-    if (!walk.workspace && !walk.assignedSingle) return null;
-    const hold = walk.workspace?.hold() ?? promotionHold(homeDir, a, walk, env);
-    if (hold) return hold;
-    if (walk.phases) return phaseHold(a, walk, env, applied.length, own, reserved);
+    const protectedScope = !!(walk.workspace || walk.assignedSingle);
+    if (protectedScope) {
+      const hold = walk.workspace?.hold() ?? promotionHold(homeDir, a, walk, env);
+      if (hold) return hold;
+      if (walk.phases) return phaseHold(a, walk, env, applied.length, own, reserved);
+    }
     for (const { step, commit } of confirmed.values()) {
+      if (!protectedScope && walk.places.get(step.name)?.policy.targets.find(t => t.name === a.target)?.provider !== "gitops") continue;
       const here = current(step, a, walk, env, own);
       if (!here?.matches || here.now?.commit !== commit || here.now.state !== "live" || !here.now.healthy || !rehearsalMatches(here.p, a, here.now))
         return `${words(step)}: an earlier deployment changed or is no longer healthy. Review the current environment.`;

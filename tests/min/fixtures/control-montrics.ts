@@ -488,6 +488,51 @@ for (const [who, token] of askers) {
   say("M9 CSV preserves the dated unclassified summary without adding any deployment rows",
     csv.status === 200 && typeof csv.body === "string" && csv.body.includes(`unclassified_change_activity,Unclassified Change reports,3,Excluded from deployment and recovery counts,${at(6)},${at(1)},`) &&
       csv.body.includes("deploys,Deploys,5,5 recorded,"), csv.body);
+
+  // Read one delayed acceptance and its subsequent rollback through both projections.
+  const { newRecord, writeRecord } = await import(`${root}/loki-ts/src/ship/deliver.ts`);
+  const { shipRecords } = await import(`${cp}/server/routes/ship.ts`);
+  const repo = "release/clock", clock = here(repo), run = "clock-run", commit = C[0]!;
+  const events = eventsOf(run, repo, "merged_old", 5, { trace_id: tid });
+  const url = String(events.find(e => e.type === "pr.opened")!.data.url);
+  const folder = join(clock.dir, ".loki/runs", run);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "events.jsonl"), events.map(e => JSON.stringify(e)).join("\n") + "\n");
+  rr.appendOutcome(clock.rec, { v: 1, run_id: run, pr_url: url, read_at: at(1), verdict: "VERIFIED", state: "merged",
+    merged_at: at(4), delivered_head: commit, final_head: commit, reverted: false, checks: null, later_fix: false,
+    edit: { kind: "as-delivered", commits: 0, base_merges: 0, files: 0, added: 0, deleted: 0, names: [] },
+    review: { others: 1, approvals: 1, asked: 0, rounds: 0, own: 0, open_minutes: 60 } });
+  const ids = { goal: null, work: "clock-work", run, session: null }, pins = { ids, trace_id: tid };
+  const delivery = newRecord({ repo: "github.com/" + repo, change: url.split("/").pop(), pr_url: url, branch: "feature", base: "main",
+    title: "Clock", head: commit, run_id: run, ...pins, targets: ["web", "api"], now: new Date(at(5)) });
+  writeRecord(clock.rec, { ...delivery, state: "taken_back", merged_at: at(4), merge_commit: commit, live_at: at(4, 20),
+    ended_at: at(4, 25), done: [`deploy_production:web:${commit}`] });
+  const uncertain = (minutes: number, target = "web", environment = "production", build = commit, link = pins) =>
+    ledger.appendShip(clock.rec, { id: "gitops-clock-" + minutes, kind: "deploy", at: at(4, minutes), target, environment,
+      commit: build, by: null, data: { ...link, provider: "gitops", end: "held", checks: {}, now: held(build) } });
+  uncertain(-1);
+  uncertain(1, "api");
+  uncertain(2, "web", "staging");
+  uncertain(3, "web", "production", C[1]!);
+  uncertain(4, "web", "production", commit, { ...pins, trace_id: "77".repeat(16) });
+  uncertain(6, "web", "production", commit, { ...pins, ids: { ...ids, work: "other-work" } });
+  put(clock.rec, "deploy", commit, at(4, 10), "production", "held", held(commit), pins, "clock-original");
+  put(clock.rec, "accept", commit, at(4, 20), "production", "accepted", live(commit), { ...pins, accepts: "clock-original" });
+  put(clock.rec, "rollback", commit, at(4, 25), "production", "rolled back", live(C[1]!), { ...pins, rolled_back_deploy: "clock-original" });
+  uncertain(30);
+  const observe = () => ({
+    fact: shipRecords().find((s: { repo: string | null }) => s.repo === repo)?.delivered[0],
+    stage: local.localStages(clock.dir, 30, NOW).rows.find((s: { key: string }) => s.key === "merged_to_live"),
+  });
+  const prior = observe();
+  say("M9 unrelated GitOps attempts preserve production acceptance time and rollback in the same run",
+    prior.fact?.live_at === at(4, 20) && prior.fact.taken_back && prior.stage?.median_ms === 20 * 60_000, prior);
+  // A late journal entry describes an earlier uncertain attempt on this exact build and target.
+  uncertain(5);
+  const uncertainFirst = observe();
+  say("M9 a matching earlier GitOps attempt withholds first-live timing without erasing the known rollback",
+    uncertainFirst.fact?.live_at === null && uncertainFirst.fact.taken_back && uncertainFirst.stage?.n === 0 &&
+    uncertainFirst.stage.median_ms === null, uncertainFirst);
 }
 
 // Two isolated team histories. Use the existing signed ship fixture and seed

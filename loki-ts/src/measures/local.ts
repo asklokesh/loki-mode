@@ -8,7 +8,7 @@ import { personOfRun } from "../e10ext/runner_report.ts";
 import { reconciledTotalS } from "../contrib/receipt_time.ts";
 import { readEvents } from "../engine10/events.ts";
 import { receiptSha256 } from "../engine10/stages/seal.ts";
-import { deployEnds, readShip } from "../ship/ledger.ts";
+import { deployEnds, isMove, readShip, type ReadLine } from "../ship/ledger.ts";
 import { readOutcomes, recordDir, repoId, repoRuns, type RunOutcome } from "../util/repo_record.ts";
 import { projectRun, titleOf } from "../../../packages/control-plane/src/server/runs.ts"; import { runJsonState } from "../../../packages/control-plane/src/server/diffstat.ts";
 import { readResult } from "../../../packages/control-plane/src/server/integrity.ts";
@@ -29,6 +29,10 @@ function prOf(url: string, o: RunOutcome | undefined, now: number): Pr {
 }
 
 export function localFacts(repoDir: string, now: number = Date.now()): Facts {
+  return localSnapshot(repoDir, now).facts;
+}
+
+function localSnapshot(repoDir: string, now: number) {
   const here = ((): string => { try { return realpathSync(repoDir); } catch { return repoDir; } })(), appOf = appFolders();
   const groups = new Map<string, Piece>(), commands = new Set<string>();
   const runs = repoRuns(repoDir).map((r) => ({ r, evs: readEvents(join(r.dir, "events.jsonl")) })).filter((x) => x.evs.length > 0);
@@ -61,9 +65,12 @@ export function localFacts(repoDir: string, now: number = Date.now()): Facts {
   // a Loki command line that was recorded as a task is not work, unless the piece has other tries
   for (const id of commands) if (groups.get(id)!.tries.length === 1) groups.delete(id);
   const lines = readShip(recordDir(id)), pieceOf = new Map([...groups.values()].flatMap((p) => p.tries.map((t) => [t.run_id, p.id] as const)));
-  const deploys: Deploy[] = deployEnds(lines).map((d) => ({ id: d.id, piece_id: (d.run && pieceOf.get(d.run)) ?? null, org: null, repo: id.local ? null : id.segments.join("/"), env: d.environment, at: d.at, status: d.status, run: d.run && pieceOf.has(d.run) ? { source_id: "local", run_id: d.run } : null, trace_id: d.trace_id }));
+  const real = lines.filter(l => l.data.rehearsal !== true && l.data.scope !== "offline_simulation" && l.data.scope !== "rehearsal" && l.data.provider !== "rehearsal");
+  const ends = deployEnds(real);
+  const deploys: Deploy[] = ends.map((d) => ({ id: d.id, piece_id: (d.run && pieceOf.get(d.run)) ?? null, org: null, repo: id.local ? null : id.segments.join("/"), env: d.environment, at: d.at, status: d.status, run: d.run && pieceOf.has(d.run) ? { source_id: "local", run_id: d.run } : null, trace_id: d.trace_id }));
   const iso = new Date(now).toISOString();
-  return { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: [...outcomes.values()].map((o) => o.read_at).sort().pop() ?? null }, late: [], removed_runs: 0 };
+  const facts: Facts = { now: iso, pieces: [...groups.values()], deploys, ship_records: lines.length > 0 ? 1 : 0, read_at: { runs: iso, prs: [...outcomes.values()].map((o) => o.read_at).sort().pop() ?? null }, late: [], removed_runs: 0 };
+  return { facts, real, ends };
 }
 
 /** The dollars and tokens of one run, one entry per cost event, per judge call that cost something and per read of the second reader (readerReads), as the Hub counts them (routes/montrics.ts). A session that asked for its own agents says so on its session.started. */
@@ -110,7 +117,25 @@ export const trySeconds = (t: { started_at: string | null; ended_at: string | nu
 /** Where the time, dollars and tokens of the pieces delivered in the last `days` went, from this checkout's run logs. Nothing here records when work was asked for, so that
  *  moment stays null and the wait before a start is not measured. Live is the first deploy of the piece at or after the merge that the ship record calls live. */
 export function localStages(repoDir: string, days = 30, now: number = Date.now()): StagesAnswer {
-  const facts = localFacts(repoDir, now);
+  const { facts, real, ends } = localSnapshot(repoDir, now);
+  const moves = new Map<string, ReadLine | null>();
+  for (const l of real) if (isMove(l) && l.kind === "deploy" && l.data.end !== "started")
+    moves.set(l.id, moves.has(l.id) ? null : l);
+  const accepts = real.filter(l => isMove(l) && l.kind === "accept" && l.data.end === "accepted");
+  const firstAccepted = new Map<string, string>();
+  for (const d of ends) {
+    const move = moves.get(d.id);
+    if (!move || d.status === "unconfirmed" || d.acts.length === 1 && move.data.end !== "accepted") continue;
+    // A later rollback does not erase the original acceptance. A failed
+    // automatic rollout with no acceptance supplies no first-live time.
+    const accepted = move.data.end === "accepted" ? move : accepts.find(a =>
+      (a.data.accepts === d.id || a.data.accepts === undefined) && d.acts.includes(a.at, 1) &&
+      a.target === move.target && a.environment === move.environment && a.commit === move.commit &&
+      (!a.data.provider || !move.data.provider || a.data.provider === move.data.provider) &&
+      a.data.provider !== "gitops" && a.data.gitops_source_sha256 === undefined &&
+      a.data.operator_reported_configuration === undefined && Date.parse(a.at) >= Date.parse(d.at));
+    if (accepted) firstAccepted.set(d.id, accepted.at);
+  }
   const period = lastDays(days, now);
   const delivered = new Set(rowsOf("delivered", facts, {}, period).map((r) => r.piece_id));
   const dirs = new Map(repoRuns(repoDir).map((r) => [r.id, r.dir] as const));
@@ -119,12 +144,22 @@ export function localStages(repoDir: string, days = 30, now: number = Date.now()
   const steps: RunStep[] = [], runTimes = new Map<string, RunTime>();
   for (const p of facts.pieces.filter((x) => delivered.has(x.id))) {
     const merged = p.pr?.merged_at ?? null;
-    const afterMerge = merged === null ? [] : facts.deploys.filter(d => d.piece_id === p.id && Date.parse(d.at) >= Date.parse(merged));
-    const live = afterMerge.filter(d => d.status === "live").map(d => d.at).sort();
-    // A known later deployment cannot establish first-live time if an
-    // earlier GitOps attempt may already have served the same change.
-    const firstLive = live[0] ?? null;
-    const unresolved = firstLive && afterMerge.some(d => d.status === "unconfirmed" && Date.parse(d.at) <= Date.parse(firstLive));
+    const traces = new Map(p.tries.map(t => [t.run_id, t.trace_id]));
+    const afterMerge = merged === null ? [] : ends.filter(d => d.run && traces.has(d.run) &&
+      (!d.trace_id || !traces.get(d.run) || traces.get(d.run) === d.trace_id) && Date.parse(d.at) >= Date.parse(merged));
+    const first = afterMerge.flatMap(d => {
+      const at = firstAccepted.get(d.id);
+      return at ? [{ d, at }] : [];
+    }).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
+    const firstLive = first?.at ?? null;
+    const source = first && moves.get(first.d.id);
+    const unresolved = first && afterMerge.some(d => {
+      if (d.status !== "unconfirmed" || d.environment !== first.d.environment || Date.parse(d.at) > Date.parse(first.at) ||
+          d.run !== first.d.run || (d.work && first.d.work && d.work !== first.d.work) ||
+          (d.trace_id && first.d.trace_id && d.trace_id !== first.d.trace_id)) return false;
+      const earlier = moves.get(d.id);
+      return !earlier || (earlier.target === source?.target && earlier.commit === source?.commit);
+    });
     const runs = p.tries.map((t) => `${t.source_id}/${t.run_id}`);
     pieces.push({ id: p.id, asked_at: null, started_at: p.tries[0]?.started_at ?? null, ended_at: p.tries[p.tries.length - 1]?.ended_at ?? null, merged_at: merged, live_at: unresolved ? null : firstLive, runs });
     for (const t of p.tries) {

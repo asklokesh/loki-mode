@@ -10,6 +10,7 @@ import { writeFileSync, lstatSync, readdirSync, readFileSync, realpathSync } fro
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { DEPLOY_SCHEMA, kidOf, pubFor, loadSigningKey, repeatedName, signDeployRecord, signedRecordProblem } from "../util/receipt_signer.ts";
+import { trustedKeys } from "../util/receipt_record.ts";
 import { verifyReceipt, withRegisteredKeys, type QueueProof, type VerifyDeps } from "../engine10/verify_cmd.ts";
 import { labelWords } from "../engine10/output.ts";
 import { currentLabel, type Obj } from "../engine10/types.ts";
@@ -550,7 +551,8 @@ function controllerScope(p: ReadPlace, t: TargetSpec, s: Standing) {
   if (checkedImage(doc, t, subject) !== s.image_digest) return;
   const key = createPublicKey({ format: "jwk", key: { kty: "OKP", crv: "Ed25519",
     x: Buffer.from(g.controller_signer, "hex").toString("base64url") } });
-  if (pubFor(kidOf(key))) return;
+  const observer = kidOf(key), workers = trustedKeys(p.repoDir);
+  if (pubFor(observer) || workers.bad.length || workers.keys.has(observer)) return;
   const request = {
     schema: "loki.gitops.request/1", controller_id: g.controller_id, repo: subject.repo,
     source_sha256: source, target: t.name, target_sha256: subject.target_sha256, environment: s.environment,
@@ -1219,6 +1221,7 @@ async function reverseAll(p: Place, target: TargetSpec, environment: Environment
     done.push(await reverseData(databaseProvider(target)!, dbPlace(p, target, environment), s, current));
     if (!done.at(-1)!.ok) break;
   }
+  if (done.length === 1 && done[0]?.blocked_before_write) return done[0];
   const ok = done.every((d) => d.ok);
   return { ok, how: done.at(-1)!.how === "none" ? "none" : done.some((d) => d.how === "snapshot") ? "snapshot" : "reversal",
     note: done.map((d) => d.note).join("; then the one before it: "), ...(!ok && ids ? { waits: ids.slice(done.length - 1) } : {}) };
@@ -1764,12 +1767,18 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
   }
   const issue = databaseProblem(asked, target, a.environment);
   if (issue) return refusedMove([issue]);
-  const refusal = policyRefusal(asked.repoDir, { target: a.target, environment: a.environment, commit: cur.commit }, asked.env);
+  const scope = { target: a.target, environment: a.environment, commit: cur.commit };
+  let acceptancePolicy: ReturnType<typeof movePolicy> | undefined;
+  if (gitopsOrigin) {
+    try { acceptancePolicy = movePolicy(asked.repoDir, scope, asked.env); }
+    catch { return refusedMove(["The GitOps acceptance policy could not be confirmed."]); }
+  }
+  const refusal = (acceptancePolicy ? preflightPolicy : policyRefusal)(asked.repoDir, scope, asked.env);
   if (refusal) return refusedMove([refusal]);
   const url = liveUrl(target, a.environment, cur.url);
   const waits = dataWaits(lines, target, a.environment);
   let health = waits.length ? null : await probeHealth(healthUrl(target, url), asked.env); // with data waiting the app may answer only once that is back
-  if (health?.status === "FAILED_HEALTH") return refusedMove([`the app ${health.note} at ${health.url}, and a build that does not answer cannot be accepted: loki deploy rollback --target ${a.target} --environment ${a.environment}`]);
+  if (health?.status === "FAILED_HEALTH") return refusedMove([`the app ${health.note} at ${health.url}, and a build that does not answer cannot be accepted: loki deploy rollback --target ${a.target} --environment ${a.environment} --expected-deploy ${cur.deploy} --by "<name>" --reason "<why>"`]);
   const receipt = await receiptForTarget(asked, target, cur.commit);
   if (signedImage(target)?.image_signer && ("why" in receipt || !cur.image_digest || imagePin(asked, target, cur.commit, receipt) !== cur.image_digest))
     return refusedMove(["The installed image no longer matches its signed build evidence."]);
@@ -1797,10 +1806,18 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     if ((a.expectedDeploy !== undefined && a.expectedDeploy !== there?.deploy) ||
         (gitopsOrigin && (gitopsSource(asked.repoDir) !== gitopsOrigin ||
           !isDeepStrictEqual(completed(read, cur.deploy), reviewed)))) return refusedMove([OWNER_CHANGED]);
-    if (gitopsOrigin && target.gitops?.controller_signer && !observedController(asked, target, cur, read))
-      return refusedMove([CONTROLLER_HOLD]);
     if (!rehearsalMatches({ ...asked, lines: read }, a, cur, false)) return refusedMove([REHEARSAL_CHANGED]);
-    return running(latest, a.target, a.environment) || there?.deploy !== cur.deploy || there.state !== "held" ? refusedMove([`what is in ${a.environment} of ${a.target} changed while it was looked at: look at it again with loki deploy environments`]) : null;
+    if (running(latest, a.target, a.environment) || there?.deploy !== cur.deploy || there.state !== "held")
+      return refusedMove([`what is in ${a.environment} of ${a.target} changed while it was looked at: look at it again with loki deploy environments`]);
+    if (acceptancePolicy) {
+      // The same consumed approval governs each reversal, snapshot restore and final acceptance.
+      const denied = acceptancePolicy.authorize();
+      if (denied) return refusedMove([denied]);
+      if (!windowOpen(target)) return refusedMove(["The change window closed before GitOps acceptance."]);
+      if (target.gitops?.controller_signer && !observedController(asked, target, cur, read))
+        return refusedMove([CONTROLLER_HOLD]);
+    }
+    return null;
   };
   const line = (end: string, state: "live" | "held", more: Obj, recordedAt = stamp(asked.now())) => appendShip(asked.recordDir, { id, kind: "accept", at: recordedAt, target: a.target, environment: a.environment, commit: cur.commit, by: a.by, data: { ...actAt(asked, cur.commit), end, now: { ...templateOf(cur), ...(cur.provider_id ? { provider_id: cur.provider_id } : {}), commit: cur.commit, state, healthy: health?.status === "healthy", url }, rehearsal: provider.rehearsal, provider: provider.name, ...more, ...said } });
   let dataBack: DataLater | null = null;
@@ -1832,21 +1849,24 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
     });
     if (other) return other;
     asked.tell("trying to reverse pending migrations");
-    const ids: string[] = [];
+    const ids: string[] = [], tried: string[] = [];
     let got: DataBack = NO_DATA;
     const notes: string[] = [];
     const guard = gitopsOrigin ? () => {
-      if (!windowOpen(target)) return "The change window closed before migration reversal.";
       const hold = changed();
       return hold ? hold.refused[0] ?? OWNER_CHANGED : null;
     } : undefined;
     for (const s of steps) {
       try { got = await reverseAll(here, target, a.environment, [s.step], undefined, guard); } catch (e) { got = { ok: false, how: "none", note: (e as Error).message.split("\n")[0]! }; }
       notes.push(got.note);
+      // Retain an unattempted reversal. Fresh consent is needed to try it,
+      // and a partial or uncertain write is never repeated automatically.
+      if (!got.blocked_before_write) tried.push(s.id);
       if (!got.ok) break;
       ids.push(s.id);
     }
-    dataBack = { ok: got.ok, how: got.how, note: notes.join("; then the one before it: ") || got.note, ids, tried: waits };
+    dataBack = { ok: got.ok, how: got.how, note: notes.join("; then the one before it: ") || got.note, ids, tried,
+      ...(got.blocked_before_write ? { blocked_before_write: true as const } : {}) };
     health = await probeHealth(healthUrl(target, url), asked.env);
     if (!dataBack.ok || health.status === "FAILED_HEALTH") {
       const finished = stamp(asked.now());
@@ -1856,7 +1876,7 @@ export async function acceptHeld(asked: Place, a: { target: string; environment:
       });
       line("held", "held", { statement: `deploys/${id}.json`, data_back: dataBack }, finished);
       await sendShip([asked.recordDir], asked.env);
-      return { ok: false, refused: [], id, end: "held", statement, say: [`data: ${dataBack.note}`, `health: ${health.note}`, dataBack.ok ? `migration reversal finished but the app does not answer, so ${a.environment} of ${a.target} stays held: look at it, then accept it again` : target.database?.drain ? "The guarded reversal is still pending. Restore the recorded queue and database conditions before retrying acceptance." : `migration reversal did not finish, so ${a.environment} of ${a.target} stays held: put it right by hand, or accept it again to take it as it is`] };
+      return { ok: false, refused: [], id, end: "held", statement, say: [`data: ${dataBack.note}`, `health: ${health.note}`, dataBack.ok ? `migration reversal finished but the app does not answer, so ${a.environment} of ${a.target} stays held: look at it, then accept it again` : dataBack.blocked_before_write ? "The pending reversal was blocked before that step wrote data. Review the original deployment and renew its authority first." : target.database?.drain ? "The guarded reversal is still pending. Restore the recorded queue and database conditions before retrying acceptance." : `migration reversal did not finish, so ${a.environment} of ${a.target} stays held: put it right by hand, or accept it again to take it as it is`] };
     }
   }
   if (!await providerMatches(asked, target, a.environment, cur.commit, cur.provider_id ?? cur.deploy, cur)) return refusedMove([OWNER_CHANGED]);

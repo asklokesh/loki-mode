@@ -34,11 +34,11 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy program` | Plan, deploy across repositories, monitor a local rehearsal or roll back in reverse |
 | `loki deploy holds` | What a named person must answer for in a change |
 | `loki deploy approve` | Answer a hold, as the approver named for it |
-| `loki deploy accept` | Accept a held build with a named operator and reason. Use `--expected-deploy` to pin the move under review. |
+| `loki deploy accept` | Accept a held build with a named operator and reason. Requires `--expected-deploy ID` from the deployment you reviewed in `loki deploy environments --json`. |
 | `loki deploy secrets` | Values a deploy needs, kept outside every agent session |
 | `loki deploy plan` | What a deploy would change; it changes nothing |
 | `loki deploy database` | Create the database of an environment |
-| `loki deploy rollback` | Try to restore the previous healthy build. Use `--expected-deploy` to pin the current move. GitOps waits for acceptance before reversing pending migrations. |
+| `loki deploy rollback` | Try to restore the previous healthy build. Requires the reviewed `--expected-deploy ID`. If the deployment changed, review the replacement first. GitOps waits for acceptance before reversing pending migrations. |
 | `loki deploy incident` | Link an incident to the build that caused it |
 | `loki deploy history` | Every deploy, check and rollback |
 | `loki deploy watch` | Say what looking after this app is doing now, or turn it on or off (asks the Hub) |

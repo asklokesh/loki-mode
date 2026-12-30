@@ -292,6 +292,30 @@ exec "${real}" "$@"
 });
 await leg("GitOps retries a rejected push only while the original invocation is authorized", async () => {
   const real = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+  // The final branch read can outlive the queue approval. Refusal here
+  // precedes both the signed intent and the first provider write.
+  {
+    const at = teamRepo("gitops-post-read", d => writeFileSync(join(d, "README"), "initial\n"));
+    const before = git(at, "rev-parse", "main"), dir = fresh();
+    const read = join(dir, "branch-read"), sent = join(dir, "sent");
+    writeFileSync(join(dir, "git"), [
+      "#!/usr/bin/env bash",
+      'if [ "$1" = ls-remote ] && [ "$2" = --refs ] && [ "$4" = refs/heads/main ]; then touch "' + read + '"; fi',
+      'if [ "$1" = push ]; then touch "' + sent + '"; exit 1; fi',
+      'exec "' + real + '" "$@"',
+      "",
+    ].join("\n"), { mode: 0o755 });
+    let intent = 0, withdrawn = false;
+    const result = await gitopsDeploy.deploy(request(dir, gspec({ repo: at }), {
+      env: { ...process.env, PATH: dir + ":" + process.env["PATH"] },
+      gitopsPush: {
+        refresh: async () => { withdrawn = existsSync(read); return !withdrawn; },
+        current: () => { intent++; return true; },
+      },
+    }));
+    eq([result.ok, withdrawn, intent, existsSync(sent), git(at, "rev-parse", "main")],
+      [false, true, 0, false, before], "withdrawal during the final branch read blocks dispatch");
+  }
   for (const mode of ["deny-current", "deny-refresh", "allow"]) {
     const name = "gitops-retry-" + mode;
     const at = teamRepo(name, d => writeFileSync(join(d, "README"), "initial\n"));

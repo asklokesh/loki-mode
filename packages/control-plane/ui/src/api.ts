@@ -1161,6 +1161,15 @@ export const getResult = (source: string, run: string, fresh = false): Promise<{
   get(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/result`, { fresh });
 /** Only Live can reconcile an uncertain deployment decision. The separate,
  * step-scoped /delivery/undo action also uses take_back and stays independent. */
+export function deploymentDecisionReceipt(answer: unknown, original: string) {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return;
+  const { ok, expected_deploy, result_deploy, say, waits } = answer as Record<string, unknown>;
+  if (ok !== true || expected_deploy !== original || !deploymentId.test(original) ||
+      typeof result_deploy !== "string" || result_deploy === original || !deploymentId.test(result_deploy) ||
+      typeof say !== "string" || !say.trim() || (waits !== undefined && typeof waits !== "boolean")) return;
+  return { result_deploy, say, waits: waits === true };
+}
+
 export function deploymentReview(a: NeedAction) {
   const { repo, target, environment, expected_deploy, gitops_move } = a.body ?? {};
   const accept = a.id === "accept";
@@ -1287,7 +1296,7 @@ export interface ShipLine {
   gitops?: { state: "unconfirmed" } | { state: "attempted"; commit: string } |
     { state: "confirmed"; commit: string; build?: string; reported?: { by: string; at: string } };
   id: string; kind: "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program"; at: string; target: string | null; environment: ShipEnvironment | null; commit: string | null; by: string | null; /** its signature holds on this machine */ trusted: boolean;
-  data: { end?: string; verified?: boolean; rehearsal?: boolean; provider?: string; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; /** Loki put the earlier files back and cannot see when they run */ unseen?: boolean; data?: { note?: string } } | null; /** what accepting did to the data that waited for it */ data_back?: { note?: string } | null; reason?: string; class?: string; note?: string; link?: string; deploy?: string; accepts?: string; operator_reported_configuration?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
+  data: { end?: string; verified?: boolean; rehearsal?: boolean; provider?: string; statement?: string; checks?: DeployChecks | null; decision?: { action?: string; reason?: string; by?: string } | null; data?: { note?: string } | null; rolled_back?: { ok?: boolean; to?: string | null; /** Loki put the earlier files back and cannot see when they run */ unseen?: boolean; data?: { note?: string } } | null; /** what accepting did to the data that waited for it */ data_back?: { note?: string } | null; reason?: string; class?: string; note?: string; link?: string; deploy?: string; accepts?: string; rolled_back_deploy?: string; operator_reported_configuration?: string; held_for?: string; finding?: { plain?: string }; withdrawn?: boolean; /** a yes: where it was said (for example slack:U123); present only when the person is a named approver */ via?: string };
 }
 /** One move or take-back of a change across repositories, as the signed record keeps it (loki-ts/src/ship/program_deploy.ts). A step names the folder it changes; ship is the id of that step's own line. */
 export interface ProgramRow { step: string; ship: string | null; end: string }

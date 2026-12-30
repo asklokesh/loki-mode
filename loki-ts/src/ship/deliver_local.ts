@@ -1737,6 +1737,13 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
         };
         if (carries(repoDir, there, commit)) {
           if (!there?.commit || !await providerMatches(p, t, environment, there.commit, there.provider_id ?? there.deploy, there)) return no(OWNER_CHANGED);
+          if (t.provider === "gitops") {
+            const fresh = placeOf(repoDir, env), spec = fresh.policy.targets.find(s => s.name === target);
+            const current = spec && thereIn(fresh, spec, environment);
+            if (!spec || yesTo(spec).setup !== yesTo(t).setup || current?.deploy !== there.deploy ||
+                current.commit !== there.commit || current.image_digest !== there.image_digest || !carries(repoDir, current, commit))
+              return no("The GitOps deployment or its controller report changed while delivery was checked. Review the current serving revision.");
+          }
           return yes({ end: "accepted" as const, say: `${commit.slice(0, 12)} is already in ${environment} of ${target}.` });
         }
         const before = NEEDS[environment];

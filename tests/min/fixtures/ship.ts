@@ -1362,7 +1362,13 @@ await leg("R2 a person can take the last deploy back; rows written since are kep
   await said(() => runDeployCli(["approve", "production-data", "--by", "Lee", "--dir", dir]));
   await toProduction(dir);
   await prov.rehearsalDatabase.run(dbOf(dir, "production"), "web-production", "insert into users (id, name) values (3, 'new')");
-  const r = await said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production", "--by", "Dana", "--reason", "slow", "--dir", dir]));
+  const reviewed = now(dir, "production").deploy, before = place(dir).lines.length;
+  const rollback = (...flags: string[]) => said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production",
+    "--by", "Dana", "--reason", "slow", "--dir", dir, ...flags]));
+  eq((await rollback()).code, 2, "direct rollback needs the original deployment ID");
+  yes((await rollback("--expected-deploy", "ship-20240531T013500Z-abcdef")).code !== 0, "a stale selection cannot take back a different deployment");
+  eq(place(dir).lines.length, before, "no reservation or effect on a missing or stale review");
+  const r = await rollback("--expected-deploy", reviewed);
   eq(r.code, 0, r.out + r.err);
   eq([(await facts(dir, "production")).users.rows, prov.rehearsedCommit(place(dir).recordDir, "web", "production"), place(dir).lines.at(-1).by], [3, good, "Dana"], "after");
   yes(r.out.includes("migration reversal") && r.out.includes("row counts") && !r.out.includes("rows written since the deploy are kept"), r.out);
@@ -1573,8 +1579,10 @@ await leg("D7 a held deploy is accepted by a named person with a reason, only wh
   put(dir, { "line.sh": "echo the total is wrong; exit 1\n" });
   seal(dir);
   const held = await move(dir, "preview");
-  const accept = (argv: string[], env: NodeJS.ProcessEnv = process.env) => said(() => runDeployCli(["accept", "--target", "web", "--environment", "preview", ...argv, "--dir", dir], env));
+  const accept = (argv: string[], env: NodeJS.ProcessEnv = process.env) => said(() => runDeployCli(["accept", "--target", "web", "--environment", "preview", "--expected-deploy", held.id!, ...argv, "--dir", dir], env));
   const who = ["--by", "Dana", "--reason", "the script reads an old label"];
+  eq((await said(() => runDeployCli(["accept", "--target", "web", "--environment", "preview", ...who, "--dir", dir]))).code, 2,
+    "a complete operator reason cannot substitute for the reviewed held deployment");
   eq([(await accept(["--by", "Dana"])).code, (await accept(["--reason", "x"], { ...process.env, LOKI_ACTOR: "" })).code, (await accept(who, { ...process.env, LOKI_E10_STAGE: "implement" })).code], [2, 2, 1], "no reason, no name, a session");
   app.status = 500;
   const dead = await accept(who);
@@ -2567,7 +2575,7 @@ await leg("O1 a rollback and an incident are linked to the changes the build fir
   await toProduction(dir);
   const deployment = now(dir, "production")!.deploy;
   eq((await said(() => runDeployCli(["incident", "--commit", third, "--deploy", deployment, "--target", "web", "--link", "https://status.example.com/42", "--by", "Dana", "--dir", dir]))).code, 0, "incident");
-  const rollback = (kind: string) => said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production", "--by", "Dana", "--reason", "release freeze", "--classification", kind, "--dir", dir]));
+  const rollback = (kind: string) => said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production", "--expected-deploy", now(dir, "production").deploy, "--by", "Dana", "--reason", "release freeze", "--classification", kind, "--dir", dir]));
   eq((await rollback("unrecognized")).code, 2, "unknown classification");
   eq((await rollback("policy")).code, 0, "policy rollback");
   const of = (sha: string) => ship.afterDeployOf(dir, place(dir).recordDir, { merge_sha: sha, final_head: null, delivered_head: null, state: "merged" }).map((e: { kind: string }) => e.kind);
@@ -2584,7 +2592,7 @@ await leg("O2 a rehearsed rollback and an incident without an exact deployment a
   const second = put(dir, { "app.js": "// second\n" });
   seal(dir);
   await toProduction(dir);
-  await said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production", "--by", "Dana", "--reason", "x", "--dir", dir]));
+  await said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production", "--expected-deploy", now(dir, "production").deploy, "--by", "Dana", "--reason", "x", "--dir", dir]));
   const of = (sha: string) => ship.afterDeployOf(dir, place(dir).recordDir, { merge_sha: sha, final_head: null, delivered_head: null, state: "merged" }).map((e: { kind: string }) => e.kind);
   eq([of(first), of(second)], [[], []], "a rehearsal");
   const elsewhere = put(dir, { "app.js": "// deployed by hand\n" });
@@ -2800,6 +2808,7 @@ await leg("Q2a accepted GitOps needs a fresh independent controller report for t
   const { signDeployRecord } = await import(src("util/receipt_signer.ts"));
   const builder = generateKeyPairSync("ed25519"), controller = generateKeyPairSync("ed25519");
   const pub = (key: typeof builder) => Buffer.from(key.publicKey.export({ format: "jwk" }).x!, "base64url").toString("hex");
+  writeFileSync(join(HOME, ".gitconfig"), "[user]\n\tname = t\n\temail = t@example.com\n");
   const config = join(T, "gitops-controller.git"), key = join(T, "gitops-builder.pem");
   mkdirSync(config);
   git(config, "init", "-q", "--bare", "-b", "main");
@@ -2850,6 +2859,15 @@ await leg("Q2a accepted GitOps needs a fresh independent controller report for t
   const routed = await said(() => runDeploy(requestArgs, { ...process.env }));
   eq(routed.code, 0, routed.err);
   eq(JSON.parse(routed.out), challenge, "the deploy dispatcher reopens the identical controller request");
+  const policy = join(dir, "loki.yaml");
+  const previous = existsSync(policy) ? readFileSync(policy) : null;
+  try {
+    writeFileSync(policy, `receipts:\n  trusted_keys:\n    - ${JSON.stringify(controller.publicKey.export({ format: "jwk" }))}\n`);
+    yes((await run("controller", "request", ...flags)).code !== 0, "a worker receipt signer cannot also corroborate the serving image");
+  } finally {
+    if (previous) writeFileSync(policy, previous);
+    else rmSync(policy);
+  }
   const configuration = git(config, "rev-parse", "refs/heads/main");
   eq([challenge.request?.configuration_commit, challenge.request?.image_digest], [configuration, pin], "request pins the exact held configuration and image");
   yes(/^[a-f0-9]{64}$/.test(challenge.request_sha256), "the challenge includes a bounded request digest");
@@ -3091,6 +3109,38 @@ await leg("Q3b GitOps rechecks the original queue and window after local prepara
       yes(!place(dir).lines.some((line: any) => line.id === cut.id && line.data.configuration_attempt), "no push authorized");
     } finally { Date.now = clock; }
   }
+
+  // The rollback has a new authorization, distinct from the operator decision
+  // that can reverse data later. Change its inputs inside the database call.
+  const { dir, config, standIn } = await gitopsWithData("late-reversal");
+  const earlier = await facts(dir, "preview");
+  put(dir, M2);
+  eq([(await move(dir, "preview")).end, (await accepts(dir)).end], ["held", "accepted"], "install the later schema");
+  const current = await facts(dir, "preview"), back = await takesBack(dir);
+  eq(back.end, "held", "data waits for confirmation of the earlier build");
+  const deployed = git(config, "rev-parse", "refs/heads/main");
+  const policy = join(dir, ".loki", "policies.json"), original = readFileSync(policy, "utf8");
+  const databaseRun = prov.rehearsalDatabase.run;
+  let reached = 0;
+  standIn.run = async (p: Parameters<typeof databaseRun>[0], id: string, sql: string) => {
+    if (id === "web-preview") {
+      reached++;
+      writeFileSync(policy, original + "\n");
+    }
+    await databaseRun(p, id, sql);
+  };
+  try {
+    const denied = await accepts(dir);
+    const decision = place(dir).lines.findLast((line: any) => line.id === denied.id);
+    eq([reached, denied.end, decision.data.data_back.blocked_before_write, decision.data.data_back.tried,
+        await facts(dir, "preview"), git(config, "rev-parse", "refs/heads/main")],
+      [1, "held", true, [], current, deployed], "a policy change at the write leaves the pending step and data intact");
+  } finally {
+    writeFileSync(policy, original);
+    standIn.run = databaseRun;
+  }
+  eq([(await accepts(dir)).end, await facts(dir, "preview"), git(config, "rev-parse", "refs/heads/main")],
+    ["accepted", earlier, deployed], "a new operator decision applies the pending reversal once without another push");
 });
 await leg("Q4 an unconfirmed GitOps push keeps the migration until explicit recovery, and a failed reversal stays held", async () => {
   const { dir, config, standIn } = await gitopsWithData("refused");
@@ -4475,7 +4525,7 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     has(late.refused, "no longer enabled for automatic rollback", "a withdrawal during preparation still holds");
     eq([now(dir, "production").commit, place(dir).lines.length], [commit, size], "nothing was rolled back");
   }
-  eq((await said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production", "--by", "Dana", "--reason", "exercise recovery", "--dir", dir]))).code, 0, "the rehearsal rolls back");
+  eq((await said(() => runDeployCli(["rollback", "--target", "web", "--environment", "production", "--expected-deploy", now(dir, "production").deploy, "--by", "Dana", "--reason", "exercise recovery", "--dir", dir]))).code, 0, "the rehearsal rolls back");
   eq([now(dir, "production").commit, prov.rehearsedCommit(place(dir).recordDir, "web", "production")], [base, base], "the record and provider agree on the earlier build");
   if (engine) eq(await response("production"), [404, "no multiply"], "rollback restores the earlier behavior");
   has((await move(dir, "production", commit)).refused, "needs a yes", "a rollback invalidates the earlier yes");
