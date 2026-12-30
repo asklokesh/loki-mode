@@ -152,10 +152,8 @@ def save_report(record):
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, "report.json", src_dir_fd=fd, dst_dir_fd=fd)
-        if phase.startswith("seal-"):
+        if phase.startswith(("seal-", "final-", "cleanup-", "signal-")):
             print(hashlib.sha256(rendered.encode()).hexdigest())
-        elif phase.startswith("final-"):
-            print("Retained report SHA256 " + hashlib.sha256(rendered.encode()).hexdigest(), file=sys.stderr)
     finally:
         try:
             os.unlink(tmp, dir_fd=fd)
@@ -177,10 +175,17 @@ if phase.startswith(("final-", "signal-", "cleanup-")):
             record.get("review") != review):
         raise SystemExit("invalid sealed review identity")
     if (record.get("schema") != "loki.enterprise-retained-report/1" or record.get("mode") != mode or
-            record.get("phase") != "cleanup_pending" or record.get("verdict") != "HOLD"):
+            (not phase.startswith("signal-final-") and
+             (record.get("phase") != "cleanup_pending" or record.get("verdict") != "HOLD"))):
         raise SystemExit("invalid retained report")
     previous = record.pop("pending_completion", None)
     update = phase.split("-")
+    if update[:2] == ["signal", "final"]:
+        # A signal received during the atomic rewrite must also downgrade
+        # the exact published receipt. No new source or log is read here.
+        if previous is not None or record.get("phase") not in ("finished", "interrupted") or len(update) != 3:
+            raise SystemExit("not a finalized report")
+        update = ["signal", update[2]]
     if update[0] == "final":
         if not previous or previous.get("exit") != int(update[1]):
             raise SystemExit("retained report has no matching pending completion")
@@ -556,7 +561,7 @@ save_report(record)
 REPORT
     }
     finish_enterprise() {
-        local rc="$1" late_signal=0 interrupted=0 cleanup_failed=0 report_failed=0 rejected=0 update sealed=""
+        local rc="$1" late_signal=0 interrupted=0 cleanup_failed=0 report_failed=0 rejected=0 update sealed="" finalized=""
         case "$rc" in 130|143) interrupted=1 ;; esac
         trap 'late_signal=130' INT
         trap 'late_signal=143' TERM
@@ -581,17 +586,37 @@ REPORT
             if [ "$cleanup_failed" = 1 ]; then
                 update="cleanup-$rc"
                 [ "$interrupted" = 0 ] || update="$update-signal"
-                export_report "$update" "$sealed" || echo "FAIL local enterprise: could not mark retained report cleanup failure" >&2
+                if ! finalized="$(export_report "$update" "$sealed")"; then
+                    echo "FAIL local enterprise: could not mark retained report cleanup failure" >&2
+                    report_failed=1
+                fi
             elif [ "$late_signal" != 0 ]; then
-                export_report "signal-$rc" "$sealed" || echo "FAIL local enterprise: could not mark retained report interrupted" >&2
-            elif ! export_report "final-$rc" "$sealed"; then
+                if ! finalized="$(export_report "signal-$rc" "$sealed")"; then
+                    echo "FAIL local enterprise: could not mark retained report interrupted" >&2
+                    report_failed=1
+                fi
+            elif ! finalized="$(trap '' INT TERM; export_report "final-$rc" "$sealed")"; then
                 echo "FAIL local enterprise: could not complete retained report" >&2
                 report_failed=1
                 [ "$rc" != 0 ] || rc=1
             fi
         fi
-        # A signal can arrive after reading a passing assessment but before
-        # entering the EXIT trap. Never print that stale success on interruption.
+        # Settle any signal the shell deferred while the final file was
+        # replaced. No further work is interruptible past this commit point.
+        trap '' INT TERM
+        if [ "$late_signal" != 0 ]; then
+            interrupted=1
+            [ "$rc" != 0 ] || rc="$late_signal"
+            if [ -n "$finalized" ]; then
+                if ! finalized="$(export_report "signal-final-$rc" "$finalized")"; then
+                    echo "FAIL local enterprise: could not mark the finalized receipt interrupted" >&2
+                    report_failed=1
+                fi
+            fi
+        fi
+        if [ -n "$finalized" ] && [ "$report_failed" = 0 ]; then
+            echo "Retained report SHA256 $finalized" >&2
+        fi
         if [ "$interrupted" = 1 ] || [ "$cleanup_failed" = 1 ] || [ "$late_signal" != 0 ] || [ "$report_failed" = 1 ] || [ "$rejected" = 1 ]; then
             printf '{"verdict":"HOLD","passed":false,"interrupted":%s,"cleanup_failed":%s,"retention_failed":%s}\n' \
                 "$( [ "$interrupted$late_signal" = 00 ] && printf false || printf true )" \

@@ -4231,7 +4231,17 @@ for name in paths:
     finally:
         original.write_bytes(saved)
         rebuilt.write_bytes(saved)
-driver = functions + r'''
+# Deliver a termination to this fixture's own shell after the final
+# replacement, while it is waiting for the report writer to return.
+driver = functions.replace("    export_report() {", "    fixture_report() {", 1) + r'''
+launcher_pid=$$
+export_report() {
+    fixture_report "$@" || return 1
+    if { [ "$scenario" = interrupted_final ] && [ "$1" = final-1 ]; } ||
+       { [ "$scenario" = interrupted_cleanup ] && [ "$1" = cleanup-1 ]; }; then
+        kill -s TERM "$launcher_pid" || return 1
+    fi
+}
 ROOT="$1" scratch="$2/scratch" report_dir="$2/report" mode=--post-release report_open=1
 scenario="$3"
 review_seal="$(review_copy stage)" || exit 2
@@ -4244,7 +4254,7 @@ case "$scenario" in
     missing_reviewer) rm "$reviewer" ;;
 esac
 loki_run_tmp_cleanup() {
-    [ "$scenario" != cleanup ] || return 1
+    [ "$scenario" != cleanup ] && [ "$scenario" != interrupted_cleanup ] || return 1
     mv "$scratch" "$scratch.closed" || return 1
     case "$scenario" in
         changed) printf '\n' >> "$report_dir/report.json" ;;
@@ -4264,7 +4274,7 @@ fi
 finish_enterprise 1
 '''
 for name in ("clean", "downgrade", "changed", "cleanup", "interrupt", "terminate",
-             "changed_reviewer", "missing_reviewer", "altered_scope", "changed_original"):
+             "changed_reviewer", "missing_reviewer", "altered_scope", "interrupted_final", "interrupted_cleanup", "changed_original"):
     case = temp / ("handoff-" + name)
     case.mkdir(mode=0o700)
     (case / "scratch").mkdir(mode=0o700)
@@ -4288,9 +4298,13 @@ for name in ("clean", "downgrade", "changed", "cleanup", "interrupt", "terminate
         assert "Retained report SHA256 " + hashlib.sha256(raw).hexdigest() in result.stderr
         continue
     assert output.get("retention_failed", False) is (name in ("downgrade", "changed", "altered_scope"))
-    assert output.get("cleanup_failed", False) is saved.get("cleanup_failed", False) is (name == "cleanup")
+    assert output.get("cleanup_failed", False) is saved.get("cleanup_failed", False) is (name in ("cleanup", "interrupted_cleanup"))
     if name == "downgrade":
         assert "incomplete retained assessment" in result.stderr and "SIMULATION_PASSED" not in result.stdout
+    if name in ("interrupted_final", "interrupted_cleanup"):
+        assert saved["phase"] == "interrupted" and "pending_completion" not in saved
+        assert output["interrupted"] is True and "Retained report SHA256 " + hashlib.sha256(raw).hexdigest() in result.stderr
+        continue
     if name == "changed":
         assert "retained report changed during cleanup" in result.stderr
         assert saved["phase"] == "cleanup_pending" and saved["pending_completion"]["verdict"] == "HOLD"
