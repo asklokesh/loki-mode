@@ -25,8 +25,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy` | Deploy the built product, or put it at a live preview link |
 | `loki deploy environments` | What is in preview, staging and production of each target |
 | `loki deploy image` | Sign or import a verified build's image digest for a configured Kubernetes, pipeline, or GitOps target |
-| `loki deploy controller request` | Print the local GitOps observation request for an exact target, environment, and `--expected-deploy` move |
-| `loki deploy controller import FILE` | Record a locally supplied signed GitOps observation for that same move. Check `controller_verified` in the reply. [GitOps controller observations](DEPLOYMENT.md#import-a-gitops-controller-observation) |
+| `loki deploy controller` | [Use `request` for a GitOps observation request or `import FILE` to record the signed observation for the same move. Check `controller_verified` in the reply.](DEPLOYMENT.md#import-a-gitops-controller-observation) |
 | `loki deploy payments` | [Compare signed payment reports against the approved intake with --expected-outcomes-sha256](DEPLOYMENT.md#reconcile-a-payment-batch) |
 | `loki deploy expectations` | Calculate the operation and outcome digests for a private intake file |
 | `loki deploy to` | Move a build to preview, staging or production |
@@ -40,6 +39,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy database` | Create the database of an environment |
 | `loki deploy rollback` | Try to restore the previous healthy build. Requires the reviewed `--expected-deploy ID`. If the deployment changed, review the replacement first. GitOps waits for acceptance before reversing pending migrations. |
 | `loki deploy incident` | Link an incident to the build that caused it |
+| `loki deploy reconcile-data` | [Record a match to the original SQLite rehearsal state after a direct rollback. The deployment stays held.](DEPLOYMENT.md#reconcile-an-uncertain-sqlite-reversal) |
 | `loki deploy history` | Every deploy, check and rollback |
 | `loki deploy watch` | Say what looking after this app is doing now, or turn it on or off (asks the Hub) |
 | `loki deploy previews` | The live previews of this project |

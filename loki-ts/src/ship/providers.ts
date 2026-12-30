@@ -3,6 +3,7 @@
 // with the rehearsal pair that implements them on this machine only. A real host or database joins by implementing the interface.
 import { Database as Sqlite } from "bun:sqlite";
 import { createHash, randomBytes } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { accessSync, closeSync, constants, copyFileSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { canonicalJson, repeatedName } from "../util/receipt_signer.ts";
@@ -138,6 +139,7 @@ export interface DeployProvider {
 export interface TableFacts { schema: string; rows: number; data: string }
 export type DatabaseFacts = Record<string, TableFacts>;
 export interface DatabasePlace { targetCurrent?: () => boolean; beforeForwardWrite?: () => void; recordDir: string; target: TargetSpec; environment: Environment; secrets: Record<string, string> }
+export interface ReversalPreimage { database_sha256: string; data_sha256: string; catalog_sha256: string }
 export interface DrainEvidence { file?: string; generation: string; reader: string; data: string; catalog: string }
 /** Adapter evidence of an abort, or a write whose commit cannot be confirmed. */
 export class DatabaseRunFailure extends Error {
@@ -167,6 +169,8 @@ export interface DatabaseProvider {
   facts(p: DatabasePlace, id: string): Promise<DatabaseFacts>;
   /** A catalog witness, when available, also covers constraints, views and triggers outside the table facts. */
   catalog?(p: DatabasePlace, id: string): Promise<string>;
+  /** Atomic read-only reconciliation witness; null when the identity or contents are unavailable. */
+  reversalState?(p: DatabasePlace, id: string): ReversalPreimage | null;
   restore(p: DatabasePlace, id: string, snapshot: string): Promise<void>;
 }
 
@@ -337,9 +341,81 @@ function sqliteFacts(db: Sqlite): DatabaseFacts {
 
 const sqliteCatalog = (db: Sqlite): string => digest({
   objects: db.query("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all(),
-  version: db.query("PRAGMA user_version").get(),
-  application: db.query("PRAGMA application_id").get(),
+  version: { user_version: Number((db.query("PRAGMA user_version").get() as { user_version: number | bigint }).user_version) },
+  application: { application_id: Number((db.query("PRAGMA application_id").get() as { application_id: number | bigint }).application_id) },
 });
+
+// Preserve SQLite storage classes, integer precision and raw text/blob bytes.
+function sqliteReversalRows(db: Sqlite): string {
+  const tables = db.query("SELECT name, sql FROM sqlite_schema WHERE type = 'table' ORDER BY name").all() as { name: string; sql: string }[];
+  const kinds = new Map((db.query("PRAGMA main.table_list").all() as { name: string; type: string; wr: bigint }[])
+    .map(t => [t.name, t] as const));
+  const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
+  return digest(tables.map(({ name, sql }) => {
+    if (!sql || /^CREATE\s+VIRTUAL/i.test(sql) || (/^sqlite_/i.test(name) && name !== "sqlite_sequence"))
+      throw new Error("Unsupported table for exact reversal readback");
+    const table = quote(name), kind = kinds.get(name);
+    const names = (db.query(`PRAGMA table_xinfo(${table})`).all() as { name: string }[]).map(c => c.name);
+    if (!names.length || kind?.type !== "table") throw new Error("No ordinary table for exact reversal readback");
+    if (Number(kind.wr) === 0) {
+      const rowid = ["rowid", "_rowid_", "oid"].find(candidate => !names.some(c => c.toLowerCase() === candidate));
+      if (!rowid) throw new Error("The table row identity is obscured");
+      names.unshift(rowid);
+    }
+    const columns = names.map(quote);
+    const parts = columns.flatMap(c => [`typeof(${c})`, `CASE typeof(${c}) WHEN 'text' THEN CAST(${c} AS BLOB) ELSE ${c} END`]);
+    const rows = db.query(`SELECT ${parts.join(", ")} FROM ${table}`).values().map(row =>
+      digest(row.map(v => {
+        if (typeof v === "bigint") return v.toString();
+        if (typeof v === "number") {
+          const bytes = Buffer.alloc(8);
+          bytes.writeDoubleBE(v);
+          return bytes.toString("hex");
+        }
+        return v instanceof Uint8Array ? Buffer.from(v).toString("hex") : v;
+      })));
+    return [name, rows.sort()];
+  }));
+}
+
+function sqliteReversalState(p: DatabasePlace, id: string): ReversalPreimage | null {
+  const base = `${p.target.name}-${p.environment}`;
+  const prefix = base + ".snapshot-";
+  if (!/^[A-Za-z0-9._-]+$/.test(base) || (id !== base &&
+      (!id.startsWith(prefix) || !/^[a-f0-9]{6}$/.test(id.slice(prefix.length))))) return null;
+  const dir = join(p.recordDir, "rehearsal"), file = join(dir, `${id}.sqlite`);
+  const identity = () => {
+    const stat = lstatSync(file, { bigint: true });
+    if (!lstatSync(dir).isDirectory() || !stat.isFile() || stat.nlink !== 1n || realpathSync(file) !== file)
+      throw new Error("Invalid reversal database file");
+    return digest([file, String(stat.dev), String(stat.ino), String(stat.birthtimeNs)]);
+  };
+  try {
+    const database_sha256 = identity();
+    // Never open and close a raw database descriptor in this process.
+    // POSIX would release the writer's SQLite locks. Check the header in
+    // a separate process so that opening a WAL database cannot create
+    // sidecars. A host without this bounded reader cannot issue a witness.
+    const head = ["/usr/bin/head", "/bin/head"].find(isFile);
+    if (!head) return null;
+    const header = execFileSync(head, ["-c", "20", file], {
+      timeout: 2_000, maxBuffer: 128, env: { LC_ALL: "C" }, stdio: ["ignore", "pipe", "ignore"],
+    });
+    if (header.length !== 20 || header.toString("ascii", 0, 16) !== "SQLite format 3\0" ||
+        header[18] !== 1 || header[19] !== 1 || identity() !== database_sha256) return null;
+    const db = new Sqlite(file, { readonly: true, safeIntegers: true });
+    try {
+      db.run("PRAGMA trusted_schema=OFF");
+      return db.transaction(() => {
+        const mode = db.query("PRAGMA main.journal_mode").get() as { journal_mode?: string } | null;
+        if (mode?.journal_mode !== "delete" || identity() !== database_sha256) return null;
+        const data_sha256 = sqliteReversalRows(db);
+        const catalog_sha256 = sqliteCatalog(db);
+        return identity() === database_sha256 ? { database_sha256, data_sha256, catalog_sha256 } : null;
+      })();
+    } finally { db.close(); }
+  } catch { return null; }
+}
 
 /** Read an existing rehearsal without the adapter's fault injection, provisioning or write access. */
 export function rehearsalDigest(recordDir: string, id: string): string | null {
@@ -560,5 +636,6 @@ export const rehearsalDatabase: DatabaseProvider = {
   },
   facts: (p, id) => drawn(p, id, () => rehearsalDatabaseCalls.facts(p, id)),
   catalog: async (p, id) => withDb(p, id, sqliteCatalog),
+  reversalState: sqliteReversalState,
   restore: (p, id, snapshot) => drawn(p, null, () => rehearsalDatabaseCalls.restore(p, id, snapshot)),
 };

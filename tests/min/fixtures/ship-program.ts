@@ -60,6 +60,37 @@ const said = async (f: () => Promise<number>): Promise<{ code: number; out: stri
   }
 };
 
+await leg("SQLite reversal readback compares the original physical database and exact storage classes", async () => {
+  const { rehearsalDatabase: db } = await import(src("ship/providers.ts"));
+  const { applyMigrations, readReversalPreimage, reverseData } = await import(src("ship/migrations.ts"));
+  const { renameSync } = await import("node:fs");
+  const recordDir = join(realpathSync(T), "read-only-reversal");
+  mkdirSync(recordDir, { mode: 0o700 });
+  const p = { recordDir, target: { name: "orders", provider: "rehearsal", database: { provider: "rehearsal" } },
+    environment: "preview", secrets: {} };
+  const { id } = await db.create(p);
+  const file = join(recordDir, "rehearsal", id + ".sqlite");
+  await db.run(p, id, "CREATE TABLE orders (id INTEGER, label, bytes, optional); INSERT INTO orders VALUES (9007199254740992, 'a', x'61', NULL)");
+  const step = await applyMigrations(db, p, id, [{ name: "extra", up: "CREATE TABLE extra (id INTEGER)", down: "DROP TABLE extra" }]);
+  yes(step.applied && step.proof.reversal_preimage, "retain one exact pre-write witness");
+  eq(readReversalPreimage(db, p, step), null, "the forward state is not its preimage");
+  yes((await reverseData(db, p, step)).ok, "ordinary reversal restores the original data");
+  eq(readReversalPreimage(db, p, step), step.proof.reversal_preimage, "same file and exact original data");
+  eq(readReversalPreimage(db, p, { ...step, proof: { ...step.proof, reversal_preimage: undefined } }), null, "legacy record has no exact identity");
+  await db.run(p, id, "UPDATE orders SET id=9007199254740993");
+  eq(readReversalPreimage(db, p, step), null, "large integer drift");
+  await db.run(p, id, "UPDATE orders SET id=9007199254740992, label=x'61', optional=''");
+  eq(readReversalPreimage(db, p, step), null, "text, blob and null remain distinct");
+  await db.run(p, id, "UPDATE orders SET label='a', optional=NULL; CREATE VIEW order_view AS SELECT id FROM orders");
+  eq(readReversalPreimage(db, p, step), null, "same rows with a different catalog");
+  await db.run(p, id, "DROP VIEW order_view");
+  eq(readReversalPreimage(db, p, step), step.proof.reversal_preimage, "reopen current SQLite proof");
+  renameSync(file, file + ".original");
+  writeFileSync(file, readFileSync(file + ".original"), { mode: 0o600 });
+  eq(readReversalPreimage(db, p, step), null, "identical replacement file is a different database");
+  eq(db.reversalState(p, "../../missing"), null, "unknown or foreign database ID is unavailable");
+});
+
 await leg("schema retirement requires every sealed partition and a successful previous reader on reversal", async () => {
   const { rehearsalDatabase: db, retirementFence, digest } = await import(src("ship/providers.ts"));
   const { applyMigrations, reverseData, drainReadiness } = await import(src("ship/migrations.ts"));

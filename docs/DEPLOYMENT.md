@@ -1529,7 +1529,9 @@ report never grants permission to merge, deploy to production or reverse a trans
    Confirm the healthy revision and `current_target: true` in each environment. A rehearsal establishes a rehearsal baseline only.
 5. Repeat the sequence with the new candidate. Loki can now take the candidate back to the earlier healthy build under the same configuration
    with `loki deploy rollback --target web --environment production --expected-deploy "$MOVE_ID" --by Dana --reason "candidate failed"`. Set `MOVE_ID` from the original deployment you reviewed.
-   Verify the restored revision, health and data. If the rollout is held, inspect the actual environment before using `loki deploy accept`.
+   Verify the restored revision, health and data. If the rollout is held, get its ID from `loki deploy environments --json`.
+   Use `loki deploy accept --target web --environment production --expected-deploy "$ROLLBACK_ID" --by Dana --reason "verified the restored build and data"`
+   with the ID of the held rollback. A GitOps target with controller observation configured also needs a fresh signed controller report for that rollback.
    A request with no eligible rollback destination leaves the current deployment unchanged.
 
 If a build is already failing and no eligible baseline exists, use the provider's authorized recovery procedure to restore compatible code
@@ -1602,7 +1604,9 @@ uncertain ownership require reconciliation.
 Check the signed move history and each service after any interruption. A changed target, independent deployment of the same commit or
 missing signed ownership can require recovery in individual repositories, in reverse order, using the baseline procedure above.
 If a rollback restores files but leaves a service held, inspect that service with `loki deploy environments --json`.
-Confirm its target and restored build, resolve the issue, then use `loki deploy accept` in that repository.
+Confirm its target and restored build, resolve the issue, then run
+`loki deploy accept --target "$TARGET" --environment "$ENVIRONMENT" --expected-deploy "$ROLLBACK_ID" --by Dana --reason "verified the restored service"`
+in that repository. Use the held rollback ID from the environment output. For a GitOps target with controller observation configured, first import a fresh signed controller report and include the full applied configuration commit in the reason.
 Retry the pinned group rollback only after the service is recorded live and healthy. It continues with the remaining steps.
 This retry check also applies to older signed programs, including expansions and retirements of one service.
 After each program reversal Loki rechecks the earlier restored deployment IDs, configuration and recorded health. Even if each
@@ -1887,7 +1891,7 @@ The default deploy target is Kubernetes and the default database is Postgres, bo
 | `provider` of a target | What it does |
 |---|---|
 | `kubernetes` | Updates a named container using a conditional patch and checks the rollout with `kubectl`. Set `kubernetes.namespace`, `deployment`, and `image` with `{commit}`. Optional fields are `container`, `context` and `rollout_s`. For multiple environments, include `{environment}` in the namespace, deployment or context. Store the kubeconfig with the deploy step. A first deployment requires an unmarked workload. If a marker already exists, reconcile the active deployment record. Loki compares the observed pod template with the API response before confirming the rollout.
-| `gitops` | Commits plain Kubernetes files to a repository, and the Argo CD or Flux you run applies them; Loki changes nothing in the cluster. Needs a `gitops` block: `repo`, `path`, `image` (with `{commit}` in it), `port`, and optionally `branch`, `namespace`, `host`, `gateway`, `replicas`. A target with more than one environment holds `{environment}` in its path and namespace, and in its host when it has one. Loki cannot see when the new build runs, so every such deploy waits for a person: look, then `loki deploy accept`. A rollback puts the earlier files back and waits the same way; data the deploy changed goes back when a person accepts that rollback, not before, because the new build may still be running on it. Each environment has its own copy to work in, so two may be deployed at once. A file of that name that does not carry the Loki label, a link, or a file git ignores is never replaced: the deploy stops and names it. |
+| `gitops` | Writes Kubernetes configuration to the repository watched by Argo CD or Flux. Its `gitops` block requires `repo`, `path`, `image` with `{commit}`, and `port`. Optional settings include `branch`, `namespace`, `host`, `gateway`, and `replicas`. A target shared by several environments needs `{environment}` in its path, namespace, and any host. Review the held move with `loki deploy environments --json`, then use `loki deploy accept --target "$TARGET" --environment "$ENVIRONMENT" --expected-deploy "$MOVE_ID" --by Dana --reason "verified $CONFIGURATION_COMMIT"`. Use the full applied configuration commit in the reason. Targets with configured controller observation require a fresh signed controller report for the move. A rollback writes the earlier configuration and waits for acceptance of its own new move before reversing pending migrations. Each environment has a separate working copy. The deploy refuses to overwrite an unlabeled file, a link, or an ignored file. |
 | `command` | Runs commands of your own, each a list of the program and its arguments, with no shell. Needs a `command` block with `deploy` and `rollback`, and optionally `plan`, `health` and `remove`; `{commit}`, `{environment}` and `{target}` are filled in. `health` runs after each deploy and each rollback, as often as `LOKI_DEPLOY_HEALTH_ATTEMPTS` allows; when it keeps failing, the build is held or taken back like any build that does not answer. No command of Loki calls `remove` yet. |
 | `local` | Runs the build on this machine. Needs a `local` block with `start` (the program and its arguments) and `port`, and holds one environment. The link works on this machine only. |
 | `pipeline` | Starts a workflow of your own pipeline and watches it. |
@@ -2012,16 +2016,82 @@ schema changes retains the first attempt's unresolved migration. Confirm the ear
 is serving traffic and verify the customer outcome before accepting that rollback. Acceptance
 can reverse the migration. Check recent writes and backups first.
 
-If acceptance was interrupted during reversal, preserve the original acceptance
-and database records. Loki holds later changes until a matching signed terminal
-outcome is present. Compare the database and the original journal before
-requesting any new effect. An unanswered request or a held environment cannot
-establish that reversal had no effect.
+If acceptance was interrupted during reversal, preserve the original acceptance,
+database and snapshot records. A missing reply leaves the transaction outcome
+unknown. Keep the deployment held and suspend further changes while you review
+the original journal and database.
 
 A preview on the Hub shows the revision its local launcher reported. The link is
 available only while the report is fresh and matches the Hub's latest recorded
 revision. If the link is unconfirmed or points to an earlier revision, stop the
 preview and reopen it for the current revision. Promotion has its own checks.
+
+#### Reconcile an uncertain SQLite reversal
+
+The built-in recovery path covers a **direct rollback of one SQLite rehearsal
+migration** that lost its reversal reply. It requires a deployment that recorded
+the database identity and pre-migration fingerprint, the original snapshot
+and a matching database state. Older records without that proof and drain
+operations stay held. This command cannot clear a PostgreSQL or GitOps hold
+with the built-in adapters. It provides no evidence about a controller.
+The witness requires a regular local SQLite file in rollback journal mode.
+It checks the file header in a separate process using the existing system
+`head` at `/usr/bin/head` or `/bin/head`. Missing readers and unsupported
+journals leave the observation unconfirmed. Keeping the header read outside
+the SQLite process [preserves its file locks](https://www.sqlite.org/howtocorrupt.html).
+
+Use the original checkout and local signing identity. The reviewer must
+already be eligible for `production-data` in `production.approvers` and appear
+in the target's approver list when it has one. The command grants no access.
+The current policy and change window must permit the review.
+`--by` records the reviewer's name under that local key. Inspect the records
+from your own terminal, replacing `web` and `staging` with the original scope.
+
+```bash
+loki deploy environments --json
+loki deploy history --target web --json
+```
+
+Find the current held `rollback` record in that environment. Check the signed
+history before setting these two distinct IDs.
+
+| Variable | Source |
+|---|---|
+| `MOVE_ID` | The rollback record's own `id`. It must equal the current environment's `deploy` value. |
+| `MIGRATION_ID` | The original deployment's `id`. Both `data.rolled_back.data.failed_migration_deploy` and `data.rolled_back_deploy` on the rollback must point to it. |
+
+If a link is missing, changed or ambiguous, keep the hold for manual
+investigation. Omit `--acceptance` for this direct rollback.
+
+```bash
+loki deploy reconcile-data --target web --environment staging \
+  --expected-deploy "$MOVE_ID" --migration-deploy "$MIGRATION_ID" --by Dana \
+  --reason "Reviewed the original migration and SQLite snapshot after a lost reply" --json
+```
+
+Exit 0 returns `ok: true`, `end: "held"` and a signed review ID. It records
+that the original database identity, data and catalog matched the saved
+evidence at review time. The transaction's commit status remains unknown.
+Loki performs no database write, merge, deployment or acceptance. If the
+review reply is lost, reopen history and check the signed `migration_review`
+record's `data.expected_deploy` and `data.migration_deploy` against your two IDs.
+`data.acceptance` must be `null` for a direct rollback.
+Repeating this exact review with the same reviewer
+and reason returns the original ID only if the evidence and authority still
+match. Review the held deployment and any remaining work separately before
+making another decision.
+
+Exit 1 means the review could not be confirmed. Exit 2 means the arguments
+were invalid. Neither status permits retrying the reversal.
+
+**Delayed reversals** use a separate evidence format. When a reversal was
+attempted during acceptance, the command requires a third distinct ID via
+`--acceptance "$ACCEPTANCE_ID"`. The signed held `accept` record's `id` must
+match that value and its `data.accepts` must match the held rollback. The
+migration must be the single ID in `data.data_back.tried` missing from
+`data.data_back.ids`. A start record alone cannot qualify. The simulated
+adapter fixture uses this format. Supplying an acceptance ID cannot make a
+built-in GitOps target eligible for SQLite review.
 
 #### Signed Kubernetes images
 

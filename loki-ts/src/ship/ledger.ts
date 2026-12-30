@@ -26,9 +26,10 @@ export const isEnvironment = (v: unknown): v is Environment => (ENVIRONMENTS as 
  *  program: one change across several repositories moved in its order, or taken back in reverse (ship/program_deploy.ts); it holds no commit of its own.
  *  alone: a kind of change was allowed to merge without a reviewer, or that was taken back (ship/merge_policy.ts); it moved nothing.
  *  journey: a named person confirmed, changed or removed a journey of the product (ship/journeys.ts); it moved nothing.
+ *  migration_review: a signed observation of an interrupted data reversal. It never changes application state.
  *  deliver: delivery was turned on, off or paused, or one of its acts on the code host was recorded (ship/merge_policy.ts). */
-export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller";
-const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller"];
+export type ShipKind = "deploy" | "rollback" | "accept" | "yes" | "approval" | "database" | "incident" | "program" | "program_check" | "alone" | "journey" | "deliver" | "controller" | "migration_review";
+const KINDS: readonly string[] = ["deploy", "rollback", "accept", "yes", "approval", "database", "incident", "program", "program_check", "alone", "journey", "deliver", "controller", "migration_review"];
 
 /** The ids an act belongs to; carried in data.ids of every new ship line, with data.trace_id beside them. A missing id is null, never made up. */
 export interface ActIds { goal: string | null; work: string | null; run: string | null; session: string | null }
@@ -566,21 +567,57 @@ export function moveStatement(root: string, line: ReadLine): Obj | null {
   } catch { return null; }
 }
 
-/** A CLI exit and a path are insufficient. The signed statement must confirm the
- * same decision, build, operator and result as the original and terminal rows. */
-export function decisionStatement(root: string, line: ReadLine, original: ReadLine): boolean {
+function signedDecision(root: string, line: ReadLine, original: ReadLine) {
   try {
     const d = line.data, link = line.kind === "accept" ? "accepts" : "rolled_back_deploy";
-    if (!SHIP_ID.test(line.id) || (line.kind !== "accept" && line.kind !== "rollback") ||
+    if (!original.trusted || !SHIP_ID.test(original.id) || line.id === original.id || !SHIP_ID.test(line.id) || (line.kind !== "accept" && line.kind !== "rollback") ||
         (original.kind !== "deploy" && original.kind !== "rollback") || d[link] !== original.id ||
         original.target !== line.target || original.environment !== line.environment ||
         !line.commit || nowOf(original)?.commit !== line.commit || !line.by ||
         !d.provider || d.provider !== original.data.provider || d.rehearsal !== original.data.rehearsal ||
         typeof d.target_sha256 !== "string" || d.target_sha256 !== original.data.target_sha256 ||
         d.gitops_source_sha256 !== original.data.gitops_source_sha256 ||
-        d.statement !== `deploys/${line.id}.json`) return false;
+        d.statement !== `deploys/${line.id}.json`) return null;
     const s = moveStatement(root, line), now = nowOf(line);
-    if (!s || s[link] !== original.id || s.reason !== d.reason || !now?.commit) return false;
+    if (!s || s[link] !== original.id || s.reason !== d.reason || !now?.commit) return null;
+    return { d, s, now };
+  } catch { return null; }
+}
+
+/** Identify a signed hold without treating it as an accepted decision or
+ * as proof that the database did or did not change. */
+export function heldMigrationDecision(root: string, line: ReadLine, original: ReadLine): "unconfirmed" | "before_write" | null {
+  const evidence = signedDecision(root, line, original);
+  if (!evidence || evidence.d.end !== "held" || evidence.now.state !== "held" ||
+      evidence.s.asked_by !== line.by || !moveStatement(root, original)) return null;
+  const { d, s, now } = evidence;
+  if (line.kind === "accept") {
+    const data = d.data_back;
+    if (s.exit_code !== 1 || now.commit !== line.commit || !isObj(data) || data.ok !== false ||
+        !isDeepStrictEqual(s.data_back, data) || s.operator_reported_configuration !== d.operator_reported_configuration ||
+        !Array.isArray(data.ids) || !Array.isArray(data.tried) ||
+        !data.tried.every(id => typeof id === "string" && SHIP_ID.test(id)) ||
+        new Set(data.tried).size !== data.tried.length ||
+        !isDeepStrictEqual(data.tried.slice(0, data.ids.length), data.ids)) return null;
+    if (data.blocked_before_write === true) return data.tried.length === data.ids.length ? "before_write" : null;
+    return data.tried.length === data.ids.length + 1 ? "unconfirmed" : null;
+  }
+  const back = s.rollback, summary = d.rolled_back;
+  if (!isObj(back) || !isObj(summary) || s.exit_code !== 0 || s.rollback_exit !== 1 ||
+      !isObj(back.code) || back.code.ok !== true || back.code.unseen || back.code.unsure ||
+      back.ok !== false || back.commit !== now.commit || summary.to !== now.commit ||
+      summary.unseen || summary.ok !== false || !isObj(back.data) || back.data.ok !== false ||
+      !isDeepStrictEqual(back.data, summary.data)) return null;
+  return back.data.blocked_before_write === true ? "before_write" : "unconfirmed";
+}
+
+/** A CLI exit and a path are insufficient. The signed statement must confirm the
+ * same decision, build, operator and result as the original and terminal rows. */
+export function decisionStatement(root: string, line: ReadLine, original: ReadLine): boolean {
+  try {
+    const proof = signedDecision(root, line, original);
+    if (!proof) return false;
+    const { d, s, now } = proof;
     if (line.kind === "accept") return s.accepted_by === line.by && s.exit_code === 0 && d.end === "accepted" &&
       s.operator_reported_configuration === d.operator_reported_configuration && now.state === "live" &&
       (d.image_receipt_sha256 === undefined || (d.image_receipt_sha256 === original.data.image_receipt_sha256 &&

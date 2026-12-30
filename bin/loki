@@ -29,7 +29,7 @@ SCRIPT_DIR=$(dirname "$SCRIPT_PATH")
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd)
 BASH_CLI="$REPO_ROOT/autonomy/loki"
 
-# Fixed offline tour and read-only deployment plans never enter a live route.
+# Local evidence commands, the offline tour and deployment plans never enter a live route.
 # Check the whole argument list before startup can heal links, report usage,
 # launch a provider or create completions in the user's home.
 _loki_local_review() {
@@ -39,7 +39,7 @@ _loki_local_review() {
         *) return 1 ;;
     esac
     if [ "$1" = deploy ]; then
-        case "${2:-}" in expectations|payments|image|controller) return 0 ;; esac
+        case "${2:-}" in expectations|payments|image|controller|reconcile-data) return 0 ;; esac
     fi
     local arg
     for arg in "${@:2}"; do

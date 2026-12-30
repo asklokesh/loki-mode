@@ -1273,6 +1273,55 @@ await leg("M6b a lost commit response holds without reversing any live SQL", asy
     async restore() { throw new Error("unexpected snapshot restoration"); } }, p, applied);
   eq([reversal.ok, reversal.how, Object.keys(await real.facts(p, id))], [false, "none", ["first"]], "an ambiguous reversal cannot trigger snapshot restoration");
 });
+await leg("a stock SQLite rollback with a lost reversal reply requires exact readback and separate acceptance", async () => {
+  const dir = mkRepo(withData), environment = "preview" as const, target = "web";
+  await makeDb(dir, environment);
+  const base = head(dir);
+  eq((await move(dir, environment)).end, "accepted", "stock baseline is installed");
+  put(dir, M1);
+  const migrated = await move(dir, environment);
+  if (!migrated.id || migrated.end !== "accepted") throw new Error("The stock migration did not install.");
+  const installed = JSON.parse(readFileSync(migrated.statement!, "utf8"));
+  yes(installed.data?.proof?.reversal_preimage, "signed migration carries the original physical SQLite preimage");
+  const database = prov.rehearsalDatabase, run = database.run;
+  const operator = { target, environment, by: "Lee", reason: "Review the original SQLite reversal" };
+  let attempts = 0;
+  database.run = async (p: Parameters<typeof run>[0], id: string, sql: string) => {
+    if (id !== "web-preview") return run(p, id, sql);
+    attempts++;
+    if (attempts > 1 || sql !== M1["migrations/001_users.down.sql"]) throw new Error("Unexpected live migration write");
+    await run(p, id, sql);
+    throw new Error("Lost the reply after the SQLite reversal committed");
+  };
+  try {
+    const rollback = await envs.rollBack(place(dir), { ...operator, expectedDeploy: migrated.id });
+    if (!rollback.id || rollback.end !== "held") throw new Error("The uncertain stock rollback did not remain held.");
+    const decision = { ...operator, expectedDeploy: rollback.id };
+    const observe = (change: Partial<typeof decision> = {}) => envs.reconcileReversal(place(dir), {
+      ...decision, migrationDeploy: migrated.id!, ...change,
+    });
+    const accept = () => envs.acceptHeld(place(dir), decision);
+    const reviews = () => place(dir).lines.filter((l: { kind: string }) => l.kind === "migration_review");
+    eq(await facts(dir, environment), {}, "only the original down SQL committed");
+    yes((await accept()).refused.length && (await move(dir, environment)).refused.length &&
+      (await envs.rollBack(place(dir), decision)).refused.length, "reopened operations cannot bypass the unresolved reversal");
+    yes(!(await observe({ by: "Unconfigured" })).ok && !(await observe({ expectedDeploy: migrated.id })).ok,
+      "wrong operator and stale rollback are refused");
+    eq([attempts, reviews().length], [1, 0], "denials leave the original attempt alone");
+    const reviewed = await observe();
+    yes(reviewed.ok && reviewed.end === "held" && now(dir, environment)?.state === "held", "observation keeps the rollback held");
+    eq([(await observe()).id, reviews().length, attempts], [reviewed.id, 1, 1], "exact review readback is idempotent");
+    await run(dbOf(dir, environment), "web-preview", "CREATE TABLE later (id INTEGER)");
+    yes((await accept()).refused.length && now(dir, environment)?.state === "held",
+      "a historical review cannot accept a changed database");
+    await run(dbOf(dir, environment), "web-preview", "DROP TABLE later");
+    eq([(await accept()).end, now(dir, environment)?.commit, attempts], ["accepted", base, 1],
+      "fresh matching state permits a separate named acceptance with no replay");
+  } finally {
+    database.run = run;
+  }
+});
+
 await leg("M7 a migration that stops half way and cannot be taken back is left for a person, with every row and the snapshot's name", async () => {
   const p = dbOf(mkRepo(withData), "staging");
   const real = prov.rehearsalDatabase;
@@ -3149,7 +3198,12 @@ await leg("Q4 an unconfirmed GitOps push keeps the migration until explicit reco
   mkdirSync(join(config, "hooks"), { recursive: true });
   writeFileSync(hook, "#!/bin/sh\nexit 1\n");
   chmodSync(hook, 0o755);
-  put(dir, M2);
+  const nextSchema = {
+    ...M2,
+    "migrations/003_normalized.up.sql": "alter table users add column normalized text; update users set normalized = lower(email);",
+    "migrations/003_normalized.down.sql": "alter table users drop column normalized;",
+  };
+  put(dir, nextSchema);
   const cut = await move(dir, "preview");
   const migrated = await facts(dir, "preview");
   yes(JSON.stringify(migrated) !== JSON.stringify(before), "the migration remains while cluster state is unknown");
@@ -3176,17 +3230,87 @@ await leg("Q4 an unconfirmed GitOps push keeps the migration until explicit reco
   eq([(await takesBack(dir)).end, await facts(dir, "preview")], ["held", migrated], "wait for confirmation of the earlier build");
   eq([(await accepts(dir)).end, now(dir, "preview").commit, await facts(dir, "preview")],
     ["accepted", original, before], "reverse the migration only after confirmation");
-  eq([(await move(dir, "preview")).end, (await accepts(dir)).end], ["held", "accepted"], "the second build arrives now");
+  const pendingMigration = await move(dir, "preview");
+  eq([pendingMigration.end, (await accepts(dir)).end], ["held", "accepted"], "the second build arrives now");
   await prov.rehearsalDatabase.run(dbOf(dir, "preview"), "web-preview", "insert into users (id, name) values (3, 'since')");
-  eq((await takesBack(dir)).end, "held", "taken back");
-  standIn.run = async (q: unknown, on: string, sql: string) => {
-    if (sql === M2["migrations/002_email.down.sql"]) throw new Error("lock timeout");
-    await prov.rehearsalDatabase.run(q, on, sql);
+  const pendingRollback = await takesBack(dir);
+  eq(pendingRollback.end, "held", "taken back");
+  const reached: string[] = [];
+  const databaseRun = prov.rehearsalDatabase.run;
+  standIn.run = async (q: Parameters<typeof databaseRun>[0], on: string, sql: string) => {
+    reached.push(sql);
+    await databaseRun(q, on, sql);
+    if (sql === nextSchema["migrations/003_normalized.down.sql"]) throw new Error("lost response after reversal write");
   };
-  const stuck = await accepts(dir);
-  eq([stuck.end, stuck.ok, now(dir, "preview").state], ["held", false, "held"], JSON.stringify(stuck));
-  has(stuck.say, "lock timeout", "why the data stayed");
-  eq((await accepts(dir)).end, "accepted", "a person can take it as it is");
+  try {
+    const stuck = await accepts(dir);
+    eq([stuck.end, stuck.ok, now(dir, "preview").state], ["held", false, "held"], JSON.stringify(stuck));
+    has(stuck.say, "lost response after reversal write", "the first reversal may have committed");
+    eq(reached, [nextSchema["migrations/003_normalized.down.sql"]], "no dependent older reversal was attempted");
+    const partial = await facts(dir, "preview"), originalConfiguration = git(config, "rev-parse", "refs/heads/main");
+    if (!stuck.id || !pendingRollback.id || !pendingMigration.id) throw new Error("Missing pending reversal identity.");
+    const invalid = await envs.reconcileReversal(place(dir), { target: "web", environment: "preview",
+      expectedDeploy: pendingRollback.id, acceptance: stuck.id, migrationDeploy: pendingMigration.id, by: "Lee",
+      reason: "Check whether the partial database reached its preimage" });
+    yes(!invalid.ok && !place(dir).lines.some((line: any) => line.kind === "migration_review"),
+      "a partial reversal cannot be reconciled as a complete preimage");
+    has((await accepts(dir)).refused, "unconfirmed migration reversal", "a fresh acceptance read cannot repeat or skip the uncertain step");
+    has((await takesBack(dir)).refused, "unconfirmed migration reversal", "the original environment stays fenced from another rollback");
+    has((await move(dir, "preview")).refused, "unconfirmed migration reversal", "no new build may supersede the unresolved reversal");
+    eq([reached, await facts(dir, "preview"), git(config, "rev-parse", "refs/heads/main")],
+      [[nextSchema["migrations/003_normalized.down.sql"]], partial, originalConfiguration], "reopening the signed journal causes no further writes");
+  } finally { standIn.run = databaseRun; }
+
+  const recovery = await gitopsWithData("reversal-readback");
+  const ordered = recovery.dir, originalBuild = head(ordered), restoredData = await facts(ordered, "preview");
+  put(ordered, M2);
+  const migration = await move(ordered, "preview");
+  if (!migration.id || (await accepts(ordered)).end !== "accepted") throw new Error("The original migration was not installed.");
+  const held = await takesBack(ordered);
+  if (!held.id || held.end !== "held") throw new Error("The original rollback was not held.");
+  let writes = 0;
+  recovery.standIn.run = async (p: Parameters<typeof databaseRun>[0], on: string, sql: string) => {
+    writes++;
+    await databaseRun(p, on, sql);
+    if (sql === M2["migrations/002_email.down.sql"]) throw new Error("lost reply after the complete reversal");
+  };
+  try {
+    const lost = await accepts(ordered);
+    if (!lost.id || lost.end !== "held") throw new Error("The interrupted reversal must hold.");
+    eq([writes, await facts(ordered, "preview")], [1, restoredData], "the original reversal committed before its response disappeared");
+    const ask = { target: "web", environment: "preview" as const, expectedDeploy: held.id, acceptance: lost.id,
+      migrationDeploy: migration.id, by: "Lee", reason: "Reopen the original SQLite reversal" };
+    const reopen = (overrides: Partial<typeof ask> = {}) => envs.reconcileReversal(place(ordered), { ...ask, ...overrides });
+    const reviews = () => place(ordered).lines.filter((line: any) => line.kind === "migration_review");
+    const configuration = git(recovery.config, "rev-parse", "refs/heads/main");
+    const preserve = async () => {
+      eq([writes, reviews().length, now(ordered, "preview").state, git(recovery.config, "rev-parse", "refs/heads/main")],
+        [1, 0, "held", configuration], "rejected reconciliation does not write, accept or dispatch");
+    };
+    for (const pins of [{ expectedDeploy: migration.id }, { acceptance: held.id }, { migrationDeploy: held.id }]) {
+      yes(!(await reopen(pins)).ok, "a different operation ID cannot reconcile the reversal");
+      await preserve();
+    }
+    const outOfBand = (sql: string) => databaseRun(dbOf(ordered, "preview"), "web-preview", sql);
+    await outOfBand("insert into users (id, name) values (90, 'later');");
+    yes(!(await reopen()).ok, "the exact preimage cannot be reconstructed by ignoring later writes");
+    await preserve();
+    await outOfBand("delete from users where id = 90;");
+    await outOfBand("create table other_shape (id integer primary key);");
+    yes(!(await reopen()).ok, "the expected catalog must agree in addition to the data");
+    await preserve();
+    await outOfBand("drop table other_shape;");
+    eq(await facts(ordered, "preview"), restoredData, "restore only the fixture's out-of-band controls before the review");
+    has((await accepts(ordered)).refused, "unconfirmed migration reversal", "ordinary acceptance is still held before signed reconciliation");
+    const reviewed = await reopen(), replay = await reopen();
+    yes(reviewed.ok && replay.ok && reviewed.id === replay.id && reviews().length === 1 && reviews()[0]?.trusted,
+      "a repeat reopens one signed read-only migration review");
+    eq([writes, now(ordered, "preview").state, git(recovery.config, "rev-parse", "refs/heads/main")],
+      [1, "held", configuration], "reconciliation records no acceptance or second write");
+    const accepted = await accepts(ordered);
+    eq([accepted.end, writes, now(ordered, "preview").commit, await facts(ordered, "preview")],
+      ["accepted", 1, originalBuild, restoredData], "a separate acceptance uses the reviewed reversal without repeating it");
+  } finally { recovery.standIn.run = databaseRun; }
 });
 
 await leg("WA loki deploy watch names its repository in full, shows a job file nobody said yes to, and sends the yes for that version", async () => {

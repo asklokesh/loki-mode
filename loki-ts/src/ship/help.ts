@@ -10,6 +10,8 @@ export const DEPLOY_HELP: readonly string[] = [
   "Usage: loki deploy [--dir <path>] [--no-clip] [--execute [--canary] [--env-file FILE] [--domain HOST]] [--destination preview|staging|production] [--health-url URL [--health-match STR] [--auto-rollback]]",
   "",
   "Environments, secrets, approvals, migrations and rollback: loki deploy environments --help",
+  "For a lost direct SQLite rehearsal reversal reply, see loki deploy reconcile-data --help.",
+  "Recording a match leaves the deployment held and never retries the reversal.",
   "What a deploy would change, without changing anything: loki deploy plan [preview|staging|production] [--target T] [--commit C] [--json]",
   "  A person asks for it: a plan may run a command of your own with the keys of the deploy step.",
   "",

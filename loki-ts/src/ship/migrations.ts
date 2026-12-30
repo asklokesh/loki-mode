@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { safeGit } from "../util/safe_git.ts";
 import { MIGRATION_FILE, type Change } from "./change.ts";
-import { DatabaseRunFailure, digest, retirementFence, retirementMatches, reversibleInDrain, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type DrainEvidence } from "./providers.ts";
+import { DatabaseRunFailure, digest, retirementFence, retirementMatches, reversibleInDrain, type DatabaseFacts, type DatabasePlace, type DatabaseProvider, type DrainEvidence, type ReversalPreimage } from "./providers.ts";
 import { productionPolicy } from "./targets.ts";
 
 export interface Migration { name: string; up: string; down: string }
@@ -100,6 +100,7 @@ export interface MigrationProof {
   after_reversal: string | null;
   after?: string; // the copy with the migrations on it: the real database is the same only while nobody has written to it since the snapshot
   catalog?: { before: string; after: string };
+  reversal_preimage?: ReversalPreimage;
   drain?: DrainEvidence;
   drain_fence_sha256?: string;
 }
@@ -111,6 +112,7 @@ interface MigrationWriteGuard {
   check: () => string | null;
   /** Consumes a move approval only when the adapter reaches its live write. */
   authorize?: () => string | null;
+  witness?: (index: number) => void;
 }
 
 async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: readonly { name: string; sql: string }[], guard?: MigrationWriteGuard):
@@ -123,6 +125,7 @@ async function runAll(db: DatabaseProvider, p: DatabasePlace, id: string, list: 
       await db.run(guard ? { ...p, beforeForwardWrite() {
         const changed = guard.authorize ? guard.authorize() : guard.check();
         if (changed) throw new DatabaseRunFailure("aborted", changed);
+        guard.witness?.(i);
       } } : p, id, m.sql);
     } catch (e) {
       return { note: `${m.name}: ${why(e)}`, ran: i, aborted: e instanceof DatabaseRunFailure && e.outcome === "aborted" };
@@ -243,7 +246,18 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
     if (!applied && refusal) return { ...step, blocked: true, note: refusal };
     return { ...step, applied, note: applied ? "Retired the column after the local queue drained and the previous reader succeeded on reversal." : DRAIN_HOLD };
   }
-  const failed = await runAll(db, p, id, forward(m), guard ? { refresh, check, authorize } : undefined);
+  const snapshotState = db.reversalState?.(p, snapshot);
+  // The rehearsal adapter holds the original writer transaction while this
+  // separate read-only connection observes the pre-write state.
+  const witness = snapshotState && snapshotState.catalog_sha256 === proof.catalog?.before && m.length === 1 ?
+    () => {
+      const live = db.reversalState?.(p, id);
+      if (live && live.data_sha256 === snapshotState.data_sha256 && live.catalog_sha256 === snapshotState.catalog_sha256)
+        proof.reversal_preimage = live;
+    } : undefined;
+  const failed = await runAll(db, p, id, forward(m), guard || witness ? { refresh, check, authorize, witness } : undefined);
+  if (!failed && proof.reversal_preimage && db.reversalState?.(p, id)?.database_sha256 !== proof.reversal_preimage.database_sha256)
+    delete proof.reversal_preimage;
   if (!failed) return { ...step, applied: true, note: `applied to ${p.environment}` };
   if (failed.aborted && refusal && failed.ran === 0) return { ...step, blocked: true, note: refusal };
   // A missing commit response leaves the failing migration's effect unknown. The
@@ -267,13 +281,29 @@ export async function applyMigrations(db: DatabaseProvider, p: DatabasePlace, id
 
 const otherColumns = (before: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys({ ...before, ...now }).filter((t) => before[t]?.schema !== now[t]?.schema);
 
-export interface DataBack { ok: boolean; blocked_before_write?: true; how: "reversal" | "snapshot" | "none"; note: string; waits?: string[] /* the deploys whose data goes back only when a person accepts the rollback */ }
+export interface DataBack { ok: boolean; failed_migration_deploy?: string; blocked_before_write?: true; how: "reversal" | "snapshot" | "none"; note: string; waits?: string[] /* the deploys whose data goes back only when a person accepts the rollback */ }
 export const NO_MIGRATION = "no migration was recorded for reversal";
 /** What went away with a reversal: a table the deploy had added, with its rows, or rows of a table that stays. */
 const goneRows = (had: DatabaseFacts, now: DatabaseFacts): string[] => Object.keys(had).sort().flatMap((t) => {
   const less = had[t]!.rows - (now[t]?.rows ?? 0);
   return less > 0 ? [`${less} row${less === 1 ? "" : "s"} of ${t}`] : [];
 });
+
+/** State comparison only. The caller establishes the signed migration,
+ * database binding and named reconciliation authority independently. */
+export function readReversalPreimage(db: DatabaseProvider, p: DatabasePlace,
+  step: Pick<DataStep, "database" | "snapshot" | "proof" | "applied">): ReversalPreimage | null {
+  const { proof } = step, pin = proof.reversal_preimage;
+  if (!step.applied || !proof.proven || proof.drain || p.target.database?.drain || !db.reversalState ||
+      !pin || proof.names.length !== 1 || proof.before !== proof.after_reversal || pin.catalog_sha256 !== proof.catalog?.before ||
+      ![pin.database_sha256, pin.data_sha256, pin.catalog_sha256, proof.before, proof.sha256].every(
+        value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value))) return null;
+  const snapshot = db.reversalState(p, step.snapshot), live = db.reversalState(p, step.database);
+  if (!live || !snapshot || live.database_sha256 !== pin.database_sha256 ||
+      live.data_sha256 !== pin.data_sha256 || live.catalog_sha256 !== pin.catalog_sha256 ||
+      snapshot.data_sha256 !== pin.data_sha256 || snapshot.catalog_sha256 !== pin.catalog_sha256) return null;
+  return live;
+}
 
 /** A snapshot fallback requires a current match against recorded facts. Concurrent writers must be paused separately. */
 export async function reverseData(db: DatabaseProvider, p: DatabasePlace, step: DataStep, check?: () => string | null): Promise<DataBack> {

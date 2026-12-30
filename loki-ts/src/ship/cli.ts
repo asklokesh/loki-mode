@@ -1,4 +1,4 @@
-// The commands of the production release: `loki deploy environments | to | yes | approve | accept | holds | secrets | database | rollback | history | incident` and
+// The commands of the production release: `loki deploy environments | to | yes | approve | accept | holds | secrets | database | rollback | reconcile-data | history | incident` and
 // `loki merge policy`. runDeploy in deploy.ts hands the deploy words here; autonomy/loki hands over `merge policy` (loki internal merge-policy),
 // `journeys` and `deliver`.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
@@ -17,7 +17,7 @@ import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step,
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { controllerEvidence, controllerObservation, imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { controllerEvidence, controllerObservation, imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, reconcileReversal, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, HOLD_REVIEW_UNAVAILABLE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, SHIP_ID, gitopsReadback, gitopsSource, isEnvironment, newShipId, personOf, privateReport, readShipJournal, sessionProblem, settled, standings, type Environment, type ReadLine } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -79,6 +79,9 @@ const HELP = `loki deploy: moving a proven build to production
       ${ROLLBACK_ACTION}.
       ${ROLLBACK_LIMITS}
       Classification defaults to unknown.
+  loki deploy reconcile-data --target T --environment E --expected-deploy ID --migration-deploy ID [--acceptance ID] --by NAME --reason TEXT [--dir PATH] [--json]
+      Review the signed rollback and original migration in deploy history --json. Only a delayed reversal requires --acceptance.
+      Built-in support covers direct rollback of one recorded SQLite rehearsal migration. Review never retries SQL or accepts the deployment.
   loki deploy incident --commit C --link URL --by NAME [--target T --deploy ID]    Record an incident and its exact deployment when known
   loki deploy history [--target T] [--json]               Every deploy, check and rollback
   loki deploy watch <target> [--on | --off]               Say what looking after this app is doing now, or turn it on or off (asks the Hub); --sha256 says yes to a job file you read
@@ -593,7 +596,7 @@ function historyCmd(p: Place, a: Args): number {
   const only = a.get("--target");
   // Keep observations in journal order here, separate from the moves that establish ownership.
   const moves = new Set(settled(p.lines));
-  const lines = p.lines.filter(l => (moves.has(l) || l.kind === "program_check") && (!only || l.target === only));
+  const lines = p.lines.filter(l => (moves.has(l) || l.kind === "program_check" || l.kind === "migration_review") && (!only || l.target === only));
   if (a.has("--json")) {
     out(JSON.stringify(lines));
     return 0;
@@ -601,6 +604,18 @@ function historyCmd(p: Place, a: Args): number {
   const read = lines.some(l => l.data.provider === "gitops") ? gitopsHere(p) : null;
   if (!lines.length) out("Nothing has been deployed through Loki here.");
   for (const l of lines) {
+    if (l.kind === "migration_review") {
+      const { acceptance, expected_deploy, migration_deploy } = l.data;
+      const direct = acceptance === null;
+      const ids = direct ? [expected_deploy, migration_deploy] : [expected_deploy, migration_deploy, acceptance];
+      const linked = ids.every(id => typeof id === "string" && SHIP_ID.test(id)) && new Set(ids).size === ids.length;
+      const observed = l.trusted && linked && l.data.observation === "matches_before" ?
+        "Recorded a match to the pre-migration state. This review left the deployment held." : "Observation unconfirmed.";
+      const scope = !linked ? "Review IDs unconfirmed" : [`${direct ? "direct " : ""}rollback ${expected_deploy}`,
+        ...(!direct ? [`acceptance ${acceptance}`] : []), `migration ${migration_deploy}`].join(", ");
+      out(`${l.at}  migration_review  ${l.target} ${l.environment}  ${l.id}  ${scope}. ${observed}`);
+      continue;
+    }
     if (l.kind === "program_check") {
       const { move, sample, samples, state, auto_rollback } = l.data;
       out(`${l.at}  program_check  ${l.target} ${l.environment}  ${l.id}  move ${move}  ${sample}/${samples} ${state}  by ${l.by}  automatic rollback ${auto_rollback === true ? "allowed" : "off"}${l.trusted ? "" : "  (untrusted record)"}`);
@@ -673,7 +688,7 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
 
 const MONITOR_FLAGS = ["--monitor", "--samples", "--interval", "--auto-rollback"];
 const FLAGS = [...MONITOR_FLAGS, "--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id", "--deploy", "--expected-deploy"];
-export const DEPLOY_WORDS = ["image", "controller", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch", "outcome"] as const;
+export const DEPLOY_WORDS = ["image", "controller", "expectations", "payments", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "reconcile-data", "incident", "history", "program", "watch", "outcome"] as const;
 
 async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
   if (argv.length === 1 && ["-h", "--help"].includes(argv[0]!)) { out(HELP); return 0; }
@@ -757,7 +772,48 @@ async function outcomeCmd(argv: readonly string[], env: NodeJS.ProcessEnv): Prom
   }
 }
 
+async function reconcileDataCmd(options: readonly string[], env: NodeJS.ProcessEnv): Promise<number> {
+  if (options.length === 1 && ["-h", "--help"].includes(options[0]!)) { out(HELP); return 0; }
+  const flags = ["--target", "--environment", "--expected-deploy", "--acceptance", "--migration-deploy", "--by", "--reason", "--dir"];
+  const a = argsOf(options, flags);
+  const names = options.filter(x => x.startsWith("-")).map(x => x.split("=", 1)[0]!);
+  const target = a.get("--target"), where = a.get("--environment"), by = a.get("--by"), reason = a.get("--reason")?.trim();
+  const expectedDeploy = a.get("--expected-deploy"), acceptance = a.get("--acceptance"), migrationDeploy = a.get("--migration-deploy");
+  if (a.bad || a.words.length || options.some(x => x.startsWith("--json=")) ||
+      names.some(n => !a.has(n) || (n !== "--json" && !flags.includes(n))) || new Set(names).size !== names.length ||
+      !target || !isEnvironment(where) || !by || by.startsWith("error:") || personOf(by, env) !== by ||
+      !reason || reason.length > 1000 || reason.replace(UNSAFE_TERMINAL_CHARS_RE, "") !== reason ||
+      !expectedDeploy || !SHIP_ID.test(expectedDeploy) || !migrationDeploy || !SHIP_ID.test(migrationDeploy) ||
+      expectedDeploy === migrationDeploy || (acceptance !== null &&
+        (!SHIP_ID.test(acceptance) || acceptance === expectedDeploy || acceptance === migrationDeploy)))
+    return usage("use reconcile-data --target T --environment E --expected-deploy ID --migration-deploy ID [--acceptance ID] --by NAME --reason TEXT [--dir PATH] [--json] with distinct reviewed ship IDs. Supply --acceptance only for a delayed reversal.");
+  const denied = sessionProblem(env);
+  if (denied) return answerWith(a, false, denied);
+  try {
+    // Opening a fresh repository record can register a checkout or ask a host
+    // about its identity. Only the existing local journal is relevant here.
+    const repoDir = realpathSync(a.get("--dir") ?? process.cwd()), record = recordDir(repoId(repoDir), env);
+    const journal = readShipJournal(record);
+    if (!journal.complete || !journal.lines.length)
+      return answerWith(a, false, "The original signed deployment history is missing or incomplete.");
+    const p: Place = { repoDir, recordDir: record, policy: productionPolicy(repoDir), lines: journal.lines, env,
+      now: () => new Date(), tell: () => undefined };
+    const result = await reconcileReversal(p,
+      { target, environment: where, expectedDeploy, migrationDeploy, ...(acceptance !== null ? { acceptance } : {}), by, reason: redactSecrets(reason) });
+    if (!result.ok || result.end !== "held" || !result.id || !SHIP_ID.test(result.id) || result.refused.length) {
+      const refused = result.refused.map(line => redactSecrets(line));
+      return answerWith(a, false, refused.join("\n") || "Review unconfirmed. Check the original signed history before any further action.", { refused });
+    }
+    return answerWith(a, true, [`Local SQLite review ${result.id}.`,
+      ...result.say, "No deployment, database change or acceptance was performed."].join("\n"),
+      { id: result.id, end: result.end, refused: [] });
+  } catch {
+    return answerWith(a, false, "Could not confirm the local reversal review. Check the original signed history before any further action.");
+  }
+}
+
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  if (argv[0] === "reconcile-data") return await reconcileDataCmd(argv.slice(1), env);
   if (argv[0] === "outcome") return await outcomeCmd(argv.slice(1), env);
   if (argv[0] === "controller") {
     if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }

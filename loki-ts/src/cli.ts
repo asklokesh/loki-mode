@@ -547,7 +547,7 @@ async function dispatch(argv: readonly string[]): Promise<number> {
   }
 }
 
-// These two operations must not follow a run, make a kept copy or activate any live route.
+// Local review operations must not follow a run, make a kept copy or activate any live route.
 // The installed launcher applies the same guard before its first startup writes.
 const [direct, ...options] = Bun.argv.slice(2);
 if (direct === "tour" && options.some(a => a === "--delivery" || a.startsWith("--delivery="))) {
@@ -566,14 +566,14 @@ if (direct === "tour" && options.some(a => a === "--delivery" || a.startsWith("-
     process.exit(1);
   }
 }
-if (direct === "deploy" && (options[0] === "image" || options[0] === "controller" || options[0] === "expectations" || options[0] === "payments" || options.some((a, i) => (a === "--plan" || a.startsWith("--plan=")) &&
+if (direct === "deploy" && (options[0] === "image" || options[0] === "controller" || options[0] === "reconcile-data" || options[0] === "expectations" || options[0] === "payments" || options.some((a, i) => (a === "--plan" || a.startsWith("--plan=")) &&
     !(options[0] === "secrets" && options[1] === "run" && options.slice(0, i).includes("--"))))) {
   process.env["GIT_OPTIONAL_LOCKS"] = "0";
   process.env["GIT_ALLOW_PROTOCOL"] = "";
   process.env["GIT_NO_LAZY_FETCH"] = "1";
   process.env["GIT_TERMINAL_PROMPT"] = "0";
   try { process.exit(await (await import("./ship/cli.ts")).runDeployCli(options)); }
-  catch { process.stderr.write("loki: could not read the local deployment plan.\n"); process.exit(1); }
+  catch { process.stderr.write(options[0] === "reconcile-data" ? "loki: local recovery review unconfirmed. Check deployment history.\n" : "loki: could not read the local deployment plan.\n"); process.exit(1); }
 }
 
 // Crash handlers go in before dispatch: a scrubbed local report, then log and exit 1. Nothing leaves the machine.
