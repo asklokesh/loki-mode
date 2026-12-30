@@ -448,7 +448,7 @@ await leg("W5writers delegated build needs both approved writer trees before a s
       : spawnSync("/bin/sh", ["-c", cmd], { cwd, env: { PATH: "/usr/bin:/bin" }, encoding: "utf8" });
     return { exitCode: child.status ?? 127, stdout: child.stdout ?? "", stderr: child.stderr ?? "" };
   };
-  const setup = (receiver = false) => {
+  const setup = (receiver = false, order = {}) => {
     const R = repo(), peer = repo();
     for (const [dir, slug] of [[R, "shop/orders"], [peer, "shop/returns"]] as const) {
       g(dir, "remote", "add", "origin", `https://${host}/${slug}.git`);
@@ -479,18 +479,45 @@ fi
     const { request: base, target, id } = assignedGoal(R);
     const request = { ...base, assignment: { ...base.assignment, ...(receiver ? { receiver_sha256: pin } : { workspace_sha256: pin }) } };
     const built = runner();
-    const plan = planner([receiver ? round(["L1", "L2"]) : { ...round(["L1", "L2"]), technical: { ...TECH,
+    const plan = planner([receiver ? { ...round(["L1", "L2"]), orders: [{ ...ORD("a", ["L1", "L2"]), ...order }] } : { ...round(["L1", "L2"]), technical: { ...TECH,
       interfaces: [{ name: "orders", between: [".", "returns"], contract: "both amounts are handled" }] },
       orders: [ORD("a", ["L1"]), { ...ORD("b", ["L2"]), repo: "shop/returns", depends_on: ["a"] }] }, DONE]);
     const live = (value: unknown) => JSON.stringify(value) === JSON.stringify(request);
+    const progress: string[] = [], inputs: unknown[] = [];
+    const confined = (opts: any) => {
+      eq([opts.env.LOKI_WORKSPACES, opts.env.LOKI_KNOWLEDGE, opts.env.LOKI_WS_DIR_SHOP_RETURNS,
+        opts.env.LOKI_WORKSPACE_DIRS, opts.env.LOKI_HUB_GOAL_RECEIVER], ["0", "0", undefined, undefined, undefined],
+        "the verifier alone receives workspace configuration");
+    };
+    const planning = (opts: any) => {
+      if (receiver) {
+        confined(opts);
+        eq([opts.program.recordPath, opts.program.repos, opts.program.order], [null, undefined, undefined],
+          "paired planning cannot introduce the private record, checkouts or order hints");
+        inputs.push(opts.program);
+      }
+      return plan(opts);
+    };
+    const attempt = (task: string, opts: any) => {
+      if (receiver) {
+        confined(opts);
+        const issue = JSON.parse(readFileSync(opts.env.LOKI_E10_ISSUE_JSON, "utf8"));
+        eq(issue.order_context, undefined, "no map of workspace configuration in the primary task");
+        inputs.push(task, issue);
+      }
+      return built(task, opts);
+    };
     const launch = (link: unknown, authority = live, noPr = true, retainAssignedOutput?: (request: unknown) => Promise<boolean>) =>
-      start(R, GOAL, plan, built, { ...env, LOKI_HUB_GOAL_REQUEST: JSON.stringify(link) }, undefined, null,
-        { noPr, assignmentCurrent: authority, runCheck: localCheck, retainAssignedOutput });
+      start(R, GOAL, planning, attempt, { ...env, LOKI_HUB_GOAL_REQUEST: JSON.stringify(link),
+        ...(receiver ? { LOKI_WS_DIR_SHOP_RETURNS: peer, LOKI_WORKSPACE_DIRS: JSON.stringify({ "shop/returns": peer }),
+          LOKI_HUB_GOAL_RECEIVER: "shop/returns" } : {}) }, undefined, null,
+        { noPr, assignmentCurrent: authority, runCheck: localCheck, retainAssignedOutput, out: text => progress.push(text) });
     const file = rg.programRecordPath(R, GOAL).replace(/\.json$/, ".composite/composite.json");
     const revision = (r: any) => hash(JSON.stringify([r.plan, r.asks.at(-1)?.id, r.workspace_approval]));
     const decide = () => rg.recordPlanAnswer(rg.programRecordPath(R, GOAL), request.goal_sha256, revision(rec(R)), "go",
       "the owner in the Loki Hub", revision, { outcome: target }, env);
-    return { R, peer, members, request, live, id, launch, built, file, decide, peerHead: shared!.start_sha };
+    return { R, peer, members, request, live, id, launch, built, file, decide, peerHead: shared!.start_sha,
+      briefs: plan.briefs as string[], progress, inputs };
   };
   const good = setup();
   eq(await good.launch(good.request), ir.EXIT_WAIT, "initial owner start waits for agreement and Go");
@@ -512,6 +539,7 @@ fi
   }), 0, "the real local driver closes the two-writer goal after retention");
   eq(retained, 1, "the engine offers the sealed output once");
   eq(good.built.calls, ["a", "b"], "both reviewed repositories receive exactly one work order");
+  ok(good.briefs[0]?.includes(good.peer), "the second approved writer remains in the planner's scope");
   const complete = rec(good.R), signed = JSON.parse(readFileSync(good.file, "utf8"));
   eq([complete.complete, complete.outcome_boundary, complete.answers.length, complete.publish],
     [true, good.id, 1, undefined], "stable agreement, one Go and no publication");
@@ -557,6 +585,27 @@ fi
     "only the authorized primary receives work, with the actual enterprise origin preserved");
   eq(receiverSeal.workspace.members.find((m: { id: string }) => m.id === "shop/returns"),
     { id: "shop/returns", key: "returns", base: paired.peerHead, head: paired.peerHead }, "no changed or expanded receiver step");
+  eq([paired.briefs.length, paired.inputs.length], [2, 4], "both rounds and the primary runner were observed");
+  const supplied = JSON.stringify([paired.briefs, paired.inputs, paired.progress]);
+  ok(paired.briefs.every(text => text.includes("Work only in the current repository")) &&
+    ![paired.peer, "shop/returns", "LOKI_WS_DIR_SHOP_RETURNS", "the others are", "workspace_approval",
+      rg.programRecordPath(paired.R, GOAL)].some(text => supplied.includes(text)), "no receiver coordinates or raw goal record in model inputs or progress");
+  ok(!existsSync(rg.programRecordPath(paired.R, GOAL).replace(/\.json$/, ".pr-body.md")),
+    "no unpublished draft containing the private verification roster");
+  for (const outside of [{ repo: "shop/returns" }, { needs: ["returns"] }, { files: ["../other/b.txt"] }, { files: [] }]) {
+    const blocked = setup(true, outside);
+    eq(await blocked.launch(blocked.request), ir.EXIT_WAIT, "outside or unspecified primary scope held");
+    eq([blocked.built.calls, rec(blocked.R).waves.length, existsSync(blocked.file)], [[], 0, false],
+      "no writable peer order, runner or seal");
+  }
+  const excess = setup(true, { files: ["reviewed.txt"] });
+  eq(await excess.launch(excess.request), ir.EXIT_WAIT, "only the displayed primary path is approved");
+  eq(excess.decide(), "ok", "approve a bounded primary order");
+  eq(await excess.launch(excess.request), ir.EXIT_WAIT, "unreviewed a.txt cannot land");
+  eq(await excess.launch(excess.request), ir.EXIT_WAIT, "the same approval cannot retry an expanded scope");
+  eq([excess.built.calls, rec(excess.R).waves[0].parts.a.write_scope, existsSync(excess.file),
+    g(excess.R, "rev-parse", rec(excess.R).branch), g(excess.peer, "rev-parse", "HEAD")],
+    [["a"], ["reviewed.txt"], false, g(excess.R, "rev-parse", "main"), excess.peerHead], "both refs stay unchanged after one rejected attempt");
   const partial = setup(true);
   eq(await partial.launch(partial.request), ir.EXIT_WAIT, "independent original plan waits for Go");
   eq(partial.decide(), "ok", "retain the exact approval before discovering a partial result");

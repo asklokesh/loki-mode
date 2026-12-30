@@ -154,12 +154,13 @@ export async function planDepth(o: { repoDir: string; runDir: string; goal: stri
 }
 
 // ---------- one round of orders ----------
-/** The round being planned, the goal record the planner reads, and what the checks need (orders.ts RoundContext). The driver writes the record; the planner only reads it. */
-export interface RoundAsk extends RoundContext { wave: number; recordPath: string; mustKeepGreen?: readonly string[]; depth?: PlanDepth;
+/** Paired goals supply a primary-only summary instead of a path to the private verification record. */
+export type RoundAsk = RoundContext & ({ recordPath: string } | { recordPath: null; primaryContext: string }) & {
+  wave: number; mustKeepGreen?: readonly string[]; depth?: PlanDepth;
   /** The repositories the goal may change besides this one ("." names this one). */
   repos?: readonly { name: string; path: string; after?: readonly string[] }[];
   /** What is known of the calls between them and the order a change follows (knowledge/change_order.ts orderBrief). */
-  order?: readonly string[] }
+  order?: readonly string[] };
 const orderForm = (k: number): string => `{"id":"w${k}-1","title":"<short title>","repo":".","acceptance":["<checkable criterion>"],"lines":["<goal line id>"],"depends_on":[],"inputs":[{"from":"<order id>","what":"<what it takes>","interface":"<interface name, when that order is in another repository>"}],"hands_over":["<what the next orders can rely on>"],"files":["<every path this order writes>"],"supersedes":null${k === 1 ? ',"seals":[]' : ""}}`;
 const PLANS_FORM = '"product":{"for_whom":"<who the result is for>","parts":[{"name":"<part>","must_do":["<what it must do>"],"lines":["<goal line id>"]}],"not_included":["<what is left out on purpose>"]},"technical":{"structure":"<how the parts fit together>","interfaces":[{"name":"<name>","between":["<one side>","<other side>"],"contract":"<what passes, in what shape>"}],"data":"<what is stored or moved, and how>","risks":[{"risk":"<what can go wrong>","answer":"<what the plan does about it>"}]}';
 /** The planner's brief for one round: both plans and the whole graph in round 1; later only what is still open, or the answer that nothing is left. */
@@ -167,7 +168,9 @@ export function roundBrief(i: GhIssue, outPath: string, p: RoundAsk, note = ""):
   const k = p.wave, keep = p.mustKeepGreen ?? [], first = p.first === true;
   return [
     "You are planning the next round of a goal too large for one run. It is delivered as rounds of work orders: each order becomes one autonomous run that is built, proved and landed on its own before the next round is planned.",
-    `This is round ${k}. The goal record is ${p.recordPath}. Read it first with your own tools: the goal's lines (each with an id, and whether it is proven, open or dropped), the product plan and the technical plan when they are there, every earlier round's orders with their outcomes and receipt paths, the sealed old-behaviour tests, and the operator's answers. Read the receipts it names for any order that did not pass.`,
+    p.recordPath === null
+      ? `This is round ${k}. Work only in the current repository. Do not inspect other checkouts, workspace configuration or runtime records. Use only relative paths here and omit repo and needs. Current goal and order status: ${p.primaryContext}`
+      : `This is round ${k}. The goal record is ${p.recordPath}. Read it first with your own tools: the goal's lines (each with an id, and whether it is proven, open or dropped), the product plan and the technical plan when they are there, every earlier round's orders with their outcomes and receipt paths, the sealed old-behaviour tests, and the operator's answers. Read the receipts it names for any order that did not pass.`,
     "The goal's lines are frozen: they were read and hashed before planning, and only a person changes them. Never reword one, add one or leave one out.",
     first ? `Round 1 writes two plans before it cuts the work. The product plan says who the result is for and what each part must do, and names every goal line in the part it belongs to. The technical plan says how the parts fit together, names every interface between two orders or two repositories with its contract, says what happens to the data, and what can go wrong. ${DEPTHS[p.depth ?? "standard"]}` : "",
     first ? "Then cut the whole goal, not only its start: every goal line is in at least one order of this round. Inventory the repository first (its languages, entry points, build and tests). Only when the goal rewrites or replaces existing behaviour that the repository's own tests do not pin, plan characterization orders that pin the current behaviour in tests kept in the repository and leave the code unchanged, before the orders that change it; every later order keeps those tests green. A goal that adds behaviour or changes a few functions needs none." : "Plan only what is still open: every open goal line is in at least one order of this round.",
@@ -176,7 +179,9 @@ export function roundBrief(i: GhIssue, outPath: string, p: RoundAsk, note = ""):
     keep.length ? `These sealed old-behaviour tests must stay green; no order may edit, move or delete them: ${keep.join(", ")}.` : "",
     `Dependencies and inputs may name orders in this round or earlier orders that landed. If an earlier order did not land and its output is needed, plan a replacement and point consumers to its new id. Give each order an id unique across the goal, for example w${k}-1.`,
     "Each order is a whole run with its own review and proof, so it costs minutes and money: use as few as the goal allows, one is fine, put points that change the same files in one order, and never plan an order that only writes tests for code another order writes. Prefer orders that can be built at the same time over a chain.",
-    'List in "files" every path the order will write: that list is its write scope. Orders whose lists share no path and that do not depend on each other may be built at the same time; an order with an empty list runs alone. An order that writes outside its list is not merged and is built again alone.',
+    p.recordPath === null
+      ? 'Each order requires a nonempty "files" list of relative paths. An order that writes outside its list is held for review.'
+      : 'List in "files" every path the order will write: that list is its write scope. Orders whose lists share no path and that do not depend on each other may be built at the same time; an order with an empty list runs alone. An order that writes outside its list is not merged and is built again alone.',
     'Say in "inputs" what an order takes from another order, and in "hands_over" what the orders after it can rely on once it has landed (a function, a table, a route, a file). An order gets the hand-over of every order it takes from.',
     ...(p.repos?.length ? [`This goal may change several repositories. You are in the home repository, named "."; the others are ${p.repos.map((r) => `"${r.name}" (${r.path}${r.after?.length ? `; its orders come after those in ${r.after.join(", ")}` : ""})`).join(", ")}. An order changes exactly one repository: give "repo": "<name>" on an order that changes another one, and leave it out for the home repository. Its "files" are paths in that repository. An order that takes something from an order in another repository names the interface it goes through, and that interface is in the technical plan with both repositories in "between". An order whose acceptance can only be checked with several repositories built together (for example a client here and its server there) lists them in "needs": ["<name>", "."]; its lines count only when a check passes with those repositories' final trees side by side. Naming a repository not listed here makes the goal ask the person where it is before that order runs.`, ...(p.order ?? [])] : []),
     'Name in "lines" the goal line ids each order shows. An order that ended FAILED or NOT PROVEN may be cut again as a new order with a new id and "supersedes": "<old id>"; the new order carries every goal line the old one held. A line that cannot or should not be delivered goes in "dropped" with a written reason: that is a proposal, and the line stays open until a person agrees.',
@@ -185,7 +190,7 @@ export function roundBrief(i: GhIssue, outPath: string, p: RoundAsk, note = ""):
     `Write exactly one JSON object to the file ${outPath} and nothing else to that file, in one of these forms:`,
     `{${first ? `${PLANS_FORM},` : ""}"orders":[${orderForm(k)}],"dropped":[{"line":"<goal line id>","reason":"<why>"}]${first ? ',"inventory":["<path pattern>"]' : ""},"exclude":[{"file":"<inventoried path>","reason":"<why>"}]}`,
     '{"complete":true,"orders":[],"account":"<what was delivered, and what was not and why>"}',
-    `Rules: at least 1 order, or complete; no cycles; files, inputs, hands_over, dropped and exclude may be empty${first ? "; inventory and seals may be empty" : '; leave "technical" out unless an interface changed, and then write it whole'}.`,
+    `Rules: at least 1 order, or complete; no cycles; ${p.recordPath === null ? "" : "files, "}inputs, hands_over, dropped and exclude may be empty${first ? "; inventory and seals may be empty" : '; leave "technical" out unless an interface changed, and then write it whole'}.`,
     "",
     i.number > 0 ? `Issue #${i.number}: ${i.title}` : `Goal: ${i.title}`,
     i.labels.length ? `Labels: ${i.labels.join(", ")}` : "",
@@ -230,12 +235,14 @@ export async function planRound(o: PlanRoundOpts): Promise<RoundPlan> {
     if (b) return b;
     let p = parseRound(r.text, o.program);
     if (!p.ok) {
-      r = await ask(invalidSplitNote(p.reason).replace("Your previous split", "Your previous plan"));
+      r = await ask(o.program.recordPath === null ? "The previous plan was invalid. Review the order graph and use only the current repository." :
+        invalidSplitNote(p.reason).replace("Your previous split", "Your previous plan"));
       b = blocked(r);
       if (b) return b;
       p = parseRound(r.text, o.program);
     }
-    if (!p.ok) return { kind: "not_now", wave, cause: "refused", line: `the planner's round was refused twice: ${oneLine(p.reason)}`, resets: null };
+    if (!p.ok) return { kind: "not_now", wave, cause: "refused", line: o.program.recordPath === null ?
+      "the primary plan was refused twice" : `the planner's round was refused twice: ${oneLine(p.reason)}`, resets: null };
     const { ok: _ok, orders, dropped, complete, ...extras } = p;
     return complete !== undefined ? { kind: "complete", wave, account: complete, dropped, ...extras } : { kind: "wave", wave, orders, dropped, ...extras };
   } catch (e) {

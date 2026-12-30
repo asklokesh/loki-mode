@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { hubToken } from "../util/credential_env.ts";
 import { withheldFile, withheldKey } from "../util/withheld.ts";
@@ -45,6 +45,22 @@ import * as rg from "./record.ts";
 import type * as R from "./record.ts";
 
 const sha256 = (t: string): string => createHash("sha256").update(t).digest("hex");
+/** A declared path can be new, but cannot traverse a link in the actual part tree. */
+function primaryPath(path: string, root?: string): boolean {
+  if (!path || /^[~/]|^[A-Za-z]:|[\\\x00-\x1f]/.test(path)) return false;
+  const parts = path.replace(/^\.\//, "").replace(/\/$/, "").split("/");
+  if (parts.some(s => !s || /^(?:\.{1,2}|\.git|\.loki)$/i.test(s))) return false;
+  if (root) {
+    let at = root;
+    try {
+      for (const part of parts) {
+        at = join(at, part);
+        if (lstatSync(at, { throwIfNoEntry: false })?.isSymbolicLink()) return false;
+      }
+    } catch { return false; }
+  }
+  return true;
+}
 export const programModelHash = (env: NodeJS.ProcessEnv): string => sha256(JSON.stringify(Object.keys(env).sort()
   .filter(k => /^LOKI_(?:MODEL_(?:OVERRIDE|ROUTE|DEVELOPMENT|FAST|PLANNING)|SESSION_MODEL|ACP_MODEL|OPENCODE_MODEL|CLAUDE_MODEL_(?:DEVELOPMENT|FAST|PLANNING)|ROLE_[A-Z]+|MODELS)$/.test(k))
   .map(k => [k, env[k]])));
@@ -317,7 +333,6 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     }
     const oldRun = pinned ?? rg.readProgram(o.repoDir, goal), prior = o.fresh ? undefined : oldRun?.rec;
     const binding = prior?.workspace, selected = o.workspace?.name ?? oldRun?.rec.workspace?.name;
-    const ws = workspaceOf(o.repoDir, env, selected);
     const request = rawRequest === undefined ? undefined : rg.hubGoalInvocation(rawRequest, o.repoDir, goal);
     if (o.fresh && oldRun?.rec.hub_request?.assignment && !oldRun.rec.complete)
       return refuse("the original worker must resolve the active delegated goal before it can be set aside");
@@ -327,6 +342,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const linked = request ?? prior?.hub_request;
     const receiver = linked?.assignment?.receiver_sha256;
     const writers = linked?.assignment?.workspace_sha256;
+    const ws = (() => {
+      try { return workspaceOf(o.repoDir, env, selected); }
+      catch (e) { if (!receiver) throw e; return null; }
+    })();
     const writerHold = "the authorized writer roster, checkout or original revision could not be confirmed. Review the original assignment before acting";
     const openingWriters = writers && !prior?.workspace_approval ? rg.prospectiveWorkspaceWriters(o.repoDir, env, ws?.name) : null;
     if (writers && (!ws || !o.noPr || named.length ||
@@ -339,6 +358,10 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     const receiverHold = "the assigned receiver must be the one approved, clean checkout at its original commit. Only the original repository may receive work";
     if (receiver && (!ws || !o.noPr || named.length || (prior && rg.linkedGoalUsesPeers(prior))))
       return refuse(receiverHold);
+    if (receiver && ws) {
+      const home = realpathSync(o.repoDir) + sep, peer = ws.repos[0]?.dir;
+      if (!peer || (peer + sep).startsWith(home) || home.startsWith(peer + sep)) return refuse(receiverHold);
+    }
     if (receiver && oldRun && prior && !prior.complete && existsSync(oldRun.path.replace(/\.json$/, ".composite")))
       return refuse("the assigned workspace has retained sealing evidence. Review it before continuing the original assignment");
     const assignedSingle = !!linked?.assignment && !receiver && !writers;
@@ -385,13 +408,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       return refuse("workspace configuration, origin or checkout changed. Restore it or start a fresh goal");
     if (!ws && oldRun?.rec.workspace) return refuse("the original workspace is no longer declared here");
     if (ws) {
-      if (ws.missing.length || ws.outside.length) return refuse(`workspace ${ws.name} has unavailable members: ${[...ws.missing, ...ws.outside].join(", ")}`);
+      if (ws.missing.length || ws.outside.length) return refuse(receiver ? receiverHold : `workspace ${ws.name} has unavailable members: ${[...ws.missing, ...ws.outside].join(", ")}`);
       if (prior && !binding && (prior.complete || prior.waves.length)) return refuse("the earlier run did not record this workspace. Use a fresh goal");
       for (const [name, joined] of Object.entries(oldRun?.rec.repos ?? {})) {
         const base = co.contractOf(name) ?? name, dir = base === "." ? o.repoDir : ws.repos.find((r) => r.name === base)?.dir;
-        if (!dir || !existsSync(joined.path) || realpathSync(dir) !== realpathSync(joined.path)) return refuse(`the recorded checkout of ${name} is no longer the declared member`);
+        if (!dir || !existsSync(joined.path) || realpathSync(dir) !== realpathSync(joined.path)) return refuse(receiver ? receiverHold : `the recorded checkout of ${name} is no longer the declared member`);
       }
-      for (const r of ws.repos) { const ok = ownCheckout(r.dir); if ("error" in ok) return refuse(ok.error); }
+      for (const r of ws.repos) { const ok = ownCheckout(r.dir); if ("error" in ok) return refuse(receiver ? receiverHold : ok.error); }
     } else {
       // known() advertises folder names. Reject a key that would select two different --repo checkouts, including a resumed one.
       const dirs = new Set(named);
@@ -453,13 +476,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       // A completed rerun can display the current signed hold without opening or rewriting the program.
       const { readProgramBuilds } = await import("../ship/program_deploy.ts");
       const walk = await readProgramBuilds(o.repoDir, { program: key }, env);
-      if (walk.refused.length && !walk.currentButHeld) return refuse(walk.refused.join(", "));
+      if (walk.refused.length && !walk.currentButHeld) return refuse(receiver ? receiverHold : walk.refused.join(", "));
       const sealed = walk.statement;
       if (!sealed.workspace || sealed.goal_sha256 !== rg.programKey(goal) || !isDeepStrictEqual(sealed.workspace, prior.workspace_result))
         return refuse("the completed workspace record differs from its signed checks");
       if (walk.currentButHeld) {
         const signed = relPath(o.repoDir, oldRun.path.replace(/\.json$/, ".composite/composite.json"));
-        const reasons = programHolds(sealed).map(reason => `  Held: ${reason.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")}`);
+        const reasons = receiver ? [] : programHolds(sealed).map(reason => `  Held: ${reason.replace(/[\x00-\x1f\x7f-\x9f]/g, " ")}`);
         d.out([
           `Program ${progId}: HELD (exit 2)`,
           `Signed workspace account: ${signed}`,
@@ -483,6 +506,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       rg.writeProgram(p.path, p.rec);
     }
     const checkWorkspace = (): void => {
+      if (receiver && !assignmentCurrent()) throw new AssignmentLost();
       if (ws && workspaceOf(o.repoDir, env, ws.name)?.revision !== ws.revision) throw new Error("workspace configuration, origin or checkout changed during the run. Restore the original or use --fresh");
     };
     const ownerWorkspace = !!ws && !!linked && (!delegated || !!receiver || !!writers);
@@ -556,7 +580,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         // The mutable record may locate an earlier run. It cannot supply evidence for a new signature.
         const { readProgramBuilds } = await import("../ship/program_deploy.ts");
         const walk = await readProgramBuilds(o.repoDir, { program: key }, env);
-        if (walk.refused.length) return refuse(walk.refused.join(", "));
+        if (walk.refused.length) return refuse(receiver ? receiverHold : walk.refused.join(", "));
         sealed = walk.statement;
         if (!sealed.workspace || sealed.goal_sha256 !== rg.programKey(goal) || !isDeepStrictEqual(sealed.workspace, p.rec.workspace_result))
           return refuse("the completed workspace record differs from its signed checks");
@@ -624,12 +648,20 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       const id = freshRunId(), wt = wts.create(id, tipOf()); p!.rec.integration = { id, worktree: wt }; rg.writeProgram(p!.path, p!.rec); return wt;
     })();
     const cap = o.capUsd ?? 0;
-    const userEnv = cap > 0 ? groupEnv({ ...env, LOKI_BUDGET_LEDGER: ledger }, cap, o.repoDir) : env;
+    // Keep enrollment with the verifier. This bounds the context we supply,
+    // without pretending that a same-host checkout is a process sandbox.
+    const modelEnv = receiver ? { ...env } : env;
+    if (receiver) {
+      for (const name of Object.keys(modelEnv))
+        if (/^LOKI_(?:WS_|WORKSPACE_|HUB_(?:GOAL_(?:RECEIVER|OBSERVER)|RECEIVER_ATTESTATION_SHA256|REHEARSAL_CATALOG_SHA256)$)/.test(name)) delete modelEnv[name];
+      modelEnv.LOKI_WORKSPACES = modelEnv.LOKI_KNOWLEDGE = modelEnv.LOKI_KNOWLEDGE_HOME = "0";
+    }
+    const userEnv = cap > 0 ? groupEnv({ ...modelEnv, LOKI_BUDGET_LEDGER: ledger }, cap, o.repoDir) : modelEnv;
     // Parent judgments have a Claude-only path outside the program meter. Use their built-in rules for a pinned, capped or other-provider run.
     // The engine also exports its built-in session model. That default is not a person's pin.
     const rulesOnly = cap > 0 || o.provider !== "claude" || env.LOKI_MODEL_ROUTE || env.LOKI_MODEL_OVERRIDE ||
       env.LOKI_DEFAULT_SESSION_MODEL?.trim() || chooseSessionModel(env).source !== "default";
-    const judgeEnv: NodeJS.ProcessEnv = rulesOnly ? { ...env, LOKI_JUDGE: "0" } : env;
+    const judgeEnv: NodeJS.ProcessEnv = rulesOnly || receiver ? { ...modelEnv, LOKI_JUDGE: "0" } : modelEnv;
     const childEnv = partRunEnv({ ...userEnv, ...idn.env }, { progId, key, provider: o.provider });
     const freezeSpend = (why: string): void => {
       if (!p!.rec.cap_error) { p!.rec.cap_error = why; rg.writeProgram(p!.path, p!.rec); d.out(`loki: program ${progId}: ${why}\n`); }
@@ -805,8 +837,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (ref) try { saveWorkRecord(mb.record, ref, (w) => ({ ...w, title: w.title || oneLineText(goal), ledger: goalLedger(o.repoDir, p!.rec, judgedCosts(p!.path)) })); } catch { /* the goal record holds it all */ }
     };
     const hold = (why: string): number => { wantedNow("held", why); saveLedger(); d.out(`loki: program ${progId} is held: ${why}. The record ${relPath(o.repoDir, p!.path)} is kept.\n`); return EXIT_WAIT; };
-    if (ws?.outside.length) say(`workspace ${ws.name}: ${ws.outside.join(", ")} is outside this repository's parent folder, so loki.yaml alone does not let the goal change it; name it with --repo <folder> to allow it`);
-    if (ws?.repos.length) say(`workspace ${ws.name}: it may change ${ws.repos.map((r) => `${r.name} (${r.dir})`).join(", ")}${ws.missing.length ? `; not on this machine: ${ws.missing.join(", ")}` : ""}`);
+    if (receiver) say("only this repository may change. The separate checkout is for final verification only");
+    else if (ws?.repos.length) say(`workspace ${ws.name}: it may change ${ws.repos.map((r) => `${r.name} (${r.dir})`).join(", ")}${ws.missing.length ? `; not on this machine: ${ws.missing.join(", ")}` : ""}`);
     if (capLeft() <= 0) return hold(capReason());
     if (!p.rec.frozen) {
       const early = p.rec.waves.length > 0;
@@ -1039,6 +1071,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     type PartIssue = { title: string; body: string; order_context?: string };
     const withPack = async (x: R.ProgramPart, lines: R.AcceptanceLine[], title: string, body: string, tree: string, envelope?: object): Promise<PartIssue> => {
       const issue: PartIssue = { title, body };
+      // The repository map can include the workspace manifest and integration script.
+      if (receiver) return issue;
       try {
         const needs = [...new Set(lines.flatMap((l) => l.needs ?? []))];
         const sources: PackSource[] = [{ name: ".", dir: home.intWt }, ...[...ctxs.values()].map((c) => ({ name: c.name!, dir: c.intWt }))].map((s) => (s.name === (x.repo ?? ".") ? { ...s, dir: tree } : s));
@@ -1089,6 +1123,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       };
       const paused = boundary(x.id);
       if (paused) return pause(paused);
+      if (receiver && (!x.write_scope?.length || [...x.write_scope, ...(x.seals ?? [])].some(path => !primaryPath(path, wt))))
+        return pause({ part: x.id, kind: "wait", held: true, line: "held: review the primary worktree write paths" });
       writeFileSync(file, JSON.stringify(issue, null, 2) + "\n");
       const controller = new AbortController(), signal = o.signal ? AbortSignal.any([o.signal, controller.signal]) : controller.signal;
       d.out(`loki: program ${progId}: part ${x.id} (attempt ${x.attempt}) starts on ${tip.slice(0, 12)} in ${wt}\n`);
@@ -1128,11 +1164,21 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       }
       d.out(`loki: program ${progId}: part ${x.id}: ${labelWords(r.verdict ?? `exit ${r.rc}`)}, cost ${typeof r.costUsd === "number" ? `$${r.costUsd.toFixed(2)}` : "not measured"}\n`);
       if (r.verdict !== "VERIFIED" || !receipt || !/^[0-9a-f]{40,64}$/.test(head)) { rg.finishPart(c.dir, p!, x.id, { run_id: runId, verdict: r.verdict ?? null, rc: r.rc, head_sha: head || null, receipt }, c.ref); if (wt) keep(wt, runId, c.mb); return null; } // held; its worktree stays for a look
-      x.touched = g(wt ?? c.dir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
-      const outside = (x.write_scope ?? []).length ? x.touched.filter((t) => !inScope(t, x.write_scope!)) : [];
+      x.touched = receiver
+        ? safeGit(wt ?? c.dir, ["diff", "--name-only", "-z", "--no-renames", `${tip}..${head}`, "--", "."]).split("\0").filter(Boolean)
+        : g(wt ?? c.dir, ["diff", "--name-only", `${tip}..${head}`, "--", ".", ":(exclude).loki"]).split("\n").filter(Boolean);
+      const outside = receiver || x.write_scope?.length
+        ? x.touched.filter(t => !inScope(t, x.write_scope ?? []) || (receiver && !primaryPath(t, wt ?? c.dir))) : [];
       if (outside.length) { // the scope is a fence, not a promise: never merged; it runs again alone, behind the parts it could overlap
         x.merge = { state: "outside_scope", at: new Date().toISOString(), files: outside, why: `wrote outside its scope (${outside.slice(0, 5).join(", ")}${outside.length > 5 ? ", ..." : ""})` };
         x.result = { verdict: r.verdict, rc: r.rc, head_sha: head, receipt };
+        if (receiver) {
+          x.state = "held";
+          history(x, "held: unreviewed primary changes cannot widen the approved write scope");
+          rg.writeProgram(p!.path, p!.rec);
+          if (wt) keep(wt, runId, c.mb);
+          return Promise.resolve({ part: x.id, kind: "wait", held: true, line: "held: review the unexpected primary changes" });
+        }
         Object.assign(x, { state: "planned", write_scope: [], started_at: null }); history(x, `${x.merge.why}; not merged, it runs again alone`); rg.writeProgram(p!.path, p!.rec); if (wt) keep(wt, runId, c.mb);
         return null;
       }
@@ -1329,6 +1375,8 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (!isDeepStrictEqual(linked, p.rec.hub_request)) throw new rg.ProgramWriteError("the local Hub request changed during execution");
       if (p.rec.wanted === "stopped") { stopped = p.rec.stop_reason ?? "stopped by loki control stop"; break; }
       if (outsideLink(p.rec)) return hold(scopeAdvice);
+      if (receiver && p.rec.waves.some(w => Object.values(w.parts).some(x => x.merge?.state === "outside_scope")))
+        return hold("review the unexpected primary changes before starting a new assignment");
       if (!assignmentCurrent()) return hold(assignmentHold);
       if (ownerWorkspace && p.rec.workspace_approval) {
         if (!writers && workspaceChange() === "base") {
@@ -1407,15 +1455,21 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
         const first = n === 1, open = goalLines(p.rec).filter((l) => l.state === "open" && !l.drop);
         let depth = p.rec.plan?.depth ?? null;
-        if (first && !depth) { depth = await planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p.rec), job: p.rec.reading?.job ?? null, repos: known().map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, judgeEnv); say(`plan depth: ${depth.level} (${depth.reason})`); }
+        const writable = receiver ? [] : known();
+        if (first && !depth) { depth = await planDepth({ repoDir: o.repoDir, runDir: jdir, goal, lines: goalLines(p.rec), job: p.rec.reading?.job ?? null, repos: writable.map((r) => r.name), files: g(o.repoDir, ["ls-files"]).split("\n").filter(Boolean).length }, judgeEnv); say(`plan depth: ${depth.level} (${depth.reason})`); }
         say(`planning round ${n}; a model reads the repository${first ? " and writes the product plan, the technical plan and the work orders" : " and what the last round left open"}, which can take several minutes`);
-        const calls = await co.programCalls(o.repoDir, known(), env).catch((): Edge[] => co.unavailableCalls(known()));
-        if (known().length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], calls) : calls;
+        const calls = writable.length ? await co.programCalls(o.repoDir, writable, env).catch((): Edge[] => co.unavailableCalls(writable)) : [];
+        if (writable.length) p.rec.calls = ws ? co.joinCalls(p.rec.calls ?? [], calls) : calls;
         if (!assignmentCurrent()) return hold(assignmentHold);
         const plan = await d.plan({ repoDir: o.repoDir, lokiDir, provider: o.provider, goal: { number: 0, title: oneLineText(goal), body: goal, labels: [] }, env: userEnv,
-          program: { wave: n, recordPath: p.path, first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
+          program: { wave: n, ...(receiver ? { recordPath: null, primaryContext: JSON.stringify({
+              lines: goalLines(p.rec).map(({ id, text, state, drop }) => ({ id, text, state, proposed_drop: drop?.reason })),
+              product: p.rec.plan?.product, technical: p.rec.plan?.technical,
+              orders: p.rec.waves.flatMap(w => Object.values(w.parts).filter(x => !x.closing && !x.withdrawn)
+                .map(({ id, title, state, lines, superseded_by }) => ({ id, title, state, lines, superseded_by }))),
+            }) } : { recordPath: p.path }), first, ...(depth ? { depth: depth.level } : {}), known: goalLines(p.rec).filter((l) => l.state !== "dropped").map((l) => l.id), open: open.map((l) => l.id),
             earlier: p.rec.waves.flatMap((w) => Object.values(w.parts)).filter((x) => !x.closing && !x.withdrawn).map((x) => ({ id: x.id, repo: co.contractOf(x.repo ?? ".") ?? x.repo ?? ".", landed: x.state === "done" && !x.superseded_by })), technical: p.rec.plan?.technical ?? null,
-            ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(known().length ? { repos: known(), order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...known()].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}) },
+            ...(p.rec.oracle ? { mustKeepGreen: p.rec.oracle.files.map((f) => f.path) } : {}), ...(writable.length ? { repos: writable, order: co.orderBrief(calls, [{ name: ".", path: o.repoDir }, ...writable].map((r) => ({ repo: r.name, owners: ownersOf(r.path).map((w) => w.owner) })).filter((r) => r.owners.length > 0)) } : {}) },
           onWait: say,
           remaining: cap > 0 ? capLeft : undefined,
           onCost: (usd) => {
@@ -1436,7 +1490,13 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
         }
         if (hear()) { say("a line of the goal was changed while this round was planned; it is planned again"); continue; }
         if ((singleLinked || (delegated && !writers)) && plan.kind === "wave") {
-          const orders = receiver && ws ? workspaceOrders(ws, plan.orders) : plan.orders;
+          let orders = plan.orders;
+          if (receiver && ws) {
+            try { orders = workspaceOrders(ws, orders); } catch { return hold(receiverHold); }
+            if (orders.some(order => !order.files.length || order.files_dropped ||
+                [...order.files, ...(order.seals ?? [])].some(path => !primaryPath(path))))
+              return hold("each paired order requires explicit write paths inside the primary checkout");
+          }
           if (orders.some(order => (order.repo && order.repo !== ".") ||
               order.needs?.some(repo => repo !== ".") || order.phase === "contract")) return hold(scopeAdvice);
         }
@@ -1555,6 +1615,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
               delete p.rec.workspace_result;
               say("workspace integration waits for failing service checks");
             } else {
+              if (receiver && (!assignmentCurrent() || workspaceHeadHold())) return hold(receiverHold);
               if (draft && (wanted() !== "running" || !reviewMatches(p.rec))) return EXIT_WAIT;
               const result = await verifyWorkspace(ws, snapshot, rg.programWorktreeRoot(p), runCheck, async (dir, source) => {
                 const rows = await landDeps(dir, source, [], `workspace-${n}`);
@@ -1564,8 +1625,11 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
               observed = { ...result.evidence, pull_requests: !o.noPr };
               p.rec.workspace_result = observed;
               if (draft && (wanted() !== "running" || !reviewMatches(p.rec))) return EXIT_WAIT;
-              if (draft && (!wsRun || wsRun.exitCode !== 0)) return hold(observed.held ?? "customer examples did not pass");
-              if (wsRun) {
+              if (draft && (!wsRun || wsRun.exitCode !== 0)) return hold(receiver ? "the paired examples did not pass" : observed.held ?? "customer examples did not pass");
+              if (wsRun && receiver) {
+                if (wsRun.exitCode !== 0 || wsRun.silent) wsSaid = "the paired verification was held";
+                say(wsSaid || "the paired verification passed");
+              } else if (wsRun) {
                 const names = snapshot.map((m) => `${m.id}@${m.head.slice(0, 12)}`).join(", ");
                 if (wsRun.exitCode !== 0 || wsRun.silent) wsSaid = `the workspace check was held: ${oneLineText(wsRun.tail)} (${names})`;
                 say(wsSaid || `the workspace check passed on ${names} (${result.evidence.observations.length} observations)`);
@@ -1587,7 +1651,7 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
           const used = new Set(p.rec.waves.flatMap((w) => Object.keys(w.parts))), ids = new Map<string, string>(); // B9: part ids are unique across rounds
           // The workspace's rule first, then the change order: a rule that a caller comes after what it calls must not make it wait for the step that removes the old interface.
           const orders: WorkOrder[] = (ws ? workspaceOrders(ws, plan.orders) : plan.orders).map((s) => ({ ...s, depends_on: [...s.depends_on] }));
-          const ordered = co.orderParts(orders.map((s) => ({ id: s.id, repo: s.repo ?? co.HOME_REPO, phase: s.phase ?? null, depends_on: s.depends_on })), p.rec.calls ?? [],
+          const ordered = co.orderParts(orders.map((s) => ({ id: s.id, repo: s.repo ?? co.HOME_REPO, phase: s.phase ?? null, depends_on: s.depends_on })), receiver ? [] : p.rec.calls ?? [],
             p.rec.waves.flatMap((w) => Object.values(w.parts)).map((x) => ({ repo: x.repo ?? co.HOME_REPO, phase: x.phase ?? null, landed: x.state === "done" })));
           for (const s of orders) s.depends_on = ordered.parts.find((x) => x.id === s.id)!.depends_on;
           for (const s of orders) { let id = /^[A-Za-z0-9]/.test(s.id) ? s.id : `p${s.id}`; for (let k = 1; used.has(id); k++) id = `w${n}-${s.id}${k > 1 ? `-${k}` : ""}`; used.add(id); ids.set(s.id, id); }
@@ -1680,7 +1744,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     }
     const where = p ? ` The record ${relPath(o.repoDir, p.path)} is kept${d.retainAssignedOutput
       ? ". Review the original assignment in Hub." : "; run loki start to continue."}` : "";
-    d.out(`loki: program ${progId} stopped: ${e instanceof Error ? e.message : String(e)}.${where}\n`); // B8: a write it could not make (or a record it could not read) stops it, resumable
+    const failure = p?.rec.hub_request?.assignment?.receiver_sha256 ? "review the paired run on the serving Hub" :
+      e instanceof Error ? e.message : String(e);
+    d.out(`loki: program ${progId} stopped: ${failure}.${where}\n`); // B8: a write it could not make (or a record it could not read) stops it, resumable
     return 1;
   } finally { if (draining) await draining; releaseStop?.(); }
 }
@@ -1863,7 +1929,8 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
   // tree) plus the overall Outcome above, and the account says in what order the pull requests should be merged (a repository another depends on first).
   const multi = joint && multiple ? repoAccount(o.repoDir, rec, res.outcome) : null;
   if (multi) L.push(...multi.lines);
-  if (joint) L.push(...joint.lines, `  Signed: ${relPath(o.repoDir, joint.file)} (check it with: loki verify ${shq(relPath(o.repoDir, joint.file))})`);
+  if (joint) L.push(...(receiverPin ? [`Paired verification: ${joint.statement.verdict}`] : joint.lines),
+    `  Signed: ${relPath(o.repoDir, joint.file)} (check it with: loki verify ${shq(relPath(o.repoDir, joint.file))})`);
   if (singleOutcome && !joint) L.push("Customer measurement is unavailable. The agreement, current commits and signed proof could not be confirmed together.");
   const inBody = joint ? ["### Composite statement", "", "One statement covers every pull request of this goal.", "", ...joint.lines.map((l) => `- ${l.trim()}`), "", "<details><summary>The signed statement</summary>", "", "```json", JSON.stringify(joint.statement, null, 2), "```", "", "</details>", ""].join("\n") : "";
   // Fleet lane 10: the program's one pull request (programPublish). With no origin pinned (none at the start, or --no-pr) nothing is pushed, as before.
@@ -1872,7 +1939,8 @@ async function programAccount(o: { repoDir: string; noPr: boolean; goal: string;
     const body = programPrBody(o.repoDir, a.progId, o.goal, rec, state, res, { target, baseNow, tipNow, ...(multi ? { multi: repoAccount(o.repoDir, rec, res.outcome, false).lines } : {}) });
     try { writeFileSync(p.path.replace(/\.json$/, ".pr-body.md"), `${body}${inBody && `\n${inBody}`}`); } catch { /* the push below says it has no body file */ }
   };
-  writeHome();
+  // Paired goals cannot publish. Do not duplicate the private verification roster in a PR draft.
+  if (!receiverPin) writeHome();
   let openedNew = false; // a pull request opened by this call: the bodies written before it do not link it yet
   const linked: { name: string; dir: string; st: () => { branch?: string | null; publish?: { origin: string; url?: string } }; bodyFile: string; write: () => void }[] = []; // only what this call pushed: the body describes that tip
   if (rec.publish && !o.noPr) {
