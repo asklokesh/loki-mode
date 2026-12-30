@@ -232,7 +232,16 @@ globalThis.fetch = async (url, opts) => {
   const archive = root + "-/loki-mode-1.2.3.tgz";
   const good = readFileSync("npm-tarball/loki-mode-1.2.3.tgz");
   if (opts.redirect !== "error") throw new Error("Unexpected redirects");
-  if (url === archive) return new Response(mode === "bytes" ? "altered" : good);
+  if (url === archive) {
+    if (mode === "archive-missing") return new Response("", {status:404});
+    if (mode === "archive-lag") {
+      ++tries;
+      if (tries === 1) return new Response("", {status:404});
+      if (tries === 2) return new Response("", {status:429});
+      if (tries === 3) throw new DOMException("offline timeout fixture", "TimeoutError");
+    }
+    return new Response(mode === "bytes" ? "altered" : good);
+  }
   if (url !== root + "1.2.3") throw new Error("Unexpected URL");
   if (mode === "missing" || (mode === "lag" && ++tries <= 40)) return new Response("", {status:404});
   const hash = createHash("sha512").update(good).digest("base64");
@@ -241,7 +250,7 @@ globalThis.fetch = async (url, opts) => {
     dist:{tarball:archive, integrity:"sha512-" + (mode === "integrity" ? "invalid" : hash)}}));
 };
 """
-    def read_case(mode, ok, *, outcome="published", pin=digest):
+    def read_case(mode, *, outcome="published", pin=digest, error=None, attempt=1):
         proc = subprocess.run([shutil.which("node"), "--input-type=module"], cwd=tmp,
                               input=stub_read + program, capture_output=True, text=True, timeout=8,
                               env=dict(env, MODE=mode, PUBLISH_RESULT=outcome, PUBLISH_SHA256=pin))
@@ -250,15 +259,22 @@ globalThis.fetch = async (url, opts) => {
         if passed:
             row = json.loads(logs[-1])
             passed = (row["sha256"] == digest and row["revision"] == env["GITHUB_SHA"] and
-                      row["result"] == outcome and (mode != "lag" or row["elapsed_ms"] > 900000))
-        want("public npm archive " + mode, passed if ok else proc.returncode != 0)
-    read_case("lag", True)
-    read_case("existing", True, outcome="preexisting", pin="")
-    read_case("wrong publisher", False, pin="b"*64)
-    read_case("no publisher", False, pin="")
-    read_case("invented reissue", False, outcome="preexisting")
-    for mode in ("head", "integrity", "bytes", "missing"):
-        read_case(mode, False)
+                      row["result"] == outcome and row["attempt"] == attempt and
+                      (mode != "lag" or row["elapsed_ms"] > 900000))
+        refused = proc.returncode != 0 and error and ("Error: " + error) in proc.stderr
+        want("public npm archive " + mode, passed if error is None else refused)
+    read_case("lag", attempt=41)
+    read_case("archive-lag", attempt=4)
+    read_case("existing", outcome="preexisting", pin="")
+    mismatch = "Public archive differs from the registry or original publisher."
+    read_case("wrong publisher", error=mismatch, pin="b"*64)
+    read_case("no publisher", error="No matching publisher result.", pin="")
+    read_case("invented reissue", error="No matching publisher result.", outcome="preexisting")
+    read_case("head", error="Published metadata differs from this revision.")
+    read_case("integrity", error=mismatch)
+    read_case("bytes", error=mismatch)
+    read_case("missing", error="Public metadata is pending.")
+    read_case("archive-missing", error="Public archive is pending.")
 for consumer, source in (("sbom_scan", "sbom_unpack"), ("sbom_upload", "sbom_scan")):
     want(consumer + " requires successful " + source, f"id: {consumer}\n        if: steps.{source}.outcome == 'success'" in pack)
 want("download only a successful upload", "steps.sbom_upload.outcome == 'success' && steps.sbom_upload.outputs.artifact-id != ''" in pack

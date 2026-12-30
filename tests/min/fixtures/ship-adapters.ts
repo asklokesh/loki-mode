@@ -141,17 +141,19 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   chmodSync(join(bin, "kubectl"), 0o755);
   const env = { ...process.env, PATH: `${bin}:${process.env["PATH"]}` };
   const k = { ...target, provider: "kubernetes", kubernetes: { namespace: "shop", deployment: "web", image: "registry.example.test/web:{commit}" } };
+  const { refusedBeforePatch } = await import(src("ship/adapters/kubernetes.ts"));
   const provider = adapters.DEPLOY_ADAPTERS.kubernetes, req = request(fresh(), { target: k, env });
   save(workload());
   const plan = await provider.plan(req);
   yes(plan.ok && plan.changes[0].includes(image(req.commit)) && calls().length === 1 && calls()[0]![2] === "get", "planning is read only");
   const forward: string[] = [];
   const r = await provider.deploy({ ...req, kubernetesForward: {
+    authorize: () => { forward.push("consume:" + calls().length); return true; },
     refresh: async () => { forward.push("queue:" + calls().length); return true; },
-    current: () => { forward.push("approval:" + calls().length); return true; },
+    current: () => { forward.push("current:" + calls().length); return true; },
   } });
   yes(r.ok && r.ref === req.id, r.note);
-  eq(forward, ["queue:2", "approval:2"], "reopen the queue and check authority after get, before the first patch");
+  eq(forward, ["consume:2", "queue:2", "current:2"], "consume once after get, then refresh queue and local authority before the patch");
   const live = current(), template = live.spec.template;
   eq(template.spec.containers.map(c => c.image), ["other:1", image(req.commit)], "only the named container changes");
   eq(template.metadata.annotations, { keep: "existing", other: "private-annotation", [marker]: req.id, [uidTag]: live.metadata.uid }, "existing annotations stay");
@@ -162,11 +164,46 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
   yes(/^[a-f0-9]{64}$/.test(r.template_sha256), "an admitted template has a portable fingerprint");
   const expectedDeployment = { commit: req.commit, deploy: req.id, template_sha256: r.template_sha256 };
   const back = { ...req, commit: "b".repeat(40), id: "dep-2", expectedDeployment };
-  for (const guard of [{}, { kubernetesForward: { current: () => { throw new Error("unreadable approval"); } } }]) {
+  for (const guard of [{}, { kubernetesForward: { authorize: () => true, current: () => { throw new Error("unreadable approval"); } } }]) {
     const start = calls().length;
     const refused = await provider.deploy({ ...back, ...guard, kubernetesAdmitted: () => true });
     yes(!refused.ok && refused.note.includes("before the Kubernetes write"), "a journalled deployment requires its forward guard");
     eq(calls().slice(start).map(a => a[2]), ["get"], "missing or unreadable authority refuses a guarded replacement");
+  }
+  const stagesInOrder = ["consume", "queue", "current"];
+  for (const loss of stagesInOrder) {
+    const start = calls().length, stages: string[] = [];
+    const mark = (stage: string) => { stages.push(stage); return stage !== loss; };
+    const refused = await provider.deploy({ ...back, kubernetesForward: {
+      authorize: () => mark("consume"), refresh: async () => mark("queue"), current: () => mark("current"),
+    } });
+    yes(!refused.ok && refusedBeforePatch(provider, refused) && !refusedBeforePatch(provider, { ...refused }),
+      "only the original adapter refusal proves that no patch was submitted");
+    eq(stages, stagesInOrder.slice(0, stagesInOrder.indexOf(loss) + 1), "stop on the first refusal without consuming approval again");
+    eq(calls().slice(start).map(a => a[2]), ["get"], "refusal never submits a patch");
+  }
+  const { deployPolicyInputs } = await import(src("ship/targets.ts"));
+  const policyRepo = fresh(), policyData = fresh();
+  mkdirSync(join(policyRepo, ".loki"));
+  const projectPolicy = join(policyRepo, ".loki", "policies.json");
+  const globalPolicy = join(policyData, "policies.yaml");
+  writeFileSync(projectPolicy, '{"actions":{"deploy":"allow"}}');
+  for (const edit of [
+    () => writeFileSync(projectPolicy, '{"actions":{"deploy":"deny"}}'),
+    () => writeFileSync(globalPolicy, "actions:\n  deploy: deny\n"),
+  ]) {
+    const start = calls().length;
+    let policyCurrent: () => boolean = () => false;
+    const stopped = await provider.deploy({ ...back, kubernetesForward: {
+      authorize: () => {
+        policyCurrent = deployPolicyInputs(policyRepo, { ...env, LOKI_DATA_DIR: policyData });
+        return true;
+      },
+      refresh: async () => { edit(); return true; },
+      current: () => policyCurrent(),
+    } });
+    yes(refusedBeforePatch(provider, stopped), "a rules-only policy change during the remote refresh blocks deployment");
+    eq(calls().slice(start).map(a => a[2]), ["get"], "policy drift submits no patch");
   }
   const pinned = { ...req, template_sha256: r.template_sha256 };
   const unchanged = await provider.plan({ ...req, expectedDeployment });

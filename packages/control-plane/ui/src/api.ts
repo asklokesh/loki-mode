@@ -1360,6 +1360,10 @@ export interface GoalAssignmentRecovery {
   program_id?: string; assignment_sha256?: string;
   settlement?: GoalAssignmentSettlement;
   planning_close?: { review_sha256: string; worker: string; lease_epoch: 1; plan_revision: string; start_watch: string };
+  output_hold?: {
+    reason: "missing_authorized_output"; disposition: "reconcile_without_replay";
+    worker: string; lease_epoch: 1; plan_revision: string; resume_watch: string; receiver: GoalReceiverOffer;
+  };
 }
 export type GoalRecentDecision = {
   kind: "planning_closure" | "settlement"; item_id: string; finished_at: string;

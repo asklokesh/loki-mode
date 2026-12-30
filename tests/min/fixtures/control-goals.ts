@@ -1731,6 +1731,41 @@ try {
         eq([reads, posts.length], [4, writes], "only four requested reads, with no settle, continue or retry write");
       } finally { recoveryRead = undefined; writerRole = undefined; await view.close(); }
     });
+    await leg("G18outputhold the owner can inspect the original paired assignment without replay or settlement", async () => {
+      const { settlement, ...original } = writerFixture.recovery;
+      const members = settlement.workspace.members, peer = members[1]!;
+      const receiver = { members, receiver_sha256: createHash("sha256").update(JSON.stringify([
+        "loki.goal.receiver/1", peer.host, peer.repo, peer.base_ref, peer.start_sha,
+      ])).digest("hex") };
+      const output_hold = { reason: "missing_authorized_output", disposition: "reconcile_without_replay",
+        worker: settlement.worker, lease_epoch: 1, plan_revision: settlement.plan_revision,
+        resume_watch: "rq-20261219100200-a2b3c4d5", receiver };
+      const writes = posts.length;
+      writerRole = "owner"; recoveryRead = { ...original, output_hold };
+      const view = await open("phone", "light", "goal/assignments", '[data-testid="goal-assignment-recovery"]');
+      const { page } = view;
+      try {
+        const card = page.getByRole("region", { name: "Trusted worker output is missing" });
+        const pair = card.getByRole("region", { name: "Paired repositories" });
+        await pair.getByText("Read-only for integration proof", { exact: false }).waitFor();
+        await pair.getByText("github.com/acme/orders", { exact: true }).waitFor();
+        await card.getByText("Retained program references", { exact: true }).press("Enter");
+        await card.getByText(original.assignment_sha256, { exact: true }).waitFor();
+        await card.getByText(output_hold.resume_watch, { exact: true }).waitFor();
+        eq(await page.getByRole("button", { name: /Review retained evidence|Review expired plan|Review continuation|Check original queue item/ }).count(),
+          0, "missing output offers no settlement, closure, continuation or misleading result readback");
+        const refresh = page.getByRole("button", { name: "Refresh assignments", exact: true });
+        recoveryRead = { ...original, output_hold, settlement };
+        await refresh.press("Enter");
+        await page.getByText("Some retained records could not be matched.", { exact: false }).waitFor();
+        eq([await card.count(), await page.getByRole("button", { name: "Review retained evidence" }).count()],
+          [0, 0], "a contradictory result and hold hides both and cannot settle");
+        recoveryRead = { ...original, output_hold: { ...output_hold, receiver: { ...receiver, receiver_sha256: "d".repeat(64) } } };
+        await refresh.press("Enter");
+        await card.getByText("The receiver references could not be confirmed.", { exact: false }).waitFor();
+        eq([await pair.count(), posts.length], [0, writes], "a mismatched peer stays hidden and recovery sends no writes");
+      } finally { recoveryRead = undefined; writerRole = undefined; await view.close(); }
+    });
     await leg("G18request an operator sees dated historical rehearsal evidence and loses it on a denied refresh", async () => {
       const row = requesterHistoryFixture(Date.now());
       const start = posts.length;

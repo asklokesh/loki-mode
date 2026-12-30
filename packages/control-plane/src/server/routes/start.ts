@@ -719,13 +719,14 @@ function acceptedProgram(sqlite: Database, assigned: AssignedStart, request: Hub
       if (!current(input) || !retainedGoalOutputCurrent(sqlite, checkout, details, goal, request, refs, result) ||
           sqlite.query("select 1 from actions where org_id=? and target=? and kind='goal.output'")
           .get(details.org, details.item)) return false;
-      const at = new Date().toISOString();
       const row = sqlite.query("select lease_owner,lease_expires_at,kind from queue_items where org_id=? and id=? and state='leased' and lease_epoch=?")
         .get(details.org, details.item, details.lease_epoch) as { lease_owner: string; lease_expires_at: string | null; kind: string } | null;
+      // The checkout and signature reads can outlast the lease on either route.
+      const at = new Date().toISOString();
       if (!row?.lease_owner || row.kind !== (ordinary ? "goal" : "start") ||
-          (ordinary && (!row.lease_expires_at || row.lease_expires_at <= at))) return false;
+          !row.lease_expires_at || !(Date.parse(row.lease_expires_at) > Date.parse(at))) return false;
       recordAction(sqlite, { org: details.org, actor: `service:${row.lease_owner}@${details.org}`, kind: "goal.output", target: details.item,
-        ...(ordinary ? { ts: at } : {}), result: "recorded", detail: JSON.stringify(result) });
+        ts: at, result: "recorded", detail: JSON.stringify(result) });
       return true;
     }).immediate();
     if (stored) output = result;

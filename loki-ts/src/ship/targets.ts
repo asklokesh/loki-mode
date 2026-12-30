@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { REPO_ROOT } from "../util/paths.ts";
 import type { Environment } from "./ledger.ts";
@@ -156,6 +157,25 @@ export function inspectDeployPolicy(repoDir: string, d: { target: string; enviro
 
 const deployContext = (d: { target: string; environment: Environment; commit: string }) =>
   ({ action: "deploy", subject: d.commit, target: d.target, environment: d.environment });
+
+/** Pin the policy engine's candidate files around a consumed decision without evaluating it again. */
+export function deployPolicyInputs(repoDir: string, env: NodeJS.ProcessEnv): () => boolean {
+  const { PolicyEngine } = createRequire(ENGINE)(ENGINE) as { PolicyEngine: { policyRoot: (dir: string) => string } };
+  const roots = [join(repoDir, ".loki"), join(PolicyEngine.policyRoot(repoDir), ".loki"),
+    env["LOKI_DATA_DIR"] || join(env["HOME"] || userInfo().homedir, ".loki")];
+  const files = [...new Set(roots.flatMap(root => [join(root, "policies.json"), join(root, "policies.yaml")]))];
+  const read = (): (string | null)[] => files.map(file => {
+    try {
+      if (!statSync(file).isFile()) throw new Error("The deployment policy is not a regular file.");
+      return createHash("sha256").update(readFileSync(file)).digest("hex");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    }
+  });
+  const pin = read();
+  return () => read().every((digest, index) => digest === pin[index]);
+}
 
 export function windowOpen(target: TargetSpec): boolean {
   return createRequire(ENGINE)(ENGINE).windowOpen(target, Date.now());

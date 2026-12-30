@@ -123,10 +123,11 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
   if (rollback && r.kubernetesRollbackCurrent && (!expected?.template_sha256 || !r.kubernetesRollbackCurrent()))
     return no("The automatic rollback authorization or signed installation changed before the Kubernetes write. Nothing was changed.");
   if (!rollback && (r.kubernetesAdmitted || r.kubernetesForward)) {
-    // ResourceVersion fences the cluster, but the local approval or window can change during get.
+    // Consume the approval once, then refresh remote and local authority in that order.
     const guard = r.kubernetesForward;
     try {
-      if (!guard || (guard.refresh && await guard.refresh() !== true) || guard.current() !== true) return beforePatch;
+      if (!guard || guard.authorize() !== true || (guard.refresh && await guard.refresh() !== true) ||
+          guard.current() !== true) return beforePatch;
     } catch { return beforePatch; }
   }
   const set = await d.run(["patch", resource, "--type=json", "-o", "json", "-p", JSON.stringify(patch)], 60_000);

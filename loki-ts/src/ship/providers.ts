@@ -75,8 +75,8 @@ export interface DeployRequest {
   /** Admitted template of the installation being checked by owns. */
   image_digest?: string;
   template_sha256?: string;
-  /** Reopen any queued merge after kubectl get, then check local authority synchronously at patch dispatch. */
-  kubernetesForward?: { refresh?: () => Promise<boolean>; current: () => boolean };
+  /** After kubectl get, consume the policy decision, refresh any queued merge, then recheck local authority without consuming again. */
+  kubernetesForward?: { authorize: () => boolean; refresh?: () => Promise<boolean>; current: () => boolean };
   kubernetesRollbackCurrent?: () => boolean;
   /** Journal the API's admission response before waiting on rollout health. */
   kubernetesAdmitted?: (evidence: { template_sha256: string; image_digest?: string }) => boolean;

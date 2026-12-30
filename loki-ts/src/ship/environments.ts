@@ -32,7 +32,7 @@ import { ROLLBACK_LIMITS } from "../cli/registry.ts";
 import { DRAIN_HOLD, NO_MIGRATION, applyMigrations, migrationsOf, migrationsSha, readAt, reverseData, type DataBack, type DataStep, type MigrationPlan, type MigrationProof } from "./migrations.ts";
 import { readInstalledWriterArchive, refusedBeforeWrite, rehearsalDigest, rehearsedCommit, writerArchiveMatches, writerArchivePin, type WriterArchive, type WriterArchivePin, type DatabasePlace, type DeployProvider, type DeployResult } from "./providers.ts";
 import { secretsFor, stepSecrets } from "./secrets.ts";
-import { inspectDeployPolicy, loopbackRehearsal, policyRefusal, preflightPolicy, windowOpen, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
+import { deployPolicyInputs, inspectDeployPolicy, loopbackRehearsal, policyRefusal, preflightPolicy, windowOpen, productionPolicy, type ProductionPolicy, type TargetSpec } from "./targets.ts";
 
 const PROVIDERS: Record<string, DeployProvider> = DEPLOY_ADAPTERS; // a target whose provider is not here is refused before anything moves (adapterRefusal)
 export const UNPROVEN = "preview of an unproven build";
@@ -1159,6 +1159,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   let checks: AfterDeploy | null = null;
   let decision: AfterDecision | null = null;
   let back: TakenBack | null = null;
+  let rollbackUnconfirmed = false;
   let now: Now = was ? { ...templateOf(was), commit: was.commit, state: was.state, healthy: was.healthy, url: was.url } : { commit: null, state: "unknown", healthy: false, url: null };
   let end: MoveEnd = "failed";
   // written before anything changes, and again once the data did: a move that is cut off leaves a line that says so, never a gap
@@ -1246,17 +1247,19 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   } else if (!step || step.applied) {
     p.tell(`${provider.name}: putting ${a.commit.slice(0, 12)} in ${a.environment}`);
     let observationChanged = false, deliveryStopped = false, serviceStopped = false;
-    const dispatch = (decide: typeof policyRefusal = policyRefusal): string | null => {
+    const dispatch = (decide?: typeof policyRefusal): string | null => {
       try {
         const unchanged = () => {
           const latest = moveJournal(p.recordDir, target.name, !!p.programExpectation || target.provider === "rehearsal" || target.provider === "kubernetes" || !!target.approvers || !!target.change_windows);
           const prior = latest?.filter(l => l.id !== id);
           return prior && programCurrent(prior) && !changedSince(asked, prior, target.name);
         };
-        if (!unchanged()) return "The deployment policy or approval changed before dispatch.";
-        if (!imageCurrent()) return "The signed image changed before dispatch.";
-        const refusal = decide(p.repoDir, a, p.env);
-        if (refusal) return refusal;
+        if (decide) {
+          if (!unchanged()) return "The deployment policy or approval changed before dispatch.";
+          if (!imageCurrent()) return "The signed image changed before dispatch.";
+          const refusal = decide(p.repoDir, a, p.env);
+          if (refusal) return refusal;
+        }
         // The policy subprocess can outlive another service's approval or
         // window. Recheck the entire program after it returns, before dispatch.
         serviceStopped = !!a.program_move && p.serviceGate?.() === false;
@@ -1280,6 +1283,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
     // Kubernetes still needs a read. Spend a one-use policy approval only at the patch boundary.
     let blocked = queueRefused ? queueChanged : target.provider === "rehearsal" ? null :
       dispatch(target.provider === "kubernetes" ? preflightPolicy : policyRefusal);
+    let kubernetesPolicyCurrent: (() => boolean) | undefined;
     const guard = target.provider === "rehearsal" ? { rehearsalGuard: () => {
       if (!owns() || !rehearsalReady(p, a) || phaseRefusal(p, target, a, a.commit)) {
         if (target.approvers || target.change_windows) blocked = REHEARSAL_CHANGED;
@@ -1291,9 +1295,14 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       if (deliveryStopped) return false;
       observationChanged = p.rehearsalAdmission?.() === false;
       if (observationChanged) return false;
-      blocked = dispatch();
+      blocked = dispatch(policyRefusal);
       return !blocked;
     } } : target.provider === "kubernetes" ? { kubernetesForward: {
+      authorize: () => {
+        kubernetesPolicyCurrent = deployPolicyInputs(p.repoDir, p.env);
+        blocked = dispatch(policyRefusal);
+        return !blocked;
+      },
       ...(a.queueApprovalCurrent ? { refresh: async () => {
         if (await queueCurrent() === true) return true;
         blocked = queueChanged;
@@ -1301,6 +1310,8 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       } } : {}),
       current: () => {
         blocked = dispatch();
+        if (!blocked && !kubernetesPolicyCurrent?.()) blocked = "The deployment policy changed before the Kubernetes write.";
+        if (!blocked && !windowOpen(target)) blocked = "The change window closed before dispatch.";
         return !blocked;
       },
     } } : {};
@@ -1367,8 +1378,11 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       now = lost ? { commit: a.commit, state: "unknown", healthy: false, url: null } : { commit: a.commit, state: decision.action === "accept" ? "live" : "held", healthy: checks.health.status === "healthy" && !deployed.unseen, url: live };
       end = decision.action === "accept" ? "accepted" : "held";
     }
-    if ((target.provider === "gitops" || got.image_digest) && !attempted && step?.applied && owns() &&
-        (!got.image_digest || !was?.commit || (await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was) && owns()))) {
+    const priorKubernetesCurrent = async () => !!was?.commit && !!was.template_sha256 && owns() &&
+      await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was) && owns();
+    if ((noPatch || target.provider === "gitops" || got.image_digest) && !attempted && step?.applied && owns() &&
+        (noPatch ? await priorKubernetesCurrent() : !got.image_digest || !was?.commit ||
+          (await providerMatches(p, target, a.environment, was.commit, was.provider_id ?? was.deploy, was) && owns()))) {
       // Only this move changed the schema. Keep the installed build and its identity.
       const data = await reverseAll(p, target, a.environment, [step]);
       const provider_id = was?.commit ? was.provider_id ?? was.deploy : undefined;
@@ -1378,10 +1392,19 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
       if (provider_id) now.provider_id = provider_id;
       if (!data.ok) now = { ...now, state: "held", healthy: false };
       end = data.ok ? "rolled back" : "held";
-    } else if (!deployed.ok && (deployed.unsure || target.provider === "gitops" || (got.image_digest && !attempted)) && step?.applied) {
+      if (noPatch && (!data.ok || !await priorKubernetesCurrent())) {
+        rollbackUnconfirmed = true;
+        now = { commit: a.commit, state: "unknown", healthy: false, url: null };
+        end = "held";
+        say.push(data.ok ? "the prior Kubernetes installation could not be confirmed after migration recovery" :
+          "the Kubernetes patch was blocked, but migration recovery could not be confirmed");
+      }
+    } else if (!deployed.ok && (noPatch || deployed.unsure || target.provider === "gitops" || (got.image_digest && !attempted)) && step?.applied) {
       // A failed GitOps write cannot establish which build the cluster is running.
       // Preserve applied migrations and require an explicit recovery before acceptance.
-      say.push("no migration reversal ran because the new build may still arrive");
+      say.push(noPatch ? "no migration reversal ran because the prior installation or deployment reservation could not be confirmed" :
+        "no migration reversal ran because the new build may still arrive");
+      rollbackUnconfirmed = noPatch;
       now = { commit: a.commit, state: "unknown", healthy: false, url: null };
       end = "held";
     } else if (decision?.action === "roll_back" || (!deployed.ok && step?.applied)) {
@@ -1429,7 +1452,7 @@ export async function moveTo(asked: Place, a: { target: string; environment: Env
   if (provider.rehearsal) say.unshift("rehearsal: nothing left this machine");
   if (step?.left) say.push(SCHEMA_RECONCILE);
   else if (now.state === "held" && now.commit) say.push(`it waits for a named person: ${acceptCommand(target.name, a.environment)}`);
-  return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(step?.left || (end === "failed" && deployed.unsure) || back?.code.unsure ? { unsure: true as const } : {}) };
+  return { ok: end === "accepted", refused: [], id, end, statement, say, ...(deployed.exit === undefined ? {} : { exit: deployed.exit }), ...(rollbackUnconfirmed || step?.left || (end === "failed" && deployed.unsure) || back?.code.unsure ? { unsure: true as const } : {}) };
 }
 
 /** Puts the statement on its Change in the Hub when delivery recording is on (integrations/delivery.ts), and the act in its trace when traces are sent anywhere

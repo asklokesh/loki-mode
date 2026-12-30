@@ -2152,7 +2152,20 @@ function recoveryRows(data?: GoalAssignmentInbox) {
   return Array.isArray(data?.recovery) ? data.recovery : [];
 }
 function recoveryBlocks(rows: readonly GoalAssignmentRecovery[], o: GoalAssignmentOffer) {
-  return rows.some(r => r?.item_id === o.item_id || r?.assignment_sha256 === o.assignment_sha256);
+  return rows.some(r => r?.item_id === o.item_id || r?.assignment_sha256 === o.assignment_sha256 ||
+    (r?.output_hold !== undefined && r.request_ref === o.request_ref));
+}
+function outputHeld(data: GoalAssignmentInbox | undefined, row: OwnerReview) {
+  return recoveryRows(data).some(r => r?.output_hold !== undefined &&
+    (r.item_id === row.item_id || r.assignment_sha256 === row.assignment_sha256 || r.request_ref === row.request_ref));
+}
+function validOutputHold(row: GoalAssignmentRecovery) {
+  const h = row.output_hold;
+  return !!h && Object.keys(h).length === 7 && row.phase === "reconcile" && !!row.program_id && writerDigest(row.assignment_sha256) &&
+    row.settlement === undefined && row.planning_close === undefined &&
+    h.reason === "missing_authorized_output" && h.disposition === "reconcile_without_replay" &&
+    typeof h.worker === "string" && /^[A-Za-z0-9._:-]{1,128}$/.test(h.worker) && h.lease_epoch === 1 &&
+    writerDigest(h.plan_revision) && assignmentWatch(h.resume_watch) && receiverWorkspace(h.receiver, row.repo);
 }
 function validRecovery(r: GoalAssignmentRecovery, now: number) {
   if (!r || typeof r.item_id !== "string" || !/^q-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(r.item_id) ||
@@ -2163,6 +2176,7 @@ function validRecovery(r: GoalAssignmentRecovery, now: number) {
       (r.phase !== "unknown" && !Object.hasOwn(progressStatus, r.phase)) || typeof r.updated_at !== "string") return false;
   const recorded = Date.parse(r.updated_at);
   return Number.isFinite(recorded) && recorded <= now && new Date(recorded).toISOString() === r.updated_at &&
+    (r.output_hold === undefined || validOutputHold(r)) &&
     ((r.program_id === undefined && r.assignment_sha256 === undefined) ||
       (typeof r.program_id === "string" && /^[a-f0-9]{16}$/.test(r.program_id) && assignmentDigest(r.assignment_sha256)));
 }
@@ -2172,6 +2186,7 @@ type SettlementReview = OwnerReview & (
   { planning_close: NonNullable<GoalAssignmentRecovery["planning_close"]>; settlement?: never }
 );
 function settlementReview(data: GoalAssignmentInbox | undefined, row: GoalAssignmentRecovery): row is SettlementReview {
+  if (row.output_hold !== undefined) return false;
   if ((row.settlement === undefined) === (row.planning_close === undefined)) return false;
   const s = row.settlement ?? row.planning_close;
   if (!s || !writerDigest(s.plan_revision) || !writerDigest(s.review_sha256) || s.lease_epoch !== 1 ||
@@ -2244,13 +2259,15 @@ export async function reconcileGoalSettlement(row: SettlementReview, readOnly: b
 }
 function RecoveryCard({ row, onReview }: { row: GoalAssignmentRecovery; onReview?: () => void }) {
   const committed = row.phase === "committed" || row.phase === "settled", cancelled = row.phase === "cancelled";
-  const headline = row.phase === "settled" ? "Owner recorded existing output" : committed ? "Worker result committed"
+  const hold = row.output_hold;
+  const headline = hold ? "Trusted worker output is missing" : row.phase === "settled" ? "Owner recorded existing output" : committed ? "Worker result committed"
     : cancelled ? "Cancellation recorded" : onReview && row.planning_close ? "Worker stopped after planning" : onReview ? "Retained output evidence available" : "Assignment needs review";
   const last = row.phase === "unknown" ? "No worker progress confirmed" : progressStatus[row.phase][0];
   const headingId = "goal-assignment-recovery-" + row.item_id;
   return <section className="lk-sect" aria-labelledby={headingId} data-testid="goal-assignment-recovery">
     <h2 id={headingId}>{headline}</h2>
-    <p>{committed ? "Review the retained worker result and any separate delivery or outcome evidence."
+    <p>{hold ? "The approved work may have changed the primary checkout. Keep the original assignment on hold. Inspect the retained references on the Hub computer and refresh assignments when authorized evidence is available. Do not continue, retry or settle this request."
+      : committed ? "Review the retained worker result and any separate delivery or outcome evidence."
       : cancelled ? "Review the original cancellation before deciding on any new work."
       : onReview && row.planning_close ? "The lease expired before build approval. The owner can review and release the reservation."
       : onReview ? "Review the retained references. The Hub checks signed local evidence when you submit."
@@ -2266,8 +2283,14 @@ function RecoveryCard({ row, onReview }: { row: GoalAssignmentRecovery; onReview
     {row.program_id && row.assignment_sha256 ? <details><summary className="lk-tap">Retained program references</summary><FactList items={[
       ["Program", <code className="lk-long">{row.program_id}</code>],
       ["Assignment digest", <code className="lk-long">{row.assignment_sha256}</code>],
+      ...(hold ? [
+        ["Worker", hold.worker], ["Lease epoch", String(hold.lease_epoch)],
+        ["Approved plan revision", <code className="lk-long">{hold.plan_revision}</code>],
+        ["Original continuation", <code className="lk-long">{hold.resume_watch}</code>],
+      ] as [string, ReactNode][] : []),
     ]} /></details> : null}
-    {!committed && !cancelled ? <OriginalQueueStatus key={JSON.stringify([row.item_id, row.repo, row.request_ref, row.operator, row.updated_at])} identity={row} /> : null}
+    {hold ? <ReceiverScope receiver={hold.receiver} checkHome={row.repo} />
+      : !committed && !cancelled ? <OriginalQueueStatus key={JSON.stringify([row.item_id, row.repo, row.request_ref, row.operator, row.updated_at])} identity={row} /> : null}
     {onReview ? <Button kind="main" onClick={onReview}>{row.planning_close ? "Review expired plan" : "Review retained evidence"}</Button> : null}
   </section>;
 }
@@ -2308,7 +2331,8 @@ function RecentDecisions({ data, now }: { data: GoalAssignmentInbox; now: number
         new Date(d.finished_at).toISOString() !== d.finished_at ||
         list.filter(o => o?.item_id === d.item_id).length !== 1 ||
         !Array.isArray(data.offers) || data.offers.some(o => o?.item_id === d.item_id) ||
-        recoveryRows(data).some(o => o?.item_id === d.item_id)) return false;
+        recoveryRows(data).some(o => o?.item_id === d.item_id ||
+          (o?.output_hold !== undefined && d.confirmed && o.assignment_sha256 === d.assignment_sha256))) return false;
     return d.confirmed === false || (d.confirmed === true && writerDigest(d.assignment_sha256) && writerDigest(d.review_sha256) &&
       typeof d.program_id === "string" && /^[a-f0-9]{16}$/.test(d.program_id) &&
       typeof d.repo === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(d.repo) &&
@@ -2443,7 +2467,7 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
   const [busy, setBusy] = useState(false), [message, setMessage] = useState<string>(), [now, setNow] = useState(Date.now);
   const [review, setReview] = useState<SettlementReview>();
   const [unconfirmed, setUnconfirmed] = useState<SettlementReview>();
-  const [settlementGoal, setSettlementGoal] = useState<string>();
+  const [settlementNotice, setSettlementNotice] = useState<SettlementReview>();
   const [settlementBlocked, setSettlementBlocked] = useState<ReadonlySet<string>>(() => new Set());
   const alive = useRef(false), sending = useRef(false), readId = useRef(0);
   const reload = useCallback((manual = false) => {
@@ -2531,6 +2555,7 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
       if (!current() || readId.current !== seen || sending.current || Date.parse(choice.expires_at) <= Date.now()) return;
     }
     const key = offerKey(choice);
+    setSettlementNotice(undefined);
     sending.current = true; setBusy(true); setChoice(undefined); setPending(prior => new Map(prior).set(key, "unconfirmed")); setMessage(undefined);
     try {
       const ack = await startGoalAssignment(choice.assignment_sha256, request);
@@ -2557,7 +2582,7 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
   // The review fingerprint is matched against a fresh owner read before any write.
   // A lost reply can only reopen that receipt. It never repeats the write.
   const handleSettlement = async (row: SettlementReview, readOnly: boolean) => {
-    if (!owner || loading || sending.current || (!readOnly && (settlementBlocked.has(row.item_id) ||
+    if (!owner || loading || sending.current || outputHeld(data, row) || (!readOnly && (settlementBlocked.has(row.item_id) ||
         !settlementReview(data, row) || !recoveryRows(data).includes(row)))) return;
     const from = location.hash, read = readId.current, token = authToken(), hub = base();
     const current = () => alive.current && location.hash === from && readId.current === read && token === authToken() && hub === base();
@@ -2569,7 +2594,7 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
       if (!current() || result === "cancelled") return;
       if (result === "confirmed" || result === "unconfirmed") {
         setUnconfirmed(result === "confirmed" ? undefined : row);
-        setSettlementGoal(row.planning_close ? undefined : withQuery(href.goal(row.program_id), { repo: row.repo, assignment: row.assignment_sha256 }));
+        setSettlementNotice(row);
       }
       setMessage(row.planning_close && result === "confirmed" ? "The reservation was closed. No build was approved or started. New work needs a new request."
         : row.planning_close && result === "unconfirmed" ? "Closure is unconfirmed. Check the original receipt before requesting more work."
@@ -2583,9 +2608,14 @@ function GoalAssignmentPage({ owner, back, lookup }: { owner: boolean; back: Bac
     }
   };
   const recovering = choice && pending.get(offerKey(choice)) === "recoverable";
+  const heldNotice = !!settlementNotice && (loading || error || !data || outputHeld(data, settlementNotice));
+  const visibleMessage = heldNotice ? undefined : message;
+  const visibleUnconfirmed = unconfirmed && !loading && !error && data && !outputHeld(data, unconfirmed) ? unconfirmed : undefined;
+  const settlementGoal = settlementNotice && !heldNotice && !settlementNotice.planning_close
+    ? withQuery(href.goal(settlementNotice.program_id), { repo: settlementNotice.repo, assignment: settlementNotice.assignment_sha256 }) : undefined;
   return <>
-    {owner && (message || unconfirmed || settlementGoal) ? <div className="lk-pad">{message ? <div role="status"><Note>{message}</Note></div> : null}
-      {unconfirmed ? <Button disabled={busy || loading} onClick={() => void handleSettlement(unconfirmed, true)}>{unconfirmed.planning_close ? "Check closure receipt" : "Reopen settlement receipt"}</Button> : null}
+    {owner && (visibleMessage || visibleUnconfirmed || settlementGoal) ? <div className="lk-pad">{visibleMessage ? <div role="status"><Note>{visibleMessage}</Note></div> : null}
+      {visibleUnconfirmed ? <Button disabled={busy || loading} onClick={() => void handleSettlement(visibleUnconfirmed, true)}>{visibleUnconfirmed.planning_close ? "Check closure receipt" : "Reopen settlement receipt"}</Button> : null}
       {settlementGoal ? <Button href={settlementGoal}>Open original goal</Button> : null}
     </div> : null}
     <GoalAssignmentInboxView owner={owner} data={data} lookup={lookup} error={error} loading={loading} now={now} back={back}

@@ -491,18 +491,19 @@ export function goalRecoveryInbox(sqlite: Database, live: ReadonlySet<string>, c
         try {
           const pin = localItemPin(sqlite, row);
           if (pin) {
-            const pending = checkout && unsettledGoal(row) ? settlementCandidate(sqlite, row.id, checkout) : undefined;
-            const closing = checkout && !pending && unsettledGoal(row) ? planningCloseCandidate(sqlite, row.id, checkout) : undefined;
-            const refs = pending?.progress ?? closing?.progress ?? goalAssignmentProgress(sqlite, row.id);
+            const review = checkout && unsettledGoal(row) ? executionReview(sqlite, row.id, checkout) : undefined;
+            const closing = checkout && !review && unsettledGoal(row) ? planningCloseCandidate(sqlite, row.id, checkout) : undefined;
+            const refs = review?.progress ?? closing?.progress ?? goalAssignmentProgress(sqlite, row.id);
             const saved = refs && retainedOwnerGoal(sqlite, pin.invocation);
             const a = saved?.goal_assignment, approved = saved?.goal_request?.assignment;
             const bound = a && approved && a.item === row.id && a.org === row.org_id && a.repo === row.repo &&
               a.requester === pin.requester && a.goal_sha256 === programKey(pin.goal) &&
               a.lease_epoch === row.lease_epoch && a.worker_claim_sha256 === refs?.worker_claim_sha256;
             return { ...summary, operator: pin.requester, request_ref: "req-" + pin.invocation,
-              phase: pending || closing ? "reconcile" : refs?.phase ?? "reconcile", ...(bound ? {
+              phase: review || closing ? "reconcile" : refs?.phase ?? "reconcile", ...(bound ? {
                 program_id: a.goal_sha256.slice(0,16), assignment_sha256: approved.assignment_sha256,
-                ...(pending ? { settlement: pending.preview } : {}),
+                ...(review?.kind === "settlement" ? { settlement: review.preview } : {}),
+                ...(review?.kind === "missing" ? { output_hold: review.hold } : {}),
                 ...(closing ? { planning_close: closing.preview } : {}),
               } : {}) };
           }
@@ -1259,6 +1260,8 @@ function outputBeforeExpiry(at: string, expires: string | null): boolean {
     Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at && at < expires;
 }
 
+const NO_RECEIVER_OUTPUT = { reason: "missing_authorized_output", disposition: "reconcile_without_replay" } as const;
+
 /** Fence the token but keep the worker, actor, epoch and lease start for reconciliation. */
 function reviewGoal(sqlite: Database, id: string, now: string, transition: string, stop?: StopOrder): QueueResult {
   // Clearing the live deadline must not make a receiver output recorded
@@ -1276,7 +1279,14 @@ function reviewGoal(sqlite: Database, id: string, now: string, transition: strin
     updated_at = ?, held_reason = ?, held_cause = 'unknown_act', held_at = ?, last_error = coalesce(last_error, ?) where id = ?`)
     .run(now, GOAL_REVIEW, now, error, id);
   const row = sqlite.query("select * from queue_items where id = ?").get(id) as Row;
-  const detail = { cause: "unknown_act", reason: GOAL_REVIEW, transition };
+  // An execution can leave files behind before the trusted output reaches the Hub.
+  // Bind its absence at expiry. Later bytes cannot turn this event into permission.
+  const missing = !output && transition === "expire" && row.kind === "goal" &&
+    (parseJson(row.request) as { local_goal?: { receiver_sha256?: string } } | null)?.local_goal?.receiver_sha256 &&
+    sqlite.query(`select 1 from actions r join actions d on d.org_id=r.org_id and d.target=r.target
+      and d.id>r.id and d.kind='goal.drive' and d.result='ok'
+      where r.org_id=? and r.target=? and r.kind='goal.resume' and r.result='ok' limit 1`).get(row.org_id, id);
+  const detail = { cause: "unknown_act", reason: GOAL_REVIEW, transition, ...(missing ? { output_hold: NO_RECEIVER_OUTPUT } : {}) };
   if (transition === "expire") {
     // A poll in another tenant can trigger the global sweep. The timer belongs
     // to the Hub, independent of the triggering actor and transport.
@@ -2751,7 +2761,7 @@ function settlementIdentity(sqlite: Database, row: Row, result: string, assignme
 }
 
 /** Owner preview only. Never dispatch, renew or infer an absent output. */
-function settlementCandidate(sqlite: Database, item: string, checkout: string) {
+function executionReview(sqlite: Database, item: string, checkout: string) {
   if (currentActor()?.kind !== "owner" || process.env.LOKI_HUB_GOALS !== "1" || queueSettings(sqlite).halted) return;
   const row = sqlite.query("select * from queue_items where id=? and kind='goal'").get(item) as Row | null;
   if (!row?.org_id || !row.lease_owner || !unsettledGoal(row) || queueSettings(sqlite, row.org_id).halted) return;
@@ -2763,6 +2773,26 @@ function settlementCandidate(sqlite: Database, item: string, checkout: string) {
   if (progress?.phase !== "executing" || !progress.resume_watch || !progress.plan_revision || !progress.hub_plan_sha256) return;
   const kept = sqlite.query("select detail from actions where org_id=? and target=? and kind='goal.output'")
     .get(a.org, item) as { detail: string } | null;
+  if (!kept && pin.receiver) {
+    // Reconstruct the same hold before the expiry sweep and on later Hub restarts.
+    // No checkout file, even a signed one, is evidence of a timely Hub admission.
+    const finish = goalReceiptKey(row, "finish");
+    if (!finish || pin.receiver.receiver_sha256 !== request.assignment.receiver_sha256 ||
+        sqlite.query("select 1 from actions where target=? and kind='queue.finish_receipt'").get(finish)) return;
+    const [event, extra] = sqlite.query(`select kind,ts,actor,result,detail from actions where org_id=? and target=?
+      and kind in ('queue.hold','queue.cancel','queue.complete','queue.fail','queue.release','queue.expire',
+        'queue.unhold','queue.goal_planning_closed','queue.goal_settled','queue.paired_settled') limit 2`)
+      .all(a.org, item) as { kind: string; ts: string; actor: string; result: string; detail: string }[];
+    if (row.state === "leased") {
+      if (event) return;
+    } else if (extra || event?.kind !== "queue.hold" || event.result !== "held" || event.actor !== HUB_SERVICE ||
+        event.ts !== row.held_at || event.ts < progress.updated_at || event.ts > new Date().toISOString() ||
+        event.detail !== JSON.stringify({ cause: "unknown_act", reason: GOAL_REVIEW, transition: "expire",
+          output_hold: NO_RECEIVER_OUTPUT })) return;
+    return { kind: "missing" as const, progress, hold: { ...NO_RECEIVER_OUTPUT, worker: row.lease_owner,
+      lease_epoch: 1 as const, plan_revision: progress.plan_revision, resume_watch: progress.resume_watch,
+      receiver: { receiver_sha256: pin.receiver.receiver_sha256, members: pin.receiver.members } } };
+  }
   if (!kept?.detail) return;
   const output = goalOutputFor(sqlite, row, kept.detail, progress);
   if (!output || JSON.stringify(output) !== kept.detail || output.assignment_sha256 !== request.assignment.assignment_sha256) return;
@@ -2777,7 +2807,12 @@ function settlementCandidate(sqlite: Database, item: string, checkout: string) {
     ...(pin.receiver ? { receiver: { receiver_sha256: pin.receiver.receiver_sha256, members: pin.receiver.members } } : {}),
     ...(pin.writers ? { workspace: { workspace_sha256: pin.writers.workspace_sha256, members: pin.writers.members },
       heads_sha256: output.heads_sha256 } : {}) };
-  return { a, request, goal: pin.goal, progress, refs, row, preview, identity, result: kept.detail };
+  return { kind: "settlement" as const, a, request, goal: pin.goal, progress, refs, row, preview, identity, result: kept.detail };
+}
+
+function settlementCandidate(sqlite: Database, item: string, checkout: string) {
+  const review = executionReview(sqlite, item, checkout);
+  return review?.kind === "settlement" ? review : undefined;
 }
 
 /** Recover a signed local output without impersonating the worker. A lost

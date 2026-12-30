@@ -2021,10 +2021,54 @@ fi
         const triggerSweep = () => call(hub, "POST", "/v1/queue/lease", { tok: observer.token, body: {
           owner: "foreign-worker", kinds: ["proof"],
         } });
+        // The CLI and Hub have already restarted. The seal on disk cannot
+        // substitute for a live worker's missing authorization of the output.
+        const beforeLoss = snapshot(), undoMissing = queueProbe(db);
+        try {
+          db.query("delete from actions where org_id=? and target=? and kind='goal.output'").run(org, item);
+          db.query("update queue_items set lease_expires_at=? where id=?").run(new Date().toISOString(), item);
+          const missing = async () => {
+            const prior = snapshot(), view = await exactInbox();
+            const rows = view.recovery as Record<string, unknown>[], row = rows[0];
+            eq([rows.length, row?.item_id, row?.phase, row?.assignment_sha256, row?.program_id, row?.output_hold],
+              [1, item, "reconcile", output.assignment_sha256, key.slice(0, 16), {
+                reason: "missing_authorized_output", disposition: "reconcile_without_replay", worker: "first",
+                lease_epoch: 1, plan_revision: output.plan_revision, resume_watch: output.watch_id, receiver: receiverView,
+              }], "the original owner can locate the exact uncertain drive and unchanged receiver");
+            ok(row && !("settlement" in row) && !("planning_close" in row), "no decision is offered for an unknown effect");
+            eq((await exactInbox()).recovery, rows, "repeat owner lookup preserves the unresolved output");
+            for (const action of ["settle", "close-planning"]) {
+              const refused = await call(hub, "POST", route + "/" + action, {
+                tok: "own", body: { item_id: item, review_sha256: digest(bytes) },
+              });
+              ok([403, 409].includes(refused.status), "the output digest alone cannot authorize " + action);
+            }
+            eq([snapshot(), effects(), dispatches, finishCalls], [prior, originalEffects.slice(0, 2), 1, 0],
+              "lookup and refused decisions neither redispatch nor synthesize a result or terminal receipt");
+          };
+          await missing();
+          const swept = await triggerSweep();
+          eq([swept.status, swept.body.item, (snapshot().row as Record<string, unknown>).held_cause],
+            [200, null, "unknown_act"], "expiry holds the original drive without handing it to another worker");
+          eq(db.query("select org_id,actor,result,detail from actions where target=? and kind='queue.hold'").all(item),
+            [{ org_id: org, actor: "service:loki-hub", result: "held", detail: JSON.stringify({
+              cause: "unknown_act", reason: ten.GOAL_REVIEW, transition: "expire",
+              output_hold: { reason: "missing_authorized_output", disposition: "reconcile_without_replay" },
+            }) }], "the original tenant retains exactly one explicit missing-output fence");
+          await missing();
+          db.query("insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,'goal.output',?,'recorded',?)")
+            .run(new Date().toISOString(), org, "service:first@" + org, item, bytes);
+          const [late] = (await exactInbox()).recovery as Record<string, unknown>[];
+          eq([late?.output_hold, late?.settlement, late?.planning_close, dispatches, finishCalls],
+            [undefined, undefined, undefined, 1, 0], "even the original bytes arriving after expiry cannot authorize settlement");
+        } finally { undoMissing(); }
+        eq(snapshot(), beforeLoss, "the isolated loss probe restored the original lease and output");
         const undo_receiver_late_output = queueProbe(db);
         try {
           db.query("update queue_items set lease_expires_at=leased_at where id=?").run(item);
-          eq((await recovery())?.settlement, undefined, "an output produced outside the recorded lease cannot be settled");
+          const [lateOutput] = (await exactInbox()).recovery as Record<string, unknown>[];
+          eq([lateOutput?.settlement, lateOutput?.output_hold], [undefined, undefined],
+            "a late output cannot supply a settlement or a missing-output diagnosis");
           eq((await triggerSweep()).status, 200, "an expired receiver is fenced even if the output is late");
           const late = snapshot().row as Record<string, unknown>;
           eq([late.held_cause, !!late.last_error, (await recovery())?.settlement], ["unknown_act", true, undefined],
@@ -2166,7 +2210,14 @@ fi
         try {
           damage();
           const disputed = snapshot();
-          eq((await recovery())?.settlement, undefined, "unconfirmed execution has no settlement action");
+          const entry = await recovery();
+          eq(entry?.settlement, undefined, "unconfirmed execution has no settlement action");
+          if (receiverPin && !effects().some(row => row.kind === "goal.output")) {
+            const [heldDrive] = (await exactInbox()).recovery as Record<string, unknown>[];
+            eq([heldDrive?.output_hold, heldDrive?.planning_close], [undefined, undefined],
+              "deleting a previously retained output cannot rewrite the sweep's original finding");
+            await denied(settle("close-planning"), "a missing output cannot reopen planning closure");
+          }
           await denied(settle(), "missing or conflicting evidence blocks settlement");
           eq(snapshot(), disputed, "failed settlement preserves disputed evidence");
         } finally { undo_disputed_goal(); }
