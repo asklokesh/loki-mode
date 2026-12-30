@@ -65,8 +65,9 @@ export function provenanceRoot(dir: string, type: string): string {
 
 export interface DeployRequest {
   /** Installation to replace. A guarded provider must compare both values at the write. */
-  expectedDeployment?: { commit: string; deploy: string; template_sha256?: string };
+  expectedDeployment?: { commit: string; deploy: string; image_digest?: string; template_sha256?: string };
   /** Admitted template of the installation being checked by owns. */
+  image_digest?: string;
   template_sha256?: string;
   rehearsalGuard?: () => boolean; // recheck the local owner after any simulated provider delay
   id: string; // the deploy's own id, so a watched pipeline run can be told from any other
@@ -81,6 +82,7 @@ export interface DeployRequest {
 }
 export interface DeployResult {
   /** Fingerprint of the admitted Pod template, never its contents. */
+  image_digest?: string;
   template_sha256?: string;
   ok: boolean;
   ref: string | null; // what the provider calls this deploy

@@ -179,7 +179,7 @@ export function readShipJournal(recordDir: string): Journal {
 /** live: it answers and was accepted; held: it is there and waits for a person; unknown: a move started or ended without anyone knowing what is there;
  *  empty: there is a database and no build yet. */
 // An immediate reversal has its own provider operation under the failed deploy's journal entry.
-export interface Now { provider_id?: string; template_sha256?: string; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null }
+export interface Now { image_digest?: string; provider_id?: string; template_sha256?: string; commit: string | null; state: "live" | "held" | "unknown" | "empty"; healthy: boolean; url: string | null }
 export interface Standing extends Now { target: string; environment: Environment; deploy: string; at: string; verified: boolean; rehearsal: boolean; database: string | null }
 
 /** Whether a commit was shipped with a VERIFIED receipt, from the newest deploy line that names it. */

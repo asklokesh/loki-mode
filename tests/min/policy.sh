@@ -771,6 +771,30 @@ printf '\n%s\n' "$(sed -n '/^deploy_targets:/,$p' <<< "$o")" >> "$YT/.loki/polic
 LOKI_PROJECT_DIR="$YT" node "$CHECK" --target-yes vercel-preview >/dev/null 2>&1 && ok "7b those lines, added by hand, are the yes" || bad "7b yaml lines are not read: $(cat "$YT/.loki/policies.yaml")"
 chk "$(mkfx target-bad policies.json '{"autonomy":"operate","deploy_targets":{"vercel-preview":true}}')" pre_deployment '{"action":"deploy"}'
 [ "$RC" = 1 ] && has "7b a yes with no name and time is an error, not a yes" "$OUT" "deploy_targets.vercel-preview must hold by" || bad "7b malformed: rc $RC $OUT"
+if node - "$ROOT/src/policies/engine.js" "$(mkfx image-signer none '')" <<'NODE'
+const { PolicyEngine } = require(process.argv[2]);
+const dir = process.argv[3];
+const assert = require('node:assert/strict');
+const image_signer = 'ab'.repeat(32);
+const image = 'registry.example:5000/team/app:{commit}';
+function read(overrides, provider = 'kubernetes') {
+  const kubernetes = { namespace: 'app-{environment}', deployment: 'web', image, image_signer, ...overrides };
+  const target = { name: 'web', environments: ['preview', 'production'], provider, kubernetes };
+  require('fs').writeFileSync(dir + '/.loki/policies.json', JSON.stringify({ production: { targets: [target] } }));
+  return new PolicyEngine(dir).production().targets[0].kubernetes;
+}
+assert.equal(read({}).image_signer, image_signer);
+assert.equal(read({ image_signer: undefined, image: 'app:{environment}-{commit}' }).image, 'app:{environment}-{commit}');
+for (const key of [null, 42, '0'.repeat(64), image_signer.toUpperCase(), image_signer.slice(1)])
+  assert.throws(() => read({ image_signer: key }), /image_signer/);
+for (const bad of ['app:{commit}', 'team/app:{commit}', 'r.io/App:{commit}', 'r.io/a:{commit}-x',
+  'r.io/a@sha256:{commit}', 'r.io/a/{environment}:{commit}', 'r.io/a :{commit}', 'r.io:65536/a:{commit}'])
+  assert.throws(() => read({ image: bad }), /kubernetes.image/);
+assert.throws(() => read({}, 'rehearsal'), /image_signer requires provider kubernetes/);
+NODE
+then ok "7b Kubernetes image signer pins a key and a registry repository"
+else bad "7b Kubernetes image signer policy"
+fi
 grep -q "preview of an unproven build" "$ROOT/docs/DEPLOY-PLAN.md" && grep -q "deploy_targets" "$ROOT/docs/DEPLOY-PLAN.md" && ok "7b docs/DEPLOY-PLAN.md states the preview rule and the yes" || bad "7b docs/DEPLOY-PLAN.md does not state the rule"
 
 # ---- 8. engine10 PR gate ----

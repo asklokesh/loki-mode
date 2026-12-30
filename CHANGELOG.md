@@ -5,6 +5,14 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.113.0 - Promote the same signed image across Kubernetes environments
+
+### Kubernetes delivery
+
+- A Kubernetes target can require a trusted builder to sign the image digest for a specific repository, commit, target configuration and verification receipt. Use `loki deploy image sign` in trusted CI and `loki deploy image import` where the matching receipt is available.
+- Preview and promotion check the pinned image. A changed image blocks promotion. Rollback restores the earlier digest and checks which deployment is running.
+- This is opt-in with `kubernetes.image_signer`. Existing targets keep their current behavior. See the deployment guide for the required BuildKit metadata and how to introduce a separate target.
+
 ## v13.112.1 - Recover safely when a deployment window closes
 
 ### Recovery and reporting

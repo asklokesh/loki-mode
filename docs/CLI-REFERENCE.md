@@ -1,6 +1,6 @@
 # CLI reference
 
-Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.112.1. Do not edit by hand.
+Generated from `loki-ts/src/cli/registry.ts` by `scripts/generate-stale-zero.sh` for v13.113.0. Do not edit by hand.
 Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the full inventory.
 
 | Command | Description |
@@ -24,6 +24,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki undo` | Plan or apply an undo of a run |
 | `loki deploy` | Deploy the built product, or put it at a live preview link |
 | `loki deploy environments` | What is in preview, staging and production of each target |
+| `loki deploy image` | Sign or import the image digest of a verified Kubernetes build |
 | `loki deploy expectations` | Calculate the operation and outcome digests for a private intake file |
 | `loki deploy to` | Move a build to preview, staging or production |
 | `loki deploy yes` | Say yes to a target, by a named person |

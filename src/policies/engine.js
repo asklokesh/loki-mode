@@ -731,8 +731,26 @@ function textMapErrors(map, allowed, needed, at) {
 
 // One deployment serves one environment: without {environment} in its address a build moved to preview would replace the one in production.
 const KUBE_NAME = /^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/;
+function signedImageTemplate(image) {
+  if (!isText(image) || !image.endsWith(':{commit}')) return false;
+  const repository = image.slice(0, -':{commit}'.length);
+  const [registry, ...path] = repository.split('/');
+  const [host, port, extra] = registry.split(':');
+  if (repository.length > 255 || !path.length || extra !== undefined) return false;
+  if (port !== undefined && (!/^[1-9][0-9]{0,4}$/.test(port) || Number(port) > 65535)) return false;
+  if (!port && host !== 'localhost' && !host.includes('.')) return false;
+  return host.split('.').every(label => label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))
+    && path.every(part => /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(part));
+}
+
 function kubernetesErrors(k, environments, at) {
   const errors = [];
+  if (k.image_signer !== undefined) {
+    if (typeof k.image_signer !== 'string' || !/^[a-f0-9]{64}$/.test(k.image_signer) || /^0{64}$/.test(k.image_signer))
+      errors.push(at + '.image_signer must be a nonzero raw Ed25519 public key in lowercase hex');
+    if (!signedImageTemplate(k.image))
+      errors.push(at + '.image must be a lowercase registry/path:{commit} when image_signer is set');
+  }
   ['namespace', 'deployment', 'container'].forEach(function (f) { if (k[f] !== undefined && !KUBE_NAME.test(String(k[f]).split('{environment}').join('x'))) errors.push(at + '.' + f + ' must be a Kubernetes name (a-z 0-9 - .), and may hold {environment}'); });
   ['context', 'image'].forEach(function (f) { if (isText(k[f]) && /^-|\s/.test(k[f])) errors.push(at + '.' + f + ' must not start with a dash or hold a space'); });
   if (isText(k.image) && k.image.indexOf('{commit}') === -1) errors.push(at + '.image must hold {commit}, so each build has an image of its own');
@@ -816,9 +834,13 @@ function targetErrors(t, at) {
     errors.push(...textMapErrors(pipeline, ['workflow', 'ref', 'repo', 'watch_s', 'poll_s'], ['workflow'], at + '.pipeline'));
   }
   else if (t.provider === 'pipeline') errors.push(at + '.pipeline is required: it names the workflow file of your own pipeline');
-  if (t.kubernetes !== undefined) textMapErrors(t.kubernetes, ['namespace', 'deployment', 'container', 'image', 'context', 'rollout_s'], ['namespace', 'deployment', 'image'], at + '.kubernetes').forEach(function (e) { errors.push(e); });
+  if (t.kubernetes !== undefined) textMapErrors(t.kubernetes, ['namespace', 'deployment', 'container', 'image', 'image_signer', 'context', 'rollout_s'], ['namespace', 'deployment', 'image'], at + '.kubernetes').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'kubernetes') errors.push(at + '.kubernetes is required: it names the namespace, the deployment and the image (with {commit} in it)');
-  if (isMap(t.kubernetes)) kubernetesErrors(t.kubernetes, t.environments, at + '.kubernetes').forEach(function (e) { errors.push(e); });
+  if (isMap(t.kubernetes)) {
+    if (t.kubernetes.image_signer !== undefined && t.provider !== 'kubernetes')
+      errors.push(at + '.kubernetes.image_signer requires provider kubernetes');
+    errors.push(...kubernetesErrors(t.kubernetes, t.environments, at + '.kubernetes'));
+  }
   if (t.gitops !== undefined) gitopsErrors(t.gitops, t.environments, at + '.gitops').forEach(function (e) { errors.push(e); });
   else if (t.provider === 'gitops') errors.push(at + '.gitops is required: it names the repo, the path, the image (with {commit} in it) and the port');
   if (t.command !== undefined) commandErrors(t.command, at + '.command').forEach(function (e) { errors.push(e); });

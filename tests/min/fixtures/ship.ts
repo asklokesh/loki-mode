@@ -37,7 +37,7 @@ const { runDeliverCli, runDeployCli, runMergePolicyCli } = await import(src("shi
 const { runDeploy } = await import(src("ship/deploy.ts"));
 const { pipelineDeploy } = await import(src("ship/pipeline.ts"));
 const { __setJudgeCallForTests } = await import(src("features/opus_consult.ts"));
-const { signReceipt, loadSigningKey } = await import(src("util/receipt_signer.ts"));
+const { signReceipt, loadSigningKey, RECEIPT_SIGNER_BASENAME } = await import(src("util/receipt_signer.ts"));
 const { computeReceiptHash } = await import(src("engine10/verify_cmd.ts"));
 const { proofBlock } = await import(src("util/label_gate.ts"));
 
@@ -5144,6 +5144,162 @@ await leg("J13s an automatic reversal needs two dated failures of the same journ
   record.live_fail = first.live_fail;
   eq(wrong, [], "mismatched evidence must not trigger rollback");
   yes(result(next).sure, "ten minutes and the same evidence qualify");
+});
+
+await leg("J13k signed BuildKit evidence pins the same Kubernetes image across environments", async () => {
+  const { generateKeyPairSync } = await import("node:crypto");
+  const { DEPLOY_ADAPTERS } = await import(src("ship/adapters/index.ts"));
+  const real = DEPLOY_ADAPTERS.kubernetes;
+  const builder = generateKeyPairSync("ed25519");
+  const key = builder.publicKey.export({ format: "jwk" });
+  const builderKey = join(HOME, "image-builder.pem");
+  writeFileSync(builderKey, builder.privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+  const image_signer = Buffer.from(key.x!, "base64url").toString("hex");
+  const kubernetes = { namespace: "shop-{environment}", deployment: "web", image: "registry.example.com/shop/web:{commit}", image_signer };
+  const database = { ...prov.rehearsalDatabase, name: "image-db", rehearsal: false };
+  DATABASE_ADAPTERS[database.name] = database;
+  const dir = mkRepo({ targets: [target({ provider: "kubernetes", kubernetes, database: { provider: database.name } })], approvers });
+  const origin = "https://github.com/example/shop.git";
+  git(dir, "remote", "add", "origin", origin);
+  const sealHash = () => JSON.parse(readFileSync(join(dir, ".loki", "runs", seal(dir), "receipt.json"), "utf8")).receipt_sha256;
+  const commit = head(dir), receiptHash = sealHash();
+  const pin = "sha256:" + "a".repeat(64), other = "sha256:" + "b".repeat(64);
+  const metadataPath = join(T, "buildkit.json"), docPath = join(T, "signed-image.json");
+  const build = (sha: string, digest: string) => ({
+    "image.name": "registry.example.com/shop/web:" + sha,
+    "containerimage.digest": digest,
+    "containerimage.descriptor": { digest },
+    "buildx.build.provenance": { invocation: { configSource: { uri: origin + "#" + sha, digest: { sha1: sha } } } },
+  });
+  const metadata = build(commit, pin);
+  const cli = (...args: string[]) => said(() => runDeployCli([...args, "--target", "web", "--commit", head(dir), "--dir", dir]));
+  const signImage = async (hash = receiptHash, keyFile = builderKey) => {
+    process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"] = keyFile;
+    try {
+      return await cli("image", "sign", metadataPath, "--sha256", hash);
+    } finally {
+      delete process.env["LOKI_RECEIPT_SIGNING_KEY_FILE"];
+    }
+  };
+  const importImage = () => cli("image", "import", docPath);
+  const planned: string[] = [], deployed: string[] = [];
+  const active = new Map<string, { commit: string; id: string; image_digest: string; template_sha256: string }>();
+  DEPLOY_ADAPTERS.kubernetes = { ...real,
+    plan: async (r: any) => {
+      planned.push(r.image_digest);
+      return { ok: true, changes: [r.image_digest], note: "planned" };
+    },
+    deploy: async (r: any) => {
+      deployed.push(r.image_digest);
+      const template_sha256 = "c".repeat(64);
+      active.set(r.environment, { commit: r.commit, id: r.id, image_digest: r.image_digest, template_sha256 });
+      return { ok: true, ref: r.id, url: URL_, note: "installed", image_digest: r.image_digest, template_sha256 };
+    },
+    rollback: async (r: any) => {
+      const site = active.get(r.environment)!;
+      eq([r.expectedDeployment.deploy, r.expectedDeployment.image_digest], [site.id, other], "rollback guards the newer installation");
+      eq([r.commit, r.image_digest], [commit, pin], "rollback restores the original image");
+      const template_sha256 = "d".repeat(64);
+      active.set(r.environment, { commit: r.commit, id: r.id, image_digest: r.image_digest, template_sha256 });
+      return { ok: true, ref: r.id, url: URL_, note: "restored", image_digest: r.image_digest, template_sha256 };
+    },
+    owns: async (r: any) => {
+      const site = active.get(r.environment);
+      return !!site && site.id === r.id && site.commit === r.commit && site.image_digest === r.image_digest && site.template_sha256 === r.template_sha256;
+    },
+  };
+  try {
+    await makeDb(dir, "preview");
+    await makeDb(dir, "staging");
+    yes((await move(dir, "preview")).refused.length && !deployed.length, "a receipt alone cannot authorize a signed image");
+    writeFileSync(metadataPath, JSON.stringify({ ...metadata, "image.name": "registry.example.com/shop/other:" + commit }));
+    yes((await signImage()).code !== 0, "the same commit under another image name is refused");
+    writeFileSync(metadataPath, JSON.stringify({ ...metadata, "containerimage.descriptor": { digest: other } }));
+    yes((await signImage()).code !== 0, "conflicting BuildKit digests are refused");
+    writeFileSync(metadataPath, JSON.stringify(metadata));
+    yes((await signImage(receiptHash.slice(1))).code !== 0, "a truncated receipt hash is refused");
+    yes((await signImage(receiptHash, join(HOME, ".loki", "keys", RECEIPT_SIGNER_BASENAME))).code !== 0, "the receipt signer cannot sign for the builder");
+    const signed = await signImage();
+    eq(signed.code, 0, signed.err);
+    yes(signed.out.includes(pin), "the signed document identifies the image");
+    writeFileSync(docPath, signed.out.replaceAll(pin, other));
+    yes((await importImage()).code !== 0, "a changed digest invalidates the signature");
+    writeFileSync(docPath, signed.out);
+    const replay = join(T, "image-replay");
+    git(T, "clone", "-q", "--local", dir, replay);
+    git(replay, "remote", "set-url", "origin", "https://github.com/example/other.git");
+    cpSync(join(dir, ".loki"), join(replay, ".loki"), { recursive: true });
+    const copied = await said(() => runDeployCli(["image", "import", docPath, "--target", "web", "--commit", commit, "--dir", replay]));
+    yes(copied.code !== 0, "the same commit and receipt under another origin cannot replay the image");
+    seal(dir, { asked: "another receipt for the same tree" });
+    for (const attempt of ["first", "repeat"]) {
+      const imported = await importImage();
+      eq(imported.code, 0, attempt + " import: " + imported.err);
+    }
+    writeFileSync(metadataPath, JSON.stringify(build(commit, other)));
+    const conflict = await signImage();
+    eq(conflict.code, 0, conflict.err);
+    writeFileSync(docPath, conflict.out);
+    yes((await importImage()).code !== 0, "a second valid statement cannot replace the first digest for this receipt");
+    const plan = await cli("plan", "preview");
+    eq([plan.code, planned], [0, [pin]], "the plan uses the signed digest");
+    const preview = await move(dir, "preview");
+    eq(preview.end, "accepted", JSON.stringify(preview.refused));
+    eq(now(dir, "preview").image_digest, pin, "preview records the installed digest");
+    active.get("preview")!.image_digest = other;
+    const drift = await cli("plan", "preview", "--json");
+    yes(!JSON.parse(drift.out).plans[0].there, "a mismatched image is not reported as already deployed");
+    has((await move(dir, "staging")).refused, "active deployment", "digest drift blocks promotion");
+    eq(deployed, [pin], "drift never writes");
+    active.get("preview")!.image_digest = pin;
+    const staging = await move(dir, "staging");
+    eq(staging.end, "accepted", JSON.stringify(staging.refused));
+    eq(now(dir, "staging").image_digest, pin, "staging records the installed digest");
+    eq(deployed, [pin, pin], "promotion keeps the same image");
+    const next = put(dir, { "next.txt": "new build" });
+    writeFileSync(metadataPath, JSON.stringify(build(next, other)));
+    const secondHash = sealHash();
+    const second = await signImage(secondHash);
+    eq(second.code, 0, second.err);
+    writeFileSync(docPath, second.out);
+    eq((await importImage()).code, 0, "import the second build");
+    const updated = await move(dir, "preview");
+    eq(updated.end, "accepted", JSON.stringify(updated.refused));
+    eq(now(dir, "preview").image_digest, other, "the new build has its own pin");
+    seal(dir, { asked: "unrelated verification before rollback" });
+    const restored = await takesBack(dir);
+    yes(restored.ok, "rollback confirms the original image");
+    eq(JSON.parse(readFileSync(restored.statement, "utf8")).receipt_sha256, secondHash, "rollback cites the receipt for the withdrawn image");
+    const site = now(dir, "preview");
+    eq([site.commit, site.image_digest, site.healthy], [commit, pin, true], "the restored digest survives a ledger read");
+    yes(await DEPLOY_ADAPTERS.kubernetes.owns({ environment: "preview", id: site.provider_id ?? site.deploy,
+      commit: site.commit, image_digest: site.image_digest, template_sha256: site.template_sha256 }), "the provider owns the recorded rollback");
+    const before = await facts(dir, "preview");
+    const migrating = put(dir, M1);
+    writeFileSync(metadataPath, JSON.stringify(build(migrating, other)));
+    const third = await signImage(sealHash());
+    eq(third.code, 0, third.err);
+    writeFileSync(docPath, third.out);
+    eq((await importImage()).code, 0, "import the migrating build");
+    const p = place(dir), proof = join(p.recordDir, "images", envs.yesTo(p.policy.targets[0]).setup + "-" + migrating + ".json");
+    const steps: string[] = [];
+    database.run = async (q: any, on: string, sql: string) => {
+      await prov.rehearsalDatabase.run(q, on, sql);
+      if (on !== "web-preview") return;
+      steps.push(sql);
+      if (sql === M1["migrations/001_users.up.sql"]) rmSync(proof);
+    };
+    const interrupted = await move(dir, "preview");
+    eq(interrupted.end, "rolled back", interrupted.say.join(" | "));
+    eq(steps, [M1["migrations/001_users.up.sql"], M1["migrations/001_users.down.sql"]], "reverse the migration after losing the proof");
+    eq(await facts(dir, "preview"), before, "the original schema survives");
+    const kept = now(dir, "preview");
+    eq([kept.commit, kept.image_digest, kept.provider_id ?? kept.deploy, deployed.length],
+      [commit, pin, site.provider_id ?? site.deploy, 3], "the owned rollout survives without a new dispatch");
+  } finally {
+    delete DATABASE_ADAPTERS[database.name];
+    DEPLOY_ADAPTERS.kubernetes = real;
+  }
 });
 
 for (const immediate of [true, false]) await leg("J13k a timed out Kubernetes rollback retains its " + (immediate ? "immediate" : "manual") + " installation", async () => {

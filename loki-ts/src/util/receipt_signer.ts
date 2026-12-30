@@ -232,8 +232,7 @@ export interface DeployDeps {
 type DeployResult = { verdict: "VERIFIED" | "TAMPERED" | "UNCHECKED"; reasons: string[] };
 const deployBody = (r: Obj): Obj => Object.fromEntries(Object.entries(r).filter(([k]) => k !== "signature"));
 /** Adds signature {alg,kid,sig} (Ed25519 over the canonical body, every other field covered). Null when no signing key exists. */
-export function signDeployRecord(rec: Obj): Obj | null {
-  const key = loadSigningKey();
+export function signDeployRecord(rec: Obj, key = loadSigningKey()): Obj | null {
   if (!key) return null;
   if (jsonTooDeep(rec)) return null; // hostile nesting: never reach the recursive walk
   const body = deployBody(rec);
@@ -275,7 +274,7 @@ async function checkCited(path: string, hash: string, deps: DeployDeps): Promise
   return a.status === "verified" ? { verdict: "VERIFIED", reasons: [] } : { verdict: a.status === "tampered" ? "TAMPERED" : "UNCHECKED", reasons: [`cited receipt attestation: ${a.reason ?? a.status}`] };
 }
 /** Shared by deploy records and provenance docs: signature presence, kid lookup and verification. Null means the signature holds; else the verdict to return. */
-function checkBodySignature(doc: Obj, deps: DeployDeps, noun: string, edited: string): DeployResult | null {
+function checkBodySignature(doc: Obj, deps: Pick<DeployDeps, "pubFor">, noun: string, edited: string): DeployResult | null {
   const sig = doc["signature"] as { alg?: unknown; kid?: unknown; sig?: unknown } | undefined;
   const w = noun.split(" ")[0];
   if (jsonTooDeep(doc)) return { verdict: "UNCHECKED", reasons: [`${noun} cannot be hashed (nested too deeply)`] };
@@ -287,8 +286,8 @@ function checkBodySignature(doc: Obj, deps: DeployDeps, noun: string, edited: st
   return null;
 }
 /** Why a record signed by signDeployRecord cannot be relied on (edited, unsigned, or signed with a key this machine does not know), or null when its signature holds. */
-export function signedRecordProblem(rec: Obj, noun: string): string | null {
-  return checkBodySignature(rec, { pubFor } as DeployDeps, noun, "record")?.reasons.join("; ") ?? null;
+export function signedRecordProblem(rec: Obj, noun: string, pinned?: KeyObject): string | null {
+  return checkBodySignature(rec, { pubFor: kid => pubFor(kid, pinned) }, noun, "record")?.reasons.join("; ") ?? null;
 }
 /** Offline re-check of a signed deploy record. Fails closed: unsigned, unknown key, missing or non-VERIFIED cited receipt is UNCHECKED, never VERIFIED. */
 export async function verifyDeployRecord(recPath: string, rec: Obj, deps: DeployDeps, receiptFile: string | null = null): Promise<DeployResult> {

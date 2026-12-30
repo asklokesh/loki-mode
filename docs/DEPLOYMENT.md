@@ -1321,6 +1321,54 @@ review, retry the same revision or request an authorized rollback. Confirm the e
 is serving traffic and verify the customer outcome before accepting that rollback. Acceptance
 can reverse the migration. Check recent writes and backups first.
 
+**Signed Kubernetes images.** To require a digest pin in every environment, including preview,
+set `kubernetes.image_signer` on a Kubernetes target to the trusted builder's raw Ed25519
+public key (64 lowercase hex digits, nonzero). Use an image such as
+`registry.example.com:5000/team/web:{commit}` with a lowercase registry and repository path.
+Keep environment placeholders in the deployment address. Targets without a signer retain
+their existing image templates.
+
+For an existing service, enroll a new target and separate Deployment. Review the new target,
+obtain fresh approvals and establish a verified preview and staging baseline before switching
+traffic. Keep the old Deployment available during the transition. Changing the target setup
+invalidates prior approvals and image statements. A tag-only history cannot establish a signed
+rollback digest.
+
+In trusted CI, build and push from the exact Git revision. Use Buildx `--metadata-file metadata.json`
+with provenance enabled. Loki requires a regular JSON object file up to 4 MiB with unique
+fields and these values:
+
+- `image.name` is the single exact configured image tag with the full commit substituted.
+- `containerimage.digest` and `containerimage.descriptor.digest` match exactly, with
+  `sha256:` followed by 64 lowercase hex digits.
+- `buildx.build.provenance.invocation.configSource.uri` identifies the checkout's network
+  origin. Its sibling `digest.sha1` or `digest.sha256` holds the full Git commit for that
+  repository's hash format. Local build contexts or other provenance layouts that omit
+  these fields fail signing.
+
+Protect the build job, metadata and receipt hash from untrusted code. Loki checks the metadata
+fields locally. The builder vouches for the source and pushed digest. Keep the builder private
+key in the signing job, separate from controller keys. Set `COMMIT` to the full Git ID and
+`RECEIPT_SHA256` to the exact VERIFIED build receipt hash.
+
+```bash
+LOKI_RECEIPT_SIGNING_KEY_FILE=/secure/builder.key loki deploy image sign metadata.json \
+  --target web --commit "$COMMIT" --sha256 "$RECEIPT_SHA256" > image.json
+```
+
+Transfer the signed statement to the controller. Run these commands in the matching checkout
+with the original VERIFIED receipt available locally and the usual deployment approvals.
+
+```bash
+loki deploy image import image.json --target web --commit "$COMMIT"
+loki deploy to preview --target web --commit "$COMMIT"
+```
+
+Import verifies the signature, origin, commit, tree, target configuration, tag and receipt.
+The local deployment records store the statement under `images/` by target setup hash and
+commit. Retain it with the receipt for promotion and rollback. A conflicting pin requires
+reconciliation. Kubernetes receives the full `repository:commit@sha256:digest` reference.
+
 **Kubernetes installation identity.** The deploy step needs to read, patch and watch the
 named Deployment. Loki conditionally updates its container image and the Pod template annotations
 `autonomi.dev/deployment-id` and `autonomi.dev/deployment-uid` together. Admission policies must

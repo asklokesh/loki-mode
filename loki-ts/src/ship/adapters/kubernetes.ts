@@ -12,8 +12,14 @@ function destination(r: DeployRequest) {
   const k = r.target.kubernetes;
   if (!k) return { problem: `target ${r.target.name} names no kubernetes block (namespace, deployment, image) in .loki/policies.json` };
   if (!k.image.includes("{commit}")) return { problem: `the image of target ${r.target.name} does not hold {commit}, so this build has no image of its own` };
+  const validDigest = (value: unknown) => value === undefined
+    ? k.image_signer === undefined
+    : typeof value === "string" && /^sha256:[a-f0-9]{64}$/.test(value);
+  if (!validDigest(r.image_digest) || (r.expectedDeployment && !validDigest(r.expectedDeployment.image_digest)))
+    return { problem: "A Kubernetes image digest must be sha256 followed by a colon and 64 lowercase hex digits." };
   const here = (s: string): string => s.replaceAll("{environment}", r.environment);
-  const image = (commit: string): string => here(k.image).replaceAll("{commit}", commit);
+  const image = (commit: string, pin?: string): string =>
+    here(k.image).replaceAll("{commit}", commit) + (pin ? "@" + pin : "");
   const deployment = here(k.deployment), namespace = here(k.namespace), container = k.container ? here(k.container) : deployment;
   const base = ["kubectl", ...(k.context ? ["--context", here(k.context)] : []), "-n", namespace];
   const run = (argv: string[], timeoutMs: number) => runStep([...base, ...argv], { cwd: r.repoDir, secrets: r.secrets, timeoutMs, env: r.env });
@@ -56,10 +62,10 @@ function deploymentFrom(d: Destination, got: StepRun) {
 }
 type Current = NonNullable<Awaited<ReturnType<typeof readDeployment>>["current"]>;
 
-function installed(c: Current, d: Destination, commit: string, id: string, template?: string): boolean {
+function installed(c: Current, d: Destination, commit: string, id: string, pin?: string, template?: string): boolean {
   // Older records have only the original two markers. New records keep the
   // admitted template across restarts, independently of replica count.
-  return hasText(commit) && hasText(id) && c.image === d.image(commit) && c.tags?.[ID] === id && c.tags[UID] === c.uid &&
+  return hasText(commit) && hasText(id) && c.image === d.image(commit, pin) && c.tags?.[ID] === id && c.tags[UID] === c.uid &&
     (template === undefined || template === digest(c.template));
 }
 
@@ -67,7 +73,7 @@ async function owns(r: DeployRequest): Promise<boolean> {
   const d = destination(r);
   if (d.problem !== undefined) return false;
   const { current } = await readDeployment(d);
-  return !!current?.healthy && installed(current, d, r.commit, r.id, r.template_sha256);
+  return !!current?.healthy && installed(current, d, r.commit, r.id, r.image_digest, r.template_sha256);
 }
 
 async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResult> {
@@ -82,7 +88,7 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
   // A missing local record does not grant ownership of an existing rollout.
   if (!expected && was.tags && (Object.hasOwn(was.tags, ID) || Object.hasOwn(was.tags, UID)))
     return no("This Deployment already has an installation marker. Reconcile its active record before deploying. Nothing was changed.");
-  if (expected && !installed(was, d, expected.commit, expected.deploy, expected.template_sha256)) return no("The Kubernetes installation changed. Reconcile it before trying again.");
+  if (expected && !installed(was, d, expected.commit, expected.deploy, expected.image_digest, expected.template_sha256)) return no("The Kubernetes installation changed. Reconcile it before trying again.");
 
   // Test and write on the API server in a single request. Never retry against a new resourceVersion without a fresh decision.
   const container = `/spec/template/spec/containers/${was.index}`, tags = "/spec/template/metadata/annotations";
@@ -92,7 +98,7 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
     test("/metadata/uid", was.uid), test("/metadata/resourceVersion", was.version),
     test(container + "/name", d.container), test(container + "/image", was.image),
     ...(expected ? [test(idPath, expected.deploy), test(uidPath, was.uid)] : []),
-    { op: "replace", path: container + "/image", value: d.image(r.commit) },
+    { op: "replace", path: container + "/image", value: d.image(r.commit, r.image_digest) },
     ...(was.tags ? [] : [{ op: "add", path: tags, value: {} }]),
     { op: "add", path: idPath, value: r.id }, { op: "add", path: uidPath, value: was.uid },
   ];
@@ -102,16 +108,19 @@ async function setImage(r: DeployRequest, rollback: boolean): Promise<DeployResu
   // Compare the API server's admitted template, including its defaults. A later
   // scale change is fine, a competing rollout that inherited our labels is not.
   const { current: admitted } = deploymentFrom(d, set);
-  if (!admitted || admitted.uid !== was.uid || !installed(admitted, d, r.commit, r.id))
+  if (!admitted || admitted.uid !== was.uid || !installed(admitted, d, r.commit, r.id, r.image_digest))
     return no("The update was sent but the server response did not confirm this installation. Check the active Deployment.", { unsure: true });
-  const template_sha256 = digest(admitted.template);
+  const evidence = {
+    template_sha256: digest(admitted.template),
+    ...(r.image_digest ? { image_digest: r.image_digest } : {}),
+  };
   const seen = await d.run(["rollout", "status", resource, `--timeout=${d.seconds}s`], (d.seconds + 30) * 1000);
-  if (seen.code !== 0) return no("The update was sent but kubectl did not confirm the rollout.", { exit: seen.code, unsure: true, template_sha256 });
+  if (seen.code !== 0) return no("The update was sent but kubectl did not confirm the rollout.", { exit: seen.code, unsure: true, ...evidence });
   const { current } = await readDeployment(d);
-  if (!current?.healthy || current.uid !== was.uid || !installed(current, d, r.commit, r.id) ||
+  if (!current?.healthy || current.uid !== was.uid || !installed(current, d, r.commit, r.id, r.image_digest) ||
       current.generation < admitted.generation || !isDeepStrictEqual(current.template, admitted.template))
-    return no("The active Deployment does not confirm this rollout. Check the installation and replica health.", { unsure: true, template_sha256 });
-  return { ok: true, ref: r.id, template_sha256, url: r.target.url?.[r.environment] ?? null, note: `${rollback ? "went back to" : "rolled out"} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${d.deployment} rolled out in ${d.namespace}`, exit: 0 };
+    return no("The active Deployment does not confirm this rollout. Check the installation and replica health.", { unsure: true, ...evidence });
+  return { ok: true, ref: r.id, ...evidence, url: r.target.url?.[r.environment] ?? null, note: `${rollback ? "went back to" : "rolled out"} ${r.commit.slice(0, 12)} in ${r.environment}: deployment ${d.deployment} rolled out in ${d.namespace}`, exit: 0 };
 }
 
 /** Read only. A new installation ID rolls the Pod template even if the image is unchanged. */
@@ -120,8 +129,8 @@ async function planImage(r: DeployRequest): Promise<DeployPlan> {
   if (d.problem !== undefined) return { ok: false, changes: [], note: d.problem };
   const { current, code } = await readDeployment(d);
   if (code === 127) return { ok: false, changes: [], note: "kubectl did not start, so nothing is known about the cluster and a deploy would not work either" };
-  const where = `deployment ${d.deployment} in ${d.namespace}`, image = d.image(r.commit);
-  if (current && installed(current, d, r.commit, r.id, r.template_sha256)) return { ok: true, changes: [], note: `${where} already has this installation of ${image}` };
+  const where = `deployment ${d.deployment} in ${d.namespace}`, image = d.image(r.commit, r.image_digest);
+  if (current && installed(current, d, r.commit, r.id, r.image_digest, r.template_sha256)) return { ok: true, changes: [], note: `${where} already has this installation of ${image}` };
   const change = current?.image === image ? `roll out ${where} with a new deployment ID for ${image}` :
     `set the image of ${where} to ${image}${current ? ` (it runs ${current.image} now)` : ""} and record the deployment ID`;
   return { ok: true, changes: [change], note: current ? "read from the cluster; nothing was changed" : "the image there now could not be read; nothing was changed" };

@@ -17,7 +17,7 @@ import { deliveryReview, ended, needsCancellation, owesAnEnd, readRecords, step,
 import { checkBuildJourneys, checkJourneys, confirmJourney, journeysState, NOT_PROPOSING, proposeJourneys, removeJourney } from "./journeys.ts";
 import { CATEGORIES, changeOf, commitOf } from "./change.ts";
 import { createDatabase, rebindDatabase } from "./database.ts";
-import { phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
+import { imageEvidence, providerMatches, phaseRefusal, acceptHeld, actAt, atSetup, baseOf, databaseStatus, linesFor, moveTo, placeOf, prepare, targetMonitor, REHEARSAL_CHANGED, rehearsalMatches, rollBack, UNPROVEN, verifiedReceipt, yesTo, type MoveResult, type Place, type WorkerReceipt } from "./environments.ts";
 import { HOLD_CLASSES, holdsOf, holdStates, HOLD_NOTICE, waitingFor, approversOf, type HoldClass } from "./holds.ts";
 import { appendShip, ENVIRONMENTS, isEnvironment, newShipId, personOf, sessionProblem, settled, standings, type Environment } from "./ledger.ts";
 import { allowAlone, aloneState, branchRule, deliverLine, deliverOff, deliverOn, decideRehearsal, rehearsalControl, EARN_BAR, mergeAnswer, statusArgs, takeBackAlone } from "./merge_policy.ts";
@@ -39,6 +39,8 @@ const HELP = `loki deploy: moving a proven build to production
                                                           says where it was said (for example slack:U123) and needs --by to be a named approver
   loki deploy yes --target T --environment preview --preview-writes --sha256 DIGEST --by NAME
                                                           Trust the exact local fixture and checks reviewed in the target configuration
+  loki deploy image sign METADATA --target T --commit FULL_SHA --sha256 RECEIPT_HASH    Sign Git-backed BuildKit metadata on the trusted builder
+  loki deploy image import FILE --target T --commit FULL_SHA    Verify and pin a builder statement before preview
   loki deploy expectations FILE [--json]                  Compute the operation digest and, for version 2, the expected outcome digest
   loki deploy program <id> --plan --target T --environment E [--sha256 DIGEST] [--json]     Review signed order, owners and local holds offline.
                                                           Exit 0 means local checks passed only. Nothing moves or acquires authorization.
@@ -223,11 +225,14 @@ async function planCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numbe
       const provider = DEPLOY_ADAPTERS[t.provider]!;
       if (!provider.plan) { no("this target cannot say what would change", { unsupported: true }); continue; }
       try {
+        const pinned = t.kubernetes?.image_signer ? await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false }) : null;
+        if (pinned && !pinned.image_digest) { no(pinned.refused.join(" ")); continue; }
         const place = { recordDir: p.recordDir, target: t.name, environment: e };
         const secrets = t.secrets_from || existsSync(storeFile(place, env)) ? stepSecrets(place, t, "deploy", env, p.now()) : {};
-        const got = await provider.plan({ id: "plan", repoDir: p.repoDir, recordDir: p.recordDir, target: t, environment: e, commit: c, secrets, env });
-        const now = standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === e), there = now?.commit === c && now.state === "live" && now.healthy && atSetup(p.lines, t, now) && rehearsalMatches(p, row, now);
-        const gate = there && !phaseRefusal(p, t, row, c) ? null : await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false });
+        const got = await provider.plan({ id: "plan", image_digest: pinned?.image_digest, repoDir: p.repoDir, recordDir: p.recordDir, target: t, environment: e, commit: c, secrets, env });
+        const now = standings(linesFor(p.lines, t)).find((s) => s.target === t.name && s.environment === e), there = now?.commit === c && now.state === "live" && now.healthy && atSetup(p.lines, t, now) && rehearsalMatches(p, row, now) &&
+          (!pinned || (now.image_digest === pinned.image_digest && await providerMatches(p, t, e, c, now.provider_id ?? now.deploy, now)));
+        const gate = pinned ?? (there && !phaseRefusal(p, t, row, c) ? null : await prepare(p, { target: t.name, environment: e, commit: c }, { judge: false }));
         const lost = gate?.refused.includes(REHEARSAL_CHANGED);
         rows.push({ ...row, ok: got.ok, changes: lost ? [] : got.changes, note: lost ? REHEARSAL_CHANGED : got.note, ...(got.unsupported ? { unsupported: true as const } : {}), ...(got.unlisted ? { unlisted: true as const } : {}), blocked: gate?.refused ?? [], next: gate?.next ?? null, ...(there ? { there: true as const } : {}) });
       } catch (x) {
@@ -589,9 +594,27 @@ async function watchCmd(p: Place, a: Args, env: NodeJS.ProcessEnv): Promise<numb
 
 const MONITOR_FLAGS = ["--monitor", "--samples", "--interval", "--auto-rollback"];
 const FLAGS = [...MONITOR_FLAGS, "--plan", "--target", "--environment", "--commit", "--by", "--reason", "--name", "--step", "--expires", "--base", "--note", "--link", "--via", "--dir", "--sha256", "--require-workspace-digest", "--preview-writes", "--classification", "--id"];
-export const DEPLOY_WORDS = ["expectations", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
+export const DEPLOY_WORDS = ["image", "expectations", "environments", "plan", "to", "yes", "holds", "approve", "accept", "secrets", "database", "rollback", "incident", "history", "program", "watch"] as const;
 
 export async function runDeployCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  if (argv[0] === "image") {
+    if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
+    const sign = argv[1] === "sign", file = argv[2];
+    const flags = ["--dir", "--target", "--commit", ...(sign ? ["--sha256"] : [])];
+    const opts = argv.slice(3), args = argsOf(opts, flags);
+    if ((!sign && argv[1] !== "import") || !file || file.startsWith("-") || args.bad || args.words.length ||
+        opts.includes("--") || opts.some(x => x.startsWith("-") && !flags.includes(x.split("=")[0]!)) ||
+        flags.some(k => args.all(k).length > 1 || (k !== "--dir" && !args.get(k))) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(args.get("--commit") ?? ""))
+      return usage("use image sign METADATA --target T --commit FULL_SHA --sha256 RECEIPT_HASH or image import FILE --target T --commit FULL_SHA");
+    try {
+      byPerson(env);
+      const p = placeOf(args.get("--dir") ?? process.cwd(), env);
+      const target = p.policy.targets.find(t => t.name === args.get("--target"));
+      if (!target?.kubernetes?.image_signer) return usage("choose a Kubernetes target with image_signer configured");
+      out(JSON.stringify(await imageEvidence(p, target, args.get("--commit")!, file, sign ? args.get("--sha256")! : undefined)));
+      return 0;
+    } catch (e) { err("loki deploy image: " + (e as Error).message); return 1; }
+  }
   if (argv[0] === "expectations") {
     if (argv.length === 2 && ["-h", "--help"].includes(argv[1]!)) { out(HELP); return 0; }
     if (!argv[1] || argv[1].startsWith("-") || !(argv.length === 2 || (argv.length === 3 && argv[2] === "--json")))

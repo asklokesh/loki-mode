@@ -225,6 +225,30 @@ if (verb === "get" && item === "deployment" && rest.join(" ") === "web -o json")
         await provider.owns({ ...back, template_sha256: result.template_sha256 }), "a late rollout matches the admitted rollback fingerprint");
     }
   }
+  const signed = { ...req, target: { ...k, kubernetes: { ...k.kubernetes, image_signer: "builder" } } };
+  const firstPin = "sha256:" + "a".repeat(64), secondPin = "sha256:" + "b".repeat(64);
+  const firstSigned = { ...signed, image_digest: firstPin };
+  save(workload());
+  const before = calls().length;
+  for (const image_digest of [undefined, firstPin.toUpperCase(), firstPin + "\n", firstPin.slice(1)]) {
+    yes(!(await provider.deploy({ ...signed, image_digest })).ok, "a signed target requires an exact digest");
+  }
+  yes(calls().length === before, "invalid digests stop before kubectl");
+  const installed = await provider.deploy(firstSigned);
+  yes(installed.ok && installed.image_digest === firstPin && installed.template_sha256 &&
+    current().spec.template.spec.containers[1].image === image(req.commit) + "@" + firstPin, "the admitted image and evidence carry the digest");
+  yes(await provider.owns(firstSigned) && !(await provider.owns({ ...firstSigned, image_digest: secondPin })), "ownership checks the exact digest");
+  const previous = { ...expectedDeployment, image_digest: firstPin, template_sha256: installed.template_sha256 };
+  const rollback = { ...back, target: signed.target, image_digest: secondPin, expectedDeployment: previous };
+  const beforeRollback = calls().length;
+  yes(!(await provider.rollback({ ...rollback, image_digest: undefined })).ok, "rollback needs the destination digest");
+  yes(!(await provider.rollback({ ...rollback, expectedDeployment: { ...previous, image_digest: secondPin } })).ok, "rollback checks the active digest");
+  yes(calls().slice(beforeRollback).every(a => a[2] === "get"), "a failed digest check never writes");
+  const rolledBack = await provider.rollback(rollback);
+  yes(rolledBack.ok && rolledBack.image_digest === secondPin && await provider.owns(rollback), "rollback restores the requested digest");
+  save(workload(), "mismatch");
+  const mismatch = await provider.deploy(firstSigned);
+  yes(!mismatch.ok && mismatch.unsure, "an admission response with a different image cannot confirm deployment");
   save(live, "unreadable");
   yes(!(await provider.deploy(req)).ok && !(await provider.owns(req)) && !(await provider.plan(req)).note.includes("private-server-message"), "unreadable workloads never confirm an installation or print server output");
   yes(!readFileSync(log, "utf8").includes("private-annotation"), "unrelated annotation values stay off the command line");

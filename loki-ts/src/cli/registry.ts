@@ -400,6 +400,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("ship", "REMOVED", "bash", "Ship the verified result", "Delivery", { migrate: "Use: loki deploy" }),
   cmd("deploy", "KEEP", "bun", "Deploy the built product, or put it at a live preview link", "Delivery", { subcommands: [
     sub("environments", "What is in preview, staging and production of each target", { flags: [json] }),
+    sub("image", "Sign or import the image digest of a verified Kubernetes build", { positionals: [{ name: "operation", type: "enum", values: ["sign", "import"] }, { name: "file", type: "path" }], flags: [str("--target", "<name>", "Kubernetes target with a pinned builder key"), str("--commit", "<sha>", "Full Git revision"), str("--sha256", "<digest>", "Receipt hash for signing"), str("--dir", "<path>", "Repository directory")] }),
     sub("expectations", "Calculate the operation and outcome digests for a private intake file", { positionals: [{ name: "file", type: "path" }], flags: [json] }),
     sub("to", "Move a build to preview, staging or production", { positionals: [{ name: "environment", type: "enum", values: ["preview", "staging", "production"] }], flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--commit", "<commit>", "The build (default HEAD)")] }),
     sub("yes", "Say yes to a target, by a named person", { flags: [str("--via", "<text>", "Who said it where, for example slack:U123; then --by must be a named approver in production.approvers")] }),
