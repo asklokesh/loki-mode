@@ -25,7 +25,7 @@ Hidden and legacy-only commands are omitted; see `docs/CLI-INVENTORY.md` for the
 | `loki deploy` | Deploy the built product, or put it at a live preview link |
 | `loki deploy environments` | What is in preview, staging and production of each target |
 | `loki deploy image` | Sign or import the image digest of a verified Kubernetes build |
-| `loki deploy payments` | Compare signed payment reports for two hosted targets |
+| `loki deploy payments` | [Compare signed payment reports against the approved intake with --expected-outcomes-sha256](DEPLOYMENT.md#reconcile-a-payment-batch) |
 | `loki deploy expectations` | Calculate the operation and outcome digests for a private intake file |
 | `loki deploy to` | Move a build to preview, staging or production |
 | `loki deploy yes` | Say yes to a target, by a named person |

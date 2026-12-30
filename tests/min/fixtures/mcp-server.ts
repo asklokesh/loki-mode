@@ -283,6 +283,7 @@ await leg("verify-pr tasks pin both revisions, isolate progress and results, can
   const sentinel = "raw-worker-output-for-this-test";
   const same = { head: pins.head, target: pins.base, state: "same" };
   const evidence = { pr: { repo: "owner/repo", number: 123 }, head: pins.head, base: pins.base, merge: same,
+    requested: { head: pins.head, base: pins.base },
     verdict: "TESTED", blocked: false, criteria: 1, source: "pr-tests", checks: [sentinel], notes: [sentinel], reasons: [sentinel], issues: [] };
   const answer = (data: Rec, code: number) => {
     writeFileSync(join(dir, "answer"), JSON.stringify(data));
@@ -373,6 +374,9 @@ exit "$(cat "$d/code")"
       ["different number", { pr: { repo: "owner/repo", number: 124 } }, 5],
       ["wrong head", { head: pins.base }, 5], ["wrong base", { base: pins.head }, 5],
       ["wrong merge target", { merge: { ...same, target: pins.head } }, 5],
+      ["ordinary unpinned output", { requested: undefined }, 5],
+      ["wrong worker request", { requested: { head: pins.base, base: pins.head } }, 5],
+      ["unexpected request fields", { requested: { ...evidence.requested, extra: true } }, 5],
       ["unknown version", { decision: { ...body.decision, version: 9 } }, 5],
       ["wrong evidence reference", { decision: { ...body.decision, evidence_ref: sentinel } }, 5],
       ["voided", { voided: "target moved" }, 5], ["wrong exit", {}, 0], ["unproven label", { verdict: "VERIFIED" }, 0],

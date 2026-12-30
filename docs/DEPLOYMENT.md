@@ -743,6 +743,10 @@ In **New work** on the shared Hub, select **Assign a measurable goal to a local 
 
 On the shared Hub, use **Work → My goal requests** to return to the original request under the same sign-in and organization. Open the exact item and request reference from the list, or reopen its **Original goal request** link. Use **Refresh requests** for a new scoped read. You need current access to the original project and repository. The record separates worker completion or owner settlement from the last retained signed observation. An observation includes its preview or staging environment, measurement time, expiry and evidence reference. An expired observation is history. Earlier misses and an owner's repair reference do not establish recovery. Ask the machine owner to reopen the original rehearsal for current evidence.
 
+When the original request includes a signed observation and its retained timeline, **Open request evidence in Learning** opens a read-only view of that exact record. Refresh rechecks current access and the original evidence. If the evidence changed, return to the original request to open its latest retained record. A dated local observation can guide a regression example or a new measurement with the machine owner.
+
+The machine owner can open Learning from the original goal and choose **Keep local regression example** when the current signed rehearsal confirms restoration after a recorded miss and repair. Review the confirmation before keeping it. The Hub retains one example for that move and shows the reference and exact signed evidence on a scoped readback. Use these references to design a future regression test. Keeping an example records consent and leaves test creation, policy and rollout under their existing controls.
+
 On the Hub computer, load a current service token with the worker role and `queue:work` for that organisation into `LOKI_CONTROL_TOKEN` through the existing secret setup. The lease binds the enrolled worker's registered identity and repository scope. Run the CLI against the primary address:
 
 ```bash
@@ -2075,8 +2079,12 @@ catalog. Use the exact unquoted names in the approved target. Loki reads the old
 column on populated rows and compares its values after reversal on the copy.
 It rechecks the target, queue generation, inventory and database under the SQLite
 write lock before the drop. The resulting data and catalog must match the copy
-before the transaction can commit. A rollback holds if the data changed after retirement.
-After reversal Loki reads the old column again.
+before the transaction can commit. New local retirements prevent updates,
+inserts and deletions in the sealed partition inventory until reversal.
+Explicitly compatible jobs can still progress. A rollback holds if the data
+or catalog changed after retirement. Older signed retirements can still reverse
+against their original catalog and fence. After reversal Loki reads the old
+column again.
 
 This exercises the previous SQL projection only. It does not run the earlier
 application or check external workers. Keep old producers stopped. Loki cannot

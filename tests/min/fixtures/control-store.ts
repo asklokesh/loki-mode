@@ -15,6 +15,7 @@ const CP = join(ROOT, "packages/control-plane/src");
 const { openDb, openReadOnly, storeLabel } = await import(join(CP, "db/migrate.ts"));
 const { PgDatabase, toPg, copyStore } = await import(join(CP, "db/pg.ts"));
 const { createApp } = await import(join(CP, "server/app.ts"));
+const { goalPlanCandidate } = await import(join(CP, "server/routes/queue.ts"));
 const { refusedRuns } = await import(join(CP, "server/routes/work.ts"));
 const { damagedRuns } = await import(join(CP, "db/unreadable.ts"));
 
@@ -72,6 +73,18 @@ await leg("SQLite's SQL means the same on Postgres: order of nulls, letter case,
   both("select created_at from ask_threads where id = 'a'"); both("select id, json_extract(detail, '$.change_id') c, json_extract(detail, '$.none') d from audit where action = 'x'");
   for (const h of [pg, lite]) h.query("insert into audit (ts, action, actor, detail) values ('1', 'deep', 'y', '{\"resume\":{\"run_id\":\"r1\"}}')").run();
   both("select json_extract(detail, '$.resume.run_id') r from audit where action = 'deep'"); both("select json_extract(detail, '$.resume.run_id') r from audit where action = 'x'"); // a value inside another: routes/queue.ts itemOfRun
+  const digest = "a".repeat(64);
+  const approval = (pin: string) => JSON.stringify({ item: "other", decision: { request_ref: "other", assignment_sha256: pin }, receipt_sha256: digest });
+  for (const h of [pg, lite]) for (const detail of [approval(digest), approval(digest.toUpperCase()), "{"]) {
+    h.query("insert into actions (ts, actor, kind, target, result, detail) values ('1','owner','goal.plan','program-one','ok',?)").run(detail);
+  }
+  eq(both(`select json_extract(case when json_valid(detail) then detail end, '$.receipt_sha256') receipt
+    from actions where ${goalPlanCandidate} order by id`, "program-one", "wanted-item", "wanted-request", digest),
+    [{ receipt: digest }, { receipt: null }], "exact assignment pins match on both stores and damaged decisions stay visible for refusal");
+  for (const path of ["$.1receipt", "$.decision.2pin", "$.decision..pin", "$.decision[0]", "$.decision.*"]) {
+    const unsupported = `select json_extract(detail, '${path}') from actions`;
+    eq(toPg(unsupported), unsupported, "no translation of unsupported paths");
+  }
   both("select ifnull(model, 'none') m, instr(ifnull(title, ''), 'e') at from ask_threads order by id"); both("select id from audit where json_valid(detail) and action = ?", "deep");
   for (const h of [pg, lite]) h.query("update audit set detail = json_set(detail, '$.via', ?) where action = 'deep'").run("was:take:1");
   both("select json_extract(detail, '$.via') v, json_extract(detail, '$.resume.run_id') r from audit where action = 'deep'");

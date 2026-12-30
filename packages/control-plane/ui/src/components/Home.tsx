@@ -1,7 +1,7 @@
 // Overview uses the same needs queue and work indexes as the detail pages. Counts never come from a page of rows.
 // HomeView is pure in its props; Home asks for each list itself and shows the rows this browser saw last, marked with their age, until the answer is in.
 import { useEffect, useRef, useState } from "react";
-import { getMe, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type WorkIndexResponse, type WorkItem } from "../api";
+import { authToken, base, getMe, getQuestionState, HttpError, type Need, type PieceState, type QuestionState, type WorkIndexResponse, type WorkItem } from "../api";
 import { getBacklog } from "../lib/backlog";
 import { inFolder, useKept, useNeeds, useWorkIndex } from "../lib/data";
 import { hubGet, missingFrom, type DoctorCheck, type FirstWork, type Missing } from "../lib/pages";
@@ -18,7 +18,6 @@ import { LabelWord } from "./LabelWord";
 import { Mark } from "./Mark";
 import { AsOf, Bar, Count, proofSay, STATE_WORD, Quiet, StillReading, Time } from "./Status";
 import { ListRow, ListRows } from "./Table";
-import { ownerName } from "./VerifySetup";
 
 /** The examples. One about a repository is offered only when there is one, and chooses it: with none chosen, words start a new app. */
 const TRY: readonly { text: string; inRepo: boolean }[] = [
@@ -143,13 +142,33 @@ export interface HomeViewProps {
   missing?: Missing | null; checkFailed?: boolean; onCheck?: () => void; /** the first piece of work the backlog proposes */ first?: FirstWork | null;
 }
 
-export function HomeView({ index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first = null }: HomeViewProps) {
+const firstRepoName = /^(?:(?:[a-z0-9][a-z0-9.-]*(?::[1-9][0-9]{0,4})?)\/)?[a-z0-9][a-z0-9_.-]*\/[a-z0-9_][a-z0-9_.-]*$/i;
+const firstRepoSlug = (name: string) => name.split("/").slice(-2).join("/");
+function matchesFirst(work: FirstWork, slug: string | undefined): boolean {
+  if (!slug || typeof work.start?.repo !== "string" || work.start.repo.toLowerCase() !== slug.toLowerCase() ||
+      typeof work.title !== "string" || typeof work.why !== "string" || typeof work.ref !== "string") return false;
+  if (work.kind === "hole") return true;
+  const [repo, issue, extra] = work.ref.split("#");
+  return work.kind === "issue" && extra === undefined && repo?.toLowerCase() === slug.toLowerCase() &&
+    /^[1-9]\d{0,15}$/.test(issue ?? "");
+}
+
+export function HomeView({ index, needs, running, done, total, canStart, repos, repo = null, onStarted, onMore, missing = null, checkFailed = false, onCheck, first }: HomeViewProps) {
   const [fill, setFill] = useState<{ text: string; repo?: string } | null>(null), [fix, setFix] = useState(false);
+  const token = authToken(), hub = base();
+  const [choice, setChoice] = useState<{ repo: string; token: string | null; hub: string }>();
+  const [proposalRead, setProposalRead] = useState<{ repo: string; token: string | null; hub: string; address: string;
+    turn: number; work: FirstWork | "unavailable" | null }>();
+  const [proposalTurn, setProposalTurn] = useState(0);
   const composerHeading = useRef<HTMLHeadingElement>(null);
   const a = needs.a;
-  const fresh = canStart && total === 0 && !!a && !needs.stale && !needs.error && !running.error && !done.error && !(a.count ?? a.total) && !(a.queue ?? a.items).length && !a.odd?.length && !a.changes?.length;
+  const noWork = total === 0 && !running.error && running.asOf === null;
+  const empty = noWork && !!a && !needs.stale && !needs.error && !done.error && done.asOf === null && !!done.rows &&
+    !(a.count ?? a.total) && !(a.queue ?? a.items).length && !a.odd?.length && !a.changes?.length;
+  const fresh = canStart && empty;
   const again = onCheck ? <Button small kind="plain" onClick={onCheck}>Try again</Button> : null;
   const query = useRoute().query ?? {}, metrics = query.layout === "metrics";
+  const address = globalThis.location?.hash ?? "";
   const flow = query.open || query.run || query.kind || query.person || query.repo ? "needs" : query.flow ?? "recent";
   const tab = (id: string, label: string, count?: number) => ({
     id, label, count, href: withQuery(href.home(), { layout: query.layout, flow: id === "recent" ? null : id }),
@@ -159,7 +178,36 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
   const tabs = [tab("recent", "Recent"), tab("running", "In progress", counts?.running), tab("needs", "Needs you", owed), tab("merged", "Merged", counts?.merged)];
   const recent = flow === "recent" || !tabs.some((t) => t.id === flow);
   const composer = query.compose === "1" || (fresh && !missing);
-  const firstRepo = ownerName(repo ?? repos[0] ?? "");
+  const offeredRepos = [...new Set(repos.filter(name => firstRepoName.test(name)))];
+  const chosen = choice?.token === token && choice.hub === hub ? choice.repo : undefined;
+  const selected = repo ?? (chosen ?? (offeredRepos.length === 1 ? offeredRepos[0] : undefined));
+  const firstRepo = selected && offeredRepos.includes(selected) ? selected : undefined;
+  const slug = firstRepo ? firstRepoSlug(firstRepo) : undefined;
+  // The backlog projection is keyed by slug. A host-qualified Checks link
+  // can still be opened when an offer cannot be safely attached to that slug.
+  const offerRepo = firstRepo && slug && (firstRepo === slug || firstRepo === `github.com/${slug}`) &&
+    offeredRepos.filter(name => firstRepoSlug(name).toLowerCase() === slug.toLowerCase()).length === 1 ? firstRepo : undefined;
+  const readOffer = fresh && recent && !missing && !checkFailed && first === undefined ? offerRepo : undefined;
+  useEffect(() => {
+    if (!readOffer || !slug) return;
+    let live = true;
+    const scope = { repo: readOffer, token, hub, address, turn: proposalTurn };
+    const put = (work: FirstWork | "unavailable" | null) => {
+      if (live && token === authToken() && hub === base() && address === location.hash) setProposalRead({ ...scope, work });
+    };
+    getBacklog(readOffer).then(answer => {
+      const work = answer.first?.first ?? null;
+      put(typeof answer.repo !== "string" || answer.repo.toLowerCase() !== slug.toLowerCase() ||
+        (work && !matchesFirst(work, slug)) ? "unavailable" : work);
+    }).catch(() => put("unavailable"));
+    return () => { live = false; };
+  }, [readOffer, slug, token, hub, address, proposalTurn]);
+  const previous = proposalRead && proposalRead.repo === readOffer && proposalRead.token === token &&
+    proposalRead.hub === hub && proposalRead.address === address ? proposalRead : undefined;
+  const proposal = previous?.turn === proposalTurn ? previous.work : undefined;
+  const suggestion = first === undefined ? proposal : first;
+  const useFirst = offerRepo && !missing && !checkFailed && suggestion && suggestion !== "unavailable" &&
+    matchesFirst(suggestion, slug) ? suggestion : undefined;
   const toggle = () => setQuery({ ...query, compose: composer ? null : "1" });
   return (
     <div className="lk-scroll" tabIndex={0} aria-label="Home">
@@ -182,25 +230,49 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
             ) : null}
           </>
         ) : checkFailed ? <Quiet action={again}>Could not check that Loki can run.</Quiet> : null}
-        {fresh && !missing ? (
+        {noWork && recent ? <section data-focus="" aria-labelledby="home-first-check">
+          <div className="lk-notes lk-long">
+            <h2 id="home-first-check">Find your first verification result</h2>
+            <p>Open a repository’s Checks to review evidence for the exact pull request revision or see what is needed to run a check. Opening Checks is read-only.</p>
+            {!repo && offeredRepos.length > 1 ? <label className="lk-field">Repository for the first check
+              <select className="lk-in" value={firstRepo ?? ""} onChange={e => {
+                setChoice({ repo: e.target.value, token, hub });
+                setProposalTurn(n => n + 1);
+              }}>
+                <option value="">Choose a repository</option>
+                {offeredRepos.map(name => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label> : null}
+          </div>
+          <footer className="lk-line">
+            {firstRepo ? <Button kind="main" href={href.repo(firstRepo, "checks")}>Open repository checks</Button> :
+              offeredRepos.length > 1 && !repo ? null : <Button kind="main" href={href.hub("repos")}>Browse repositories</Button>}
+            {firstRepo ? <span className="lk-long">{firstRepo}</span> : null}
+          </footer>
+        </section> : null}
+        {fresh && recent && !missing ? (
           <section data-focus="" aria-labelledby="home-first-work">
             <div className="lk-notes lk-long">
-              <h2 id="home-first-work">{first ? first.title : "Find your first task"}</h2>
-              {first ? <p className="lk-text lk-f2">{first.start.repo}. {first.why}</p> : null}
+              <h2 id="home-first-work">{useFirst ? useFirst.title : "Find your first task"}</h2>
+              {useFirst ? <p className="lk-text lk-f2">{firstRepo}. {useFirst.why}</p> : null}
+              {readOffer && proposal === undefined ? <p role="status">Reading the repository’s suggested task.</p> :
+                readOffer && proposal === "unavailable" ? <p role="status">A task suggestion could not be confirmed. You can still review the repository.</p> : null}
             </div>
             <footer className="lk-line">
-              {first?.kind === "issue" ? (
+              {useFirst?.kind === "issue" && firstRepo ? (
                 <Button kind="main" onClick={() => {
-                  setFill({ text: first.start.issue ?? first.ref, repo: first.start.repo });
+                  setFill({ text: useFirst.ref, repo: firstRepo });
                   composerHeading.current?.focus();
-                }}>Prepare {first.ref}</Button>
-              ) : first?.kind === "hole" ? (
-                <Button kind="main" href={href.repo(first.start.repo, "holes")}>Review proposed fixes</Button>
+                }}>Prepare {useFirst.ref}</Button>
+              ) : useFirst?.kind === "hole" && firstRepo ? (
+                <Button kind="main" href={href.repo(firstRepo, "holes")}>Review proposed fixes</Button>
               ) : firstRepo ? (
                 <Button kind="main" href={href.repo(firstRepo, "issues")}>Review issues in {firstRepo}</Button>
               ) : (
                 <Button kind="main" href={href.hub("repos")}>Browse repositories</Button>
               )}
+              {readOffer && previous?.work === "unavailable" ?
+                <Button small busy={proposal === undefined} onClick={() => setProposalTurn(n => n + 1)}>Retry task suggestion</Button> : null}
             </footer>
           </section>
         ) : null}
@@ -213,7 +285,7 @@ export function HomeView({ index, needs, running, done, total, canStart, repos, 
         {fresh && !missing ? (
           <div className="lk-try">
             <p>Try one:</p>
-            {TRY.filter((t) => !t.inRepo || repos.length > 0).map((t) => <button key={t.text} type="button" onClick={() => { setFill({ text: t.text, repo: t.inRepo ? repos[0]! : "" }); composerHeading.current?.focus(); }}>{t.text}</button>)}
+            {TRY.filter((t) => !t.inRepo || !!firstRepo).map((t) => <button key={t.text} type="button" onClick={() => { setFill({ text: t.text, repo: t.inRepo ? firstRepo : "" }); composerHeading.current?.focus(); }}>{t.text}</button>)}
           </div>
         ) : null}
         {fresh && !query.repo && !query.person ? <StoreSample repos={repos} /> : null}
@@ -271,19 +343,12 @@ export function Home({ tick, repos, folders, canStart, me, onStarted, onMore }: 
       .catch((e: unknown) => { if (live) setCheckFailed(!(e instanceof HttpError && e.status === 403)); });
     return () => { live = false; };
   }, [canStart, again]);
-  const total = run.data?.states.all ?? null, firstRepo = canStart && total === 0 ? ownerName(repo ?? repos[0] ?? "") : null;
-  const [first, setFirst] = useState<{ repo: string; work: FirstWork | null } | null>(null);
-  useEffect(() => {
-    if (!firstRepo) return;
-    let live = true;
-    getBacklog(firstRepo).then((r) => { if (live) setFirst({ repo: firstRepo, work: r.first?.first ?? null }); }).catch(() => { /* no proposal without an answer */ });
-    return () => { live = false; };
-  }, [firstRepo]);
+  const total = run.data?.states.all ?? null;
   const named = (rows: WorkItem[] | null): WorkItem[] | null => rows && rows.map((w) => inFolder(w, w.latest.source_id, folders));
   return <HomeView index={run.data}
     needs={{ a: needs.shown, error: n.error, loading: n.loading, onRetry: n.retry, onDone: n.retry, onMore: n.more, told, me: me ?? name, stale: needs.asOf !== null, top: <AsOf at={needs.asOf} /> }}
     running={{ rows: run.denied ? null : named(keptRun.shown), asOf: run.denied ? null : keptRun.asOf, error: run.error, onRetry: run.retry }}
     done={{ rows: fin.denied ? null : named(keptFin.shown), asOf: fin.denied ? null : keptFin.asOf, error: fin.error, onRetry: fin.retry }}
-    total={total} canStart={canStart} repos={repos} repo={repo} onStarted={onStarted} onMore={onMore} first={first?.repo === firstRepo ? first.work : null}
+    total={total} canStart={canStart} repos={repos} repo={repo} onStarted={onStarted} onMore={onMore}
     missing={missing} checkFailed={checkFailed} onCheck={() => setAgain((k) => k + 1)} />;
 }

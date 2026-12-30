@@ -91,7 +91,8 @@ function RowsDialog({ address, onClose }: { address: string; onClose: () => void
           <h2>{shown.title}</h2>
           <p className="lk-f2 lk-sm">{costText(shown)}. {shown.at ? `${whenText(shown.at)} UTC.` : "Time unavailable."}</p>
           {shown.kind === "deploy" && ["accepted", "live"].includes(shown.result) ?
-            <p>Deployment accepted. Check the deployment record for current incident and recovery evidence.</p> : null}
+            <p>Deployment acceptance was recorded. {deployment ? "Open the exact history to review incident and recovery evidence." :
+              "An exact deployment history link is unavailable for this row."}</p> : null}
           {deployment ? <p><Button href={deployment} onClick={onClose}>Open exact deployment history</Button></p> : null}
           {shown.source_id && shown.run_id ? <><p><Button href={`#run/${encodeURIComponent(shown.source_id)}/${encodeURIComponent(shown.run_id)}`} onClick={onClose}>Open the run page</Button></p><TraceTimeline source={shown.source_id} run={shown.run_id} /></> : null}
           {shown.piece_id?.startsWith("goal:") ? <p><Button kind="plain" href={`#goal/${encodeURIComponent(shown.piece_id.split(":")[1]!)}`} onClick={onClose}>Open the goal</Button></p> : null}

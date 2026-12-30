@@ -1023,6 +1023,15 @@ def distributed(package_sha=stamped_sha, receipt_file=custodian, receipt_sha=cus
     return distribution_match(source, head, [archive, commit, package_sha,
         "--distribution-receipt", str(receipt_file), "--distribution-receipt-sha256", receipt_sha])
 assert distributed(), "matching stamped package and independently pinned receipt"
+# The launcher enters the file directly. Importing it with runpy first can
+# mask a CLI dispatch that executes before its receipt helpers are defined.
+def compare_cli():
+    return subprocess.run([sys.executable, "-IB", str(Path(root).resolve()/"deploy/helm/enterprise-verdict.py"),
+        "--compare-package", head, str(actual), head, stamped_sha,
+        "--distribution-receipt", str(custodian), "--distribution-receipt-sha256", custodian_sha],
+        cwd=source, env=env, capture_output=True, text=True)
+direct = compare_cli()
+assert direct.returncode == 0, direct.stderr
 # Reopen the same snapshot as the collector does immediately before cleanup.
 # No build or dependency lookup. Executable stand-ins are hashed, never run.
 def check_reopen():
@@ -1075,6 +1084,10 @@ actual.unlink()
 assert not distributed(), "the public payload itself must be present"
 actual.write_bytes(original)
 assert not distributed(), "a local pack cannot replace the retained publication"
+direct = compare_cli()
+assert direct.returncode == 1 and direct.stderr.strip() == (
+    "The distribution receipt, stamped archive, revision, digest or executable files differ."
+), "the launcher must refuse the substituted archive through its custody check"
 actual.unlink()
 actual.symlink_to(package)
 assert not distributed(), "an archive link cannot replace the observed bytes"

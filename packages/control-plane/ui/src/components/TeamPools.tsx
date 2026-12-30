@@ -50,7 +50,7 @@ export function TeamPools() {
       <h2>Team budgets</h2>
       {data.teams.length ? <p className="lk-f2">{data.say}</p> : null}
       {regional ? <>
-        <p className="lk-f2">Recent polls cover the three minutes before this read. Free slots are unknown.</p>
+        <p className="lk-f2">The Hub counts each authorized worker credential once across servers sharing this store. Recent polls cover up to three minutes under the current regional settings. Free slots are unknown.</p>
         <div className="lk-line">
           {refreshed ? <span>Read <time dateTime={refreshed}>{refreshed.slice(11, 19)} UTC</time></span> : null}
           <Button small onClick={load}>Refresh regional workers</Button>

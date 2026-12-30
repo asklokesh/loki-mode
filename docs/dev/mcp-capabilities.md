@@ -54,7 +54,8 @@ The table covers the writable stdio server. A read-only server or a server using
 ## Verify a pull request from an MCP client
 
 Start `loki mcp` over stdio in the repository with a writable, non-agent seat. The pull request must belong to the checkout's
-`origin` on github.com or the server's configured `GH_HOST`. The tool accepts only `pr`, `head` and `base`. It accepts no
+`origin` on github.com or the server's configured `GH_HOST`. Supply `pr`, `head` and `base`, with an optional `request_id`
+for a task. It accepts no
 paths, command flags or posting options and writes nothing to GitHub.
 
 Use the current pull request head for `head` and the current tip of the repository's default branch for `base`.
@@ -66,16 +67,21 @@ Pass the following parameters to the MCP tool call. Replace both sample values w
   "arguments": {
     "pr": "owner/repo#123",
     "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "request_id": "verify_123"
   },
   "task": {}
 }
 ```
 
-The example uses experimental MCP tasks from SDK 1.29. Omit `task` to wait for the verdict in the original call.
+The example uses experimental MCP tasks from SDK 1.29. Omit `task` and `request_id` to wait for the verdict in the original call.
 With `task`, keep the connection open. Use `tasks/list` to find its tasks and pass the returned `taskId` in `params`
 to `tasks/get` for progress, `tasks/result` for the result or `tasks/cancel` to stop. Tasks and results belong to
 that connection. Only one verification can run on it at a time. Cancellation lets the current step finish before cleanup.
+
+If the submission reply is lost on an open connection, send the same task request with the same `request_id` and
+revision pair to recover its task ID. A changed revision under the same ID is refused. Each connection keeps at most
+64 IDs. A new connection has a new task store and can start a separate verification, even with the same request ID.
 
 This runs the [Docker and GitHub checks](../verify-pr.md#verify-an-exact-pair-of-commits), including dependency setup.
 Loki checks both commits at the start and end. Task completion alone says nothing about the verdict. Even a

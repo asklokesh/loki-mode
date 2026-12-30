@@ -8,7 +8,7 @@ import { Button, Fold, FoldLine, Tip, type AboutLineProps } from "./Controls";
 import { filtersOf } from "./Repos";
 import { BuiltChapters } from "./Book";
 import { CouldNotRead } from "./Holes";
-import { Learning, OfflineLearning } from "./Learning";
+import { hasLocalRehearsalLearning, Learning, LocalRehearsalLearning, OfflineLearning } from "./Learning";
 import { KnowledgeFolder } from "./KnowledgeFolder";
 import { firstSentence } from "./QuestionCard";
 import { Tile, Tiles } from "./Chart";
@@ -136,17 +136,20 @@ export const mineOf = (repo: string, sources: readonly KnownSource[]): KnownSour
 
 /** noCopy: this Hub has no copy of the repository, so the one line that says so stands for every part that reads its files. */
 export function KnowledgeLine({ noCopy = false, ...p }: AboutLineProps & { noCopy?: boolean }) {
+  const exactLearning = p.open && !p.folder && p.repo.includes("/") && hasLocalRehearsalLearning();
   const [n, setN] = useState<number | null>(null), [broken, setBroken] = useState(false), [again, setAgain] = useState(0);
   useEffect(() => {
+    if (exactLearning) return;
     let live = true;
     setBroken(false);
     getKnownSources().then((a) => { if (live) setN(mineOf(p.repo, a.sources).length); }, () => { if (live) setBroken(true); });
     return () => { live = false; };
-  }, [p.repo, p.open, again]);
+  }, [p.repo, p.open, again, exactLearning]);
   const quiet = n === null && broken ? <CouldNotRead onRetry={() => setAgain((k) => k + 1)} /> : noCopy && n === 0 ? <>Connect its folder to read this. <a href={href.settings("connections")}>Open Connections</a></> : null;
   return (
-    <FoldLine label="What Loki knows" state={n ? `${n} source${n === 1 ? "" : "s"} read` : null} quiet={quiet} open={p.open} onToggle={p.onToggle}>
-      {p.open ? <>
+    <FoldLine label="What Loki knows" state={!exactLearning && n ? `${n} source${n === 1 ? "" : "s"} read` : null}
+      quiet={exactLearning ? undefined : quiet} open={p.open} onToggle={p.onToggle}>
+      {exactLearning ? <LocalRehearsalLearning repo={p.repo} /> : p.open ? <>
         {p.repo.includes("/") && !p.folder ? <OfflineLearning repo={p.repo} /> : null}
         {p.repo.includes("/") && !p.folder && !noCopy ? <Learning key={p.repo} repo={p.repo} /> : null}
         {noCopy ? null : <KnowledgeFolder key={`folder ${p.repo}`} repo={p.repo} />}

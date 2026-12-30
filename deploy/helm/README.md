@@ -816,9 +816,12 @@ records it in the retained report when enabled. It stages local trees
 without installing packages. `--full-suite` remains an alias.
 
 This mode rebuilds the candidate in a detached checkout using matching
-local Bun dependencies, then runs the 49 suites, 19 additional named fixture
-checks, the linked
-cancellation exercise and database failover. The delivery suite requires the
+local Bun dependencies, then runs the 49 base suites, 19 mandatory named
+supplemental fixture checks, the linked cancellation exercise and database
+failover. The base suite count excludes the supplemental checks. The assessor
+also requires named evidence from the base suites, including the ordinary
+paired Hub goal path and the CLI's read-only receiver plan. A base suite pass
+alone cannot replace a missing named result. The delivery suite requires the
 real PostgreSQL adapter to conform against its own temporary, authenticated
 loopback cluster. It constructs the address locally and ignores inherited
 database URLs. It compares source and build
@@ -861,8 +864,11 @@ container layout. It compares the files returned over loopback with the
 rebuilt UI and records SHA-256 digests for the UI, server and PostgreSQL
 worker. The assessor independently reads the rebuilt files. Two identical
 claims about different files still fail. This check uses SQLite. The separate
-database recovery leg exercises PostgreSQL. The linked business request
-below uses the in-process Hub on the same source revision.
+Hub PostgreSQL fixture exercises eight named application paths and accounts
+for its SQLite-only omissions. The broader supplemental runtime fixtures
+record their PostgreSQL, box isolation, Kubernetes isolation and chart
+omissions separately. The linked business request below uses the in-process
+Hub on the same source revision.
 
 Issue #7 is a negative verification control. It must stay unproven, with a
 distinct image-unavailable block. Issue #8 exercises a separate authorized

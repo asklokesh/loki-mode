@@ -758,6 +758,24 @@ fi
 sed 's/"outcome":"useful"/"outcome":"stopped","outcome":"useful"/' "$T/first-use-pilot.json" > "$T/first-use-ambiguous.json"
 pilot="$(bash "$ROOT/bin/loki" onboard pilot-summary "$T/first-use-ambiguous.json" 2>/dev/null)"; pilot_rc=$?
 [ "$pilot_rc" = 2 ] && [ -z "$pilot" ] && ok "first-use rehearsal refuses duplicate outcome labels" || bad "first-use report accepted ambiguous labels"
+cat > "$T/first-use-blocked.json" <<'JSON'
+{"schema":"loki.first-use-pilot/1","source":"rehearsal","attempts":[
+  {"id":"p1","cohort":"blocked","elapsed_seconds":600,"outcome":"time_limit"}]}
+JSON
+pilot="$(bash "$ROOT/bin/loki" onboard pilot-summary "$T/first-use-blocked.json")"; pilot_rc=$?
+if [ "$pilot_rc" = 0 ] && python3 -I -c '
+import json, sys
+d = json.load(sys.stdin)
+ready, blocked = d["by_cohort"]
+assert d["ready_ten_minute_result"] == "no_ready_observations"
+assert d["evidence"] == {"basis":"supplied_observations","qualification":"not_established"}
+assert ready["enrolled"] == 0 and ready["completed_median_seconds"] is None
+assert blocked["enrolled"] == 1 and blocked["unfinished_by_reason"]["time_limit"] == 1
+' <<< "$pilot"; then
+    ok "first-use report identifies an empty ready cohort and retains the blocked participant"
+else
+    bad "first-use report could not account for an empty ready cohort"
+fi
 FL="$(bun -e '
 const { mkdtempSync, mkdirSync, readFileSync, writeFileSync } = await import("node:fs"); const { join } = await import("node:path");
 const f = await import(process.argv[1] + "/loki-ts/src/util/first_label.ts"), T = process.argv[2];

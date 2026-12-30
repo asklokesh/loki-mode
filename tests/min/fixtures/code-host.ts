@@ -582,15 +582,18 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
     return { code: 0, stderr: "", stdout: JSON.stringify({ errors, data: { repository: { nameWithOwner: "o/r", pullRequest: pr } } }) };
   } });
   const groupRevision = "d".repeat(40), finalRevision = "e".repeat(40);
-  const check = { name: "Loki verify", head_sha: groupRevision, status: "completed", conclusion: "success", app: { id: 26 } };
-  const readProof = (checks: unknown[], finalTree = head, count = checks.length, parents = [baseTip, head]) => githubAdapter({ gh: async argv => {
-    const endpoint = argv.at(-1)!;
-    const sha = endpoint.split("/").pop();
-    const body = endpoint === `repos/o/r/commits/${groupRevision}/check-runs?check_name=Loki%20verify&filter=latest&per_page=100`
-      ? { total_count: count, check_runs: checks }
-      : endpoint === `repos/o/r/git/commits/${sha}` ? { sha, parents: parents.map(sha => ({ sha })), tree: { sha: sha === finalRevision ? finalTree : head } } : null;
-    return { code: 0, stderr: "", stdout: JSON.stringify(body) };
-  } }).queueVerified!({ ...bound, revision: groupRevision, final: finalRevision, app: 26, member: { head, base: baseTip } });
+  const check = { id: 81, name: "Loki verify", head_sha: groupRevision, status: "completed", conclusion: "success", app: { id: 26 } };
+  const readProof = (checks: unknown[], finalTree = head, count = checks.length, parents = [baseTip, head], after = checks) => {
+    let observations = 0;
+    return githubAdapter({ gh: async argv => {
+      const endpoint = argv.at(-1)!;
+      const sha = endpoint.split("/").pop();
+      const body = endpoint === `repos/o/r/commits/${groupRevision}/check-runs?check_name=Loki%20verify&filter=latest&per_page=100`
+        ? (++observations === 1 ? { total_count: count, check_runs: checks } : { total_count: after.length, check_runs: after })
+        : endpoint === `repos/o/r/git/commits/${sha}` ? { sha, parents: parents.map(sha => ({ sha })), tree: { sha: sha === finalRevision ? finalTree : head } } : null;
+      return { code: 0, stderr: "", stdout: JSON.stringify(body) };
+    } }).queueVerified!({ ...bound, revision: groupRevision, final: finalRevision, app: 26, member: { head, base: baseTip } });
+  };
   say((await readProof([check])).ok, "github: the pinned check and matching source trees bind the delivered revision");
   say(!(await readProof([check], head, 1, [head, baseTip])).ok, "github: reversed parent order cannot prove the approved target");
   say(!(await readProof([check], head, 1, [groupRevision, head])).ok, "github: a different combined parent needs separate approval");
@@ -600,6 +603,12 @@ say((await g.can("https://github.com/o/r.git", {})).event === true && g.standIn 
   }
   say(!(await readProof([])).ok && !(await readProof([check, check])).ok && !(await readProof([check], head, 2)).ok &&
     !(await readProof([check], baseTip)).ok, "github: missing, ambiguous, partial or changed group proof blocks promotion");
+  for (const late of [[], [{ ...check, id: 82 }], [{ ...check, conclusion: "failure" }],
+    [{ ...check, status: "in_progress", conclusion: null }], [{ ...check, app: { id: 27 } }], [{ ...check, head_sha: head }],
+    [{ ...check, name: "another check" }]]) {
+    say(!(await readProof([check], head, 1, [baseTip, head], late)).ok,
+      "github: the same successful check must survive the combined and final tree reads");
+  }
   const context = "Loki merge policy", failure = { context, state: "failure", description: "withdrawn" };
   const readPolicy = (statuses: unknown[], sha = head, total_count = statuses.length) => githubAdapter({ gh: async argv => {
     if (argv.at(-1) !== `repos/o/r/commits/${head}/status?per_page=100` || argv.includes("POST")) throw new Error("wrong status request");

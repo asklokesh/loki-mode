@@ -4515,11 +4515,25 @@ while IFS= read -r l; do case "$l" in "PASS "*) ok "${l#PASS }" ;; "FAIL "*) bad
 
 # ---- The plan that waits without a terminal (LOKI_PLAN_WAIT) and its Hub routes: driver tests/min/fixtures/plan-wait.ts; the planner and the part runner are stubs ----
 mkdir -p "$T/plan-wait/home"
-res="$(cd "$T/plan-wait" && env HOME="$T/plan-wait/home" GIT_CONFIG_GLOBAL=/dev/null bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/plan-wait.ts" "$ROOT" "$T/plan-wait" 2>&1)"
+plan_wait_rc=0
+res="$(cd "$T/plan-wait" && env HOME="$T/plan-wait/home" GIT_CONFIG_GLOBAL=/dev/null bun --no-env-file --config=/dev/null "$ROOT/tests/min/fixtures/plan-wait.ts" "$ROOT" "$T/plan-wait" 2>&1)" || plan_wait_rc=$?
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "plan-wait: ${l#PASS }" ;; FAIL\ *) bad "plan-wait: ${l#FAIL }" ;; esac
 done <<< "$res"
 case "$res" in *PASS*) ;; *) bad "plan-wait driver printed no legs: $(head -3 <<< "$res" | tr '\n' ' ')" ;; esac
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+    plan_wait_fail="$(grep -c '^FAIL ' <<< "$res" || true)"
+    plan_wait_interrupted=false
+    [ "$plan_wait_rc" -lt 128 ] || plan_wait_interrupted=true
+    receiver_sealed=false
+    if [ "$plan_wait_rc" = 0 ] && [ "$plan_wait_fail" = 0 ] &&
+        [ "$(grep -Fxc 'PASS W5writers delegated build needs both approved writer trees before a signed local result' <<< "$res" || true)" = 1 ]; then
+        receiver_sealed=true
+    fi
+    printf 'ENTERPRISE_RECEIVER_CLI_PLAN {"rc":%s,"fail_count":%s,"interrupted":%s,"complete":%s,"receiver_sealed":%s}\n' \
+        "$plan_wait_rc" "$plan_wait_fail" "$plan_wait_interrupted" "$receiver_sealed" "$receiver_sealed"
+    [ "$receiver_sealed" = true ] || bad "read-only receiver CLI seal and refusal cases did not complete"
+fi
 
 # ---- A part in another repository with remote parts (plan/driver.ts): source rows, and remotePlace on a real checkout ----
 D="$ROOT/loki-ts/src/plan/driver.ts"

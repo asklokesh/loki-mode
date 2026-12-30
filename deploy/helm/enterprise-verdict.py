@@ -163,6 +163,8 @@ REGISTER_CASES = {
                         for case in ("blocked", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"))),
     "MERGE_WITHDRAWAL": ("j20", "reviews", "permission", "head", "target", "lost_reply"),
     "QUEUE_ADVICE": ("retired_revision",),
+    "PAIRED_GOAL_PATH": ("worker_reopened", "owner_settled", "planning_closed", "cli_replay_guards", "operator_review", "requester_scope"),
+    "RECEIVER_CLI_PLAN": ("receiver_sealed",),
     "QUEUE_RECOVERY": ("lost_enqueue", "signed_entry", "two_restarts", "unconfirmed_final", "withdrawn_both", "late_success", "signed_removal"),
     "SCHEMA_WRITE_AUTHORITY": ("prewrite_holds", "prefix_held", "uncertain_commit_held"),
     "SCHEMA_RETIREMENT": ("sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"),
@@ -758,12 +760,6 @@ def retained_distribution(row, sources, revision, package_sha, receipt_sha):
         return False
 
 
-if __name__ == "__main__" and sys.argv[1:2] == ["--compare-package"]:
-    if len(sys.argv) != 10 or not distribution_match(pathlib.Path.cwd(), sys.argv[2], sys.argv[3:]):
-        sys.exit("The distribution receipt, stamped archive, revision, digest or executable files differ.")
-    sys.exit(0)
-
-
 def exact(actual, wanted):
     """Require equality including JSON types. In particular True is not a count of 1."""
     return json.dumps(actual, sort_keys=True, allow_nan=False) == json.dumps(wanted, sort_keys=True, allow_nan=False)
@@ -1329,13 +1325,113 @@ def writer_ledger_files(pins, scope, adjusted, services):
     return True
 
 
-def writer_owner_history(row, evidence, primary):
+def writer_intake_history(row, evidence, intake, org):
+    """Cross-check the bounded original Hub request, actor decisions and settlement."""
+    if not exact(sorted(intake), ["actions","operator_receipt","owner_receipt","queue"]):
+        return None
+    queue, actions = intake["queue"], intake["actions"]
+    item, out, repo = row["item_id"], row["output"], "writer-demo/api"
+    invocation, requester = row["request_ref"][4:], "ada"
+    brief = "Restore successful order dispatch."
+    site = dict(id=item, org_id=org, repo=repo, kind="goal", ref="brief:"+sha((repo+"\n"+brief).encode())[:16],
+                trace_id=row["trace_id"], state="done", lease_owner="first", lease_epoch=1, attempts=0,
+                result=evidence["output_text"])
+    if (set(queue) != {*site,"change_id","request","created_at","leased_at","finished_at"} or
+            any(not exact(queue[k], v) for k,v in site.items()) or
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", queue["change_id"])):
+        return None
+    created, leased, finished = [recovery_instant(queue[k]) for k in ("created_at","leased_at","finished_at")]
+    request = report(queue["request"])
+    expected = dict(goal_sha256=row["goal_sha256"],request_ref=row["request_ref"],owner=requester,metric="order_errors",
+                    baseline=1,direction="decrease",target=0,window_seconds=1)
+    if not exact(request, dict(via="start",brief=brief,provider="claude",model="sonnet",by=requester,local_goal=dict(
+            project="orders",invocation=invocation,agreement=expected,workspace_sha256=row["workspace_sha256"]))):
+        return None
+    assignment = dict(org=org,repo=repo,project="orders",item=item,requester=requester,invocation=invocation,change=queue["ref"],
+        trace_id=row["trace_id"],request_sha256=sha(queue["request"].encode()),goal_sha256=row["goal_sha256"],
+        expectation_sha256=row["expectation_sha256"],lease_epoch=1,worker_claim_sha256=out["claim_sha256"],
+        workspace_sha256=row["workspace_sha256"])
+    if sha(encoded(assignment)) != row["assignment_sha256"]:
+        return None
+    def saved(principal, name):
+        key = "rq-ui-"+sha(encoded([principal,invocation]))
+        reserved = intake[name]
+        digest_key = sha(("hub-retry:"+sha(encoded([None,key]))).encode())
+        return report(reserved["start_receipt"]) if set(reserved) == {"digest","start_receipt"} and reserved["digest"] == digest_key else None
+    if not exact(saved([org,requester],"operator_receipt"),
+                 dict(mode="queued",state="accepted",repo=repo,item_id=item,work_id=queue["change_id"])):
+        return None
+    owner = saved(["owner"],"owner_receipt")
+    start = owner["goal_request"]
+    checkout = start["checkout_sha256"]
+    approved = dict(expected,observer=dict(public_key=evidence["observer_public_key"],max_age_s=120,min_samples=2,
+                                           target=row["target"],environment="staging"))
+    if (not digest(checkout) or checkout == "0"*64 or sha(encoded(approved)) != row["expectation_sha256"] or
+            not exact(owner, dict(mode="local",state="accepted",goal_assignment=assignment,goal_expectation=approved,
+                goal_request=dict(request_ref=invocation,owner="owner",goal_sha256=row["goal_sha256"],checkout_sha256=checkout,
+                    assignment=dict(owner=requester,request_ref=row["request_ref"],expectation_sha256=row["expectation_sha256"],
+                                    assignment_sha256=row["assignment_sha256"],workspace_sha256=row["workspace_sha256"]))))):
+        return None
+    if not isinstance(actions,list) or len(actions) != 9:
+        return None
+    claim, started, planned, consent, resumed, driven, output, held, settled = actions
+    identity = dict(assignment_sha256=row["assignment_sha256"],request_ref=invocation,goal_sha256=row["goal_sha256"],
+                    checkout_sha256=checkout,provider="claude",model="sonnet")
+    opened = report(started["detail"])
+    watch, workspace_checkout = opened["watch_id"], opened["workspace_checkout_sha256"]
+    if (not re.fullmatch(r"rq-[0-9]{14}-[a-f0-9]{8}",watch) or watch == out["watch_id"] or not digest(workspace_checkout) or
+            workspace_checkout == "0"*64):
+        return None
+    details = report(claim["detail"])
+    if (not digest(details["admission_sha256"]) or details["admission_sha256"] == "0"*64 or
+            type(details["scope_revision"]) is not int or not 0 < details["scope_revision"] < claim["id"]):
+        return None
+    claim_detail = dict(scope="local_goal_worker",**assignment,admission_sha256=details["admission_sha256"],worker="first",
+                        checkout_sha256=checkout,provider="claude",model="sonnet",scope_revision=details["scope_revision"])
+    decision = dict(request_ref=invocation,revision=out["plan_revision"],outcome_id=row["expectation_sha256"],
+                    assignment_sha256=row["assignment_sha256"])
+    plan = dict(decision=decision,operator=requester,checkout_sha256=checkout,item=item,goal_sha256=row["goal_sha256"])
+    handoff = lambda action, w: dict(accepted_action=action["id"],watch_id=w,assignment_sha256=row["assignment_sha256"])
+    dispute = report(held["detail"])
+    result = report(settled["detail"])
+    if (dispute["cause"] != "unknown_act" or dispute["transition"] != "cancel" or
+            not digest(result["review_sha256"]) or result["review_sha256"] == "0"*64):
+        return None
+    worker = f"service:first@{org}"
+    records = [
+        ("goal.worker_claim",worker,"bound",claim_detail),
+        ("goal.start","owner","ok",dict(identity,watch_id=watch,workspace_checkout_sha256=workspace_checkout)),
+        ("goal.drive",worker,"ok",handoff(started,watch)),
+        ("goal.plan","owner","ok",plan),
+        ("goal.resume","owner","ok",dict(identity,watch_id=out["watch_id"],workspace_checkout_sha256=workspace_checkout,
+            approval_action=consent["id"],plan_revision=out["plan_revision"],hub_plan_sha256=out["hub_plan_sha256"])),
+        ("goal.drive",worker,"ok",handoff(resumed,out["watch_id"])),
+        ("goal.output",worker,"recorded",out),
+        ("queue.hold","owner","held",dispute),
+        ("queue.goal_settled","owner","settled",dict(assignment_sha256=row["assignment_sha256"],review_sha256=result["review_sha256"],
+            result_sha256=row["terminal_result_sha256"],worker="first",lease_epoch=1,anchor=held["id"])),
+    ]
+    last_id, stamp = 0, leased
+    if created > leased:
+        return None
+    for action,(kind, actor, result, detail) in zip(actions, records):
+        now = recovery_instant(action["ts"])
+        if (type(action["id"]) is not int or not last_id < action["id"] < 2**53 or now < stamp or
+                not exact(action,dict(id=action["id"],ts=action["ts"],actor=actor,org_id=org,kind=kind,
+                    target="program-"+row["program"] if kind == "goal.plan" else item,result=result,detail=action["detail"])) or
+                not exact(report(action["detail"]), detail) or (kind == "goal.output" and action["detail"] != queue["result"])):
+            return None
+        last_id, stamp = action["id"], now
+    return (last_id, stamp) if stamp == finished else None
+
+
+def writer_owner_history(row, evidence, primary, composite):
     """Rebuild the two owner reservations from the retained Hub export.
     This local witness is checked against the signed program journals. It
     does not assert independent custody of the Hub database."""
     sql = evidence["owner_sql"]
-    if (not isinstance(sql, dict) or len(encoded(sql)) > 16384 or
-            set(sql) != {"schema", "org", "fence", "stages"} or
+    if (not isinstance(sql, dict) or len(encoded(sql)) > 24 * 1024 or
+            set(sql) != {"schema", "org", "intake", "fence", "stages"} or
             sql["schema"] != "loki.fixture.writer-owner-sql/1" or sql["org"] != "acme" or
             not isinstance(sql["stages"], list) or len(sql["stages"]) != 2):
         return False
@@ -1348,7 +1444,10 @@ def writer_owner_history(row, evidence, primary):
     if not exact(sql["fence"], reservation(fence, dict(target=target, preview=operation("preview"),
                                                         protected_sha256=row["protected_sha256"]))):
         return False
-    last_id, last_time = 0, None
+    intake = writer_intake_history(row, evidence, sql["intake"], org)
+    if not intake:
+        return False
+    last_id, last_time = intake
     for snapshot, stage in zip(sql["stages"], row["stages"]):
         env, review, move = stage["environment"], stage["review_sha256"], stage["move_id"]
         parents = [line for line in primary if line["kind"] == "program" and line["environment"] == env]
@@ -1358,7 +1457,7 @@ def writer_owner_history(row, evidence, primary):
         scope = dict(target=target, environment=env, assignment_sha256=assignment,
                      workspace_sha256=row["workspace_sha256"], heads_sha256=row["heads_sha256"],
                      composite_sha256=row["composite_sha256"], protected_sha256=row["protected_sha256"])
-        steps = [dict(service=c["repo"], commit=c["head"]) for c in stage["children"]]
+        steps = [dict(service=s["origin"], commit=s["head"]) for s in composite["steps"]]
         binding = sha(encoded([op, scope, row["output"]["composite_sha256"], row["terminal_result_sha256"],
                                evidence["configuration_sha256"], steps]))
         reserved = dict(binding=binding, review_sha256=review)
@@ -1426,7 +1525,7 @@ def writer_rehearsal_outcome(row,evidence,composite,repos,order,ids,ship_id,grou
                 return False
         journal_by_repo[repo] = journal
     primary = journal_by_repo[repos[0][1]]
-    if not writer_owner_history(row, evidence, primary):
+    if not writer_owner_history(row, evidence, primary, composite):
         return False
     moved = []
     parent_end = None
@@ -2149,24 +2248,31 @@ def preterminal_proof(primary, worker, run, link):
     """A second history must fork from the signed pre-finish state of this item.
     Owner settlement on the isolated copy never supplies the worker completion for delivery."""
     raw, intent_raw = artifact("worker.json.loss.json"), artifact("worker.json.intent.json")
+    expiry_raw = artifact("worker.json.loss.expiry.json")
     loss, intent = report(raw), report(intent_raw)
-    expect(len(raw) <= 64 * 1024 and exact(leg_marker("worker-readback","ENTERPRISE_PRETERMINAL_LOSS"),
-           dict(sha256=sha(raw))) and worker["intent_sha256"] == sha(intent_raw) and
+    expiry = report(expiry_raw)
+    expect(max(len(raw),len(expiry_raw)) <= 64 * 1024 and exact(leg_marker("worker-readback","ENTERPRISE_PRETERMINAL_LOSS"),
+           dict(sha256=sha(raw),expiry_first_sha256=sha(expiry_raw))) and worker["intent_sha256"] == sha(intent_raw) and
            exact(intent["result"], committed_worker_result(worker)), "missing pre-terminal worker loss receipt")
     original, final = loss["snapshot_before_sha256"], loss["snapshot_sha256"]
-    expect(original != final, "settlement requires two distinct observations")
+    expiry_final = expiry["snapshot_sha256"]
+    expect(len({original,final,expiry_final}) == 3 and expiry["snapshot_before_sha256"] == original,
+           "settlement requires distinct observations from the original snapshot")
     with preterminal_store("worker.json.loss.before.sqlite",original) as before, \
-            preterminal_store("worker.json.loss.sqlite",final) as after:
+            preterminal_store("worker.json.loss.sqlite",final) as after, \
+            preterminal_store("worker.json.loss.expiry.sqlite",expiry_final) as expired:
         assignment = run["local_start"]["assignment_sha256"]
         authority = preterminal_authority(primary,link,assignment)
-        expect(all(preterminal_authority(db,link,assignment) == authority for db in (before,after)),
+        expect(all(preterminal_authority(db,link,assignment) == authority for db in (before,after,expired)),
                "pre-terminal fork changed the original authority")
         preterminal_rows(primary, before, after, worker, run, loss, intent)
+        preterminal_rows(primary, before, expired, worker, run, expiry, intent, expiry_first=True)
     return dict(preterminal_loss_sha256=sha(raw), preterminal_before_sha256=original, preterminal_after_sha256=final,
+                preterminal_expiry_sha256=sha(expiry_raw), preterminal_expiry_after_sha256=expiry_final,
                 preterminal_worker_loss="isolated_owner_settlement", preterminal_unknown="reconcile")
 
 
-def preterminal_rows(primary, before, after, worker, run, loss, intent):
+def preterminal_rows(primary, before, after, worker, run, loss, intent, *, expiry_first=False):
     org, item, repo = worker["org"], worker["item_id"], worker["repo"]
     worker_name = worker["worker"]
     identity = (org, item)
@@ -2237,11 +2343,14 @@ def preterminal_rows(primary, before, after, worker, run, loss, intent):
     old = credential(before)
     expect(old[1] is None and credential(after) == (old[0],retired[1]) and retired[2:4] == ("owner","revoked") and
            exact(report(retired[4]),dict(worker=worker_name,lease_epoch=1)) and held[2:4] == ("service:loki-hub","held") and
-           held[1] == retired[1] and exact(report(held[4]),dict(cause="unknown_act",transition="expire",
+           (seal[0] < held[0] < retired[0] < settled[0] if expiry_first else
+            seal[0] < retired[0] < held[0] < settled[0] and held[1] == retired[1]) and
+           exact(report(held[4]),dict(cause="unknown_act",transition="expire",
                reason="Review the original goal assignment before dispatching any replacement.")) and
-           settled[1:4] == (end[10],"owner","settled") and seal[0] < retired[0] < held[0] < settled[0],
+           settled[1:4] == (end[10],"owner","settled"),
            "owner settlement lacks prior retirement and hold")
-    times = [recovery_instant(row[1]) for row in (output,seal,retired,held,settled)]
+    ordered = (held,retired) if expiry_first else (retired,held)
+    times = [recovery_instant(row[1]) for row in (output,seal,*ordered,settled)]
     readback = elapsed("worker-readback")
     epoch = datetime.datetime(1970,1,1,tzinfo=datetime.timezone.utc)
     def ms(t):
@@ -2257,6 +2366,8 @@ def preterminal_rows(primary, before, after, worker, run, loss, intent):
     counts = dict(single_worker_counts(),completions=0,finish_receipts=0)
     review = dict(state="review",item_id=item,assignment_sha256=assignment,review_sha256=review_pin)
     done = dict(settled=True,item_id=item,**pins)
+    expiry_control = dict(expiry_first=dict(hold_action_id=held[0],hold_at=held[1],
+                                          pre_retirement=dict(state="reconcile",item_id=item))) if expiry_first else {}
     expect(exact(loss,dict(schema="loki.enterprise-preterminal-loss/1",scope="offline_local_worker",
         item_id=item,org=org,repo=repo,assignment_sha256=assignment,intent_sha256=intent_pin,
         intent_audit=dict(id=seal[0],ts=seal[1],sha256=sha(seal[4].encode())),
@@ -2272,7 +2383,7 @@ def preterminal_rows(primary, before, after, worker, run, loss, intent):
                       missing_intent=409,wrong_program=409,wrong_worker=409,
                       invalid_intent=409,missing_output=409,changed_receiver=409,unscoped=409,
                       wrong_review=409,regranted_scope=409,withdrawn_receiver=409,duplicate=200,repeated_settle=200),
-        counts_before=dict(counts,settlements=0),counts_after=dict(counts,settlements=1))),
+        counts_before=dict(counts,settlements=0),counts_after=dict(counts,settlements=1),**expiry_control)),
         "pre-terminal receipt is missing a required refusal or exact owner settlement")
 
 
@@ -3578,6 +3689,10 @@ def linked_assessment():
 
 # Importing the evidence readers must never start a rehearsal or invoke Git.
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--compare-package"]:
+        if len(sys.argv) != 10 or not distribution_match(pathlib.Path.cwd(), sys.argv[2], sys.argv[3:]):
+            sys.exit("The distribution receipt, stamped archive, revision, digest or executable files differ.")
+        sys.exit(0)
     root, jobs, budget = pathlib.Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
     results = {}
     for name in sequence:

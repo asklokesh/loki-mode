@@ -42,7 +42,7 @@ export function SetupView({ address, name, email, youDone, addressDone, busy, in
             <ul>
               <li><code>loki tour</code> checks a bundled sample receipt without a model account.</li>
               <li><code>loki onboard --preflight</code> checks local prerequisites for pull request verification. Run it from an authorized checkout on the machine where you use Loki.</li>
-              <li>For a real result, open your repository’s Checks tab. Review the result for the current pull request revision or follow the local verification steps for a pull request you’re authorized to check.</li>
+              <li>On Home, choose a repository and open Checks to review the result for the current pull request revision or see what is needed to run a check.</li>
             </ul>
           </details> : null}
         </> : (
@@ -134,7 +134,7 @@ export default function Setup({ door }: { door?: SetupDoor | null }) {
     onAddress={(value) => { setAddress(value); setAddressDone(false); setAddressError(false); }} onName={(value) => { setName(value); setProfileError(error => error === "unconfirmed" ? error : null); }} onEmail={(value) => { setEmail(value); setProfileError(error => error === "unconfirmed" ? error : null); }} onInvite={setInviting} fixed={fixed}
     onOpen={() => {
       if (!profile || profile.hub !== base() || profile.actor !== authToken()) { location.reload(); return; }
-      location.hash = fixed && profile.token === null ? href.settings("people") : href.hub("goals");
+      location.hash = fixed && profile.token === null ? href.settings("people") : href.home();
       if (fixed && profile.token) { keepToken(profile.token); location.reload(); }
     }}
     onSaveAddress={() => void save(async () => { await sendJson("PUT", "/v1/share", { public_url: address.trim() }); setAddressDone(true); return "The address is saved."; }, setAddressError)}

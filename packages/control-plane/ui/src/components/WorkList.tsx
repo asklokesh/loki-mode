@@ -8,6 +8,9 @@ import { authToken, base, getRequestedGoals, type RequestedGoal } from "../api";
 import { ageText, AsOf, Bar, countText, durText, Empty, Loading, Money, Note, NotAllowed, Person, proofSay, proofWord, Quiet, RepoName, STATE_WORD, StillReading, Tag, Time } from "./Status";
 import { LabelWord, StateWord } from "./LabelWord";
 import { Mark } from "./Mark";
+import { RequestOutcome, RequestedLearning, RequestedLearningLink } from "./Learning";
+import { matchReceiverWorkspace, ReceiverRepositories } from "./PlanStep";
+export { requestedOutcomeHistory, requestedRehearsalEvidence } from "./Learning";
 import { StopRun } from "./WorkDetail";
 import { BulkBar, ColumnsMenu, DataTable, FilterBar, ListRow, ListRows, ViewMenu, type Column, type FilterDef } from "./Table";
 import { Button, Checkbox, CopyButton, Dialog, IconButton, MenuButton, Tabs, TextField, toast, type TabItem } from "./Controls";
@@ -104,127 +107,39 @@ const requesterStatus: Record<RequestedGoal["phase"], [string, string]> = {
   cancelled: ["Request cancelled", "Ask the Hub owner about retained work before submitting a replacement."],
 };
 
-const evidenceDigest = (x: unknown): boolean => typeof x === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(x);
-const evidenceTime = (x: unknown): number => {
-  if (typeof x !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(x)) return NaN;
-  const date = Date.parse(x);
-  return Number.isFinite(date) && new Date(date).toISOString() === x ? date : NaN;
-};
-const evidenceDate = (stamp: string) => <time dateTime={stamp}>{new Date(stamp).toLocaleString()}</time>;
-
-export function requestedOutcomeHistory(row: RequestedGoal, now: number): RequestedGoal["outcome_history"] {
-  const o = row.outcome_history, a = row.agreement;
-  if (!o || (row.phase !== "committed" && row.phase !== "settled") || row.observer_configured !== true ||
-      Object.keys(o).length !== 11 || o.scope !== "rehearsal" || !["preview", "staging"].includes(o.environment) ||
-      (o.state !== "met" && o.state !== "missed") || !evidenceDigest(o.evidence_sha256) || !evidenceDigest(o.agreement_sha256) ||
-      o.agreement_sha256 !== row.agreement_sha256 || !Number.isFinite(o.value) ||
-      !Number.isSafeInteger(o.generation) || o.generation < 1 || !Number.isSafeInteger(o.samples) || o.samples < 1 ||
-      !Number.isSafeInteger(o.prior_misses) || o.prior_misses < 0 || o.prior_misses >= o.generation ||
-      !a || ![a.baseline, a.target].every(Number.isFinite) || !Number.isSafeInteger(a.window_seconds) || a.window_seconds < 1 ||
-      (a.direction === "increase" ? a.target <= a.baseline : a.direction !== "decrease" || a.target >= a.baseline)) return;
-  const observed = evidenceTime(o.observed_at), expiry = evidenceTime(o.expires_at);
-  if (!(evidenceTime(row.created_at) <= observed && observed <= now && observed < expiry && expiry - observed <= 86_400_000)) return;
-  const met = a.direction === "increase" ? o.value >= a.target : o.value <= a.target;
-  return met === (o.state === "met") ? o : undefined;
-}
-
-export function requestedRehearsalEvidence(row: RequestedGoal, now: number): RequestedGoal["rehearsal_evidence"] {
-  const evidence = row.rehearsal_evidence, history = requestedOutcomeHistory(row, now);
-  if (!evidence || !history || Object.keys(evidence).length !== (evidence.incident === undefined ? 5 : 6) ||
-      evidence.agreement_sha256 !== history.agreement_sha256 || evidence.evidence_sha256 !== history.evidence_sha256 ||
-      ![evidence.installation_sha256, evidence.release_sha256].every(evidenceDigest)) return;
-  const deployed = evidenceTime(evidence.deployed_at), observed = evidenceTime(history.observed_at);
-  if (!(evidenceTime(row.created_at) <= deployed && deployed <= observed)) return;
-  const incident = evidence.incident;
-  if (incident === undefined) return evidence;
-  if (!incident || ![incident.miss_sha256, incident.repair_sha256].every(evidenceDigest) ||
-      incident.miss_sha256 === incident.repair_sha256) return;
-  const missed = evidenceTime(incident.missed_at), reported = evidenceTime(incident.reported_at);
-  if (!(deployed <= missed && missed <= reported && reported <= now)) return;
-  if (incident.state === "awaiting_observation" && Object.keys(incident).length === 5 && history.state === "missed" &&
-      incident.restored_sha256 === undefined && incident.restored_at === undefined) return evidence;
-  const restored = evidenceTime(incident.restored_at);
-  if (incident.state === "target_restored" && Object.keys(incident).length === 7 && history.state === "met" &&
-      history.prior_misses > 0 && reported <= observed && reported <= restored && restored <= now &&
-      evidenceDigest(incident.restored_sha256) && incident.restored_sha256 !== incident.miss_sha256 &&
-      incident.restored_sha256 !== incident.repair_sha256) return evidence;
-}
-
-function RequestOutcome({ row, detail }: { row: RequestedGoal; detail: boolean }) {
-  const [clock, setClock] = useState(Date.now);
-  const now = Math.max(clock, Date.now()), observation = requestedOutcomeHistory(row, now);
-  const expires = observation ? Date.parse(observation.expires_at) : NaN;
-  useEffect(() => {
-    if (!Number.isFinite(expires) || expires <= clock) return;
-    const timer = setTimeout(() => setClock(Date.now()), Math.max(1, expires - Date.now() + 1));
-    return () => clearTimeout(timer);
-  }, [expires, clock]);
-  if (!observation) return <p>{row.outcome_history !== undefined ?
-    "The Hub could not confirm the retained outcome for this agreement. Ask the owner to review the signed evidence." :
-    row.observer_configured ? "This agreement has an independent observer. This request has no confirmed signed outcome yet." :
-    "This agreement has no confirmed independent observer. Ask the Hub owner about local observation eligibility."}</p>;
-  const expired = expires <= now;
-  const evidence = detail ? requestedRehearsalEvidence(row, now) : undefined;
-  const incident = evidence?.incident;
-  const references: [string, string][] = evidence ? [["Local installation", evidence.installation_sha256],
-    ["Protected release", evidence.release_sha256]] : [];
-  if (incident) references.push(["Signed miss", incident.miss_sha256], ["Owner repair reference", incident.repair_sha256]);
-  if (incident?.restored_sha256) references.push(["Signed restoration", incident.restored_sha256]);
-  return <section aria-label="Last observed local rehearsal">
-    <h3>Last observed local rehearsal</h3>
-    <p><strong>{observation.state === "met" ? "Met the agreed target" : "Missed the agreed target"} in {observation.environment}.</strong>{" "}
-      Observed {evidenceDate(observation.observed_at)}. Value {observation.value.toLocaleString()} across {observation.samples.toLocaleString()} samples.</p>
-    <p>Historical record. {expired ? "Its freshness window elapsed" : "Its freshness window ends"} {evidenceDate(observation.expires_at)}.
-      Customer and production outcomes remain unconfirmed here.</p>
-    {observation.prior_misses ? <p>Earlier missed windows on this rehearsal: {observation.prior_misses.toLocaleString()}.</p> : null}
-    <p>{incident?.state === "awaiting_observation" ? "Ask the Hub owner for a fresh independent signed window after the reported repair." :
-      observation.state === "missed" ? "Ask the Hub owner to review the signed miss on the original local rehearsal." :
-      "Ask the Hub owner for a current signed observation if you need to rely on this outcome now."}</p>
-    {evidence ? <details><summary className="lk-tap">Local rehearsal timeline</summary>
-      <ol>
-        <li>Local installation recorded {evidenceDate(evidence.deployed_at)}.</li>
-        {incident ? <>
-          <li>Signed miss recorded {evidenceDate(incident.missed_at)}.</li>
-          <li>Hub owner reported a repair {evidenceDate(incident.reported_at)}. This is the owner’s account of the repair.</li>
-          {incident.restored_at ? <li>A fresh independent window confirmed the local target was restored {evidenceDate(incident.restored_at)}.</li> :
-            <li>Awaiting fresh independent evidence of restoration.</li>}
-        </> : null}
-      </ol>
-      <dl>{references.map(([label, digest]) => <div key={label}><dt>{label}</dt><dd className="lk-line lk-long">
-        <code>{digest}</code><CopyButton small text={digest} what={label.toLowerCase() + " digest"} />
-      </dd></div>)}</dl>
-    </details> : detail && row.rehearsal_evidence !== undefined ? <p>The Hub could not confirm the timeline for this observation.</p> : null}
-    <details><summary className="lk-tap">Signed evidence reference</summary><div className="lk-line lk-long">
-      <code>{observation.evidence_sha256}</code><CopyButton small text={observation.evidence_sha256} what="signed outcome evidence digest" />
-    </div></details>
-  </section>;
-}
-
-function RequestedGoals({ item, request, valid }: { item?: string; request?: string; valid: boolean }) {
+function RequestedGoals({ item, request, valid, learning }: { item?: string; request?: string; valid: boolean; learning?: string }) {
   const [again, setAgain] = useState(0);
   const token = authToken(), hub = base();
+  const address = globalThis.location?.hash ?? "";
   const [pages, setPages] = useState<{ token: string | null; hub: string; anchors: string[] }>();
   const anchors = pages?.token === token && pages?.hub === hub ? pages.anchors : [];
   const cursor = item ? undefined : anchors.at(-1);
-  const page = (next: string[]) => {
+  const page = (next: string[], focusTitle = true) => {
     setPages({ token, hub, anchors: next });
     setAgain(n => n + 1);
-    title.current?.focus();
+    if (focusTitle) title.current?.focus();
   };
-  const [read, setRead] = useState<{ token: string | null; hub: string; turn: number; cursor?: string; data: Awaited<ReturnType<typeof getRequestedGoals>> | "refresh" | null } | null>(null);
+  const [read, setRead] = useState<{ token: string | null; hub: string; address: string; turn: number; cursor?: string;
+    data: Awaited<ReturnType<typeof getRequestedGoals>> | "refresh" | null } | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
+  const requestContent = useRef<HTMLDivElement>(null);
   useEffect(() => { title.current?.focus(); }, []);
   useEffect(() => {
     if (!valid) return;
-    const path = location.hash, scope = { token, hub, turn: again, cursor };
+    const scope = { token, hub, address, turn: again, cursor };
     let active = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const current = () => active && token === authToken() && hub === base() && path === location.hash;
-    const clear = () => { active = false; if (timer) clearTimeout(timer); setRead({ ...scope, data: "refresh" }); };
+    const current = () => active && token === authToken() && hub === base() && address === location.hash;
+    const clear = () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+      if (requestContent.current?.contains(document.activeElement)) title.current?.focus();
+      setRead({ ...scope, data: "refresh" });
+    };
     const onVisible = () => { if (document.visibilityState === "visible") clear(); };
     window.addEventListener("loki-hub-changed", clear);
     document.addEventListener("visibilitychange", onVisible);
-    getRequestedGoals(item && request ? { item, request } : cursor ? { cursor } : undefined).then(value => {
+    getRequestedGoals(item && request ? { item, request } : cursor ? { cursor } : undefined).then(async value => {
       if (!current()) return;
       const rows = value?.requests;
       const matches = Array.isArray(rows) && rows.length <= 25 && new Set(rows.map(row => row?.item_id)).size === rows.length &&
@@ -235,53 +150,75 @@ function RequestedGoals({ item, request, valid }: { item?: string; request?: str
           Number.isFinite(Date.parse(row.created_at)) && Number.isFinite(Date.parse(row.updated_at)) &&
           row.agreement && typeof row.agreement.metric === "string" && ["increase", "decrease"].includes(row.agreement.direction) &&
           [row.agreement.baseline, row.agreement.target, row.agreement.window_seconds].every(Number.isFinite) &&
-          typeof row.observer_configured === "boolean") &&
+          typeof row.observer_configured === "boolean" &&
+          (row.receiver === undefined || (!!item && !learning && !row.observer_configured &&
+            row.outcome_history === undefined && row.rehearsal_evidence === undefined &&
+            (row.receiver === null ? row.phase === "reconcile" :
+              !!row.receiver && Object.keys(row.receiver).sort().join() === "members,receiver_sha256" &&
+              row.repo_key === row.receiver.members?.[0]?.host + "/" + row.repo)))) &&
         typeof value.limited === "boolean" &&
         (value.next_cursor === undefined || value.next_cursor === null ||
           (!item && value.limited && typeof value.next_cursor === "string" && /^[a-zA-Z0-9_-]{40,384}$/.test(value.next_cursor) &&
            value.next_cursor !== cursor)) &&
-        (!item || (rows.length === 1 && rows[0]?.item_id === item && rows[0].request_ref === request));
+        (!item || (rows.length === 1 && rows[0]?.item_id === item && rows[0].request_ref === request)) &&
+        (!learning || (value.limited === false && value.next_cursor == null));
+      const paired = matches && rows[0]?.receiver;
+      if (paired) await matchReceiverWorkspace(paired, rows[0]!.repo);
+      if (!current()) return;
       setRead({ ...scope, data: matches ? value : null });
       timer = setTimeout(clear, 30_000);
-    }, () => { if (current()) setRead({ ...scope, data: null }); });
+    }).catch(() => { if (current()) setRead({ ...scope, data: null }); });
     return () => {
       active = false;
       if (timer) clearTimeout(timer);
       window.removeEventListener("loki-hub-changed", clear);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [again, item, request, valid, token, hub, cursor]);
-  const state = read?.turn === again && read.token === token && read.hub === hub && read.cursor === cursor ? read.data : undefined;
+  }, [again, item, request, valid, token, hub, address, cursor, learning]);
+  const state = read?.turn === again && read.token === token && read.hub === hub && read.address === address &&
+    read.cursor === cursor ? read.data : undefined;
   const data = state && typeof state === "object" ? state : null;
   const when = (value: string) => <time dateTime={value}>{new Date(value).toLocaleString()}</time>;
   return <section className="lk-scroll lk-pad" aria-labelledby="my-goal-requests">
-    <h1 id="my-goal-requests" ref={title} tabIndex={-1}>{item ? "Original goal request" : "My goal requests"}</h1>
+    <h1 id="my-goal-requests" ref={title} tabIndex={-1}>{learning !== undefined ? "Request Learning" : item ? "Original goal request" : "My goal requests"}</h1>
     <div className="lk-line">
       <Button href={item ? requestedGoalHref() : href.view("all")} kind="plain">{item ? "All my goal requests" : "Back to Work"}</Button>
-      {valid ? <Button onClick={() => page(state === null ? [] : anchors)}>Refresh requests</Button> : null}
+      {learning && valid && item && request ? <Button href={requestedGoalHref({ item, request })} kind="plain">Back to original request</Button> : null}
+      {valid ? <Button busy={state === undefined} onClick={() => page(state === null ? [] : anchors, false)}>Refresh requests</Button> : null}
     </div>
     {!valid || state === null ? <Note tone="warn">The Hub could not confirm this request with your current access.{cursor ? " Refresh requests to reopen the latest page." : ""}</Note> :
       state === "refresh" ? <p role="status">Refresh to read current request evidence.</p> :
       !data ? <p role="status">Reading the original request evidence.</p> :
       !data.requests.length ? <p>{data.next_cursor || cursor ? "No requests were confirmed on this page." :
         "No goal requests are currently confirmed for you."}</p> : null}
-    {data?.requests.map(row => {
+    <div ref={requestContent}>{data?.requests.map(row => {
+      if (learning) return <RequestedLearning key={row.item_id} row={row} evidence={learning} />;
       const [phase, next] = requesterStatus[row.phase], agreement = row.agreement;
       return <section className="lk-sect" key={row.item_id}>
         <h2 className="lk-long">{item ? row.title : <a href={requestedGoalHref({ item: row.item_id, request: row.request_ref })}>{row.title}</a>}</h2>
         <p><code className="lk-long">{row.repo}</code> in {row.project}</p>
-        <p><strong>{phase}.</strong> {next}</p>
+        <p><strong>{phase}.</strong> {row.receiver && (row.phase === "committed" || row.phase === "settled")
+          ? "The Hub recorded local work. Delivery and the customer outcome remain unconfirmed." : next}</p>
         <p>Accepted {when(row.created_at)}. Status recorded {when(row.updated_at)}.</p>
         <p><strong>Outcome agreement.</strong> {agreement.direction === "increase" ? "Increase" : "Decrease"}{" "}
           <code className="lk-long">{agreement.metric}</code> from {agreement.baseline} to {agreement.target}. Observation window {agreement.window_seconds} seconds.</p>
-        <RequestOutcome row={row} detail={!!item} />
+        {row.receiver ? <section aria-label="Original repository scope" className="lk-read">
+          <h3>Repositories in the original request</h3>
+          <p>Only the first repository can receive changes. The integration check reads the second at its pinned commit.</p>
+          <ReceiverRepositories members={row.receiver.members} />
+          <details><summary className="lk-tap">Receiver reference</summary><code className="lk-long">{row.receiver.receiver_sha256}</code></details>
+          <p>This request has no independent outcome observer.</p>
+        </section> : row.receiver === null
+          ? <Note tone="warn">The Hub could not confirm both original checkouts and their evidence. Ask the owner to review this request.</Note>
+          : <RequestOutcome row={row} detail={!!item} />}
+        {item ? <RequestedLearningLink row={row} /> : null}
         <div className="lk-line lk-long"><code>{row.request_ref}</code><CopyButton small text={row.request_ref} what="request reference" /></div>
         <div className="lk-line lk-long"><code>{row.item_id}</code><CopyButton small text={row.item_id} what="queue item" /></div>
         <details><summary className="lk-tap">Agreement reference</summary><div className="lk-line lk-long">
           <code>{row.agreement_sha256}</code><CopyButton small text={row.agreement_sha256} what="outcome agreement digest" />
         </div></details>
       </section>;
-    })}
+    })}</div>
     {data && !item && (cursor || data.next_cursor) ? <nav aria-label="Goal request pages" className="lk-line">
       {cursor ? <Button onClick={() => page(anchors.slice(0, -1))}>Newer requests</Button> : null}
       {data.next_cursor && !anchors.includes(data.next_cursor) ?
@@ -519,13 +456,16 @@ export function WorkList({ goalsState, tick, folders = {}, onStart, canStart = t
   }, [hasMore, loading, list.length]);
 
   if (requested) {
-    const item = query["item"], request = query["request"];
+    const item = query["item"], request = query["request"], learning = query["learn-evidence"];
     const selectors = new URLSearchParams(listAddress.split("?")[1] ?? "");
     const valid = selectors.getAll("item").length <= 1 && selectors.getAll("request").length <= 1 &&
       ((item === undefined && request === undefined) ||
         (/^q-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(item ?? "") &&
          /^req-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(request ?? "")));
-    return <RequestedGoals key={JSON.stringify([item, request, valid])} item={item} request={request} valid={valid} />;
+    const validLearning = !selectors.has("learn-evidence") || (selectors.getAll("learn-evidence").length === 1 &&
+      selectors.getAll("requests").length === 1 && !!item && !!request && /^(?!0+$)[a-f0-9]{64}$/.test(learning ?? ""));
+    return <RequestedGoals key={JSON.stringify([item, request, valid, learning])} item={item} request={request}
+      valid={valid && validLearning} learning={learning} />;
   }
   const listing = (
     <>

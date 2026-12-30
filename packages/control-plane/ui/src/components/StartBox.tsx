@@ -40,10 +40,12 @@ const MERGE_WORD = { yes: "The branch merges into", no: "The branch does not mer
 export function ContractCard({ c, busy, onStart, onChange, startOff = null, queueLine = null }: { c: ContractView; busy: boolean; onStart: () => void; onChange: () => void; startOff?: string | null; queueLine?: string | null }) {
   const m = c.merges, st = (m?.state ?? "unknown") as keyof typeof MERGE_WORD;
   const [more, setMore] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, [c.id]);
   return (
     <div role="region" aria-label="What Loki promises" data-testid="contract">
       <div className="lk-sect">
-        <h2>What Loki promises</h2>
+        <h2 ref={heading} tabIndex={-1}>What Loki promises</h2>
         <p>For <b>{c.input}</b> in {c.repo}. Nothing has run and nothing is spent.</p>
       </div>
       <div className="lk-sect">
@@ -279,8 +281,8 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const [checking, setChecking] = useState(false);
   const [adding, setAdding] = useState(false);
   const [more, setMore] = useState(false);
-  const [preview, setPreview] = useState<{ contract: ContractView; token: string | null; hub: string } | null>(null);
-  const contract = preview && preview.token === authToken() && preview.hub === base() ? preview.contract : null;
+  const [preview, setPreview] = useState<{ contract: ContractView; token: string | null; hub: string; draft: string } | null>(null);
+  const composer = useRef<HTMLFormElement>(null), returnToDraft = useRef(false);
   const clearContract = (): void => setPreview(null);
   const [err, setErr] = useState<string | null>(null);
   const [scope, setScope] = useState<string | null>(null), [pending, setPending] = useState<PendingStart | null>(null);
@@ -441,6 +443,20 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   const triesCost = several ? `Up to ${tries} tries, so up to ${tries} times the cost of one, plus a short review when two tie. ${dollarText(budget) ? "The cost you set holds for all tries together." : "No cost limit is set."}` : null;
   const options = () => ({ ...choiceOptions(choice), ...(dollarText(budget) ? { budget: dollarText(budget) } : {}), ...(goal ? { program: true, ...(onRunners ? { hub: true } : {}) } : split ? { split: true } : {}), ...(several ? { tries: Number(tries) } : {}) });
   const body = () => ({ target: read.target, ...(repoValue ? { repo: repoValue } : {}), ...(newApp ? { new_app: appName, ...(makeRepo && mayMakeRepo ? { make_repo: true } : {}) } : {}), ...options() });
+  const canPreview = !assigned && !goal && !wide && !several && !(newApp && makeRepo) && caps?.act === true && can.ok;
+  const draft = canPreview ? JSON.stringify(body()) : "";
+  const currentDraft = useRef(draft);
+  useLayoutEffect(() => { currentDraft.current = draft; }, [draft]);
+  const contract = draft !== "" && preview?.draft === draft && preview.token === authToken() && preview.hub === base() ? preview.contract : null;
+  useLayoutEffect(() => {
+    if (!contract && returnToDraft.current) {
+      returnToDraft.current = false;
+      composer.current?.querySelector("textarea")?.focus();
+    }
+  }, [contract]);
+  useEffect(() => {
+    if (preview && preview.draft !== draft) setPreview(null);
+  }, [preview, draft]);
   const noted = (r: StartAck, kind: Started["kind"]): void => { setWaits(r.waits ?? r.repo_say ?? null); noteStarted(startedFrom(r, { text, kind, where: newApp ? appName : read.choice?.label ?? chosen?.label ?? read.repo })); };
   const kindOf = (): Started["kind"] => (goal ? "goal" : asIssue ? "issue" : newApp ? "app" : "idea");
   const fail = (e: unknown): void => setErr(plainRefusal((e as Error).message));
@@ -548,7 +564,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
         if (stillReviewed && !stillReviewed()) {
           const left = await clearStart(scope, request.id);
           if (inScope()) setPending(left);
-          throw new Error("The reviewed assignment changed. Review it before sending a request.");
+          throw new Error("The reviewed request changed. Review it before sending.");
         }
         setPending(request);
         try {
@@ -631,15 +647,17 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     } : undefined, assigned ? () => latestAssignment.current === assignmentDraft : undefined);
   };
   const showPromise = async (): Promise<void> => {
-    if (!can.ok || !idle || checking) return;
+    if (!draft || !idle || checking) return;
     const token = authToken(), hub = base();
-    const inScope = () => token === authToken() && hub === base();
+    const inScope = () => mounted.current && token === authToken() && hub === base();
     setChecking(true); setErr(null); clearContract();
     try {
       const { target, repo, new_app, ...o } = body() as { target: string; repo?: string; new_app?: string };
       const promise = await previewContract(target, repo, o, new_app);
-      if (inScope()) setPreview({ contract: promise, token, hub });
-    } catch (e) { if (inScope()) fail(e); } finally { setChecking(false); }
+      if (inScope() && currentDraft.current === draft) setPreview({ contract: promise, token, hub, draft });
+      else if (inScope()) setErr("The draft changed while the preview was loading. Preview the current draft again to review it.");
+    } catch (e) { if (inScope() && currentDraft.current === draft) fail(e); }
+    finally { if (mounted.current) setChecking(false); }
   };
   const startFromPromise = async (): Promise<void> => {
     if (!contract || !can.ok) return;
@@ -649,7 +667,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
       if (!startConfirmed(r, id)) throw new Error("The Hub did not confirm this contract start.");
       if (!mounted.current || token !== authToken() || hub !== base()) return;
       noted(r, kindOf()); clearContract(); setText(""); setApp(null); onStarted();
-    }, contract.id);
+    }, contract.id, undefined, () => currentDraft.current === draft);
   };
   const addIt = async (): Promise<void> => {
     if (!read.repo || repoRead !== "ready" || adding || busy || uncertain) return;
@@ -665,7 +683,9 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
   </>);
   if (contract) return framed(
     <div className="lk-startbox" data-testid="startbox">
-      <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => { clearContract(); setErr(null); }} startOff={uncertain ? "Check Work for the earlier start." : !scope ? "Checking your sign-in." : can.ok ? null : can.why} queueLine={queueLine} />
+      <ContractCard c={contract} busy={busy} onStart={() => void startFromPromise()} onChange={() => {
+        returnToDraft.current = true; clearContract(); setErr(null);
+      }} startOff={uncertain ? "Check Work for the earlier start." : !scope ? "Checking your sign-in." : can.ok ? null : can.why} queueLine={queueLine} />
       {uncertainNote}
       {recoveryNotice}
       {checkedScope}
@@ -694,7 +714,7 @@ export function StartBox({ defaultRepo, origins, onStarted, autoFocus = false, o
     </>
   );
   const form = (
-    <form className="lk-startbox" data-testid="startbox" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+    <form ref={composer} className="lk-startbox" data-testid="startbox" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
       <div className={chips ? "lk-askbox" : "lk-startbox"}>
       <TextArea label="What should Loki build or fix" kind="text" enterKeyHint="enter" value={text} autoFocus={autoFocus} readOnly={busy || uncertain} onChange={(e) => { setText(e.target.value); setErr(null); }}
         onKeyDown={(e) => { if (!assigned && e.key === "Enter" && !touch && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void submit(); } }}

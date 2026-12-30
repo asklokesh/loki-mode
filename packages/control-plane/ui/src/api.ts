@@ -870,6 +870,8 @@ export interface WorkGoalAssignmentLink {
 export const getWorkItem = (id: string, fresh = false): Promise<{ work: WorkItem; caps?: WorkCaps; checking?: boolean; goal_assignment_link?: WorkGoalAssignmentLink }> => get(`/v1/work/${encodeURIComponent(id)}`, { fresh });
 export interface RequestedGoal {
   item_id: string; request_ref: string; repo: string; project: string; title: string;
+  repo_key?: string;
+  receiver?: GoalReceiverOffer | null;
   created_at: string; updated_at: string;
   phase: "queued" | "claimed" | "accepted" | "planning" | "approved" | "resuming" | "executing" | "committed" | "settled" | "reconcile" | "cancelled";
   agreement: { metric: string; baseline: number; direction: "increase" | "decrease"; target: number; window_seconds: number };
@@ -1149,7 +1151,10 @@ export interface NeedAction {
   body: Record<string, unknown> | null; ask: { name: string; label: string; required: boolean }[]; confirm: string | null; instead: string | null;
 }
 /** The four lines, the odd thing and the actions the server sent for one run; lines is null for a run that has not ended. */
-export const getResult = (source: string, run: string, fresh = false): Promise<{ lines: ResultLines | null; odd: Odd | null; stand_in?: HostAsk | null; actions: NeedAction[] }> => get(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/result`, { fresh });
+export type WorkDeploymentReference = { repo: string; id: string; target: string; environment: ShipEnvironment; commit: string };
+export const getResult = (source: string, run: string, fresh = false): Promise<{ lines: ResultLines | null; odd: Odd | null; stand_in?: HostAsk | null;
+  actions: NeedAction[]; deployment_history?: { source_id: string; run_id: string; deployments: WorkDeploymentReference[] } }> =>
+  get(`/v1/runs/${encodeURIComponent(source)}/${encodeURIComponent(run)}/result`, { fresh });
 /** Take one action the server offered: POST its path with its body and what the page asked for; resolves with the sentence to show. A LINK is opened by the page, never here. */
 export async function doAction(a: NeedAction, asked: Record<string, string>): Promise<string> {
   if (a.method === "LINK") return "";
@@ -1429,6 +1434,9 @@ export type GoalRehearsalApproval = GoalRehearsalScopePin & {
 export type GoalRehearsalReceipt = GoalRehearsalApproval & {
   rehearsed: true; program: string; move_id: string;
 };
+export type GoalRegressionExample =
+  { scope: "rehearsal"; state: "available"; evidence_sha256: string } |
+  { scope: "rehearsal"; state: "retained"; evidence_sha256: string; example_sha256: string; recorded_at: string };
 export interface GoalRehearsalPlan {
   program: string; target: string; targets: string[]; environment: GoalRehearsalStage;
   rehearsal: true; ready: boolean; held: string | null;
@@ -1439,6 +1447,7 @@ export interface GoalRehearsalPlan {
   protected_members?: { alias: string; host: string; repo: string; base_ref: string; base_sha: string;
     start_sha: string; head: string; tree: string; archive_sha256: string }[];
   writer_evidence?: { repo: string; item_id: string; result_sha256: string; scope_kind?: "single_repository"; single_sha256?: string };
+  regression_example?: GoalRegressionExample;
   observation?: {
     boundary_sha256: string; goal_sha256: string; expectation_sha256: string; observer_sha256: string;
     release_sha256: string; installation_sha256: string; deployed_at: string; next_generation: number;
@@ -1460,6 +1469,9 @@ export const recordGoalObservation = (program: string, input: GoalObservationInp
   postJson(`/v1/programs/${encodeURIComponent(program)}/observation`, input);
 export const getGoalRehearsal = (program: string, environment: GoalRehearsalStage, target?: string, assignment?: string): Promise<GoalRehearsalPlan> =>
   get(`/v1/programs/${encodeURIComponent(program)}/plan-delivery${filterQs({}, { environment, target, assignment })}`, { fresh: true, timeoutMs: 32_000 });
+export const retainGoalRegressionExample = (program: string, consent: Pick<GoalRehearsalReceipt,
+  "target" | "environment" | "assignment_sha256" | "review_sha256"> & { evidence_sha256: string }): Promise<GoalRegressionExample> =>
+  postJson(`/v1/programs/${encodeURIComponent(program)}/regression-example`, consent);
 export const rehearseGoal = (program: string, approval: GoalRehearsalApproval): Promise<GoalRehearsalReceipt> =>
   postJson(`/v1/programs/${encodeURIComponent(program)}/rehearse`, approval);
 export interface GoalPlanDecisionReadback {

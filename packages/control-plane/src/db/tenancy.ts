@@ -331,6 +331,9 @@ export function listTokens(db: Db, o: { orgId?: string; all?: boolean } = {}) {
   return rows.map((r) => ({ id: r.id, name: r.name, org_id: r.orgId, user_id: r.userId, role: r.role, scopes: storedScopes(r.scopes) ?? [], created_at: r.createdAt, expires_at: r.expiresAt, revoked_at: r.revokedAt, last_used_at: r.lastUsedAt }));
 }
 
+/** Private, domain-separated key of one enrolled service's latest queue poll. */
+export const regionalPollKey = (org: string, id: string) => sha256hex(JSON.stringify(["loki.regional-poll/1", org, id]));
+
 /** Revokes by id, or by name (with orgId when the name exists in more than one organisation). Returns the revoked id. */
 export function revokeToken(db: Db, o: { ref: string; orgId?: string; at?: Date }): string {
   const byId = db.select().from(apiTokens).where(and(eq(apiTokens.id, o.ref), o.orgId ? eq(apiTokens.orgId, o.orgId) : undefined)).all();
@@ -338,7 +341,19 @@ export function revokeToken(db: Db, o: { ref: string; orgId?: string; at?: Date 
   if (rows.length === 0) fail(`no token ${o.ref}${o.orgId ? ` in ${o.orgId}` : ""}`);
   if (rows.length > 1) fail(`${rows.length} tokens are named ${o.ref}; add --org`);
   const t = rows[0]!;
-  if (!t.revokedAt) db.update(apiTokens).set({ revokedAt: now(o.at) }).where(eq(apiTokens.id, t.id)).run();
+  const revoke = () => {
+    if (!t.revokedAt) db.update(apiTokens).set({ revokedAt: now(o.at) }).where(and(eq(apiTokens.id, t.id), isNull(apiTokens.revokedAt))).run();
+  };
+  if (t.role !== "worker" || t.userId !== null) revoke();
+  else db.$client.transaction(() => {
+    revoke();
+    // Serialize with lease polling. An unavailable cache must never veto the
+    // revocation, including on PostgreSQL where a failed query needs rollback.
+    try {
+      db.$client.transaction(() => db.$client.query("delete from queue_operation_keys where digest=?")
+        .run(regionalPollKey(t.orgId, t.id)))();
+    } catch { /* Readers independently require an active credential. */ }
+  }).immediate();
   return t.id;
 }
 

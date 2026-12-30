@@ -1166,6 +1166,10 @@ function issueRunner(check: string) {
 }
 type IssueRuntime = "python" | "node";
 const issueRuntime = (runner: string): IssueRuntime => runner === "pytest" ? "python" : "node";
+// These four direct runners use exit 1 for failed tests. For example, pytest
+// uses other codes for interruption, internal errors, bad usage and no tests.
+// A readable file left by a process that exits abnormally is not a red run.
+const ISSUE_RED_EXIT = new Map<string, number>([["bun", 1], ["jest", 1], ["pytest", 1], ["vitest", 1]]);
 
 /** Only a single runner invocation can be asked for a report through npm test. */
 function suiteReport(cmd: string, script: string): string | undefined {
@@ -2062,7 +2066,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
     const gone = referencedFiles(c, co.baseDir).filter((p) => !existsSync(join(co.headDir, p)) && mine.some((f) => f === p || f.startsWith(`${p}/`)));
     if (gone.length > 0) return np(`test removed by the PR: ${gone.join(", ")}`);
   }
-  const reported = new Map<string, { cmd: string; run: string; setup: string; runtime: IssueRuntime }>(), booted = new Set<string>();
+  const reported = new Map<string, { cmd: string; run: string; setup: string; runtime: IssueRuntime; redExit: number }>(), booted = new Set<string>();
   for (const c of res.checks) {
     const rc = issueRunner(c);
     if ("reason" in rc) {
@@ -2070,8 +2074,10 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       return { ...unsupported, obstacle: "unsupported_runner", reasons: [...unsupported.reasons, ...runnerCapabilities.map(r => `Setup: ${r.setup}.`)] };
     }
     if (rc.boot) booted.add(c);
-    const setup = runnerCapabilities.find(r => r.runner === rc.runner)!.setup;
-    reported.set(c, { cmd: rc.cmd, run: rc.boot ? rc.boot(rc.cmd) : rc.cmd, setup, runtime: issueRuntime(rc.runner) });
+    const capability = runnerCapabilities.find(r => r.runner === rc.runner);
+    const redExit = ISSUE_RED_EXIT.get(rc.runner);
+    if (!capability || redExit === undefined) return { ...np("The linked check has no supported failure status."), obstacle: "unsupported_runner" };
+    reported.set(c, { cmd: rc.cmd, run: rc.boot ? rc.boot(rc.cmd) : rc.cmd, setup: capability.setup, runtime: issueRuntime(rc.runner), redExit });
   }
   const issueFallback = (reason: string, ran?: boolean) => mixedRuntimes ? np(reason) : ownTestsPath(reason, ran);
   if (mixedRuntimes && (fenced.size || guardedNames.length || diff.some(f => !/\.(?:pyi?|[cm]?[jt]sx?)$/i.test(f) || isProofSidePath(f))))
@@ -2111,7 +2117,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   const proofs: { check: string; rows: BaseFailure[]; required: RequiredCases; observed: ReturnType<typeof compareExamples> }[] = [];
   res.issue_examples = { rows: [], truncated: false };
   for (const c of res.checks) {
-    const { run: cmd, setup } = reported.get(c)!;
+    const { run: cmd, setup, redExit } = reported.get(c)!;
     const prep = prepOf(c);
     const base = timed("base_s", () => box(co.baseDir, cmd, { image: prep.image, deps: prep.base })), head = timed("head_s", () => box(checkHead, cmd, { image: prep.image, deps: prep.base }));
     const explainFailure = (failure: { reason: string; blocked: boolean }, after: SandboxResult, whole = false): VerifyPrResult => {
@@ -2133,6 +2139,15 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
       }
       return withError({ ...np(failure.reason), blocked: failure.blocked }, after);
     };
+    if (base.status === "COMPLETED" && head.status === "COMPLETED") {
+      if (base.exit_code === 127 || head.exit_code === 127)
+        return explainFailure({ reason: "The linked test command was unavailable.", blocked: false }, head);
+      for (const [side, run] of [["base", base], ["head", head]] as const) {
+        if (run.exit_code === null || run.exit_code === 0 || run.exit_code === redExit) continue;
+        const held = withError(np(`the check exited with status ${run.exit_code} on ${side}; its report cannot establish a test failure: ${c}. Setup: ${setup}.`), run);
+        return side === "base" && held.firstError ? { ...held, firstErrorSide: "base" } : held;
+      }
+    }
     const observed = compareExamples(res.issue_examples, proofs.length + 1, base, head, merged.state === "same");
     const lh = loadHit(booted.has(c), head, kept);
     if (lh.stop) return np(lh.stop);
@@ -2753,19 +2768,22 @@ const resultRecord = (result: VerifyPrResult, requested?: { head: string; base: 
 const pinnedCommit = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40}$/.test(value) && !/^0+$/.test(value);
 
 /** One reader for a pinned worker result. Check the proof again, and require the worker exit, PR and combined tree to agree. */
-export function pinnedSummary(text: string, status: number | null, pins: { pr: string; head: string; base: string; host: string }): Record<string, unknown> | null {
+export function pinnedSummary(text: string, status: number | null, pins: { pr: string; head: string; base: string; host: string },
+    { requireRequest = false }: { requireRequest?: boolean } = {}): Record<string, unknown> | null {
   const { pr, host, head, base } = pins;
   let raw;
   try { raw = parseOnce(text, "pinned verification result") as Record<string, any> | null; } catch { return null; }
   if (!raw || typeof raw !== "object") return null;
   const result = readResultFile(text);
+  const request = raw.requested;
   if (!result || result.verdict !== raw.verdict || status !== exitCodeFor(result) ||
     (result.pr.host ?? GITHUB) !== host || (result.pr.repo + "#" + result.pr.number).toLowerCase() !== pr.toLowerCase() ||
     raw.voided !== undefined || raw.limit !== undefined ||
-    (raw.requested !== undefined && (raw.requested?.head !== head || raw.requested?.base !== base))) return null;
+    ((requireRequest || request !== undefined) && (!request || typeof request !== "object" || Array.isArray(request) ||
+      Object.keys(request).length !== 2 || request.head !== head || request.base !== base))) return null;
   // A rejected request has no observed commits. Preserve its failure as an MCP tool error,
   // never fill a missing observation with what the caller asked us to verify.
-  if (raw.requested && raw.head === null && raw.base === null && raw.blocked === true && result.verdict === "NOT PROVEN" &&
+  if (request && raw.head === null && raw.base === null && raw.blocked === true && result.verdict === "NOT PROVEN" &&
       !raw.proof && !raw.failed && !raw.merge && !raw.noProof) {
     return raw.obstacle === "revision_changed"
       ? { error: "The requested pull request or revisions changed.", code: "verification_stale", hint: "Refresh the open pull request and both revisions before retrying." }
@@ -2935,10 +2953,12 @@ export async function verifyGroup(host: string, deps: Partial<VerifyPrDeps> & Pi
   const { env, out, err } = deps;
   const reject = (why: string) => (err(`loki verify-pr merge-group: ${why}\n`), 1);
   try {
-    // The standalone file is generated for one server. Do not silently
-    // fall back to github.com or accept a different server's event.
-    if (env.LOKI_VPR_QUEUE_HOST !== undefined && (env.LOKI_VPR_QUEUE_HOST !== host ||
-        env.GITHUB_SERVER_URL !== `https://${host}`)) return reject("the configured queue host does not match the workflow server");
+    // Bind any workflow server even when an older workflow has no dedicated
+    // queue pin. An Enterprise host must have an explicit workflow server.
+    const server = env.GITHUB_SERVER_URL, queueHost = env.LOKI_VPR_QUEUE_HOST;
+    if ((queueHost !== undefined && queueHost !== host) ||
+        ((queueHost !== undefined || server !== undefined || host !== GITHUB) && server !== `https://${host}`))
+      return reject("the configured queue host does not match the workflow server");
     const event = parseOnce(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8"), "merge queue event") as {
       action?: string; repository?: { full_name?: string; default_branch?: string };
       merge_group?: { head_sha?: string; base_sha?: string; head_ref?: string; base_ref?: string };

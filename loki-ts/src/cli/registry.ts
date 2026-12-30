@@ -70,6 +70,7 @@ export interface CmdSpec {
   flags?: readonly FlagSpec[];
   positionals?: readonly PositionalSpec[];
   subcommands?: readonly CmdSpec[];
+  reference?: string; // Guide path relative to the generated CLI reference.
   evidence?: Evidence; // unset: code only (see evidenceOf)
 }
 
@@ -407,7 +408,7 @@ export const REGISTRY: readonly CmdSpec[] = [
   cmd("deploy", "KEEP", "bun", "Deploy the built product, or put it at a live preview link", "Delivery", { subcommands: [
     sub("environments", "What is in preview, staging and production of each target", { flags: [json] }),
     sub("image", "Sign or import the image digest of a verified Kubernetes build", { positionals: [{ name: "operation", type: "enum", values: ["sign", "import"] }, { name: "file", type: "path" }], flags: [str("--target", "<name>", "Kubernetes target with a pinned builder key"), str("--commit", "<sha>", "Full Git revision"), str("--sha256", "<digest>", "Receipt hash for signing"), str("--dir", "<path>", "Repository directory")] }),
-    sub("payments", "Compare signed payment reports for two hosted targets", { positionals: [{ name: "file", type: "path" }], flags: [str("--sender", "<target>", "Sender target"), str("--receiver", "<target>", "Receiver target"), str("--environment", "<environment>", "preview or staging"), bool("--plan", "Inspect the report paths and boundary"), str("--sha256", "<digest>", "Check the reviewed boundary"), str("--dir", "<path>", "Repository directory"), json] }),
+    sub("payments", "Compare signed payment reports against the approved intake with --expected-outcomes-sha256", { reference: "DEPLOYMENT.md#reconcile-a-payment-batch", positionals: [{ name: "file", type: "path" }], flags: [str("--sender", "<target>", "Sender target"), str("--receiver", "<target>", "Receiver target"), str("--environment", "<environment>", "preview or staging"), bool("--plan", "Inspect the report paths and boundary"), str("--sha256", "<digest>", "Check the reviewed boundary"), str("--expected-outcomes-sha256", "<digest>", "Pin outcomes from the approved intake"), str("--dir", "<path>", "Repository directory"), json] }),
     sub("expectations", "Calculate the operation and outcome digests for a private intake file", { positionals: [{ name: "file", type: "path" }], flags: [json] }),
     sub("to", "Move a build to preview, staging or production", { positionals: [{ name: "environment", type: "enum", values: ["preview", "staging", "production"] }], flags: [str("--target", "<name>", "A target listed in .loki/policies.json"), str("--commit", "<commit>", "The build (default HEAD)")] }),
     sub("yes", "Say yes to a target, by a named person", { flags: [str("--via", "<text>", "Who said it where, for example slack:U123; then --by must be a named approver in production.approvers")] }),

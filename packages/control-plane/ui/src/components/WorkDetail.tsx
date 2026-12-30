@@ -4,7 +4,7 @@
 // older server does not serve leaves its part out.
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ackWork, continueRun, deleteRun, deliveryUndo, doAction, getDecisions, getDelivery, type DeliveryChangeView, type DeliveryView, type DeliverUndo, getPreviews, getResult, getRunChecks, getRunDetail, getWorkItem, HttpError, missingSentence, publishRun, remarkRun, stopRun, unackWork, type CheckItem, type NeedAction, type Odd, type Preview, type ResultLines, type WorkCaps, type RunChecks, type RunDecisions, type RunDetail, type RunRow, type WorkItem } from "../api";
-import { getRunPublication, reconcileRunPublication, type RunPublication, type WorkGoalAssignmentLink } from "../api";
+import { authToken, base as hubBase, getRunPublication, reconcileRunPublication, type RunPublication, type WorkGoalAssignmentLink } from "../api";
 import { ago, goalIdOf, canDo, continuesLine, continuesOf, fixableItems, fixNote, stageIndex, workHref, duration, money, spentPhrase, unpricedWhy, groupHolding, groupHolds, holdingCount, isLiveWord, builtBy, modelsLine, isRunning, labelOf, labelWord, measuredAny, nextAction, NOT_BY_LINE, PR_NOT_OPENED, promisedText, publishable, repoName, runTitle, safeHttpsHref, tone, verdictOf, type HoldGroup, type NextAction, type RunSection, resultSay, sigUnchecked, isGoneNext, notOpenedDo } from "../lib/model";
 import { href, parse, useRoute, withQuery } from "../lib/router";
 import { withWorkReturn } from "../lib/nav";
@@ -61,6 +61,17 @@ const num = (n: number | null | undefined): string => (typeof n === "number" ? n
 /** How long a run started from this page may take to send its first events before the page says it is not there. */
 const JUST_STARTED_MS = 5 * 60_000;
 type Result = Awaited<ReturnType<typeof getResult>>;
+
+function deploymentHistoryOf(result: Result | null, run: Pick<RunRow, "source_id" | "run_id" | "origin_repo">) {
+  const history = result?.deployment_history, origin = run.origin_repo?.toLowerCase();
+  if (!origin || !history || history.source_id !== run.source_id || history.run_id !== run.run_id ||
+      !Array.isArray(history.deployments) || history.deployments.length > 8 ||
+      new Set(history.deployments.map(d => d?.id)).size !== history.deployments.length) return [];
+  return history.deployments.filter(d => d && /^github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(d.repo) &&
+    (origin === d.repo || origin === d.repo.slice("github.com/".length)) && /^ship-\d{8}T\d{6}Z-[a-f0-9]{6}$/.test(d.id) &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(d.target) && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(d.commit) &&
+    ["preview", "staging", "production"].includes(d.environment));
+}
 /** GET /v1/work/:id as the work page holds it; checking: the Hub is reading pull requests from GitHub, so the page reads it again. */
 interface WorkView { routeId?: string; work: WorkItem; caps: WorkCaps | null; checking: boolean; goalAssignment?: WorkGoalAssignmentLink; /** a newer attempt was found when the person marked the older one as seen */ newer?: boolean; /** the work changed on the server: read it again */ onSeen?: (newer: boolean) => void; /** why the last read of the work failed, and the way to ask again */ err?: string | null; retry?: () => void }
 function matchesWorkRoute(work: WorkItem, id: string): boolean {
@@ -93,7 +104,8 @@ function RunDetailRead({ row, source, run, section, tick, onGone, assignmentBack
   const [dec, setDec] = useState<{ of: string; value: RunDecisions } | null>(null);
   const [again, setAgain] = useState(0); // an action was taken: read the run and its result again
   const started = useStarted();
-  const [answer, setAnswer] = useState<{ of: string; value: Result | null; error: string | null } | null>(null);
+  const token = authToken(), hub = hubBase();
+  const [answer, setAnswer] = useState<{ of: string; token: string | null; hub: string; value: Result | null; error: string | null } | null>(null);
   const detailKey = JSON.stringify([tick, again, workView?.checking]);
   const d = read?.detail;
   const mineD = d && d.source_id === source && d.run_id === run ? d : null;
@@ -101,15 +113,17 @@ function RunDetailRead({ row, source, run, section, tick, onGone, assignmentBack
   const ended = sawRunning.current && !!mineD?.verdict;
   const version = JSON.stringify([mineD?.change_id, mineD?.verdict, mineD?.ended_at,
     mineD?.pr_url, mineD?.delivery?.branch, mineD?.delivery?.pr_url, mineD?.diff_stat?.head, detailKey]);
-  const result = answer?.of === version ? answer : null;
+  const result = answer?.of === version && answer.token === token && answer.hub === hub ? answer : null;
   useEffect(() => {
     let live = true;
-    getResult(source, run, true).then((x) => { if (live) setAnswer({ of: version, value: x, error: null }); }).catch((e: Error) => {
-      if (!live) return;
-      setAnswer({ of: version, value: null, error: e instanceof HttpError && e.status === 404 ? null : e.message });
+    const current = () => live && authToken() === token && hubBase() === hub;
+    const scope = { of: version, token, hub };
+    getResult(source, run, true).then((x) => { if (current()) setAnswer({ ...scope, value: x, error: null }); }).catch((e: Error) => {
+      if (!current()) return;
+      setAnswer({ ...scope, value: null, error: e instanceof HttpError && e.status === 404 ? null : e.message });
     });
     return () => { live = false; };
-  }, [source, run, tick, version, workView?.checking, ended]); // and again when a run seen running ends; a finished one is read once
+  }, [source, run, tick, version, workView?.checking, ended, token, hub]); // and again when a run seen running ends; a finished one is read once
   useEffect(() => {
     let live = true;
     getPreviews(source, run).then((x) => { if (live) setPreviews(x.previews); }).catch(() => { if (live) setPreviews([]); }); // an older server, or one on another machine
@@ -705,6 +719,7 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
   const startedSay = work && !newer && work.latest.run_id === r.run_id ? work.latest.started?.say : null; // why Loki or the Hub started the latest attempt
   const recovery = showDelivery ? shipping.back : null;
   const repair = recovery?.repair;
+  const deployments = resultKnown && !err && !running && trusted ? deploymentHistoryOf(result, r) : [];
   const notes = (
     <>
       {startedSay ? <p className="lk-long">{startedSay}</p> : null}
@@ -715,6 +730,12 @@ export function RunPage({ r, d, err, section, onGone, events = null, eventsCut =
         {repair?.work ? <Button kind="plain" small href={href.work(repair.work)}>Open the repair</Button> : null}
         {!recovery.answered ? <Button kind="plain" small href={withQuery(href.home(), { open: `delivery:taken:${shipping.repo}:${recovery.change}` })}>Review recovery</Button> : null}
       </div> : null}
+      {deployments.length ? <ul aria-label="Signed deployments for this attempt">
+        {deployments.map(d => <li key={d.id} className="lk-long"><a className="lk-link" href={withQuery("#live/history", {
+          repo: d.repo, open: `app:${d.repo}|${d.id}`, at: d.environment, target: d.target, head: d.commit,
+        })}>Review deployment evidence for {d.target} in {d.environment}</a>{" "}<code>{d.commit.slice(0, 12)}</code></li>)}
+      </ul> : resultKnown && !err && (recovery || deliveryFailure) ?
+        <p className="lk-f2">The Hub could not link this attempt to an exact signed deployment.</p> : null}
       {newer ? <Note>A newer attempt exists. This page shows an earlier attempt, pinned. <a className="lk-link" href={href.run(newer.latest.source_id, newer.latest.run_id)}>Open the latest attempt</a></Note> : null}
       {aside && work ? <Note>This run came after the work was merged. The tabs below show what this run recorded. <a className="lk-link" href={workHref(work)}>Open the work</a></Note> : null}
       {edited ? <Note tone="bad">Do not merge. {odd?.say}</Note> : odd && odd.kind !== "paused" ? <Note>{odd.say}</Note> : null}

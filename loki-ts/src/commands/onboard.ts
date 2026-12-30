@@ -44,15 +44,18 @@ async function pilotSummary(file: string): Promise<number> {
       const rows = attempts.filter(a => a.cohort === cohort);
       const times = rows.filter(a => a.outcome === "useful").map(a => a.elapsed_seconds).sort((a, b) => a - b);
       const n = times.length, middle = Math.floor(n / 2);
-      const median = n % 2 === 1 ? times[middle]! : (times[middle - 1]! / 2 + times[middle]! / 2);
+      const median = n === 0 ? null : n % 2 === 1 ? times[middle]! : (times[middle - 1]! / 2 + times[middle]! / 2);
       const useful_within_600_seconds = times.filter(t => t < 600).length;
       return { cohort, enrolled: rows.length, useful: n, unfinished: rows.length - n,
         unfinished_by_reason: Object.fromEntries(unfinished.map(reason => [reason, rows.filter(a => a.outcome === reason).length])),
-        completed_median_seconds: n ? median : null, useful_within_600_seconds };
+        completed_median_seconds: median, useful_within_600_seconds };
     });
     const ready = by_cohort[0]!;
+    const majority = ready.useful_within_600_seconds > ready.enrolled / 2;
     process.stdout.write(JSON.stringify({ schema: "loki.first-use-summary/1", source: input.source, by_cohort,
-      ready_majority_under_ten_minutes: ready.useful_within_600_seconds > ready.enrolled / 2 }) + "\n");
+      ready_majority_under_ten_minutes: majority,
+      ready_ten_minute_result: ready.enrolled === 0 ? "no_ready_observations" : majority ? "majority_observed" : "majority_not_observed",
+      evidence: { basis: "supplied_observations", qualification: "not_established" } }) + "\n");
     return 0;
   } catch {
     process.stderr.write("loki onboard: unreadable or invalid loki.first-use-pilot/1 file\n");

@@ -11,6 +11,15 @@ loki tour
 
 `loki onboard --json` includes skipped files, command sources and whether tools were found. A successful inspection does not establish that the tools work, dependencies are installed or tests pass. The separate `loki tour` checks a bundled sample receipt and shows what happens when that receipt changes.
 
+To check an existing open pull request before setting up a model, run
+`loki onboard --preflight`. It checks local Git, gh and Docker prerequisites.
+Repository access and the runner image are checked when verification runs.
+For an exact result, use the current pull request head and default branch tip
+in the pinned CLI command or pass them to a writable stdio editor session.
+[Pinned CLI verification](verify-pr.md#verify-an-exact-pair-of-commits)
+and [MCP verification](dev/mcp-capabilities.md#verify-a-pull-request-from-an-mcp-client)
+use the same verdict rules.
+
 **Run a first task with a model.** Our target is your first label in 15 minutes. Allow for provider charges.
 
 ```bash
@@ -51,6 +60,8 @@ Run `loki onboard pilot-summary FILE` on the anonymized observations. Set `sourc
 The report includes each cohort's enrollment, unfinished reasons, median among completed useful attempts and count of useful results strictly under 600 seconds. For the ready cohort, a majority of **all** enrolled participants must reach a useful result under 600 seconds to establish the ten-minute median target conservatively. Report cohort sizes and unfinished reasons with any approved pilot outcome.
 
 The summary runs locally on the supplied file. Setup completion, a bundled sample and a passed prerequisite check are intermediate milestones. Aggregate usage reporting groups activation by coarse time buckets and does not provide the enrollment or elapsed times for this pilot.
+
+When nobody was enrolled with prerequisites ready, `ready_ten_minute_result` is `no_ready_observations`. The report labels its basis as supplied observations. Enrollment, consent and qualification require the approved pilot records.
 
 One page: install, check, run, read the result, verify it. Everything else is in the [user guide](v10/GUIDE.md), and every command is in the [CLI reference](CLI-REFERENCE.md).
 

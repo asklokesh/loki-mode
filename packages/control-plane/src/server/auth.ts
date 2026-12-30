@@ -400,6 +400,7 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/programs/:id/plan-delivery", "machine"],
   ["POST", "/v1/programs/:id/rehearse", "machine"],
   ["POST", "/v1/programs/:id/observation", "machine"],
+  ["POST", "/v1/programs/:id/regression-example", "machine"],
   ["POST", "/v1/ship/program", "machine"],
   ["GET", "/v1/ship/program/:id", "machine"],
   // delivery and journeys (routes/ship.ts): a person only, and the handler asks the role again

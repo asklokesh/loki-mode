@@ -313,13 +313,14 @@ function SuccessReview({ plan, disabled, busy, phone, onRetry, onGo }: { plan: G
   const [draft, setDraft] = useState(blankSuccess);
   const [reviewed, setReviewed] = useState<GoalOutcomeInput | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const state = agreementState(plan);
   const linked = plan.hub_request;
   const assignment = linked?.assignment;
   const assigned = assignment && state === "absent" ? assignedOutcome(plan) : null;
   const approval = planApproval(plan, reviewed ?? undefined);
   const put = (key: keyof typeof blankSuccess, value: string) => { setDraft(current => ({ ...current, [key]: value })); setError(null); };
-  const cancel = (): void => { setDefining(false); setReviewed(null); setDraft(blankSuccess); setError(null); };
+  const cancel = (): void => { heading.current?.focus(); setDefining(false); setReviewed(null); setDraft(blankSuccess); setError(null); };
   const review = (): void => {
     if (disabled || state !== "absent" || assignment) return;
     const value = goalAgreement(draft, linked?.owner ?? draft.owner.trim(), linked?.request_ref ?? draft.request_ref.trim(), plan.goal_sha256!);
@@ -327,6 +328,7 @@ function SuccessReview({ plan, disabled, busy, phone, onRetry, onGo }: { plan: G
       setError("Use short IDs, finite baseline and target values that match the direction, and a whole observation window from 1 to 31,536,000 seconds.");
       return;
     }
+    heading.current?.focus();
     setReviewed(value);
     setDefining(false);
   };
@@ -334,7 +336,7 @@ function SuccessReview({ plan, disabled, busy, phone, onRetry, onGo }: { plan: G
     if (!disabled && !defining && approval) onGo(approval);
   };
   return <div className="lk-sect lk-read">
-    <h3>Success agreement</h3>
+    <h3 ref={heading} tabIndex={-1}>Success agreement</h3>
     {linked ? <FactList items={[
       ["Approval authority", "Machine owner"],
       ["Hub request", <span className="lk-line lk-long"><code>{linked.request_ref}</code><CopyButton small text={linked.request_ref} what="Hub request reference" /></span>],
@@ -404,7 +406,10 @@ function Line({ l, edit, text, busy, setEdit, setText, send }: { l: PlanLine; ed
 export function PlanView({ plan, err, loading, now, busy, held, said, sent, onSend, onRetry, onRetain }: PlanViewProps) {
   const [edit, setEdit] = useState<Edit>(null), [text, setText] = useState("");
   const phone = usePhone();
-  if (err && (err.status === 403 || err.status === 404)) return null; // the goal page says where goals can be read
+  if (err && (err.status === 403 || err.status === 404)) return <section id="goal-plan-section" tabIndex={-1} className="lk-sect" aria-label="The plan" data-testid="goal-plan">
+    <ErrorNote title="Plan unavailable" what="The Hub could not confirm access to this plan. Check your sign-in and reopen the original goal."
+      action={<Button onClick={onRetry}>Check plan access again</Button>} />
+  </section>;
   if (err) return <section className="lk-sect" aria-label="The plan" data-testid="goal-plan"><ErrorNote title="The plan could not be read" what={err.message} action={<Button onClick={onRetry}>Try again</Button>} /></section>;
   if (!plan) return loading ? <section className="lk-sect" aria-label="The plan" data-testid="goal-plan"><Loading what="Reading the plan" rows={2} /></section> : null;
   if (requestUnavailable(plan)) return <section id="goal-plan-section" tabIndex={-1} className="lk-sect" aria-label="The plan" data-testid="goal-plan">
@@ -512,6 +517,7 @@ function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent
   useLayoutEffect(() => { if (hold) authority.current++; }, [hold]);
   const plan = snapshot?.stamp === stamp && snapshot.current() ? snapshot.plan : null;
   const turn = useRef(0), sending = useRef(false), scope = useRef(stamp), alive = useRef(true);
+  const decisionFocus = useRef<HTMLDivElement>(null);
   scope.current = stamp;
   useEffect(() => { alive.current = true; return () => { alive.current = false; turn.current++; }; }, []);
   const waiting = plan?.waiting === true, over = planOver(plan, err), shownAt = useRef<string | null>(null);
@@ -524,18 +530,19 @@ function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent
   }, [plan]); // eslint-disable-line react-hooks/exhaustive-deps
   // rejects when the read failed, so useLive does not count it as a read that succeeded
   const read = useCallback((): Promise<void> => {
+    if (sending.current) return Promise.resolve();
     const sequence = ++turn.current;
     // Never put a browser credential into a React key, a URL or a status.
     const token = authToken(), hub = base(), from = globalThis.location?.hash;
     const current = () => token === authToken() && hub === base() && from === globalThis.location?.hash;
     return getGoalPlan(id, repo).then((p) => {
-      if (sequence !== turn.current || stamp !== scope.current) return;
+      if (sending.current || sequence !== turn.current || stamp !== scope.current) return;
       if (!current() || p.program_id !== id || requestKey(p.hub_request) !== link)
         throw new Error("The plan, request or signed-in account changed. Refresh the original goal.");
       setSnapshot({ plan: p, stamp, current }); setErr(null); setLoading(false);
       if (p.shown?.at !== shownAt.current || !p.waiting) { shownAt.current = p.shown?.at ?? null; setSent([]); }
     }).catch((e: unknown) => {
-      if (sequence === turn.current && stamp === scope.current) {
+      if (!sending.current && sequence === turn.current && stamp === scope.current) {
         setSnapshot(null);
         setErr({ status: current() && e instanceof HttpError ? e.status : 0,
           message: current() ? (e as Error).message : "The account or Hub changed. Refresh the original goal." }); setLoading(false);
@@ -559,6 +566,7 @@ function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent
     }
     sending.current = true;
     const authorizedAt = authority.current, readAt = ++turn.current;
+    decisionFocus.current?.focus();
     setSnapshot(null); setLoading(true); setBusy(true); setSaid(null);
     const token = authToken(), hub = base(), from = location.hash;
     const same = (): boolean => alive.current && scope.current === stamp && token === authToken() && hub === base() && from === location.hash;
@@ -580,19 +588,23 @@ function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent
         throw new Error("The Hub did not confirm the agreement. Review the current plan before sending again.");
       setSaid({ t: `Sent. ${r.applies ?? ""}`.trim(), bad: false }); setSent((x) => [...x, about]); onSent?.(); told.current?.();
     }).catch((e: unknown) => { if (same()) setSaid({ t: (e as Error).message, bad: true }); })
-      .finally(() => { sending.current = false; if (alive.current) setBusy(false); if (same()) again(); });
+      .finally(() => {
+        sending.current = false;
+        if (alive.current) { setSnapshot(null); setLoading(true); setBusy(false); }
+        if (same()) again();
+      });
   };
   const onRetain = async (decision: GoalPlanDecisionReadback): Promise<void> => {
     if (hold || sending.current || err || scope.current !== stamp || !snapshot?.current() || !plan || !planDecision(plan) || decision.state !== "pending_retention") return;
     const token = authToken(), hub = base(), from = location.hash;
     const same = () => alive.current && scope.current === stamp && token === authToken() && hub === base() && from === location.hash;
-    const authorizedAt = authority.current, readAt = turn.current;
+    const authorizedAt = authority.current, readAt = ++turn.current;
     const readback = async () => {
       const value = await getGoalPlan(id, repo);
       const current = value.program_id === id && requestKey(value.hub_request) === link ? planDecision(value) : null;
       return same() && current && decisionKey(current) === decisionKey(decision) ? current : null;
     };
-    sending.current = true; setBusy(true); setSaid(null);
+    sending.current = true; decisionFocus.current?.focus(); setBusy(true); setSaid(null);
     try {
       const original = await readback();
       if (!original) throw new Error();
@@ -606,14 +618,22 @@ function ScopedPlanStep({ id, repo, stamp, request, held, waits, onMoved, onSent
       if (same()) setSaid({ t: "The original receipt is still unconfirmed. Refresh the plan and check Assigned work before continuing.", bad: true });
     } finally {
       sending.current = false;
-      if (alive.current) setBusy(false);
+      if (alive.current) { setSnapshot(null); setLoading(true); setBusy(false); }
       if (same()) again();
     }
   };
-  if (snapshot?.stamp === stamp && !snapshot.current()) return <section className="lk-sect" aria-label="The plan"><ErrorNote
+  const body = snapshot?.stamp === stamp && !snapshot.current() ? <section className="lk-sect" aria-label="The plan"><ErrorNote
     what="The Hub, account or open goal changed. Refresh the original goal before reviewing a plan."
-    action={<Button onClick={() => { setSnapshot(null); setSaid(null); setSent([]); told.current?.(); again(); }}>Refresh goal</Button>} /></section>;
-  if (plan?.waiting && !plan.revision && !requestUnavailable(plan) && !workspaceHold(plan)) return <section className="lk-sect" aria-label="The plan"><ErrorNote
-    what="The Hub did not provide a plan revision. Refresh before sending a decision." action={<Button onClick={again}>Refresh plan</Button>} /></section>;
-  return <PlanView key={JSON.stringify([plan?.revision ?? plan?.shown?.at ?? stamp, consentKey(plan)])} plan={plan} err={err} loading={(loading || (!plan && !err)) && late} now={now} busy={busy} held={held} said={said} sent={sent} onSend={onSend} onRetain={decision => void onRetain(decision)} onRetry={() => { setSnapshot(null); setLoading(true); setErr(null); again(); }} />;
+    action={<Button onClick={() => { setSnapshot(null); setSaid(null); setSent([]); told.current?.(); again(); }}>Refresh goal</Button>} /></section>
+    : plan?.waiting && !plan.revision && !requestUnavailable(plan) && !workspaceHold(plan) ? <section className="lk-sect" aria-label="The plan"><ErrorNote
+      what="The Hub did not provide a plan revision. Refresh before sending a decision." action={<Button onClick={again}>Refresh plan</Button>} /></section>
+    : <PlanView key={JSON.stringify([plan?.revision ?? plan?.shown?.at ?? stamp, consentKey(plan)])} plan={plan} err={err}
+      loading={(loading || (!plan && !err)) && late} now={now} busy={busy} held={held} said={said} sent={sent} onSend={onSend}
+      onRetain={decision => void onRetain(decision)} onRetry={() => {
+        decisionFocus.current?.focus(); setSnapshot(null); setLoading(true); setErr(null); again();
+      }} />;
+  return <div ref={decisionFocus} role="group" aria-label="Plan decision" tabIndex={-1}>
+    {busy ? <p role="status">Checking the plan decision.</p> : null}
+    {body}
+  </div>;
 }

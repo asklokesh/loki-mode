@@ -1222,11 +1222,17 @@ type WriterObservation = Omit<Awaited<ReturnType<typeof import("../../../../../l
   request_history?: RequestHistory;
   release_sha256: string; installation_sha256: string; deployed_at: string;
 };
+type RegressionExample =
+  { scope: "rehearsal"; state: "available"; evidence_sha256: string } |
+  { scope: "rehearsal"; state: "retained"; evidence_sha256: string; example_sha256: string; recorded_at: string };
+type RegressionConsent = { target: string; environment: "preview" | "staging"; assignment_sha256: string;
+  review_sha256: string; evidence_sha256: string };
 type WriterReview = {
   plan: Rec & { receipt?: Rec }; approval?: Rec;
   rehearse?: () => Promise<Rec | undefined>;
   observe?: (input?: WriterObservationInput) => Promise<WriterObservation | undefined>;
   currentObservation?: (expectedReceipt: unknown) => boolean;
+  regressionExample?: (view: WriterObservation, consent?: RegressionConsent) => RegressionExample | undefined;
 };
 
 // Both the owner review and the goal detail reopen the exact same completed
@@ -1425,6 +1431,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
     const { approval, receipt } = completed;
     const exact: WriterTerminalAuthority = expected =>
       snapshot()?.start_receipt === saved.start_receipt && isDeepStrictEqual(events(), recorded) ? current(expected) : null;
+    let exampleBoundary: OutcomeBoundary | undefined;
     const observe = async (input?: WriterObservationInput) => {
       if (input && !isDeepStrictEqual(input.receipt, receipt)) return;
       if (!observer || observer.target !== target || observer.environment !== environment) return;
@@ -1466,6 +1473,7 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
       const { next_generation, observation, measurement, replacement } = view;
       const request_history = sync(view, input);
       if (input && !input.repair?.from_move && request_history?.state !== "confirmed") return;
+      exampleBoundary = view.boundary;
       return { boundary_sha256, goal_sha256, expectation_sha256, release_sha256, installation_sha256, deployed_at,
         observer_sha256: observerDigest(observer), next_generation, observation, measurement, replacement, request_history,
         ...(view.promotion_hold ? { promotion_hold: view.promotion_hold } : {}) };
@@ -1476,8 +1484,48 @@ async function writerPlan(sqlite: Database, root: string, program: string, envir
         isDeepStrictEqual(events(preview), previewEvents) && !!exact(pin) && installed?.() === true; }
       catch { return false; }
     };
+    const regressionExample = (view: WriterObservation, consent?: RegressionConsent): RegressionExample | undefined => {
+      const example_sha256 = hash(["loki.rehearsal.example/1", org, item, scope, approval.review_sha256, receipt.move_id]);
+      const access = sqlite.transaction(() => {
+        if (!currentObservation(receipt)) return;
+        const raw = retainedText(sqlite, example_sha256);
+        if (raw !== undefined) {
+          const actions = sqlite.query("select actor, ts, detail from actions where org_id=? and target=? and kind='learning.rehearsal_example' and result=? limit 2")
+            .all(org, item, example_sha256) as { actor: string; ts: string; detail: string }[];
+          const saved = raw && repeatedName(raw) === null ? object(JSON.parse(raw)) : null;
+          const action = actions[0];
+          if (actions.length !== 1 || action?.actor !== "owner" || action.detail !== historyHash(raw) ||
+              action.ts !== saved?.recorded_at || typeof saved?.recorded_at !== "string" ||
+              !digest(saved?.evidence_sha256) || (consent && consent.evidence_sha256 !== saved.evidence_sha256)) return;
+          return { scope: "rehearsal", state: "retained", evidence_sha256: saved.evidence_sha256,
+            example_sha256, recorded_at: saved.recorded_at } as const;
+        }
+        const measurement = view.measurement, incident = measurement?.incident;
+        if (!exampleBoundary || view.observation !== "met" || view.promotion_hold || view.request_history?.state !== "confirmed" ||
+            !measurement || !(Date.parse(measurement.expires_at) > Date.now()) || incident?.state !== "target_restored" ||
+            !incident.repair || !incident.restored || !digest(measurement.sha256) || !digest(incident.miss_sha256) ||
+            !digest(incident.restored.sha256)) return;
+        const evidence_sha256 = measurement.sha256;
+        if (!consent) return { scope: "rehearsal", state: "available", evidence_sha256 } as const;
+        if (consent.evidence_sha256 !== evidence_sha256) return;
+        const reread = measurementView(home, exampleBoundary, measurement.timing.goal_opened_at);
+        if (reread.observation !== "met" || !isDeepStrictEqual(reread.measurement, measurement) ||
+            !currentObservation(receipt)) return;
+        const recorded_at = new Date().toISOString();
+        const entry = JSON.stringify({ evidence_sha256, recorded_at, miss_sha256: incident.miss_sha256,
+          repair_sha256: repairDigest(view.boundary_sha256, incident), restored_sha256: incident.restored.sha256,
+          result_sha256, expectation_sha256: view.expectation_sha256,
+          boundary_sha256: view.boundary_sha256 });
+        if (!sqlite.query("insert into queue_operation_keys (digest,start_receipt) values (?,?) on conflict do nothing")
+            .run(example_sha256, entry).changes) return;
+        recordAction(sqlite, { org, ts: recorded_at, kind: "learning.rehearsal_example", target: item,
+          result: example_sha256, detail: historyHash(entry) });
+        return { scope: "rehearsal", state: "retained", evidence_sha256, example_sha256, recorded_at } as const;
+      });
+      return consent ? access.immediate() : access();
+    };
     return { plan: { ...summary, steps, protected_members, ready: false, held: null, receipt,
-      writer_evidence: worker }, approval, observe, currentObservation };
+      writer_evidence: worker }, approval, observe, currentObservation, regressionExample };
   }
   if (plan.confirmed_move || recorded.length) return hold(uncertain);
   if (priorReview && previewSaved && observer?.environment === "preview") {
@@ -1553,21 +1601,22 @@ function writerOwner(ctx: RouteCtx, c: Context) {
 function mountWriterDelivery(ctx: RouteCtx) {
   const { act, sqlite } = ctx;
   if (!sqlite || !ctx.loopback || ctx.far || act !== ctx.app || !ctx.queue || !ctx.tenancy || !ctx.token) return;
-  const route = async (c: Context, mode: "plan" | "rehearse" | "observe") => {
+  const route = async (c: Context, mode: "plan" | "rehearse" | "observe" | "example") => {
     const execute = mode !== "plan";
     c.header("Cache-Control", "no-store");
     const no = (error: string, status: 400 | 403 | 409 = 409) =>
       c.json({ code: "writer_rehearsal_unavailable", error }, status);
     if (!writerOwner(ctx, c) || (execute && !ctx.local(c)))
       return no("Only the local Hub owner can review or rehearse this program.", 403);
-    const invalid = () => no(mode === "observe" ? "Use the exact rehearsal receipt and one signed report or repair reference." :
+    const invalid = () => no(mode === "example" ? "Use the exact rehearsal and signed evidence shown in Learning." :
+      mode === "observe" ? "Use the exact rehearsal receipt and one signed report or repair reference." :
       "Use one reviewed local target and either preview or staging.", 400);
     const stale = () => no("Refresh the original assignment. Its permissions, writer checkouts or signed output could not be confirmed.");
     const program = c.req.param("id") ?? "";
     if (!ID.test(program)) return invalid();
     const query = c.req.queries();
     if (Object.keys(query).some(key => execute || !["target", "environment", "assignment"].includes(key) || query[key]?.length !== 1)) return invalid();
-    let body: Rec | null = null, input: WriterObservationInput | null = null;
+    let body: Rec | null = null, input: WriterObservationInput | null = null, consent: RegressionConsent | undefined;
     if (execute) {
       const raw = await c.req.text();
       if (raw.length > (mode === "observe" ? 4096 : 2048)) return invalid();
@@ -1575,7 +1624,13 @@ function mountWriterDelivery(ctx: RouteCtx) {
         body = object(JSON.parse(raw));
         if (!body || repeatedName(raw) !== null) return invalid();
       } catch { return invalid(); }
-      if (mode === "observe") {
+      if (mode === "example") {
+        const { target, environment, assignment_sha256, review_sha256, evidence_sha256 } = body;
+        if (Object.keys(body).length !== 5 || typeof target !== "string" || !localTarget.test(target) ||
+            (environment !== "preview" && environment !== "staging") ||
+            !digest(assignment_sha256) || !digest(review_sha256) || !digest(evidence_sha256)) return invalid();
+        consent = { target, environment, assignment_sha256, review_sha256, evidence_sha256 };
+      } else if (mode === "observe") {
         input = observationInput(body, program);
         if (!input) return invalid();
         body = input.receipt;
@@ -1583,14 +1638,15 @@ function mountWriterDelivery(ctx: RouteCtx) {
       const approvedScope = body.scope_kind === "single_repository"
         ? digest(body.single_sha256) && body.workspace_sha256 === undefined && body.heads_sha256 === undefined
         : body.scope_kind === undefined && body.single_sha256 === undefined && digest(body.workspace_sha256) && digest(body.heads_sha256);
-      if (!approvedScope || typeof body.target !== "string" ||
-          ![body.review_sha256, body.assignment_sha256, body.composite_sha256, body.protected_sha256].every(digest)) return invalid();
+      if (!consent && (!approvedScope || typeof body.target !== "string" ||
+          ![body.review_sha256, body.assignment_sha256, body.composite_sha256, body.protected_sha256].every(digest))) return invalid();
     }
     const environment = body ? body.environment : c.req.query("environment") ?? "preview";
     const selected = body ? body.target : c.req.query("target");
     if ((environment !== "preview" && environment !== "staging") ||
         (selected !== undefined && (typeof selected !== "string" || !localTarget.test(selected)))) return invalid();
-    const unconfirmed = "The observation or repair reference could not be confirmed. Reopen the original receipt and check the signed window.";
+    const unconfirmed = mode === "example" ? "The local example could not be confirmed. Reopen Learning from the original rehearsal and review the signed evidence." :
+      "The observation or repair reference could not be confirmed. Reopen the original receipt and check the signed window.";
     try {
       // Only consider the Hub's own registered folders. Resolve the exact
       // accepted assignment before reading the archive or invoking an action.
@@ -1619,15 +1675,23 @@ function mountWriterDelivery(ctx: RouteCtx) {
       }
       const observation = await review.observe?.(input ?? undefined);
       if (mode === "observe" && !observation) return no(unconfirmed);
-      return c.json({ ...review.plan, observation });
+      if (consent && review.plan.receipt?.review_sha256 !== consent.review_sha256) return no(unconfirmed);
+      let regression_example: RegressionExample | undefined;
+      if (observation && mode !== "observe") {
+        try { regression_example = review.regressionExample?.(observation, consent); }
+        catch { if (consent) return no(unconfirmed); }
+      }
+      if (consent) return regression_example?.state === "retained" ? c.json(regression_example) : no(unconfirmed);
+      return c.json({ ...review.plan, observation, regression_example });
     } catch {
-      return no(mode === "observe" ? unconfirmed : execute ? uncertain :
+      return no(mode === "observe" || mode === "example" ? unconfirmed : execute ? uncertain :
         "The local rehearsal policy or its signed history could not be confirmed.");
     }
   };
   act.get("/v1/programs/:id/plan-delivery", c => route(c, "plan"));
   act.post("/v1/programs/:id/rehearse", c => route(c, "rehearse"));
   act.post("/v1/programs/:id/observation", c => route(c, "observe"));
+  act.post("/v1/programs/:id/regression-example", c => route(c, "example"));
 }
 
 /** Same displayed revision for consent and the independent planning-only close. */

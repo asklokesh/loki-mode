@@ -435,7 +435,7 @@ export function mount(ctx: RouteCtx): void {
     const facts: CheckFacts = {
       who,
       folder: cwd !== null,
-      runner: cwd === null && repo !== null && held !== null && !(held instanceof Response) && runnerTakesProof(org || null, repo),
+      runner: cwd === null && repo !== null && held !== null && !(held instanceof Response) && runnerTakesProof(sqlite, org || null, repo),
       stopped: !!stoppedFor(sqlite, { org, run }) || queueSettings(sqlite).halted,
       trusted: !sqlite.query("select 1 x from run_trust where source_id = ? and run_id = ? and state = 'not_trusted'").get(source, run),
       other: null,

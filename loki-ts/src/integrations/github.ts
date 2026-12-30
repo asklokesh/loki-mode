@@ -479,12 +479,17 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
       try {
         // A skipped or neutral job can satisfy a host requirement. Only a
         // unique success from the signed producer counts as proof here.
-        const checks = await read(`commits/${a.revision}/check-runs?check_name=Loki%20verify&filter=latest&per_page=100`) as
-          { total_count?: unknown; check_runs?: unknown } | null;
-        if (checks?.total_count !== 1 || !Array.isArray(checks.check_runs) || checks.check_runs.length !== 1) return unknown();
-        const [c] = checks.check_runs;
-        if (c?.name !== "Loki verify" || c.app?.id !== a.app || c.head_sha !== a.revision ||
-            c.status !== "completed" || c.conclusion !== "success") return unknown();
+        const successfulCheck = async (): Promise<number | null> => {
+          const checks = await read(`commits/${a.revision}/check-runs?check_name=Loki%20verify&filter=latest&per_page=100`) as
+            { total_count?: unknown; check_runs?: unknown } | null;
+          if (checks?.total_count !== 1 || !Array.isArray(checks.check_runs) || checks.check_runs.length !== 1) return null;
+          const [c] = checks.check_runs;
+          return c?.name === "Loki verify" && c.app?.id === a.app && c.head_sha === a.revision &&
+            c.status === "completed" && c.conclusion === "success" && Number.isSafeInteger(c.id) && c.id > 0
+            ? c.id : null;
+        };
+        const check = await successfulCheck();
+        if (check === null) return unknown();
         if (a.member) {
           const { head, base } = a.member;
           if (!queueOid(head) || !queueOid(base) || head === base || head === a.revision || base === a.revision) return unknown();
@@ -503,6 +508,9 @@ export function githubAdapter(o: { scriptPath?: string; gh?: GhExec } = {}): Sou
           const [group, final] = await Promise.all([tree(a.revision), tree(a.final)]);
           if (!group || group !== final) return unknown();
         }
+        // A rerun or revoked result can supersede the check while reading
+        // Git objects. Accept only the same successful run at both reads.
+        if ((a.member || a.final && a.final !== a.revision) && await successfulCheck() !== check) return unknown();
         return { ok: true, value: true };
       } catch { return unknown(); }
     },

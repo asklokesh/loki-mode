@@ -313,6 +313,8 @@ register_cases = {
          for case in ["blocked", "correct_base", "correct", "wrong_base", "wrong", "missing_base", "missing"]],
     "MERGE_WITHDRAWAL": ["j20", "reviews", "permission", "head", "target", "lost_reply"],
     "QUEUE_ADVICE": ["retired_revision"],
+    "PAIRED_GOAL_PATH": ["worker_reopened", "owner_settled", "planning_closed", "cli_replay_guards", "operator_review", "requester_scope"],
+    "RECEIVER_CLI_PLAN": ["receiver_sealed"],
     "QUEUE_RECOVERY": ["lost_enqueue", "signed_entry", "two_restarts", "unconfirmed_final", "withdrawn_both", "late_success", "signed_removal"],
     "SCHEMA_WRITE_AUTHORITY": ["prewrite_holds", "prefix_held", "uncertain_commit_held"],
     "SCHEMA_RETIREMENT": ["sealed_drain_reversal", "delayed_held", "missing_held", "retirement_applied", "old_reader_restored"],
@@ -1149,15 +1151,36 @@ def check_preterminal_loss(committed, current, intent):
             return assessor.sha(path.read_bytes())
         loss["snapshot_before_sha256"] = snapshot(before,"worker.json.loss.before.sqlite")
         loss["snapshot_sha256"] = snapshot(after,"worker.json.loss.sqlite")
+        expiry = dict(loss,retirement_audit_id=133,
+                      expiry_first=dict(hold_action_id=132,hold_at=stamp(12),pre_retirement=dict(state="reconcile",item_id=item)))
+        expiry_review = H(["loki.offline-paired-settlement/1",org,item,req["repo"],req["trace_id"],actor,assignment,
+                           current["intent_sha256"],result_pin,131,stamp(8),133,stamp(12),132,stamp(12)])
+        expiry_pins = dict(pins,review_sha256=expiry_review)
+        expiry.update(review=dict(review,review_sha256=expiry_review),settlement=dict(done,review_sha256=expiry_review),
+                      readback=dict(done,review_sha256=expiry_review),controls=dict(loss["controls"],
+                          retirement=dict(loss["controls"]["retirement"],action_id=133)))
+        with closing(sqlite3.connect(":memory:")) as expiry_db:
+            expiry_db.executescript("\n".join(after.iterdump()))
+            expiry_db.execute("update actions set id=999 where id=132")
+            expiry_db.execute("update actions set id=132 where id=133")
+            expiry_db.execute("update actions set id=133 where id=999")
+            expiry_db.execute("update actions set detail=? where id=134",(pack(dict(expiry_pins,**sealed)),))
+            expiry["snapshot_sha256"] = snapshot(expiry_db,"worker.json.loss.expiry.sqlite")
+        expiry_pin = captured("worker.json.loss.expiry.json",expiry)
         def save_loss(value):
             pin = captured("worker.json.loss.json",value)
-            mark("worker-readback.log","ENTERPRISE_PRETERMINAL_LOSS",dict(sha256=pin))
+            mark("worker-readback.log","ENTERPRISE_PRETERMINAL_LOSS",dict(sha256=pin,expiry_first_sha256=expiry_pin))
             return pin
         original_log = (root/"worker-readback.log").read_bytes()
         args = (primary,current,paired_run,req)
         good = save_loss(loss)
         opened = assessor.preterminal_proof(*args)
         assert opened["preterminal_loss_sha256"] == good and opened["preterminal_unknown"] == "reconcile"
+        assert opened["preterminal_expiry_sha256"] == expiry_pin
+        forged = captured("worker.json.loss.expiry.json",dict(expiry,expiry_first=dict(expiry["expiry_first"],hold_action_id=133)))
+        mark("worker-readback.log","ENTERPRISE_PRETERMINAL_LOSS",dict(sha256=good,expiry_first_sha256=forged))
+        reject("pre-terminal receipt is missing a required refusal or exact owner settlement",assessor.preterminal_proof,*args)
+        captured("worker.json.loss.expiry.json",expiry)
         for change in (dict(review=dict(review,review_sha256="2"*64)),
                        dict(settlement=dict(done,result_sha256="3"*64),readback=dict(done,result_sha256="3"*64)),
                        dict(counts_after=dict(counts,settlements=2)),dict(held=None),dict(worker_keys_absent=1),
@@ -1216,7 +1239,7 @@ def check_preterminal_loss(committed, current, intent):
             reject(reason,assessor.preterminal_authority,before,req,assignment)
             before.execute("rollback to changed")
             before.execute("release changed")
-        for name in ("loss.before.sqlite","loss.sqlite","loss.json"):
+        for name in ("loss.before.sqlite","loss.sqlite","loss.json","loss.expiry.sqlite","loss.expiry.json"):
             (root/("worker.json."+name)).unlink()
         (root/"worker-readback.log").write_bytes(original_log)
 
@@ -1512,8 +1535,10 @@ def check_writer_rehearsal():
     program, request = goal[:16], "req-cb3db205-878f-4a80-a797-cce1752b101a"
     item = "q-cb3db205-878f-4a80-a797-cce1752b101a"
     observer = dict(public_key="1"*64,max_age_s=120,min_samples=2,target="orders",environment="staging")
-    expectation = h(dict(goal_sha256=goal,request_ref=request,owner="ada",metric="order_errors",
-                         baseline=1,direction="decrease",target=0,window_seconds=1,observer=observer))
+    requested = dict(goal_sha256=goal,request_ref=request,owner="ada",metric="order_errors",
+                     baseline=1,direction="decrease",target=0,window_seconds=1)
+    agreed = dict(requested,observer=observer)
+    expectation = h(agreed)
     workspace = dict(revision="2"*64,goal_verdict="VERIFIED",pull_requests=False,
         members=[dict(id=r,key=a,base=m["base_sha"],head=c) for (a,r),m,c in zip(repos,members,heads)],
         proof=dict(assertion="order and fulfillment ready",script_sha256="3"*64,essential=[r for _,r in repos]),observations=[])
@@ -1533,7 +1558,14 @@ def check_writer_rehearsal():
                     proofs=[dict(verdict="VERIFIED",phase=None,receipt_sha256="c"*64)]) for (a,r),c in zip(repos,heads)],
         rollback_order=order[::-1],composite_sha256="d"*64)
     composite_text = assessor.encoded(composite).decode()
-    output = dict(assignment_sha256="e"*64,watch_id="rq-20260101000006-abcdef13",claim_sha256="f"*64,
+    org, invocation, primary = "acme", request[4:], repos[0][1]
+    brief, work_id, trace, claim_pin = "Restore successful order dispatch.", "chg-a1b2", "1"*32, "f"*64
+    request_text = assessor.encoded(dict(via="start",brief=brief,provider="claude",model="sonnet",
+        local_goal=dict(project="orders",agreement=requested,invocation=invocation,workspace_sha256=scope),by="ada")).decode()
+    original = dict(org=org,repo=primary,project="orders",item=item,requester="ada",invocation=invocation,
+        change="brief:"+assessor.sha((primary+"\n"+brief).encode())[:16],trace_id=trace,request_sha256=assessor.sha(request_text.encode()),
+        goal_sha256=goal,expectation_sha256=expectation,lease_epoch=1,worker_claim_sha256=claim_pin,workspace_sha256=scope)
+    output = dict(assignment_sha256=h(original),watch_id="rq-20260101000006-abcdef13",claim_sha256=claim_pin,
                   plan_revision="a"*64,hub_plan_sha256="b"*64,integrated_head=heads[0],
                   composite_sha256=assessor.sha(composite_text.encode()),workspace_sha256=scope,heads_sha256=heads_pin)
     terminal_result = h(output)
@@ -1567,10 +1599,43 @@ def check_writer_rehearsal():
         **{k:row[k] for k in ("assignment_sha256","workspace_sha256","heads_sha256","writer_terminal_sha256","composite_sha256")},
         approval_sha256=approval,members=approved))
     row["protected_sha256"] = assessor.sha(protected)
-    org = "acme"
     assignment = row["assignment_sha256"]
+    checkout, workspace_checkout, first_watch = "3"*64, "4"*64, "rq-20260101000003-abcdef12"
+    def start_receipt(principal, body):
+        return dict(digest=assessor.sha(("hub-retry:"+h([None,"rq-ui-"+h([principal,invocation])])).encode()),
+                    start_receipt=assessor.encoded(body).decode())
+    first = dict(assignment_sha256=assignment,request_ref=invocation,goal_sha256=goal,checkout_sha256=checkout,
+        watch_id=first_watch,provider="claude",model="sonnet",workspace_checkout_sha256=workspace_checkout)
+    decision = dict(request_ref=invocation,revision=output["plan_revision"],outcome_id=expectation,assignment_sha256=assignment)
+    worker_actor = "service:first@acme"
+    def accepted(action, watch):
+        return dict(accepted_action=action,watch_id=watch,assignment_sha256=assignment)
+    def intake_action(i,second,actor,kind,result,detail):
+        return dict(id=i,ts=at(second),actor=actor,org_id=org,kind=kind,
+            target="program-"+program if kind=="goal.plan" else item,result=result,detail=assessor.encoded(detail).decode())
+    intake = dict(queue=dict(id=item,org_id=org,repo=primary,kind="goal",ref=original["change"],change_id=work_id,trace_id=trace,
+        request=request_text,created_at=at(1),leased_at=at(2),finished_at=at(8),lease_owner="first",lease_epoch=1,
+        attempts=0,state="done",result=assessor.encoded(output).decode()),
+        operator_receipt=start_receipt([org,"ada"],dict(mode="queued",state="accepted",repo=primary,item_id=item,work_id=work_id)),
+        owner_receipt=start_receipt(["owner"],dict(mode="local",state="accepted",goal_assignment=original,goal_expectation=agreed,
+            goal_request=dict(request_ref=invocation,owner="owner",goal_sha256=goal,checkout_sha256=checkout,
+                assignment=dict(owner="ada",request_ref=request,expectation_sha256=expectation,assignment_sha256=assignment,workspace_sha256=scope)))),
+        actions=[
+            intake_action(11,2,worker_actor,"goal.worker_claim","bound",dict(scope="local_goal_worker",**original,
+                admission_sha256="5"*64,worker="first",checkout_sha256=checkout,provider="claude",model="sonnet",scope_revision=2)),
+            intake_action(12,3,"owner","goal.start","ok",first),
+            intake_action(13,3,worker_actor,"goal.drive","ok",accepted(12,first_watch)),
+            intake_action(14,4,"owner","goal.plan","ok",dict(decision=decision,operator="ada",checkout_sha256=checkout,item=item,goal_sha256=goal)),
+            intake_action(15,5,"owner","goal.resume","ok",dict(first,watch_id=output["watch_id"],approval_action=14,
+                plan_revision=output["plan_revision"],hub_plan_sha256=output["hub_plan_sha256"])),
+            intake_action(16,5,worker_actor,"goal.drive","ok",accepted(15,output["watch_id"])),
+            intake_action(17,6,worker_actor,"goal.output","recorded",output),
+            intake_action(18,7,"owner","queue.hold","held",dict(cause="unknown_act",transition="cancel")),
+            intake_action(19,8,"owner","queue.goal_settled","settled",dict(assignment_sha256=assignment,review_sha256="6"*64,
+                result_sha256=terminal_result,worker="first",lease_epoch=1,anchor=18)),
+        ])
     operation_of = lambda stage: h(["loki.writer.rehearsal/1",org,item,assignment,"orders",stage])
-    owner_sql = dict(schema="loki.fixture.writer-owner-sql/1",org=org,
+    owner_sql = dict(schema="loki.fixture.writer-owner-sql/1",org=org,intake=intake,
         fence=dict(digest=h(["loki.writer.protected/1",org,item,assignment]),
                    start_receipt=assessor.encoded(dict(target="orders",preview=operation_of("preview"),
                        protected_sha256=row["protected_sha256"])).decode()),stages=[])
@@ -1818,6 +1883,24 @@ def check_writer_rehearsal():
             response[0]["decision"]["order_sha256"] = b
         assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",
             {k:v for k,v in sidecar.items() if k != "owner_sql"})))
+        for damage in ("missing-start","different-operator-transport","other-request","worker-finish","late-settlement","changed-consent"):
+            altered = json.loads(json.dumps(sidecar))
+            history = altered["owner_sql"]["intake"]
+            if damage == "missing-start":
+                del history["owner_receipt"]
+            elif damage == "different-operator-transport":
+                history["operator_receipt"]["digest"] = history["owner_receipt"]["digest"]
+            elif damage == "other-request":
+                history["queue"]["request"] = history["queue"]["request"].replace("sonnet","another")
+            elif damage == "worker-finish":
+                history["actions"][-1]["actor"] = worker_actor
+            elif damage == "late-settlement":
+                history["actions"][-1]["ts"] = history["queue"]["finished_at"] = at(11)
+            else:
+                detail = json.loads(history["actions"][3]["detail"])
+                detail["decision"]["revision"] = "8"*64
+                history["actions"][3]["detail"] = assessor.encoded(detail).decode()
+            assert not assessor.writer_rehearsal(dict(row,evidence_sha256=captured("two-writers.json",altered))), damage
         # Matching sidecar digests or claims alone cannot establish owner SQL
         # continuity. These variants leave signed parent evidence unchanged.
         for change in ("missing-action","duplicate-action","foreign-owner","out-of-order","wrong-fence","same-wrong-review",

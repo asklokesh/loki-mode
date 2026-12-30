@@ -186,11 +186,14 @@ jobs:
 
   # Depends ONLY on pack-npm. Publishes under next, then moves latest and next
   # only if VERSION is the highest (it re-reads instead of writing below a higher
-          # tag). Idempotent on rerun.
+  # tag). Idempotent on rerun.
   publish-npm:
     needs: pack-npm
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      npm_result: ${{ steps.publish.outputs.outcome }}
+      published_sha256: ${{ steps.publish.outputs.sha256 }}
     concurrency:
       group: release-npm
       cancel-in-progress: false
@@ -220,6 +223,7 @@ jobs:
           path: ${{ runner.temp }}/npm-tarball
 
       - name: Verify digest, publish under next, then move latest and next if highest
+        id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           WANT_SHA256: ${{ needs.pack-npm.outputs.tgz_sha256 }}
@@ -257,8 +261,10 @@ jobs:
           fi
           # Highest-version guard, post-write re-read and overtaken-tag restore live in
           # scripts/npm-dist-tags.sh (FC-DIST-TAG-MOVED-BACKWARDS).
-          # Best-effort only (FC-DIST-TAG-MOVED-BACKWARDS, RQ-102): the registry lags 4 to 11
-          # min, so a short settle here fails every release. verify-npm-registry converges.
+          # A repack of a preexisting version cannot establish its original digest.
+          echo "outcome=$outcome" >> "$GITHUB_OUTPUT"
+          if [ "$outcome" = published ]; then echo "sha256=$got" >> "$GITHUB_OUTPUT"; fi
+          # Best effort. Public reads can lag publication by more than 15 minutes.
           if LOKI_DISTTAG_TRIES=2 bash scripts/npm-dist-tags.sh "$VERSION"; then
             echo "npm $outcome loki-mode@${VERSION}. Tag reconciliation completed." >> "$GITHUB_STEP_SUMMARY"
           else
@@ -266,18 +272,15 @@ jobs:
             echo "npm $outcome loki-mode@${VERSION}. Tags pending in verify-npm-registry." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # FC-RELEASE-GREEN-WITHOUT-REGISTRY-PROOF: "+ loki-mode@X" in the publish log is
-  # not proof; the registry served 11.50.0 about 11 minutes later. Own job with no
-  # concurrency group, so it never holds the release-npm lock, and nothing needs it,
-  # so docker, homebrew and release never wait on it. Red means the registry never
-  # served the version.
+  # FC-RELEASE-GREEN-WITHOUT-REGISTRY-PROOF: a successful upload can precede both public metadata and archive availability.
+  # Keep this readback outside the publisher lock. Retrying this job cannot republish.
   verify-npm-registry:
     needs: publish-npm
     # Converge dist-tags even when the publish job's tag step failed (RQ-102). !cancelled() so a
     # cancelled run stops this job too; skipped publish means nothing was uploaded.
     if: ${{ !cancelled() && needs.publish-npm.result != 'skipped' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     permissions:
       contents: read
     steps:
@@ -298,28 +301,71 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Prove the registry serves this version
+        timeout-minutes: 32
+        env:
+          PUBLISH_RESULT: ${{ needs.publish-npm.outputs.npm_result }}
+          PUBLISH_SHA256: ${{ needs.publish-npm.outputs.published_sha256 }}
         run: |
-          set -uo pipefail
-          VERSION="$(tr -d '\n' < VERSION)"
-          for i in $(seq 1 90); do
-            got="$(npm view "loki-mode@${VERSION}" version --prefer-online 2>/dev/null || true)"
-            if [ "$got" = "$VERSION" ]; then
-              echo "registry serves loki-mode@${VERSION} (poll $i)"; exit 0
-            fi
-            sleep 10
-          done
-          echo "::error::registry never served loki-mode@${VERSION} within about 15 minutes"
-          exit 1
+          node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { readFileSync } from "node:fs";
+          import { setTimeout as pause } from "node:timers/promises";
+          const version = readFileSync("VERSION", "utf8").trim();
+          const { GITHUB_SHA: revision, PUBLISH_RESULT: result, PUBLISH_SHA256: expected } = process.env;
+          if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version) || !/^[a-f0-9]{40}$/.test(revision ?? "") ||
+              !(result === "published" ? /^[a-f0-9]{64}$/.test(expected ?? "") : result === "preexisting" && !expected))
+            throw new Error("No matching publisher result. Inspect the original publish job before retrying.");
+          const base = "https://registry.npmjs.org/loki-mode/";
+          const tarball = base + "-/loki-mode-" + version + ".tgz";
+          const start = Math.trunc(performance.now()), deadline = start + 30 * 60_000;
+          async function read(url, limit) {
+            const res = await fetch(url, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(25_000) });
+            if (!res.ok) {
+              await res.body?.cancel();
+              if ([404, 408, 429].includes(res.status) || res.status >= 500) return null;
+              throw new Error("Registry refused public read, HTTP " + res.status);
+            }
+            let length = 0;
+            const parts = [];
+            for await (const chunk of res.body) {
+              length += chunk.length;
+              if (length > limit) throw new Error("Registry response exceeded the release limit.");
+              parts.push(chunk);
+            }
+            return Buffer.concat(parts);
+          }
+          for (let attempt = 1; ; attempt++) {
+            let pending = "metadata";
+            try {
+              const bytes = await read(base + version, 2 * 1024 * 1024);
+              if (bytes) {
+                const meta = JSON.parse(bytes);
+                if (meta.name !== "loki-mode" || meta.version !== version || meta.gitHead !== revision ||
+                    meta.dist?.tarball !== tarball || typeof meta.dist.integrity !== "string")
+                  throw new Error("Published metadata differs from this revision.");
+                pending = "archive";
+                const data = await read(tarball, 128 * 1024 * 1024);
+                if (data) {
+                  const digest = createHash("sha256").update(data).digest("hex");
+                  const integrity = "sha512-" + createHash("sha512").update(data).digest("base64");
+                  if (!data.length || integrity !== meta.dist.integrity || (expected && expected !== digest))
+                    throw new Error("Public archive differs from the registry or original publisher.");
+                  console.log(JSON.stringify({ version, revision, result, sha256: digest, elapsed_ms: Math.trunc(performance.now()) - start, attempt }));
+                  break;
+                }
+              }
+            } catch (error) {
+              if (error.name !== "TimeoutError" && error.name !== "AbortError" &&
+                  !(error.name === "TypeError" && error.cause?.code)) throw error;
+            }
+            const left = deadline - Math.trunc(performance.now());
+            if (left <= 0) throw new Error("Public " + pending + " is pending. Retry this verification job only.");
+            if (attempt === 1 || attempt % 4 === 0) console.log("Waiting for public " + pending + ", attempt " + attempt);
+            await pause(Math.min(left, attempt < 7 ? 10_000 : 30_000));
+          }
+          NODE
 
-      # The registry applies a publish 3 to 6 minutes after the client prints
-      # "+ loki-mode@X". A dist-tag write made inside publish-npm can be
-      # overtaken by an earlier version materializing late, leaving latest
-      # below the max (latest=11.54.1 next=11.54.2 at 04:41Z on 2026-10-23).
-      # Converge again now that this version is served. The script only ever
-      # moves tags to the max stable semver of its fresh reads and re-reads
-      # instead of writing when a tag is already higher, so it is convergent and
-      # safe to run outside the release-npm lock. npm has no compare-and-set, so
-      # a window of milliseconds between its last read and a write remains.
+      # Re-read tags after the version resolves to avoid moving a newer tag back.
       - name: Converge dist-tags after the version resolves
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

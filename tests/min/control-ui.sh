@@ -374,6 +374,14 @@ if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     goal_queue_fails="$fails"
     goal_restart=false
     goal_settled=false
+    paired_worker=false
+    paired_owner=false
+    paired_closure=false
+    if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ]; then
+        [ "$(grep -Fxc 'PASS Local read-only receiver worker reopens the committed output after a lost finish reply' <<< "$res" || true)" = 1 ] && paired_worker=true
+        [ "$(grep -Fxc 'PASS Local read-only receiver owner settles the original held output once after a lost reply' <<< "$res" || true)" = 1 ] && paired_owner=true
+        [ "$(grep -Fxc 'PASS Local read-only receiver releases expired planning only with untouched original checkouts' <<< "$res" || true)" = 1 ] && paired_closure=true
+    fi
     if [ "$qrc" = 0 ] && [ "$goal_queue_fails" = 0 ] &&
         [ "$(grep -Fxc 'PASS Terminal scoped writer output binds a local two-service preview and staging rehearsal' <<< "$res" || true)" = 1 ] &&
         [ "$(grep -c '^WRITER_REHEARSAL ' <<< "$res" || true)" = 1 ]; then
@@ -719,11 +727,20 @@ case "$res" in *PASS*) ;; *) bad "runners driver printed no legs: $(head -3 <<< 
 # give" runs a subset. Planted defects: listed in the fixture header, each turned its leg red.
 echo "TEST: the always-on runner (restart, hand-over, stop, chat and tracker)"
 mkdir -p "$T/runner" "$T/home-runner"
-res="$(LOKI_CONTROL=0 HOME="$T/home-runner" bun "$ROOT/tests/min/fixtures/control-runner.ts" "$ROOT" "$T/runner" 2>&1)"
+runner_rc=0
+res="$(LOKI_CONTROL=0 HOME="$T/home-runner" bun "$ROOT/tests/min/fixtures/control-runner.ts" "$ROOT" "$T/runner" 2>&1)" || runner_rc=$?
 while IFS= read -r l; do
     case "$l" in PASS\ *) ok "runner: ${l#PASS }" ;; FAIL\ *) bad "runner: ${l#FAIL }" ;; "    "*) printf '%s\n' "$l" ;; esac
 done <<< "$res"
 [ "$(grep -c '^PASS ' <<< "$res")" -eq "$(wc -w <<< "${RUNNER_LEGS:-trust proof seen restart survivor answered away give stop chat}" | tr -d ' ')" ] || bad "runner: not every leg passed or ran: $(grep -v '^PASS\|^    ' <<< "$res" | tail -3 | tr '\n' ' ')"
+if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
+    paired_cli=false
+    paired_runner_fails="$(grep -c '^FAIL ' <<< "$res" || true)"
+    if [ "$runner_rc" = 0 ] && [ "$paired_runner_fails" = 0 ] &&
+        [ "$(grep -Ec '^PASS proof \([0-9]+ s\)$' <<< "$res" || true)" = 1 ]; then
+        paired_cli=true
+    fi
+fi
 
 
 # ---- What a person says from chat or the terminal (approve a deploy, stop one goal): driver tests/min/fixtures/say.ts, a stand-in Hub and chat ----
@@ -771,6 +788,10 @@ fi
 goal_roster_rc=127
 goal_roster_fails=0
 goal_roster=false
+paired_goals_rc=127
+paired_goals_fails=0
+paired_operator=false
+paired_requester=false
 for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:control-checks:" "setup:control-setup:" "programs-routes:control-programs-routes:$T/programs-routes" "goals:control-goals:" "pages:control-pages:$T/pages" "scale:control-scale:$T/scale" "montrics:control-montrics:$T/montrics"; do
     tag="${spec%%:*}"; rest="${spec#*:}"; fx="${rest%%:*}"; dir="${rest#*:}"
     echo "TEST: Hub $tag fixture ($fx.ts)"
@@ -790,6 +811,14 @@ for spec in "verify-routes:control-verify-routes:$T/verify-routes" "checks:contr
             goal_roster=true
         fi
     fi
+    if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ] && [ "$fx" = control-goals ]; then
+        paired_goals_rc="$fixture_rc"
+        paired_goals_fails="$(grep -c '^FAIL ' <<< "$res" || true)"
+        if [ "$paired_goals_rc" = 0 ] && [ "$paired_goals_fails" = 0 ]; then
+            [ "$(grep -Fxc 'PASS G17b3 assigned read-only peer requires explicit review and the exact current intake' <<< "$res" || true)" = 1 ] && paired_operator=true
+            [ "$(grep -Fxc 'PASS G18peer requester reopens only the exact read-only receiver and clears disputed evidence' <<< "$res" || true)" = 1 ] && paired_requester=true
+        fi
+    fi
 done
 if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     goal_rc="$qrc"
@@ -802,6 +831,22 @@ if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
     [ "$goal_rc" = 0 ] && [ "$goal_fails" = 0 ] && [ "$goal_interrupted" = false ] &&
         [ "$goal_restart" = true ] && [ "$goal_roster" = true ] && [ "$goal_settled" = true ] ||
         bad "goal restart, settlement and workspace roster fixtures did not complete their required cases"
+    paired_rc="$qrc"
+    [ "$paired_rc" != 0 ] || paired_rc="$runner_rc"
+    [ "$paired_rc" != 0 ] || paired_rc="$paired_goals_rc"
+    paired_fails=$((goal_queue_fails + paired_runner_fails + paired_goals_fails))
+    paired_interrupted=false
+    [ "$qrc" -lt 128 ] && [ "$runner_rc" -lt 128 ] && [ "$paired_goals_rc" -lt 128 ] || paired_interrupted=true
+    paired_complete=false
+    if [ "$paired_rc" = 0 ] && [ "$paired_fails" = 0 ] && [ "$paired_interrupted" = false ] &&
+        [ "$paired_worker" = true ] && [ "$paired_owner" = true ] && [ "$paired_closure" = true ] &&
+        [ "$paired_cli" = true ] && [ "$paired_operator" = true ] && [ "$paired_requester" = true ]; then
+        paired_complete=true
+    fi
+    printf 'ENTERPRISE_PAIRED_GOAL_PATH {"rc":%s,"fail_count":%s,"interrupted":%s,"complete":%s,"worker_reopened":%s,"owner_settled":%s,"planning_closed":%s,"cli_replay_guards":%s,"operator_review":%s,"requester_scope":%s}\n' \
+        "$paired_rc" "$paired_fails" "$paired_interrupted" "$paired_complete" "$paired_worker" "$paired_owner" "$paired_closure" \
+        "$paired_cli" "$paired_operator" "$paired_requester"
+    [ "$paired_complete" = true ] || bad "ordinary paired operator review, owner decisions and worker readback did not complete"
 fi
 
 # Release 13.11.0: the Connections routes (list, test, remove, put back, test notice) against a throwaway home; its page is drawn by frame leg D9b of control-ui.ts and the axe leg D8.

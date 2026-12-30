@@ -600,7 +600,7 @@ export async function verifyPullRequest(pins: Pins, job: Verification): Promise<
     if (job.signal.aborted) throw invalid;
     if (run.timedOut) return { error: "Verification reached its time limit.", code: "verification_stalled", hint: "Inspect the last step and its timeout before retrying." };
     if (run.error) throw invalid;
-    const summary = pinnedSummary(run.stdout, run.status, pins);
+    const summary = pinnedSummary(run.stdout, run.status, pins, { requireRequest: true });
     if (!summary) throw invalid;
     return summary;
   } catch {

@@ -219,7 +219,8 @@ report_ready() {
         if [ "${LOKI_ENTERPRISE_SIMULATION:-0}" = 1 ]; then
             case "$t" in
                 docker-and-zip-sources) markers=OFFLINE ;;
-                control-ui) markers='TENANCY|CONTROL_DECISIONS|GOAL_PATH|WRITER_REHEARSAL|SINGLE_REHEARSAL|HUB_POSTGRES|QUEUE_ADVICE' ;;
+                control-ui) markers='TENANCY|CONTROL_DECISIONS|GOAL_PATH|PAIRED_GOAL_PATH|WRITER_REHEARSAL|SINGLE_REHEARSAL|HUB_POSTGRES|QUEUE_ADVICE' ;;
+                decompose-and-intake) markers=RECEIVER_CLI_PLAN ;;
                 github-app) markers=GITHUB_APP ;;
                 delivery) markers='DELIVERY|SHIP_PROGRAM|MERGE_WITHDRAWAL|QUEUE_RECOVERY|SCHEMA_WRITE_AUTHORITY|SCHEMA_RETIREMENT|ROLLOUT_OWNERSHIP|HOSTED_PAYMENTS' ;;
                 verify-pr) markers='FIRST_VERIFICATION|RUNNER_MATRIX' ;;

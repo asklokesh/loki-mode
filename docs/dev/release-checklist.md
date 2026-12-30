@@ -71,6 +71,16 @@ For the enterprise round, an authorized custodian retains the original publicati
 existing version must use the original publisher's digest. Seeing the version or tag alone
 cannot establish which archive was published.
 
+Keep the post-release simulator report with the distribution receipt and
+its independently supplied digest. The simulator binds the exact candidate
+archive and revision offline. The publication workflow and registry evidence
+establish publication separately. The 49 base suites and the 19 mandatory
+supplemental fixture results have separate coverage. A missing mandatory
+result holds the simulator verdict. Declared optional omissions remain
+visible. A linked outcome in this report establishes synthetic fixture
+coverage only, with customer qualification and independent decision accuracy
+reported separately when available.
+
 The pack job retains each tarball under `npm-tarball-<run_id>-<pack_attempt>`.
 The digest covers the tarball itself. The artifact service's ZIP digest is different.
 In the original `publish-npm` job, locate the `LOKI_NPM_PUBLISH` entry. Save just its
@@ -279,7 +289,9 @@ Check the GitHub release assets for `loki-mode-npm.spdx.json` and `loki-mode-ima
 `loki-mode-sdk` on npm and PyPI is published only when `sdk/typescript` or `sdk/python` changed since the last version the registry has; its number is then the release number. The channel check of the run leaves out an SDK that was not published; by hand, name the others: `--only npm,docker,homebrew,mcp-registry`.
 
 ### Publish check
-Wait for the Release workflow publish-npm job to land (seconds after the push). `latest` and `next` are set together by that job; do not move them by hand, and never unpublish (npm deprecate is allowed).
+Treat `publish-npm` success as an upload receipt. Public reads can lag by more than 15 minutes. Wait for `verify-npm-registry` to read the exact version and revision, compare the public archive with its registry integrity and the original publisher digest when available, and reconcile `latest` and `next`. A preexisting version has no new publisher digest. Retain the original publication evidence separately.
+
+For delayed visibility, confirm the run, commit, failed step and public package state. After the run ends, retry only the failed verifier with `gh run rerun <run-id> --job <verify-npm-registry-job-id>`. Its dependent MCP publication and channel checks can run again. Stop on a digest or revision mismatch and investigate the original inputs. Never force a new publication, move tags by hand or unpublish.
 
 ### Distribution Channel Checklist
 

@@ -197,7 +197,8 @@ for name in ("handoff.json", "installation.json", "installation-link.json", "mer
     if raw:
         evidence[name] = hashlib.sha256(raw).hexdigest()
 for name, limit in (("worker.json.loss.json", 64 * 1024), ("worker.json.loss.before.sqlite", 32 * 1024 * 1024),
-                    ("worker.json.loss.sqlite", 32 * 1024 * 1024)):
+                    ("worker.json.loss.sqlite", 32 * 1024 * 1024), ("worker.json.loss.expiry.json", 64 * 1024),
+                    ("worker.json.loss.expiry.sqlite", 32 * 1024 * 1024)):
     raw = read(name, limit, private=True)
     if raw:
         evidence[name] = hashlib.sha256(raw).hexdigest()
@@ -236,6 +237,7 @@ if raw:
                           ("engine_receipt_sha256", 64), ("member_head", 40), ("program_composite_sha256", 64),
                           ("worker_claim_sha256", 64), ("worker_intent_sha256", 64), ("worker_controls_sha256", 64), ("detached_worker_sha256", 64),
                           ("preterminal_loss_sha256", 64), ("preterminal_before_sha256", 64), ("preterminal_after_sha256", 64),
+                          ("preterminal_expiry_sha256", 64), ("preterminal_expiry_after_sha256", 64),
                           ("worker_output_sha256", 64), ("worker_result_sha256", 64), ("group_sha256", 64),
                           ("readiness_probe_sha256", 64), ("receiver_sha256", 64), ("receiver_contract_sha256", 64),
                           ("paired_sha256", 64), ("program_workspace_revision", 64), ("program_workspace_sha256", 64),
@@ -360,7 +362,11 @@ if raw:
                   trace_ids["preterminal_loss_sha256"] == evidence.get("worker.json.loss.json") and
                   trace_ids["preterminal_before_sha256"] == evidence.get("worker.json.loss.before.sqlite") and
                   trace_ids["preterminal_after_sha256"] == evidence.get("worker.json.loss.sqlite") and
-                  trace_ids["preterminal_before_sha256"] != trace_ids["preterminal_after_sha256"] and
+                  trace_ids["preterminal_expiry_sha256"] == evidence.get("worker.json.loss.expiry.json") and
+                  trace_ids["preterminal_expiry_after_sha256"] == evidence.get("worker.json.loss.expiry.sqlite") and
+                  len({trace_ids["preterminal_before_sha256"], trace_ids["preterminal_after_sha256"],
+                       trace_ids["preterminal_expiry_after_sha256"]}) == 3 and
+                  trace_ids["preterminal_loss_sha256"] != trace_ids["preterminal_expiry_sha256"] and
                   trace_ids["worker_intent_sha256"] == evidence.get("worker.json.intent.json") and
                   counts == dict(users_at_intake=100, active_memberships=99, organisations=24, repositories=300, teams=48,
                                  static_manifest_observed=1, static_manifest_unread=299, runnable_ready=0, runnable_unread=300) and

@@ -136,6 +136,21 @@ await leg("U5c what is missing is one sentence, and a proposal is text that fill
   const h = homeView({ first: hole });
   ok(hrefs(h).includes("#repo/acme%2Fapi/holes") && !/<button[^>]*>Update left-pad/.test(h), "a known hole fills the start box, or has no way to its page");
 });
+await leg("U5d first verification links preserve repository scope and do not require start permission", () => {
+  const enterprise = "github.enterprise.test:8443/acme/api";
+  const hosted = homeView({ repos: [enterprise], canStart: false });
+  has(hosted, "Find your first verification result", "Opening Checks is read-only.");
+  ok(hrefs(hosted).includes("#repo/github.enterprise.test%3A8443%2Facme%2Fapi/checks") &&
+    !hrefs(hosted).includes("#repo/acme%2Fapi/checks"), "the viewer's checks link preserves enterprise host and port");
+  hasNot(hosted, "What should Loki build or fix?");
+  const choose = homeView({ repos: [enterprise, "github.com/acme/api"] });
+  has(choose, "Repository for the first check", enterprise, "github.com/acme/api");
+  ok(!hrefs(choose).some((h: string) => h.endsWith("/checks")), "two exact repositories require a deliberate selection");
+  const foreign = { kind: "issue", ref: "other/api#4", title: "Foreign suggestion", why: "Wrong repository.",
+    start: { repo: "acme/api", issue: "4" } };
+  hasNot(homeView({ first: foreign }), "Foreign suggestion", "Prepare other/api#4");
+  hasNot(homeView({ running: { rows: [], asOf: Date.now(), error: null, onRetry: noop } }), "Find your first verification result");
+});
 await leg("U7 a repository's page draws the setup card once, under About, Safety checks, and only there", () => {
   const draw = (tab: string, part: string | null = null): string => html(createElement(rp.RepoView, { name: "acme/api", tab, part, d: { work: [], workErr: null, know: null, knowErr: "none" }, onShowWork: noop, issues: createElement("div", {}, "ISSUES CARD") }));
   const h = draw("about", "checks"); has(h, "Loki verify on pull requests", "Reading GitHub"); ok((h.match(/data-testid="verify-setup"/g) ?? []).length === 1, "the setup card is drawn twice");

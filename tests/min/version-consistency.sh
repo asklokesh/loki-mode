@@ -117,7 +117,7 @@ for job, folder, report in (("pack-npm", "sbom-out", "npm"), ("release", "sbom/i
     want(report + " SBOM directory exists before scan", setup and setup.end() < steps.find(output))
 pack = jobs.get("pack-npm", "")
 want("npm publishing independent of Docker", needs("publish-npm") == {"pack-npm"})
-# Exercise only the two receipt steps. PATH has no system npm, git, registry
+# Exercise the receipt steps. PATH has no system npm, git, registry
 # client or release tools. Even the tag script lives in this private fixture.
 publish = jobs["publish-npm"]
 def release_step(job, title):
@@ -181,6 +181,7 @@ npm() {
     env.update(WANT_SHA256=values["sha256"], PACK_ARTIFACT=values["artifact"], GITHUB_RUN_ATTEMPT="2")
     def publish_case(label, result, rc, actions, **overrides):
         summary.write_text("")
+        output.write_text("")
         calls.write_text("")
         proc = invoke(publish_script, RESULT=result, **overrides)
         logs = proc.stdout + proc.stderr
@@ -196,6 +197,11 @@ npm() {
                     note.count(receipts[0]) == 1)
         else:
             good = good and "LOKI_NPM_PUBLISH" not in logs and "loki.npm-publisher/" not in logs + note
+        published = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        expected_outputs = {"outcome": result} if rc == 0 else {}
+        if rc == 0 and result == "published":
+            expected_outputs["sha256"] = digest
+        good = good and published == expected_outputs
         if rc == 0:
             good = good and "npm " + result + " loki-mode@1.2.3." in note
         want("npm publication custody " + label, good)
@@ -207,6 +213,52 @@ npm() {
     publish_case("other workflow", "published", 1, [], PACK_ARTIFACT="npm-tarball-1235-1")
     publish_case("later pack attempt", "published", 1, [], PACK_ARTIFACT="npm-tarball-1234-3")
     publish_case("other digest", "published", 1, [], WANT_SHA256="b"*64)
+    # Exercise the actual Node readback offline. Time and all HTTP responses are synthetic.
+    proof = release_step(jobs["verify-npm-registry"], "Prove the registry serves this version")
+    want("readback receives the publisher result", "npm_result: ${{ steps.publish.outputs.outcome }}" in publish and
+         "published_sha256: ${{ steps.publish.outputs.sha256 }}" in publish and
+         "needs.publish-npm.outputs.published_sha256" in proof and "needs.publish-npm.outputs.npm_result" in proof)
+    program = shell(proof).split("<<'NODE'\n", 1)[1].split("\nNODE", 1)[0]
+    timer = 'import { setTimeout as pause } from "node:timers/promises";'
+    if program.count(timer) != 1:
+        raise ValueError("Update the offline clock for the npm verifier")
+    program = program.replace(timer, "const pause = async ms => { now += ms; };")
+    program = program.replace("Math.trunc(performance.now())", "now")
+    stub_read = r"""
+let now = 0, tries = 0;
+const mode = process.env.MODE;
+globalThis.fetch = async (url, opts) => {
+  const root = "https://registry.npmjs.org/loki-mode/";
+  const archive = root + "-/loki-mode-1.2.3.tgz";
+  const good = readFileSync("npm-tarball/loki-mode-1.2.3.tgz");
+  if (opts.redirect !== "error") throw new Error("Unexpected redirects");
+  if (url === archive) return new Response(mode === "bytes" ? "altered" : good);
+  if (url !== root + "1.2.3") throw new Error("Unexpected URL");
+  if (mode === "missing" || (mode === "lag" && ++tries <= 40)) return new Response("", {status:404});
+  const hash = createHash("sha512").update(good).digest("base64");
+  return new Response(JSON.stringify({name:"loki-mode",version:"1.2.3",
+    gitHead: (mode === "head" ? "b" : "a").repeat(40),
+    dist:{tarball:archive, integrity:"sha512-" + (mode === "integrity" ? "invalid" : hash)}}));
+};
+"""
+    def read_case(mode, ok, *, outcome="published", pin=digest):
+        proc = subprocess.run([shutil.which("node"), "--input-type=module"], cwd=tmp,
+                              input=stub_read + program, capture_output=True, text=True, timeout=8,
+                              env=dict(env, MODE=mode, PUBLISH_RESULT=outcome, PUBLISH_SHA256=pin))
+        logs = proc.stdout.splitlines()
+        passed = proc.returncode == 0
+        if passed:
+            row = json.loads(logs[-1])
+            passed = (row["sha256"] == digest and row["revision"] == env["GITHUB_SHA"] and
+                      row["result"] == outcome and (mode != "lag" or row["elapsed_ms"] > 900000))
+        want("public npm archive " + mode, passed if ok else proc.returncode != 0)
+    read_case("lag", True)
+    read_case("existing", True, outcome="preexisting", pin="")
+    read_case("wrong publisher", False, pin="b"*64)
+    read_case("no publisher", False, pin="")
+    read_case("invented reissue", False, outcome="preexisting")
+    for mode in ("head", "integrity", "bytes", "missing"):
+        read_case(mode, False)
 for consumer, source in (("sbom_scan", "sbom_unpack"), ("sbom_upload", "sbom_scan")):
     want(consumer + " requires successful " + source, f"id: {consumer}\n        if: steps.{source}.outcome == 'success'" in pack)
 want("download only a successful upload", "steps.sbom_upload.outcome == 'success' && steps.sbom_upload.outputs.artifact-id != ''" in pack

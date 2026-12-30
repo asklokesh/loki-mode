@@ -233,7 +233,13 @@ type CalibrationPolicy = Record<CalibrationMetric, { minimum_cases: number; maxi
 type CalibrationCounts = Record<CalibrationMetric, { count: number; of: number }>;
 const cohortClasses = ["approve", "hold", "unlabeled", "excluded", "eligibility_unresolved"] as const;
 const undecidedStates = ["blocked", "stalled", "stale", "unproven", "unavailable"] as const;
+const authorships = ["human", "agent", "unknown"] as const;
+type Authorship = typeof authorships[number];
+type Risk = typeof risks[number];
+type Classification = typeof cohortClasses[number];
 type UndecidedBreakdown = Record<typeof undecidedStates[number], number>;
+type CalibrationAggregate = CalibrationCounts & { labeled_incorrect?: number; cohort?: CohortInput;
+  undecided_breakdown?: { approve: UndecidedBreakdown; hold: UndecidedBreakdown } };
 interface CalibrationInput {
   schema: string;
   source: "rehearsal" | "independent_pilot";
@@ -241,8 +247,8 @@ interface CalibrationInput {
   scorer: string;
   label_definition_version: number;
   limits: Record<typeof risks[number], CalibrationPolicy>;
-  aggregates: Record<typeof risks[number], CalibrationCounts & { labeled_incorrect?: number; cohort?: CohortInput;
-    undecided_breakdown?: { approve: UndecidedBreakdown; hold: UndecidedBreakdown } }>;
+  aggregates: Record<Risk, CalibrationAggregate>;
+  authorship_aggregates?: Record<Risk, Record<Authorship, CalibrationAggregate>>;
   protocol_sha256?: string;
 }
 type CohortInput = { screened: number; excluded: number; eligibility_unresolved: number; unlabeled: number };
@@ -283,16 +289,16 @@ function cohortAccounting(cohort: CohortInput | undefined, correct: number, inco
 }
 
 /** A separately pinned protocol reconciles declared populations without exposing their identifiers in the report. */
-function calibrationProtocol(file: string, pin: string, revision: string) {
+function calibrationProtocol(file: string, pin: string, revision: string, byAuthor: boolean) {
   const bytes = boundedEvidenceBytes(file);
   if (!sha256Pin(pin) || !bytes || createHash("sha256").update(bytes).digest("hex") !== pin) return null;
   const protocol = parseOnce(bytes.toString("utf8"), "calibration protocol") as {
     schema: string; revision: string; label_definition_version: number;
-    screened_cases: { case_sha256: string; risk: typeof risks[number]; classification: typeof cohortClasses[number] }[];
+    screened_cases: { case_sha256: string; risk: Risk; classification: Classification; authorship?: Authorship }[];
     development_case_sha256s: string[]; limits: CalibrationInput["limits"];
   } | null;
   if (!protocol || !keysAre(protocol, ["schema", "revision", "label_definition_version", "screened_cases", "development_case_sha256s", "limits"]) ||
-      protocol.schema !== "loki.verify-pr-protocol/1" || protocol.revision !== revision ||
+      protocol.schema !== (byAuthor ? "loki.verify-pr-protocol/2" : "loki.verify-pr-protocol/1") || protocol.revision !== revision ||
       protocol.label_definition_version !== LABEL_DEFINITION_VERSION || !keysAre(protocol.limits, risks) ||
       !Array.isArray(protocol.screened_cases) || !protocol.screened_cases.length ||
       !Array.isArray(protocol.development_case_sha256s)) return null;
@@ -300,17 +306,22 @@ function calibrationProtocol(file: string, pin: string, revision: string) {
   if (development.size !== protocol.development_case_sha256s.length || ![...development].every(sha256Pin)) return null;
   const seen = new Set<string>();
   const roster = { low: emptyCohort(), medium: emptyCohort(), high: emptyCohort() };
+  const authorGroup = () => ({ human: emptyCohort(), agent: emptyCohort(), unknown: emptyCohort() });
+  const authorRoster = { low: authorGroup(), medium: authorGroup(), high: authorGroup() };
   for (const entry of protocol.screened_cases) {
-    if (!keysAre(entry, ["case_sha256", "risk", "classification"]) || !sha256Pin(entry.case_sha256) ||
+    const keys = byAuthor ? ["case_sha256", "risk", "classification", "authorship"] : ["case_sha256", "risk", "classification"];
+    if (!keysAre(entry, keys) || !sha256Pin(entry.case_sha256) ||
         !risks.includes(entry.risk) || !cohortClasses.includes(entry.classification) ||
-        seen.has(entry.case_sha256) || development.has(entry.case_sha256)) return null;
+        seen.has(entry.case_sha256) || development.has(entry.case_sha256) ||
+        (byAuthor && (entry.authorship === undefined || !authorships.includes(entry.authorship)))) return null;
     seen.add(entry.case_sha256);
     roster[entry.risk][entry.classification]++;
+    if (entry.authorship !== undefined) authorRoster[entry.risk][entry.authorship][entry.classification]++;
   }
-  return { roster, limits: protocol.limits, development_cases: development.size };
+  return { roster, authorRoster, limits: protocol.limits, development_cases: development.size };
 }
 
-function emptyCohort(): Record<typeof cohortClasses[number], number> {
+function emptyCohort(): Record<Classification, number> {
   return { approve: 0, hold: 0, unlabeled: 0, excluded: 0, eligibility_unresolved: 0 };
 }
 
@@ -332,6 +343,46 @@ function upper95(count: number, of: number): number | null {
   return Math.min(1, (p + z2 / (2 * of) + z * Math.sqrt((p * (1 - p) + z2 / (4 * of)) / of)) / (1 + z2 / of));
 }
 
+/** Account for every labeled, undecided and excluded case within one declared
+ * authorship group. The supplied aggregate must also equal the sum of groups. */
+function authorshipCounts(risk: Risk, data: CalibrationInput, protocol: NonNullable<ReturnType<typeof calibrationProtocol>>) {
+  const split = data.authorship_aggregates?.[risk], overall = data.aggregates[risk];
+  if (!split || !keysAre(split, authorships) || !overall.cohort || !overall.undecided_breakdown) return null;
+  const totals = (counts: CalibrationAggregate) => [
+    ...calibrationMetrics.flatMap(k => [counts[k].count, counts[k].of]),
+    counts.labeled_incorrect!,
+    ...(["screened", "excluded", "eligibility_unresolved", "unlabeled"] as const).map(k => counts.cohort![k]),
+    ...(["approve", "hold"] as const).flatMap(k => undecidedStates.map(state => counts.undecided_breakdown![k][state])),
+  ];
+  const remaining = totals(overall), by_authorship = [];
+  for (const authorship of authorships) {
+    const counts = split[authorship];
+    if (!keysAre(counts, [...calibrationMetrics, "labeled_incorrect", "cohort", "undecided_breakdown"])) return null;
+    const metrics = [];
+    for (const metric of calibrationMetrics) {
+      const o = counts[metric];
+      if (!keysAre(o, ["count", "of"]) || !Number.isSafeInteger(o.count) || !Number.isSafeInteger(o.of) || o.count < 0 || o.of < o.count) return null;
+      metrics.push({ metric, count: o.count, of: o.of, upper_95: upper95(o.count, o.of) });
+    }
+    const { wrong_approvals: wa, wrong_holds: wh, good_fixes_not_approved: missed, labeled_incorrect: incorrect } = counts;
+    if (incorrect === undefined || !Number.isSafeInteger(incorrect) || incorrect < wa.of ||
+        missed.of < wh.of || missed.count - wh.count !== missed.of - wh.of) return null;
+    const cohort = cohortAccounting(counts.cohort, missed.of, incorrect, wh.of, wa.of);
+    const roster = protocol.authorRoster[risk][authorship], breakdown = counts.undecided_breakdown;
+    if (!cohort || cohort.labeled_approve !== roster.approve || cohort.labeled_hold !== roster.hold ||
+        cohort.unlabeled !== roster.unlabeled || cohort.excluded !== roster.excluded ||
+        cohort.eligibility_unresolved !== roster.eligibility_unresolved || !breakdown ||
+        !keysAre(breakdown, ["approve", "hold"]) || !undecidedMatches(breakdown.approve, cohort.undecided_approve) ||
+        !undecidedMatches(breakdown.hold, cohort.undecided_hold)) return null;
+    for (const [i, n] of totals(counts).entries()) {
+      if (n > remaining[i]!) return null;
+      remaining[i] = remaining[i]! - n;
+    }
+    by_authorship.push({ authorship, cohort, metrics, undecided_breakdown: breakdown });
+  }
+  return remaining.every(n => n === 0) ? by_authorship : null;
+}
+
 function calibrationFile(file: string, revision: string, evidencePin?: string,
     protocolPin?: { file: string; sha256: string }) {
   const bytes = boundedEvidenceBytes(file);
@@ -339,17 +390,20 @@ function calibrationFile(file: string, revision: string, evidencePin?: string,
   const evidence_sha256 = createHash("sha256").update(bytes).digest("hex");
   if (evidencePin !== undefined && (!sha256Pin(evidencePin) || evidencePin !== evidence_sha256)) return null;
   const data = parseOnce(bytes.toString("utf8"), "calibration aggregate") as CalibrationInput | null;
-  if (data?.schema !== "loki.verify-pr-calibration/1" ||
+  if (!data || !["loki.verify-pr-calibration/1", "loki.verify-pr-calibration/2"].includes(data.schema) ||
       !["rehearsal", "independent_pilot"].includes(data.source) ||
       data.label_definition_version !== LABEL_DEFINITION_VERSION ||
       !/^[a-f0-9]{40}$/.test(revision) || data.revision !== revision ||
       typeof data.scorer !== "string" || !data.scorer.trim() || data.scorer.length > 256) return null;
   const bound = evidencePin !== undefined;
+  const byAuthor = data.schema === "loki.verify-pr-calibration/2";
+  if (byAuthor ? !bound || !protocolPin || !keysAre(data.authorship_aggregates, risks) :
+      data.authorship_aggregates !== undefined) return null;
   if (bound && (data.source !== "independent_pilot" || !sha256Pin(data.protocol_sha256))) return null;
   if (bound && (!data.limits || !data.aggregates ||
       [data.limits, data.aggregates].some(section => Object.keys(section).sort().join(",") !== "high,low,medium"))) return null;
   const protocol = protocolPin && bound && data.protocol_sha256 === protocolPin.sha256
-    ? calibrationProtocol(protocolPin.file, protocolPin.sha256, revision) : null;
+    ? calibrationProtocol(protocolPin.file, protocolPin.sha256, revision, byAuthor) : null;
   if (protocolPin && !protocol) return null;
   const by_risk = [];
   for (const risk of risks) {
@@ -389,17 +443,20 @@ function calibrationFile(file: string, revision: string, evidencePin?: string,
           !keysAre(breakdown, ["approve", "hold"]) || !undecidedMatches(breakdown.approve, cohort.undecided_approve) ||
           !undecidedMatches(breakdown.hold, cohort.undecided_hold)) return null;
     }
-    by_risk.push({ risk, metrics, labeled_undecided: {
+    const author = byAuthor && protocol ? authorshipCounts(risk, data, protocol) : null;
+    if (byAuthor && !author) return null;
+    by_risk.push({ risk, metrics, ...(author ? { by_authorship: author } : {}), labeled_undecided: {
       correct: counts.good_fixes_not_approved.of - counts.wrong_holds.of,
       incorrect: totalIncorrect === undefined ? null : totalIncorrect - counts.wrong_approvals.of,
     }, ...(cohort ? { cohort } : {}), ...(protocol ? { undecided_breakdown: breakdown } : {}) });
   }
-  return { schema: "loki.verify-pr-calibration-report/1", source: data.source, revision,
+  return { schema: byAuthor ? "loki.verify-pr-calibration-report/2" : "loki.verify-pr-calibration-report/1", source: data.source, revision,
     ...(!bound ? { scorer: data.scorer } : {}),
     evidence: { binding: bound ? "matched_supplied_digest" : "unbound", evidence_sha256,
       ...(bound ? { protocol_sha256: data.protocol_sha256 } : {}),
       protocol_check: protocol ? "declared_roster_and_limits_matched" : "protocol_not_read",
       ...(protocol ? { development_cases: protocol.development_cases, overlap: "no_shared_declared_case_digests" } : {}),
+      ...(byAuthor ? { authorship: "predeclared_by_evaluator", comparison: "descriptive_shared_candidate_and_risk_limits" } : {}),
       independence: "requires_external_attestation", qualification: "not_established" },
     label_definition_version: data.label_definition_version, by_risk,
     meets_all_limits: by_risk.every(r => r.metrics.every(m => m.meets_limit)), automatic_actions_authorized: false };
@@ -414,11 +471,12 @@ Undecided counts by expected outcome appear under expected_approvals and expecte
 For expected approvals, not_approved includes both incorrect holds and undecided cases.
 `;
 export const ASSESS_USAGE = `Usage: loki verify-pr --history assess FILE REVISION [--evidence-sha256 SHA256 [--protocol FILE --protocol-sha256 SHA256]]
-Assess a local loki.verify-pr-calibration/1 aggregate against its supplied limits.
+Assess a local loki.verify-pr-calibration/1 or /2 aggregate against its supplied limits.
 Supply labeled_incorrect per risk to report undecided incorrect cases. If omitted, that count is unknown.
 To reconcile an independent cohort, pin the exact aggregate bytes using a digest from the authorized evaluator.
 The digest binds supplied evidence. The evaluator's independence requires separate attestation.
 Provide a separately pinned protocol to reconcile predeclared labels and limits, test/evaluation digest overlap, and unavailable observations.
+Version 2 requires both pins and reports human, agent and unknown authorship across the same risk classes.
 REVISION is the full candidate commit. Exit 1 means a limit is unmet, exit 2 means the input is invalid.
 See docs/verify-pr.md for the aggregate format.
 `;

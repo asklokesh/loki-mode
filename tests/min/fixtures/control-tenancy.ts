@@ -316,256 +316,330 @@ if (process.argv[4] === "--reopen-detached-pair") {
         return row!;
       };
       const originalAudit = intentAudit(sql);
-      const lossStore = workerReport + ".loss.sqlite", lossBefore = workerReport + ".loss.before.sqlite";
+      const lossBefore = workerReport + ".loss.before.sqlite";
       const privateDb = (path: string) => {
         const f = lstatSync(path);
         ok(f.isFile() && f.nlink === 1 && (f.mode & 0o777) === 0o600 && realpathSync(path) === path &&
-          !existsSync(path + "-wal") && !existsSync(path + "-shm"), "private detached SQLite snapshot with no auxiliary files");
+          !["-wal", "-shm", "-journal"].some(suffix => lstatSync(path + suffix, { throwIfNoEntry: false }) !== undefined),
+          "private detached SQLite snapshot with no auxiliary files");
         return createHash("sha256").update(readFileSync(path)).digest("hex");
       };
       const beforeHash = privateDb(lossBefore);
-      eq(privateDb(lossStore), beforeHash, "settlement fork is a byte-identical copy of the pre-terminal state");
-      const roots = readdirSync(work).filter(name => /^enterprise-group-[A-Za-z0-9]{6}$/.test(name));
-      eq(roots.length, 1, "exact original paired program checkout");
-      const checkout = join(work, roots[0]!), receiver = join(work, "receiver-checkout");
-      const openLoss = (repoDir = checkout) => createApp({ dbPath: lossStore, repoDir, answerDir: join(dir, "answers"),
-        loopbackOnly: true, token: OWNER, tenancy: true, queue: true });
-      let loss = openLoss(), store2 = loss.db.$client;
-      let lossEvidence: Record<string, unknown>;
-      try {
-        eq(intentAudit(store2), originalAudit, "the signed intent audit is the same original row on both stores");
-        const count = (kind: string, target = item) => (store2.query("select count(*) n from actions where org_id=? and target=? and kind=?")
-          .get(org, target, kind) as { n: number }).n;
-        const effectCounts = () => ({ leases: count("queue.lease"), claim: count("goal.worker_claim"), starts: count("goal.start"),
-          resumes: count("goal.resume"), drives: count("goal.drive"), outputs: count("goal.output"), completions: count("queue.complete"),
-          finish_receipts: count("queue.finish_receipt", receiptTarget), settlements: count("queue.paired_settled") });
-        const countsBefore = effectCounts();
-        eq(countsBefore, { ...counts, completions: 0, finish_receipts: 0, settlements: 0 }, "snapshot precedes every terminal effect");
-        const leaseRow = store2.query(`select state,lease_epoch,lease_actor,lease_owner,lease_token_sha256,lease_expires_at,result,finished_at
-          from queue_items where org_id=? and id=?`).get(org, item) as { state: string; lease_epoch: number; lease_actor: string; lease_owner: string;
-            lease_token_sha256: string; lease_expires_at: string; result: string | null; finished_at: string | null };
-        eq([leaseRow.state, leaseRow.lease_epoch, leaseRow.lease_actor, leaseRow.lease_owner, !!leaseRow.lease_token_sha256,
-          leaseRow.result, leaseRow.finished_at], ["leased", 1, binding.lease_actor, binding.lease_owner, true, null, null], "original preterminal worker still owns the unresolved lease");
-        const credential = store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org);
-        eq(credential, { revoked_at: null }, "the snapshot retains the active original credential before loss");
-        const { lease } = await import(join(CP, "server/routes/queue.ts"));
-        const row = store2.query("select detail from actions where org_id=? and target=? and kind='goal.output' and result='recorded'")
-          .get(org, item) as { detail: string };
-        const assignment = JSON.parse(row.detail).assignment_sha256;
-        ok(typeof assignment === "string" && /^[a-f0-9]{64}$/.test(assignment), "identify the assignment from the original worker output");
-        const retire = path + "/goal/retire";
-        const retirement = { assignment_sha256: assignment, intent_sha256: hash(raw), lease_epoch: 1 };
-        const lostOwner = ten.createToken(loss.db, { orgId: org, userId: admission.approval.actor, name: "offline-loss-not-owner" });
-        const requestRetirement = (body: object, tok = OWNER) => call(loss, "POST", retire, { tok, body });
-        const deniedRetire = await requestRetirement(retirement, lostOwner.token);
-        const staleRetire = await requestRetirement({ ...retirement, intent_sha256: hash("different intent") });
-        const wrongEpoch = await requestRetirement({ ...retirement, lease_epoch: 2 });
-        eq([deniedRetire.status, staleRetire.status, wrongEpoch.status,
-          store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org),
-          count("goal.worker_retired"), effectCounts()], [403, 409, 409, { revoked_at: null }, 0, countsBefore],
-          "an unrelated caller, different output or later epoch cannot retire the original worker");
-        const retiredReply = await requestRetirement(retirement);
-        const retired = retiredReply.json.action_id, at = retiredReply.json.retired_at;
-        if (retiredReply.status !== 200 || typeof at !== "string" || typeof retired !== "number" ||
-            !Number.isSafeInteger(retired)) throw new Error("The owner did not retain the original retirement.");
-        const lossAt = new Date(at);
-        eq(retiredReply.json, { item_id: item, retired: true, lease_epoch: 1, intent_sha256: hash(raw),
-          retired_at: lossAt.toISOString(), action_id: retired }, "one attributed worker retirement on the detached original");
-        const repeatedRetirement = await requestRetirement(retirement);
-        eq([repeatedRetirement.status, repeatedRetirement.json, count("goal.worker_retired")],
-          [200, retiredReply.json, 1], "retirement replay recovers its receipt without another revocation");
-        let missingRetirement: number;
-        store2.exec("savepoint omitted_retirement");
+      const lossFork = async (expiryFirst: boolean) => {
+        const stem = workerReport + (expiryFirst ? ".loss.expiry" : ".loss");
+        const lossStore = stem + ".sqlite";
+        if (expiryFirst) writeFileSync(lossStore, readFileSync(lossBefore), { flag: "wx", mode: 0o600 });
+        eq(privateDb(lossStore), beforeHash, "settlement fork is a byte-identical copy of the pre-terminal state");
+        const roots = readdirSync(work).filter(name => /^enterprise-group-[A-Za-z0-9]{6}$/.test(name));
+        eq(roots.length, 1, "exact original paired program checkout");
+        const checkout = join(work, roots[0]!), receiver = join(work, "receiver-checkout");
+        const openLoss = (repoDir = checkout) => createApp({ dbPath: lossStore, repoDir, answerDir: join(dir, "answers"),
+          loopbackOnly: true, token: OWNER, tenancy: true, queue: true });
+        let loss = openLoss(), store2 = loss.db.$client;
+        let lossEvidence: Record<string, unknown>;
         try {
-          eq(store2.query("delete from actions where id=? and org_id=? and target=? and kind='goal.worker_retired'")
-            .run(retired, org, item).changes, 1, "remove only the original owner's retirement on the isolated copy");
-          missingRetirement = (await requestRetirement(retirement)).status;
-          eq([missingRetirement, count("goal.worker_retired"),
-            store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org)],
-          [409, 0, { revoked_at: at }], "an unrelated revocation cannot stand in for owner authority");
-        } finally { store2.exec("rollback to omitted_retirement; release omitted_retirement"); }
-        // Simulate lease time only on the isolated fork. The product records
-        // retirement and the expiry hold. The original Hub stays unchanged.
-        eq(store2.query("update queue_items set lease_expires_at=? where id=? and org_id=? and lease_epoch=1 and state='leased' and lease_expires_at=?")
-          .run(at, item, org, leaseRow.lease_expires_at).changes, 1, "advance only the detached lease clock");
-        ok(!store2.query("select 1 from queue_items where kind='proof' and org_id=? and repo=?").get(org, admission.repo),
-          "the isolated sweep cannot take proof work");
-        const sweep = lease(store2, { kinds: ["proof"], repo: admission.repo, owner: "offline-expiry-observer" }, { now: lossAt, org });
-        eq([sweep.status, sweep.body.item], [200, null], "normal expiry sweep takes no additional lease");
-        const holdProof = store2.query("select org_id,ts,result,detail from actions where org_id=? and target=? and kind='queue.hold'")
-          .get(org, item) as { org_id: string; ts: string; result: string; detail: string } | null;
-        const state = () => store2.query("select state,held_cause,lease_epoch,result,finished_at from queue_items where id=? and org_id=?").get(item, org);
-        const held = state();
-        eq(held, { state: "queued", held_cause: "unknown_act", lease_epoch: 1, result: null, finished_at: null }, "retired work remains unresolved after expiry");
-        ok(holdProof?.org_id === org && holdProof.ts === at && holdProof.result === "held" &&
-          JSON.parse(holdProof.detail).transition === "expire", "expiry generated one attributable hold");
-        const escrowKey = hash(JSON.stringify(["loki.paired.finish-intent/1", org, item, hash(raw)]));
-        const retainedIntent = JSON.stringify({ intent: raw, worker_public_key: pem, program_sha256: programPin });
-        const escrow = () => (store2.query("select start_receipt from queue_operation_keys where digest=?")
-          .get(escrowKey) as { start_receipt: string } | null)?.start_receipt;
-        eq(escrow(), retainedIntent, "only the authenticated worker's committed intent supplies the isolated authority");
-        // The owner presents only a scoped review decision. This path must
-        // survive closing the Hub without injecting worker process state.
-        const use = (method: string, dest: string, opts: { tok: string; body?: unknown }) => call(loss, method, dest, opts);
-        const reviewQuery = () => use("GET", path, { tok: OWNER });
-        const view = await reviewQuery(), review = view.json.offline_pair as { state?: unknown; item_id?: unknown; assignment_sha256?: unknown; review_sha256?: unknown };
-        ok(view.status === 200 && review?.state === "review" && review.item_id === item &&
-          typeof review.assignment_sha256 === "string" && /^[a-f0-9]{64}$/.test(review.assignment_sha256) &&
-          typeof review.review_sha256 === "string" && /^[a-f0-9]{64}$/.test(review.review_sha256), "the machine owner must review the exact retained output before settlement");
-        const assignmentKey = review.assignment_sha256 as string;
-        const body = { item_id: item, review_sha256: review.review_sha256 as string };
-        const action = `/v1/programs/assignments/${assignmentKey}/settle`;
-        const receipt = `/v1/programs/assignments/${assignmentKey}/settlement`;
-        eq(assignmentKey, assignment, "settle only the assignment the owner retired");
-        const other = lostOwner;
-        const denied = await use("POST", action, { tok: other.token, body });
-        ok(denied.status === 403, "a tenant signer with valid access cannot settle as the machine owner");
-        const wrongHome = openLoss(join(dir, "repo"));
-        let unscoped: number;
-        try {
-          unscoped = (await call(wrongHome, "POST", action, { tok: OWNER, body })).status;
-          eq(unscoped, 409, "an unrelated Hub checkout cannot settle the original work");
-        } finally { wrongHome.close(); }
-        const withholdProof = async (replacement: string | null) => {
-          store2.exec("savepoint paired_escrow");
+          eq(intentAudit(store2), originalAudit, "the signed intent audit is the same original row on both stores");
+          const count = (kind: string, target = item) => (store2.query("select count(*) n from actions where org_id=? and target=? and kind=?")
+            .get(org, target, kind) as { n: number }).n;
+          const effectCounts = () => ({ leases: count("queue.lease"), claim: count("goal.worker_claim"), starts: count("goal.start"),
+            resumes: count("goal.resume"), drives: count("goal.drive"), outputs: count("goal.output"), completions: count("queue.complete"),
+            finish_receipts: count("queue.finish_receipt", receiptTarget), settlements: count("queue.paired_settled") });
+          const countsBefore = effectCounts();
+          eq(countsBefore, { ...counts, completions: 0, finish_receipts: 0, settlements: 0 }, "snapshot precedes every terminal effect");
+          const leaseRow = store2.query(`select state,lease_epoch,lease_actor,lease_owner,lease_token_sha256,lease_expires_at,result,finished_at
+            from queue_items where org_id=? and id=?`).get(org, item) as { state: string; lease_epoch: number; lease_actor: string; lease_owner: string;
+              lease_token_sha256: string; lease_expires_at: string; result: string | null; finished_at: string | null };
+          eq([leaseRow.state, leaseRow.lease_epoch, leaseRow.lease_actor, leaseRow.lease_owner, !!leaseRow.lease_token_sha256,
+            leaseRow.result, leaseRow.finished_at], ["leased", 1, binding.lease_actor, binding.lease_owner, true, null, null], "original preterminal worker still owns the unresolved lease");
+          const credential = store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org);
+          eq(credential, { revoked_at: null }, "the snapshot retains the active original credential before loss");
+          const { lease } = await import(join(CP, "server/routes/queue.ts"));
+          const row = store2.query("select detail from actions where org_id=? and target=? and kind='goal.output' and result='recorded'")
+            .get(org, item) as { detail: string };
+          const assignment = JSON.parse(row.detail).assignment_sha256;
+          ok(typeof assignment === "string" && /^[a-f0-9]{64}$/.test(assignment), "identify the assignment from the original worker output");
+          const retire = path + "/goal/retire";
+          const retirement = { assignment_sha256: assignment, intent_sha256: hash(raw), lease_epoch: 1 };
+          const lostOwner = ten.createToken(loss.db, { orgId: org, userId: admission.approval.actor, name: "offline-loss-not-owner" });
+          const requestRetirement = (body: object, tok = OWNER) => call(loss, "POST", retire, { tok, body });
+          const setLeaseDeadline = (at: string) => {
+            eq(store2.query("update queue_items set lease_expires_at=? where id=? and org_id=? and lease_epoch=1 and state='leased' and lease_expires_at=?")
+              .run(at, item, org, leaseRow.lease_expires_at).changes, 1, "advance only the detached lease clock");
+          };
+          const sweepExpired = (at: string) => {
+            ok(!store2.query("select 1 from queue_items where kind='proof' and org_id=? and repo=?").get(org, admission.repo),
+              "the isolated sweep cannot take proof work");
+            const sweep = lease(store2, { kinds: ["proof"], repo: admission.repo, owner: "offline-expiry-observer" }, { now: new Date(at), org });
+            eq([sweep.status, sweep.body.item, effectCounts()], [200, null, countsBefore], "normal expiry sweep takes no additional lease");
+          };
+          const heldAt = expiryFirst ? new Date().toISOString() : undefined;
+          if (heldAt) {
+            const unresolved = async () => {
+              const view = await call(loss, "GET", path, { tok: OWNER });
+              eq([view.status, view.json.offline_pair, count("queue.hold"), count("goal.worker_retired"), effectCounts(),
+                store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org)],
+                [200, hold, 0, 0, countsBefore, { revoked_at: null }], "unconfirmed unswept work cannot retire, dispatch or settle");
+            };
+            for (const deadline of [originalAudit.ts, new Date(Date.parse(originalAudit.ts) - 1).toISOString()]) {
+              store2.exec("savepoint unswept_retirement");
+              try {
+                setLeaseDeadline(deadline);
+                eq((await requestRetirement(retirement)).status, 409, "intent sealed at or after the deadline is too late");
+                await unresolved();
+                sweepExpired(heldAt);
+                const swept = store2.query(`select state,held_cause,lease_epoch,lease_token_sha256,lease_expires_at,last_error
+                  from queue_items where org_id=? and id=?`).get(org, item);
+                const view = await call(loss, "GET", path, { tok: OWNER });
+                eq([swept, view.status, view.json.offline_pair, (await requestRetirement(retirement)).status,
+                  count("queue.hold"), count("goal.worker_retired"), effectCounts(),
+                  store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org)],
+                  [{ state: "queued", held_cause: "unknown_act", lease_epoch: 1, lease_token_sha256: null, lease_expires_at: null,
+                    last_error: "The receiver output could not be confirmed within the original worker lease." },
+                  200, hold, 409, 1, 0, countsBefore, { revoked_at: null }],
+                  "clearing the deadline on a normal sweep cannot revive an originally late intent");
+              } finally { store2.exec("rollback to unswept_retirement; release unswept_retirement"); }
+            }
+            store2.exec("savepoint unswept_retirement");
+            try {
+              ok(heldAt > originalAudit.ts, "the exact intent predates this simulated lease deadline");
+              setLeaseDeadline(heldAt);
+              const escrowKey = hash(JSON.stringify(["loki.paired.finish-intent/1", org, item, hash(raw)]));
+              store2.exec("savepoint withhold_unswept_intent");
+              try {
+                eq(store2.query("delete from queue_operation_keys where digest=?").run(escrowKey).changes, 1, "withhold only the signed worker intent");
+                eq((await requestRetirement(retirement)).status, 409, "an unknown intent cannot settle unswept work");
+                await unresolved();
+              } finally { store2.exec("rollback to withhold_unswept_intent; release withhold_unswept_intent"); }
+              eq((await requestRetirement({ ...retirement, assignment_sha256: hash("different assignment") })).status, 409,
+                "retirement of a different assignment is refused");
+              await unresolved();
+              const finished = await requestRetirement(retirement);
+              const repeated = await requestRetirement(retirement);
+              const fences = store2.query("select id,kind,actor from actions where org_id=? and target=? and kind in ('queue.hold','goal.worker_retired') order by id")
+                .all(org, item) as { id: number; kind: string; actor: string }[];
+              const result = store2.query("select state,held_cause,lease_epoch,result,finished_at from queue_items where org_id=? and id=?").get(org, item);
+              eq([finished.status, repeated.status, repeated.json, fences.map(f => [f.kind, f.actor]), fences[1]?.id, result, effectCounts()],
+                [200, 200, finished.json, [["queue.hold", "service:loki-hub"], ["goal.worker_retired", "owner"]], finished.json.action_id,
+                  { state: "queued", held_cause: "unknown_act", lease_epoch: 1, result: null, finished_at: null }, countsBefore],
+                "the owner records one expiry and retirement without a poll, additional work or settlement");
+            } finally { store2.exec("rollback to unswept_retirement; release unswept_retirement"); }
+            setLeaseDeadline(heldAt);
+            sweepExpired(heldAt);
+            const pending = await call(loss, "GET", path, { tok: OWNER });
+            eq([pending.status, pending.json.offline_pair, count("goal.worker_retired")], [200, hold, 0],
+              "expiry alone leaves an unknown outcome without prior owner retirement");
+          }
+          const deniedRetire = await requestRetirement(retirement, lostOwner.token);
+          const staleRetire = await requestRetirement({ ...retirement, intent_sha256: hash("different intent") });
+          const wrongEpoch = await requestRetirement({ ...retirement, lease_epoch: 2 });
+          eq([deniedRetire.status, staleRetire.status, wrongEpoch.status,
+            store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org),
+            count("goal.worker_retired"), effectCounts()], [403, 409, 409, { revoked_at: null }, 0, countsBefore],
+            "an unrelated caller, different output or later epoch cannot retire the original worker");
+          const retiredReply = await requestRetirement(retirement);
+          const retired = retiredReply.json.action_id, at = retiredReply.json.retired_at;
+          if (retiredReply.status !== 200 || typeof at !== "string" || typeof retired !== "number" ||
+              !Number.isSafeInteger(retired)) throw new Error("The owner did not retain the original retirement.");
+          const lossAt = new Date(at);
+          eq(retiredReply.json, { item_id: item, retired: true, lease_epoch: 1, intent_sha256: hash(raw),
+            retired_at: lossAt.toISOString(), action_id: retired }, "one attributed worker retirement on the detached original");
+          const repeatedRetirement = await requestRetirement(retirement);
+          eq([repeatedRetirement.status, repeatedRetirement.json, count("goal.worker_retired")],
+            [200, retiredReply.json, 1], "retirement replay recovers its receipt without another revocation");
+          let missingRetirement: number;
+          store2.exec("savepoint omitted_retirement");
           try {
-            const changed = replacement === null
-              ? store2.query("delete from queue_operation_keys where digest=?").run(escrowKey)
-              : store2.query("update queue_operation_keys set start_receipt=? where digest=?").run(replacement, escrowKey);
-            eq(changed.changes, 1, "change only the retained worker evidence on the isolated copy");
-            const read = await reviewQuery(), refused = await use("POST", action, { tok: OWNER, body });
-            eq([read.json.offline_pair, refused.status, state(), effectCounts()], [hold, 409, held, countsBefore],
-              "missing or changed worker evidence cannot authorize settlement or a second drive");
-            return refused.status;
-          } finally { store2.exec("rollback to paired_escrow; release paired_escrow"); }
-        };
-        const missingIntent = await withholdProof(null);
-        const invalid = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
-          intent: JSON.stringify({ ...intent, receipt_digest: hash("changed pre-terminal intent") }) }));
-        const wrongProgram = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
-          program_sha256: hash("unapproved paired program") }));
-        const wrongWorker = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
-          worker_public_key: readFileSync(join(workerReport, "..", "keys", "program.pub"), "utf8") }));
-        eq(escrow(), retainedIntent, "the original exact worker evidence was restored");
-        const wrongReview = await use("POST", action, { tok: OWNER, body: { ...body, review_sha256: hash("stale owner review") } });
-        eq(wrongReview.status, 409, "a superseded review digest cannot settle");
-        let regrantedScope: number;
-        store2.exec("savepoint loss_regranted_scope");
-        try {
-          const member = `/v1/org/members/${admission.actor}`;
-          const role = (role: "viewer" | "operator") => call(loss, "PUT", member, { tok: other.token, body: { role } });
-          eq([(await role("viewer")).status, ten.startRight(loss.db, org, admission.actor, [admission.repo])],
-            [200, "no_right"], "the approver withdraws start authority only on the detached fork");
-          eq((await use("POST", action, { tok: OWNER, body })).status, 409, "revoked request cannot settle");
-          eq([(await role("operator")).status, ten.startRight(loss.db, org, admission.actor, [admission.repo])],
-            [200, "ok"], "operator rights are restored on the original repository");
-          eq((await reviewQuery()).json.offline_pair, hold, "restoring the role alone cannot revive the old approval");
-          const regrant = await call(loss, "PUT", member + "/scope", { tok: other.token, body: { repos: [admission.repo], teams: [] } });
-          eq([regrant.status, (regrant.json.held_to as { repos?: string[] })?.repos], [200, [admission.repo]],
-            "the same repository is approved again by the same administrator");
-          regrantedScope = (await use("POST", action, { tok: OWNER, body })).status;
-          eq([regrantedScope, state(), effectCounts()], [409, held, countsBefore], "fresh grants cannot inherit an old settlement");
-        } finally { store2.exec("rollback to loss_regranted_scope; release loss_regranted_scope"); }
-        let withdrawnReceiver: number;
-        store2.exec("savepoint loss_receiver_withdrawn");
-        try {
-          const viewer = admission.receiver_authorization.actor;
-          const removed = await call(loss, "DELETE", `/v1/org/members/${viewer}`, { tok: other.token });
-          eq([removed.status, ten.startRight(loss.db, org, viewer, [admission.receiver.repo]),
-            ten.startRight(loss.db, org, admission.actor, [admission.repo])], [200, "gone", "ok"],
-            "only the receiver viewer loses access on the detached fork");
-          eq((await reviewQuery()).json.offline_pair, hold, "the primary viewer grant cannot substitute for the withdrawn one");
-          withdrawnReceiver = (await use("POST", action, { tok: OWNER, body })).status;
-          eq([withdrawnReceiver, state(), effectCounts()], [409, held, countsBefore],
-            "the previous review cannot settle after receiver withdrawal");
-        } finally { store2.exec("rollback to loss_receiver_withdrawn; release loss_receiver_withdrawn"); }
-        let missingOutput: number;
-        store2.exec("savepoint loss_missing_output");
-        try {
-          eq(store2.query("delete from actions where org_id=? and target=? and kind='goal.output'").run(org, item).changes, 1, "withhold only original output in the loss control");
-          missingOutput = (await use("POST", action, { tok: OWNER, body })).status;
-          eq(missingOutput, 409, "missing output cannot settle");
-        } finally { store2.exec("rollback to loss_missing_output; release loss_missing_output"); }
-        const savedReceiver = join(work, "receiver-checkout.loss-original");
-        const moved: string[] = [];
-        let changedReceiver: number;
-        renameSync(receiver, savedReceiver);
-        try {
-          mkdirSync(receiver, { mode: 0o700 });
-          for (const entry of readdirSync(savedReceiver)) { renameSync(join(savedReceiver, entry), join(receiver, entry)); moved.push(entry); }
-          changedReceiver = (await use("POST", action, { tok: OWNER, body })).status;
-          eq(changedReceiver, 409, "the same receiver bytes in a different physical checkout cannot settle");
-        } finally {
-          for (const entry of moved) renameSync(join(receiver, entry), join(savedReceiver, entry));
-          if (existsSync(receiver)) rmdirSync(receiver);
-          renameSync(savedReceiver, receiver);
-        }
-        const group = JSON.parse(retainedText(join(work, "merge-report.json")));
-        // These three private blobs were written directly into the ephemeral
-        // bare repository. Leave refs intact while withholding the named bytes.
-        const withoutObject = async (id: string, endpoint: string) => {
-          if (!/^[a-f0-9]{40}$/.test(id)) throw new Error("Expected a fixture Git object.");
-          const file = join(work, "forge/remote.git/objects", id.slice(0, 2), id.slice(2));
-          const parked = file + ".unavailable";
-          ok(lstatSync(file).isFile() && realpathSync(file) === file && !existsSync(parked), "isolated loose fixture object");
-          renameSync(file, parked);
+            eq(store2.query("delete from actions where id=? and org_id=? and target=? and kind='goal.worker_retired'")
+              .run(retired, org, item).changes, 1, "remove only the original owner's retirement on the isolated copy");
+            missingRetirement = (await requestRetirement(retirement)).status;
+            eq([missingRetirement, count("goal.worker_retired"),
+              store2.query("select revoked_at from api_tokens where id=? and org_id=?").get(original[0]!.id, org)],
+            [409, 0, { revoked_at: at }], "an unrelated revocation cannot stand in for owner authority");
+          } finally { store2.exec("rollback to omitted_retirement; release omitted_retirement"); }
+          // Simulate lease time only on the isolated fork. The product records
+          // retirement and the expiry hold. The original Hub stays unchanged.
+          if (!heldAt) {
+            setLeaseDeadline(at);
+            sweepExpired(at);
+          }
+          const holdProof = store2.query("select id,org_id,ts,result,detail from actions where org_id=? and target=? and kind='queue.hold'")
+            .get(org, item) as { id: number; org_id: string; ts: string; result: string; detail: string } | null;
+          const state = () => store2.query("select state,held_cause,lease_epoch,result,finished_at from queue_items where id=? and org_id=?").get(item, org);
+          const held = state();
+          eq(held, { state: "queued", held_cause: "unknown_act", lease_epoch: 1, result: null, finished_at: null }, "retired work remains unresolved after expiry");
+          ok(holdProof?.org_id === org && holdProof.ts === (heldAt ?? at) &&
+            (expiryFirst ? holdProof.id < retired : retired < holdProof.id) && holdProof.result === "held" &&
+            JSON.parse(holdProof.detail).transition === "expire", "expiry generated one attributable hold");
+          const escrowKey = hash(JSON.stringify(["loki.paired.finish-intent/1", org, item, hash(raw)]));
+          const retainedIntent = JSON.stringify({ intent: raw, worker_public_key: pem, program_sha256: programPin });
+          const escrow = () => (store2.query("select start_receipt from queue_operation_keys where digest=?")
+            .get(escrowKey) as { start_receipt: string } | null)?.start_receipt;
+          eq(escrow(), retainedIntent, "only the authenticated worker's committed intent supplies the isolated authority");
+          // The owner presents only a scoped review decision. This path must
+          // survive closing the Hub without injecting worker process state.
+          const use = (method: string, dest: string, opts: { tok: string; body?: unknown }) => call(loss, method, dest, opts);
+          const reviewQuery = () => use("GET", path, { tok: OWNER });
+          const view = await reviewQuery(), review = view.json.offline_pair as { state?: unknown; item_id?: unknown; assignment_sha256?: unknown; review_sha256?: unknown };
+          ok(view.status === 200 && review?.state === "review" && review.item_id === item &&
+            typeof review.assignment_sha256 === "string" && /^[a-f0-9]{64}$/.test(review.assignment_sha256) &&
+            typeof review.review_sha256 === "string" && /^[a-f0-9]{64}$/.test(review.review_sha256), "the machine owner must review the exact retained output before settlement");
+          const assignmentKey = review.assignment_sha256 as string;
+          const body = { item_id: item, review_sha256: review.review_sha256 as string };
+          const action = `/v1/programs/assignments/${assignmentKey}/settle`;
+          const receipt = `/v1/programs/assignments/${assignmentKey}/settlement`;
+          eq(assignmentKey, assignment, "settle only the assignment the owner retired");
+          const other = lostOwner;
+          const denied = await use("POST", action, { tok: other.token, body });
+          ok(denied.status === 403, "a tenant signer with valid access cannot settle as the machine owner");
+          const wrongHome = openLoss(join(dir, "repo"));
+          let unscoped: number;
           try {
-            const get = await reviewQuery(), post = await use("POST", endpoint, { tok: OWNER, body });
-            eq([get.json.offline_pair, post.status], [hold, 409], "a ref without the exact Git object cannot corroborate ownership");
-            return post.status;
-          } finally { renameSync(parked, file); }
-        };
-        const originalObjects = [group.queue_entry, group.approval.object, group.proof_object];
-        const missingObjects: number[] = [];
-        for (const id of originalObjects) missingObjects.push(await withoutObject(id, action));
-        eq([state(), effectCounts()], [held, countsBefore], "denied controls cause no lease, drive, output or terminal effect");
-        const settled = await use("POST", action, { tok: OWNER, body });
-        eq(settled.status, 200, "one in-process authorized owner settlement on the isolated fork");
-        const resultHash = hash(JSON.stringify(intent.result));
-        const terminal = { settled: true, item_id: item, assignment_sha256: assignmentKey, review_sha256: body.review_sha256, result_sha256: resultHash };
-        eq(settled.json, terminal, "the withheld settlement reply identifies the original result");
-        loss.close();
-        loss = openLoss();
-        store2 = loss.db.$client;
-        eq(escrow(), retainedIntent, "a fresh Hub instance finds the same original signed intent");
-        const reopenedLoss = await use("POST", receipt, { tok: OWNER, body });
-        eq([reopenedLoss.status, reopenedLoss.json], [200, terminal], "lost settlement reply is recoverable from the same digest without resubmission");
-        const duplicate = await use("POST", receipt, { tok: OWNER, body });
-        eq([duplicate.status, duplicate.json], [200, terminal], "repeat readback leaves the one settlement in place");
-        const repeat = await use("POST", action, { tok: OWNER, body });
-        eq([repeat.status, repeat.json], [200, terminal], "a repeated exact settle POST cannot create a second effect");
-        eq((await reviewQuery()).json.offline_pair, { state: "settled", item_id: item, assignment_sha256: assignmentKey,
-          review_sha256: body.review_sha256, result_sha256: resultHash }, "owner read distinguishes settled work from worker completion");
-        const missingSettledProof = await withoutObject(group.proof_object, receipt);
-        eq((await use("POST", receipt, { tok: OWNER, body })).json, terminal, "only restored original proof reopens the same settlement");
-        const afterCounts = effectCounts();
-        eq(afterCounts, { ...countsBefore, settlements: 1 }, "only one owner settlement, no retry or worker finish");
-        const settleAudit = store2.query("select id,actor,result,detail from actions where org_id=? and target=? and kind='queue.paired_settled'")
-          .get(org, item) as { id: number; actor: string; result: string; detail: string };
-        eq([settleAudit.actor, settleAudit.result, JSON.parse(settleAudit.detail)], ["owner", "settled", {
-          assignment_sha256: assignmentKey, review_sha256: body.review_sha256, result_sha256: resultHash,
-          intent_sha256: hash(raw), lease_epoch: 1,
-        }], "the only terminal audit names the retained worker result and owner settlement");
-        ok(workerKeysAbsent(), "the loss recovery used neither original private key");
-        lossEvidence = { schema: "loki.enterprise-preterminal-loss/1", scope: "offline_local_worker",
-          item_id: item, org, repo: admission.repo, assignment_sha256: assignmentKey, intent_sha256: hash(raw),
-          intent_audit: { id: originalAudit.id, ts: originalAudit.ts, sha256: hash(originalAudit.detail) },
-          snapshot_before_sha256: beforeHash, retirement_audit_id: retired, settlement_audit_id: settleAudit.id, revoked_at: at, held, review,
-          settlement: terminal, readback: reopenedLoss.json, controls: { wrong_owner: denied.status,
-            owner_route: "retained_intent", hub_reopened: true, escrow_sha256: hash(retainedIntent),
-            retirement: retiredReply.json, replay_retirement: repeatedRetirement.status, missing_retirement: missingRetirement,
-            missing_git_objects: missingObjects, missing_settled_proof: missingSettledProof,
-            denied_retire: deniedRetire.status, stale_retire: staleRetire.status, wrong_epoch: wrongEpoch.status,
-            missing_intent: missingIntent, wrong_program: wrongProgram, wrong_worker: wrongWorker,
-            invalid_intent: invalid, missing_output: missingOutput, changed_receiver: changedReceiver, unscoped,
-            wrong_review: wrongReview.status, regranted_scope: regrantedScope, withdrawn_receiver: withdrawnReceiver,
-            duplicate: duplicate.status, repeated_settle: repeat.status },
-          counts_before: countsBefore, counts_after: afterCounts, worker_keys_absent: true };
-        store2.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-      } finally { loss.close(); }
-      eq(privateDb(lossBefore), beforeHash, "the before snapshot stayed byte-identical");
-      const lossBytes = saveEvidence(workerReport + ".loss.json", { ...lossEvidence, snapshot_sha256: privateDb(lossStore) });
-      realOut("ENTERPRISE_PRETERMINAL_LOSS " + JSON.stringify({ sha256: hash(lossBytes) }) + "\n");
+            unscoped = (await call(wrongHome, "POST", action, { tok: OWNER, body })).status;
+            eq(unscoped, 409, "an unrelated Hub checkout cannot settle the original work");
+          } finally { wrongHome.close(); }
+          const withholdProof = async (replacement: string | null) => {
+            store2.exec("savepoint paired_escrow");
+            try {
+              const changed = replacement === null
+                ? store2.query("delete from queue_operation_keys where digest=?").run(escrowKey)
+                : store2.query("update queue_operation_keys set start_receipt=? where digest=?").run(replacement, escrowKey);
+              eq(changed.changes, 1, "change only the retained worker evidence on the isolated copy");
+              const read = await reviewQuery(), refused = await use("POST", action, { tok: OWNER, body });
+              eq([read.json.offline_pair, refused.status, state(), effectCounts()], [hold, 409, held, countsBefore],
+                "missing or changed worker evidence cannot authorize settlement or a second drive");
+              return refused.status;
+            } finally { store2.exec("rollback to paired_escrow; release paired_escrow"); }
+          };
+          const missingIntent = await withholdProof(null);
+          const invalid = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
+            intent: JSON.stringify({ ...intent, receipt_digest: hash("changed pre-terminal intent") }) }));
+          const wrongProgram = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
+            program_sha256: hash("unapproved paired program") }));
+          const wrongWorker = await withholdProof(JSON.stringify({ ...JSON.parse(retainedIntent),
+            worker_public_key: readFileSync(join(workerReport, "..", "keys", "program.pub"), "utf8") }));
+          eq(escrow(), retainedIntent, "the original exact worker evidence was restored");
+          const wrongReview = await use("POST", action, { tok: OWNER, body: { ...body, review_sha256: hash("stale owner review") } });
+          eq(wrongReview.status, 409, "a superseded review digest cannot settle");
+          let regrantedScope: number;
+          store2.exec("savepoint loss_regranted_scope");
+          try {
+            const member = `/v1/org/members/${admission.actor}`;
+            const role = (role: "viewer" | "operator") => call(loss, "PUT", member, { tok: other.token, body: { role } });
+            eq([(await role("viewer")).status, ten.startRight(loss.db, org, admission.actor, [admission.repo])],
+              [200, "no_right"], "the approver withdraws start authority only on the detached fork");
+            eq((await use("POST", action, { tok: OWNER, body })).status, 409, "revoked request cannot settle");
+            eq([(await role("operator")).status, ten.startRight(loss.db, org, admission.actor, [admission.repo])],
+              [200, "ok"], "operator rights are restored on the original repository");
+            eq((await reviewQuery()).json.offline_pair, hold, "restoring the role alone cannot revive the old approval");
+            const regrant = await call(loss, "PUT", member + "/scope", { tok: other.token, body: { repos: [admission.repo], teams: [] } });
+            eq([regrant.status, (regrant.json.held_to as { repos?: string[] })?.repos], [200, [admission.repo]],
+              "the same repository is approved again by the same administrator");
+            regrantedScope = (await use("POST", action, { tok: OWNER, body })).status;
+            eq([regrantedScope, state(), effectCounts()], [409, held, countsBefore], "fresh grants cannot inherit an old settlement");
+          } finally { store2.exec("rollback to loss_regranted_scope; release loss_regranted_scope"); }
+          let withdrawnReceiver: number;
+          store2.exec("savepoint loss_receiver_withdrawn");
+          try {
+            const viewer = admission.receiver_authorization.actor;
+            const removed = await call(loss, "DELETE", `/v1/org/members/${viewer}`, { tok: other.token });
+            eq([removed.status, ten.startRight(loss.db, org, viewer, [admission.receiver.repo]),
+              ten.startRight(loss.db, org, admission.actor, [admission.repo])], [200, "gone", "ok"],
+              "only the receiver viewer loses access on the detached fork");
+            eq((await reviewQuery()).json.offline_pair, hold, "the primary viewer grant cannot substitute for the withdrawn one");
+            withdrawnReceiver = (await use("POST", action, { tok: OWNER, body })).status;
+            eq([withdrawnReceiver, state(), effectCounts()], [409, held, countsBefore],
+              "the previous review cannot settle after receiver withdrawal");
+          } finally { store2.exec("rollback to loss_receiver_withdrawn; release loss_receiver_withdrawn"); }
+          let missingOutput: number;
+          store2.exec("savepoint loss_missing_output");
+          try {
+            eq(store2.query("delete from actions where org_id=? and target=? and kind='goal.output'").run(org, item).changes, 1, "withhold only original output in the loss control");
+            missingOutput = (await use("POST", action, { tok: OWNER, body })).status;
+            eq(missingOutput, 409, "missing output cannot settle");
+          } finally { store2.exec("rollback to loss_missing_output; release loss_missing_output"); }
+          const savedReceiver = join(work, "receiver-checkout.loss-original");
+          const moved: string[] = [];
+          let changedReceiver: number;
+          renameSync(receiver, savedReceiver);
+          try {
+            mkdirSync(receiver, { mode: 0o700 });
+            for (const entry of readdirSync(savedReceiver)) { renameSync(join(savedReceiver, entry), join(receiver, entry)); moved.push(entry); }
+            changedReceiver = (await use("POST", action, { tok: OWNER, body })).status;
+            eq(changedReceiver, 409, "the same receiver bytes in a different physical checkout cannot settle");
+          } finally {
+            for (const entry of moved) renameSync(join(receiver, entry), join(savedReceiver, entry));
+            if (existsSync(receiver)) rmdirSync(receiver);
+            renameSync(savedReceiver, receiver);
+          }
+          const group = JSON.parse(retainedText(join(work, "merge-report.json")));
+          // These three private blobs were written directly into the ephemeral
+          // bare repository. Leave refs intact while withholding the named bytes.
+          const withoutObject = async (id: string, endpoint: string) => {
+            if (!/^[a-f0-9]{40}$/.test(id)) throw new Error("Expected a fixture Git object.");
+            const file = join(work, "forge/remote.git/objects", id.slice(0, 2), id.slice(2));
+            const parked = file + ".unavailable";
+            ok(lstatSync(file).isFile() && realpathSync(file) === file && !existsSync(parked), "isolated loose fixture object");
+            renameSync(file, parked);
+            try {
+              const get = await reviewQuery(), post = await use("POST", endpoint, { tok: OWNER, body });
+              eq([get.json.offline_pair, post.status], [hold, 409], "a ref without the exact Git object cannot corroborate ownership");
+              return post.status;
+            } finally { renameSync(parked, file); }
+          };
+          const originalObjects = [group.queue_entry, group.approval.object, group.proof_object];
+          const missingObjects: number[] = [];
+          for (const id of originalObjects) missingObjects.push(await withoutObject(id, action));
+          eq([state(), effectCounts()], [held, countsBefore], "denied controls cause no lease, drive, output or terminal effect");
+          const settled = await use("POST", action, { tok: OWNER, body });
+          eq(settled.status, 200, "one in-process authorized owner settlement on the isolated fork");
+          const resultHash = hash(JSON.stringify(intent.result));
+          const terminal = { settled: true, item_id: item, assignment_sha256: assignmentKey, review_sha256: body.review_sha256, result_sha256: resultHash };
+          eq(settled.json, terminal, "the withheld settlement reply identifies the original result");
+          loss.close();
+          loss = openLoss();
+          store2 = loss.db.$client;
+          eq(escrow(), retainedIntent, "a fresh Hub instance finds the same original signed intent");
+          const reopenedLoss = await use("POST", receipt, { tok: OWNER, body });
+          eq([reopenedLoss.status, reopenedLoss.json], [200, terminal], "lost settlement reply is recoverable from the same digest without resubmission");
+          const duplicate = await use("POST", receipt, { tok: OWNER, body });
+          eq([duplicate.status, duplicate.json], [200, terminal], "repeat readback leaves the one settlement in place");
+          const repeat = await use("POST", action, { tok: OWNER, body });
+          eq([repeat.status, repeat.json], [200, terminal], "a repeated exact settle POST cannot create a second effect");
+          eq((await reviewQuery()).json.offline_pair, { state: "settled", item_id: item, assignment_sha256: assignmentKey,
+            review_sha256: body.review_sha256, result_sha256: resultHash }, "owner read distinguishes settled work from worker completion");
+          const missingSettledProof = await withoutObject(group.proof_object, receipt);
+          eq((await use("POST", receipt, { tok: OWNER, body })).json, terminal, "only restored original proof reopens the same settlement");
+          const afterCounts = effectCounts();
+          eq(afterCounts, { ...countsBefore, settlements: 1 }, "only one owner settlement, no retry or worker finish");
+          const settleAudit = store2.query("select id,actor,result,detail from actions where org_id=? and target=? and kind='queue.paired_settled'")
+            .get(org, item) as { id: number; actor: string; result: string; detail: string };
+          eq([settleAudit.actor, settleAudit.result, JSON.parse(settleAudit.detail)], ["owner", "settled", {
+            assignment_sha256: assignmentKey, review_sha256: body.review_sha256, result_sha256: resultHash,
+            intent_sha256: hash(raw), lease_epoch: 1,
+          }], "the only terminal audit names the retained worker result and owner settlement");
+          ok(workerKeysAbsent(), "the loss recovery used neither original private key");
+          lossEvidence = { schema: "loki.enterprise-preterminal-loss/1", scope: "offline_local_worker",
+            item_id: item, org, repo: admission.repo, assignment_sha256: assignmentKey, intent_sha256: hash(raw),
+            intent_audit: { id: originalAudit.id, ts: originalAudit.ts, sha256: hash(originalAudit.detail) },
+            snapshot_before_sha256: beforeHash, retirement_audit_id: retired, settlement_audit_id: settleAudit.id, revoked_at: at, held, review,
+            ...(heldAt ? { expiry_first: { hold_action_id: holdProof!.id, hold_at: heldAt, pre_retirement: hold } } : {}),
+            settlement: terminal, readback: reopenedLoss.json, controls: { wrong_owner: denied.status,
+              owner_route: "retained_intent", hub_reopened: true, escrow_sha256: hash(retainedIntent),
+              retirement: retiredReply.json, replay_retirement: repeatedRetirement.status, missing_retirement: missingRetirement,
+              missing_git_objects: missingObjects, missing_settled_proof: missingSettledProof,
+              denied_retire: deniedRetire.status, stale_retire: staleRetire.status, wrong_epoch: wrongEpoch.status,
+              missing_intent: missingIntent, wrong_program: wrongProgram, wrong_worker: wrongWorker,
+              invalid_intent: invalid, missing_output: missingOutput, changed_receiver: changedReceiver, unscoped,
+              wrong_review: wrongReview.status, regranted_scope: regrantedScope, withdrawn_receiver: withdrawnReceiver,
+              duplicate: duplicate.status, repeated_settle: repeat.status },
+            counts_before: countsBefore, counts_after: afterCounts, worker_keys_absent: true };
+          store2.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        } finally { loss.close(); }
+        eq(privateDb(lossBefore), beforeHash, "the before snapshot stayed byte-identical");
+        return saveEvidence(stem + ".json", { ...lossEvidence, snapshot_sha256: privateDb(lossStore) });
+      };
+      const originalLoss = await lossFork(false), expiryLoss = await lossFork(true);
+      realOut("ENTERPRISE_PRETERMINAL_LOSS " + JSON.stringify({ sha256: hash(originalLoss), expiry_first_sha256: hash(expiryLoss) }) + "\n");
     }
   } finally { hub.close(); }
   process.exit(0);

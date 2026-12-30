@@ -21,7 +21,7 @@ import type { Db } from "../../db/migrate.ts";
 import { resolveToken, standingNow, startRight, tenantOf, USER_ID } from "../../db/tenancy.ts";
 import { audit, recordAction } from "../audit.ts";
 import { commandFailed } from "../error_words.ts";
-import { changes, prOutcomes, workIndex } from "../../db/schema.ts";
+import { changes, localRepos, prOutcomes, runs, workIndex } from "../../db/schema.ts";
 import { stoppedFor } from "../stopper.ts";
 import { acceptedStartFor, queueSettings } from "./queue.ts";
 import { headCovered, sealedHeadOf, sealedHeadIn, type MergeTarget } from "../../../../../loki-ts/src/util/sealed_head.ts";
@@ -37,7 +37,8 @@ import { detectType, digest } from "../../../../../loki-ts/src/ship/providers.ts
 import { fileKeyPath, secretStore } from "../../../../../loki-ts/src/ship/secret_stores.ts";
 import { listParts, MARK_WORDS } from "../../../../../loki-ts/src/util/parts.ts";
 import type { NeedAction } from "./needs.ts";
-import { alive, ENVIRONMENTS as PLACES, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { alive, effectBytes, ENVIRONMENTS as PLACES, nowOf, paymentIncidentOrigin, paymentIncidentScope, readShip, readShipJournal, settled, shipRecordDir, standings, stepsNow, type ReadLine, type Standing } from "../../../../../loki-ts/src/ship/ledger.ts";
+import { parseOnce, signedRecordProblem } from "../../../../../loki-ts/src/util/receipt_signer.ts";
 import { contractOf, stepWords } from "../../../../../loki-ts/src/knowledge/change_order.ts";
 import { REPO_RE } from "../../../../../loki-ts/src/workspace/select.ts";
 import { goesBackTo, moveJournal } from "../../../../../loki-ts/src/ship/environments.ts";
@@ -668,6 +669,58 @@ function publicShipOrigin(dir: string, repo: string): boolean {
     const urls = safeGit(dir, ["config", "--get-all", "remote.origin.url"]).trim().split("\n");
     return urls.length === 1 && approvedSlugOnHost(urls[0], { GH_HOST: "github.com" }) === repo;
   } catch { return false; }
+}
+
+/** The journal must name this run and trace, and the signed deployment
+ * statement must authorize the same run. Neither fact comes from Change. */
+export function workDeploymentHistory(ctx: RouteCtx, c: Context, source: string, run: string) {
+  const actor = currentActor(), { db } = ctx;
+  if (actor?.kind !== "owner" || !ownerHere(ctx, c) || !sameOrigin(c)) return;
+  try {
+    const attempt = db.select().from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get();
+    if (!attempt?.endedAt || !attempt.orgId || !attempt.originRepo || !attempt.traceId ||
+        !/^[a-f0-9]{32}$/.test(attempt.traceId) || attempt.sigChecked !== 1 || attempt.attested !== 1 ||
+        attempt.tampered || attempt.conflict) return;
+    const slug = attempt.originRepo.replace(/^github\.com\//, "").toLowerCase(), repo = `github.com/${slug}`;
+    if (!INCIDENT_REPO_KEY.test(repo) || tenantOf(db, slug) !== attempt.orgId) return;
+    const recorded = db.select({ dir: localRepos.realpath }).from(localRepos).where(eq(localRepos.sourceId, source)).get();
+    const folders = repositories(ctx.repoDir, slug), folder = folders[0];
+    if (!recorded || folders.length !== 1 || folder?.key !== repo || !publicShipOrigin(recorded.dir, slug) ||
+        !publicShipOrigin(folder.dir, slug)) return;
+    const same = db.select({ source: runs.sourceId }).from(runs).where(and(eq(runs.orgId, attempt.orgId),
+      eq(runs.runId, run), eq(runs.traceId, attempt.traceId))).limit(2).all();
+    if (same.length !== 1 || same[0]?.source !== source) return;
+    const root = recordDir(repo), journal = readShipJournal(root);
+    if (!journal.complete) return;
+    const ended = journal.lines.filter(line => line.kind === "deploy" && line.data.end !== "started");
+    const counts = new Map<string, number>();
+    for (const line of ended) counts.set(line.id, (counts.get(line.id) ?? 0) + 1);
+    const candidates = ended.filter(line => line.trusted && line.data.trace_id === attempt.traceId &&
+      (line.data.ids as { run?: unknown } | undefined)?.run === run && line.data.end === "accepted");
+    if (!candidates.length || candidates.length > 8) return;
+    const deployments = candidates.flatMap(line => {
+      const { id, target, environment, commit } = line, { data } = line;
+      if (counts.get(id) !== 1 || !SHIP_ID.test(id) || !target || !TARGET.test(target) || !environment ||
+          !ENVIRONMENTS.includes(environment) || !commit || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(commit) ||
+          data.rehearsal !== false || data.scope === "offline_simulation" || data.scope === "rehearsal" ||
+          data.incident_scope !== undefined || typeof data.provider !== "string" || !data.provider ||
+          data.provider === "rehearsal" || data.verified !== true || data.statement !== `deploys/${id}.json`) return [];
+      try {
+        const body = parseOnce(effectBytes(root, data.statement, 256 * 1024).toString("utf8"), "deployment statement");
+        if (!body || typeof body !== "object" || Array.isArray(body)) return [];
+        const statement = body as Record<string, unknown>;
+        return !signedRecordProblem(statement, "deployment statement") && statement.schema === "loki.deploy/1" &&
+          statement.kind === "deploy" && statement.id === id && statement.authorizing_run_id === run &&
+          statement.target === target && statement.destination === environment && statement.head_sha === commit &&
+          statement.provider === data.provider && statement.rehearsal === false && statement.end === "accepted" &&
+          statement.finished_at === line.at && statement.recorded_at === line.at && statement.incident_scope === undefined
+          ? [{ repo, id, target, environment, commit }] : [];
+      } catch { return []; }
+    });
+    if (deployments.length && isDeepStrictEqual(journal, readShipJournal(root)) &&
+        publicShipOrigin(recorded.dir, slug) && publicShipOrigin(folder.dir, slug))
+      return { source_id: source, run_id: run, deployments };
+  } catch { /* Scope or signed history could not be confirmed. */ }
 }
 
 /** Reopen the exact installation for a local authorized read. The callback

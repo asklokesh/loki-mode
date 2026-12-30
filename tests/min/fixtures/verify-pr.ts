@@ -295,6 +295,49 @@ const headChange = { "src/calc.ts": "export function double(x: number) { return 
       paired(protocol, { aggregates: byRisk({ ...aggregates, undecided_breakdown: { ...breakdown, hold: { ...breakdown.hold, unavailable: 0 } } }) }),
       paired(protocol, {}, "e".repeat(64)),
     ].every(result => result.code === 2 && !result.json), "");
+  const authorProtocol = { ...protocol, schema: "loki.verify-pr-protocol/2",
+    screened_cases: protocol.screened_cases.map(c => {
+      const split = { approve: 30, hold: 27, unlabeled: 6, excluded: 2, eligibility_unresolved: 1 };
+      return { ...c, authorship: Object.entries(split).some(([classification, n]) =>
+        c.classification === classification && Array.from({ length: n }, (_, i) => digest(JSON.stringify([c.risk, classification, i])))
+          .includes(c.case_sha256)) ? "human" :
+        c.case_sha256 === digest(JSON.stringify([c.risk, "hold", 52])) ? "unknown" : "agent" };
+    }) };
+  const emptyBreakdown = { blocked: 0, stalled: 0, stale: 0, unproven: 0, unavailable: 0 };
+  const authorCounts = {
+    human: { cohort: { screened: 66, excluded: 2, eligibility_unresolved: 1, unlabeled: 6 },
+      labeled_incorrect: 27, wrong_approvals: { count: 1, of: 25 }, wrong_holds: { count: 2, of: 25 },
+      good_fixes_not_approved: { count: 7, of: 30 },
+      undecided_breakdown: { approve: { ...breakdown.approve, unproven: 1, unavailable: 0 }, hold: { ...breakdown.hold, unavailable: 0 } } },
+    agent: { cohort: { screened: 65, excluded: 3, eligibility_unresolved: 1, unlabeled: 6 },
+      labeled_incorrect: 25, wrong_approvals: { count: 0, of: 25 }, wrong_holds: { count: 0, of: 25 },
+      good_fixes_not_approved: { count: 5, of: 30 },
+      undecided_breakdown: { approve: { ...emptyBreakdown, unproven: 1, unavailable: 4 }, hold: emptyBreakdown } },
+    unknown: { cohort: { screened: 1, excluded: 0, eligibility_unresolved: 0, unlabeled: 0 },
+      labeled_incorrect: 1, ...byMetric({ count: 0, of: 0 }),
+      undecided_breakdown: { approve: emptyBreakdown, hold: { ...emptyBreakdown, unavailable: 1 } } },
+  };
+  const authorAggregate = { schema: "loki.verify-pr-calibration/2", authorship_aggregates: byRisk(authorCounts) };
+  const compared = paired(authorProtocol, authorAggregate), comparedValue = JSON.parse(compared.json);
+  const [human, agent, unknown] = comparedValue.by_risk[0].by_authorship;
+  expect("CAL8 the same candidate and risk class retain distinct human, agent and unknown authored cases",
+    compared.code === 1 && comparedValue.schema.endsWith("/2") && comparedValue.automatic_actions_authorized === false &&
+    comparedValue.evidence.authorship === "predeclared_by_evaluator" && comparedValue.evidence.qualification === "not_established" &&
+    human.authorship === "human" && human.metrics[0].count === 1 && human.metrics[0].of === 25 && human.cohort.undecided_hold === 2 &&
+    agent.authorship === "agent" && agent.metrics[1].of === 25 && agent.undecided_breakdown.approve.unavailable === 4 &&
+    unknown.authorship === "unknown" && unknown.cohort.labeled_undecided === 1 && unknown.metrics.every(m => m.upper_95 === null) &&
+    !compared.json.includes(protocol.screened_cases[0]!.case_sha256), compared.json);
+  const mislabeledAuthor = [...authorProtocol.screened_cases];
+  mislabeledAuthor[0] = { ...mislabeledAuthor[0]!, authorship: "agent" };
+  expect("CAL9 incomplete or changed authored cohort evidence cannot supply a comparison",
+    [assess({ ...pilot, ...authorAggregate }, revision, true),
+      paired(protocol, authorAggregate),
+      paired(authorProtocol, { ...authorAggregate, authorship_aggregates: byRisk({ human: authorCounts.human, agent: authorCounts.agent }) }),
+      paired({ ...authorProtocol, screened_cases: mislabeledAuthor }, authorAggregate),
+      paired({ ...authorProtocol, screened_cases: [...authorProtocol.screened_cases, { ...authorProtocol.screened_cases[0]!, authorship: "agent" }] }, authorAggregate),
+      paired(authorProtocol, { ...authorAggregate, authorship_aggregates: byRisk({ ...authorCounts,
+        human: { ...authorCounts.human, wrong_approvals: { count: 0, of: 25 } } }) }),
+    ].every(result => result.code === 2 && !result.json), "");
 }
 // T2: a base failure that only says a function the PR adds is missing does not count (same idea as #840).
 {
@@ -1327,7 +1370,7 @@ for (const { runner, runtime, setup } of vp.runnerCapabilities) {
   const base = { [file]: py ? "from calc import double\n" : 'import { double } from "../src/calc";\n',
     [source]: py ? "def double(x): return x\n" : "export function double(x: number) { return x }\n" };
   const cases = ["correct", "wrong", "missing", "base exit zero without a report", "unreadable base report with edited test", "missing head report",
-    "runner unavailable", "head runner unavailable", "blocked install"];
+    "runner unavailable", "head runner unavailable", "unavailable base with a red report", "interrupted base with a red report", "blocked install"];
   if (py) cases.push("changed module loaded before collection", "missing load record");
   if (runner === "jest") cases.push("missing counters");
   for (const scenario of cases) {
@@ -1349,7 +1392,8 @@ for (const { runner, runtime, setup } of vp.runnerCapabilities) {
         testResults: [{ name: file, assertionResults: [{
           fullName: "doubles", status: failed ? "failed" : "passed", failureMessages: failed ? ["Expected: 4 Received: 2"] : [],
         }] }] }) : junit([{ cls: file, name: "doubles", fail: failed ? "expected 2 to be 4" : undefined }]);
-      const response = done(failed ? 1 : 0, report);
+      const response = done(side === "base" && scenario === "unavailable base with a red report" ? 127
+        : side === "base" && scenario === "interrupted base with a red report" ? 2 : failed ? 1 : 0, report);
       if (py && scenario !== "missing load record") {
         // Importing calc in the test is distinct from loading it during pytest startup.
         const startup = scenario === "changed module loaded before collection" ? 'H {"p":"calc.py"}\n' : "";
@@ -1385,9 +1429,18 @@ for (const { runner, runtime, setup } of vp.runnerCapabilities) {
             : reasons.includes("without a readable runner report") && reasons.includes(setup)),
         JSON.stringify(result.res));
     }
-    if (edited || ["missing", "base exit zero without a report", "missing head report", "runner unavailable", "head runner unavailable"].includes(scenario)) {
+    if (scenario === "interrupted base with a red report") {
       const receipt = vp.checkRunFor(result.res);
-      const basis = scenario === "runner unavailable" ? "runner_missing_base" : scenario === "head runner unavailable" ? "runner_missing_head"
+      expect(`${runner} holds an abnormal base exit even with a readable matching failure`,
+        result.code === vp.PR_EXIT.not_proven && receipt.conclusion === "neutral" &&
+        result.res.reasons.join(" ").includes("exited with status 2 on base") &&
+        !result.res.reasons.join(" ").includes("still fails on head"), JSON.stringify(result.res));
+    }
+    if (edited || ["missing", "base exit zero without a report", "missing head report", "runner unavailable", "head runner unavailable",
+      "unavailable base with a red report"].includes(scenario)) {
+      const receipt = vp.checkRunFor(result.res);
+      const basis = scenario === "runner unavailable" || scenario === "unavailable base with a red report" ? "runner_missing_base"
+        : scenario === "head runner unavailable" ? "runner_missing_head"
         : scenario === "missing head report" ? "report_missing_head" : "report_missing_base";
       const read = vp.readResultFile(JSON.stringify({ ...result.res, decision: vp.prDecision(result.res) }));
       expect(`${runner} explains unavailable evidence for ${scenario}`, result.res.reasons.join(" ").includes(setup) &&
@@ -1448,6 +1501,21 @@ for (const command of ["go test ./...", "mvn -B test", "./gradlew test", "dotnet
     vp.prRoute(unsupported.res).basis === "unsupported_runner" && vp.prRoute(unsupported.res).follow_up === "check_runner" &&
     vp.checkRunFor(unsupported.res).output.summary.includes("**Checks considered**") &&
     vp.runnerCapabilities.every(({ setup }: { setup: string }) => vp.checkRunFor(unsupported.res).output.summary.includes(setup)), JSON.stringify(unsupported.res));
+}
+for (const [host, server, queueHost] of [
+  ["github.com", "https://other.example.test", undefined],
+  ["ghe.example.test", "https://github.com", undefined],
+  ["ghe.example.test", undefined, undefined],
+  ["ghe.example.test", "https://ghe.example.test", "other.example.test"],
+] as const) {
+  let error = "", hostReads = 0;
+  const exit = await vp.verifyGroup(host, {
+    env: { GITHUB_SERVER_URL: server, LOKI_VPR_QUEUE_HOST: queueHost },
+    out: () => {}, err: (line: string) => { error += line; },
+  }, () => { hostReads++; });
+  expect("merge group refuses a foreign or unbound workflow server before lookup",
+    exit === 1 && hostReads === 0 && error.includes("queue host does not match the workflow server"),
+    JSON.stringify({ host, server, queueHost, error }));
 }
 {
   const nodeCheck = "npx vitest run tests/calc.test.ts", pyCheck = "python -m pytest test_calc.py";
@@ -1603,7 +1671,7 @@ for (const command of ["cargo test --test jest", "go test ./... && npx vitest ru
     expect("PIN1 both pins hold, the ordinary JSON and exit code survive without a report folder or worker files",
       good.code === 0 && good.res?.verdict === "VERIFIED" && good.res.label_definition_version === 1 && good.res.head === open.head && good.res.merge.target === open.target && !existsSync(".loki") && !existsSync("phase"), JSON.stringify(good));
     const pins = { pr: args[0]!, head: open.head, base: open.target, host: "github.com" };
-    const checked = vp.pinnedSummary(JSON.stringify(good.res), good.code, pins);
+    const checked = vp.pinnedSummary(JSON.stringify(good.res), good.code, pins, { requireRequest: true });
     const parsed = vp.readResultFile(JSON.stringify(good.res));
     const output = parsed && vp.checkRunFor(parsed, open.head).output;
     expect("PIN1f the report job carries exactly the CLI decision, revision pair and evidence reference",
@@ -1628,6 +1696,11 @@ for (const command of ["cargo test --test jest", "go test ./... && npx vitest ru
       vp.pinnedSummary(JSON.stringify({ ...good.res, proof: null }), good.code, pins) === null &&
       vp.pinnedSummary(JSON.stringify(good.res).replace('"verdict":', '"verdict":"NOT PROVEN","verdict":'), good.code, pins) === null,
       JSON.stringify(checked));
+    const unpinned = JSON.stringify({ ...good.res, requested: undefined });
+    expect("PIN1i an ordinary result remains readable but cannot answer a pinned request",
+      vp.readResultFile(unpinned)?.verdict === "VERIFIED" && vp.pinnedSummary(unpinned, good.code, pins)?.verdict === "VERIFIED" &&
+      vp.pinnedSummary(unpinned, good.code, pins, { requireRequest: true }) === null,
+      JSON.stringify(good.res.decision));
     const changed = await pinned({ prMeta: () => ({ baseSha: open.target, targetSha: "d".repeat(40), headSha: open.head, cloneUrl: "x", issueRefs: [] }) });
     expect("PIN1b checkout metadata cannot override a confirmed pair", changed.code === 2 && changed.res?.blocked && changed.runs === 0, JSON.stringify(changed));
     const unavailable = await pinned({ pinnedCurrent: () => null });

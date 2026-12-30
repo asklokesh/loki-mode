@@ -16,7 +16,7 @@ import { KnowledgeLine } from "./Knowledge";
 import { OrgReady } from "./OrgReady";
 import { VerifySetupView } from "./VerifySetup";
 import { LabelWord, StateWord } from "./LabelWord";
-import { Delivery } from "./Learning";
+import { Delivery, hasLocalRehearsalLearning } from "./Learning";
 import { Mark } from "./Mark";
 import { MoveTab, useHasMove } from "./Moves";
 import { Practice } from "./Practice";
@@ -183,7 +183,7 @@ export function RepoView({ name, d, tab = "work", part = null, folder = false, o
                 </FoldLine> : <ChecksLine {...line("checks")} repo={checksRepo} />}
                 <HolesLine {...line("holes")} />
                 <KnowledgeLine {...line("knowledge")} noCopy={d.knowErr === NO_COPY} />
-                {part === "knowledge" && d.knowErr !== NO_COPY ? knowledgeCard(d) : null}
+                {part === "knowledge" && !hasLocalRehearsalLearning() && d.knowErr !== NO_COPY ? knowledgeCard(d) : null}
                 <FoldLine label="Live" state={code ? "Where it runs and the last release" : null} quiet={code ? undefined : "Loki recorded no code host for this folder, so there is nothing to take live."} open={part === "live"} onToggle={line("live").onToggle}>
                   {code ? <Delivery key={name} repo={name} /> : null}
                 </FoldLine>
@@ -249,7 +249,7 @@ export function Repo({ name, tab = "work", part = null, folder = false, onShowWo
     ownsHub().then((owner) => (owner ? getImported(name) : null)).then((r) => { if (alive && r) setD((o) => ({ ...o, imported: r.runs })); }).catch(() => undefined); // the route is this machine's owner's only; an older Hub has no such answer
     return () => { alive = false; };
   }, [name, tick]);
-  const wantKnow = part === "knowledge";
+  const wantKnow = part === "knowledge" && !hasLocalRehearsalLearning();
   useEffect(() => {
     if (!name || !wantKnow) return;
     let alive = true;

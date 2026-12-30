@@ -145,7 +145,8 @@ function singleRehearsalFixture(now: number) {
 function requesterHistoryFixture(now: number) {
   const { recovery } = writerFixture, agreement_sha256 = "8".repeat(64);
   const time = (offset: number) => new Date(now + offset).toISOString();
-  return { item_id: recovery.item_id, request_ref: recovery.request_ref, repo: recovery.repo, project: "checkout",
+  return { item_id: recovery.item_id, request_ref: recovery.request_ref, repo: recovery.repo,
+    repo_key: "github.enterprise.test:8443/" + recovery.repo, project: "checkout",
     title: "Verify refund behavior", created_at: time(-500_000), updated_at: time(-400_000), observer_configured: true,
     phase: "committed" as const, agreement_sha256,
     agreement: { metric: "refund_errors", baseline: 2, direction: "decrease" as const, target: 0, window_seconds: 60 },
@@ -1644,6 +1645,56 @@ try {
         releasePlan?.(); releaseGoal?.(); approvalPlan = undefined; programs = []; writerRole = undefined; await close();
       }
     });
+    await leg("G18go an ambiguous Go holds the old plan through polling and leaves keyboard focus in the decision", async () => {
+      const active = { ...G.working, plan_waits: true }, id = idOf(active), planPath = `/v1/programs/${id}/plan`;
+      const plan = { program_id: id, goal_sha256: "a".repeat(64), text: "Review the change.",
+        lines: [{ id: "L1", text: "Keep the invoice format", state: "open" }], shown: { at: at(1), on: "record", waits: true, until: null },
+        waiting: true, revision: "b".repeat(64), outcome_state: "absent", how: ["go"] };
+      programs = [active];
+      const ctx = await browser!.newContext({ viewport: SIZES.phone, reducedMotion: "reduce" }), page = await ctx.newPage();
+      let postCount = 0, readCount = 0, checking = false;
+      let lostReply!: () => void, accessReply!: () => void;
+      const pendingPost = new Promise<void>(resolve => { lostReply = resolve; });
+      const pendingAccess = new Promise<void>(resolve => { accessReply = resolve; });
+      await page.route(u => u.pathname === planPath, async route => {
+        if (route.request().method() === "POST") {
+          postCount++;
+          await pendingPost;
+          return route.fulfill({ status: 502, json: { error: "Approval response was lost." } });
+        }
+        readCount++;
+        if (checking) {
+          await pendingAccess;
+          return route.fulfill({ status: 403, json: { error: "Plan access changed." } });
+        }
+        return route.fulfill({ json: plan });
+      });
+      try {
+        await page.clock.install();
+        await page.goto(`${url}#goal/${id}`);
+        const go = page.getByRole("button", { name: "Go", exact: true });
+        await go.waitFor();
+        const define = page.getByRole("button", { name: "Define success" });
+        await define.press("Enter");
+        await page.getByRole("button", { name: "Cancel", exact: true }).press("Enter");
+        eq(await page.getByRole("heading", { name: "Success agreement" }).evaluate(el => el === document.activeElement), true,
+          "cancelling the draft restores focus to its section");
+        await Promise.all([page.waitForRequest(r => new URL(r.url()).pathname === planPath && r.method() === "POST"), go.press("Enter")]);
+        const readsBeforePoll = readCount;
+        await page.clock.runFor(6_000);
+        eq([await go.count(), readCount, postCount], [0, readsBeforePoll, 1], "polling cannot reinstate a plan while Go is pending");
+        checking = true;
+        const refresh = page.waitForRequest(r => new URL(r.url()).pathname === planPath && r.method() === "GET");
+        lostReply();
+        await refresh;
+        eq(await go.count(), 0, "an ambiguous response keeps Go held while exact readback is pending");
+        accessReply();
+        await page.getByRole("button", { name: "Check plan access again" }).waitFor();
+        eq(await page.getByRole("group", { name: "Plan decision" }).evaluate(el => el === document.activeElement), true,
+          "plan access loss keeps focus on the decision");
+        eq(postCount, 1, "a denied readback never repeats approval");
+      } finally { lostReply(); accessReply(); programs = []; await ctx.close(); }
+    });
     await leg("G18loss the exact original queue read stays read-only across expiry, refusal and a mismatched response", async () => {
       const { settlement: _withheld, ...original } = writerFixture.recovery;
       const writes = posts.length;
@@ -1700,11 +1751,55 @@ try {
         await evidence.getByText("Signed evidence reference", { exact: true }).press("Enter");
         await evidence.locator("details[open]").getByText(row.outcome_history.evidence_sha256, { exact: true }).waitFor();
         eq(await evidence.getByText("recovered", { exact: false }).count(), 0, "historical passage after a miss does not prove recovery");
+        const link = page.getByRole("link", { name: "Open request evidence in Learning" });
+        await link.press("Enter");
+        const learning = page.getByRole("region", { name: "Original request learning" });
+        await learning.getByText("Met the agreed target in staging.", { exact: false }).waitFor();
+        await learning.getByText("Local rehearsal timeline", { exact: true }).press("Enter");
+        await learning.getByText("A fresh independent window confirmed the local target was restored", { exact: false }).waitFor();
+        requestedRead = () => Response.json({ requests: [{ ...row, repo_key: "github.enterprise.test:9443/" + row.repo }], limited: false });
+        const refreshLearning = page.getByRole("button", { name: "Refresh requests" });
+        await refreshLearning.press("Enter");
+        await learning.getByText("This link could not confirm the original request and evidence", { exact: false }).waitFor();
+        eq(await refreshLearning.evaluate(el => el === document.activeElement), true, "a readback holds keyboard focus on Refresh");
+        eq(await evidence.count(), 0, "the same slug and request on a different host cannot reuse the Learning link");
         requestedRead = () => Response.json({ error: "revoked" }, { status: 403 });
         await page.getByRole("button", { name: "Refresh requests" }).press("Enter");
         await page.getByText("The Hub could not confirm this request with your current access.", { exact: false }).waitFor();
         eq([await evidence.count(), await page.getByText(row.title, { exact: true }).count(), posts.length], [0, 0, start],
           "a denied refresh removes historical evidence and writes nothing");
+      } finally { requestedRead = undefined; operatorIntake = false; await view.close(); }
+    });
+    await leg("G18peer requester reopens only the exact read-only receiver and clears disputed evidence", async () => {
+      const { outcome_history: _past, rehearsal_evidence: _stage, ...source } = requesterHistoryFixture(Date.now());
+      const [home, peer] = fixtureWriters;
+      if (!home || !peer) throw new Error("receiver fixture needs both repositories");
+      const receiver = { members: fixtureWriters, receiver_sha256: createHash("sha256").update(JSON.stringify([
+        "loki.goal.receiver/1", peer.host, peer.repo, peer.base_ref, peer.start_sha,
+      ])).digest("hex") };
+      const row = { ...source, repo: home.repo, repo_key: home.host + "/" + home.repo, observer_configured: false, receiver };
+      const start = posts.length;
+      operatorIntake = true;
+      requestedRead = () => Response.json({ requests: [row], limited: false });
+      const address = "work?" + new URLSearchParams({ requests: "1", item: row.item_id, request: row.request_ref });
+      const view = await open("phone", "light", address, 'h1:text-is("Original goal request")');
+      try {
+        const { page } = view, scope = page.getByRole("region", { name: "Original repository scope" });
+        const refresh = page.getByRole("button", { name: "Refresh requests" });
+        await scope.getByText("Read-only for integration proof", { exact: true }).waitFor();
+        await scope.getByText(peer.host + "/" + peer.repo, { exact: true }).waitFor();
+        await scope.getByText(peer.start_sha, { exact: true }).waitFor();
+        await scope.getByText("Receiver reference", { exact: true }).press("Enter");
+        await scope.getByText(receiver.receiver_sha256, { exact: true }).waitFor();
+        eq(await page.getByRole("link", { name: "Open request evidence in Learning" }).count(), 0, "no inferred delivery evidence");
+        requestedRead = () => Response.json({ requests: [{ ...row, phase: "reconcile", receiver: null }], limited: false });
+        await refresh.press("Enter");
+        await page.getByText("The Hub could not confirm both original checkouts", { exact: false }).waitFor();
+        eq(await scope.count(), 0, "unknown proof hides the repository identifiers");
+        requestedRead = () => Response.json({ requests: [{ ...row, receiver: { ...receiver, receiver_sha256: "1".repeat(64) } }], limited: false });
+        await refresh.press("Enter");
+        await page.getByText("The Hub could not confirm this request with your current access.", { exact: false }).waitFor();
+        eq([await scope.count(), posts.length], [0, start], "a mismatched receiver cannot reopen, authorize or replay work");
       } finally { requestedRead = undefined; operatorIntake = false; await view.close(); }
     });
     await leg("G18requests an operator can seek past an empty slice and renew an expired cursor", async () => {
@@ -1824,7 +1919,29 @@ try {
         await link.waitFor();
         const href = await link.getAttribute("href");
         ok(href?.includes("learn-stage=staging") && href.includes("scope_kind=single_repository") &&
-          href.includes("single_sha256=" + staged.single_sha256), "Learning pins the single scope and exact staging receipt");
+          href.includes("single_sha256=" + staged.single_sha256) && href.includes("learn-assignment=" + staged.receipt.assignment_sha256),
+          "Learning pins the single scope, assignment and exact staging receipt");
+        const relearn = new URL(href!, url);
+        let ownerReads = 0, unrelatedReads = 0;
+        page.on("request", req => {
+          const path = new URL(req.url()).pathname;
+          if (path === "/v1/programs/" + staged.program + "/plan-delivery") ownerReads++;
+          if (["/v1/learning", "/v1/learning/rehearsals", "/v1/repo/knowledge"].includes(path)) unrelatedReads++;
+        });
+        rehearsalRead = query => {
+          eq(query.get("assignment"), staged.receipt.assignment_sha256, "the Learning readback pins the same assignment");
+          return staged;
+        };
+        await link.press("Enter");
+        const learning = page.getByRole("region", { name: "Local rehearsal evidence" });
+        await learning.getByText("Waiting for a signed observation.", { exact: true }).waitFor();
+        ok(ownerReads > 0, "Learning reopened the signed owner scope");
+        eq(unrelatedReads, 0, "a pinned Learning link does not open generic or offline learning");
+        const readCount = ownerReads;
+        relearn.hash += "&learn-assignment=" + staged.receipt.assignment_sha256;
+        await page.goto(relearn.href);
+        await page.getByText("This learning link is incomplete.", { exact: false }).waitFor();
+        eq([await learning.count(), ownerReads, unrelatedReads], [0, readCount, 0], "ambiguous owner pin holds before any evidence read");
         eq(posts.length, start, "review, cancel and reopen issue no preview, stage or observer write");
       } finally { writerRole = undefined; programs = []; rehearsalRead = undefined; await view.close(); }
     });

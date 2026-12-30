@@ -22,7 +22,7 @@ import { parseOnce, signedRecordProblem } from "../../../../../loki-ts/src/util/
 import { changeIdFor } from "../../../../../loki-ts/src/engine10/events.ts";
 import { SPREAD_LONGEST_MS } from "../../../../../loki-ts/src/runner/endings.ts";
 import { redactSecrets } from "../../../../../loki-ts/src/util/redact.ts";
-import { actorLabel, actorStore, currentActor } from "../actor.ts";
+import { actorLabel, actorStore, awayStore, currentActor, HUB_SERVICE } from "../actor.ts";
 import { LIVE_MS, liveWorker, placement, type WorkerRegion } from "./runners.ts";
 import { recordAction } from "../audit.ts";
 import { stoppedFor } from "../stopper.ts";
@@ -32,12 +32,12 @@ import { dbOf, hasColumn, hasTable } from "../../db/migrate.ts";
 import { PgDatabase } from "../../db/pg.ts";
 import { workspaceOf } from "../../../../../loki-ts/src/plan/orders.ts";
 import { heldTo } from "../../db/company.ts";
-import { GOAL_REVIEW, RETAINED_GOAL, ownerOrg, repoOrgOf, resolveToken, revokeToken, startRight, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
+import { GOAL_REVIEW, RETAINED_GOAL, ownerOrg, regionalPollKey, repoOrgOf, resolveToken, revokeToken, startRight, tenantOf, tokenScopesNow } from "../../db/tenancy.ts";
 import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import { actRefusal } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
-import { canStart, goalWorkspaceCheckoutPin, goalWorkspaceIdentity, inspectRetainedGoalOutput, originOk, planningCheckpoint, retainedGoalCheckouts, retainedGoalOutputCurrent, retainedPairedOutput, startBrief } from "./start.ts";
+import { canStart, goalWorkspaceCheckoutPin, goalWorkspaceIdentity, inspectRetainedGoalOutput, originOk, planningCheckpoint, retainedGoalCheckouts, retainedGoalOutputCurrent, retainedPairedOutput, retainedReceiverBytesMatch, startBrief } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
 import { checkMany, runFlags, type RunOpts } from "../spawn.ts";
 import { resolveRepo } from "../repos.ts";
@@ -681,8 +681,9 @@ function readGoalProgress(sqlite: Database, item: string, audience: "person" | "
       if (local && !completed.length) {
         const [settled, extra] = sqlite.query("select id,ts,actor,kind,result,detail from actions where org_id=? and target=? and kind='queue.goal_settled' limit 2")
           .all(org, item) as Action[];
-        const identity = settlementIdentity(sqlite, row, row.result, binding.assignment_sha256);
+        const identity = settlementIdentity(sqlite, row, row.result, binding.assignment_sha256, !!a.receiver_sha256);
         if (!identity || !settled || extra || settled.id <= execution.id || settled.ts !== row.finished_at ||
+            (a.receiver_sha256 && settled.id <= identity.anchor) ||
             settled.actor !== "owner" || settled.result !== "settled" || !same(details(settled), identity)) return reconcile();
         return progress("settled", settled.ts, { ...terminal, result_sha256: identity.result_sha256, review_sha256: identity.review_sha256 });
       }
@@ -710,10 +711,11 @@ function readGoalProgress(sqlite: Database, item: string, audience: "person" | "
 /** Exact retained output for the execution already established by the progress reader. */
 function goalOutputFor(sqlite: Database, row: Row, resultText: string, refs: {
   worker_claim_sha256: string; resume_watch?: string; plan_revision?: string; hub_plan_sha256?: string;
-}) {
+}, expiry?: PairedAudit) {
   const { org_id: org, id, repo, lease_owner: worker, lease_epoch } = row;
   if (!org || !repo || !worker || !["start", "goal"].includes(row.kind) ||
-      (!["leased", "done"].includes(row.state) && !(currentActor()?.kind === "owner" && unsettledGoal(row)))) return;
+      (!["leased", "done"].includes(row.state) && !(currentActor()?.kind === "owner" && unsettledGoal(row)) &&
+       !(row.kind === "start" && row.state === "queued" && pairedMachineOwner(sqlite) && pairedExpiry(row, expiry)))) return;
   type Action = { id: number; ts: string; actor: string; kind: string; result: string; detail: string | null };
   type Fields = Record<string, unknown>;
   const hex = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
@@ -884,7 +886,12 @@ const SETTINGS_KIND = "hub.queue_settings";
 const SETTINGS_LOST = "the queue settings could not be read; turn the halt off to hand work out again";
 export type QueueSettings = { regions?: WorkerRegion[] | null; halted: boolean; reason: string | null; max_open: number | null; at: string | null; by: string | null };
 export function queueSettings(sqlite: Database, target = "*"): QueueSettings {
-  const r = sqlite.query("select ts, actor, detail from actions where kind = ? and target = ? order by id desc limit 1").get(SETTINGS_KIND, target) as { ts: string; actor: string; detail: string | null } | null;
+  return settingsOf(settingsRow(sqlite, target), target);
+}
+function settingsRow(sqlite: Database, target: string) {
+  return sqlite.query("select id, ts, actor, detail from actions where kind = ? and target = ? order by id desc limit 1").get(SETTINGS_KIND, target) as { id: number; ts: string; actor: string; detail: string | null } | null;
+}
+function settingsOf(r: ReturnType<typeof settingsRow>, target: string): QueueSettings {
   const d = (r ? parseJson(r.detail) : null) as { halted?: unknown; reason?: unknown; max_open?: unknown; regions?: unknown } | null;
   // a setting that cannot be read hands nothing out: the Hub reads as halted, and an organisation takes nothing new, until it is saved again
   if (r && typeof d?.halted !== "boolean") return { ...(target === "*" ? {} : { regions: null }), halted: target === "*", reason: target === "*" ? SETTINGS_LOST : null, max_open: target === "*" ? null : 0, at: r.ts, by: r.actor };
@@ -936,6 +943,10 @@ export function setQueueSettings(sqlite: Database, b: Record<string, unknown>, o
       return;
     }
     recordAction(sqlite, { ts: now, kind: SETTINGS_KIND, target, result: "ok", detail, org });
+    if (org && cur.regions?.length && hasStartReceipts(sqlite)) {
+      const keys = cur.regions.flatMap(r => r.workers.map(id => regionalPollKey(org, id)));
+      if (keys.length) sqlite.query("delete from queue_operation_keys where digest in (select value from json_each(?))").run(JSON.stringify(keys));
+    }
     out = { status: 200, body: { target, settings: queueSettings(sqlite, target) } };
   }).immediate();
   return out;
@@ -1243,12 +1254,37 @@ export function hasLeaseEpoch(sqlite: Database): boolean {
 const retainedGoal = (sqlite: Database, row: Row) => row.kind === "goal" || !!row.org_id && !!sqlite.query(
   `select 1 from queue_items where id = ? and ${RETAINED_GOAL}`).get(row.id);
 
+function outputBeforeExpiry(at: string, expires: string | null): boolean {
+  return !!expires && Number.isFinite(Date.parse(expires)) && new Date(expires).toISOString() === expires &&
+    Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at && at < expires;
+}
+
 /** Fence the token but keep the worker, actor, epoch and lease start for reconciliation. */
 function reviewGoal(sqlite: Database, id: string, now: string, transition: string, stop?: StopOrder): QueueResult {
+  // Clearing the live deadline must not make a receiver output recorded
+  // outside its lease newly eligible for owner settlement.
+  const output = sqlite.query(`select q.request, q.lease_expires_at, a.ts, a.kind from queue_items q join actions a
+    on a.org_id=q.org_id and a.target=q.id
+    where q.id=? and ((q.kind='goal' and a.kind='goal.output') or
+      (q.kind='start' and a.kind='goal.finish_intent')) order by a.id desc limit 1`)
+    .get(id) as { request: string; lease_expires_at: string | null; ts: string; kind: string } | null;
+  const request = output && parseJson(output.request) as { local_goal?: { receiver_sha256?: string } } | null;
+  const error = output && (output.kind === "goal.finish_intent" || request?.local_goal?.receiver_sha256) &&
+      !outputBeforeExpiry(output.ts, output.lease_expires_at)
+    ? "The receiver output could not be confirmed within the original worker lease." : null;
   sqlite.query(`update queue_items set state = 'queued', lease_token_sha256 = null, lease_expires_at = null,
-    updated_at = ?, held_reason = ?, held_cause = 'unknown_act', held_at = ? where id = ?`).run(now, GOAL_REVIEW, now, id);
-  record(sqlite, now, "hold", id, "held", { cause: "unknown_act", reason: GOAL_REVIEW, transition, ...(stop ? { stop } : {}) });
-  return { status: 200, body: { held: true, item: itemOut(sqlite.query("select * from queue_items where id = ?").get(id) as Row) } };
+    updated_at = ?, held_reason = ?, held_cause = 'unknown_act', held_at = ?, last_error = coalesce(last_error, ?) where id = ?`)
+    .run(now, GOAL_REVIEW, now, error, id);
+  const row = sqlite.query("select * from queue_items where id = ?").get(id) as Row;
+  const detail = { cause: "unknown_act", reason: GOAL_REVIEW, transition };
+  if (transition === "expire") {
+    // A poll in another tenant can trigger the global sweep. The timer belongs
+    // to the Hub, independent of the triggering actor and transport.
+    actorStore.exit(() => awayStore.exit(() => recordAction(sqlite, {
+      ts: now, actor: HUB_SERVICE, org: row.org_id, kind: "queue.hold", target: id, result: "held", detail: JSON.stringify(detail),
+    })));
+  } else record(sqlite, now, "hold", id, "held", { ...detail, ...(stop ? { stop } : {}) });
+  return { status: 200, body: { held: true, item: itemOut(row) } };
 }
 
 /** Only a standalone SQLite restart grants recovery time. A PostgreSQL Hub
@@ -1529,14 +1565,6 @@ function sameFiles(sqlite: Database, full: readonly string[], kinds: readonly st
   return out;
 }
 
-/** When a runner last asked for kind proof, by the organisation and repository it asked for ("*": any). Empty after a restart until the next poll. */
-const proofHeard = new Map<string, number>();
-/** Whether a runner that can check a built run's app asked for work of this repository lately (the window of runnersHeard). */
-export function runnerTakesProof(org: string | null | undefined, repo: string, now: Date = new Date(), env: Record<string, string | undefined> = process.env): boolean {
-  const quietMs = int(env.LOKI_HUB_RUNNER_QUIET_MIN, 10, 1, 10_080) * 60_000;
-  const keys = [org ?? "*", "*"].flatMap((o) => [`${o} ${normRepo(repo)}`, `${o} *`]);
-  return keys.some((k) => now.getTime() - (proofHeard.get(k) ?? -Infinity) <= quietMs);
-}
 /** The newest app check queued for a run, or null. change_id is the claim it was queued for. */
 export function proofItem(sqlite: Database, source: string, run: string): { id: string; change_id: string | null; state: string; result: unknown; last_error: string | null } | null {
   const r = sqlite.query("select id, change_id, state, result, last_error from queue_items where kind = 'proof' and ref = ? order by rowid desc limit 1").get(`proof:${source}/${run}`) as { id: string; change_id: string | null; state: string; result: string | null; last_error: string | null } | null;
@@ -1591,27 +1619,100 @@ function workerIdentity(sqlite: Database, now: Date): WorkerIdentity | null {
 const workerIdentityHold = (): QueueResult => ({ status: 409,
   body: { error: "The pinned worker identity or regional enrollment could not be confirmed.", code: "worker_identity_changed" } });
 
-type WorkerPoll = { at: number; region: string; repo: string | null | undefined; kinds: string[]; tries: boolean; split: boolean };
+type WorkerPoll = { at: number; org: string | null; revision: number | null; region: string | null; repo: string | null | undefined; kinds: string[]; tries: boolean; split: boolean };
 const workerPolls = new WeakMap<Database, Map<string, WorkerPoll>>();
 
-function regionalWorkers(sqlite: Database, org: string, region: WorkerRegion, now: Date) {
-  const db = dbOf(sqlite), polls = workerPolls.get(sqlite);
-  return region.workers.filter(id => liveWorker(sqlite, org, id, now) && tokenScopesNow(db, id, now)?.includes("queue:work"))
-    .map(id => {
-      const poll = polls?.get(id), age = poll ? now.getTime() - poll.at : Infinity;
-      return poll && poll.region === region.region && age >= 0 && age <= LIVE_MS ? poll : null;
-    });
+// One replaceable observation per enrolled credential, written only during
+// lease polling. Store a selector index and capability flags, never a token,
+// name, repository, checkout or list of past polls. A restored copy or new
+// database writer needs a fresh poll. Unplaced runners remain process-local.
+const POLL_BUCKET = 10_000;
+function pollStore(sqlite: Database): string | null {
+  if (!hasStartReceipts(sqlite)) return null;
+  if (sqlite instanceof PgDatabase) {
+    const row = sqlite.query(`select current_database() db, 'queue_operation_keys'::regclass::oid::text rel,
+      extract(epoch from pg_postmaster_start_time())::text started`).get();
+    return row ? sha(JSON.stringify(row)) : null;
+  }
+  if (sqlite.filename === ":memory:") return "memory";
+  try {
+    const file = statSync(sqlite.filename, { bigint: true });
+    return file.isFile() ? sha([file.dev, file.ino, file.birthtimeNs].join(":")) : null;
+  } catch { return null; }
+}
+function pollText(store: string, key: string, region: WorkerRegion, revision: number, poll: WorkerPoll) {
+  // Round down so repeated identical polls do not write on every request.
+  const at = Math.floor(poll.at / POLL_BUCKET) * POLL_BUCKET;
+  const selector = poll.repo === undefined ? -1 : poll.repo === null ? -2 : region.repos.indexOf(poll.repo);
+  const values = [at, selector === -1 && poll.repo !== undefined ? -2 : selector, poll.kinds, poll.tries, poll.split];
+  return JSON.stringify([...values, sha(JSON.stringify([store, key, region, revision, values]))]);
+}
+function storePoll(sqlite: Database, key: string, region: WorkerRegion, revision: number, poll: WorkerPoll) {
+  const store = pollStore(sqlite);
+  if (!store) return;
+  sqlite.query(`insert into queue_operation_keys (digest,start_receipt) values (?,?)
+    on conflict (digest) do update set start_receipt=excluded.start_receipt
+    where queue_operation_keys.start_receipt is null or queue_operation_keys.start_receipt <> excluded.start_receipt`)
+    .run(key, pollText(store, key, region, revision, poll));
+}
+
+function regionalWorkers(sqlite: Database, org: string, region: WorkerRegion, revision: number, now: Date): (WorkerPoll | null)[] {
+  const db = dbOf(sqlite);
+  const keys = region.workers.filter(id => liveWorker(sqlite, org, id, now) && tokenScopesNow(db, id, now)?.includes("queue:work"))
+    .map(id => regionalPollKey(org, id));
+  const store = keys.length ? pollStore(sqlite) : null;
+  if (!store) return keys.map(() => null);
+  const rows = sqlite.query(`select digest,start_receipt from queue_operation_keys
+    where digest in (select value from json_each(?)) and length(start_receipt) <= 512`)
+    .all(JSON.stringify(keys)) as { digest: string; start_receipt: string }[];
+  const observations = new Map(rows.map(r => [r.digest, r.start_receipt]));
+  return keys.map((key): WorkerPoll | null => {
+    const text = observations.get(key), data = parseJson(text ?? null);
+    if (!Array.isArray(data) || data.length !== 6) return null;
+    const [at, selector, kinds, tries, split] = data;
+    if (!Number.isSafeInteger(at) || at > now.getTime() || now.getTime() - at > LIVE_MS ||
+        !Number.isInteger(selector) || selector < -2 || selector >= region.repos.length ||
+        !Array.isArray(kinds) || !kinds.length || !kinds.every(k => KINDS.includes(k)) ||
+        typeof tries !== "boolean" || typeof split !== "boolean") return null;
+    const repo = selector === -1 ? undefined : selector === -2 ? null : region.repos[selector];
+    const poll = { at, org, revision, region: region.region, repo, kinds, tries, split };
+    return text === pollText(store, key, region, revision, poll) ? poll : null;
+  });
+}
+
+/** An ordinary poll cannot stand in for a protected repository even when it requested every repo. */
+export function runnerTakesProof(sqlite: Database, org: string | null, repo: string, now: Date = new Date(), env: Record<string, string | undefined> = process.env): boolean {
+  const polls = workerPolls.get(sqlite), db = dbOf(sqlite), name = normRepo(repo);
+  if (tenantOf(db, name) !== org) return false;
+  const policy = org ? settingsRow(sqlite, org) : null;
+  const regions = policy && org ? settingsOf(policy, org).regions : undefined;
+  if (regions === null) return false;
+  const quietMs = int(env.LOKI_HUB_RUNNER_QUIET_MIN, 10, 1, 10_080) * 60_000;
+  const matches = (p: WorkerPoll | null) => p !== null && p.at <= now.getTime() && now.getTime() - p.at <= quietMs &&
+    p.kinds.includes("proof") && (p.repo === undefined || p.repo === name);
+  const region = regions?.find(p => p.repos.includes(name));
+  if (region && policy && org) return regionalWorkers(sqlite, org, region, policy.id, now).some(matches);
+  if (!polls) return false;
+  for (const [id, poll] of polls) {
+    if (poll.region !== null || !matches(poll)) continue;
+    if (poll.org === null) return true;
+    if (org && poll.org === org && poll.revision === (policy?.id ?? null) && liveWorker(sqlite, org, id, now) &&
+        tokenScopesNow(db, id, now)?.includes("queue:work")) return true;
+  }
+  return false;
 }
 
 /** Current queue credentials and recent authenticated polls. Free slots are not reported by the lease protocol. */
 export function regionalCapacity(sqlite: Database, org: string, repos: string[], now: Date) {
-  const regions = queueSettings(sqlite, org).regions;
+  const policy = settingsRow(sqlite, org);
+  if (!policy) return [];
+  const regions = settingsOf(policy, org).regions;
   if (regions === null) return null;
   const db = dbOf(sqlite);
   return (regions ?? []).flatMap(region => {
     const assigned = region.repos.filter(repo => repos.includes(repo) && tenantOf(db, repo) === org);
     if (!assigned.length) return [];
-    const workers = regionalWorkers(sqlite, org, region, now);
+    const workers = regionalWorkers(sqlite, org, region, policy.id, now);
     const polling = workers.filter(poll => poll && (poll.repo === undefined || (poll.repo !== null && assigned.includes(poll.repo)))).length;
     return [{ region: region.region, repos: assigned.length, authorized: workers.length, recently_polling: polling, free_slots: null }];
   });
@@ -1620,20 +1721,21 @@ export function regionalCapacity(sqlite: Database, org: string, repos: string[],
 function workerWait(sqlite: Database, row: Row, now: Date): string | null {
   if (row.state !== "queued" || row.held_reason || !row.org_id || !row.repo) return null;
   const req = parseJson(row.request) as { region?: unknown; region_org?: unknown } | null;
-  const regions = queueSettings(sqlite, row.org_id).regions;
+  const policy = settingsRow(sqlite, row.org_id);
+  const regions = settingsOf(policy, row.org_id).regions;
   const region = regions?.find(p => p.repos.includes(row.repo!));
   if (regions === null) return "The worker placement policy could not be read.";
   if (!region && req?.region == null && req?.region_org == null) return null;
-  if (!region || req?.region !== region.region || req?.region_org !== row.org_id || tenantOf(dbOf(sqlite), row.repo) !== row.org_id)
+  if (!policy || !region || req?.region !== region.region || req?.region_org !== row.org_id || tenantOf(dbOf(sqlite), row.repo) !== row.org_id)
     return "This item's placement no longer matches its repository and organisation. Review its regional assignment.";
   const label = region.region;
   if (queueSettings(sqlite).halted) return "Queue dispatch is halted.";
   if (hasTable(sqlite, "stops") && !sqlite.query(`select 1 from queue_items where id = ? and ${NOT_STOPPED}`).get(row.id))
     return "Queue dispatch is stopped for this work.";
-  const workers = regionalWorkers(sqlite, row.org_id, region, now);
+  const workers = regionalWorkers(sqlite, row.org_id, region, policy.id, now);
   if (!workers.length) return `No workers are currently authorized in ${label}.`;
   const fresh = workers.filter((poll): poll is WorkerPoll => poll !== null);
-  if (!fresh.length) return `No authorized worker in ${label} has polled recently. Available capacity is unknown.`;
+  if (!fresh.length) return `The Hub store has no recent poll from an authorized worker in ${label} under the current settings. Available capacity is unknown.`;
   if (row.dedupe_key?.startsWith("provider-op:")) return `Workers have polled in ${label}. Provider-operation capacity is unknown.`;
   const match = fresh.some(poll => (poll.repo === undefined || poll.repo === row.repo) && poll.kinds.includes(row.kind) &&
     (poll.tries || !row.request?.includes('"tries":')) && (poll.split || !row.request?.includes('"split":')));
@@ -1769,7 +1871,6 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       }
     }
     if (offboarded(sqlite, null)) { out = { status: 403, body: { error: "user deactivated" } }; return; }
-    if (kinds.includes("proof") && !(hasRepo && repo === null)) proofHeard.set(`${o.org ?? "*"} ${hasRepo ? repo : "*"}`, t.getTime());
     if (receipt && sqlite.query("select 1 from actions where kind = 'queue.lease_receipt' and target = ?").get(receipt)) {
       out = { status: 409, body: { code: "lease_ack_lost", error: "Already leased. Check the previous assignment before polling again." } };
       return;
@@ -1795,16 +1896,27 @@ export function lease(sqlite: Database, b: LeaseIn, o: { now?: Date; limits?: Qu
       }
       owner = worker;
     }
-    if (!goalOnly && !paymentOnly && actor?.kind === "service" && actor.role === "worker" && actor.orgId === o.org &&
-        actor.scopes.includes("queue:work") && liveWorker(sqlite, actor.orgId, actor.tokenId, t)) {
-      const region = queueSettings(sqlite, actor.orgId).regions?.find(p => p.workers.includes(actor.tokenId));
-      if (region) {
-        let polls = workerPolls.get(sqlite);
-        if (!polls) { polls = new Map(); workerPolls.set(sqlite, polls); }
-        polls.delete(actor.tokenId);
-        if (polls.size >= 10_000) polls.delete(polls.keys().next().value!);
-        polls.set(actor.tokenId, { at: t.getTime(), region: region.region, repo: hasRepo ? repo : undefined, kinds: [...new Set(kinds)],
-          tries: Array.isArray(b.can) && b.can.includes("tries"), split: Array.isArray(b.can) && b.can.includes("split") });
+    if (!goalOnly && !paymentOnly && !paired) {
+      const worker = actor?.kind === "service" && actor.role === "worker" && actor.orgId === o.org &&
+        actor.scopes.includes("queue:work") && liveWorker(sqlite, actor.orgId, actor.tokenId, t) ? actor : null;
+      const ordinaryOwner = (!actor || actor.kind === "owner") && !o.org && kinds.includes("proof") && !(hasRepo && repo === null);
+      if (worker || ordinaryOwner) {
+        const policy = worker ? settingsRow(sqlite, worker.orgId) : null;
+        const region = worker && policy ? settingsOf(policy, worker.orgId).regions?.find(p => p.workers.includes(worker.tokenId)) : null;
+        const poll = { at: t.getTime(), org: worker?.orgId ?? null, revision: policy?.id ?? null, region: region?.region ?? null,
+          repo: hasRepo ? repo : undefined, kinds: [...new Set(kinds)],
+          tries: Array.isArray(b.can) && b.can.includes("tries"), split: Array.isArray(b.can) && b.can.includes("split") };
+        if (region && worker && policy) {
+          if (tokenScopesNow(dbOf(sqlite), worker.tokenId, t)?.includes("queue:work"))
+            storePoll(sqlite, regionalPollKey(worker.orgId, worker.tokenId), region, policy.id, poll);
+        } else {
+          const key = worker?.tokenId ?? `owner:${repo ?? "*"}`;
+          let polls = workerPolls.get(sqlite);
+          if (!polls) { polls = new Map(); workerPolls.set(sqlite, polls); }
+          polls.delete(key);
+          if (polls.size >= 10_000) polls.delete(polls.keys().next().value!);
+          polls.set(key, poll);
+        }
       }
     }
     sweepExpired(sqlite, now);
@@ -2218,6 +2330,32 @@ function sameWriterCheckouts(checkout: string, grant: WriterGrant, original = fa
   return typeof grant.receiver_sha256 === "string" &&
     receiverCurrent(checkout, workspaceOf(checkout, env), grant.receiver_sha256, env);
 }
+
+/** Only on an exact requester detail read. The assignment's approved
+ * starting commits are history, never an offer or a new execution grant. */
+export function requestedReceiver(sqlite: Database, checkout: string, row: Row,
+    pin: NonNullable<ReturnType<typeof localItemPin>>, progress: ReturnType<typeof goalAssignmentProgress>) {
+  const actor = currentActor(), grant = pin.receiver;
+  if (!grant || actor?.kind !== "user" || actor.orgId !== pin.org || actor.userId !== pin.requester ||
+      row.kind !== "goal" || row.repo !== pin.repo || row.org_id !== pin.org || pin.agreement.observer ||
+      !grant.members.every(m => actor.repos?.includes(m.repo))) return null;
+  try {
+    const view = { receiver_sha256: grant.receiver_sha256, members: grant.members };
+    if (row.lease_epoch === 0)
+      return sameWriterCheckouts(checkout, grant, true) ? view : null;
+    if (row.lease_epoch !== 1 || !authorizedGoalWorker(sqlite, pin.org, row.id, row)) return null;
+    const home = goalCheckoutPin(checkout, pin.repo);
+    if (!home || !goalLeaseReceipt(sqlite, row, home.checkout_sha256, home.checkout_identity_sha256) ||
+        !sameWriterCheckouts(checkout, grant, !progress || progress.phase === "claimed")) return null;
+    if (row.state === "done") {
+      const a = localAssignmentFor(sqlite, row), request = a && retainedOwnerGoal(sqlite, a.invocation)?.goal_request;
+      if (!row.result || !a || !request || (progress?.phase !== "committed" && progress?.phase !== "settled") ||
+          progress.result_sha256 !== sha(row.result) ||
+          !retainedReceiverBytesMatch(sqlite, checkout, a, pin.goal, request, progress, row.result)) return null;
+    }
+    return view;
+  } catch { return null; }
+}
 function matchesWriterPins(grant: WriterGrant, pin: ReturnType<typeof goalWorkspaceIdentity>) {
   return !!pin && pin.workspace_checkout_sha256 === grant.workspace_checkout_sha256 &&
     pin.members.length === grant.members.length && grant.members.every(({ alias, host, repo }, i) =>
@@ -2423,6 +2561,11 @@ export function localGoalStatus(sqlite: Database, item: string, body: Record<str
           assignment = liveGoalAssignment(sqlite, a)?.assignment_sha256;
           if (!assignment) return uncertain;
           phase = "output" in opened && opened.output ? "output" : opened.phase;
+          if (intake.receiver && "output" in opened && opened.output) {
+            const request = retainedOwnerGoal(sqlite, a.invocation)?.goal_request;
+            if (!request || !retainedReceiverBytesMatch(sqlite, checkout, a, intake.goal, request, opened.refs, JSON.stringify(opened.output)))
+              return uncertain;
+          }
         } else if (retainedOwnerGoal(sqlite, intake.invocation)) return uncertain;
         // The pin goes stale with any competing renewal, handoff or phase
         // change. Status discloses neither the lease nor the queued brief.
@@ -2434,6 +2577,10 @@ export function localGoalStatus(sqlite: Database, item: string, body: Record<str
           row.lease_expires_at !== null || !row.result || row.last_error || row.held_reason || row.losses) return uncertain;
       const proof = readGoalProgress(sqlite, item, "worker", { checkout: physical.checkout_sha256 });
       if ((proof?.phase !== "committed" && proof?.phase !== "settled") || proof.result_sha256 !== sha(row.result)) return uncertain;
+      if (intake.receiver) {
+        const a = localAssignmentFor(sqlite, row), request = a && retainedOwnerGoal(sqlite, a.invocation)?.goal_request;
+        if (!a || !request || !retainedReceiverBytesMatch(sqlite, checkout, a, intake.goal, request, proof, row.result)) return uncertain;
+      }
       // The progress reader verified the exact output against claim, watch,
       // signed engine identity and terminal receipt. Preserve stored key order.
       const output = parseOnce(row.result, "committed goal") as { assignment_sha256: string };
@@ -2511,7 +2658,7 @@ function planningCloseCandidate(sqlite: Database, item: string, checkout: string
   const row = sqlite.query("select * from queue_items where id=? and kind='goal'").get(item) as Row | null;
   if (!row?.org_id || !row.lease_owner || !unsettledGoal(row) || queueSettings(sqlite, row.org_id).halted) return;
   const a = localAssignmentFor(sqlite, row), pin = localItemPin(sqlite, row);
-  if (!a || a.receiver_sha256 || !pin) return;
+  if (!a || !pin || a.receiver_sha256 !== pin.receiver?.receiver_sha256) return;
   const request = retainedOwnerGoal(sqlite, a.invocation)?.goal_request;
   if (!request?.assignment || !localCheckoutMatches(sqlite, a, checkout, request.checkout_sha256)) return;
   const progress = readGoalProgress(sqlite, item, "recovery");
@@ -2521,8 +2668,10 @@ function planningCloseCandidate(sqlite: Database, item: string, checkout: string
   if (!fence) return;
   const { wait, accepted_action, ...identity } = fence;
   const unchanged = () => {
-    if (pin.writers && (!writerBudget(sqlite, pin.writers.members, pin.requester) ||
-        !sameWriterCheckouts(checkout, pin.writers, true))) return false;
+    const roster = pin.writers ?? pin.receiver;
+    if (roster && (!writerBudget(sqlite, roster.members, pin.requester) ||
+        !sameWriterCheckouts(checkout, roster, true))) return false;
+    if (pin.receiver && !retainedGoalCheckouts(sqlite, a, checkout)) return false;
     const checkpoint = planningCheckpoint(checkout, pin.goal, request, pin.provider, pin.model);
     return !!checkpoint && wait.detail === JSON.stringify({ assignment_sha256, accepted_action, start_watch,
       plan_revision: checkpoint.plan_revision, record_sha256: checkpoint.record_sha256 });
@@ -2565,7 +2714,7 @@ export function closeGoalPlanning(sqlite: Database, checkout: string, assignment
 
 /** Bind the original operation keys and last fence. This is an owner record,
  * separate from a worker's original finish receipt. */
-function settlementIdentity(sqlite: Database, row: Row, result: string, assignment_sha256: string) {
+function settlementIdentity(sqlite: Database, row: Row, result: string, assignment_sha256: string, receiver: boolean) {
   const lease = goalReceiptKey(row, "lease"), finish = goalReceiptKey(row, "finish");
   if (row.kind !== "goal" || !row.org_id || !row.lease_owner || !lease || !finish || row.lease_epoch !== 1 ||
       sqlite.query("select 1 from actions where target=? and kind='queue.finish_receipt'").get(finish)) return;
@@ -2575,6 +2724,25 @@ function settlementIdentity(sqlite: Database, row: Row, result: string, assignme
   if (!anchor || !["goal.output", "queue.hold"].includes(anchor.kind) ||
       (row.state === "queued" && (anchor.kind !== "queue.hold" || row.held_at !== anchor.ts)) ||
       (row.state === "leased" && anchor.kind !== "goal.output")) return;
+  if (receiver) {
+    // One output, optionally followed by one hold. A later hold cannot
+    // supersede a conflicting end, or move an output inside the lease.
+    const [output, hold, extra] = sqlite.query(`select id,ts,actor,kind,result,detail from actions where org_id=? and target=?
+      and kind in ('goal.output','queue.hold','queue.cancel','queue.complete','queue.fail','queue.release',
+        'queue.expire','queue.unhold','queue.goal_planning_closed','queue.paired_settled') order by id limit 3`)
+      .all(row.org_id, row.id) as (typeof anchor)[];
+    if (extra || output?.kind !== "goal.output" || (hold ?? output).id !== anchor.id ||
+        (row.state === "leased" && !outputBeforeExpiry(output.ts, row.lease_expires_at))) return;
+    if (hold) {
+      const detail = parseOnce(hold.detail, "goal hold") as { cause?: string; reason?: string; transition?: string } | null;
+      if (hold.kind !== "queue.hold" || hold.result !== "held" || hold.ts < output.ts ||
+          new Date(hold.ts).toISOString() !== hold.ts || hold.ts > (row.finished_at ?? new Date().toISOString()) ||
+          detail?.cause !== "unknown_act" || detail.reason !== GOAL_REVIEW ||
+          !["cancel", "expire", "hold", "fail", "release"].includes(detail.transition ?? "") ||
+          (detail.transition === "expire" && (hold.actor !== HUB_SERVICE ||
+            hold.detail !== JSON.stringify({ cause: "unknown_act", reason: GOAL_REVIEW, transition: "expire" })))) return;
+    }
+  }
   const result_sha256 = sha(result);
   const review_sha256 = sha(JSON.stringify(["loki.goal.settlement/1", row.org_id, row.id, row.repo, row.trace_id,
     row.lease_owner, row.lease_epoch, lease, finish, assignment_sha256, result_sha256,
@@ -2598,10 +2766,11 @@ function settlementCandidate(sqlite: Database, item: string, checkout: string) {
   if (!kept?.detail) return;
   const output = goalOutputFor(sqlite, row, kept.detail, progress);
   if (!output || JSON.stringify(output) !== kept.detail || output.assignment_sha256 !== request.assignment.assignment_sha256) return;
-  const identity = settlementIdentity(sqlite, row, kept.detail, request.assignment.assignment_sha256);
+  const identity = settlementIdentity(sqlite, row, kept.detail, request.assignment.assignment_sha256, !!pin.receiver);
   if (!identity) return;
   const refs = { resume_watch: progress.resume_watch, plan_revision: progress.plan_revision, hub_plan_sha256: progress.hub_plan_sha256 };
   if (pin.receiver?.receiver_sha256 !== output.receiver_sha256 || request.assignment.receiver_sha256 !== output.receiver_sha256) return;
+  if (pin.receiver && !retainedReceiverBytesMatch(sqlite, checkout, a, pin.goal, request, refs, kept.detail)) return;
   if (pin.writers && (pin.writers.workspace_sha256 !== output.workspace_sha256 || typeof output.heads_sha256 !== "string")) return;
   const preview = { review_sha256: identity.review_sha256, result_sha256: identity.result_sha256, worker: row.lease_owner, lease_epoch: 1,
     integrated_head: output.integrated_head, composite_sha256: output.composite_sha256, plan_revision: refs.plan_revision,
@@ -2656,7 +2825,18 @@ export async function settleGoal(sqlite: Database, checkout: string, assignment:
  * reopen the approved output. No write lock is held during receipt checks. */
 async function inspectGoalFinish(sqlite: Database, item: string, checkout: string, body: Record<string, unknown>) {
   try {
-    const row = sqlite.query("select * from queue_items where id=? and kind='goal' and state='leased'").get(item) as Row | null;
+    const row = sqlite.query("select * from queue_items where id=? and kind='goal' and state in ('leased','done')").get(item) as Row | null;
+    if (row?.state === "done") {
+      const repo = row.repo;
+      if (!repo || !savedReceiver(sqlite, item)) return;
+      // The original operation receipt authenticates this replay in finish().
+      // Corroborate the same bytes as work-goal status without recovering a lease.
+      return (result: string) => {
+        const current = localGoalStatus(sqlite, item, { repo, lease_operation_id: goalOperationId("lease", repo, item),
+          finish_operation_id: body.operation_id }, checkout);
+        return current?.state === "committed" && "output" in current && JSON.stringify(current.output) === result;
+      };
+    }
     if (!row?.lease_token_sha256 || row.lease_epoch !== body.lease_epoch || typeof body.lease_token !== "string" ||
         !sameHash(sha(body.lease_token), row.lease_token_sha256) || !currentLeaseScope(sqlite, row, new Date())) return;
     const a = localAssignmentFor(sqlite, row), pin = localItemPin(sqlite, row);
@@ -2798,6 +2978,10 @@ function retainedOwnerDecision(sqlite: Database, item: string, kind: DecisionKin
   const a = localAssignmentFor(sqlite, row), request = a && retainedOwnerGoal(sqlite, a.invocation)?.goal_request;
   if (!a || !request?.assignment || a.receiver_sha256 !== request.assignment.receiver_sha256 ||
       !localCheckoutMatches(sqlite, a, checkout, request.checkout_sha256, observed)) return;
+  if (a.receiver_sha256 && settlement) {
+    const pin = localItemPin(sqlite, row);
+    if (!pin?.receiver || !retainedReceiverBytesMatch(sqlite, checkout, a, pin.goal, request, progress, row.result)) return;
+  }
   return { assignment_sha256: request.assignment.assignment_sha256, review_sha256: progress.review_sha256,
     program_id: a.goal_sha256.slice(0, 16), repo: a.repo, finished_at: row.finished_at,
     ...(settlement ? { result_sha256: progress.result_sha256 } : {}) };
@@ -3143,14 +3327,20 @@ function pairedMachineOwner(sqlite: Database) {
   return process.env.LOKI_ENTERPRISE_SIMULATION === "1" && process.env.LOKI_HUB_GOALS === "1" && !(sqlite instanceof PgDatabase) &&
     actor?.kind === "owner" && !actor.browser && actor.label === "owner";
 }
-function pairedOwnerItem(sqlite: Database, item: string) {
+// GET can signal an unresolved expiry even before the owner retires the
+// worker. Opening evidence or settling still requires the retirement row.
+function pairedOwnerItem(sqlite: Database, item: string, mode: "retired" | "observe" = "retired") {
+  const observe = Number(mode === "observe");
   return pairedMachineOwner(sqlite) &&
     !!sqlite.query(`select 1 from queue_items q where q.kind='start' and q.id=? and q.lease_epoch=1 and
-      ((q.state='queued' and q.held_cause='unknown_act') or (q.state='done' and
+      q.lease_owner='offline-merge-worker' and
+      ((q.state='queued' and q.held_cause='unknown_act') or
+       (?=1 and q.state='leased' and q.lease_expires_at<=?) or (q.state='done' and
         exists (select 1 from actions a where a.org_id=q.org_id and a.target=q.id and a.kind='queue.paired_settled'))) and
       not exists (select 1 from actions a where a.org_id=q.org_id and a.target=q.id and a.kind='queue.complete') and
-      exists (select 1 from actions a where a.org_id=q.org_id and a.target=q.id and a.kind='goal.worker_retired') and
-      exists (select 1 from actions a where a.org_id=q.org_id and a.target=q.id and a.kind='goal.paired_reserved')`).get(item);
+      (?=1 or exists (select 1 from actions a where a.org_id=q.org_id and a.target=q.id and a.kind='goal.worker_retired')) and
+      exists (select 1 from actions a where a.org_id=q.org_id and a.target=q.id and a.kind='goal.paired_reserved')`)
+      .get(item, observe, new Date().toISOString(), observe);
 }
 
 // Only the leased worker's existing signed intent can identify the output.
@@ -3191,6 +3381,17 @@ async function retainedPairedRead(sqlite: Database, checkout: string, item: stri
   } catch { return hold; }
 }
 
+type PairedAudit = { id: number; ts: string; actor: string; kind: string; result: string; detail: string };
+
+// An expiry is evidence that the Hub fenced this assignment. Other holds
+// (including cancellation and loss of permission) are not interchangeable.
+function pairedExpiry(row: Row, hold: PairedAudit | undefined): hold is PairedAudit {
+  return !!hold && hold.kind === "queue.hold" && hold.actor === "service:loki-hub" && hold.result === "held" &&
+    hold.detail === JSON.stringify({ cause: "unknown_act", reason: GOAL_REVIEW, transition: "expire" }) &&
+    row.lease_token_sha256 === null && row.lease_expires_at === null && (row.state === "done" ||
+      (row.state === "queued" && row.held_at === hold.ts && row.held_reason === GOAL_REVIEW && row.held_cause === "unknown_act"));
+}
+
 // Explicit pre-finish retirement for the synthetic paired worker only. A
 // general token revocation cannot supply this receipt, or settle any item.
 async function retirePairedWorker(sqlite: Database, checkout: string, item: string, body: Record<string, unknown>): Promise<QueueResult> {
@@ -3199,27 +3400,31 @@ async function retirePairedWorker(sqlite: Database, checkout: string, item: stri
     if (!opened || Object.keys(body).length !== 3 || body.lease_epoch !== 1 ||
         body.intent_sha256 !== opened.pins.intent_sha256 || typeof body.assignment_sha256 !== "string" ||
         !isAbsolute(checkout) || realpathSync(checkout) !== checkout) return pairedUnavailable();
-    const { offlineProgramConsent } = await import("./improve.ts");
+    const { offlineProgramConsent, inspectOfflineLossConsent } = await import("./improve.ts");
     const { seal, pins } = opened, org = seal.org_id, db = dbOf(sqlite);
     const inspect = () => {
-      const row = sqlite.query("select * from queue_items where id=? and org_id=? and kind='start' and state='leased'")
+      const row = sqlite.query("select * from queue_items where id=? and org_id=? and kind='start' and state in ('leased','queued')")
         .get(item, org) as Row | null;
       if (!pairedMachineOwner(sqlite) || !opened.current() || !row?.lease_actor || row.lease_owner !== "offline-merge-worker" ||
-          row.lease_epoch !== 1 || !row.lease_token_sha256 || !row.leased_at || !(Date.parse(row.lease_expires_at ?? "") > Date.now()) ||
+          row.lease_epoch !== 1 || !row.leased_at || (row.state === "leased" && (!row.lease_token_sha256 ||
+            !(Date.parse(row.lease_expires_at ?? "") > Date.now()) || row.held_at || row.held_cause || row.held_reason)) ||
           row.attempts !== 0 || row.losses || row.last_error || row.result !== null || row.finished_at !== null ||
-          row.held_at || row.held_cause || row.held_reason || queueSettings(sqlite).halted || queueSettings(sqlite, org).halted ||
+          queueSettings(sqlite).halted || queueSettings(sqlite, org).halted ||
           sqlite.query("select 1 from queue_items where lease_actor=? and id<>? and state='leased'").get(row.lease_actor, item) ||
           sqlite.query("select 1 from actions where kind='queue.finish_receipt' and target=?").get(pins.receipt_target)) return;
       const [token, another] = sqlite.query("select id,revoked_at from api_tokens where org_id=? and name=? and role='worker' and user_id is null limit 2")
         .all(org, row.lease_owner) as { id: string; revoked_at: string | null }[];
       if (!token || another || workerBinding(org, token.id) !== row.lease_actor) return;
-      type Audit = { id: number; ts: string; actor: string; kind: string; result: string; detail: string };
       const rows = sqlite.query(`select id,ts,actor,kind,result,detail from actions where org_id=? and target=?
         and (kind in ('queue.lease','goal.worker_claim','goal.output','goal.finish_intent','goal.worker_retired','queue.hold','queue.complete',
         'queue.cancel','queue.fail','queue.release','queue.goal_settled','queue.paired_settled')
-        or (kind='queue.stage' and result=?)) order by id limit 7`).all(org, item, OFFLINE_CLAIM_STAGE) as Audit[];
-      const [lease, stage, claim, output, sealed, retired] = rows;
-      if (rows.length !== (token.revoked_at === null ? 5 : 6) ||
+        or (kind='queue.stage' and result=?)) order by id limit 8`).all(org, item, OFFLINE_CLAIM_STAGE) as PairedAudit[];
+      const [lease, stage, claim, output, sealed] = rows;
+      const expired = row.state === "queued";
+      const hold = expired ? rows.find(entry => entry.kind === "queue.hold") : undefined;
+      const retired = rows.find(entry => entry.kind === "goal.worker_retired");
+      if (rows.length !== 5 + Number(expired) + Number(token.revoked_at !== null) ||
+          !!retired !== (token.revoked_at !== null) || (expired && !pairedExpiry(row, hold)) ||
           lease?.kind !== "queue.lease" || lease.ts !== row.leased_at || lease.result !== "ok" ||
           stage?.kind !== "queue.stage" || stage.detail !== JSON.stringify({ owner: row.lease_owner, stage: OFFLINE_CLAIM_STAGE, lease_epoch: 1 }) ||
           claim?.kind !== "goal.worker_claim" || claim.result !== "bound" ||
@@ -3241,18 +3446,24 @@ async function retirePairedWorker(sqlite: Database, checkout: string, item: stri
           startRight(db, org, a.requester, [a.repo]) !== "ok" || tenantOf(db, a.repo) !== org ||
           stoppedFor(sqlite, { org, goal: a.goal_sha256.slice(0,16) })) return;
       const refs = { resume_watch: written.watch_id, plan_revision: written.plan_revision, hub_plan_sha256: written.hub_plan_sha256 };
-      const outputProof = goalOutputFor(sqlite, row, pins.result, { ...refs, worker_claim_sha256: a.worker_claim_sha256 });
+      const outputProof = goalOutputFor(sqlite, row, pins.result, { ...refs, worker_claim_sha256: a.worker_claim_sha256 }, hold);
       if (!outputProof || outputProof.assignment_sha256 !== body.assignment_sha256) return;
       const detail = JSON.stringify({ worker: row.lease_owner, lease_epoch: 1 });
-      if (retired) {
-        if (retired.kind !== "goal.worker_retired" || retired.actor !== "owner" || retired.ts !== token.revoked_at ||
-            retired.result !== "revoked" || retired.detail !== detail) return;
+      if (retired && (retired.actor !== "owner" || retired.ts !== token.revoked_at ||
+          retired.result !== "revoked" || retired.detail !== detail)) return;
+      if (expired) {
+        // Reopen the signed agreement as an owner. Never recreate a live
+        // lease or let an expired worker use the pending-finish path.
+        const consent = inspectOfflineLossConsent(db, item, a.invocation, pins.program_sha256, pins.result);
+        if (consent.consent_sha256 !== pins.consent_sha256 || consent.output_sha256 !== pins.output_sha256 ||
+            consent.assignment_sha256 !== body.assignment_sha256) return;
+      } else if (retired) {
         // Revocation makes live consent unavailable. Reopen its exact signed
         // inputs without giving the retired worker any lease authority.
         const chain = sqlite.query(`select id,ts,actor,kind,target,org_id,result,detail from actions where org_id=? and
           ((target=? and kind in ('goal.worker_claim','goal.start','goal.drive','goal.resume')) or
           (${goalPlanCandidate})) order by id limit 7`).all(org, item, "program-" + a.goal_sha256.slice(0,16), item,
-          a.invocation, outputProof.assignment_sha256) as (Audit & {target:string; org_id:string})[];
+          a.invocation, outputProof.assignment_sha256) as (PairedAudit & {target:string; org_id:string})[];
         if (chain.length !== 6 || sha(JSON.stringify([pins.program_sha256, a.worker_claim_sha256, saved,
           ...chain.map(r => [r.id, r.ts, r.actor, r.kind, r.target, r.org_id, r.result,
             parseOnce(r.detail, "paired consent")])])) !== pins.consent_sha256) return;
@@ -3261,16 +3472,30 @@ async function retirePairedWorker(sqlite: Database, checkout: string, item: stri
         if (consent.consent_sha256 !== pins.consent_sha256 || consent.output_sha256 !== pins.output_sha256 ||
             consent.assignment_sha256 !== body.assignment_sha256) return;
       }
-      return { a, refs, detail, id: token.id, retired };
+      return { a, refs, detail, id: token.id, retired, holdId: hold?.id };
     };
-    const candidate = sqlite.transaction(inspect)();
+    const candidate = sqlite.transaction(() => {
+      // A lost worker may have been the last poller. Fence only the exact
+      // expired assignment here. A mismatched request rolls back the hold.
+      const now = new Date().toISOString();
+      const expired = sqlite.query(`select lease_expires_at from queue_items where id=? and org_id=? and
+        kind='start' and state='leased' and lease_epoch=1 and lease_owner='offline-merge-worker' and
+        lease_token_sha256 is not null and lease_expires_at<=? and held_at is null and held_reason is null
+        and held_cause is null`).get(item, org, now) as { lease_expires_at: string } | null;
+      if (!expired) return inspect();
+      if (!outputBeforeExpiry(seal.ts, expired.lease_expires_at)) return;
+      reviewGoal(sqlite, item, now, "expire");
+      const fenced = inspect();
+      if (!fenced?.holdId) throw new Error("The expired assignment could not be confirmed.");
+      return fenced;
+    }).immediate();
     if (!candidate) return pairedUnavailable();
     const proof = await retainedPairedOutput(sqlite, checkout, candidate.a, candidate.refs, pins, opened.programTrust);
     if (!proof) return pairedUnavailable();
     return sqlite.transaction((): QueueResult => {
       if (!proof()) return pairedUnavailable();
       const current = inspect();
-      if (!current || current.id !== candidate.id) return pairedUnavailable();
+      if (!current || current.id !== candidate.id || current.holdId !== candidate.holdId) return pairedUnavailable();
       let saved = current.retired;
       if (!saved) {
         if (candidate.retired) return pairedUnavailable();
@@ -3303,18 +3528,20 @@ async function pairedLossReview(sqlite: Database, item: string, checkout: string
     if (done ? row.result !== pin.result || !row.finished_at || row.held_at || row.held_cause || row.held_reason :
         row.state !== "queued" || row.result !== null || row.finished_at !== null || !row.held_at ||
         row.held_cause !== "unknown_act" || row.held_reason !== GOAL_REVIEW) return;
-    type Action = { id: number; ts: string; kind: string; actor: string; result: string; detail: string };
     const history = sqlite.query(`select id,ts,kind,actor,result,detail from actions where org_id=? and target=? and
       (kind in ('queue.lease','goal.worker_claim','goal.output','goal.finish_intent','goal.worker_retired','queue.hold',
       'queue.complete','queue.cancel','queue.fail','queue.release','queue.goal_settled','queue.paired_settled')
-      or (kind='queue.stage' and result=?)) order by id limit 9`).all(org, item, OFFLINE_CLAIM_STAGE) as Action[];
-    const expected = ["queue.lease","queue.stage","goal.worker_claim","goal.output","goal.finish_intent","goal.worker_retired","queue.hold"];
+      or (kind='queue.stage' and result=?)) order by id limit 9`).all(org, item, OFFLINE_CLAIM_STAGE) as PairedAudit[];
+    const expiryFirst = history[5]?.kind === "queue.hold";
+    const expected = ["queue.lease","queue.stage","goal.worker_claim","goal.output","goal.finish_intent",
+      ...(expiryFirst ? ["queue.hold","goal.worker_retired"] : ["goal.worker_retired","queue.hold"])];
     if (done) expected.push("queue.paired_settled");
     const now = new Date().toISOString();
     if (history.length !== expected.length || history.some((r, i) => r.kind !== expected[i] || !r.detail ||
         new Date(r.ts).toISOString() !== r.ts || r.ts > now || r.ts < (history[i - 1]?.ts ?? row.leased_at!) ||
         (i < 5 && r.actor !== service))) return;
-    const [lease, stage, claim, output, seal, retired, hold, settled] = history;
+    const [lease, stage, claim, output, seal, first, second, settled] = history;
+    const retired = expiryFirst ? second : first, hold = expiryFirst ? first : second;
     if (!lease || !stage || !claim || !output || !seal || !retired || !hold ||
         lease.ts !== row.leased_at || lease.result !== "ok" || claim.result !== "bound" ||
         stage.detail !== JSON.stringify({ owner: row.lease_owner, stage: OFFLINE_CLAIM_STAGE, lease_epoch: 1 }) ||
@@ -3322,9 +3549,7 @@ async function pairedLossReview(sqlite: Database, item: string, checkout: string
         seal.result !== "sealed" || seal.detail !== JSON.stringify({ intent_sha256, lease_epoch: 1 }) ||
         retired.actor !== "owner" || retired.result !== "revoked" ||
         retired.detail !== JSON.stringify({ worker: row.lease_owner, lease_epoch: 1 }) ||
-        hold.actor !== "service:loki-hub" || hold.result !== "held" ||
-        hold.detail !== JSON.stringify({ cause: "unknown_act", reason: GOAL_REVIEW, transition: "expire" }) ||
-        (!done && hold.ts !== row.held_at)) return;
+        !pairedExpiry(row, hold)) return;
     const tokens = sqlite.query("select id,revoked_at from api_tokens where org_id=? and name=? and role='worker' and user_id is null")
       .all(org, row.lease_owner) as { id: string; revoked_at: string | null }[];
     if (tokens.length !== 1 || !tokens[0] || tokens[0].revoked_at !== retired.ts || workerBinding(org, tokens[0].id) !== row.lease_actor) return;
@@ -3453,7 +3678,8 @@ export function finish(sqlite: Database, id: string, how: "complete" | "fail", b
           // terminal effect. Require the original service, output and commit.
           const progress = readGoalProgress(sqlite, id, "worker", { receipt, digest });
           if (how !== "complete" || !resultText || row.result !== resultText || row.lease_token_sha256 !== null ||
-              row.lease_expires_at !== null || progress?.phase !== "committed" || progress.result_sha256 !== sha(resultText)) {
+              row.lease_expires_at !== null || progress?.phase !== "committed" || progress.result_sha256 !== sha(resultText) ||
+              (row.kind === "goal" && savedReceiver(sqlite, id) !== undefined && !o.goalOutputCurrent?.(resultText))) {
             out = { status: 409, body: { code: "goal_output_unconfirmed", error: "Cannot confirm the original goal completion." } };
             return;
           }
@@ -3913,7 +4139,7 @@ export function mount(ctx: RouteCtx): void {
     const progress = goalAssignmentProgress(sqlite, r.id);
     const offline_pair = ctx.peerIsLoopback(c as never) && isLoopbackHost(c.req.header("host"))
       ? pairedRead.getStore() ? await offlinePairedRead(sqlite, r.id)
-        : ctx.loopback && !ctx.far && ctx.act === ctx.app && ctx.tenancy && !!ctx.token && sameOrigin(c) && pairedOwnerItem(sqlite, r.id)
+        : ctx.loopback && !ctx.far && ctx.act === ctx.app && ctx.tenancy && !!ctx.token && sameOrigin(c) && pairedOwnerItem(sqlite, r.id, "observe")
           ? await retainedPairedRead(sqlite, ctx.repoDir, r.id) : undefined
       : undefined;
     return { status: 200, body: { item: itemOut(r), view: itemView(sqlite, r), ...(issue_run ? { issue_run } : {}),

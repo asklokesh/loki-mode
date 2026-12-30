@@ -279,7 +279,7 @@ await leg("signed payment incidents route to their team, group distinct orders a
   const { execFileSync } = await import("node:child_process");
   const { generateKeyPairSync } = await import("node:crypto");
   const ten = await import(join(ROOT, "packages/control-plane/src/db/tenancy.ts"));
-  const { shipRecordDir, appendShip, newShipId } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
+  const { shipRecordDir, appendShip, newShipId, writeStatement } = await import(join(ROOT, "loki-ts/src/ship/ledger.ts"));
   const { paymentFinding } = await import(join(ROOT, "loki-ts/src/ship/after_ship.ts"));
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "payments-"))), repo = "acme/payments", orgId = "acme";
   const host = "github.enterprise.test:8443", enterprise = `${host}/${repo}`;
@@ -355,6 +355,37 @@ await leg("signed payment incidents route to their team, group distinct orders a
     resumeBody();
     eq((await deferred).status, 403, "a downgrade while reading the request blocks disposition");
     eq((await (await read(alice)).json()).incidents[1].acknowledged_at, null, "the denied disposition leaves no acknowledgment");
+    const workSource = "public-payment-source", workRun = "public-payment-run", trace = "4".repeat(32), revision = "d".repeat(40);
+    const deployTime = new Date(), deployId = newShipId(deployTime), deployAt = deployTime.toISOString();
+    // Seed the upstream run projection. The journal and second signed file
+    // below still go through their production signing and readback paths.
+    const store = hub.db.$client;
+    store.query("insert into local_repos(source_id,realpath,name,discovered_at) values(?,?,?,?)").run(workSource, dir, repo, deployAt);
+    const addRun = store.query("insert into runs(source_id,run_id,origin_repo,org_id,trace_id,ended_at,attested,sig_checked,partial_usd,measured_sessions,total_sessions,input_tokens,output_tokens,last_seq,tampered) values(?,?,?,?,?,?,1,1,0,0,0,0,0,1,0)");
+    addRun.run(workSource, workRun, repo, orgId, trace, observed_at);
+    const record = { id: deployId, kind: "deploy" as const, at: deployAt, environment: "staging" as const, target: "work-orders",
+      commit: revision, by: "owner", data: { end: "accepted", provider: "pipeline", verified: true, rehearsal: false,
+        ids: { run: workRun }, trace_id: trace, statement: `deploys/${deployId}.json` } };
+    appendShip(root, record);
+    const statement = (authorizing_run_id: string) => writeStatement(root, deployId, {
+      kind: "deploy", id: deployId, authorizing_run_id, end: "accepted", provider: "pipeline", rehearsal: false,
+      target: record.target, destination: record.environment, head_sha: revision, finished_at: deployAt, recorded_at: deployAt,
+    });
+    const fromWork = async (token: string) => {
+      const response = await hub.app.fetch(new Request(`http://127.0.0.1/v1/runs/${workSource}/${workRun}/result`,
+        { headers: { host: "127.0.0.1", authorization: `Bearer ${token}` } }), { requestIP: () => ({ address: "127.0.0.1" }) });
+      return (await response.json()).deployment_history;
+    };
+    eq(await fromWork("own"), undefined, "a signed journal entry without its exact signed deployment statement adds no Work link");
+    statement("a different run");
+    eq(await fromWork("own"), undefined, "a signed deployment statement authorizing a different run adds no Work link");
+    statement(workRun);
+    eq(await fromWork("own"), { source_id: workSource, run_id: workRun,
+      deployments: [{ repo: `github.com/${repo}`, id: deployId, target: record.target, environment: "staging", commit: revision }] },
+      "the exact local owner obtains the signed deployment reference for the shown attempt");
+    eq(await fromWork(other), undefined, "a scoped viewer has no owner-local Work link");
+    addRun.run("same-trace-other-source", workRun, repo, orgId, trace, observed_at);
+    eq(await fromWork("own"), undefined, "a duplicate run/trace from another source leaves attribution unknown");
     const peer = join(dir, "enterprise");
     execFileSync("git", ["init", "-q", peer]);
     execFileSync("git", ["-C", peer, "remote", "add", "origin", `https://${enterprise}.git`]);
@@ -3323,7 +3354,24 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           return route.continue();
         });
         try {
+          await p.setViewportSize({ width: 390, height: 780 });
           await p.goto(`${E}#home`);
+          const choose = p.getByLabel("Repository for the first check");
+          await choose.waitFor();
+          const check = p.getByRole("link", { name: "Open repository checks" });
+          eq(await check.count(), 0, "no repository is assumed on first use");
+          for (let n = 0; n < 30 && !await choose.evaluate((el: Element) => el === document.activeElement); n++) await p.keyboard.press("Tab");
+          eq(await choose.evaluate((el: Element) => el === document.activeElement), true, "first verification selector reachable by keyboard");
+          await p.keyboard.press("End");
+          await check.waitFor();
+          eq(await check.getAttribute("href"), "#repo/web%2Fstore/checks", "the new route names the chosen repository and Checks");
+          await p.keyboard.press("Tab");
+          eq(await check.evaluate((el: Element) => el === document.activeElement), true, "the next tab reaches the chosen checks link");
+          await p.keyboard.press("Enter");
+          await p.getByRole("heading", { name: "web/store", exact: true }).waitFor();
+          eq(new URL(p.url()).hash, "#repo/web%2Fstore/checks", "first verification handoff opens the expected read-only route");
+          await p.goto(`${E}#home`);
+          await p.setViewportSize({ width: 1280, height: 900 });
           const sample = p.getByText("Try the sample", { exact: true });
           await sample.waitFor();
           for (let n = 0; n < 60 && !await sample.evaluate((el: Element) => el === document.activeElement); n++) await p.keyboard.press("Tab");
@@ -3342,6 +3390,43 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           await sample.waitFor({ state: "detached" });
           eq([new URL(p.url()).hash, await sample.count(), counts(), writes, errors], ["#repo/web%2Fstore", 0, before, [], []], "no sample actions or stored runs");
         } finally { await p.close(); }
+      });
+      await leg("home: a contract preview cannot replace a newer draft and its valid card returns keyboard focus", async () => {
+        const p = await b.newPage({ viewport: { width: 390, height: 780 }, reducedMotion: "reduce", serviceWorkers: "block" });
+        let release!: () => void, starts = 0;
+        const pending = new Promise<void>(resolve => { release = resolve; });
+        const previews: string[] = [];
+        await p.route(u => u.pathname === "/v1/work" && u.searchParams.get("limit") === "1", route =>
+          route.fulfill({ json: { work: [], states: { all: 0, running: 0 }, caps: { act: true, queue: false, start: true } } }));
+        await p.route(u => u.pathname === "/v1/contract" || u.pathname.endsWith("/start"), async route => {
+          if (new URL(route.request().url()).pathname !== "/v1/contract") { starts++; return route.abort(); }
+          const body = route.request().postDataJSON() as { input: string };
+          previews.push(body.input);
+          if (previews.length === 1) await pending;
+          return route.fulfill({ json: { ok: true, id: "ctr_" + "a".repeat(24), input: body.input, repo: "web",
+            created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 300_000).toISOString(),
+            options: {}, command: "start", acceptance: [], merges: null, estimate: null, cannot: [], raw: {}, state: "ready" } });
+        });
+        try {
+          await p.goto(`${E}#home`);
+          const box = p.getByRole("textbox", { name: "What should Loki build or fix" });
+          await box.fill("Add a health route");
+          const preview = p.getByRole("button", { name: "See what it promises and costs first" });
+          await Promise.all([p.waitForRequest(r => new URL(r.url()).pathname === "/v1/contract"), preview.press("Enter")]);
+          await box.fill("Keep the billing labels readable");
+          release();
+          await p.getByText("The draft changed while the preview was loading.", { exact: false }).waitFor();
+          eq([await box.inputValue(), await p.getByRole("button", { name: "Start with this" }).count(), starts],
+            ["Keep the billing labels readable", 0, 0], "delayed preview does not replace the newer draft or start work");
+          await preview.press("Enter");
+          const card = p.getByRole("region", { name: "What Loki promises" });
+          await card.getByText("Keep the billing labels readable", { exact: true }).waitFor();
+          eq(await card.getByRole("heading", { name: "What Loki promises" }).evaluate(el => el === document.activeElement), true,
+            "the exact current contract receives focus");
+          await card.getByRole("button", { name: "Change something" }).press("Enter");
+          eq(await box.evaluate(el => el === document.activeElement), true, "changing a contract restores focus to its draft");
+          eq([previews, starts], [["Add a health route", "Keep the billing labels readable"], 0], "only explicit matching previews were read");
+        } finally { release(); await p.close(); }
       });
       await leg("frame D1b: the real empty Hub, opened in a browser, lists no repository, shows no error and no tile, and opens on one start box with lines to try", async () => {
         const worn = process.env.HOME; process.env.HOME = join(box, "new-person"); // no record either
@@ -3906,25 +3991,32 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           data: { end: "accepted", rehearsal: false, verified: true } }));
         const incidentUrl = (id: string) => `${standIn.url}#live/history?${new URLSearchParams({ repo, open: `app:${repo}|${original}`,
           at: env, incident: id, ...(incidentRepo ? { incident_repo: incidentRepo } : {}) })}`;
-        let refused = false, previewCurrent = true, wrongHost = false;
+        let refused = false, previewCurrent = true, wrongHost = false, incidentReads = 0;
         try {
           await p.route(/\/v1\/ship\/history(?:\?|$)/, route => route.fulfill({ json: { can_decide: false, repos: [{ repo,
             history: entries.map(row => ({ ...row, incident_repo: incidentRepo })), environments: [{
             target, environment: env, commit: sha, state: "live", healthy: true, url: null, at: entries[1]!.at, deploy: replacement, verified: true,
             rehearsal: false, database: null }, { target, environment: "preview", commit: sha, state: "live", healthy: true, url: null,
             at: entries[2]!.at, deploy: previewCurrent ? preview : "ship-20261222T100100Z-dddddd", verified: true, rehearsal: false, database: null }] }] } }));
-          await p.route(/\/v1\/ship\/incidents\?/, route => route.fulfill(refused ? { status: 403, json: {} } : { json: {
+          await p.route(/\/v1\/ship\/incidents\?/, route => {
+            incidentReads++;
+            return route.fulfill(refused ? { status: 403, json: {} } : { json: {
             repo: wrongHost ? publicRepo : new URL(route.request().url()).searchParams.get("repo") === (incidentRepo ?? repo) ?
               (incidentRepo ?? repo) : null, incidents: [
             { id: first, deploy_id: original, target, environment: env, release: sha, opened, team: "billing", orders: ["c".repeat(64)],
               acknowledged_at: "2026-12-21T12:05:00.000Z", escalated_at: "2026-12-21T12:03:00.000Z", overdue: false },
             { id: second, deploy_id: replacement, target, environment: env, release: sha, opened: "2026-12-22T11:00:00.000Z", team: "billing", recovered_at: recovered },
             { id: third, deploy_id: preview, target, environment: "preview", release: sha, opened: "2026-12-22T11:00:00.000Z", team: "billing" },
-          ] } }));
+          ] } });
+          });
           await p.goto(`${standIn.url}#live?${new URLSearchParams({ repo, open: `${repo}|${target}`, at: env })}`);
           const live = p.getByRole("link", { name: "Payment incidents for this deployment" });
           await live.waitFor();
           ok((await live.getAttribute("href"))?.includes(replacement), "Live links only to the current signed deployment when both used the same commit");
+          const mergedWork = p.getByRole("link", { name: "Review merged work" });
+          await mergedWork.waitFor();
+          const workScope = new URLSearchParams((await mergedWork.getAttribute("href"))?.split("?")[1]);
+          eq(workScope.get("repo"), publicRepo, "the Work handoff preserves the explicit public host");
           await p.goto(incidentUrl(first));
           const panel = p.getByRole("region", { name: "Payment incident evidence" });
           await panel.getByText("Verified recovery time is unknown.", { exact: false }).waitFor();
@@ -3935,6 +4027,16 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           eq(await panel.getByText("--environment preview", { exact: false }).count(), 0, "staging history offers no preview instruction");
           eq(await panel.getByText("Signed recovery confirmed", { exact: false }).count(), 0, "replacement recovery cannot close the old incident");
           ok((await p.getByRole("link", { name: "a different recorded deployment" }).getAttribute("href"))?.includes(replacement), "replacement is a separate exact link");
+          const workLink = (head: string, service: string) => `${standIn.url}#live/history?${new URLSearchParams({
+            repo, open: `app:${repo}|${original}`, at: env, target: service, head,
+          })}`;
+          await p.goto(workLink(sha, target));
+          await panel.getByText("Verified recovery time is unknown.", { exact: false }).waitFor();
+          for (const wrong of [workLink("e".repeat(40), target), workLink(sha, "other-target")]) {
+            await p.goto(wrong);
+            await p.getByRole("heading", { name: "Record unavailable", exact: true }).waitFor();
+            eq(await panel.count(), 0, "Work cannot substitute a different revision or target for the signed deployment");
+          }
           await p.goto(incidentUrl(second));
           await panel.getByText("The selected incident could not be confirmed", { exact: false }).waitFor();
           eq(await panel.getByText(first, { exact: false }).count(), 0, "a mismatched incident link never falls back to another incident");
@@ -3943,6 +4045,8 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           refused = true;
           await panel.getByRole("button", { name: "Refresh incident evidence" }).press("Enter");
           await panel.getByText("This sign-in cannot read the incident", { exact: false }).waitFor();
+          eq(await panel.getByRole("button", { name: "Retry incidents" }).evaluate(el => el === document.activeElement), true,
+            "read refusal keeps the refresh control in keyboard focus");
           eq(await panel.getByText(first, { exact: false }).count(), 0, "denial removes previously read evidence");
           eq(await p.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, "incident History fits the phone");
           refused = false;
@@ -3965,6 +4069,25 @@ await leg("JUDGE advice on Hub items: items[].advice {next, can_another_run_help
           wrongHost = false;
           await panel.getByRole("button", { name: "Retry incidents" }).press("Enter");
           await panel.getByText("Verified recovery time is unknown.", { exact: false }).waitFor();
+          const readCount = incidentReads;
+          for (const changed of [undefined, "other.enterprise.test:8443/acme/payments", "github.enterprise.test:8443/other/payments"]) {
+            incidentRepo = changed;
+            await p.goto(incidentUrl(first));
+            await p.reload();
+            await p.getByRole("heading", { name: "Record unavailable", exact: true }).waitFor();
+            eq([await panel.count(), incidentReads], [0, readCount], "missing or contradictory identity cannot trigger an incident read");
+          }
+          incidentRepo = "github.enterprise.test:8443/acme/payments";
+          const unpinned = new URL(incidentUrl(first));
+          unpinned.hash = unpinned.hash.split("&incident_repo=")[0]!;
+          await p.goto(unpinned.href);
+          await p.reload();
+          await p.getByRole("heading", { name: "Record unavailable", exact: true }).waitFor();
+          eq([await panel.count(), incidentReads], [0, readCount], "a direct incident link needs its explicit authoritative port pin");
+          await p.goto(incidentUrl(first) + "&incident=" + second);
+          await p.reload();
+          await p.getByRole("heading", { name: "Record unavailable", exact: true }).waitFor();
+          eq([await panel.count(), incidentReads], [0, readCount], "ambiguous incident selectors fail before readback");
         } finally { await p.close(); }
       });
       await leg("frame D8 (goals H6): axe-core finds nothing on the frame's pages, with goals in them, at desktop and 375 px, in light and dark", async () => {

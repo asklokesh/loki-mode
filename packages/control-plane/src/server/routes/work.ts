@@ -11,6 +11,7 @@ import { basename, join, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { hubApproval, hubGoalRequest, outcomeId, programKey, readJson, type ProgramRecord } from "../../../../../loki-ts/src/plan/record.ts";
 import { parseOnce } from "../../../../../loki-ts/src/util/receipt_signer.ts";
+import { ghHost } from "../../../../../loki-ts/src/util/code_host.ts";
 import { VALID_PROVIDERS } from "../../../../../loki-ts/src/runner/types.ts";
 import type { EventEnvelope } from "../../../../../loki-ts/src/engine10/types.ts";
 import { events, localRepos, prOutcomes, prState, runs, runTrust, workAcks, workIndex, workRuns } from "../../db/schema.ts";
@@ -31,7 +32,7 @@ import { notLocalSentence, runBaseOf, runFolderOf, wordsFolder } from "../repos.
 import { DISPLAY_TYPES, displayFactsFor, displayFor, holdingItems, liveInfo, loadEvents, parseRun, runDetail, runFilterQuery, runFilterSql, statementOf, titleOf, type HoldingItem, type RunFilter } from "../runs.ts";
 import { requestedOutcomeHistory, goalCheckouts, goalInRepo, goalOfChange, goalOutcomeFinish, type GoalView } from "./programs.ts";
 import { costPerVerified, labelVersions, outcomeClass } from "./stats.ts";
-import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
+import { goalAssignmentProgress, hasLeaseEpoch, hasStartReceipts, hubQueues, localCheckoutMatches, localItemPin, localObserverOption, localReceiverOption, localWriterOption, queueEnds, requestedReceiver, retainedOwnerGoal, writerHome, type QueueEnd } from "./queue.ts";
 import { canStart } from "./start.ts";
 import { folderSources } from "./workspace.ts";
 import { dirHeld, folderCount, heldFor, resultLines, shownOf, storyOf, whoOf, type PrOfWork, type ResultLines } from "../result_lines.ts";
@@ -40,6 +41,7 @@ import { wideNeeds } from "./wide.ts";
 import { probeAllowed, type RouteCtx } from "./index.ts";
 import { proofMissing, proofSaid, toldBy, sigOf, type SigState, everyRow, INDEX_PAGE_MAX, indexFacets, PROOFS, queryIndex, refreshRuns, repoCounts, runsOfPieces, untitled, SORTS, STATES, syncWork, waitingRows, fromQueue, type IndexQuery, type IndexRow } from "../work_index.ts";
 import { actRefusal } from "./decisions.ts";
+import { workDeploymentHistory } from "./ship.ts";
 import { damagedRuns } from "../../db/unreadable.ts";
 
 export const WORK_MAX_ATTEMPTS = 50, HIDDEN_EXAMPLES = 5;
@@ -1068,10 +1070,14 @@ export function mount(ctx: RouteCtx): void {
             if (!pin || pin.requester !== actor.userId || pin.org !== actor.orgId || pin.repo !== row.repo ||
                 (request !== undefined && request !== "req-" + pin.invocation)) return [];
             const { metric, baseline, direction, target, window_seconds } = pin.agreement;
+            const host = item === undefined ? null : ghHost();
             const progress = goalAssignmentProgress(sqlite, row.id);
-            const phase = progress?.phase ?? (row.state === "queued" && !row.held_cause ? "queued"
+            const receiver = item !== undefined && pin.receiver ? requestedReceiver(sqlite, ctx.repoDir, row, pin, progress) : undefined;
+            const phase = receiver === null ? "reconcile" : progress?.phase ?? (row.state === "queued" && !row.held_cause ? "queued"
               : row.state === "cancelled" && row.lease_epoch === 0 ? "cancelled" : "reconcile");
             return [{ item_id: row.id, request_ref: "req-" + pin.invocation, repo: row.repo, project: pin.project,
+              ...(host ? { repo_key: `${host}/${pin.repo}` } : {}),
+              ...(receiver !== undefined ? { receiver } : {}),
               title: pin.goal.slice(0, 180), created_at: row.created_at, updated_at: progress?.updated_at ?? row.updated_at, phase,
               agreement: { metric, baseline, direction, target, window_seconds }, agreement_sha256: outcomeId(pin.agreement),
               observer_configured: !!pin.agreement.observer,
@@ -1121,7 +1127,10 @@ export function mount(ctx: RouteCtx): void {
     const odd = mine?.odd ?? null;
     const seen = mine?.waiting && mine.latest.source_id === source && mine.latest.run_id === run ? { work: mine.id, source_id: source, run_id: run } : null;
     const asks = mine?.trust === "not_trusted" ? null : hostAsk(db, own, db.select({ o: runs.orgId }).from(runs).where(and(eq(runs.sourceId, source), eq(runs.runId, run))).get()?.o ?? null, seen), lines = afterGone(asks?.lines ?? own, gone);
-    return c.json({ lines, odd, stand_in: asks?.ask ?? null, actions: actionsOf({ asking: asks?.ask.said === false, run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? own : null /* as in needs.ts: a start that cannot work is a button that is off, with its reason */, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx), gone }) });
+    const deployment_history = mine?.trust === "not_trusted" ? undefined : workDeploymentHistory(ctx, c, source, run);
+    if (deployment_history) c.header("Cache-Control", "private, no-store");
+    return c.json({ lines, odd, stand_in: asks?.ask ?? null, actions: actionsOf({ asking: asks?.ask.said === false, run: { source_id: source, run_id: run }, on: mine?.waiting?.on ?? null, lines: mine ? own : null /* as in needs.ts: a start that cannot work is a button that is off, with its reason */, odd, prUrl: mine?.pr?.url ?? null, canAct: ownerHere(ctx, c), canDistrust: mayDistrust(), distrusted: mine?.trust === "not_trusted", queue: mine?.queue ?? null, noQueue: noQueue(ctx), gone }),
+      ...(deployment_history ? { deployment_history } : {}) });
   });
   // DB reads plus, for a named changed file, a git diff in the run's discovered checkout. The diff is read only for the owner on a server where the
   // bearer token is the gate or the peer is loopback (probeAllowed, as the spawning reads); a scoped token gets the items with diff null.
