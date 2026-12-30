@@ -2372,6 +2372,50 @@ try {
           stage = pending;
           await refresh();
           await text("Waiting for the first signed window.");
+          const download = page.waitForEvent("download");
+          await button("Download observer request").press("Enter");
+          const saved = await download;
+          const chunks: Buffer[] = [];
+          for await (const chunk of await saved.createReadStream()) chunks.push(Buffer.from(chunk));
+          const hint = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          eq([saved.suggestedFilename(), hint.scope, hint.move, hint.assignment_sha256, hint.protected_sha256,
+            hint.boundary_sha256, hint.installation_sha256, hint.next_generation, hint.min_samples, hint.window_seconds],
+          ["loki-observer-request.json", "rehearsal", pending.receipt.move_id, pending.receipt.assignment_sha256, pending.receipt.protected_sha256,
+            pending.observation.boundary_sha256, pending.observation.installation_sha256, 1, assigned.assignment_work.agreement.observer.min_samples, 60],
+          "the observer request carries this rehearsal and only public measurement instructions");
+          for (const key of ["token", "signature", "public_key", "report", "owner", "request_ref"]) ok(!(key in hint), `keep ${key} out of the download`);
+          const file = evidence.getByLabel("Choose signed observation file");
+          await file.setInputFiles({ name: "too-big.json", mimeType: "application/json", buffer: Buffer.alloc(4097) });
+          await text("Choose a signed JSON report of up to 4 KiB.");
+          ok(await submit.isDisabled(), "oversized report cannot be imported");
+          await file.setInputFiles({ name: "wrong.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ ...first, generation: 9 })) });
+          await text("This file does not match the current report");
+          ok(await submit.isDisabled(), "a file for another generation cannot be imported");
+          await file.setInputFiles({ name: "report.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(first)) });
+          await text("Report loaded for review.");
+          ok(await submit.isEnabled(), "the selected report awaits manual import");
+          eq(posts.length, start, "downloading and choosing a report send no write");
+          await refresh();
+          eq(await box.inputValue(), "", "refresh discards the selected file's draft");
+          await page.evaluate(() => {
+            const original = File.prototype.text;
+            File.prototype.text = function () {
+              const contents = original.call(this);
+              return new Promise<string>(resolve => window.addEventListener("fixture-read-file", () => {
+                File.prototype.text = original;
+                void contents.then(resolve);
+              }, { once: true }));
+            };
+          });
+          await file.setInputFiles({ name: "delayed.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(first)) });
+          await text("Reading the signed report file.");
+          await refresh();
+          await page.evaluate(async () => {
+            window.dispatchEvent(new Event("fixture-read-file"));
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          });
+          eq(await box.inputValue(), "", "a file finishing after refresh cannot restore a stale draft");
+          ok(await submit.isDisabled(), "a stale file never enables import");
           await box.fill(JSON.stringify({ ...first, complete: false }));
           await text("Check the report format");
           ok(await submit.isDisabled(), "an incomplete report has no action");

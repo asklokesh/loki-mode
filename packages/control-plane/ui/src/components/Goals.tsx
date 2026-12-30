@@ -4,7 +4,7 @@
 // GoalsView is pure in its props, so tests/min/fixtures/control-goals.ts draws every state from fixed data; Goals loads.
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { evidenceOf, REGISTRY } from "../../../../../loki-ts/src/cli/registry";
-import { actOnGoal, authToken, base, getGoalAssignments, isGoalItem, matchesGoalLookup, getGoalRehearsal, rehearseGoal, recordGoalObservation, type SignedGoalWindow, type GoalRehearsalApproval, type GoalRehearsalPlan, type GoalRehearsalStage, getPrState, getRunDetail, getWorkItem, giveGrant, HttpError, listGrantAsks, listGrants, readGoalSettlement, settleGoalAssignment, closeGoalPlanning, readGoalPlanningClosure, type GoalPlanningClosure, startGoalAssignment, startRun, STEER_MAX, steerLength, takeBackGrant, type GoalAssignmentInbox, type GoalAssignmentOffer, type GoalAssignmentRecovery, type GoalRecentDecision, type GoalAssignmentSettlement, type GoalAssignmentWork, type GoalPlan, type GoalReceiverOffer, type GoalSettlementReceipt, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
+import { actOnGoal, authToken, base, getGoalAssignments, isGoalItem, matchesGoalLookup, getGoalRehearsal, rehearseGoal, recordGoalObservation, saveBlob, type SignedGoalWindow, type GoalRehearsalApproval, type GoalRehearsalPlan, type GoalRehearsalStage, getPrState, getRunDetail, getWorkItem, giveGrant, HttpError, listGrantAsks, listGrants, readGoalSettlement, settleGoalAssignment, closeGoalPlanning, readGoalPlanningClosure, type GoalPlanningClosure, startGoalAssignment, startRun, STEER_MAX, steerLength, takeBackGrant, type GoalAssignmentInbox, type GoalAssignmentOffer, type GoalAssignmentRecovery, type GoalRecentDecision, type GoalAssignmentSettlement, type GoalAssignmentWork, type GoalPlan, type GoalReceiverOffer, type GoalSettlementReceipt, type Grant, type GrantAsk, type PrStates, type QuestionCard as Card } from "../api";
 import { useAct, useStartWatch, useStops } from "../lib/data";
 import { useLive } from "../lib/touch";
 import { duration, finishedGoalOutcome, goalWait, safeHttpsHref, type GoalRow } from "../lib/model";
@@ -1390,11 +1390,24 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
 }) {
   const [raw, setRaw] = useState(""), [reference, setReference] = useState(""), [busy, setBusy] = useState(false);
   const [message, say] = useState(""), [now, setNow] = useState(Date.now);
+  const [fileNotice, setFileNotice] = useState(""), [readingFile, setReadingFile] = useState(false);
   const [unconfirmed, setUnconfirmed] = useState<GoalRehearsalPlan>();
   const reload = unconfirmed === plan;
   const flight = useRef(false), turn = useRef(0), mounted = useRef(false);
+  const fileTurn = useRef(0), fileDraft = useRef(false);
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useLayoutEffect(() => { turn.current++; return () => { turn.current++; }; }, [enabled, plan]);
+  useLayoutEffect(() => {
+    const clearFile = () => {
+      fileTurn.current++;
+      if (fileDraft.current) setRaw("");
+      fileDraft.current = false;
+      setReadingFile(false); setFileNotice("");
+    };
+    turn.current++;
+    clearFile();
+    window.addEventListener("loki-hub-changed", clearFile);
+    return () => { turn.current++; fileTurn.current++; window.removeEventListener("loki-hub-changed", clearFile); };
+  }, [enabled, plan, reload, scope.assignment_sha256, agreement.id]);
   const v = plan.observation, receipt = plan.receipt;
   const outcome = currentObservation(plan, agreement, Math.max(now, Date.now())), m = outcome?.measurement;
   const expiration = outcomeTime(m?.expires_at);
@@ -1416,10 +1429,59 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
   const history = observationHistory(v);
   const shared = history.state === "confirmed" || history.state === "empty";
   const canImport = shared || history.state === "awaiting_window";
+  const loadFile = async (file: File) => {
+    if (!enabled || reload || flight.current || !canImport) return;
+    const id = ++fileTurn.current, from = location.hash, token = authToken(), hub = base();
+    const current = () => mounted.current && fileTurn.current === id && !flight.current &&
+      location.hash === from && authToken() === token && base() === hub;
+    fileDraft.current = false;
+    setRaw(""); setFileNotice("");
+    if (!file.size || file.size > 4096) {
+      setReadingFile(false); setFileNotice("Choose a signed JSON report of up to 4 KiB.");
+      return;
+    }
+    setReadingFile(true);
+    try {
+      const text = await file.text();
+      if (!current()) return;
+      if (!readSignedWindow(text, v, agreement, Date.now())) {
+        setFileNotice("This file does not match the current report format, boundary, generation or timing.");
+        return;
+      }
+      fileDraft.current = true;
+      setRaw(text); setFileNotice("Report loaded for review. Import it to check its signature.");
+    } catch {
+      if (current()) setFileNotice("The selected file could not be read.");
+    } finally { if (current()) setReadingFile(false); }
+  };
+  const downloadRequest = () => {
+    const observer = agreement.observer;
+    if (!enabled || reload || flight.current || !shared || !observer) return;
+    const at = Date.now(), repair = incident?.repair ?? outcome.replacement?.repair;
+    const earliest = Math.max(at, outcomeTime(v.deployed_at), outcomeTime(m?.ended_at) || 0, outcomeTime(repair?.reported_at) || 0);
+    const latest = expiration - agreement.window_seconds * 1000 - 1;
+    const request = {
+      schema: "loki.outcome-window-request/1", scope: "rehearsal", scope_kind: plan.scope_kind ?? "workspace",
+      program: receipt.program, move: receipt.move_id, target: receipt.target, environment: receipt.environment,
+      assignment_sha256: receipt.assignment_sha256, protected_sha256: receipt.protected_sha256,
+      expectation_sha256: v.expectation_sha256, observer_sha256: v.observer_sha256,
+      boundary_sha256: v.boundary_sha256, installation_sha256: v.installation_sha256,
+      metric: agreement.metric, window_seconds: agreement.window_seconds, min_samples: observer.min_samples,
+      max_age_s: observer.max_age_s, next_generation: v.next_generation,
+      requested_at: new Date(at).toISOString(), deployed_at: v.deployed_at, earliest_start_at: new Date(earliest).toISOString(),
+      ...(m ? { previous_window_ended_at: m.ended_at, previous_window_expires_at: m.expires_at } : {}),
+      ...(repair ? { repair_reported_at: repair.reported_at } : {}),
+      ...(latest >= earliest ? { suggested_latest_start_before_previous_expiry_at: new Date(latest).toISOString() } : {}),
+    };
+    try {
+      saveBlob(new Blob([JSON.stringify(request, null, 2) + "\n"], { type: "application/json" }), "loki-observer-request.json");
+      setFileNotice("Observer request prepared for download. Share it with the configured observer.");
+    } catch { setFileNotice("The observer request could not be downloaded in this browser."); }
+  };
   const submit = async (action: "repair" | "import" | "reconcile") => {
     const repair = action === "repair";
     const reconcile = action === "reconcile" && history.state === "pending" ? history : undefined;
-    if (!enabled || reload || flight.current || (action === "reconcile" ? !reconcile :
+    if (!enabled || reload || flight.current || readingFile || (action === "reconcile" ? !reconcile :
         (repair ? !shared || !miss || !validReference : !canImport || !incoming))) return;
     const from = location.hash, epoch = turn.current, token = authToken(), hub = base();
     const active = () => turn.current === epoch && location.hash === from && token === authToken() && hub === base();
@@ -1508,22 +1570,31 @@ function RehearsalEvidence({ scope, plan, agreement, enabled, put }: {
       : history.state === "unavailable" ? <Note tone="warn">Request history is unavailable. Refresh evidence before continuing.</Note>
       : history.state === "pending" ? <>
         <Note tone="warn">The {history.kind === "repair" ? "repair reference" : "signed window"} is saved locally but missing from the original request. Link this record without repeating the work or importing another report.</Note>
-        <Button busy={busy} disabled={!enabled || reload} onClick={() => void submit("reconcile")}>Update request history</Button>
+        <Button busy={busy} disabled={!enabled || reload || readingFile} onClick={() => void submit("reconcile")}>Update request history</Button>
       </> : history.state === "confirmed" ? <p className="lk-f2">Latest evidence recorded on the original request.</p> : null}
     {shared && miss ? <>
       {source ? <p>This incident began on the previous local move <code className="lk-long">{source.move}</code>.</p> : null}
       <p>Resolve the failure in the original environment. Recording a repair reference keeps the incident open until a fresh signed window confirms recovery.</p>
       <TextField label="Repair reference" value={reference} maxLength={128} onChange={e => setReference(e.target.value)}
         help="Use the identifier from your incident or change record." />
-      <Button busy={busy} disabled={!enabled || reload || !validReference} onClick={() => void submit("repair")}>Record repair reference</Button>
+      <Button busy={busy} disabled={!enabled || reload || readingFile || !validReference} onClick={() => void submit("repair")}>Record repair reference</Button>
     </> : null}
     {canImport ? <>
       {shared && miss ? <p>Further missed windows can still be recorded. A successful recovery window must start after the repair is recorded.</p> : null}
-      <TextArea label="Signed observation JSON" help="Paste a complete report from the configured observer. The Hub checks its signature and timing."
-        value={raw} maxLength={4096} rows={4} onChange={e => setRaw(e.target.value)} />
+      {shared ? <p><Button small disabled={!enabled || reload || busy} onClick={downloadRequest}>Download observer request</Button></p> : null}
+      {shared ? <p className="lk-f2">Share the request with the configured observer. Its timing is guidance. A recovery window must follow any required repair and confirmed effect.</p> : null}
+      <label className="lk-field">Choose signed observation file
+        <input className="lk-long" type="file" accept=".json,application/json" disabled={!enabled || reload || busy}
+          onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) void loadFile(file); }} />
+      </label>
+      <TextArea label="Signed observation JSON" help="Choose a JSON file up to 4 KiB or paste the report. The Hub checks its signature and timing on import."
+        value={raw} maxLength={4096} rows={4} onChange={e => {
+          fileTurn.current++; fileDraft.current = false; setReadingFile(false); setFileNotice(""); setRaw(e.target.value);
+        }} />
+      {readingFile || fileNotice ? <p role="status">{readingFile ? "Reading the signed report file." : fileNotice}</p> : null}
       {raw && !incoming ? <p role="status">Check the report format, boundary, generation, sample count and window times. A successful recovery window must follow the recorded repair.</p> : null}
       {incoming ? <p>Reported value {incoming.value} across {incoming.samples} samples. Signature check pending.</p> : null}
-      <Button busy={busy} disabled={!enabled || reload || !incoming} onClick={() => void submit("import")}>Import signed report</Button>
+      <Button busy={busy} disabled={!enabled || reload || readingFile || !incoming} onClick={() => void submit("import")}>Import signed report</Button>
     </> : null}
     {message ? <p role="status">{message}</p> : null}
   </section>;
