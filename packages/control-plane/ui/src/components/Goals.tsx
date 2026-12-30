@@ -1711,7 +1711,8 @@ function AssignmentWork({ work, checkout, owner, onOpen }: { work: GoalAssignmen
   const route = useRoute(), focused = useRef<string | null>(null);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   useEffect(() => {
-    if (!owner || route.query?.focus !== "assigned-work" || route.query.repo !== checkout ||
+    if (!owner || route.query?.focus !== "assigned-work" ||
+        (route.query.repo !== checkout && !(route.query["finished-item"] === work.item_id && route.query.repo === work.repo)) ||
         route.query.assignment !== work.assignment_sha256) return;
     const address = location.hash;
     if (focused.current === address) return;
@@ -1720,7 +1721,8 @@ function AssignmentWork({ work, checkout, owner, onOpen }: { work: GoalAssignmen
     focused.current = address;
     heading.focus({ preventScroll: true });
     heading.scrollIntoView({ block: "start", inline: "nearest" });
-  }, [owner, route.query?.focus, route.query?.repo, route.query?.assignment, checkout, work.assignment_sha256]);
+  }, [owner, route.query?.focus, route.query?.repo, route.query?.assignment, route.query?.["finished-item"],
+    checkout, work.item_id, work.repo, work.assignment_sha256]);
   const canReadRun = ["leased", "waiting", "held", "paused", "done", "failed", "cancelled"].includes(work.state);
   const follow = async (): Promise<void> => {
     if (!canReadRun || !work.change_id || !onOpen || sending.current) return;
@@ -2397,6 +2399,7 @@ export function GoalAssignmentInboxView({ owner, data, loading, error, now, back
     error = true;
   }
   const raw = data?.enabled === true && Array.isArray(data.offers) ? data.offers : [];
+  const completed = data?.completed_assignment;
   const recovery = recoveryRows(data);
   const offers = raw.filter(o => validOffer(o) && !recoveryBlocks(recovery, o));
   const recoverable = recovery.filter(o => validRecovery(o, now) &&
@@ -2414,7 +2417,18 @@ export function GoalAssignmentInboxView({ owner, data, loading, error, now, back
         {data?.enabled === true ? <p className="lk-f2">Accepting prepares a plan on the Hub computer. Building requires your approval of that plan and its outcome agreement.</p>
           : <Note>New worker assignments are unavailable.</Note>}
         <Button small onClick={onRefresh} busy={busy}>Refresh assignments</Button>
-        {data?.enabled === true && offers.length === 0 && recovery.length === 0 && !data.recovery_unavailable && !data.recovery_more && !data.recent_decisions?.length && !data.recent_unavailable && !data.recent_more
+        {completed ? <Sect title="Worker finish recorded" id="goal-completed-assignment">
+          <p>The Hub matched the worker’s retained result to this assignment. Review verification, delivery and any customer outcome separately.</p>
+          <FactList items={[
+            ["Repository", <code className="lk-long">{completed.repo}</code>],
+            ["Queue item", <code className="lk-long">{completed.item_id}</code>],
+            ["Finished at", <time dateTime={completed.finished_at}>{new Date(completed.finished_at).toLocaleString()}</time>],
+          ]} />
+          <Button kind="main" href={withQuery(href.goal(completed.program_id), { repo: completed.repo,
+            assignment: completed.assignment_sha256, "finished-item": completed.item_id,
+            "finished-result": completed.result_sha256, focus: "assigned-work" })}>Review original worker result</Button>
+        </Sect> : null}
+        {(lookup || data?.enabled === true) && !completed && offers.length === 0 && recovery.length === 0 && !data?.recovery_unavailable && !data?.recovery_more && !data?.recent_decisions?.length && !data?.recent_unavailable && !data?.recent_more
           ? <Empty title={lookup ? "This assignment is unavailable for review" : "No current worker assignments"} /> : null}
         {data?.recovery_unavailable ? <Note>Some recovery evidence is unavailable. Refresh assignments to try reading it again.</Note> : null}
         {raw.some(o => o?.receiver !== undefined && !validOffer(o)) ? <Note>A paired assignment could not confirm its read-only receiver. Refresh assignments before acting.</Note> : null}
@@ -2715,12 +2729,18 @@ function GoalPage({ tick, id, back, assignmentOwner, onAssignmentOpen, viewer }:
   const selectors = new URLSearchParams((globalThis.location?.hash ?? "").split("?").slice(1).join("?"));
   const repoSelectors = selectors.getAll("repo");
   const pins = selectors.getAll("assignment");
+  const finishedItems = selectors.getAll("finished-item"), finishedResults = selectors.getAll("finished-result");
+  const finishedItem = route.query?.["finished-item"], finishedResult = route.query?.["finished-result"];
+  const finishPinned = finishedItems.length > 0 || finishedResults.length > 0;
+  const invalidFinish = finishPinned && (finishedItems.length !== 1 || finishedResults.length !== 1 ||
+    !isGoalItem(finishedItem) || !writerDigest(finishedResult) || !writerDigest(assignmentPin) || !repo ||
+    finishedItem !== finishedItems[0] || finishedResult !== finishedResults[0]);
   const invalidRepo = repoSelectors.length > 1 || (repoSelectors.length === 1 && !repo) || pins.length > 1 ||
-    (pins.length === 1 && (!writerDigest(assignmentPin) || assignmentPin !== pins[0] || !repo));
+    (pins.length === 1 && (!writerDigest(assignmentPin) || assignmentPin !== pins[0] || !repo)) || invalidFinish;
   const raw = ((sameViewer ? reads[LIST] : null) ?? NEVER) as Read<GoalsAnswer>, all = raw.data ? { ...raw, data: { ...raw.data, programs: raw.data.programs.map(withAnswers) } } : raw, goals = all.data?.programs ?? [];
   const row = pick(goals, id, repo), shown = pathOf(id, repo) +
     (repo && writerDigest(assignmentPin) ? "&assignment=" + assignmentPin : "");
-  const mark = JSON.stringify([viewer, shown, assignmentPin, assignmentOwner === true]);
+  const mark = JSON.stringify([viewer, shown, assignmentPin, assignmentOwner === true, finishedItem, finishedResult]);
   const got = ((sameViewer ? reads[shown] : null) ?? null) as Read<Goal> | null, one = got?.data ? {
     ...got, loading: got.loading || opened !== mark, data: withAnswers(got.data),
   } : got, coming = sameViewer && due && (!arrived(due, raw) || (one?.data && isDue(due, one.data) && isStopped(one.data))) ? due : null; // both reads have to say so, or the open goal would look stopped again for a moment
@@ -2782,9 +2802,12 @@ function GoalPage({ tick, id, back, assignmentOwner, onAssignmentOpen, viewer }:
       (work.workspace_sha256 === undefined || work.workspace_sha256 === requestAssignment.workspace_sha256) &&
       work.receiver_sha256 === requestAssignment.receiver_sha256
     : !one?.data?.hub_request && !!pastDecision(work, id, one?.data?.goal_sha256));
-  if (assignmentPin !== undefined && !pinned) return <div className="lk-pad" data-testid="goal-page">
+  const finishMatches = !finishPinned || (!one?.loading && !!work && work.item_id === finishedItem && work.repo === repo &&
+    assignmentTerminalOf(work, assignmentProgressOf(work), assignmentOwner)?.output_sha256 === finishedResult);
+  if (assignmentPin !== undefined && (!pinned || !finishMatches)) return <div className="lk-pad" data-testid="goal-page">
     {(!one || one.loading || opened !== mark) && writerDigest(assignmentPin) ? <Loading what="Confirming the original assigned goal" rows={3} />
-      : <ErrorNote what="The Hub could not confirm the original assigned goal." action={<Button href={href.goalAssignments()}>Open goal assignments</Button>} />}
+      : <ErrorNote what={finishPinned ? "The Hub could not confirm the original worker result." : "The Hub could not confirm the original assigned goal."}
+        action={<Button href={isGoalItem(finishedItem) ? withQuery(href.goalAssignments(), { item: finishedItem }) : href.goalAssignments()}>Open goal assignments</Button>} />}
   </div>;
   return <GoalsView list={all} id={id} one={one} prs={prs} repo={pinned ? one?.data?.repo : repo} back={back} returnToken={route.query?.back} verified={opened === mark} assignmentOwner={assignmentOwner} onAssignmentOpen={onAssignmentOpen} going={!!coming && coming.repo !== null && isDue(coming, one?.data ?? row ?? { goal: "", repo: "" })} onStopped={onStopped} onContinued={onContinued} onAnswered={onAnswered} onPlanSent={onPlanSent} onActed={acted} />;
 }

@@ -848,6 +848,20 @@ await leg("G8assign owner inbox shows exact offers and holds stale or ambiguous 
     { ...exact, offers: [offer] }, { ...exact, recovery: [heldOutput, heldOutput] }]) {
     hasNot(selected(data), "Review retained evidence"); has(selected(data), "could not confirm");
   }
+  const completed = { item_id: exact.lookup_item, repo: heldOutput.repo, program_id: heldOutput.program_id,
+    assignment_sha256: heldOutput.assignment_sha256, result_sha256: heldOutput.settlement.result_sha256, finished_at: heldOutput.updated_at };
+  const completedInbox = { ...exact, enabled: false, recovery: [], completed_assignment: completed };
+  const finished = selected(completedInbox);
+  has(finished, "Worker finish recorded"); has(finished, "Review original worker result");
+  hasNot(finished, "unavailable for review"); hasNot(finished, "Review retained evidence");
+  for (const response of [{ ...completedInbox, recovery: [heldOutput] },
+    { ...completedInbox, completed_assignment: { ...completed, item_id: "q-wrong" } },
+    { ...completedInbox, completed_assignment: { ...completed, repo: "attacker.test/acme/api" } },
+    { ...completedInbox, completed_assignment: { ...completed, result_sha256: "0".repeat(64) } },
+    { ...completedInbox, completed_assignment: { ...completed, finished_at: "unknown" } }]) {
+    has(selected(response), "could not confirm"); hasNot(selected(response), "Review original worker result");
+  }
+  hasNot(inbox([], { owner: false, data: completedInbox, lookup: exact.lookup_item }), completed.result_sha256);
   const offered = inbox([], reviewProps);
   has(offered, "Review retained evidence");
   has(offered, "checks signed local evidence when you submit");
@@ -1148,6 +1162,7 @@ try {
     let writerRole: "owner" | "operator" | undefined, rehearsalRead: ((query: URLSearchParams) => unknown) | undefined;
     let assignedWorkRead: ((path: string) => unknown) | undefined;
     let approvalPlan: O | undefined, recoveryRead: O | undefined, requestedRead: ((query: URLSearchParams) => Response) | undefined;
+    let completedRead: ((item: string) => Response) | undefined;
     const assignedItem = "q-f367c193-962e-4747-9302-e51a56c23449";
     const assignedOperator = "checkout-operator";
     const fixtureWriters = [
@@ -1183,7 +1198,8 @@ try {
         ? { kind: "owner", actor: "owner", user: "owner", org: null, role: "owner", token_id: null, scopes: [], held_to: null }
         : { kind: "user", actor: "user:ada@acme", user: "ada", org: "acme", role: "operator", token_id: "writer-operator", scopes: ["runs:read"], held_to: ["acme/payments", "acme/orders"] });
       if (writerRole && p === "/v1/programs/assignments") return writerRole === "owner"
-        ? json({ enabled: true, offers: [], recovery: [recoveryRead ?? writerFixture.recovery] }) : json({ error: "owner only" }, 403);
+        ? (completedRead && u.searchParams.has("item") ? completedRead(u.searchParams.get("item")!) :
+          json({ enabled: true, offers: [], recovery: [recoveryRead ?? writerFixture.recovery] })) : json({ error: "owner only" }, 403);
       if (rehearsalRead && p === "/v1/programs/" + writerFixture.scope.program + "/plan-delivery")
         return writerRole === "owner" ? json(rehearsalRead(u.searchParams)) : json({ error: "owner only" }, 403);
       if (approvalPlan && p === "/v1/programs/" + writerFixture.scope.program + "/plan")
@@ -1730,6 +1746,37 @@ try {
         eq(await card.getByText("The queue marked the item done.", { exact: false }).count(), 0, "denial removes the old queue facts");
         eq([reads, posts.length], [4, writes], "only four requested reads, with no settle, continue or retry write");
       } finally { recoveryRead = undefined; writerRole = undefined; await view.close(); }
+    });
+    await leg("G18finish owner exact-item search opens only the original committed worker receipt", async () => {
+      const { goal } = singleRehearsalFixture(Date.now()), work = goal.assignment_work;
+      const completed_assignment = { item_id: work.item_id, repo: work.repo, program_id: goal.program_id,
+        assignment_sha256: work.assignment_sha256, result_sha256: work.progress.result_sha256, finished_at: work.progress.updated_at };
+      const address = "goal/assignments?item=" + work.item_id;
+      const writes = posts.length;
+      writerRole = "owner"; programs = [goal];
+      completedRead = item => Response.json({ lookup_item: item, enabled: false, offers: [], recovery: [], recent_decisions: [], completed_assignment });
+      const view = await open("phone", "light", address, '[data-testid="goal-completed-assignment"]');
+      const { page } = view;
+      try {
+        await page.getByRole("heading", { name: "Worker finish recorded" }).waitFor();
+        const follow = page.getByRole("link", { name: "Review original worker result" });
+        const target = new URL((await follow.getAttribute("href"))!, url);
+        const q = new URLSearchParams(target.hash.split("?")[1]);
+        eq([q.get("repo"), q.get("assignment"), q.get("finished-item"), q.get("finished-result")],
+          [work.repo, work.assignment_sha256, work.item_id, work.progress.result_sha256], "source link carries exact finish identity");
+        await follow.press("Enter");
+        await page.getByText("Retained worker receipt", { exact: true }).waitFor();
+        eq(await page.getByRole("heading", { name: "Assigned work", exact: true }).evaluate(el => el === document.activeElement),
+          true, "keyboard navigation focuses the assigned work section");
+        q.set("finished-result", "9".repeat(64));
+        await page.goto(`${url}#goal/${goal.program_id}?${q}`);
+        await page.getByText("The Hub could not confirm the original worker result.", { exact: true }).waitFor();
+        eq(await page.getByText("Retained worker receipt", { exact: true }).count(), 0, "another result cannot reuse the displayed receipt");
+        completedRead = () => Response.json({ error: "owner only" }, { status: 403 });
+        await page.goto(`${url}#${address}`);
+        await page.getByText("The Hub could not confirm current worker assignments.", { exact: true }).waitFor();
+        eq([await follow.count(), posts.length], [0, writes], "scope loss removes the old link without any write");
+      } finally { programs = []; completedRead = undefined; writerRole = undefined; await view.close(); }
     });
     await leg("G18outputhold the owner can inspect the original paired assignment without replay or settlement", async () => {
       const { settlement, ...original } = writerFixture.recovery;

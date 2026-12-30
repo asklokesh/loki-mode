@@ -1371,11 +1371,15 @@ export type GoalRecentDecision = {
   confirmed: true; assignment_sha256: string; review_sha256: string; program_id: string; repo: string;
   result_sha256?: string;
 });
+export interface GoalCompletedAssignment {
+  item_id: string; repo: string; program_id: string; assignment_sha256: string; result_sha256: string; finished_at: string;
+}
 export interface GoalAssignmentInbox {
   lookup_item?: string;
   enabled: boolean; offers: GoalAssignmentOffer[]; recovery?: GoalAssignmentRecovery[];
   recovery_more?: boolean; recovery_unavailable?: boolean;
   recent_decisions?: GoalRecentDecision[]; recent_more?: boolean; recent_unavailable?: boolean;
+  completed_assignment?: GoalCompletedAssignment;
 }
 export function goalAssignmentInboxAvailable(data?: GoalAssignmentInbox): boolean {
   return data?.enabled === true || data?.recovery_more === true || data?.recovery_unavailable === true ||
@@ -1387,11 +1391,22 @@ export const isGoalItem = (v: unknown): v is string =>
   typeof v === "string" && /^q-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(v);
 
 export function matchesGoalLookup(inbox: GoalAssignmentInbox, item?: string): boolean {
-  if (item === undefined) return !!inbox && inbox.lookup_item === undefined;
+  if (item === undefined) return !!inbox && inbox.lookup_item === undefined && inbox.completed_assignment === undefined;
   if (!isGoalItem(item) || inbox?.lookup_item !== item || !Array.isArray(inbox.offers) ||
       !Array.isArray(inbox.recovery) || !Array.isArray(inbox.recent_decisions) ||
       inbox.recovery_more || inbox.recent_more) return false;
   const matches = [...inbox.offers, ...inbox.recovery, ...inbox.recent_decisions];
+  if (inbox.completed_assignment !== undefined) {
+    const completed = inbox.completed_assignment;
+    if (!completed || matches.length || inbox.recovery_unavailable || inbox.recent_unavailable ||
+        completed.item_id !== item || typeof completed.repo !== "string" ||
+        !/^[a-z0-9_][a-z0-9_.-]{0,99}\/[a-z0-9_][a-z0-9_.-]{0,99}$/.test(completed.repo) ||
+        typeof completed.program_id !== "string" || !/^[a-f0-9]{16}$/.test(completed.program_id) ||
+        ![completed.assignment_sha256, completed.result_sha256].every(v => typeof v === "string" && /^(?!0+$)[a-f0-9]{64}$/.test(v)) ||
+        typeof completed.finished_at !== "string") return false;
+    const at = Date.parse(completed.finished_at);
+    return Number.isFinite(at) && at <= Date.now() && new Date(at).toISOString() === completed.finished_at;
+  }
   return matches.length <= 1 && matches.every(r => r?.item_id === item);
 }
 

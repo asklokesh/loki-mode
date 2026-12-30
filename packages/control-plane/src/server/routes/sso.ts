@@ -214,18 +214,35 @@ export function mount(ctx: RouteCtx): void {
   app.delete("/v1/org/sign-in", (c) => { const org = orgAsked(c); return change(c, "sign_in.remove", org, org, () => { if (!removeProvider(db, org)) throw new TenancyError("this organisation has no sign-in set up"); }); });
   // An admin gives and takes roles; only the Hub's owner makes or removes an owner, or gives a role made for a service (worker, intake, provisioner): those
   // hold scopes no admin has, and a person given one would sign in with them.
+  const membershipRole = (org: string, user: string): string | null =>
+    db.select({ role: memberships.role }).from(memberships).where(and(eq(memberships.orgId, org), eq(memberships.userId, user))).get()?.role ?? null;
   const ownersOnly = (org: string, user: string, role: string | null): void => {
-    const a = currentActor(), now = ctx.sqlite!.query("select role from memberships where org_id = ? and user_id = ?").get(org, user) as { role: string } | null;
-    if (a && a.kind !== "owner" && (role === "owner" || now?.role === "owner")) throw new TenancyError("only the Hub's owner makes or changes an owner");
+    const a = currentActor(), now = membershipRole(org, user);
+    if (a && a.kind !== "owner" && (role === "owner" || now === "owner")) throw new TenancyError("only the Hub's owner makes or changes an owner");
     if (a && a.kind !== "owner" && role !== null && !(GIVEN_ROLES as readonly string[]).includes(role)) throw new TenancyError(`role must be one of ${GIVEN_ROLES.join(", ")}`);
     if (a && a.kind !== "owner" && !mayTakeIn(db, org, user)) throw new TenancyError(`no user ${user}`); // another organisation's person, answered as one nobody knows
     const leads = (r: string | null | undefined): boolean => r === "admin" || r === "owner";
-    if (a && a.kind !== "owner" && a.userId === user && leads(now?.role) && !leads(role) && !ctx.sqlite!.query("select 1 from memberships where org_id = ? and user_id <> ? and role in ('admin', 'owner') limit 1").get(org, user))
+    if (a && a.kind !== "owner" && a.userId === user && leads(now) && !leads(role) && !ctx.sqlite!.query("select 1 from memberships where org_id = ? and user_id <> ? and role in ('admin', 'owner') limit 1").get(org, user))
       throw new TenancyError(`You are the last admin of ${org}, so nobody in it could give roles after this. Make somebody else an admin first, or ask the person who runs this Hub to do it.`);
   };
   app.put("/v1/org/members/:user", async (c) => {
     const b = await json(c), org = orgAsked(c), user = c.req.param("user"), role = typeof b?.role === "string" ? b.role : "";
-    return change(c, "member.set", org, user, () => { ownersOnly(org, user, role); giveRole(db, { orgId: org, userId: user, role, add: b?.add === true }); return { user, role }; });
+    try {
+      db.$client.transaction(() => {
+        ownersOnly(org, user, role);
+        const previous_role = membershipRole(org, user);
+        giveRole(db, { orgId: org, userId: user, role, add: b?.add === true });
+        const current_role = membershipRole(org, user);
+        if (current_role !== role) throw new Error("The updated membership could not be confirmed.");
+        recordAction(db.$client, { kind: "member.set", target: user, result: "ok", org,
+          detail: JSON.stringify({ previous_role, current_role }) });
+      }).immediate();
+      return c.json({ ok: true, org, user, role });
+    } catch (e) {
+      if (!(e instanceof TenancyError)) throw e;
+      audit(db, { kind: "member.set", target: user, result: "refused", detail: e.message, org });
+      return c.json({ error: e.message, code: "refused" }, 400);
+    }
   });
   app.delete("/v1/org/members/:user", (c) => {
     const org = orgAsked(c), user = c.req.param("user");

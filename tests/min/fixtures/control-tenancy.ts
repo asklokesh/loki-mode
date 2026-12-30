@@ -179,9 +179,12 @@ const matrixRecord = async (db: App["db"], create: boolean, observedAccess?: str
   const individual = matrixPerson(99, true).userId, individualOrg = orgs[99 % orgs.length]!.id;
   const individuallyRevoked = token(individualOrg, individual, individual);
   const transitionOrg = orgs[2]!.id, transitionUser = matrixPerson(26, true).userId;
-  const transitions = sql.query(`select id, ts, actor from actions where org_id=? and target=? and kind='member.set'
+  const transitions = sql.query(`select id, ts, actor, detail from actions where org_id=? and target=? and kind='member.set'
     and result='ok' order by id`).values(transitionOrg, transitionUser);
   const transitionActor = `user:${matrixPerson(2, true).userId}@${transitionOrg}`;
+  same(transitions.map(row => typeof row[3] === "string" ? JSON.parse(row[3]) : null),
+    [{ previous_role: "operator", current_role: "viewer" }, { previous_role: "viewer", current_role: "operator" }],
+    "the original membership audit retains both actual role transitions");
   if (!individuallyRevoked?.revoked_at || individuallyRevoked.created_at > individuallyRevoked.revoked_at ||
       transitions.length !== 2 || !transitions.every(row => row[2] === transitionActor) ||
       token(transitionOrg, transitionUser, transitionUser)?.revoked_at !== null)

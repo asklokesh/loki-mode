@@ -2610,9 +2610,11 @@ def retained_portfolio(db):
     transition_org, transition_user = groups[2][0], people[26]
     db.executemany("insert into api_tokens values (?,?,?,?,?)", [
         (individual_org,individual,individual,boot,revoked), (transition_org,transition_user,transition_user,boot,None)])
-    transitions = [(i, audit_time, f"user:{people[2]}@{transition_org}") for i in (13,14)]
-    for i, ts, actor in transitions:
-        db.execute("insert into actions values (?,?,?,?,'ok',null,'member.set',?)", (i,actor,transition_org,transition_user,ts))
+    transitions = [(i, audit_time, f"user:{people[2]}@{transition_org}",
+                    assessor.encoded(dict(previous_role=previous, current_role=current)).decode())
+                   for i, previous, current in [(13,"operator","viewer"), (14,"viewer","operator")]]
+    for i, ts, actor, detail in transitions:
+        db.execute("insert into actions values (?,?,?,?,'ok',?,'member.set',?)", (i,actor,transition_org,transition_user,detail,ts))
     lists = []
     for i, (user, role) in enumerate(zip(people, roles)):
         org_id, repos = groups[i % 24]
@@ -2693,6 +2695,7 @@ def retained_portfolio(db):
         portfolio=dict(organisation_mapping_sha256=hashed(groups), readiness=dict(repos=300, ready=0, not_yet=0, not_read=300)),
         readiness_scope=dict(observed_rows=0), access_controls=dict(same_person_foreign_refused=12, role_review=[400,200,403,200,200,400]))
     retained = assessor.portfolio_proof(db, intake, tenant, inventory)
+    assert retained["role_transitions_retained"] == 2 and retained["role_http_evidence"] == "fixture_reported"
     static = dict(**scope, repository_id=101, installation_id=31, revision=inspection["revision"], probe_sha256=assessor.sha(probe_raw))
     paired = [
         dict(**scope, repository_id=101, installation_id=31, role="writer"),
@@ -2801,6 +2804,11 @@ def retained_portfolio(db):
         ("delete from actions where id=1", "retained secondary revocation or live primary token changed"),
         ("update api_tokens set revoked_at=null where org_id='enterprise-13' and name like '%-secondary'", "retained secondary revocation or live primary token changed"),
         ("delete from actions where id=13", "retained direct revocation or role transition changed"),
+        ("update actions set detail=null where id=13", "retained membership transitions do not prove downgrade and restoration"),
+        ("""update actions set detail='{"previous_role":"operator","current_role":"operator"}' where id=13""",
+         "retained membership transitions do not prove downgrade and restoration"),
+        ("update actions set detail=(select detail from actions where id=13) where id=14",
+         "retained membership transitions do not prove downgrade and restoration"),
         ("delete from runs where origin_repo='enterprise-24/repo-012'", "linked installation lost an original repository run"),
         ("insert into memberships values ('enterprise-01','enterprise-revoked-operator','operator')", "retained role, revocation or project scope differs"),
         ("update member_scopes set subject='enterprise-01/repo-002'", "retained role, revocation or project scope differs"),

@@ -1867,14 +1867,14 @@ fi
       eq(snapshot(), original, "status must not change any durable state");
     }
     pauseAfter = "";
+    const inbox = "/v1/programs/assignments";
+    const exactInbox = async () => {
+      const r = await call(hub, "GET", inbox + "?item=" + item, { tok: "own" });
+      eq([r.status, r.body.lookup_item, r.body.offers, r.body.recovery_more, r.body.recent_more],
+        [200, item, [], false, false], "exact owner inbox contains no competing offers or unrelated pages");
+      return r.body;
+    };
     if (ownerSettlement) {
-      const inbox = "/v1/programs/assignments";
-      const exactInbox = async () => {
-        const r = await call(hub, "GET", inbox + "?item=" + item, { tok: "own" });
-        eq([r.status, r.body.lookup_item, r.body.offers, r.body.recovery_more, r.body.recent_more],
-          [200, item, [], false, false], "exact owner inbox contains no competing offers or unrelated pages");
-        return r.body;
-      };
       const recovery = async () => {
         const response = await call(hub, "GET", inbox, { tok: "own" });
         eq(response.status, 200, "owner recovery inbox");
@@ -1892,7 +1892,9 @@ fi
           program_id: key.slice(0, 16), repo, finished_at, ...(result ? { result_sha256: result } : {}) };
         const unavailable = { item_id: item, kind, finished_at, confirmed: false };
         eq(await recent(), verified, "lost tab recovers the exact decision without a cached receipt or another write");
-        eq((await exactInbox()).recent_decisions, [verified], "an exact lookup can reopen the same owner decision after restart");
+        const exact = await exactInbox();
+        eq([exact.recent_decisions, exact.completed_assignment], [[verified], undefined],
+          "an exact lookup reopens the owner decision without claiming worker completion");
         for (const tok of [person, admin, worker]) {
           const foreign = await call(hub, "GET", inbox, { tok });
           ok(foreign.status >= 400 && !foreign.body.recent_decisions, "no decision history for a tenant user or worker");
@@ -2023,46 +2025,59 @@ fi
         } });
         // The CLI and Hub have already restarted. The seal on disk cannot
         // substitute for a live worker's missing authorization of the output.
-        const beforeLoss = snapshot(), undoMissing = queueProbe(db);
-        try {
-          db.query("delete from actions where org_id=? and target=? and kind='goal.output'").run(org, item);
-          db.query("update queue_items set lease_expires_at=? where id=?").run(new Date().toISOString(), item);
-          const missing = async () => {
-            const prior = snapshot(), view = await exactInbox();
-            const rows = view.recovery as Record<string, unknown>[], row = rows[0];
-            eq([rows.length, row?.item_id, row?.phase, row?.assignment_sha256, row?.program_id, row?.output_hold],
-              [1, item, "reconcile", output.assignment_sha256, key.slice(0, 16), {
-                reason: "missing_authorized_output", disposition: "reconcile_without_replay", worker: "first",
-                lease_epoch: 1, plan_revision: output.plan_revision, resume_watch: output.watch_id, receiver: receiverView,
-              }], "the original owner can locate the exact uncertain drive and unchanged receiver");
-            ok(row && !("settlement" in row) && !("planning_close" in row), "no decision is offered for an unknown effect");
-            eq((await exactInbox()).recovery, rows, "repeat owner lookup preserves the unresolved output");
-            for (const action of ["settle", "close-planning"]) {
-              const refused = await call(hub, "POST", route + "/" + action, {
-                tok: "own", body: { item_id: item, review_sha256: digest(bytes) },
-              });
-              ok([403, 409].includes(refused.status), "the output digest alone cannot authorize " + action);
+        const beforeLoss = snapshot();
+        const missingAfterExpiry = async (first: "poll" | "cancel") => {
+          const undoMissing = queueProbe(db);
+          try {
+            db.query("delete from actions where org_id=? and target=? and kind='goal.output'").run(org, item);
+            db.query("update queue_items set lease_expires_at=? where id=?").run(new Date().toISOString(), item);
+            const missing = async () => {
+              const prior = snapshot(), view = await exactInbox();
+              const rows = view.recovery as Record<string, unknown>[], row = rows[0];
+              eq([rows.length, row?.item_id, row?.phase, row?.assignment_sha256, row?.program_id, row?.output_hold],
+                [1, item, "reconcile", output.assignment_sha256, key.slice(0, 16), {
+                  reason: "missing_authorized_output", disposition: "reconcile_without_replay", worker: "first",
+                  lease_epoch: 1, plan_revision: output.plan_revision, resume_watch: output.watch_id, receiver: receiverView,
+                }], "the original owner can locate the exact uncertain drive and unchanged receiver");
+              ok(row && !("settlement" in row) && !("planning_close" in row), "no decision is offered for an unknown effect");
+              eq((await exactInbox()).recovery, rows, "repeat owner lookup preserves the unresolved output");
+              for (const action of ["settle", "close-planning"]) {
+                const refused = await call(hub, "POST", route + "/" + action, {
+                  tok: "own", body: { item_id: item, review_sha256: digest(bytes) },
+                });
+                ok([403, 409].includes(refused.status), "the output digest alone cannot authorize " + action);
+              }
+              eq([snapshot(), effects(), dispatches, finishCalls], [prior, originalEffects.slice(0, 2), 1, 0],
+                "lookup and refused decisions neither redispatch nor synthesize a result or terminal receipt");
+            };
+            await missing();
+            if (first === "cancel") {
+              const stop = { by: "reviewer", from: "cli" };
+              const cancelled = await call(hub, "POST", path + "/cancel", { tok: "own", body: stop });
+              eq([cancelled.status, cancelled.body.held], [200, true], "a stop request can be first to observe expiry");
+              eq(db.query("select org_id,actor,result,detail from actions where target=? and kind='queue.cancel_requested'").all(item),
+                [{ org_id: org, actor: "owner", result: "held", detail: JSON.stringify({ stop }) }],
+                "preserve the attributed request without reporting a successful cancellation");
             }
-            eq([snapshot(), effects(), dispatches, finishCalls], [prior, originalEffects.slice(0, 2), 1, 0],
-              "lookup and refused decisions neither redispatch nor synthesize a result or terminal receipt");
-          };
-          await missing();
-          const swept = await triggerSweep();
-          eq([swept.status, swept.body.item, (snapshot().row as Record<string, unknown>).held_cause],
-            [200, null, "unknown_act"], "expiry holds the original drive without handing it to another worker");
-          eq(db.query("select org_id,actor,result,detail from actions where target=? and kind='queue.hold'").all(item),
-            [{ org_id: org, actor: "service:loki-hub", result: "held", detail: JSON.stringify({
-              cause: "unknown_act", reason: ten.GOAL_REVIEW, transition: "expire",
-              output_hold: { reason: "missing_authorized_output", disposition: "reconcile_without_replay" },
-            }) }], "the original tenant retains exactly one explicit missing-output fence");
-          await missing();
-          db.query("insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,'goal.output',?,'recorded',?)")
-            .run(new Date().toISOString(), org, "service:first@" + org, item, bytes);
-          const [late] = (await exactInbox()).recovery as Record<string, unknown>[];
-          eq([late?.output_hold, late?.settlement, late?.planning_close, dispatches, finishCalls],
-            [undefined, undefined, undefined, 1, 0], "even the original bytes arriving after expiry cannot authorize settlement");
-        } finally { undoMissing(); }
-        eq(snapshot(), beforeLoss, "the isolated loss probe restored the original lease and output");
+            const swept = await triggerSweep();
+            eq([swept.status, swept.body.item, (snapshot().row as Record<string, unknown>).held_cause],
+              [200, null, "unknown_act"], "expiry holds the original drive without handing it to another worker");
+            eq(db.query("select org_id,actor,result,detail from actions where target=? and kind='queue.hold'").all(item),
+              [{ org_id: org, actor: "service:loki-hub", result: "held", detail: JSON.stringify({
+                cause: "unknown_act", reason: ten.GOAL_REVIEW, transition: "expire",
+                output_hold: { reason: "missing_authorized_output", disposition: "reconcile_without_replay" },
+              }) }], "the original tenant retains exactly one explicit missing-output fence");
+            await missing();
+            db.query("insert into actions(ts,org_id,actor,kind,target,result,detail) values (?,?,?,'goal.output',?,'recorded',?)")
+              .run(new Date().toISOString(), org, "service:first@" + org, item, bytes);
+            const [late] = (await exactInbox()).recovery as Record<string, unknown>[];
+            eq([late?.output_hold, late?.settlement, late?.planning_close, dispatches, finishCalls],
+              [undefined, undefined, undefined, 1, 0], "even the original bytes arriving after expiry cannot authorize settlement");
+          } finally { undoMissing(); }
+          eq(snapshot(), beforeLoss, "the isolated loss probe restored the original lease and output");
+        };
+        await missingAfterExpiry("poll");
+        await missingAfterExpiry("cancel");
         const undo_receiver_late_output = queueProbe(db);
         try {
           db.query("update queue_items set lease_expires_at=leased_at where id=?").run(item);
@@ -3115,7 +3130,7 @@ fi
     if (!receiverCase) eq(accountInterruptions, 1, "worker recovery used retained output despite losing the engine response");
     eq(calls.slice(-2), [path + "/complete", status], "the lost finish reply leads to a single readback");
     eq(snapshot(), terminal, "initial reconciliation did not write");
-    const row = terminal?.row as { state: string; result: string; attempts: number; lease_epoch: number };
+    const row = terminal?.row as { state: string; result: string; attempts: number; lease_epoch: number; finished_at: string };
     eq([row.state, row.attempts, row.lease_epoch], ["done", 0, 1], "the original terminal lease is retained");
     const actionCounts = db.query(`select kind, count(*) as count from actions
       where (target=? and kind in ('queue.complete','goal.output','goal.start','goal.resume'))
@@ -3130,6 +3145,33 @@ fi
     eq(await run(), 0, "a new Hub and CLI reopen the same committed output");
     eq(calls.splice(0), [status], "committed restart never acquires another lease");
     eq(snapshot(), terminal, "no restart writes");
+    const workerFinish = { item_id: item, repo, program_id: key.slice(0, 16),
+      assignment_sha256: JSON.parse(row.result).assignment_sha256, result_sha256: digest(row.result), finished_at: row.finished_at };
+    const exactFinish = async () => {
+      const exact = await exactInbox();
+      eq([exact.recovery, exact.recent_decisions], [[], []], "worker output is distinct from pending or owner-settled work");
+      return exact.completed_assignment;
+    };
+    eq(await exactFinish(), workerFinish, "the original owner can locate the exact worker completion after restart");
+    eq((await call(hub, "GET", inbox, { tok: "own" })).body.completed_assignment, undefined,
+      "a general inbox read never selects a completed item");
+    for (const tok of [person, admin, worker]) {
+      const other = await call(hub, "GET", inbox + "?item=" + item, { tok });
+      ok(other.status >= 400 && !other.body.completed_assignment, "only the machine owner can reopen the worker completion");
+    }
+    for (const change of [
+      () => ten.revokeToken(hub.db, { ref: enrollment.id, orgId: org }),
+      () => db.query("update actions set actor='service:other@acme' where target=? and kind='queue.complete'").run(item),
+      () => db.query("delete from member_scopes where org_id=? and user_id='ada'").run(org),
+    ]) {
+      const restore = queueProbe(db);
+      try {
+        change();
+        eq(await exactFinish(), undefined, "a different actor or withdrawn authority cannot corroborate completion");
+      } finally { restore(); }
+    }
+    eq(await exactFinish(), workerFinish, "repeat read confirms only the same terminal evidence");
+    eq([snapshot(), dispatches, finishCalls], [terminal, 1, 1], "readback did not perform any work");
     if (receiverPin && peerPath && peer) {
       const output = JSON.parse(row.result);
       eq([output.receiver_sha256, output.workspace_sha256, output.heads_sha256, headOf(peerPath)],
@@ -3139,6 +3181,7 @@ fi
       const blocked = async (why: string) => {
         ok(await run() !== 0, why);
         eq(calls.splice(0), [status], "a disputed result never authorizes another lease or finish");
+        eq(await exactFinish(), undefined, "the exact owner link also requires the original receiver and signed bytes");
       };
       await replaceWriter("restart", () => blocked("a replacement peer cannot confirm the original worker result"));
       const composite = join(d, ".loki", "milestones", key.slice(0, 16) + ".composite", "composite.json");
@@ -3204,6 +3247,7 @@ fi
     } finally { alternate.close(); }
     await withCheckoutReplacement(d, "goal-replacement-terminal", async () => {
       eq((await readHistory()).status, 404, "a replacement checkout cannot inherit owner approval history");
+      eq(await exactFinish(), undefined, "another physical checkout cannot inherit the completed assignment");
       const changed = await call(hub, "POST", status, { tok: worker, body: operations });
       eq([changed.body.state, changed.body.output], ["reconcile", undefined], "same-path replacement cannot recover terminal output");
       eq((await call(hub, "POST", path + "/complete", { tok: worker, body: finishBody })).status, 403,
@@ -3225,6 +3269,7 @@ fi
         damage();
         const damaged = snapshot();
         eq(await run(), 1, "damaged terminal evidence requires reconciliation");
+        eq(await exactFinish(), undefined, "the exact lookup cannot corroborate a damaged assignment or output");
         eq(calls.splice(0), [status], "unconfirmed restart performs only status read");
         eq(snapshot(), damaged, "negative restart does not mutate the retained state");
       } finally { undo_goal_restart_damage(); }
@@ -3256,6 +3301,7 @@ fi
       eq(db.query("delete from actions where org_id=? and target=? and kind='queue.finish_receipt'").run(org, receipt.target).changes,
         1, "remove only the exact finish receipt in the control");
       const damaged = await ownerRead();
+      eq(await exactFinish(), undefined, "a worker completion needs its own finish receipt");
       eq([damaged.status, progressOf(damaged)?.phase, progressOf(damaged)?.terminal],
         [200, "reconcile", undefined], "the terminal row alone cannot confirm the owner's readback");
     } finally { undo_owner_restart_missing_finish(); }

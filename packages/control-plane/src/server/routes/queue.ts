@@ -37,7 +37,7 @@ import { isLoopbackHost, tenancyOn } from "../auth.ts";
 import { campaignTick } from "./campaigns.ts";
 import { actRefusal } from "./decisions.ts";
 import type { RouteCtx } from "./index.ts";
-import { canStart, goalWorkspaceCheckoutPin, goalWorkspaceIdentity, inspectRetainedGoalOutput, originOk, planningCheckpoint, retainedGoalCheckouts, retainedGoalOutputCurrent, retainedPairedOutput, retainedReceiverBytesMatch, startBrief } from "./start.ts";
+import { canStart, goalWorkspaceCheckoutPin, goalWorkspaceIdentity, inspectRetainedGoalOutput, originOk, planningCheckpoint, retainedGoalCheckouts, retainedGoalOutputCurrent, retainedPairedOutput, retainedReceiverBytesMatch, startBrief, type WorkerOutput } from "./start.ts";
 import { sameOrigin } from "./session_control.ts";
 import { checkMany, runFlags, type RunOpts } from "../spawn.ts";
 import { resolveRepo } from "../repos.ts";
@@ -468,9 +468,17 @@ export function goalRecoveryInbox(sqlite: Database, live: ReadonlySet<string>, c
       if (item !== undefined) {
         if (!checkout || live.has(item)) return empty;
         const row = sqlite.query("select * from queue_items where kind='goal' and id=?").get(item) as Row | null;
-        if (!row?.org_id || !row.repo || !localItemPin(sqlite, row) ||
-            !authorizedGoalWorker(sqlite, row.org_id, item, row)) return empty;
+        if (!row?.org_id || !row.repo) return empty;
+        const pin = localItemPin(sqlite, row);
+        if (!pin || !authorizedGoalWorker(sqlite, row.org_id, item, row)) return empty;
         if (row.state === "done" || row.state === "cancelled") {
+          if (row.state === "done") {
+            const progress = goalAssignmentProgress(sqlite, item);
+            if (progress?.phase === "committed") {
+              const completed_assignment = retainedWorkerCompletion(sqlite, checkout, row, pin, progress);
+              return completed_assignment ? { ...empty, completed_assignment } : empty;
+            }
+          }
           const kind = row.state === "done" ? "settlement" : "planning_closure";
           const receipt = retainedOwnerDecision(sqlite, item, kind, checkout);
           return receipt ? { ...empty, recent_decisions: [{ item_id: item, kind, confirmed: true, ...receipt }] } : empty;
@@ -1275,17 +1283,26 @@ function reviewGoal(sqlite: Database, id: string, now: string, transition: strin
   const error = output && (output.kind === "goal.finish_intent" || request?.local_goal?.receiver_sha256) &&
       !outputBeforeExpiry(output.ts, output.lease_expires_at)
     ? "The receiver output could not be confirmed within the original worker lease." : null;
+  const expiredCancel = !output && transition === "cancel" && stop &&
+    sqlite.query(`select 1 from queue_items where id=? and kind='goal' and state='leased'
+      and lease_expires_at <= ?`).get(id, now);
   sqlite.query(`update queue_items set state = 'queued', lease_token_sha256 = null, lease_expires_at = null,
     updated_at = ?, held_reason = ?, held_cause = 'unknown_act', held_at = ?, last_error = coalesce(last_error, ?) where id = ?`)
     .run(now, GOAL_REVIEW, now, error, id);
   const row = sqlite.query("select * from queue_items where id = ?").get(id) as Row;
   // An execution can leave files behind before the trusted output reaches the Hub.
   // Bind its absence at expiry. Later bytes cannot turn this event into permission.
-  const missing = !output && transition === "expire" && row.kind === "goal" &&
+  const missing = !output && (transition === "expire" || expiredCancel) && row.kind === "goal" &&
     (parseJson(row.request) as { local_goal?: { receiver_sha256?: string } } | null)?.local_goal?.receiver_sha256 &&
     sqlite.query(`select 1 from actions r join actions d on d.org_id=r.org_id and d.target=r.target
       and d.id>r.id and d.kind='goal.drive' and d.result='ok'
       where r.org_id=? and r.target=? and r.kind='goal.resume' and r.result='ok' limit 1`).get(row.org_id, id);
+  if (missing && expiredCancel) {
+    // The lease ended first. Preserve the caller's stop request separately
+    // from the same Hub-owned expiry fence a worker poll would have written.
+    record(sqlite, now, "cancel_requested", id, "held", { stop });
+    transition = "expire";
+  }
   const detail = { cause: "unknown_act", reason: GOAL_REVIEW, transition, ...(missing ? { output_hold: NO_RECEIVER_OUTPUT } : {}) };
   if (transition === "expire") {
     // A poll in another tenant can trigger the global sweep. The timer belongs
@@ -2997,6 +3014,31 @@ export function localCheckoutMatches(sqlite: Database, a: GoalAssignment, checko
 }
 
 type DecisionKind = "planning_closure" | "settlement";
+
+// An exact owner lookup may locate an ordinary worker finish. It is neither
+// an owner settlement nor a business observation. Never scan the inbox for it.
+function retainedWorkerCompletion(sqlite: Database, checkout: string, row: Row,
+    pin: NonNullable<ReturnType<typeof localItemPin>>, progress: NonNullable<ReturnType<typeof goalAssignmentProgress>>) {
+  const proof = progress.terminal;
+  if (currentActor()?.kind !== "owner" || process.env.LOKI_HUB_GOALS !== "1" || row.state !== "done" ||
+      !row.finished_at || !row.result || progress.phase !== "committed" || !proof || progress.updated_at !== row.finished_at ||
+      proof.output_sha256 !== sha(row.result) || progress.result_sha256 !== proof.output_sha256 ||
+      !progress.resume_watch || !progress.plan_revision || !progress.hub_plan_sha256 ||
+      sqlite.query(`select 1 from actions where org_id=? and target=? and kind in
+        ('queue.hold','queue.cancel','queue.fail','queue.release','queue.expire','queue.unhold',
+         'queue.goal_planning_closed','queue.goal_settled','queue.paired_settled') limit 1`).get(pin.org, row.id)) return;
+  const a = localAssignmentFor(sqlite, row), request = a && retainedOwnerGoal(sqlite, a.invocation)?.goal_request;
+  if (!a || !request?.assignment || request.assignment.assignment_sha256 !== proof.assignment_sha256 ||
+      a.expectation_sha256 !== proof.outcome_id || a.worker_claim_sha256 !== progress.worker_claim_sha256 ||
+      !localCheckoutMatches(sqlite, a, checkout, request.checkout_sha256)) return;
+  // The worker's committed receipt already binds the verified output. Reopen
+  // those exact checkout, approval, composite and child bytes before linking.
+  const output = parseOnce(row.result, "committed goal") as WorkerOutput;
+  const refs = { resume_watch: progress.resume_watch, plan_revision: progress.plan_revision, hub_plan_sha256: progress.hub_plan_sha256 };
+  if (JSON.stringify(output) !== row.result || !retainedGoalOutputCurrent(sqlite, checkout, a, pin.goal, request, refs, output)) return;
+  return { item_id: row.id, repo: pin.repo, program_id: a.goal_sha256.slice(0, 16),
+    assignment_sha256: proof.assignment_sha256, result_sha256: proof.output_sha256, finished_at: row.finished_at };
+}
 
 // Shared by the exact reply endpoints and the owner inbox. This reopens
 // historical decisions only. It does not authorize new work or delivery.

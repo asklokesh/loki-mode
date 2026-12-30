@@ -3377,13 +3377,17 @@ def portfolio_proof(db, link, tenant, inventory):
     individual, individual_org = person(99), orgs[99 % 24]
     created, revoked = token(individual_org, individual, individual)
     transition_org, transition_user = orgs[2], person(26)
-    transitions = db.execute("select id, ts, actor from actions where org_id=? and target=? and kind='member.set' and result='ok' order by id",
+    transitions = db.execute("select id, ts, actor, detail from actions where org_id=? and target=? and kind='member.set' and result='ok' order by id",
                              (transition_org, transition_user)).fetchall()
     expect(revoked is not None and recovery_instant(created) <= recovery_instant(revoked) and len(transitions) == 2 and
            all(type(x[0]) is int and 0 < x[0] < matrix["audit_id"] and x[2] == f"user:{person(2)}@{transition_org}" for x in transitions) and
            transitions[0][0] < transitions[1][0] and recovery_instant(transitions[0][1]) <= recovery_instant(transitions[1][1]) and
            token(transition_org, transition_user, transition_user)[1] is None,
            "retained direct revocation or role transition changed")
+    expect(all(isinstance(row[3], str) and len(row[3]) <= 2000 for row in transitions) and
+           exact([report(row[3]) for row in transitions],
+                 [dict(previous_role="operator", current_role="viewer"), dict(previous_role="viewer", current_role="operator")]),
+           "retained membership transitions do not prove downgrade and restoration")
     expected = dict(marker=matrix["marker"], company=company, org=orgs[0], project="checkout", repo=inventory[0],
                     access_matrix_sha256=access_matrix_digest(), inventory_sha256=sha("\n".join(inventory).encode()), organisation_mapping_sha256=sha(encoded(mapping)),
                     project_mapping_sha256=sha(encoded(projects)), roles_sha256=sha(encoded(initial)),
@@ -3448,6 +3452,7 @@ def portfolio_proof(db, link, tenant, inventory):
            expected_amount=100, quoted_amount=97, cancelled_may_ship=False, ready_may_ship=True)), "retained receiver contract differs")
     probe_sha256 = readiness_intake_proof(db, link, tenant, len(projects), admission[0][0])
     return dict(matrix_sha256=sha(encoded(matrix)), access_matrix_sha256=matrix["access_matrix_sha256"],
+                role_transitions_retained=2, role_http_evidence="fixture_reported",
                 users_at_intake=len(initial), active_memberships=len(active),
                 organisations=len(orgs), repositories=len(projects), teams=len(orgs) * 2,
                 **{key: link["readiness_inspection"][key] for key in
