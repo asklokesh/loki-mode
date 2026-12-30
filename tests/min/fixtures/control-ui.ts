@@ -854,6 +854,13 @@ await leg("missing: an uncoded 404 says out of date only when /health shows a di
     // since 13.6.0 these pages are tabs of Settings (Settings.tsx), not an entry of the menu
     const st = await import(join(ui, "components/Settings.tsx")), whoami = async (h: Record<string, string>) => { const r = await on.app.request("http://127.0.0.1/v1/whoami", { headers: { host: "127.0.0.1", ...h } }, peer); return r.status === 200 ? await r.json() : null; };
     (globalThis as Record<string, unknown>).location ??= { hash: "", origin: "http://127.0.0.1", hostname: "127.0.0.1", reload: () => undefined }; // the page has an address since 13.18.0
+    const elsewhere = draw(st.TeamPolicy, { selectedOrg: "beta" });
+    ok0(elsewhere.includes("home organisation") && !elsewhere.includes("<form"), "another organisation hides the home preview");
+    ok0(draw(st.TeamPolicy, {}).includes("<form"), "home organisation offers the preview");
+    const preview = draw(st.TeamPreview, { impact: { org: "acme", team: "red", repos: ["acme/api"],
+      usd: 5, days: 30, spent: 5, reached: true, aged: { runs: 1, logs: 0 } } });
+    for (const text of ["acme/api", "$5", "30 days", "cap reached", "1 finished run", "protected evidence counts unavailable"])
+      ok0(preview.includes(text), text);
     const offered = (tenancy: boolean, who: unknown): boolean => { const h = draw(st.Settings, { tab: "about", who, tenancy }); return h.includes('href="#settings/people"'); }; // Access is inside People
     const owner = await whoami({ authorization: "Bearer e12-owner" });
     eq([offered(false, owner), offered(true, owner), offered(true, { kind: "user", actor: "user:ada@acme", role: "admin", scopes: ["org:admin"] }), offered(true, await whoami({ authorization: `Bearer ${narrow.token}` }))], [false, true, true, false], "who is offered the pages");

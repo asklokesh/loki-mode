@@ -191,6 +191,31 @@ class AutonomiClient {
         }
         return out.slice(0, 50);
     }
+    /** Read the current check by permalink and exact pins. Missing evidence is unknown. */
+    async getPrDecision(repo, pr, head, base, check) {
+        const unknown = { outcome: 'unknown', merge_authorized: false };
+        let response;
+        try {
+            response = await this._request('GET', '/v1/verify-pr/proof', undefined, { repo, pr: String(pr), head, base, check, decision: '1' });
+        }
+        catch (err) {
+            if (err instanceof errors_js_1.NotFoundError)
+                return unknown;
+            throw err;
+        }
+        const d = response?.decision;
+        const staleRequest = d?.outcome === 'stale' && d.head === null && d.base === null && d.target === null &&
+            response.requested?.head === head && response.requested.base === base;
+        if (d?.version !== 1 || (!staleRequest && (d.head !== head || d.base !== base)) || d.merge_authorized !== false ||
+            (d.target !== null && d.target !== base) || typeof d.basis !== 'string' || !d.basis ||
+            typeof d.follow_up !== 'string' || !d.follow_up ||
+            typeof d.evidence_ref !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(d.evidence_ref) ||
+            !['verified', 'failed', 'unproven', 'blocked', 'stalled', 'stale'].includes(d.outcome))
+            return unknown;
+        if (d.outcome === 'verified' && (d.target !== base || d.basis !== 'independent_check'))
+            return unknown;
+        return staleRequest ? { ...d, requested: { head, base } } : d;
+    }
     /** runId: "source:run" (as listRuns returns it) or a bare run id. */
     async getRun(runId) {
         return named(await this._request('GET', `/v1/runs/${encodeURIComponent(String(runId))}`));

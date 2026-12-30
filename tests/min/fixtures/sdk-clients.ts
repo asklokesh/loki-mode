@@ -9,9 +9,36 @@ const { createApp } = await import(join(ROOT, "packages/control-plane/src/server
 const { audit } = await import(join(ROOT, "packages/control-plane/src/server/audit.ts"));
 
 const TOKEN = "sdk-test-token";
-const t = createApp({ dbPath: ":memory:", repoDir: SCRATCH, loopbackOnly: false, token: TOKEN });
 const seen: string[] = [];
-const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req: Request, s: unknown) => { const u = new URL(req.url); seen.push(`${req.method} ${u.pathname}`); return t.app.fetch(req, s); } });
+// The optional proof source is configured separately from the frozen runs API.
+const { mountVerifyPr } = await import(join(ROOT, "packages/control-plane/src/server/repos.ts"));
+const { actorStore } = await import(join(ROOT, "packages/control-plane/src/server/actor.ts"));
+const { prDecision } = await import(join(ROOT, "loki-ts/src/commands/verify_pr.ts"));
+const { Hono } = await import(join(ROOT, "packages/control-plane/node_modules/hono/dist/index.js"));
+const calls: string[] = [];
+const repo = "acme/web", head = "a".repeat(40), base = "b".repeat(40), check = "https://github.com/acme/web/runs/1";
+const requested = { head, base };
+const result = { pr: { repo, number: 7 }, head: null, base: null, verdict: "NOT PROVEN", obstacle: "revision_changed",
+  checks: [], criteria: 0, blocked: true, reasons: [], notes: [], issues: [] };
+const decision = { ...prDecision(result), requested };
+const text = JSON.stringify({ ...result, requested, decision: prDecision(result) });
+const ref = { orgId: "one", head, base, check, result: text, resultSha256: new Bun.CryptoHasher("sha256").update(text).digest("hex"),
+  bundle: "", sha256: "" };
+const t = createApp({ dbPath: ":memory:", repoDir: SCRATCH, loopbackOnly: false, token: TOKEN });
+const localHub = createApp({ dbPath: ":memory:", repoDir: SCRATCH, loopbackOnly: true, token: TOKEN,
+  prProofSource: { orgId: "one", repo, branch: "main", root: {}, current: async (pr: number) => pr === 7 ? ref : null },
+});
+const srv = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req: Request, s: unknown) => {
+  const u = new URL(req.url);
+  if (u.pathname === "/v1/verify-pr/proof") {
+    calls.push(req.method);
+    if (req.headers.get("authorization") !== "Bearer " + TOKEN) return new Response(null, { status: 403 });
+    if (u.searchParams.get("pr") === "9") return Response.json({ decision: { ...decision, outcome: "verified", version: 2 } });
+    return localHub.app.fetch(req, s);
+  }
+  seen.push(`${req.method} ${u.pathname}`);
+  return t.app.fetch(req, s);
+} });
 const url = `http://127.0.0.1:${srv.port}`;
 const out: string[] = [];
 const pass = (n: string) => out.push(`PASS ${n}`), fail = (n: string, why: string) => out.push(`FAIL ${n}: ${why}`);
@@ -24,7 +51,7 @@ audit(t.db, { kind: "session.stop", target: "sdk-test", result: "ok" });
 
 /** Runs a child with the SDK env; its stdout lines are PASS/FAIL legs. */
 async function child(argv: string[], label: string, extraEnv: Record<string, string> = {}): Promise<void> {
-  const p = Bun.spawn(argv, { cwd: SCRATCH, env: { PATH: process.env.PATH ?? "", HOME: SCRATCH, LOKI_CONTROL_URL: url, LOKI_CONTROL_TOKEN: TOKEN, ...extraEnv }, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn(argv, { cwd: SCRATCH, env: { PATH: process.env.PATH ?? "", HOME: SCRATCH, LOKI_CONTROL_URL: url, LOKI_CONTROL_TOKEN: TOKEN, DECISION: JSON.stringify(decision), ...extraEnv }, stdout: "pipe", stderr: "pipe" });
   const [o, e, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   const lines = o.split("\n").filter((l) => /^(PASS|FAIL) /.test(l));
   out.push(...lines);
@@ -97,6 +124,18 @@ def no_token():
         return None
     return "a wrong token was accepted"
 leg("py: a wrong token is AuthenticationError", no_token)
+def decision():
+    import json
+    args = ("acme/web", 7, "a" * 40, "b" * 40, "https://github.com/acme/web/runs/1")
+    if c.get_pr_decision(*args) != json.loads(os.environ["DECISION"]): return "lost pins or basis"
+    for pr in (8, 9):
+        if c.get_pr_decision(args[0], pr, *args[2:])["outcome"] != "unknown": return "unknown result accepted"
+    try:
+        m.AutonomiClient(token="wrong").get_pr_decision(*args)
+    except m.ForbiddenError:
+        return
+    return "forbidden accepted"
+leg("py: read pinned PR decision", decision)
 `;
 
 const JS = String.raw`
@@ -128,11 +167,39 @@ await leg("ts: API keys refuse and name LOKI_CONTROL_TOKEN", async () => { for (
 await leg("ts: tenants refuse", async () => { for (const f of [() => c.listTenants(), () => c.getTenant(1), () => c.createTenant("t"), () => c.deleteTenant(1)]) { const w = await refuses(f, "no tenants"); if (w) return w; } return null; });
 await leg("ts: task writes and verifyAudit refuse", async () => (await refuses(() => c.getTask(1), "no task queue")) ?? (await refuses(() => c.createTask(1, "t"), "no task queue")) ?? (await refuses(() => c.verifyAudit(), "loki verify")));
 await leg("ts: a wrong token is AuthenticationError", async () => { try { await new sdk.AutonomiClient({ token: "wrong" }).listRuns(); return "accepted"; } catch (e) { return e instanceof sdk.AuthenticationError ? null : e.message; } });
+await leg("ts: read pinned PR decision", async () => {
+  const args = ["acme/web", 7, "a".repeat(40), "b".repeat(40), "https://github.com/acme/web/runs/1"];
+  if (JSON.stringify(await c.getPrDecision(...args)) !== process.env.DECISION) return "lost pins or basis";
+  for (const pr of [8, 9]) if ((await c.getPrDecision(args[0], pr, ...args.slice(2))).outcome !== "unknown") return "unknown result accepted";
+  try { await new sdk.AutonomiClient({ token: "wrong" }).getPrDecision(...args); }
+  catch (e) { return e instanceof sdk.ForbiddenError ? null : e.message; }
+  return "forbidden accepted";
+});
 console.log(out.join("\n"));
 `;
 
 await child(["python3", "-I", "-B", "-c", PY, ROOT], "python SDK");
 await child(["node", "--input-type=module", "-e", JS, ROOT], "TypeScript SDK");
+
+const path = "/v1/verify-pr/proof?" + new URLSearchParams({ repo, pr: "7", head, base, check, decision: "1" });
+const auth = { authorization: "Bearer " + TOKEN, host: new URL(url).host };
+const denied = await localHub.app.fetch(new Request(url + path, { headers: { host: new URL(url).host } }), srv);
+if (denied.status === 401) pass("proof requires authentication"); else fail("proof requires authentication", String(denied.status));
+const off = createApp({ dbPath: ":memory:", repoDir: SCRATCH, loopbackOnly: true, token: TOKEN });
+const missing = await off.app.fetch(new Request(url + path, { headers: auth }), srv);
+if (missing.status === 404) pass("no configured trust source"); else fail("no configured trust source", String(missing.status));
+if (calls.length === 8 && calls.every(method => method === "GET")) pass("one GET per PR decision");
+else fail("one GET per PR decision", calls.join(", "));
+for (const change of [{ resultSha256: "0".repeat(64) }, { base: head }, { orgId: "two" }]) {
+  const bad = new Hono();
+  mountVerifyPr(bad, t.db, () => true, undefined, undefined, {
+    orgId: "one", repo, branch: "main", root: {}, current: async () => ({ ...ref, ...change }),
+  });
+  const query = new URLSearchParams({ repo, pr: "7", head, base, check, decision: "1" });
+  const r = await actorStore.run({ kind: "user", orgId: "one", repos: null }, () => bad.request("/v1/verify-pr/proof?" + query));
+  if (r.status !== 404) fail("wrong proof rejected", JSON.stringify(change));
+  else pass("wrong proof rejected " + Object.keys(change)[0]);
+}
 
 // Nothing the SDKs refuse may reach the server, and no request may go to a route the Control Plane does not serve.
 const dead = seen.filter((r) => /\/api\/(projects|sessions|v2\/tenants|v2\/api-keys|v2\/audit\/verify|audit\/verify|runs\/)|\/cancel$|\/replay$|^(GET|POST|PUT|DELETE) \/api\/tasks/.test(r));

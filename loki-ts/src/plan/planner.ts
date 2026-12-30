@@ -9,7 +9,7 @@ import { judge, judgeOff } from "../features/opus_consult.ts";
 import { rerunOnQuota, sessionKind, usageLimitOf, usageResetAtMs, type UsageWait, type WaitClock } from "../runner/retry_class.ts";
 import { assumptionLines, issueAcceptance } from "../util/intent_card.ts";
 import { oneLine, parseRound, type DroppedLine, type RoundContext, type RoundExtras, type WorkOrder } from "./orders.ts";
-import type { GoalReading, PlanDepth } from "./record.ts";
+import type { CustomerExample, GoalReading, PlanDepth } from "./record.ts";
 
 // ---------- one planning session (commands/issues_epic.ts splits one issue through it too) ----------
 /** The re-ask sent once for any other refused split: the exact validation error, so the model corrects that one thing. */
@@ -91,6 +91,23 @@ export async function planSession(a: PlanAsk): Promise<{ text: string; kind: str
   return { text: got.text, kind, limit: kind === "usage_limit" ? usageLimitOf(r) : null };
 }
 
+
+/** Explicit customer examples in the goal, one scenario => observable result per line.
+ *  Review both the normal and failure paths. An incomplete section must hold the build. */
+export function draftExamples(goal: string): CustomerExample[] | null {
+  const lines = goal.split(/\r?\n/);
+  const headings = lines.flatMap((line, index) => /^\s*Customer examples:\s*$/i.test(line) ? [index] : []);
+  if (!headings.length) return null;
+  if (headings.length !== 1) return [];
+  const checks: CustomerExample[] = [];
+  for (const line of lines.slice(headings[0]! + 1)) {
+    if (!line.trim()) continue;
+    const match = /^\s*- ([^=]+) => ([^=]+)$/.exec(line);
+    if (!match || !match[1]!.trim() || !match[2]!.trim()) return [];
+    checks.push({ scenario: match[1]!.trim(), expected: match[2]!.trim() });
+  }
+  return checks.length >= 2 && new Set(checks.map(c => c.expected)).size >= 2 && new Set(checks.map(c => c.scenario)).size === checks.length ? checks : [];
+}
 
 // ---------- the goal's lines ----------
 export interface GoalRead { lines: string[]; reading: Omit<GoalReading, "at">; questions: { question: string; choices: string[]; default: string }[] }

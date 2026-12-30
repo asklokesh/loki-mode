@@ -161,6 +161,18 @@ export function setRetention(sqlite: Database, org: string, b: Record<string, un
 }
 /** The moment before which a kind is removed: `days` days ago. A record exactly that old is kept. */
 const cutoff = (days: number, now: Date): string => new Date(now.getTime() - days * DAY_MS).toISOString();
+const agedLogs = "select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(last_event_at) < julianday(?) and exists (select 1 from events e where e.source_id = r.source_id and e.run_id = r.run_id)";
+// Age alone cannot establish eligibility: the store has no evidence hold register.
+export function previewAge(sqlite: Database, org: string, team: string, days: number, now: Date) {
+  const before = cutoff(days, now);
+  const scope = " and lower(r.origin_repo) in (select lower(repo) from team_repos where org_id = ? and team_id = ?)";
+  const count = (query: string) => n(sqlite, `select count(*) n from (${query}${scope})`, org, before, org, team);
+  return {
+    runs: count("select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(coalesce(last_event_at, ended_at)) < julianday(?)"),
+    logs: count(agedLogs),
+  };
+}
+
 /** True when the events of this finished run would be removed again at once, so a runner that still has the log does not bring it back (server/ingest.ts). */
 export function pastRetention(sqlite: Database, org: string | null, lastEventAt: string, now = new Date()): boolean {
   if (!org) return false;
@@ -184,7 +196,7 @@ export function applyRetention(sqlite: Database, now = new Date(), home: string 
         const keys = doomed("select source_id, run_id from runs where org_id = ? and ended_at is not null and julianday(coalesce(last_event_at, ended_at)) < julianday(?)", org, before);
         if (keys.length) { const c = countFor(sqlite, keys); removed = { runs: c.runs, events: c.events }; dropRuns(sqlite, keys); gone = keys; }
       } else if (kind === "events") {
-        const keys = doomed("select source_id, run_id from runs r where org_id = ? and ended_at is not null and julianday(last_event_at) < julianday(?) and exists (select 1 from events e where e.source_id = r.source_id and e.run_id = r.run_id)", org, before);
+        const keys = doomed(agedLogs, org, before);
         for (const k of keys) removed.events = (removed.events ?? 0) + drop("delete from events where source_id = ? and run_id = ?", k.source_id, k.run_id);
         if (keys.length) removed.logs = keys.length;
       } else if (kind === "audit") {

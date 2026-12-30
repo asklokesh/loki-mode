@@ -351,6 +351,37 @@ if (b) try {
     ok(asked.filter((a) => a === "/v1/verify-pr/setup?repo=acme%2Fapi&refresh=1").length === 2, `Refresh reads the answer the server kept: ${asked.join(" ")}`);
     await page.context().close();
   });
+  await leg("U3pr a pasted pull request keeps its number and stale revisions never produce a command", async () => {
+    const { page } = await open("?p=repo&repo=acme%2Fapi#repo/acme%2Fapi/checks?pr=27");
+    const head = "a".repeat(40), base = "b".repeat(40);
+    try {
+      const number = page.getByLabel("Open pull request number");
+      ok(await number.inputValue() === "27", "the selected number survives navigation");
+      let reads = 0;
+      await page.route("**/v1/verify-pr/preview**", (r: any) => {
+        const q = new URL(r.request().url()).searchParams;
+        const valid = q.get("pr") === "27" && q.get("repo") === "acme/api" &&
+          (reads % 2 === 0 ? !q.has("head") && !q.has("base") : q.get("head") === head && q.get("base") === base);
+        reads++;
+        return r.fulfill({ contentType: "application/json", body: JSON.stringify({ repo: "acme/api", number: 27, files: 2, branch: "main", base,
+          head: valid && reads !== 2 ? head : "d".repeat(40) }) });
+      });
+      for (const attempt of [1, 2]) {
+        await page.getByRole("button", { name: "Preview pull request" }).click();
+        await page.getByRole("button", { name: "Recheck revisions for local verification" }).click();
+        if (attempt === 1) {
+          await page.locator('[data-testid="verify-setup"] form [role="alert"]').waitFor({ timeout: 3000 });
+          ok(!(await text(page)).includes("--expect-head"), "a changed head invalidates the preview");
+        } else {
+          await page.getByText(/loki verify-pr .*--expect-head/).waitFor({ timeout: 3000 });
+          ok((await text(page)).includes("--expect-head " + head + " --expect-base " + base), "both revisions pinned");
+          await number.fill("28");
+          ok(!(await text(page)).includes("--expect-head"), "editing the number clears the old command");
+        }
+      }
+      ok(reads === 4, "a preview needs an explicit user action and a separate recheck");
+    } finally { await page.context().close(); }
+  });
   await leg("U3c in the browser: after the GitHub link was opened, coming back to the page reads again until the file is there; before that, and after, it does not", async () => {
     let there = false;
     const { page, asked } = await open("?p=repo&repo=acme%2Fapi", { answer: () => [200, setup(there ? { installed: { version: "11.250.0" } } : {})] });

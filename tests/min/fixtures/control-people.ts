@@ -481,6 +481,62 @@ await leg("a damaged cell of the sign-in settings: no 500, no more access than b
   eq([saved.status, saved.json.unreadable, saved.json.draft, saved.json.provider.group_roles], [200, null, null, { devs: "operator" }], "saving again mends it");
   h.stop();
 });
+await leg("team preview is scoped, read only and fails closed", async () => {
+  const h = hub();
+  try {
+    ORG(h);
+    person(h, "acme", "admin@acme.example", "admin");
+    const token = ten.createToken(h.db, { orgId: "acme", name: "preview", userId: "admin@acme.example" }).token;
+    const db = h.db.$client;
+    db.run("insert into teams (org_id,id,name,created_at) values ('acme','red','Red','2026-01-01'), ('beta','blue','Blue','2026-01-01')");
+    ten.addTeamRepos(h.db, { orgId: "acme", teamId: "red", repos: ["acme/api"] });
+    const run = db.query(`insert into runs (source_id,run_id,started_at,ended_at,org_id,origin_repo,cost_usd,
+      partial_usd,measured_sessions,total_sessions,input_tokens,output_tokens,last_seq,tampered)
+      values ('s',?,?,?,'acme',?,5,0,1,1,10,10,1,0)`);
+    const now = new Date().toISOString();
+    run.run("current", now, now, "acme/api");
+    run.run("old", "2020-01-01", "2020-01-01", "acme/api");
+    run.run("other", "invalid", "invalid", "acme/web");
+    run.run("logged", "2020-01-01", "2020-01-01", "acme/api");
+    db.run("update runs set last_event_at = '2020-01-01' where run_id = 'logged'");
+    for (const id of ["logged", "old"]) db.run("insert into events (source_id,run_id,seq,ts,type,data,line_sha256,received_at) values ('s',?,1,?,'start','{}','sha',?)", [id, now, now]);
+    const read = (team: string) => api(h, "GET", `/v1/teams/pools?preview=1&team=${team}&usd=5&days=30`, token);
+    // Authentication updates last_used_at on first use. Measure only the preview requests.
+    eq((await api(h, "GET", "/v1/me", token)).status, 200, "preview caller authenticated");
+    const changes = () => db.query("select total_changes() n").get();
+    const before = changes();
+    const { preview } = (await read("red")).json;
+    eq([preview.spent, preview.reached, preview.aged.runs, preview.aged.logs, preview.expiring, preview.protected],
+      [5, true, 2, 1, null, null], "team only, logs require last_event_at, unknown holds");
+    eq((await read("blue")).status, 404, "other tenant");
+    eq(changes(), before, "no writes");
+    const { previewTeam } = await import(join(CP, "db/caps.ts"));
+    const at = new Date("2026-03-15T00:00:00Z");
+    const aged = previewTeam(h.db, "acme", "red", 5, 30, at)!.aged?.runs;
+    for (const started of ["2026-03-01", "2026-04-01", "2026-03-01T00:30:00+01:00"]) {
+      run.run("boundary", started, started, "acme/api");
+      const impact = previewTeam(h.db, "acme", "red", 5, 30, at)!;
+      eq([impact.spent, impact.reached, impact.aged?.runs], [null, null, aged], "ambiguous month boundary " + started);
+      db.run("delete from runs where run_id = 'boundary'");
+    }
+    const path = "/v1/teams/pools?preview=1&team=red&usd=5&days=30";
+    person(h, "acme", "viewer@acme.example", "viewer");
+    const viewer = ten.createToken(h.db, { orgId: "acme", name: "viewer", userId: "viewer@acme.example" }).token;
+    eq((await api(h, "GET", path, viewer)).status, 403, "viewer cannot preview");
+    const { holdTo } = await import(join(CP, "db/company.ts"));
+    holdTo(h.db, { org: "acme", userId: "admin@acme.example", teams: [], repos: ["acme/api"], by: "test" });
+    eq((await read("red")).status, 403, "restricted administrator cannot preview");
+    holdTo(h.db, { org: "acme", userId: "admin@acme.example", teams: [], repos: [], by: "test" });
+    run.run("invalid", "invalid", now, "acme/api");
+    const invalid = (await read("red")).json.preview;
+    eq([invalid.spent, invalid.aged], [null, null], "invalid team dates");
+    db.run("update runs set started_at = '2020-01-01' where run_id = 'invalid'");
+    run.run("unknown", now, now, null);
+    const missing = (await read("red")).json.preview;
+    eq([missing.spent, missing.aged], [null, null], "missing attribution");
+  } finally { h.stop(); }
+});
+
 await leg("a team is kept in one place: a hold follows the provider's group, and a hold to a team made by hand is the membership", async () => {
   const { heldTo, holdTo } = await import(join(CP, "db/company.ts"));
   const h = hub(); ORG(h); ten.addProjectRepos(h.db, { orgId: "acme", repos: ["acme/web"] });

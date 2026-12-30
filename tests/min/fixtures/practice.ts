@@ -378,4 +378,63 @@ for (const [leg, merged, result, apart] of [["P25 a merged change whose tests ca
   const mixed = p.practiceSummary(w.dir);
   expect("P45 a stored row with no label loads and counts as unknown", mixed.built === 2 && mixed.verified === 1 && mixed.label_unknown === 1 && p.practiceLines(mixed).includes("Read VERIFIED by Loki: 1 of 2 accepted changes; 1 of them with no label on record."), p.practiceLines(mixed).join("|"));
 }
+{
+  const { Hono } = await import(Bun.resolveSync("hono", join(ROOT!, "packages/control-plane")));
+  const { openDb } = await import("../../../packages/control-plane/src/db/migrate.ts");
+  const t = await import("../../../packages/control-plane/src/db/tenancy.ts");
+  const { actorStore } = await import("../../../packages/control-plane/src/server/actor.ts");
+  const { registerPractice } = await import("../../../packages/control-plane/src/server/routes/practice.ts");
+  const { db, sqlite } = openDb(":memory:");
+  const app = new Hono(), orgId = "synthetic", userId = "reviewer", repo = "o/r";
+  t.createOrg(db, { id: orgId });
+  t.createUser(db, { id: userId });
+  t.setMembership(db, { orgId, userId, role: "owner" });
+  t.addProjectRepos(db, { orgId, repos: [repo] });
+  for (const teamId of ["red", "blue"]) {
+    t.createTeam(db, { orgId, id: teamId });
+    t.addTeamRepos(db, { orgId, teamId, repos: [repo] });
+  }
+  t.addTeamMember(db, { orgId, userId, teamId: "red" });
+  registerPractice({ app, act: app, db, tenancy: true, repoDir: TMP!, local: () => true, peerIsLoopback: () => true });
+  const post = async (action: string, fields: object = {}) => actorStore.run({
+    kind: "user", orgId, userId, role: "owner", label: userId, tokenId: "fixture",
+    scopes: ["runs:write", "work:start"], repos: null, company: null,
+  }, () => app.request("/v1/repo/practice", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ repo, team: "red", action, ...fields }),
+  }));
+  const batch = { version: 1, consent: true, purpose: "evaluation", key: "ab".repeat(32),
+    source: ["synthetic prompt"], answers: ["synthetic answer"], predictions: ["synthetic answer"] };
+  expect("P46 consent is required", (await post("review", { ...batch, consent: false })).status === 403);
+  const { review } = await (await post("review", batch)).json() as { review: number };
+  const run = { ...batch, review };
+  expect("P46 sealed cases cannot enter practice or cross teams",
+    (await post("practice", run)).status === 403 && (await post("report", { team: "blue" })).status === 403);
+  expect("P47 changed versions and answers are refused",
+    (await post("evaluate", { ...run, version: 2 })).status === 403 &&
+    (await post("evaluate", { ...run, answers: ["changed"] })).status === 403);
+  const evaluation = await post("evaluate", { ...run, independent: true, prediction_source: "runner" });
+  expect("P48 evaluation is consumed once and cannot claim independence",
+    evaluation.ok && await evaluation.text() === '{"ok":true,"prediction_source":"owner_submitted","independent":false}' &&
+    (await post("evaluate", run)).status === 403);
+  const report = await post("report");
+  expect("P49 only aggregate counts leave the report", report.ok && await report.text() === '{"prediction_source":"owner_submitted","independent":false,"runs":1,"total":1,"correct":1}');
+  expect("P49 a sealed batch cannot be reviewed as practice", (await post("review", { ...batch, purpose: "practice" })).status === 403);
+  const practice = { ...batch, purpose: "practice", source: ["practice prompt"] };
+  const approved = await (await post("review", practice)).json() as { review: number };
+  const reads = await Promise.all([post("practice", { ...practice, ...approved }), post("practice", { ...practice, ...approved })]);
+  expect("P50 only one concurrent practice read succeeds", reads.map(r => r.status).sort().join() === "200,403" &&
+    (await post("practice", { ...practice, ...approved })).status === 403);
+  const retired = { ...practice, source: ["retired prompt"] };
+  const retiredReview = await (await post("review", retired)).json() as { review: number };
+  expect("P50 retirement blocks unused practice", (await post("retire", retiredReview)).ok &&
+    (await post("practice", { ...retired, ...retiredReview })).status === 403);
+  sqlite.query("insert into retention (org_id, kind, days, set_by, set_at) values (?, 'runs', 1, ?, ?)").run(orgId, userId, new Date().toISOString());
+  sqlite.query("update actions set ts = '2000-01-01T00:00:00.000Z' where kind = 'practice.evaluate'").run();
+  expect("P51 expired evaluations are excluded before pruning", (await (await post("report")).json() as { runs: number }).runs === 0);
+  const history = JSON.stringify(sqlite.query("select * from actions where kind like 'practice.%'").all());
+  expect("P52 access history excludes private material", !history.includes("synthetic prompt") &&
+    !history.includes("synthetic answer") && !history.includes(batch.key) && history.includes("practice.evaluate") && history.includes("owner_submitted"));
+  sqlite.close();
+}
 console.log("PRACTICE-DONE");

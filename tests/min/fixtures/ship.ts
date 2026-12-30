@@ -3106,6 +3106,13 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
     eq((await real.look(record)).ok, false, "a draft waits");
     bad.changes[0].draft = false;
     bad.rules.main.strict_statuses = [merge.STATUS_NAME];
+    bad.rules.main.merge_queue = true;
+    forge.write(bad);
+    const queued = await real.rules(record);
+    eq([queued.value?.requires_status, queued.value?.auto_merge], [false, false], "a queue rule cannot authorize a direct automatic merge");
+    delete bad.rules.main.merge_queue;
+    forge.write(bad);
+    eq((await real.rules(record)).value?.requires_status, true, "a valid non-queue branch keeps the existing status path");
     const unbound = { ...source, integration_id: null }, other = { ...source, integration_id: STAND_IN_APP_ID + 1 };
     for (const pins of [undefined, [], [{ ...source, context: "ci" }], [unbound], [other], [source, unbound], [source, other], [source, { ...unbound, context: source.context.toLowerCase() }]]) {
       bad.rules.main.status_sources = pins;
@@ -3178,7 +3185,58 @@ for (const mode of ["fixture", "done", "auto", "revoked", "wrong"] as const) awa
             `withdrawing the approved receipt at ${when} cannot leave a successful merge status`);
         } finally { writeFileSync(path, original); }
       }
-      const { step } = await import(src("ship/deliver.ts"));
+      const { step, mayKey } = await import(src("ship/deliver.ts"));
+      // A queue rule can arrive after the policy status, during the arm, or
+      // while a lost reply is being reconciled. No request may be replayed.
+      for (const why of ["queue", "reviews", "owner", "unknown", "permission", "head", "target", "lost", "during arm", "restart", "removed"]) {
+        const calls: string[] = [], notices: string[] = [];
+        const before = why === "queue", dispatch = why === "during arm";
+        let armed = !before && !dispatch && why !== "removed", changed = !dispatch, saved: any;
+        const host = { ...forge.adapter,
+          branchRules: async (a: { branch: string }) => {
+            const read = await forge.adapter.branchRules(a);
+            if (!changed) return read;
+            if (why === "permission") return { ok: false, reason: "permission lost", retryable: false };
+            const rule = why === "reviews" ? { required_reviews: 1 } : why === "owner" ? { review_gate: true }
+              : why === "unknown" ? { unexamined_rules: true } : { merge_queue: true };
+            return { ok: true, value: { ...read.value, ...rule } };
+          },
+          mergeState: async (a: { change: string }) => {
+            const read = await forge.adapter.mergeState(a);
+            return { ok: true, value: { ...read.value, armed, ...(why === "head" ? { head: base } : {}),
+              ...(why === "target" ? { base: "release" } : {}) } };
+          },
+          setStatus: async (a: { state: string; sha: string }) => {
+            calls.push(a.state + ":" + a.sha);
+            return why === "lost" && changed ? { ok: false, reason: "reply lost", retryable: true, unsure: true }
+              : { ok: true, value: undefined };
+          },
+          armMerge: async () => { calls.push("arm"); armed = changed = true; return { ok: true, value: { armed } }; },
+          disarmMerge: async () => { calls.push("disarm"); armed = false; return { ok: true, value: { armed } }; },
+        };
+        const deps = () => ({ ...localDeps(dir, process.env, host), save: (r: any) => { saved = structuredClone(r); },
+          emit: () => {}, tell: async (_: unknown, text: string) => { notices.push(text); } });
+        const old = why === "restart" || why === "removed" ? { ...record, intent: { act: "arm", key: "interrupted", at: record.opened_at } }
+          : armed ? { ...record, state: "armed", armed_head: tip } : record;
+        await step(old, deps());
+        eq([saved.done.includes(mayKey(record)), armed, calls], [false, false,
+          [...(dispatch ? ["arm"] : []), "failure:" + tip, ...(before || why === "removed" ? [] : ["disarm"])]], why + " withdraws only the original approval");
+        changed = false;
+        if (why === "lost") {
+          yes(saved.withdraw_status, "persist the pending withdrawal before a restart");
+          await step(saved, deps());
+          eq(calls, ["failure:" + tip, "disarm", "failure:" + tip], "only the withdrawal is retried");
+        }
+        if (why === "head" || why === "target") continue;
+        const prior = [...calls], count = notices.length;
+        eq((await deps().arm(saved, tip)).ok, false, "withdrawn permissions cannot arm directly");
+        await step(saved, deps());
+        await step(saved, deps());
+        eq([saved.state, saved.armed_head, calls, notices.length], ["waiting_for_merge", null, prior, count],
+          why + " cannot restore a stale approval or repeat the same guidance");
+        has([saved.waits], why === "permission" ? "access" : why === "reviews" || why === "owner" ? "review" :
+          why === "unknown" ? "rules" : why === "removed" ? "disarmed" : "queue", "the next action survives " + why);
+      }
       // Repair discovery ignores Loki's own failures. Merge authorization must still see
       // a new verify-pr receipt on the same commit, even when the local proof is unchanged.
       for (const [when, state] of [["before arm", "unreadable"], ["before arm", "threw"],

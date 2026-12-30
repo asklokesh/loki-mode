@@ -152,6 +152,23 @@ file wins over a file at the same path in the pull request.
 - So a test you paste into the issue after the work started cannot make that pull request VERIFIED. It counts for a change
   that starts after it.
 
+### Preview an open pull request
+
+In the local Hub, paste a GitHub.com pull request URL or `owner/repo#123` in the repository field. On the checks page, preview the request, then recheck the head and base. The Hub only reads GitHub. Copy the resulting command to run verification locally with Git, Docker and an authenticated GitHub CLI. It includes both expected revisions. Refresh the preview if either revision changes. The preview covers open pull requests against the default branch. It never installs a workflow or grants access.
+
+### Runner capabilities
+
+| Issue check | Runtime | Base setup | Report |
+| --- | --- | --- | --- |
+| `npx vitest run tests/calc.test.ts` | Node | vitest in package.json and lockfile | JUnit |
+| `npx jest tests/calc.test.ts` | Node | jest in package.json and lockfile | JSON |
+| `bun test tests/calc.test.ts` | Bun | Bun lockfile and test dependencies on base | JUnit |
+| `python -m pytest test_calc.py` | Python | pytest is supplied by default. Declare third-party test dependencies on the base branch | JUnit |
+
+Unsupported commands cannot earn VERIFIED. Use a supported check with its dependencies available on base.
+A missing third-party dependency does not demonstrate a failing assertion. For a name introduced by the change,
+Loki can retry the base check with a stand-in. The check still needs a failing assertion on base and a pass on head. The table covers issue checks for `loki verify-pr`.
+
 The command must run vitest, jest, pytest or bun test, because Loki reads the runner's own report file, never only an exit
 code. When a pull request comes out TESTED, the result shows its own test as a fence plus the `Check:` line, ready to paste
 (unless the test is over 32 KiB), for the next change. Read it first: from the issue it counts as the test of the person who
@@ -332,7 +349,7 @@ jobs:
   loki:
     if: github.event_name == 'pull_request'
     permissions: { contents: read, pull-requests: read, issues: read, checks: write }
-    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.113.0
+    uses: asklokesh/loki-mode/.github/workflows/loki-verify-pr.yml@v13.114.0
   queue:
     name: ${{ github.event_name == 'merge_group' && 'Loki verify' || 'Queue only' }}
     if: github.event_name == 'merge_group'
@@ -343,7 +360,7 @@ jobs:
       - name: Install Loki Mode
         run: |
           cd "$RUNNER_TEMP"
-          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.113.0 bun@1.3.13
+          npm install --prefix "$RUNNER_TEMP/loki" --no-audit --no-fund loki-mode@13.114.0 bun@1.3.13
           echo "$RUNNER_TEMP/loki/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Check the combined revision
         env:

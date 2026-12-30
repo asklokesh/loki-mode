@@ -4,12 +4,13 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Context } from "hono";
-import { practiceDir, practiceLines, practicePrice, practiceSummary, priceSentence, stopPractice, type PracticePrice, type PracticeSummary } from "../../../../../loki-ts/src/commands/practice.ts";
+import { privateCases, practiceDir, practiceLines, practicePrice, practiceSummary, priceSentence, stopPractice, type PracticePrice, type PracticeSummary } from "../../../../../loki-ts/src/commands/practice.ts";
 import type { Db } from "../../db/migrate.ts";
-import { tenantOf } from "../../db/tenancy.ts";
+import { getRetention, pastRetention } from "../../db/prune.ts";
+import { holdsOf, orgRepos, startRight, teamRepoList, tenantOf } from "../../db/tenancy.ts";
 import { actorLabel, currentActor } from "../actor.ts";
 import { isAgentActor } from "../agent_actor.ts";
-import { audit } from "../audit.ts";
+import { audit, recordAction } from "../audit.ts";
 import { hubEnv, logTail, runCheck, spawnStart, StartRequests } from "../spawn.ts";
 import { stoppedFor } from "../stopper.ts";
 import { mayAct } from "./decisions.ts";
@@ -48,6 +49,81 @@ export function endPractices(db: Db, org: string | null): string[] {
     }
   }
   return missed;
+}
+
+// A review's audit id is the one-use handle. Pruning the review invalidates
+// the handle even if a later access record survives.
+function privatePractice(db: Db, b: Rec) {
+  const a = currentActor();
+  const { repo, team, action, purpose, version, review } = b;
+  if (a?.kind !== "user" || !a.userId || a.role !== "owner" || !mayStartWork() ||
+      typeof repo !== "string" || typeof team !== "string" || !/^[a-z0-9-]{1,64}$/.test(team) ||
+      held(db, repo)) return null;
+  const org = a.orgId, sql = db.$client;
+  return sql.transaction(() => {
+    if (startRight(db, org, a.userId!, [repo], role => role === "owner") !== "ok") return null;
+    if (!holdsOf(db, org, a.userId!).includes(`team:${team}`) || !orgRepos(db, org).includes(repo) ||
+        !teamRepoList(db, org, team).includes(repo) || stoppedFor(sql, { org }) || queueSettings(sql).halted) return null;
+    const now = new Date(), ts = now.toISOString(), days = getRetention(sql, org).audit;
+    const target = `practice:${team}:${repo}`;
+    if (target.length > 500) return null;
+    const log = (kind: string, result: string, detail?: string) =>
+      recordAction(sql, { org, ts, target, kind: `practice.${kind}`, result, detail });
+    const rows = sql.query("select id, ts, kind, result, detail from actions where org_id = ? and target = ? and kind like 'practice.%' order by id")
+      .all(org, target) as { id: number; ts: string; kind: string; result: string; detail: string }[];
+    // recordAction marks requests through the away address in JSON details.
+    for (const row of rows) {
+      if (row.detail?.startsWith('{"from":"away",')) row.detail = "{" + row.detail.slice('{"from":"away",'.length);
+    }
+    const retained = (time: string) => Date.parse(time) <= now.getTime() &&
+      (days === null || Date.parse(time) >= now.getTime() - days * 86400000) && !pastRetention(sql, org, time, now);
+    const reviews = new Map(rows.filter(r => r.kind === "practice.review").map(r => [String(r.id), r]));
+    const retired = new Set(rows.filter(r => r.kind === "practice.retire").map(r => r.result));
+    const consumed = new Set(rows.filter(r => r.kind === "practice.practice" || r.kind === "practice.evaluate").map(r => r.result));
+    // The owner supplies both answers and predictions. Only a trusted runner
+    // could establish independent evidence, so no caller can claim it here.
+    const provenance = { prediction_source: "owner_submitted", independent: false };
+    if (action === "report") {
+      const report = { ...provenance, runs: 0, total: 0, correct: 0 };
+      for (const row of rows) {
+        if (row.kind !== "practice.evaluate" || !retained(row.ts)) continue;
+        const approved = reviews.get(row.result);
+        if (!approved || retired.has(row.result) || !retained(approved.ts)) continue;
+        const { total, correct, prediction_source, independent } = JSON.parse(row.detail);
+        if (prediction_source !== provenance.prediction_source || independent !== false) continue;
+        if (!wholeFrom1(total) || !Number.isSafeInteger(correct) || correct < 0 || correct > total) return null;
+        report.runs++;
+        report.total += total;
+        report.correct += correct;
+      }
+      log("report", "ok");
+      return report;
+    }
+    if (action === "retire" && wholeFrom1(review) && reviews.has(String(review))) {
+      log("retire", String(review));
+      return { ok: true };
+    }
+    if ((purpose !== "practice" && purpose !== "evaluation") || !wholeFrom1(version)) return null;
+    const cases = privateCases(b, JSON.stringify([org, target]));
+    if (!cases) return null;
+    const detail = JSON.stringify({ consent: true, purpose, version, commitment: cases.commitment });
+    if (action === "review") {
+      if (b.consent !== true || rows.some(r => r.kind === "practice.review" && JSON.parse(r.detail).commitment === cases.commitment)) return null;
+      return { review: log("review", "ok", detail) };
+    }
+    const approved = reviews.get(String(review));
+    if (!wholeFrom1(review) || !approved || approved.detail !== detail || !retained(approved.ts) ||
+        retired.has(String(review)) || consumed.has(String(review))) return null;
+    if (action === "practice" && purpose === "practice") {
+      log("practice", String(review));
+      return { source: cases.source };
+    }
+    if (action !== "evaluate" || purpose !== "evaluation") return null;
+    const score = cases.score(b.predictions);
+    if (!score) return null;
+    log("evaluate", String(review), JSON.stringify({ ...provenance, ...score }));
+    return { ok: true, ...provenance };
+  }).immediate();
 }
 
 export function registerPractice(ctx: RouteCtx): void {
@@ -92,6 +168,14 @@ export function registerPractice(ctx: RouteCtx): void {
   people.post("/v1/repo/practice", async (c) => {
     const o = await opened(c);
     if (o instanceof Response) return o;
+    if ("action" in o.b) {
+      c.header("Cache-Control", "no-store");
+      try {
+        const result = ctx.tenancy && privatePractice(db, o.b);
+        if (result) return c.json(result);
+      } catch { /* never send request data or store errors back */ }
+      return c.json({ error: "Private practice refused." }, 403);
+    }
     const { repo: name, n, price_seen: seen, unreviewed } = o.b;
     const repo = typeof name === "string" ? name : "";
     const no = (status: 400 | 403 | 404 | 409 | 500, error: string, code: string): Response => {

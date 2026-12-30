@@ -1125,6 +1125,12 @@ function nearestPkg(root: string, file: string): { dir: string; test: boolean; s
   }
 }
 
+export const runnerCapabilities = REPORT_RUNNERS.map(({ runner, flags }) => ({
+  runner, flags, runtime: runner === "pytest" ? "python" : runner === "bun" ? "bun" : "node",
+  setup: runner === "pytest" ? "For pytest, declare third-party test dependencies in base requirements or pyproject.toml"
+    : runner === "bun" ? "Use bun test with a base Bun lockfile and test dependencies" : `Declare ${runner} in the base package.json and lockfile`,
+}));
+
 /** Only a single runner invocation can be asked for a report through npm test. */
 function suiteReport(cmd: string, script: string): string | undefined {
   const line = script.trim().replace(/^(?:cross-env\s+)?(?:[A-Za-z_]\w*=[^\s;&|<>$()`#\\]+\s+)+/, "");
@@ -1979,7 +1985,7 @@ async function judgePrSteps(ref: PrRef, deps: VerifyPrDeps, workDir: string, lat
   const reported = new Map<string, { cmd: string; run: string }>(), booted = new Set<string>();
   for (const c of res.checks) {
     const rc = reportedCheck(c);
-    if ("reason" in rc) return np(rc.reason);
+    if ("reason" in rc) return np(`${rc.reason}. Setup: ${runnerCapabilities.map(r => r.setup).join("; ")}`);
     if (rc.boot) booted.add(c);
     reported.set(c, { cmd: rc.cmd, run: rc.boot ? rc.boot(rc.cmd) : rc.cmd });
   }

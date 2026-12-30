@@ -66,6 +66,24 @@ Keep stderr empty. Route setup failures to a different code. A timeout, extra ou
 
 Leave `essential` out to check every changed member. An explicit list must be nonempty. Each changed service left out still needs its own passing check with another member. An optional `integration.command` runs once on the final versions and can block the result. A successful command alone cannot prove the customer journey. A workspace with no `integration.proof` needs passing cross-service checks recorded against the goal. When a workspace adds a new interface and then retires the old one in a later step, it needs a second check.
 
+### Check examples across services
+
+For an explicit workspace program, end the goal with a separate section like this.
+
+```text
+Customer examples:
+- normal order => accepted
+- returned order => refunded
+```
+
+Use distinct scenarios and at least two different expected results. In the home repository, track an operator-reviewed `examples.sh` on the base branch. Set the workspace's `integration.command` to `sh examples.sh`. The script must exercise the actual programs from the detached workspace trees. For example, an orders check can call the returns checkout through `LOKI_WS_DIR_SHOP_RETURNS`. Print only compact JSON rows in the requested order, with no diagnostics on stderr.
+
+```json
+[["normal order","accepted"],["returned order","refunded"]]
+```
+
+A zero exit with a wrong answer holds the program. An operator must review the script and the expected results separately from the work plan. Approve the displayed digest in the terminal. Alternatively, a trusted supervisor can supply that reviewed digest as `LOKI_APPROVED_EXAMPLES_SHA256` on a restart of the same program. Keep it in protected job configuration, outside the repository. Never copy an unreviewed value automatically from a job log. Each invocation checks the exact approval again. Changes to the goal, frozen revision, workspace binding, base branch, script or ordered examples invalidate it. An approval permits the check to run. It supplies no merge or deployment permission.
+
 ## Keep earlier releases working during a migration
 
 Use `integration.proof` for the new outcome. Use `integration.compatibility` for behavior existing customers still need while services move at different times. Commit two separate shell scripts in the home repository before starting. For example, one script can check that a cancelled order keeps the original actor. The other can confirm an ordinary order ships once and a cancelled one never ships.

@@ -9,6 +9,7 @@ import { actorOf } from "../../../../loki-ts/src/util/run_identity.ts";
 import { dbOf, type Db } from "./migrate.ts";
 import { identities, projectRepos, projects, runs, spendCaps, teamRepos, teams, users } from "./schema.ts";
 import { listMembers, ownerOrg, tenantOf, TenancyError } from "./tenancy.ts";
+import { previewAge } from "./prune.ts";
 import { meterPeriod, usageOf } from "./usage.ts";
 
 export const SCOPES_OF_CAPS = ["person", "project"] as const;
@@ -96,6 +97,41 @@ export function teamSpent(db: Db, org: string, team: string, at: Date): { micros
   const ofTeam = sql`lower(${runs.originRepo}) in (select lower(${teamRepos.repo}) from ${teamRepos} where ${teamRepos.orgId} = ${org} and ${teamRepos.teamId} = ${team})`;
   return total(usageOf(db, and(inMonth(org, at), ofTeam)!));
 }
+export function previewTeam(db: Db, org: string, team: string, usd: number, days: number, at = new Date()) {
+  const sqlite = db.$client;
+  if (!sqlite.query("select 1 from teams where org_id = ? and id = ?").get(org, team)) return null;
+  const repos = sqlite.query("select repo from team_repos where org_id = ? and team_id = ? order by repo")
+    .all(org, team) as { repo: string }[];
+  const incomplete = !repos.length || repos.some(({ repo }) => !REPO.test(repo) || tenantOf(db, repo) !== org ||
+    teamsOfRepo(db, org, repo).length !== 1) || sqlite.query(`
+    with scope as (select lower(repo) from team_repos where org_id = ? and team_id = ?)
+    select 1 from runs
+    where (org_id is null and lower(origin_repo) in scope)
+       or (org_id = ? and nullif(trim(origin_repo), '') is null)
+       or (org_id = ? and lower(origin_repo) in scope and
+          (julianday(started_at) is null or
+           (ended_at is not null and julianday(coalesce(last_event_at, ended_at)) is null)))
+    limit 1`).get(org, team, org, org);
+  // The existing cap uses text bounds. A date-only or offset timestamp
+  // crossing a month boundary can disagree with the UTC calendar.
+  const { since, until } = month(at);
+  const ambiguousMonth = !incomplete && sqlite.query(`
+    select 1 from runs where org_id = ?
+      and lower(origin_repo) in (select lower(repo) from team_repos where org_id = ? and team_id = ?)
+      and (started_at >= ? and started_at < ?) <>
+          (julianday(started_at) >= julianday(?) and julianday(started_at) < julianday(?))
+    limit 1`).get(org, org, team, since, until, since, until);
+  const spend = incomplete || ambiguousMonth ? null : teamSpent(db, org, team, at);
+  const cap = Math.round(usd * 1e6);
+  return {
+    org, team, repos: repos.map(r => r.repo), days, usd: cap / 1e6,
+    spent: spend && !spend.unpriced ? spend.micros / 1e6 : null,
+    reached: spend && !spend.unpriced ? spend.micros >= cap : null,
+    aged: incomplete ? null : previewAge(sqlite, org, team, days, at),
+    expiring: null, protected: null,
+  };
+}
+
 /** The pools a repository draws on: one for each of its teams that has a team_pools row. */
 function poolsFor(db: Db, org: string, repo: string | null): { team: string; name: string; micros: number; owner: string }[] {
   if (!repo) return [];

@@ -1,6 +1,14 @@
 {
  "_comment": "Single allowlist for every telemetry sender (autonomy/telemetry.sh, dashboard/telemetry.py, autonomy/lib/proof-analytics-props.py). An event not listed here is never sent. A key not listed is dropped. A value outside its type, range or enum is dropped. Documented in docs/PRIVACY.md.",
  "schema_version": 1,
+ "local_only": {
+  "first_pr": {
+   "blocker": {"type": "enum", "values": ["not_a_repo", "git_identity", "dirty_tracked_tree", "no_provider", "not_logged_in", "prd_missing", "unsupported_flag", "disk", "other"]},
+   "outcome": {"type": "enum", "values": ["blocked", "abandoned", "unknown", "decision"]},
+   "minutes": {"type": "int", "min": 0, "max": 1439},
+   "verdict": {"type": "enum", "values": ["VERIFIED", "NOT_PROVEN"]}
+  }
+ },
  "common": {
   "os_family": {"type": "enum", "values": ["linux", "darwin", "windows", "other"]},
   "arch": {"type": "enum", "values": ["x64", "arm64", "other"]},

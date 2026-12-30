@@ -33,12 +33,12 @@ import { saveWorkRecord, workRefOf } from "../util/work_record.ts";
 import { originSlug, testCommand } from "../features/speed/run_group.ts";
 import { EventLog } from "../engine10/events.ts";
 import { actIds } from "../ship/ledger.ts";
-import { applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
+import { exampleHash, applyAnswers, applyChanges, ask, freezeLines, frozenProblem, goalFinished, goalLedger, goalLines, judgedCosts, ledgerText, lineChanges, lineProven, programOutcome, waitingDrops, type OracleState, type ProgramState } from "./ledger.ts";
 import { inScope, scopesOverlap, workspaceOf, workspaceOrders, type Workspace, type WorkOrder } from "./orders.ts";
 import { validOrderContext } from "../util/context_pack.ts";
 import { allowedSources, buildPack, contractOf, packText, type PackInput, type PackSource } from "./pack.ts";
-import { checkEnv, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
-import { planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
+import { pinnedScript, checkEnv, closeOnFinal, commandsOf, judgeFault, redLine, runCommand, verifyWorkspace, type CommandRun, type Fault, type OrderCommand } from "./integrate.ts";
+import { draftExamples, planDepth, planRound, readGoal, type GoalRead, type PlanRoundOpts, type RoundPlan } from "./planner.ts";
 import * as rg from "./record.ts";
 import type * as R from "./record.ts";
 
@@ -186,7 +186,8 @@ function repoNames(dir: string): string[] {
  *  into a group (LOKI_MILESTONE, as the milestone runner set it) or starts a program and never replays an earlier verdict; it runs on the program's
  *  provider; the Hub groups the parts as one change; the run is its worktree's own. The caller adds the preset run id and the issue file. */
 export function partRunEnv(base: NodeJS.ProcessEnv, o: { progId: string; key: string; provider: string }): NodeJS.ProcessEnv {
-  return { ...base, [RUN_OWNER_ENV]: o.progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${o.key}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${o.key}`, LOKI_PROVIDER: o.provider, LOKI_GOAL_ID: o.key };
+  const { LOKI_APPROVED_EXAMPLES_SHA256: _supervisorOnly, ...childEnv } = base;
+  return { ...childEnv, [RUN_OWNER_ENV]: o.progId, [SPLIT_PART_ENV]: "1", LOKI_REPLAY: "0", LOKI_CHANGE_ID: `program-${o.key}`, [RECORD_END_ENV]: "parent", [ISOLATED]: "1", LOKI_KEEP_RUN_BRANCH: "1", LOKI_MILESTONE: `program-${o.key}`, LOKI_PROVIDER: o.provider, LOKI_GOAL_ID: o.key };
 }
 /** The kid a receipt was signed with: its attestation's header kid (the signed truth; verification.kid is display only), or a DSSE envelope's first signature keyid. */
 export function receiptKid(rj: Record<string, unknown>): string | null {
@@ -996,10 +997,25 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (errors.length) throw errors[0]; // let all in-flight work settle before unlocking the program
       return stopNote;
     };
+    const draft = draftExamples(goal);
+    // A stored digest is evidence only. Each driver needs its own explicit review.
+    let reviewed: string | undefined;
+    const reviewMatches = (rec: R.ProgramRecord): boolean =>
+      !!reviewed && rec.examples?.approved_sha256 === reviewed && exampleHash(rec) === reviewed &&
+      isDeepStrictEqual(rec.examples.checks, draft);
     const wanted = (): string | undefined => {
       if (draining) return "stopped";
       if (o.signal?.aborted) { if (p!.rec.wanted !== "stopped") wantedNow("stopped", "stopped by the caller"); return "stopped"; }
-      const disk = rg.readProgram(o.repoDir, goal)?.rec; if (disk) Object.assign(p!.rec, { wanted: disk.wanted, stop_reason: disk.stop_reason, resumes_without_progress: disk.resumes_without_progress }); return p!.rec.wanted; }; // `loki control stop --all` or the helper may have written these on disk: the disk copy wins
+      const disk = rg.readProgram(o.repoDir, goal)?.rec;
+      if (draft && disk?.wanted !== "stopped" && (!disk || !reviewMatches(disk) || !reviewMatches(p!.rec))) {
+        if (disk && !reviewMatches(disk)) p!.rec.examples = disk.examples;
+        if (p!.rec.examples) { p!.rec.examples.approved_sha256 = null; delete p!.rec.examples.approval_source; }
+        wantedNow("held", "customer examples require review");
+        return "held";
+      }
+      if (disk) Object.assign(p!.rec, { wanted: disk.wanted, stop_reason: disk.stop_reason, resumes_without_progress: disk.resumes_without_progress });
+      return p!.rec.wanted;
+    };
     const boundary = (id: string): ProgramStopNote | null => { const w = wanted(); return w === "stopped" ? { part: id, kind: "cancel", held: false, line: p!.rec.stop_reason ?? "stopped" } : w === "held" ? { part: id, kind: "wait", held: true, line: `held: ${p!.rec.stop_reason ?? "it waits for a person"}` } : null; }; // re-read at each part boundary and before each merge
     /** A usage limit is the provider's wait, not an end: the driver waits to the reset it named (else looks again every few minutes) and goes on with the same
      *  round. A stop or a hold written meanwhile ends the wait; the loop reads it next. */
@@ -1016,6 +1032,31 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
       if (before0) throw new Error(before0);
       hear(); // #966: what a person said about the lines since the last round
       if (p.rec.wanted === "held") { d.out(`loki: program ${progId} is held: ${p.rec.stop_reason ?? "it waits for a person"}. The record ${relPath(o.repoDir, p.path)} is kept; run loki start there yourself to continue.\n`); return EXIT_WAIT; }
+      if (draft && !reviewMatches(p.rec)) {
+        const base = g(o.repoDir, ["rev-parse", "--verify", `refs/heads/${p.rec.base_branch}^{commit}`]);
+        const script = base && ws?.config.integration?.command === "sh examples.sh"
+          ? pinnedScript(o.repoDir, { base, head: base }, "examples.sh") : null;
+        p.rec.examples = { checks: draft, script_sha256: script, approved_sha256: null };
+        rg.writeProgram(p.path, p.rec);
+        if (!draft.length || p.rec.goal !== goal || !p.rec.frozen) return hold("provide distinct customer scenarios and expected results");
+        if (!script) return hold("customer examples require a workspace with integration.command set to sh examples.sh and a tracked examples.sh on the base branch");
+        const hash = exampleHash(p.rec);
+        const prompt = `Review customer examples separately from the plan. Check examples.sh at ${base} (sha256 ${script}). It must print one compact JSON array of [scenario, actual result] pairs in this order.\n${JSON.stringify(draft, null, 2)}\nType approve ${hash} to pin these checks.\n> `;
+        const pin = env.LOKI_APPROVED_EXAMPLES_SHA256;
+        if (pin !== undefined) {
+          if (pin !== hash) return hold("the customer examples differ from the reviewed digest");
+        } else {
+          if (!askPerson) { d.out(prompt); return hold("customer examples need terminal review or a matching LOKI_APPROVED_EXAMPLES_SHA256 from the supervisor"); }
+          if (await askPerson(prompt) !== `approve ${hash}`) return hold("customer examples were not approved");
+        }
+        const disk = rg.readProgram(o.repoDir, goal)?.rec;
+        if (!disk || disk.wanted !== "running" || o.signal?.aborted) return EXIT_WAIT;
+        if (exampleHash(disk) !== hash || !isDeepStrictEqual(disk.examples, p.rec.examples))
+          return hold("customer examples changed during review");
+        reviewed = p.rec.examples.approved_sha256 = hash;
+        p.rec.examples.approval_source = pin === undefined ? "terminal" : "supervisor";
+        rg.writeProgram(p.path, p.rec);
+      }
       rg.recoverProgram(o.repoDir, p, progRef, p.rec.repos ? landWhere : undefined); // a part whose commit left its program branch is lost and its lines reopen
       if (capLeft() <= 0) { stopped = capReason(); break; }
       const last = p.rec.waves.at(-1);
@@ -1148,13 +1189,16 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
             // still add an edge. A changed order then holds the statement rather than reusing checks.
             const orderedChecks = ws.config.integration?.compatibility || snapshot.some((m) => m.expanded);
             if (orderedChecks) await readCalls(p.rec);
+            if (draft && (wanted() !== "running" || !reviewMatches(p.rec))) return EXIT_WAIT;
             const result = await verifyWorkspace(ws, snapshot, rg.programWorktreeRoot(p), runCheck, async (dir, source) => {
               const rows = await landDeps(dir, source, [], `workspace-${n}`);
               if (rows.some((r) => r.result !== "pass")) throw new Error("workspace dependency setup failed");
-            }, orderedChecks ? programOrder(p.rec).changed : []);
+            }, orderedChecks ? programOrder(p.rec).changed : [], draft ? p.rec.examples : undefined);
             wsRun = result.check;
             observed = { ...result.evidence, pull_requests: !o.noPr };
             p.rec.workspace_result = observed;
+            if (draft && (wanted() !== "running" || !reviewMatches(p.rec))) return EXIT_WAIT;
+            if (draft && (!wsRun || wsRun.exitCode !== 0)) return hold(observed.held ?? "customer examples did not pass");
             if (wsRun) {
               const names = snapshot.map((m) => `${m.id}@${m.head.slice(0, 12)}`).join(", ");
               if (wsRun.exitCode !== 0 || wsRun.silent) wsSaid = `the workspace check was held: ${oneLineText(wsRun.tail)} (${names})`;
@@ -1230,6 +1274,9 @@ export async function startProgram(o: { repoDir: string; noPr: boolean; provider
     if (stopped && p.rec.wanted === "running") wantedNow(stopped.startsWith("the user's cap") ? "held" : "stopped", stopped);
     if (peak > 1) d.out(`loki: program ${progId}: up to ${peak} parts ran side by side\n`);
     checkWorkspace();
+    if (draft && wanted() !== "running") return EXIT_WAIT;
+    if (draft && (!reviewMatches(p.rec) || !observed || !completing))
+      return hold("the reviewed customer examples need a fresh final workspace check");
     const code = await programAccount(o, progRef, p, { stopped, verifyReceipt, out: d.out, progId, completing, observed, where: landWhere });
     saveLedger();
     return code;
@@ -1279,6 +1326,7 @@ export function planText(rec: R.ProgramRecord): string {
   return [
     `# Plan for: ${oneLineText(rec.goal)}`, "",
     "## The goal's lines", ...goalLines(rec).map((l) => `- ${l.id} ${l.text}${l.drop ? ` (Loki proposes to drop it: ${l.drop.reason})` : ""}`), "",
+    ...(rec.examples ? ["## Customer examples", JSON.stringify(rec.examples, null, 2), ""] : []),
     ...(rec.reading?.assumptions.length ? ["## Taken as true, because the goal does not say", ...rec.reading.assumptions.map((a) => `- ${a}`), ""] : []),
     ...(plan ? [
       "## Product plan", `For: ${plan.product.for_whom}`, ...plan.product.parts.map((x) => `- ${x.name} (${x.lines.join(", ") || "no line"}): ${x.must_do.join("; ")}`), ...(plan.product.not_included.length ? [`Left out on purpose: ${plan.product.not_included.join("; ")}`] : []), "",

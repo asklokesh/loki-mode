@@ -7,10 +7,33 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional, TypedDict
 
 from .auth import TokenAuth, own_hub
 from .types import ApiKey, AuditEntry, Project, Run, RunEvent, Tenant
+
+
+class PrDecision(TypedDict):
+    """An advisory check result for the requested revisions."""
+
+    version: Literal[1]
+    head: Optional[str]
+    base: Optional[str]
+    target: Optional[str]
+    evidence_ref: str
+    outcome: Literal["verified", "failed", "unproven", "blocked", "stalled", "stale"]
+    basis: str
+    follow_up: str
+    merge_authorized: Literal[False]
+
+
+class StalePrDecision(PrDecision):
+    requested: Dict[str, str]
+
+
+class UnknownPrDecision(TypedDict):
+    outcome: Literal["unknown"]
+    merge_authorized: Literal[False]
 
 
 class AutonomiError(Exception):
@@ -269,6 +292,45 @@ class AutonomiClient:
     @staticmethod
     def _run(r: Dict[str, Any]) -> Run:
         return Run.from_dict({**r, "id": f"{r['source_id']}:{r['run_id']}"})
+
+    def get_pr_decision(
+        self, repo: str, pr: int, head: str, base: str, check: str
+    ) -> PrDecision | StalePrDecision | UnknownPrDecision:
+        """Read the current check by permalink and exact pins. Missing evidence is unknown."""
+        unknown: UnknownPrDecision = {"outcome": "unknown", "merge_authorized": False}
+        try:
+            response = self._get("/v1/verify-pr/proof", params={
+                "repo": repo, "pr": pr, "head": head, "base": base, "check": check, "decision": "1",
+            })
+        except NotFoundError:
+            return unknown
+        d = response.get("decision") if isinstance(response, dict) else None
+        if not isinstance(d, dict) or type(d.get("version")) is not int or d["version"] != 1:
+            return unknown
+        stale_request = (
+            d.get("outcome") == "stale" and "head" in d and "base" in d
+            and d["head"] is None and d["base"] is None and d.get("target") is None
+            and response.get("requested") == {"head": head, "base": base}
+        )
+        if d.get("merge_authorized") is not False or (
+            not stale_request and (d.get("head") != head or d.get("base") != base)
+        ):
+            return unknown
+        if "target" not in d or d["target"] not in (None, base):
+            return unknown
+        if not all(isinstance(d.get(k), str) and d[k] for k in ("basis", "follow_up", "evidence_ref")):
+            return unknown
+        if d["evidence_ref"][:7] != "sha256:" or len(d["evidence_ref"]) != 71 or any(
+            c not in "0123456789abcdef" for c in d["evidence_ref"][7:]
+        ):
+            return unknown
+        if d.get("outcome") not in ("verified", "failed", "unproven", "blocked", "stalled", "stale"):
+            return unknown
+        if d["outcome"] == "verified" and (d["target"] != base or d["basis"] != "independent_check"):
+            return unknown
+        if stale_request:
+            return {**d, "requested": {"head": head, "base": base}}
+        return d
 
     def get_run(self, run_id: str) -> Run:
         """Get a single run by ID ("source:run", or a bare run id)."""

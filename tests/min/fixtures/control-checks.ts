@@ -99,6 +99,21 @@ await leg("K0 only the current check in this tenant opens its signed statement",
   eq((await get(ck.proofPath(repo, { ...row, base_sha: HEAD }))).status, 404, "signed base is stale");
 });
 
+await leg("K0b the local verification command keeps the GitHub host and both revisions", async () => {
+  const repo = "acme/shop", base = "a".repeat(40);
+  const { previewCommand, setupLocation } = await import(join(UI, "src/components/VerifySetup.tsx"));
+  const setup = setupLocation(repo);
+  ok(!!setup, "a repository opens its own setup");
+  for (const input of ["acme/shop#7", "https://github.com/acme/shop/pull/7/files?diff=split#top"]) {
+    eq(setupLocation(input), setup + "?pr=7", "preserves one requested PR for preview");
+  }
+  for (const bad of ["https://elsewhere.example/acme/shop/pull/7", "acme/shop#0", "acme/shop#9999999999999999", "acme/shop/pull/7/more"])
+    eq(setupLocation(bad), null, "a malformed selection cannot fall back to a different PR");
+  const command = previewCommand({ repo, number: 7, head: HEAD, base, branch: "main", files: 2 });
+  eq(vp.parsePrRef(command.split("'")[1], "ghe.example.test"), { repo, number: 7 }, "the copied command stays on GitHub.com under GH_HOST");
+  eq(command, `loki verify-pr 'https://github.com/acme/shop/pull/7' --json --expect-head ${HEAD} --expect-base ${base}`, "exact revisions");
+});
+
 await leg("K1 one row per pull request, each chip with its word and the check's own title as the sentence", () => {
   const rows = rowsOf(draw({ query: { show: "all" } })), chip = Object.fromEntries(rows.map((r) => [r.key, r.chip]));
   eq(chip, { "acme/web#13": "A test fails", "acme/api#4": "Blocked", "acme/web#14": "Not proven", "acme/api#6": "Not proven", "acme/api#5": "Nothing to run", "acme/web#15": "No check yet", "acme/web#11": "Tested", "acme/web#12": "Verified" }, "chips");

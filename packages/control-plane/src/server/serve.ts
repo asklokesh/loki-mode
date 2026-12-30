@@ -5,6 +5,7 @@
 import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createApp } from "./app.ts";
+import { localPrProofSource } from "./repos.ts";
 import { postgresRefusal, storeLabel } from "../db/migrate.ts";
 import { background, failureOf } from "./error_words.ts";
 import { queueOn } from "./routes/queue.ts";
@@ -86,7 +87,9 @@ const tlsOf = (cert: string | undefined, key: string | undefined): { cert: Retur
 let publicUrl: string | null = null;
 if (process.env.LOKI_CONTROL_PUBLIC_URL) { try { publicUrl = new URL(process.env.LOKI_CONTROL_PUBLIC_URL).origin; } catch { console.error("loki-control: LOKI_CONTROL_PUBLIC_URL is not an address such as https://loki.example.com; it is not used"); } }
 const shareState: { problem: string | null } = { problem: null };
-const { app, db } = start({ shareFile, shareState, publicUrl, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath, token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: loopbackBind });
+const proofDir = process.env.LOKI_CONTROL_PR_PROOF_DIR;
+const prProofSource = loopbackBind && tenancyOn(process.env) && proofDir ? localPrProofSource(proofDir) : undefined;
+const { app, db } = start({ prProofSource, shareFile, shareState, publicUrl, startBin, latestVersion, service, installDir: import.meta.dir, onInstallGone: installGone, dbPath, token, owner: hubOwner(process.env), tenancy: tenancyOn(process.env), queue: queueOn(process.env), accuracy: process.env.LOKI_CP_ACCURACY === "1", loopbackOnly: loopbackBind });
 hubDb = db.$client;
 // A database file that is removed or replaced while the Hub runs still takes writes, into a file nobody can open again: the Hub says so and stops.
 if (dbPath !== ":memory:" && !/:\/\//.test(dbPath)) {

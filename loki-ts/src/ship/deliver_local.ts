@@ -612,8 +612,15 @@ async function localRules(ask: { repoDir: string; env: NodeJS.ProcessEnv; pinned
   if (r.repo !== repoId(repoDir).key) return blocked("The repository differs from the one reviewed. A person reviews this change.");
   if (typeof host.branchRules !== "function") return unsupported((host.title ?? host.system) + " cannot read branch rules.");
   const b = await host.branchRules({ ...ask, branch: r.base });
-  if (!b.ok) return blocked("The host's branch rules could not be confirmed. A person reviews this change.");
+  if (!b.ok) return blocked("The repository maintainer must check access to the branch rules and review this pull request on the host.");
   if (b.value.branch !== r.base || !b.value.pull_request) return blocked(`No pull request rule was confirmed for ${r.base}.`);
+  if (b.value.required_reviews !== 0 || b.value.review_gate)
+    return blocked("A required reviewer must approve the current revision on the host. Follow the branch rules before merging.");
+  if (b.value.merge_queue)
+    return blocked("A merge queue rule blocked direct approval. A repository maintainer must review the current pull request and combined revision on the host.");
+  if (b.value.unexamined_rules || (host.system === "github" &&
+      (b.value.merge_queue !== false || b.value.review_gate !== false || b.value.unexamined_rules !== false)))
+    return blocked("A repository maintainer must review the unconfirmed branch rules on the host before merging.");
   if (!b.value.required_statuses.includes(STATUS_NAME)) return blocked(`The rule of ${r.base} does not require the status "${STATUS_NAME}".`);
   if (!b.value.strict_statuses?.includes(STATUS_NAME)) return blocked(`The rule for "${STATUS_NAME}" must require an up-to-date branch on ${r.base}.`);
   const app = trustedApp(repoDir, r.category, env);
@@ -821,6 +828,8 @@ export function localDeps(repoDir: string, env: NodeJS.ProcessEnv = process.env,
     }
   };
   const prepareArm = async (r: DeliveryRecord, head: string) => {
+    if (r.head !== head || r.withdraw_status || !r.done.includes(mayKey(r)))
+      return no("This revision has no current automatic merge approval. Review the pull request on the host.");
     if (!on()) return no(OFF);
     const lack = lacks("armMerge", "arm a merge");
     if (lack) return lack;

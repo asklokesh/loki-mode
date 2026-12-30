@@ -70,6 +70,7 @@ const Q = await import(join(CP, "server/routes/queue.ts"));
 const { createApp } = await import(join(CP, "server/app.ts"));
 const auth = await import(join(CP, "server/auth.ts"));
 const ten = await import(join(CP, "db/tenancy.ts"));
+const people = await import(join(CP, "db/people.ts"));
 const { dbOf, openDb } = await import(join(CP, "db/migrate.ts"));
 
 const out: string[] = [];
@@ -103,6 +104,42 @@ await leg("Q1 enqueue: the server mints the id, the item is queued, change_id co
   eq(r.body.item.change_id, changeIdFor({ issueRef: "https://github.com/ACME/api/issues/7", runId: "x" }), "the change id a run of this issue records");
   eq(actions(db).map((a) => [a.kind, a.target]), [["queue.enqueue", r.body.item.id]], "actions");
   ok(!("lease_token_sha256" in r.body.item), "item shows no lease hash");
+});
+await leg("Q83 a lost provider reply holds the operation for reconciliation without a second charge", async () => {
+  for (const ending of ["expiry", "release", "wait", "fail", "complete", "hold", "cancel"]) {
+    const db = store();
+    const op = { request: { provider_operation_id: "order-42" } };
+    const ref = "acme/api#42";
+    const { id, max_attempts } = add(db, ref, op).body.item;
+    eq(max_attempts, 1, "single-use budget");
+    eq(add(db, ref, { ...op, max_attempts: 2 }).status, 400, "reject retries");
+    eq(add(db, "acme/api#43", op).status, 409, "same operation, new issue");
+    eq(Q.lease(db, { owner: "legacy" }, { now: at(1) }).body.item, null, "legacy worker cannot take it");
+    const take = (owner: string, time: number) => Q.lease(db, { owner, can: ["provider_operation"], lease_seconds: 1 }, { now: at(time) }).body;
+    const lease = take("first", 1);
+    const charges: string[] = [lease.item.request.provider_operation_id];
+    const auth = { lease_token: lease.lease_token };
+    if (ending === "release" || ending === "wait") Q.release(db, id, { ...auth, provider_wait: ending === "wait" }, { now: at(1) });
+    if (ending === "fail" || ending === "complete") Q.finish(db, id, ending, { ...auth, result: { receipt: "untrusted" } }, { now: at(1) });
+    if (ending === "hold") Q.hold(db, id, { ...auth, reason: "lost", cause: "unknown_act" }, { now: at(1) });
+    if (ending === "cancel") Q.cancel(db, id, { now: at(1) });
+    const other = take("second", 3);
+    if (other.item) charges.push(other.item.request.provider_operation_id);
+    eq(charges, ["order-42"], ending);
+    eq([Q.unhold(db, id).body.code, Q.finish(db, id, "complete", auth).status], ["reconciliation_required", 409], "no blind replay");
+    eq((await Q.reconcileOperation(db, id, async () => null)).status, 409, "receipt unavailable");
+    eq((await Q.reconcileOperation(db, id, async () => { throw new Error("offline"); })).status, 409, "lookup failed");
+    eq((await Q.reconcileOperation(db, id, async () => ({ operation: "other", receipt: "r1" }))).status, 409, "wrong operation");
+    eq([take("third", 4).item, add(db, ref, op).body.item.held_cause], [null, "unknown_act"], "review persists");
+    const result = await Q.reconcileOperation(db, id, async (repo: string, operation: string) =>
+      repo === "acme/api" && charges.includes(operation) ? { operation, receipt: "r1" } : null);
+    eq([result.body.item.state, result.body.item.result.receipt], ["done", "r1"], "provider confirmed");
+    const future = Math.ceil((Date.now() - at(0).getTime()) / 1000) + 90 * 86400;
+    eq(add(db, ref, op, future).body.code, "operation_reserved", "operation identity survives retention");
+    eq(db.query("select request from queue_items where id = ?").get(id), null, "request expired");
+    eq(db.query("select length(digest) n from queue_operation_keys").get(), { n: 64 }, "only a digest remains");
+    db.close();
+  }
 });
 await leg("Q2 dedupe: a retried enqueue returns the item (200, deduped), also after it finished (review M3); another ref under the key is 409; one open item per issue", () => {
   const db = store();
@@ -1539,6 +1576,115 @@ await leg("F4c the settings routes are the owner's: declared machine, a halted H
   eq(((await call(a, "GET", "/v1/queue/settings", { tok: "own" })).body.settings as { reason: string }).reason, "stop now", "read back");
   a.close();
 });
+await leg("SCIM upgrade fences an unattributed lease and preserves known actors", async () => {
+  const { Database } = await import("bun:sqlite");
+  const { PgDatabase } = await import(join(CP, "db/pg.ts"));
+  const store = (globalThis as any).lokiTestStore;
+  const db = process.env.LOKI_TEST_PG ? new PgDatabase(store(join(T, "lease-upgrade"))) : new Database(":memory:");
+  try {
+    db.exec("create table actions (id integer, actor text, kind text, target text)");
+    db.exec(`create table queue_items (id text, state text, lease_token_sha256 text, lease_expires_at text,
+      leased_at text, lease_owner text, held_reason text, held_cause text, held_at text, updated_at text)`);
+    db.exec("insert into queue_items (id, state, lease_token_sha256, lease_owner) values ('old','leased','hash','pool'), ('known','leased','hash','pool')");
+    db.exec("insert into actions values (1,'user:ada@acme','queue.lease','known')");
+    const sql = readFileSync(join(ROOT, "packages/control-plane/drizzle/0057_lease_actor.sql"), "utf8");
+    if (db instanceof PgDatabase) db.migrate([{ sql, when: 1799334212205 }], []);
+    else for (const statement of sql.split("--> statement-breakpoint")) db.exec(statement);
+    eq(db.query("select id,state,lease_actor,lease_token_sha256,held_cause from queue_items order by id").all(), [
+      { id: "known", state: "leased", lease_actor: "user:ada@acme", lease_token_sha256: "hash", held_cause: null },
+      { id: "old", state: "queued", lease_actor: null, lease_token_sha256: null, held_cause: "unknown_act" },
+    ], "legacy lease recovery");
+    eq(Q.unhold(db, "old").body.code, "reconciliation_required", "no blind replay");
+  } finally { db.close(); }
+});
+
+await leg("Q83 owner reconciliation reads a private provider export and never accepts a submitted receipt", async () => {
+  const a = mk({ queue: true, token: "own" });
+  const dir = join(T, "receipts"), old = process.env.LOKI_QUEUE_RECEIPTS_DIR;
+  mkdirSync(dir, { mode: 0o700 });
+  process.env.LOKI_QUEUE_RECEIPTS_DIR = dir;
+  try {
+    const db = a.db.$client, repo = "acme/api", operation = "order-7";
+    const { id } = add(db, repo + "#7", { request: { provider_operation_id: operation } }).body.item;
+    const lease = Q.lease(db, { owner: "worker", can: ["provider_operation"] }, { now: at(1) }).body;
+    Q.release(db, id, lease, { now: at(2) });
+    const check = (body: unknown, tok = "own") => call(a, "POST", "/v1/queue/items/" + id + "/unhold", { tok, body });
+    eq((await check({ reconcile: true, receipt: "forged" })).status, 403, "reject submitted receipt");
+    eq((await check({ reconcile: true })).status, 409, "missing provider export");
+    const { createHash } = await import("node:crypto");
+    const path = join(dir, createHash("sha256").update(JSON.stringify([repo, operation])).digest("hex") + ".json");
+    const row = { status: "settled", repo, operation, receipt: "receipt-7" };
+    writeFileSync(path, JSON.stringify({ ...row, repo: "acme/other" }), { mode: 0o600 });
+    eq((await check({ reconcile: true })).status, 409, "wrong repository");
+    writeFileSync(path, JSON.stringify(row));
+    eq((await check({ reconcile: true }, "wrong")).status, 401, "owner token required");
+    eq((await check({ reconcile: true })).body.item.state, "done", "settled");
+    eq((await check({ reconcile: true })).status, 409, "no second close");
+  } finally {
+    if (old === undefined) delete process.env.LOKI_QUEUE_RECEIPTS_DIR;
+    else process.env.LOKI_QUEUE_RECEIPTS_DIR = old;
+    a.close();
+  }
+});
+
+await leg("SCIM deactivation cancels pending work and fences only the affected leases", () => {
+  const a = mk({ queue: true, tenancy: true, token: "own" }), db = a.db.$client, orgId = "acme";
+  ten.createOrg(a.db, { id: orgId });
+  ten.addProjectRepos(a.db, { orgId, repos: ["acme/api", "acme/web"] });
+  for (const userId of ["ada", "bea"]) people.putPerson(a.db, orgId, { userId, active: true });
+  const take = (repo: string, by: string) => {
+    const id = add(db, repo + "#1", { request: { by } }).body.item.id;
+    const l = Q.lease(db, { owner: "pool", repo }, { limits: LIM });
+    return { id, lease_token: l.body.lease_token };
+  };
+  const ada = take("acme/api", "ada"), bea = take("acme/web", "bea");
+  const pending = add(db, "acme/api#2", { request: { by: "ada" } }).body.item.id;
+  people.putPerson(a.db, orgId, { userId: "ada", active: false });
+  eq(Q.heartbeat(db, ada.id, ada).body.code, "lease_lost", "heartbeat fenced");
+  eq(Q.finish(db, ada.id, "complete", ada).body.code, "lease_lost", "result fenced");
+  eq(Q.heartbeat(db, bea.id, bea).status, 200, "same pool continues");
+  eq(Q.finish(db, bea.id, "complete", bea).status, 200, "other result accepted");
+  eq(db.query("select state from queue_items where id = ?").get(pending), { state: "cancelled" }, "pending stopped");
+  eq(db.query("select kind from actions where target = ? order by id").all(ada.id),
+    ["queue.enqueue", "queue.lease", "queue.cancel"].map(kind => ({ kind })), "audit retained");
+  eq(add(db, "acme/api#3", { request: { by: "ada" } }).status, 403, "no new work");
+  a.close();
+});
+
+await leg("SCIM removal fences a user lease across two Hubs after the lease audit expires", () => {
+  const dir = join(T, "offboard-shared");
+  mkdirSync(dir, { recursive: true });
+  const launch = () => createApp({ dbPath: join(dir, "control.db"), repoDir: dir, answerDir: join(dir, "answers"),
+    loopbackOnly: true, queue: true, tenancy: true, token: "own" });
+  const a = launch(), b = launch();
+  try {
+    const db = a.db.$client, orgId = "acme";
+    ten.createOrg(a.db, { id: orgId });
+    ten.addProjectRepos(a.db, { orgId, repos: ["acme/api"] });
+    for (const userId of ["ada", "bea"]) people.putPerson(a.db, orgId, { userId, active: true });
+    const { actorStore } = require(join(CP, "server/actor.ts"));
+    const actor = { kind: "user", orgId, userId: "ada", label: "user:ada@acme", repos: ["acme/api"] };
+    const own = add(db, "acme/api#1", { request: { by: "bea" } }).body.item;
+    const other = add(db, "acme/api#2", { request: { by: "bea" } }).body.item;
+    const narrow = { ...actor, repos: ["acme/other"] };
+    eq(actorStore.run(narrow, () => Q.lease(db, { owner: "pool" }, { org: orgId })).status, 403, "repository outside scope");
+    const first = actorStore.run(actor, () => Q.lease(db, { owner: "pool" }, { org: orgId, limits: LIM })).body;
+    eq(actorStore.run(narrow, () => Q.heartbeat(db, own.id, first)).status, 404, "restricted heartbeat");
+    const second = Q.lease(db, { owner: actor.label }, { org: orgId, limits: LIM }).body;
+    eq([first.item.id, second.item.id], [own.id, other.id], "two leases");
+    eq(db.query("select lease_actor from queue_items where id = ?").get(own.id), { lease_actor: actor.label }, "actor persisted");
+    db.query("delete from actions where target = ? and kind = 'queue.lease'").run(own.id);
+    eq(people.removePerson(b.db, orgId, "ada"), true, "removed on other Hub");
+    eq(Q.heartbeat(db, own.id, first).body.code, "lease_lost", "lost heartbeat");
+    eq(Q.finish(db, own.id, "complete", first).body.code, "lease_lost", "late completion");
+    eq(Q.heartbeat(db, other.id, second).status, 200, "worker name is not identity");
+    eq(actorStore.run(actor, () => add(db, "acme/api#3")).status, 403, "stale authenticated enqueue");
+    eq(actorStore.run(actor, () => Q.lease(db, { owner: "pool" }, { org: orgId })).status, 403, "stale authenticated lease");
+    eq(db.query("select kind from actions where target = ? order by id").all(own.id),
+      [{ kind: "queue.enqueue" }, { kind: "queue.cancel" }], "audit survives removal");
+  } finally { b.close(); a.close(); }
+});
+
 await leg("F4d worker token (#828): role worker holds only queue:work and queue:stats; it leases and completes its organisation's items, never another's, and cannot enqueue, cancel or change settings; an admin token gains nothing", async () => {
   eq(ten.ROLE_SCOPES.worker, ["queue:work", "queue:stats"], "the worker role");
   for (const r of ["owner", "admin", "member", "viewer"]) ok(!(ten.ROLE_SCOPES[r] as string[]).some((s) => s.startsWith("queue:")), `${r} holds no queue scope`);

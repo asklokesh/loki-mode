@@ -100,7 +100,7 @@ const requiredMembers = (proof: NonNullable<WsConfig["integration"]>["proof"], m
   proof?.essential ?? members.filter((m) => m.base !== m.head).map((m) => m.id);
 
 /** Only the same regular, tracked file in every recorded home revision may supply the check. */
-function pinnedScript(home: string, member: WorkspaceMember, script: string): string | null {
+export function pinnedScript(home: string, member: Pick<WorkspaceMember, "base" | "head" | "expanded">, script: string): string | null {
   let hash: string | undefined;
   for (const commit of new Set([member.base, member.head, ...(member.expanded ? [member.expanded] : [])])) {
     const tracked = safeGitSpawn(home, ["ls-tree", "-z", commit, "--", ":(literal)" + script], { encoding: "utf8" });
@@ -142,6 +142,7 @@ export async function verifyWorkspace(
   members: (WorkspaceMember & { dir: string })[], root: string, run: RunCheck,
   prepare: (dir: string, source: string) => Promise<void> = async () => {},
   order: readonly string[] = [],
+  examples?: R.ProgramRecord["examples"],
 ): Promise<{ evidence: WorkspaceEvidence; check: CommandRun | null }> {
   const { command, proof } = ws.config.integration ?? {};
   // With no exclusion list, every changed service has to matter to the outcome.
@@ -159,6 +160,9 @@ export async function verifyWorkspace(
   if (!home || home.key !== "." || home !== members[0] || members.length !== ws.config.repos?.length || ws.config.repos.some((e) => !members.some((m) => m.id === e.repo))) return held("the supplied trees do not match the whole workspace");
   const malformed = workspaceMembersHold(evidence);
   if (malformed) return held(malformed);
+  if (examples && (!examples.approved_sha256 || !examples.script_sha256 || command !== "sh examples.sh" ||
+      pinnedScript(home.dir, home, "examples.sh") !== examples.script_sha256))
+    return held("the reviewed customer example script changed");
   const phased = members.some((m) => m.expanded);
   const compatibility = ws.config.integration?.compatibility;
   const path = compatibility ? compatibilityPath(members, order) : null;
@@ -213,10 +217,19 @@ export async function verifyWorkspace(
       }
       for (const m of members) await prepare(dirs[m.id]!, m.dir);
       if (!unchanged() || (test && scriptAt(first, test.script) !== hash)) throw new Error("setup changed a tracked workspace input");
+      if (examples && phase === "command" && scriptAt(first, "examples.sh") !== examples.script_sha256)
+        throw new Error("the workspace proof script differs from the reviewed customer check");
       const r = await runWorkspaceCheck({ repos: ws.config.repos, integration: { command: cmd } }, dirs, run);
       if (!r) throw new Error("the workspace check did not start");
       const red = phase === "base" || phase === "without", marker = test && `${red ? "FAIL" : "PASS"} ${test.assertion}`;
-      const ok = !r.silent && r.exitCode === (red ? 1 : 0) && (phase === "command" || (!!test && r.marker === marker)) && unchanged();
+      // Compare the complete stdout and empty stderr of the existing operator command.
+      // No scenario or expected result becomes a command, argument or environment value.
+      if (examples && phase === "command") {
+        const rows = JSON.stringify(examples.checks.map(c => [c.scenario, c.expected]));
+        if (!["", "\n", "\r\n"].some(end => r.output_sha256 === sha(JSON.stringify([rows + end, ""]))))
+          evidence.held = "the final workspace output did not match the reviewed customer examples";
+      }
+      const ok = !evidence.held && !r.silent && r.exitCode === (red ? 1 : 0) && (phase === "command" || (!!test && r.marker === marker)) && unchanged();
       evidence.observations.push({ phase, ...(without ? { without } : {}), ...(transition?.step ? { step: transition.step } : {}), commits, exit: r.exitCode,
         output_sha256: r.output_sha256 ?? sha(r.tail), result: ok ? red ? "assertion" : "pass" : "unknown" });
       return ok;
@@ -235,7 +248,7 @@ export async function verifyWorkspace(
       if (!await observe("final")) return held("the candidate did not pass the named assertion on the final commits");
       for (const id of essential) if (!await observe("without", id)) return held(`the assertion did not reproduce without ${id}`);
     }
-    if (command && !await observe("command")) return held("the final workspace command failed or modified a tracked input");
+    if (command && !await observe("command")) return held(evidence.held ?? "the final workspace command failed or modified a tracked input");
     for (const r of path ?? []) if (!await observe(r.phase, undefined, r)) {
       const where = r.step ? `after ${r.phase === "reverse" ? "undoing " : ""}${co.stepWords(r.step, ws.home)}` : "at the starting revisions";
       return held(`the workspace compatibility assertion failed ${where}`);

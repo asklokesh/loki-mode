@@ -9,6 +9,25 @@ import type { ClientOptions, Project, Task, ApiKey, AuditEntry, AuditQueryParams
 export declare const DEFAULT_BASE_URL = "http://127.0.0.1:47821";
 /** LOKI_CONTROL_URL, else http://127.0.0.1:${LOKI_CONTROL_PORT} (default 47821). */
 export declare function defaultBaseUrl(env?: Record<string, string | undefined>): string;
+/** Advisory check result for the requested revisions. */
+export type PrDecision = {
+    version: 1;
+    head: string | null;
+    base: string | null;
+    target: string | null;
+    evidence_ref: string;
+    outcome: 'verified' | 'failed' | 'unproven' | 'blocked' | 'stalled' | 'stale';
+    basis: string;
+    follow_up: string;
+    merge_authorized: false;
+    requested?: {
+        head: string;
+        base: string;
+    };
+} | {
+    outcome: 'unknown';
+    merge_authorized: false;
+};
 export declare class AutonomiClient {
     private baseUrl;
     private token?;
@@ -33,6 +52,8 @@ export declare class AutonomiClient {
     deleteApiKey(_identifier: string): Promise<void>;
     /** The newest 50 runs, or the newest 50 with that status (running or completed). A projectId is refused: runs are not grouped into projects. */
     listRuns(projectId?: number, status?: string): Promise<Run[]>;
+    /** Read the current check by permalink and exact pins. Missing evidence is unknown. */
+    getPrDecision(repo: string, pr: number, head: string, base: string, check: string): Promise<PrDecision>;
     /** runId: "source:run" (as listRuns returns it) or a bare run id. */
     getRun(runId: number | string): Promise<Run>;
     cancelRun(_runId: number): Promise<Run>;

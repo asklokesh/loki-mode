@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { and, eq, inArray, isNotNull, isNull, like, lt, ne, or, sql } from "drizzle-orm";
 import { secretShapedName } from "../../../../loki-ts/src/util/credential_env.ts";
-import type { Db } from "./migrate.ts";
+import { hasColumn, hasTable, type Db } from "./migrate.ts";
 import { apiTokens, identities, memberships, orgs, ssoProviders, teamMembers, teams, users, orgInvites } from "./schema.ts";
 import { teamJoined } from "./company.ts";
 import { createToken, removeMembership, setMembership, TenancyError, USER_ID, type CreatedToken } from "./tenancy.ts";
@@ -364,20 +364,33 @@ export function putPerson(db: Db, orgId: string, p: { userId: string; externalId
     if (was) tx.update(identities).set(row).where(and(eq(identities.orgId, orgId), eq(identities.userId, p.userId))).run();
     else tx.insert(identities).values({ ...row, subject: null, createdAt: stamp }).run();
     if (p.active) settleRole(tx, orgId, p.userId);
-    else endAccess(tx, orgId, p.userId, at);
+    else endAccess(tx, orgId, p.userId, at, db.$client);
   });
   return getPerson(db, orgId, p.userId)!;
 }
 /** Ends a member's access; an owner is never removed this way. */
-function endAccess(db: Db, orgId: string, userId: string, at: Date): void {
+function endAccess(db: Db, orgId: string, userId: string, at: Date, sqlite: Db["$client"]): void {
   if (roleNow(db, orgId, userId) === "owner") refuse(`${userId} is an owner of this organisation`);
   endMembership(db, orgId, userId, at);
+  if (!hasTable(sqlite, "queue_items")) return;
+  // Only pre-migration stores need the audit fallback. The worker name is caller supplied.
+  const actor = hasColumn(sqlite, "queue_items", "lease_actor") ? "q.lease_actor"
+    : "(select actor from actions where kind = 'queue.lease' and target = q.id order by id desc limit 1)";
+  const items = sqlite.query(`select q.id from queue_items q
+    where q.org_id = ? and q.state in ('queued', 'leased') and (
+      json_extract(case when json_valid(q.request) then q.request end, '$.by') = ? or (q.state = 'leased' and ${actor} = ?)
+    )`).all(orgId, userId, `user:${userId}@${orgId}`) as { id: string }[];
+  if (!items.length) return;
+  const { cancel } = require("../server/routes/queue.ts") as typeof import("../server/routes/queue.ts");
+  for (const { id } of items) {
+    if (cancel(sqlite, id, { now: at }).status !== 200) refuse("could not cancel the person's queue work");
+  }
 }
 export function removePerson(db: Db, orgId: string, userId: string, at = new Date()): boolean {
   return db.transaction((t) => {
     const tx = t as unknown as Db;
     if (!getPerson(tx, orgId, userId)) return false;
-    endAccess(tx, orgId, userId, at);
+    endAccess(tx, orgId, userId, at, db.$client);
     tx.delete(teamMembers).where(and(eq(teamMembers.orgId, orgId), eq(teamMembers.userId, userId))).run();
     tx.delete(identities).where(and(eq(identities.orgId, orgId), eq(identities.userId, userId))).run();
     return true;

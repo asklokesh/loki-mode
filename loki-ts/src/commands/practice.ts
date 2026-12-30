@@ -3,6 +3,7 @@
 // Started only by a person. It opens no pull request, pushes nothing and writes only under practiceDir and its own temp directory.
 
 import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { createHmac } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
@@ -21,6 +22,22 @@ import { safeGit } from "../util/safe_git.ts";
 import { isTestFile, isTestSidePath } from "../util/test_file_text.ts";
 import { defaultCheckout, defaultPrMeta, ghText, hasOwnTestRunner, judgeMerged, parsePrRef, passedChecks, type PrMeta, type PrRef, type VerifyPrResult } from "./verify_pr.ts";
 import { isReviewed, type ListedReviews, reviewsByOthers } from "./verify_pr_history.ts";
+
+// The owner keeps the cases and a random 32-byte key. Only a keyed commitment
+// goes into the audit trail, so short answers cannot be guessed from that trail.
+export function privateCases(body: Record<string, unknown>, scope: string) {
+  const { source, answers, key, version } = body;
+  const texts = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.length <= 100 &&
+    v.every(t => typeof t === "string" && t.trim() && t.length <= 8000);
+  if (!texts(source) || !texts(answers) || answers.length !== source.length ||
+      typeof key !== "string" || !/^[a-f0-9]{64}$/.test(key)) return null;
+  const commitment = createHmac("sha256", Buffer.from(key, "hex"))
+    .update(JSON.stringify([scope, version, source, answers])).digest("hex");
+  return { commitment, source, score(predictions: unknown) {
+    if (!texts(predictions) || predictions.length !== answers.length) return null;
+    return { total: answers.length, correct: answers.filter((answer, i) => answer === predictions[i]).length };
+  } };
+}
 
 export const PRACTICE_SCHEMA = "loki.practice/1";
 /** null reads "not known", never 0. basis is one plain sentence: where the numbers come from. */

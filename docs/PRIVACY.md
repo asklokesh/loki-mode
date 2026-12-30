@@ -240,6 +240,28 @@ enough to act on, and a version string or an install path would be a leak. It
 NEVER sends paths, versions, hostnames, spec text, or command lines: anything
 but `other` is dropped before it reaches the payload.
 
+### First pull request timing on this device
+
+When analytics are enabled, a local start can save a first observation to
+`~/.loki/first-pr-{outcome}.json`. The timing uses whole minutes since the local
+first-label clock started. It stops after a day or the first qualifying decision.
+Each file contains the outcome, minutes, and when applicable a blocker category
+or decision. No repository, address, source text or PR number is included.
+These files stay local. Explicit `--no-pr`, generated samples, CI and dry runs
+are excluded. An interruption is recorded as abandoned. An inconclusive run
+is unknown. This clock tracks a newly opened PR from a start, so viewing or
+checking an existing PR does not establish a first decision here.
+
+### Team practice data
+
+In a tenant Hub a team owner can send their own examples, answers and
+predictions for a private exercise. The Hub reads those inputs to compare them.
+The action record keeps a keyed commitment, review and usage information,
+and aggregate counts for scored runs. The owner retains the random key and
+case material. The result is labeled owner-submitted and never counts as an
+independent evaluation. Retiring or expiring the review excludes the score
+from reports. This is separate from product analytics.
+
 ## What is collected (the whitelist)
 
 Crash reports contain ONLY the following fields. Anything not on this list is

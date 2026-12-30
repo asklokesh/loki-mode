@@ -725,4 +725,59 @@ has_not "first label: doctor's last line names no tour" "$fl_out" "loki tour"
 has_not "first label: doctor's last line asks for no issue number" "$fl_out" "owner/repo#N"
 grep -q "loki doctor --fix" "$ROOT/docs/QUICKSTART.md" && grep -q "loki tour --live" "$ROOT/docs/QUICKSTART.md" && grep -q "first label in 15 minutes" "$ROOT/docs/QUICKSTART.md" && ok "first label: docs/QUICKSTART.md gives the path" || bad "first label: the path is not in docs/QUICKSTART.md"
 
+# Exercise the real run hooks and seal check with a private HOME and a sender
+# stub. No provider, network, or live telemetry process is involved.
+mkdir -p "$T/pr-bin"
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/sent"' > "$T/pr-bin/bash"
+chmod +x "$T/pr-bin/bash"
+env -i PATH="$T/pr-bin:$PATH" HOME="$T" bun -e '
+const fs = await import("node:fs"), assert = (await import("node:assert/strict")).default;
+const src = process.argv[1] + "/loki-ts/src/";
+const f = await import(src + "util/funnel.ts");
+const { receiptSha256 } = await import(src + "engine10/stages/seal.ts");
+const { startFirstRunClock } = await import(src + "util/first_label.ts");
+const t = 1700000000000;
+for (const minutes of [9, 11]) {
+  const home = process.env.HOME = fs.mkdtempSync(process.argv[2] + "/first-pr-");
+  const dir = home + "/.loki", id = "synthetic", run = dir + "/runs/" + id;
+  startFirstRunClock({ now: t, root: home });
+  Date.now = () => t + minutes * 60000;
+  fs.mkdirSync(run, { recursive: true });
+  const receipt = { run_id: id, verdict: "VERIFIED" };
+  receipt.receipt_sha256 = receiptSha256(receipt);
+  fs.writeFileSync(run + "/receipt.json", JSON.stringify(receipt));
+  const pr = { type: "pr.opened", stage: "pr", run: id,
+    data: { url: "https://example.test/a/b/pull/1", existing: false } };
+  const complete = async () => {
+    delete process.env.LOKI_FIRST_RUN_FILES;
+    f.noteRunStarted(home, id);
+    f.noteRunStop(id, [pr], false, false);
+    f.noteRunSealed(id, receipt.receipt_sha256, receipt.verdict);
+    return 0;
+  };
+  const read = outcome => JSON.parse(fs.readFileSync(dir + "/first-pr-" + outcome + ".json"));
+  process.env.DO_NOT_TRACK = "1";
+  await f.withRunFunnel([], complete);
+  assert.equal(fs.existsSync(home + "/sent"), false);
+  assert.equal(fs.existsSync(dir + "/first-pr-decision.json"), false);
+  delete process.env.DO_NOT_TRACK;
+  process.env.LOKI_FIRST_RUN_FILES = "prd.md";
+  await f.withRunFunnel([], complete);
+  await f.withRunFunnel([], async () => { f.noteRefusal("no_provider"); return 2; });
+  const stopped = async () => { f.noteRunStarted(home, id); return 130; };
+  await f.withRunFunnel(["--no-pr"], stopped);
+  assert.equal(fs.existsSync(dir + "/first-pr-abandoned.json"), false);
+  await f.withRunFunnel([], async () => { f.noteRunStarted(home, id); return 0; });
+  assert.deepEqual(read("unknown"), { outcome: "unknown", minutes });
+  assert.equal(fs.existsSync(dir + "/first-pr-abandoned.json"), false);
+  await f.withRunFunnel([], stopped);
+  assert.deepEqual(read("blocked"), { outcome: "blocked", minutes, blocker: "no_provider" });
+  assert.equal(read("abandoned").outcome, "abandoned");
+  assert.equal(fs.existsSync(dir + "/first-pr-decision.json"), false);
+  await f.withRunFunnel([], complete);
+  Date.now = () => t + 720000;
+  await f.withRunFunnel([], complete);
+  assert.deepEqual(read("decision"), { outcome: "decision", minutes, verdict: "VERIFIED" });
+}' "$ROOT" "$T" && ok "first PR: local minutes, distinct outcomes and one decision" || bad "first PR funnel"
+
 finish

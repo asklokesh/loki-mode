@@ -19,7 +19,7 @@ export type DeliverUndo = "disarm" | "revert" | "take_back_preview" | "take_back
 export interface DeliverStep { n: number; at: string; state: DeliverStateName; act: DeliverAct | null; by: string | null; say: string; ok: boolean; undo: DeliverUndo | null; undone: boolean; ids: ActIds; trace_id: string | null }
 /** press: a person's own undo of step n, and the process that does it. Loki finishes it when that process died. */
 export interface DeliverIntent { attempt?: string; key: string; act: DeliverAct; at: string; press?: { by: string; n: number; host: string; pid: number; start: string } }
-export interface DeliveryRecord { v: 1; worker_proof?: true; withdraw_status?: true; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
+export interface DeliveryRecord { v: 1; worker_proof?: true; withdraw_status?: true; withdraw_reason?: string; recheck_host?: true; receipt_pin?: string; customer_pin?: string; customer_base?: string; status_app_id?: number; repo: string; change: string; pr_url: string; branch: string; base: string; title: string; category: string | null; run_id: string | null; ids: ActIds; trace_id: string | null; state: DeliverStateName; head: string | null; armed_head: string | null; merge_commit: string | null; merged_by: string | null; opened_at: string; merged_at: string | null; live_at: string | null; watch_until: string | null; ended_at: string | null; targets: string[]; waits: string | null; intent: DeliverIntent | null; /** since when a journey fails on what is live; the change that went live last carries it */ fails_since?: string | null; /** the first of the two looks that must both fail before a change is blamed */ live_fail?: LiveLook | null; recovery?: { at: string; ok: boolean }; done: string[]; /** how often an answer that did not finish was tried, by its key */ tries?: Record<string, number>; spent_usd: number; answers: number; steps: DeliverStep[] }
 type R<T = undefined> = AdapterResult<T>;
 /** How many minutes one look at the live app holds, and the least time between the two looks that blame a change. */
 export const JOURNEYS_EVERY = 10;
@@ -568,6 +568,8 @@ async function afterKill(r: DeliveryRecord, deps: DeliverDeps, before: string, i
   if (!seen.ok) return hold(r, deps, before, seen.reason);
   const v = seen.value;
   const moved = v.head !== null && v.head !== r.head;
+  if (intent.act === "arm" && v.state === "open" && !v.armed && deps.withdrawStatus && r.done.includes(mayKey(r)))
+    return hostReleased(r, deps, before);
   if (v.state !== "open") {
     r.intent = null;
     if (v.state === "merged") return merged(r, deps, before, v,
@@ -695,6 +697,13 @@ async function lookFirst(r: DeliveryRecord, deps: DeliverDeps, before: string, r
   // a branch that is only behind is brought up to date when Loki may merge it, not while a person has to
   const stale = v.behind && r.state !== "waiting_for_merge" && r.done.includes(mayKey(r));
   if (v.head !== null && v.head === r.head && (v.base ?? r.base) === r.base && v.checks !== "red" && v.open_remarks === 0 && !stale) return { v };
+  // Withdraw on the previously approved commit before replacing the head or base.
+  if (deps.withdrawStatus && r.done.includes(mayKey(r))) {
+    const why = v.head !== r.head || (v.base ?? r.base) !== r.base
+      ? "The pull request head or target changed. Review the new revision on the host."
+      : "The branch, checks or review changed. Check the latest pull request before merging.";
+    return { over: await withdrawPending(r, deps, before, why) };
+  }
   const armed = r.armed_head !== null;
   const over = await disarmed(r, deps, before);
   if (over) return { over };
@@ -789,6 +798,8 @@ async function checkIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Pr
 async function rulesStill(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord | null> {
   const rules = await hostRead(() => deps.rules(r));
   if (rules.ok && rules.value.requires_status && rules.value.auto_merge) return null;
+  if (deps.withdrawStatus && r.done.includes(mayKey(r)))
+    return withdrawPending(r, deps, before, rules.ok ? rules.value.say : rules.reason);
   const armed = r.armed_head !== null;
   const over = await disarmed(r, deps, before);
   if (over) return over;
@@ -804,9 +815,9 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
   if (head === null || !r.done.includes(mayKey(r))) return move(r, deps, before, "waiting_for_merge", { waits: r.waits });
   const first = await lookFirst(r, deps, before);
   if ("over" in first) return first.over;
-  if (first.v.checks === "pending") return hold(r, deps, before, "The checks on the code host are still running.");
   const blocked = await rulesStill(r, deps, before);
   if (blocked) return blocked;
+  if (first.v.checks === "pending") return hold(r, deps, before, "The checks on the code host are still running.");
   if (!deps.mergeTurn(r)) return hold(r, deps, before, "Another change of this repository merges first.");
   const no = await mayStill(r, deps, before, head);
   if (no) return no;
@@ -819,14 +830,23 @@ async function armIt(r: DeliveryRecord, deps: DeliverDeps, before: string): Prom
   return move(r, deps, before, "armed", { act: "arm" });
 }
 
+/** The host already released this request. Withdraw our status without
+ * cancelling a new request that a person could make in the meantime. */
+async function hostReleased(r: DeliveryRecord, deps: DeliverDeps, before: string): Promise<DeliveryRecord> {
+  r.intent = null;
+  r.armed_head = null;
+  r.done.push(offKey(r));
+  if (deps.withdrawStatus && r.done.includes(mayKey(r))) {
+    r.state = "waiting_for_merge";
+    return withdrawPending(r, deps, before, HOST_DISARMED);
+  }
+  return move(r, deps, before, "waiting_for_merge", { act: "disarm", waits: HOST_DISARMED });
+}
+
 async function awaitMerge(r: DeliveryRecord, deps: DeliverDeps, before: string, recovered?: Awaited<ReturnType<DeliverDeps["look"]>>): Promise<DeliveryRecord> {
   const first = await lookFirst(r, deps, before, recovered);
   if ("over" in first) return first.over;
-  if (r.armed_head !== null && !first.v.armed) {
-    r.armed_head = null; // it holds no other change up any more
-    r.done.push(offKey(r));
-    return move(r, deps, before, "waiting_for_merge", { act: "disarm", waits: HOST_DISARMED });
-  }
+  if (r.armed_head !== null && !first.v.armed) return hostReleased(r, deps, before);
   if (r.armed_head !== null) {
     const blocked = await rulesStill(r, deps, before);
     if (blocked) return blocked;
@@ -1104,6 +1124,7 @@ async function withdrawPending(r: DeliveryRecord, deps: DeliverDeps, before: str
   const armed = mayBeArmed(r);
   if (armed) r.armed_head = head;
   r.withdraw_status = true;
+  r.withdraw_reason ??= why;
   r.done = r.done.filter(k => k !== mayKey(r));
   deps.save(r);
   const status = head && deps.withdrawStatus ? await hostRead(() => deps.withdrawStatus!(head))
@@ -1127,6 +1148,7 @@ async function withdrawPending(r: DeliveryRecord, deps: DeliverDeps, before: str
   const retry = status.ok && r.recheck_host === true;
   if (status.ok) {
     delete r.withdraw_status;
+    delete r.withdraw_reason;
     delete r.recheck_host;
   }
   if (r.state === "merged") {
@@ -1135,7 +1157,7 @@ async function withdrawPending(r: DeliveryRecord, deps: DeliverDeps, before: str
   }
   if (!armed && !status.ok) return hold(r, deps, before, status.reason);
   const next = !status.ok ? "waiting_for_merge" : !deps.state().on ? "stopped" : retry ? "up_to_date" : "waiting_for_merge";
-  return move(r, deps, before, next, { ...(armed ? { act: "disarm" as const } : {}), waits: status.ok ? why : status.reason });
+  return move(r, deps, before, next, { ...(armed || why === HOST_DISARMED ? { act: "disarm" as const } : {}), waits: status.ok ? why : status.reason });
 }
 
 /** One delivery step. Revoking a status and cancelling a pending merge can require separate host calls. */
@@ -1145,7 +1167,7 @@ export async function step(record: DeliveryRecord, deps: DeliverDeps): Promise<D
   if (r.intent?.press && deps.state().on) return r; // a person's own undo, finished by undoStep
   const before = stateSay(r);
   if (r.withdraw_status || (r.intent?.act === "post_answer" && deps.withdrawStatus))
-    return withdrawPending(r, deps, before, "The merge status could not be confirmed. A person reviews this change.");
+    return withdrawPending(r, deps, before, r.withdraw_reason ?? "The merge status could not be confirmed. A person reviews this change.");
   if (!deps.state().on) return switchedOff(r, deps, before);
   if (r.intent !== null) return afterKill(r, deps, before, r.intent);
   switch (r.state) {

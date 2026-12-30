@@ -57,6 +57,16 @@ export const goalLines = (rec: Pick<ProgramRecord, "acceptance">): AcceptanceLin
 export function linesHash(rec: Pick<ProgramRecord, "acceptance">): string {
   return createHash("sha256").update(JSON.stringify(goalLines(rec).map((l) => [l.id, l.text]))).digest("hex");
 }
+/** Bind the review to the exact goal, frozen revision and ordered checks. */
+export function exampleHash(rec: ProgramRecord): string {
+  // The initial home commit is discovered after opening a new program. A
+  // resumed record can carry the same fields in a different insertion order.
+  const w = rec.workspace;
+  const workspace = w && [w.name, w.revision, w.home, w.initial_home, Object.keys(w.members).sort().map(k => [k, w.members[k]])];
+  return createHash("sha256").update(JSON.stringify([rec.goal, rec.frozen, linesHash(rec), workspace, rec.base_branch,
+    rec.examples?.script_sha256, rec.examples?.checks])).digest("hex");
+}
+
 /** Freezes the goal's lines before the first plan (revision 1). A goal whose lines are frozen already keeps them. */
 export function freezeLines(p: Program, by: string): void {
   if (p.rec.frozen) return;

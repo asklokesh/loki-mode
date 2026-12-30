@@ -502,6 +502,10 @@ export const apiTokens = sqliteTable("api_tokens", {
 // state: queued | leased | done | failed | cancelled. attempts: leases that expired (a worker died or stopped); at max_attempts the item fails.
 // dedupe_key: a retried enqueue with the same key returns the open item instead of a second one (unique among open items only, so a finished
 // item's key can be queued again, as the file queue lets a processed ref be added again). The lease token is stored only as its sha256.
+export const queueOperationKeys = sqliteTable("queue_operation_keys", {
+  digest: text("digest").primaryKey(),
+});
+
 export const queueItems = sqliteTable("queue_items", {
   id: text("id").primaryKey(),
   kind: text("kind").notNull(),
@@ -524,6 +528,7 @@ export const queueItems = sqliteTable("queue_items", {
   lastError: text("last_error"),
   result: text("result"),
   orgId: text("org_id"), // #991: the tenant of its repository
+  leaseActor: text("lease_actor"), // authenticated actor, separate from the worker-supplied name
   leaseEpoch: integer("lease_epoch").notNull().default(0), // raised by every lease; a write carrying an older one is refused
   heldReason: text("held_reason"), // set: the item waits for a person and is never leased (state stays queued)
   heldCause: text("held_cause"),

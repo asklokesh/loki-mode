@@ -2,7 +2,7 @@
 import type { Database } from "bun:sqlite";
 import type { Context } from "hono";
 import { traceOfAct } from "../../../../../loki-ts/src/trace/ids.ts";
-import { teamSpent } from "../../db/caps.ts";
+import { previewTeam, teamSpent } from "../../db/caps.ts";
 import { meterPeriod } from "../../db/usage.ts";
 import { actorLabel } from "../actor.ts";
 import { audit } from "../audit.ts";
@@ -48,8 +48,23 @@ export function mount(ctx: RouteCtx): void {
   };
   const teamOf = (sqlite: Database, org: string, id: string): { name: string } | null => sqlite.query("select name from teams where org_id = ? and id = ?").get(org, id) as { name: string } | null;
 
-  app.get("/v1/teams/pools", (c) => (ctx.sqlite ? c.json(answer(ctx.sqlite)) : bad(c, "This Hub cannot keep team budgets.", "no_store", 503)));
-
+  app.get("/v1/teams/pools", (c) => {
+    const sqlite = ctx.sqlite;
+    if (!sqlite) return bad(c, "This Hub cannot keep team budgets.", "no_store", 503);
+    if (c.req.query("preview") === undefined) return c.json(answer(sqlite));
+    const actor = currentActor();
+    if (!ctx.tenancy || !actor || actor.kind === "service" ||
+        (actor.kind !== "owner" && (!actor.scopes.includes("org:admin") || actor.repos !== null)))
+      return c.json({ error: "Organisation administrator required" }, 403);
+    const org = orgOfCaller(sqlite);
+    const { team, usd, days } = c.req.query();
+    const amount = Number(usd), age = Number(days);
+    if (!org || !team || !/^\d+(\.\d{1,6})?$/.test(usd ?? "") || amount <= 0 || amount > 1e9 ||
+        !/^\d+$/.test(days ?? "") || age < 1 || age > 36500)
+      return c.json({ error: "Invalid team, monthly budget or retention days" }, 400);
+    const preview = sqlite.transaction(() => previewTeam(db, org, team, amount, age))();
+    return preview ? c.json({ preview }) : c.json({ error: "Unknown team" }, 404);
+  });
   app.put("/v1/teams/pools", async (c) => {
     const sqlite = ctx.sqlite;
     if (!sqlite) return bad(c, "This Hub cannot keep team budgets.", "no_store", 503);

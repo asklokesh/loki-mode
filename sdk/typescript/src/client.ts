@@ -73,6 +73,20 @@ function unavailable<T>(method: string, instead: string): Promise<T> {
   return Promise.reject(new NotAvailableOnControlPlaneError(0, method, undefined, instead));
 }
 
+/** Advisory check result for the requested revisions. */
+export type PrDecision = {
+  version: 1;
+  head: string | null;
+  base: string | null;
+  target: string | null;
+  evidence_ref: string;
+  outcome: 'verified' | 'failed' | 'unproven' | 'blocked' | 'stalled' | 'stale';
+  basis: string;
+  follow_up: string;
+  merge_authorized: false;
+  requested?: { head: string; base: string };
+} | { outcome: 'unknown'; merge_authorized: false };
+
 export class AutonomiClient {
   private baseUrl: string;
   private token?: string;
@@ -242,6 +256,29 @@ export class AutonomiClient {
       cursor = page.next_cursor;
     }
     return out.slice(0, 50);
+  }
+
+  /** Read the current check by permalink and exact pins. Missing evidence is unknown. */
+  async getPrDecision(repo: string, pr: number, head: string, base: string, check: string): Promise<PrDecision> {
+    const unknown = { outcome: 'unknown', merge_authorized: false } as const;
+    let response: { decision?: Exclude<PrDecision, typeof unknown>; requested?: { head: string; base: string } };
+    try {
+      response = await this._request('GET', '/v1/verify-pr/proof', undefined,
+        { repo, pr: String(pr), head, base, check, decision: '1' });
+    } catch (err) {
+      if (err instanceof NotFoundError) return unknown;
+      throw err;
+    }
+    const d = response?.decision;
+    const staleRequest = d?.outcome === 'stale' && d.head === null && d.base === null && d.target === null &&
+      response.requested?.head === head && response.requested.base === base;
+    if (d?.version !== 1 || (!staleRequest && (d.head !== head || d.base !== base)) || d.merge_authorized !== false ||
+        (d.target !== null && d.target !== base) || typeof d.basis !== 'string' || !d.basis ||
+        typeof d.follow_up !== 'string' || !d.follow_up ||
+        typeof d.evidence_ref !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(d.evidence_ref) ||
+        !['verified', 'failed', 'unproven', 'blocked', 'stalled', 'stale'].includes(d.outcome)) return unknown;
+    if (d.outcome === 'verified' && (d.target !== base || d.basis !== 'independent_check')) return unknown;
+    return staleRequest ? { ...d, requested: { head, base } } : d;
   }
 
   /** runId: "source:run" (as listRuns returns it) or a bare run id. */

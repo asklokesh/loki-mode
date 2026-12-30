@@ -635,7 +635,7 @@ export interface ControlInject {
   owner?: string;
   loginAnswer?: () => { loggedIn: string; method?: string; expiresAt?: string }; // tests: stands in for the provider command line's own sign-in answer
 }
-type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number; held_reason?: string | null; not_before?: string | null; ending?: string | null };
+type CpItem = { id: string; kind: string; repo: string | null; ref: string; change_id: string | null; trace_id?: string | null; state: string; created_at: string; lease_expires_at: string | null; request: ({ pr?: boolean } & Record<string, unknown>) | null; attempts: number; held_reason?: string | null; provider_reconciliation?: boolean; not_before?: string | null; ending?: string | null };
 
 export type LookSaid = { answer: string | null; why: string | null; usd: number | null };
 /** The one read-only reader of a look, for the Hub (routes/looks.ts) and for a runner: it leads its own process group, so ending the group ends it. */
@@ -907,7 +907,7 @@ async function controlList(cp: Cp, d: QueueDeps, json: boolean, repo: string | n
   d.out(`${"ID".padEnd(w)}  ${"AGE".padEnd(aw)}  ${"STATUS".padEnd(sw)}  ITEM\n`);
   for (const r of rows) d.out(`${r.id.padEnd(w)}  ${r.age.padEnd(aw)}  ${r.status.padEnd(sw)}  ${r.item}\n`);
   for (const it of items) {
-    if (it.ending === "held" && it.held_reason) d.out(`${it.ref}: held: ${it.held_reason}  (loki queue unhold ${it.id})\n`);
+    if (it.ending === "held" && it.held_reason) d.out(`${it.ref}: held: ${it.held_reason}  (loki queue unhold ${it.id}${it.provider_reconciliation ? " --reconcile" : ""})\n`);
     else if (it.ending === "not_now" && it.not_before) d.out(`${it.ref}: not now; back about ${it.not_before}\n`);
   }
   const running = rows.filter((r) => r.status === "running").length;
@@ -918,12 +918,29 @@ async function controlList(cp: Cp, d: QueueDeps, json: boolean, repo: string | n
 /** `loki queue unhold <item id>`: a person puts a held item back in the queue (the Hub clears its hold, its not-now time and its losses, and records who). */
 async function controlUnhold(cp: Cp, rest: readonly string[], d: QueueDeps): Promise<number> {
   const id = rest[0];
-  if (!id || rest.length > 1 || id.startsWith("-")) { d.err("usage: loki queue unhold <item id>   (the id is the last column of loki queue list)\n"); return 2; }
-  const r = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(id)}/unhold`, {}).catch((e) => ({ status: 0, body: { error: e instanceof Error ? e.message : String(e) } as Record<string, unknown> }));
-  if (r.status === 409) { d.err(`loki queue unhold: ${id} is not held\n`); return 1; }
+  const reconcile = rest[1] === "--reconcile";
+  if (!id || rest.length !== (reconcile ? 2 : 1) || id.startsWith("-")) { d.err("usage: loki queue unhold <item id> [--reconcile]   (the id is the last column of loki queue list)\n"); return 2; }
+  if (reconcile) {
+    const shown = await cp.call("GET", `/v1/queue/items/${encodeURIComponent(id)}`).catch(() => null);
+    const item = shown?.body.item as CpItem | undefined;
+    if (shown?.status !== 200 || item?.id !== id || item.provider_reconciliation !== true || item.ending !== "held") {
+      d.err("The Hub did not confirm a held provider operation. No reconciliation requested.\n");
+      return 1;
+    }
+  }
+  const r = await cp.call("POST", `/v1/queue/items/${encodeURIComponent(id)}/unhold`, reconcile ? { reconcile: true } : {}).catch((e) => ({ status: 0, body: { error: e instanceof Error ? e.message : String(e) } as Record<string, unknown> }));
+  if (r.status === 409) {
+    const why = r.body.code === "reconciliation_required" ? "requires a matching provider receipt before it can be closed" : "is not held";
+    d.err(`loki queue unhold: ${id} ${why}\n`);
+    return 1;
+  }
   if (r.status !== 200) { d.err(`loki queue unhold: the Control Plane answered ${r.status === 0 ? "nothing" : `HTTP ${r.status}`}${typeof r.body.error === "string" ? `: ${r.body.error}` : ""}\n`); return 1; }
   const it = r.body.item as { ref?: string } | undefined;
-  d.out(`${it?.ref ?? id}: back in the queue\n`);
+  if (reconcile && (r.body.item as { state?: string })?.state !== "done") {
+    d.err("The Hub did not confirm a settled provider receipt. Check the held item.\n");
+    return 1;
+  }
+  d.out(`${it?.ref ?? id}: ${reconcile ? "provider receipt confirmed, operation closed" : "back in the queue"}\n`);
   return 0;
 }
 
@@ -1249,6 +1266,14 @@ async function controlWork(cp: Cp, args: readonly string[], d: QueueDeps, repo: 
         if (o.drain || once) { if (why !== "empty") end = `nothing leased (${why})`; break; }
         await Promise.race([sleep(pollMs), new Promise((r) => stop.signal.addEventListener("abort", r, { once: true }))]);
         continue;
+      }
+      // This runner has no provider connector. A mismatched Hub must never
+      // turn a single-use operation into an ordinary retriable build.
+      if (item.request?.provider_operation_id !== undefined) {
+        dropCheckoutLock(d.lokiDir, lockId);
+        d.err(`loki queue ${name}: ${item.id} requires provider reconciliation. No work started.\n`);
+        last = 1;
+        break;
       }
       held = item.id;
       if (!o.task) work.writeHeld(d.lokiDir, { item, lease_token: token, lease_epoch: epoch });

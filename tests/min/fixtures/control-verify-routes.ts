@@ -1,4 +1,4 @@
-// Driver for tests/min/control-ui.sh: GET /v1/verify-pr/checks and GET /v1/verify-pr/setup (packages/control-plane/src/server/repos.ts), release 11.250.0.
+// Driver for tests/min/control-ui.sh: GET /v1/verify-pr/checks, /setup and /preview (packages/control-plane/src/server/repos.ts), release 11.250.0.
 // Prints "PASS <leg>" or "FAIL <leg>: <why>". New file: control-hub.ts drives the Hub's older read routes and none owns the pull request check routes.
 // In-process, gh stubbed (the ghImpl seam), nothing bound, no network, no real gh. Usage: bun control-verify-routes.ts <repo root> <temp dir>
 //
@@ -89,14 +89,52 @@ await leg("V4 a gh failure is 502 with its plain sentence; unreadable output is 
   t.close(); t2.close(); t3.close();
 });
 
-await leg("V5 a caller that is not on this machine is refused by both routes, and gh is never run", async () => {
+const verifyRoutes = ["checks", "setup", "preview"];
+await leg("V5 callers on another machine cannot read verification routes or start gh", async () => {
   let ran = 0;
   const t = mk(async () => { ran++; return { code: 0, stdout: answer([]), stderr: "" }; });
-  const a = await call(t, "/v1/verify-pr/checks?repo=acme/api", "10.0.0.9"), b = await call(t, "/v1/verify-pr/setup?repo=acme/api", "10.0.0.9");
-  ok(a.status === 403 && b.status === 403, `statuses ${a.status} ${b.status}`);
-  eq(ran, 0, "gh ran for a remote caller");
   const auth = await import(join(CP, "server/auth.ts"));
-  eq([auth.requiredScope("GET", "/v1/verify-pr/checks"), auth.requiredScope("GET", "/v1/verify-pr/setup")], ["machine", "machine"], "scopes");
+  for (const route of verifyRoutes) {
+    const path = `/v1/verify-pr/${route}`;
+    eq(auth.requiredScope("GET", path), "machine", route);
+    eq((await call(t, path + "?repo=acme/api&pr=7", "10.0.0.9")).status, 403, route);
+  }
+  eq(ran, 0, "gh ran for a remote caller");
+  t.close();
+});
+
+await leg("V5b preview one open PR and recheck both revisions with fresh GETs", async () => {
+  const repo = "acme/shop", HEAD = "b".repeat(40), base = "a".repeat(40);
+  const pull = { repo, number: 7, state: "open", merged: false, head: HEAD, source: "fix", branch: "main", defaultBranch: "main", files: 2 };
+  let denied = false, tip = base;
+  const paths: string[] = [];
+  const t = mk(async (args) => {
+    eq(args.slice(0, 5), ["api", "--hostname", "github.com", "--method", "GET"], "read only");
+    paths.push(args[5]!);
+    return { code: denied ? 1 : 0, stdout: args[5]!.includes("/pulls/") ? JSON.stringify(pull) : tip, stderr: "" };
+  });
+  const path = `/v1/verify-pr/preview?repo=${repo}&pr=7`, recheck = `${path}&head=${HEAD}&base=${base}`;
+  const { actorStore } = await import(join(CP, "server/actor.ts"));
+  const scoped = await actorStore.run({ kind: "user", label: "reader", orgId: "acme", userId: "reader", tokenId: "read",
+    role: "member", scopes: ["runs:read"], repos: [repo], company: null }, () => call(t, path));
+  eq([scoped.status, scoped.json.code, paths.length], [403, "scope_missing", 0], "a scoped reader cannot use the machine's GitHub login");
+  const response = await call(t, path);
+  eq(response.status, 200, "reader");
+  eq(response.json, { repo, number: 7, head: HEAD, base, branch: "main", files: 2 }, "scope and pins");
+  eq((await call(t, recheck)).status, 200, "unchanged");
+  const reads = [`repos/${repo}/pulls/7`, `repos/${repo}/git/ref/heads/main`];
+  eq(paths, [...reads, ...reads], "fresh reads");
+  denied = true;
+  eq((await call(t, recheck)).status, 502, "access lost");
+  denied = false;
+  pull.head = "c".repeat(40);
+  eq((await call(t, recheck)).status, 409, "changed head");
+  pull.head = HEAD;
+  tip = "d".repeat(40);
+  eq((await call(t, recheck)).status, 409, "changed base");
+  pull.state = "closed";
+  eq((await call(t, path)).status, 502, "closed");
+  eq((await call(t, path + "&head=" + HEAD)).status, 400, "partial pins");
   t.close();
 });
 
@@ -104,7 +142,7 @@ await leg("V6 a repository name that is not owner/name is 400 and gh is never ru
   let ran = 0;
   const t = mk(async () => { ran++; return { code: 0, stdout: answer([]), stderr: "" }; });
   for (const bad of ["", "acme", "acme/api/extra", "a b/c", "../x/y", "acme/api;rm", "-x/y"]) {
-    for (const route of ["checks", "setup"]) eq((await call(t, `/v1/verify-pr/${route}?repo=${encodeURIComponent(bad)}`)).status, 400, `${route} ${JSON.stringify(bad)}`);
+    for (const route of verifyRoutes) eq((await call(t, `/v1/verify-pr/${route}?repo=${encodeURIComponent(bad)}`)).status, 400, `${route} ${JSON.stringify(bad)}`);
   }
   eq((await call(t, "/v1/verify-pr/checks")).status, 400, "no repo");
   eq(ran, 0, "gh ran for a bad name");
@@ -173,7 +211,7 @@ await leg("V11 a request from another site is refused and runs no gh; ten reads 
   let ran = 0, now = 0, peak = 0;
   const t = mk(async (argv) => { ran++; now++; peak = Math.max(peak, now); await new Promise((r) => setTimeout(r, 40)); now--; return argv[1] === "graphql" ? { code: 0, stdout: answer([]), stderr: "" } : setupGh(null)(argv); });
   const hit = (path: string, h: Record<string, string>) => t.app.fetch(new Request(`http://127.0.0.1${path}`, { headers: { host: "127.0.0.1", ...h } }), { requestIP: () => ({ address: "127.0.0.1" }) });
-  for (const route of ["checks", "setup"]) {
+  for (const route of verifyRoutes) {
     eq((await hit(`/v1/verify-pr/${route}?repo=acme/api`, { "sec-fetch-site": "cross-site" })).status, 403, `${route} cross-site`);
     eq((await hit(`/v1/verify-pr/${route}?repo=acme/api`, { origin: "https://evil.example" })).status, 403, `${route} foreign origin`);
   }
@@ -190,7 +228,7 @@ await leg("V11 a request from another site is refused and runs no gh; ten reads 
 await leg("V12 a Hub that listens beyond this machine does not mount the routes: 404, not 403", async () => {
   const dir = join(T, "app-open"); rmSync(dir, { recursive: true, force: true }); mkdirSync(join(dir, "repo"), { recursive: true });
   const t = createApp({ dbPath: join(dir, "control.db"), repoDir: join(dir, "repo"), answerDir: join(dir, "answers"), loopbackOnly: false, ghImpl: async () => ({ code: 0, stdout: answer([]), stderr: "" }) });
-  for (const route of ["checks", "setup"]) eq((await call(t, `/v1/verify-pr/${route}?repo=acme/api`)).status, 404, route);
+  for (const route of verifyRoutes) eq((await call(t, `/v1/verify-pr/${route}?repo=acme/api`)).status, 404, route);
   t.close();
 });
 

@@ -424,6 +424,41 @@ A worker runs `loki start owner/repo#N` (or `loki start "<brief>"`) with the opt
 
 A brief (text) start from the Hub is queued too, when the start names a GitHub repository (`owner/name`, or a folder the Hub knows by its GitHub name). A brief with no GitHub repository still runs on a loopback Hub's own machine and is refused by any other Hub.
 
+#### Lease ownership and provider operations
+
+The Hub records the authenticated lease actor separately from the worker name. SCIM
+deactivation or removal cancels that person's pending work and fences their active
+leases in the same organization. A late heartbeat or result cannot revive a cancelled
+lease. During upgrade, migration 0057 recovers active actors from the latest lease audit.
+If that audit is missing, the Hub clears the lease and holds the item for review.
+
+For a single-use provider operation, submit a repository-backed `start` item with
+`request.provider_operation_id` set to a stable, lowercase ID such as `order-42`.
+Use the same ID across retries. The Hub reserves it across repositories in that Hub
+and permits one attempt. Only a worker that explicitly advertises `provider_operation`
+can lease it. The standard queue worker has no payment connector. Lease expiry,
+hand-back, cancellation after leasing or a worker result leaves the operation held
+until the provider confirms settlement. Ordinary unhold cannot replay it.
+
+For reconciliation, configure `LOKI_QUEUE_RECEIPTS_DIR` on the loopback Hub with
+an absolute, private directory owned by the Hub user. A trusted provider export
+must supply a private regular file named by the lowercase SHA-256 of the UTF-8
+JSON array `["acme/api","order-42"]` followed by `.json`. Use the exact repository
+and operation ID, with no spaces in the array. The file holds one settled receipt.
+
+```json
+{"status":"settled","repo":"acme/api","operation":"order-42","receipt":"receipt-7"}
+```
+
+A local owner with the Hub URL and owner token configured can run `LOKI_QUEUE=control loki queue unhold ITEM_ID --reconcile`.
+The Hub reads the export without contacting the provider. Missing or mismatched
+evidence leaves the item held. A matching receipt closes the operation without
+another lease. Protect the export from worker writes. The Hub trusts its contents.
+
+Normal queue retention removes finished request and result bodies on a later enqueue.
+A SHA-256 reservation remains to prevent reuse of the operation ID. The reservation
+belongs to this store. Separate Hubs require provider-side idempotency.
+
 #### Delivery from a queue worker
 
 For automatic delivery of a queued change, register the remote worker's **public** signing key

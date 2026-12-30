@@ -5,6 +5,21 @@ All notable changes to Loki Mode will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## v13.114.0 - Check the intended change and stop unsafe retries
+
+### Onboarding and verification
+
+- Paste a GitHub.com pull request link in the local Hub. Preview it and recheck both revisions before copying a verification command. Unsupported checks explain the runner setup.
+- Read pull request decisions from Python and TypeScript through a configured local Hub. The owner supplies a private evidence directory and a trusted root. Missing or stale proof cannot authorize a merge.
+- Give a workspace concrete customer examples. A reviewed script must produce the expected results across the final repositories, even when every individual command succeeds.
+
+### Policy and recovery
+
+- Hold direct automatic merging when a queue is required. Recheck delivery eligibility and withdraw stale approvals when branch rules or the pull request change.
+- Review team limits and retention without applying them. Offboarding can stop an affected lease even after the audit entry expires. Migration 0057 holds legacy leases whose actor cannot be recovered.
+- Reserve an operation identity for work with external effects. A lost reply requires reconciliation against a trusted local receipt before the Hub records settlement. This requires a compatible worker and a configured receipt source.
+- Keep private team practice results separate from independent evaluations. The Hub identifies owner-submitted predictions and limits each review to one use.
+
 ## v13.113.0 - Promote the same signed image across Kubernetes environments
 
 ### Kubernetes delivery

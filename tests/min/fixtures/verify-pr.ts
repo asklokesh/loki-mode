@@ -1118,6 +1118,48 @@ const fenced = (fences: string, f = "tests/issue.test.ts") => ({ issueRefs: ["o/
   const oldBase = { ...BASE, "tests/calc.test.ts": 'import { double } from "../src/calc";\n' }, v2 = async (enters: string) => (await run(trees(oldBase, branchy), marked(enters), { labelV2: true })).res.label_v2;
   expect("BR6 the base commit's own test that enters no added branch is not VERIFIED by version 2, and one that enters it is", (await v2(""))?.label !== "VERIFIED" && /src\/calc\.ts:2/.test((await v2(""))?.reasons.join(" ") ?? "") && (await v2("1\n2\n"))?.label === "VERIFIED", JSON.stringify([await v2(""), await v2("1\n2\n")]));
 }
+// Synthetic sandbox responses exercise the full verdict path for each registered runner.
+for (const { runner, flags, runtime } of vp.runnerCapabilities) {
+  const py = runtime === "python";
+  const file = py ? "tests/test_calc.py" : "tests/calc.test.ts";
+  const source = py ? "calc.py" : "src/calc.ts";
+  const command = py ? "python -m pytest" : runner === "bun" ? "bun test" : `npx ${runner}${runner === "vitest" ? " run" : ""}`;
+  const base = { [file]: py ? "from calc import double\n" : 'import { double } from "../src/calc";\n',
+    [source]: py ? "def double(x): return x\n" : "export function double(x: number) { return x }\n" };
+  const cases = ["correct", "wrong", "missing"];
+  if (py) cases.push("changed module loaded before collection", "missing load record");
+  if (runner === "jest") cases.push("missing counters");
+  for (const scenario of cases) {
+    const term = scenario === "wrong" ? "1" : "x";
+    const change = py ? `def double(x): return x + ${term}\n` : `export function double(x: number) { return x + ${term} }\n`;
+    const result = await run(trees(base, { [source]: change }), (side) => {
+      if (side === "base" && scenario === "missing") return { ...done(1), output: py ? "ModuleNotFoundError: No module named 'helper'" : "Cannot find module 'helper'" };
+      const failed = side === "base" || scenario === "wrong";
+      const report = runner === "jest" ? JSON.stringify({
+        ...(scenario === "missing counters" ? {} : { success: !failed, numPassedTests: failed ? 0 : 1, numFailedTests: failed ? 1 : 0 }),
+        testResults: [{ name: file, assertionResults: [{
+          fullName: "doubles", status: failed ? "failed" : "passed", failureMessages: failed ? ["Expected: 4 Received: 2"] : [],
+        }] }] }) : junit([{ cls: file, name: "doubles", fail: failed ? "expected 2 to be 4" : undefined }]);
+      const response = done(failed ? 1 : 0, report);
+      if (py && scenario !== "missing load record") {
+        // Importing calc in the test is distinct from loading it during pytest startup.
+        const startup = scenario === "changed module loaded before collection" ? 'H {"p":"calc.py"}\n' : "";
+        response.hits = 'H {"start":1}\n' + startup + 'H {"end":1,"err":0}\nE\n';
+      }
+      return response;
+    }, { issueRefs: ["o/r#2"], issueBody: `Check: \`${command} ${file}\``,
+      image: () => ({ image: "img", kind: py ? "python" : "node" }) });
+    expect(`${runner} ${scenario}`, result.calls.some(c => c.side === "base" && c.cmd.includes(flags.split("<report>")[0])) &&
+      result.res.verdict === (scenario === "correct" ? "VERIFIED" : "NOT PROVEN"), JSON.stringify(result.res));
+  }
+}
+{
+  const unsupported = await run(trees(BASE, srcOnly), () => done(0), {
+    issueRefs: ["o/r#2"], issueBody: "Check: \`go test ./...\`",
+  });
+  expect("unsupported runner gives setup guidance", unsupported.res.verdict === "NOT PROVEN" &&
+    vp.runnerCapabilities.every(({ setup }: { setup: string }) => unsupported.res.reasons.join(" ").includes(setup)), JSON.stringify(unsupported.res));
+}
 // LABEL VERSION 2 (#939): the base commit's own tests. A report beside the result: the verdict and the exit code are the ones the same pull request gets without it.
 // Planted fault: in verify_pr.ts later.baseTests, `const steady = turned;`: the V2c leg fails.
 {

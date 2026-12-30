@@ -217,6 +217,8 @@ export const ROUTE_SCOPES: ReadonlyArray<readonly [method: string, pattern: stri
   ["GET", "/v1/repos/issues", "machine"],
   ["GET", "/v1/verify-pr/checks", "machine"], // reads GitHub with this machine's gh login (loopback only, like /v1/pr-state)
   ["GET", "/v1/verify-pr/setup", "machine"],
+  ["GET", "/v1/verify-pr/proof", "machine"],
+  ["GET", "/v1/verify-pr/preview", "machine"],
   ["POST", "/v1/repos/start-issues", "machine"], // Hub multi-issue start (routes/start.ts): spawns loki start on this machine, as /v1/start does
   ["GET", "/v1/audit", "org:admin"], // #991: the organisation's own rows
   ["GET", "/v1/audit/summary", "org:admin"],

@@ -8,7 +8,7 @@ import { isLoopbackHost } from "../auth.ts";
 import { codeHost } from "../../../../../loki-ts/src/integrations/code_hosts.ts";
 import { githubAdapter } from "../../../../../loki-ts/src/integrations/github.ts";
 import type { AdapterResult, SourceControlAdapter } from "../../../../../loki-ts/src/integrations/adapter.ts";
-import { mountRepos, prReader, type GhRunner, type PrReader } from "../repos.ts";
+import { mountRepos, prReader, type GhRunner, type PrReader, type PrProofSource } from "../repos.ts";
 import { mount as artifacts } from "./artifacts.ts";
 import { mount as ask } from "./ask.ts";
 import { mount as audit } from "./audit.ts";
@@ -118,6 +118,7 @@ export interface RouteCtx {
   answerDir?: string;
   /** gh seam for GET /v1/repos/issues (tests stub it). */
   ghImpl?: GhRunner;
+  prProofSource?: PrProofSource;
   /** The keys of every Hub start in flight (start.ts startKeys and issueKey; control.ts retry and resume), shared so one route sees another's
    *  start and the issues list can mark an issue that is starting now. registerRoutes makes one per app. */
   inflight?: Set<string>;
@@ -176,7 +177,7 @@ function hostReview(gh?: GhRunner): HostReview {
 
 export function registerRoutes(ctx: RouteCtx): void {
   const shared: RouteCtx = { ...ctx, inflight: ctx.inflight ?? new Set<string>(), requests: ctx.requests ?? new StartRequests(ctx.requestsDir ?? null), prs: ctx.prs ?? prReader(ctx.db, ctx.ghImpl), goals: ctx.goals ?? { rows: [] } };
-  mountRepos(shared.act, shared.db, shared.peerIsLoopback, shared.repoDir, shared.ghImpl, shared.inflight, shared.prs);
+  mountRepos(shared.act, shared.db, shared.peerIsLoopback, shared.repoDir, shared.ghImpl, shared.inflight, shared.prs, shared.prProofSource);
   for (const m of routeModules) m(shared);
   mountReview(shared, hostReview(shared.ghImpl));
 }

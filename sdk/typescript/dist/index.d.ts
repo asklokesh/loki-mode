@@ -10,6 +10,7 @@
  *   const runs = await client.listRuns();
  */
 export { AutonomiClient, DEFAULT_BASE_URL, defaultBaseUrl } from './client.js';
+export type { PrDecision } from './client.js';
 export type { ClientOptions, Project, Task, Run, RunEvent, Tenant, ApiKey, AuditEntry, AuditQueryParams, AuditVerifyResult, } from './types.js';
 export { AutonomiError, AuthenticationError, ForbiddenError, NotFoundError, NotAvailableOnControlPlaneError, } from './errors.js';
 //# sourceMappingURL=index.d.ts.map

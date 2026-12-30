@@ -14,6 +14,7 @@
 export { AutonomiClient, DEFAULT_BASE_URL, defaultBaseUrl } from './client.js';
 
 // Types
+export type { PrDecision } from './client.js';
 export type {
   ClientOptions,
   Project,

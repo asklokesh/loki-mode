@@ -28,17 +28,17 @@ const ORD = (id: string, lines: string[]) => ({ id, title: `order ${id}`, accept
 // the planner's session is a stub that writes the next answer to the file its brief names; the checks around it are the real planRound
 const planner = (answers: any[]) => { const fn: any = (o: any) => pn.planRound({ ...o, sessions: { run: async (q: any) => { fn.briefs.push(q.brief); writeFileSync(q.outputs[0], JSON.stringify(answers.shift() ?? {})); return { exit: 0, markers: { done: true, alreadyDone: null, specConflict: null }, durationS: 0, killed: false, stderrTail: "", summary: "" }; } }, clock: { now: () => 0, sleep: async () => {} } }); fn.briefs = []; return fn; };
 const round = (lines: string[]) => ({ product: pack(lines), technical: TECH, orders: [ORD("a", lines)] }), DONE = { complete: true, orders: [], account: "all" };
-const runner = () => { const fn: any = async (_t: string, o: any) => {
+const runner = (content?: string) => { const fn: any = async (_t: string, o: any) => {
   const runId = o.env.LOKI_E10_PRESET_RUN_ID, cwd = o.cwd, issue = JSON.parse(readFileSync(o.env.LOKI_E10_ISSUE_JSON, "utf8")), id = /^Part (\S+):/.exec(issue.title)![1]!;
   const tagged = issue.body.split("\n").filter((l: string) => /^- \[L\d+\] /.test(l)).map((l: string) => l.slice(2)); fn.calls.push(id);
   const dir = join(cwd, ".loki", "runs", runId); mkdirSync(dir, { recursive: true });
   new ev.EventLog(join(dir, "events.jsonl"), runId).append("run.completed", null, { verdict: "VERIFIED" });
-  writeFileSync(join(cwd, `${id}.txt`), `${id}\n`); g(cwd, "add", `${id}.txt`); g(cwd, "commit", "-q", "--allow-empty", "-m", `part ${id}`);
+  writeFileSync(join(cwd, `${id}.txt`), content ?? `${id}\n`); g(cwd, "add", `${id}.txt`); g(cwd, "commit", "-q", "--allow-empty", "-m", `part ${id}`);
   writeFileSync(join(dir, "receipt.json"), JSON.stringify({ verdict: "VERIFIED", head_sha: g(cwd, "rev-parse", "HEAD"), checks: [], proof: JSON.parse(process.env.SHOWN_PROOF!), issue_acceptance: tagged.map((l: string) => ({ line: l, status: "met" })) })); writeFileSync(join(dir, "loki-proof.sh"), "true\n");
   return { rc: 0, output: "", verdict: "VERIFIED", costUsd: 0.5, runId }; }; fn.calls = []; return fn; };
 const reprove = async (_tree: string, runDir: string) => { let rows: any[] = []; try { rows = JSON.parse(readFileSync(join(runDir, "receipt.json"), "utf8")).issue_acceptance || []; } catch { return null; } const lines: Record<string, unknown> = {}; rows.forEach((_r, i) => { lines[String(i + 1)] = { proved: 1, failed: 0 }; }); return { exit: 0, seconds: 0, proved: 0, failed: 0, tail: "", script_chars: 1, stopped: 0, left: 0, lines }; };
-const start = (R: string, goal: string, plan: any, run: any, env: NodeJS.ProcessEnv, waits?: number[]) => dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
-  inject: { plan, runner: run, sleep: (ms: number) => { waits?.push(ms); return sleep(ms); }, out: () => {}, askPerson: null, landDeps: async () => [], verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: async () => ({ exitCode: 0 }), read: async (o: any) => ({ lines: o.goal.split("\n").filter((l: string) => l.startsWith("- ")).map((l: string) => l.slice(2)), reading: { source: "goal", job: null, assumptions: [] }, questions: [] }) } });
+const start = (R: string, goal: string, plan: any, run: any, env: NodeJS.ProcessEnv, waits?: number[], askPerson: ((text: string) => Promise<string>) | null = null) => dr.startProgram({ repoDir: R, noPr: true, provider: "claude", goal, explicit: true, env: { ...process.env, LOKI_E10_NO_PROGRESS_ROUNDS: "2", ...env },
+  inject: { plan, runner: run, sleep: (ms: number) => { waits?.push(ms); return sleep(ms); }, out: () => {}, askPerson, landDeps: async () => [], verifyReceipt: async () => ({ verdict: "VERIFIED", reasons: [] }), runTests: () => 1, reprove, runCheck: goal.includes("Customer examples:") ? undefined : async () => ({ exitCode: 0 }), read: async (o: any) => ({ lines: o.goal.split("\n").filter((l: string) => l.startsWith("- ")).map((l: string) => l.slice(2)), reading: { source: "goal", job: null, assumptions: [] }, questions: [] }) } });
 const GOAL = "Two things\n\nAcceptance criteria:\n- one\n- two";
 const rec = (R: string, goal = GOAL) => rg.readProgram(R, goal).rec;
 const eventsOf = (R: string, goal = GOAL): { type: string; data: any }[] => ev.readEvents(join(rg.judgeDir(rg.programRecordPath(R, goal)), "events.jsonl")).filter((e: any) => /^plan\./.test(e.type));
@@ -78,6 +78,67 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) await leg(`a ${signal} befo
     eq(Object.values<any>(state.waves[0].parts)[0].attempt, 1, "no second attempt");
     ok(!existsSync(readFileSync(join(dir, "started"), "utf8")), "empty checkout was left behind");
   } finally { clearTimeout(timeout); }
+});
+
+await leg("customer examples require separate review and lose approval on edit", async () => {
+  const goal = "Orders\nCustomer examples:\n- normal order => accepted\n- returned order => refunded";
+  const orders = () => {
+    const R = repo(), returns = repo();
+    writeFileSync(join(returns, "order.sh"), 'sh a.txt returned\n');
+    g(returns, "add", "order.sh"); g(returns, "commit", "-qm", "returns service");
+    writeFileSync(join(R, "loki.yaml"), `workspaces:\n  orders:\n    repos: [{repo: shop/orders, path: .}, {repo: shop/returns, path: "${returns}"}]\n    integration: {command: 'sh examples.sh'}\n`);
+    writeFileSync(join(R, "examples.sh"), `set -eu
+normal=$(sh a.txt normal)
+returned=$(sh "$LOKI_WS_DIR_SHOP_RETURNS/order.sh")
+printf '[["normal order","%s"],["returned order","%s"]]\\n' "$normal" "$returned"
+`);
+    g(R, "add", "loki.yaml", "examples.sh"); g(R, "commit", "-qm", "operator check");
+    return R;
+  };
+  const R = orders(), run = runner(), plan = planner([round(["L1", "L2"]), DONE]);
+  await start(R, goal, plan, run, {});
+  eq(rec(R, goal).examples.approved_sha256, null, "draft only");
+  await start(R, goal, plan, run, {}, undefined, async () => "go");
+  eq(run.calls, [], "go cannot approve checks");
+  eq(plan.briefs, [], "review precedes planning");
+  await start(R, goal, plan, run, {}, undefined, async (prompt) => {
+    const approval = /approve [a-f0-9]{64}/.exec(prompt);
+    if (approval) return approval[0];
+    const p = rg.readProgram(R, goal)!;
+    p.rec.examples.checks[1].expected = "accepted";
+    rg.writeProgram(p.path, p.rec);
+    return "";
+  });
+  eq(run.calls, [], "edited checks block dispatch");
+  eq(rec(R, goal).examples.approved_sha256, null, "pin cleared");
+  const controlled = orders(), headless = runner('echo accepted\n');
+  const { exampleHash } = await import(join(LK, "plan/ledger.ts"));
+  const autoPlan = planner([round(["L1", "L2"]), DONE]);
+  await start(controlled, goal, autoPlan, headless, {});
+  const frozen = rec(controlled, goal), approvedHash = exampleHash(frozen);
+  for (const change of [{ goal: "another goal" }, { base_branch: "release" }, { examples: { ...frozen.examples, script_sha256: "0".repeat(64) } },
+      { examples: { ...frozen.examples, checks: [...frozen.examples.checks].reverse() } }]) {
+    await start(controlled, goal, autoPlan, headless, { LOKI_APPROVED_EXAMPLES_SHA256: exampleHash({ ...frozen, ...change }) });
+    eq(headless.calls, [], "mismatched policy cannot start work");
+  }
+  const policy = { LOKI_APPROVED_EXAMPLES_SHA256: approvedHash };
+  eq(dr.partRunEnv(policy, { progId: "id", key: "child", provider: "stub" }).LOKI_APPROVED_EXAMPLES_SHA256, undefined, "no child approval");
+  await start(controlled, goal, autoPlan, headless, policy);
+  eq(headless.calls, ["a"], "matching review starts a headless build");
+  eq(rec(controlled, goal).examples.approval_source, "supervisor", "approval source recorded");
+  eq(rec(controlled, goal).complete, false, "a supervisor pin never substitutes for a correct refund");
+  for (const refund of ["accepted", "refunded"]) {
+    const dir = orders(), approved = runner(`if [ "$1" = normal ]; then echo accepted; else echo ${refund}; fi\n`);
+    await start(dir, goal, planner([round(["L1", "L2"]), DONE]), approved, {}, undefined,
+      async prompt => /approve [a-f0-9]{64}/.exec(prompt)?.[0] ?? "");
+    const actual = rec(dir, goal);
+    eq(approved.calls, ["a"], "review permits work " + actual.stop_reason);
+    const obs = actual.workspace_result?.observations.find((x: any) => x.phase === "command");
+    eq(obs?.exit, 0, "operator check ran " + actual.stop_reason);
+    eq(Object.keys(obs.commits).length, 2, "both repositories measured");
+    eq(obs?.result, refund === "refunded" ? "pass" : "unknown", "exact output required");
+    eq(actual.complete, refund === "refunded", "review alone never proves a refund " + actual.stop_reason);
+  }
 });
 
 await leg("W1 LOKI_PLAN_WAIT=3s: the plan is shown, the build starts after the time, and the ask is answered as built as shown", async () => {

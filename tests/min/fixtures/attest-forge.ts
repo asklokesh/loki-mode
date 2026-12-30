@@ -3,6 +3,7 @@
 // real authority does) run in this process. Honest statements are signed by the real `loki verify-pr attest`; a forger signs whatever it likes with
 // the identity GitHub gives its own run. Every statement is then checked by the real `loki verify` on a clean machine: an empty HOME, no repository.
 // Usage: bun attest-forge.ts <repo root> <scratch dir>            prints "PASS <leg>" or "FAIL <leg>: <why>"
+//        bun attest-forge.ts <repo root> <scratch dir> --sdk-proof  only the signed Hub and SDK checks
 //        bun attest-forge.ts <repo root> <scratch dir> --write DIR   also writes the statements, the trusted root and the case list (the shipped set)
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -167,6 +168,105 @@ const must = (job: { rc: number; text: string; bundle: string | null }, what: st
   return job.bundle;
 };
 
+// Exercise the authenticated Hub path with a fresh signed decision, keeping
+// the original conformance cases and their bytes independent of the SDK.
+{
+  const { createApp } = await import(join(ROOT, "packages/control-plane/src/server/app.ts"));
+  const { prDecision, checkRunFor } = await import(join(ROOT, "loki-ts/src/commands/verify_pr.ts"));
+  const { AutonomiClient } = await import(join(ROOT, "sdk/typescript/dist/index.js"));
+  const input = result({ merge: { state: "clean", head: A, target: BASE, tree: B } });
+  const decision = prDecision(input);
+  const record = { ...input, decision }, text = JSON.stringify(record);
+  const bundle = await forge(identity(), undefined, { res: record });
+  const digest = (s: string) => createHash("sha256").update(s).digest("hex");
+  const permalink = "https://github.com/acme/shop/runs/1";
+  const ref = { orgId: "one", head: A, base: BASE, check: permalink, bundle, sha256: digest(bundle), result: text, resultSha256: digest(text) };
+  const token = "sdk-test-token";
+  const hub = createApp({ dbPath: ":memory:", repoDir: SCRATCH, token, loopbackOnly: true,
+    prProofSource: { orgId: "one", repo: REPO, branch: BRANCH, root: sigstore.root, current: async (pr: number) => pr === 7 ? ref : null } });
+  const local = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req, server) => hub.app.fetch(req, server) });
+  try {
+    const client = new AutonomiClient({ baseUrl: "http://127.0.0.1:" + local.port, token });
+    const read = () => client.getPrDecision(REPO, 7, A, BASE, permalink);
+    const got = await read();
+    check("a signed current decision reaches the SDK through the Hub", got.outcome === "verified" && JSON.stringify(got) === JSON.stringify(decision), JSON.stringify(got));
+    ref.result += " ";
+    ref.resultSha256 = digest(ref.result);
+    check("a changed result cannot inherit a signed decision", (await read()).outcome === "unknown", "the signed digest must match");
+  } finally { local.stop(true); }
+  // Start the real server with a private evidence directory and a read-only
+  // gh stand-in. Every request must re-read the current pull and check.
+  const dir = join(SCRATCH, "sdk-proof"), prDir = join(dir, "7"), bin = join(SCRATCH, "sdk-bin");
+  mkdirSync(prDir, { recursive: true, mode: 0o700 });
+  mkdirSync(bin, { recursive: true, mode: 0o700 });
+  const put = (file: string, value: string) => writeFileSync(file, value, { mode: 0o600 });
+  const config = join(dir, "source.json"), file = join(prDir, "verify-pr-result.json");
+  put(config, JSON.stringify({ orgId: "main", repo: REPO, branch: BRANCH, root: sigstore.root }));
+  put(file, text);
+  put(join(prDir, S.PR_STATEMENT_FILE), bundle);
+  const posted = checkRunFor(input);
+  const checkRun = { ...posted, status: "COMPLETED", externalId: posted.external_id, text: posted.output.text, completedAt: new Date().toISOString(), permalink };
+  const pageInfo = { hasNextPage: false };
+  const checkSuites = { pageInfo, nodes: [{ checkRuns: { pageInfo, nodes: [checkRun] } }] };
+  const pullRequest = { number: 7, state: "OPEN", headRefOid: A, baseRefName: BRANCH, baseRef: { target: { oid: BASE } },
+    commits: { nodes: [{ commit: { oid: A, checkSuites } }] } };
+  const response = { data: { repository: { nameWithOwner: REPO, defaultBranchRef: { name: BRANCH }, pullRequest } } };
+  const view = join(bin, "view.json");
+  const save = () => put(view, JSON.stringify(response));
+  save();
+  writeFileSync(join(bin, "gh"), '#!/bin/sh\n[ "$1 $2 $3 $4" = "api graphql --hostname github.com" ] || exit 1\ncat "$VIEW"\n', { mode: 0o700 });
+  const startup = async (enabled: boolean) => {
+    const home = join(SCRATCH, enabled ? "enabled" : "disabled");
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    const child = Bun.spawn([process.execPath, "--no-install", "--no-env-file", "--config=/dev/null", join(ROOT, "packages/control-plane/src/server/serve.ts")], {
+      cwd: home, stdout: "pipe", stderr: "pipe", env: { PATH: bin + ":/usr/bin:/bin", HOME: home, TMPDIR: SCRATCH, VIEW: view,
+        PORT: "0", LOKI_CONTROL_TOKEN: token, LOKI_TENANCY: "1", LOKI_NO_UPDATE_CHECK: "1", CI: "true",
+        ...(enabled ? { LOKI_CONTROL_PR_PROOF_DIR: dir } : {}) },
+    });
+    try {
+      const reader = child.stdout.getReader(), decoder = new TextDecoder();
+      let lines = "", address: string | undefined;
+      while (!address) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error("Hub did not start: " + await new Response(child.stderr).text());
+        lines += decoder.decode(chunk.value);
+        address = /loki-control listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(lines)?.[1];
+      }
+      const client = new AutonomiClient({ baseUrl: address, token });
+      const read = () => client.getPrDecision(REPO, 7, A, BASE, permalink);
+      if (!enabled) {
+        check("startup leaves proof lookup off by default", (await read()).outcome === "unknown", "unconfigured lookup");
+        return;
+      }
+      check("startup reads the current signed decision", (await read()).outcome === "verified", "configured lookup");
+      const path = "/v1/verify-pr/proof?" + new URLSearchParams({ repo: REPO, pr: "7", head: A, base: BASE, check: permalink, decision: "1" });
+      check("startup requires authentication", (await fetch(address + path)).status === 401, "unauthenticated request");
+      checkRun.status = "IN_PROGRESS";
+      save();
+      check("a running check cannot reuse an old decision", (await read()).outcome === "unknown", "unfinished check");
+      checkRun.status = "COMPLETED";
+      save();
+      pullRequest.baseRef.target.oid = B;
+      save();
+      check("a moved target blocks the next lookup", (await read()).outcome === "unknown", "stale base");
+      pullRequest.baseRef.target.oid = BASE;
+      save();
+      put(file, text + " ");
+      check("startup rejects changed result bytes", (await read()).outcome === "unknown", "wrong digest");
+      put(file, text);
+      put(config, JSON.stringify({ orgId: "other", repo: REPO, branch: BRANCH, root: sigstore.root }));
+      check("startup rejects a replaced trust configuration", (await read()).outcome === "unknown", "changed source");
+    } finally { child.kill(); await child.exited; }
+  };
+  await startup(false);
+  await startup(true);
+}
+if (process.argv[4] === "--sdk-proof") {
+  sigstore.stop();
+  evil.stop();
+  console.log(out.join("\n"));
+  process.exit(out.some(line => line.startsWith("FAIL ")) ? 1 : 0);
+}
 const honest = must(await signJob(), "an honest same-repository pull request");
 add({ name: "honest-same-repository", valid: true, exit: 0, shows: "an honest pull request from a branch of the repository", bytes: honest, says: "verdict: VERIFIED" });
 add({ name: "honest-fork", valid: true, exit: 0, shows: "an honest pull request from a fork", bytes: must(await signJob({ fork: true }), "an honest fork pull request"), says: "verdict: VERIFIED" });

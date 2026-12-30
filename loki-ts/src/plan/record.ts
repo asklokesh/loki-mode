@@ -100,7 +100,9 @@ export interface ProgramInventory { patterns: string[]; commit: string | null; f
 export type OracleEvidence = { kind: "red_without_old"; command: string; exit_code: number; removed: string[] };
 export interface ProgramOracle { ref: string; commit: string; files: { path: string; sha256: string }[]; sealed_by: { part: string; receipt: string }; evidence: OracleEvidence | null }
 export interface ProgramAnswer { wave: number; at: string; source: string; text: string; /** #966: its line changes were carried out (plan/ledger.ts applyAnswers). */ applied?: boolean }
+export interface CustomerExample { scenario: string; expected: string }
 export interface ProgramRecord extends MilestoneRecord {
+  examples?: { checks: CustomerExample[]; script_sha256: string | null; approved_sha256: string | null; approval_source?: "terminal" | "supervisor" };
   goal: string; waves: RecordWave[]; acceptance: AcceptanceLine[]; inventory: ProgramInventory | null; oracle: ProgramOracle | null; answers: ProgramAnswer[];
   opened_by: { host: string; pid: number; pid_start: string | null; at: string }; complete: boolean; best: { open: number; counted: number } | null;
   /** Set by the program driver: the branch the program works on, each planner session's cost (null when unmeasured) and when it was first opened. */
